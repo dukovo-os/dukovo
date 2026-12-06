@@ -951,7 +951,7 @@ fn top_files(dir: &Path, prefixes: &[&str]) -> Vec<PathBuf> {
 /// file's own, and for a file whose name an earlier one has (PHP keeps a
 /// LICENSE in nearly every folder of a bundled library), the name of the
 /// folder it is in before it, as `Zend-LICENSE`, so that none is lost.
-fn notice_names(notices: &[PathBuf]) -> Vec<String> {
+pub fn notice_names(notices: &[PathBuf]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for notice in notices {
         let base = notice.file_name().and_then(|n| n.to_str()).expect("a notice is a file");
@@ -1387,6 +1387,22 @@ fn compiler_rt(ports: &Ports) -> Package {
              program links (https://compiler-rt.llvm.org)."
         ),
     }
+}
+
+/// The files that hold the copyright and license of the port `recipe`,
+/// whose source is in `source` (and of the code it keeps in `dir`, its
+/// directory): those its recipe names, else the notice files at the top of
+/// the source.
+pub fn port_notices(recipe: &Recipe, source: &Path, dir: &Path) -> Vec<PathBuf> {
+    let mut files = if recipe.notices.is_empty() {
+        notice_files(source)
+    } else {
+        recipe.notices.iter().map(|file| source.join(file)).collect()
+    };
+    for bundled in &recipe.bundled {
+        files.extend(bundled.notices.iter().map(|file| dir.join(file)));
+    }
+    files
 }
 
 /// What `port` builds into what it installs: its source, extra sources,

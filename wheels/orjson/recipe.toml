@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# orjson, a fast JSON library, in Rust over PyO3's raw bindings (pyo3-ffi):
+# a shared library that maturin builds with the toolchain's Cargo for Radix
+# (ADRs 0914 and 0915), at the version of Open WebUI's lock. It needs no
+# other project.
+name = "orjson"
+version = "3.11.9"
+license = "MPL-2.0 AND (Apache-2.0 OR MIT)"
+homepage = "https://github.com/ijl/orjson"
+backend = "maturin"
+pythons = ["3.12", "3.15"]
+imports = ["orjson"]
+# Dumps and loads of a dict with a nested list, and of a date, which only
+# orjson writes natively.
+smoke = "orjson.loads(orjson.dumps({'a': [1, 2.5, None, 'x']})) == {'a': [1, 2.5, None, 'x']} and orjson.dumps(__import__('datetime').date(2026, 12, 6)) == b'\"2026-12-06\"'"
+
+[source]
+url = "https://files.pythonhosted.org/packages/7e/0c/964746fcafbd16f8ff53219ad9f6b412b34f345c75f384ad434ceaadb538/orjson-3.11.9.tar.gz"
+sha256 = "4fef17e1f8722c11587a6ef18e35902450221da0028e65dbaaa543619e68e48f"
+epoch = 1778080268

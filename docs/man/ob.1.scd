@@ -217,8 +217,8 @@ _target/userspace/_).
 	own host Pythons, their target data and the toolchain.
 
 	*--list*
-		List the recipes, their versions and the lines of Python they are
-		built for.
+		List the recipes, each version of each, and the lines of Python they
+		are built for.
 
 	*check* _file.whl_
 		Check a wheel that exists against the platform's policy: the
@@ -3330,10 +3330,23 @@ _recipe.toml_
 	them; *config_settings*, options for the backend, each as
 	*python -m build* takes it after *-C* (*setup-args=-Dname=value*
 	gives meson-python's Meson an option); *imports*, the modules the *python-wheels* boot test imports; and
-	*smoke*, one line of Python that must hold after them.
+	*smoke*, one line of Python that must hold after them; *crates*, for a
+	package in Rust whose _Cargo.lock_ is not at the top of the sdist, the
+	folder that has it; and *[[also]]* tables, each another *version* of the
+	project with its own *[source]* (and its own *pythons* or *abi3*, if
+	they differ), built with everything else of the recipe as a wheel of
+	its own: Open WebUI's lock pins versions older than the newest;
+	*in_tree_backend*, for an sdist that keeps its backend in its own tree
+	(*backend-path*), the *build-backend* it names, built as setuptools;
+	and *license_texts*, the text of each *LicenseRef-* license of
+	*license*, which the SBOM carries.
 
 _patches/_
-	Patches to the sdist's source, applied in order of name as a port's are.
+	Patches to the sdist's source, applied in order of name as a port's are,
+	before the backend is checked against _pyproject.toml_ (a patch may
+	give a package the backend that *ob* builds with). The files of
+	_patches/VERSION/_, when the folder is there, apply after them to that
+	version only (for a recipe with *[[also]]* versions).
 
 _wheels/build-requirements-<line>.txt_ holds what each line's build
 environment installs from PyPI: every requirement pinned by version and by
@@ -3373,7 +3386,16 @@ moved to target-lexicon 0.13.5, the version the rust-crates port patches
 for Radix (ADR 0914), and its crates are fetched, as the lock names them,
 into _target/wheels/cargo_, which CI may keep; the build itself is
 offline. Run *ports* first for these two as well: they need the maturin and
-llvm-runtimes ports.
+llvm-runtimes ports. A recipe that *links* a port is given the port's
+headers and libraries (*-I* and *-L*) from its _for-bundles_ folder, where
+it has one, else from the sysroot's _system_ folder, with
+*-Wl,--exclude-libs,ALL* so that the module does not export the symbols of
+the static libraries it holds; the wheel gets the port's license files in
+_licenses/PORT/_ of its _.dist-info_. For *openssl* in a package in Rust
+the build is given *OPENSSL_STATIC*, *OPENSSL_DIR*, *OPENSSL_INCLUDE_DIR*
+and *OPENSSL_LIB_DIR*. A wheel for the stable ABI is named, and says in its
+_WHEEL_, the line of its recipe, though maturin tags it for the oldest
+Python its crate supports; any other tag of such a wheel is refused.
 
 Each compiled file of the wheel is then read as the dynamic linker reads
 it, from its program headers and its dynamic segment (a file that cannot be

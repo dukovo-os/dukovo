@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# PyYAML: its _yaml module, which Cython makes, links libyaml, the port's
+# static library, so that CLoader and CSafeLoader are there and the wheel
+# needs no libyaml of its own.
+name = "pyyaml"
+version = "6.0.3"
+license = "MIT"
+homepage = "https://pyyaml.org"
+backend = "setuptools"
+in_tree_backend = "_pyyaml_pep517"
+pythons = ["3.12", "3.15"]
+links = ["libyaml"]
+imports = ["yaml", "yaml._yaml"]
+smoke = 'yaml.__with_libyaml__ and yaml.load("a: [1, 2]", Loader=yaml.CSafeLoader) == {"a": [1, 2]} and yaml.dump({"b": 1}, Dumper=yaml.CSafeDumper) == "b: 1\n"'
+
+[source]
+url = "https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz"
+sha256 = "d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f"
+epoch = 1758835996

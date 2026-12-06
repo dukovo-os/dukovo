@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# uuid-utils, fast UUIDs (versions 1 to 8) in Rust over PyO3: a shared
+# library for the stable ABI that maturin builds once, with the oldest line
+# (ADRs 0914 and 0915), at the version of Open WebUI's lock.
+name = "uuid-utils"
+version = "0.19.0"
+license = "BSD-3-Clause"
+homepage = "https://github.com/aminalaee/uuid-utils"
+backend = "maturin"
+abi3 = "3.12"
+imports = ["uuid_utils"]
+smoke = 'uuid_utils.uuid4().version == 4 and uuid_utils.uuid1().version == 1 and str(uuid_utils.UUID("12345678-1234-5678-1234-567812345678")) == "12345678-1234-5678-1234-567812345678"'
+
+[source]
+url = "https://files.pythonhosted.org/packages/f1/0f/cd9b3e495e514441e9af3a42c5c63436aee620f61412cafcce67e259228b/uuid_utils-0.19.0.tar.gz"
+sha256 = "4b2996bb9d12da9b62f6f4c64a066b26926fa75dbe47b4f8e309e24e187abf1d"
+epoch = 1793012123

@@ -223,9 +223,11 @@ pg_make install-world-bin DESTDIR="$stage" >install.log 2>&1 || {
 }
 installed="$stage$prefix"
 
-# libpq for the ports built on it, PHP's pgsql and pdo_pgsql: libpq.a and
-# its headers in the sysroot, with a libpq.pc, as a library's port installs
-# them. A static program links libpq.a with libpgcommon_shlib.a and
+# libpq for the ports built on it, PHP's pgsql and pdo_pgsql and psycopg2's
+# wheel: libpq.a and its headers in the sysroot, with a libpq.pc, as a
+# library's port installs them. pg_config.h is among them, which says the
+# version of PostgreSQL (PG_VERSION_NUM) that psycopg2 compiles against. A
+# static program links libpq.a with libpgcommon_shlib.a and
 # libpgport_shlib.a, which PostgreSQL builds for libpq.so, and not with
 # libpgcommon.a and libpgport.a: libpq's objects call the encoding
 # functions by their public names (pg_char_to_encoding), which only the
@@ -243,7 +245,7 @@ mkdir -p "$sysroot_libraries/pkgconfig" "$sysroot_include/libpq"
 for archive in libpq.a libpgcommon_shlib.a libpgport_shlib.a; do
 	install -m 0644 "$installed/lib/$archive" "$sysroot_libraries/$archive"
 done
-for header in libpq-fe.h libpq-events.h postgres_ext.h; do
+for header in libpq-fe.h libpq-events.h postgres_ext.h pg_config.h pg_config_manual.h pg_config_os.h; do
 	install -m 0644 "$installed/include/$header" "$sysroot_include/$header"
 done
 install -m 0644 "$installed/include/libpq/libpq-fs.h" "$sysroot_include/libpq/libpq-fs.h"

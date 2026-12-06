@@ -1,0 +1,62 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+setup.py links `re2` alone, which finds the static library in the system and
+leaves out the Abseil libraries it needs. The sysroot's re2.pc names them
+all, so the build asks pkg-config for the flags, in a group as the Abseil
+libraries need one another, and the module keeps the static libraries to
+itself.
+
+The package is also in the folder the build runs in, unbuilt, and the build
+environment's scikit-build-core, whose plugin for setuptools imports
+pathspec, which imports a `re2` that it takes for Google's, would fail on
+it: the folder leaves the search path of Python before setup() runs.
+
+diff --git a/setup.py b/setup.py
+--- a/setup.py
++++ b/setup.py
+@@ -7,6 +7,7 @@ import re
+ import setuptools
+ import setuptools.command.build_ext
+ import shutil
++import sys
+ 
+ long_description = r"""A drop-in replacement for the re module.
+ 
+@@ -96,17 +97,34 @@ def include_dirs():
+     pass
+ 
+ 
++def pkg_config(*args):
++  # The flags of RE2 and of the Abseil libraries that its static library
++  # needs, from the pkg-config files of the build's sysroot.
++  import shlex
++  import subprocess
++  return shlex.split(subprocess.check_output(['pkg-config', *args, 're2'], text=True))
++
++
+ ext_module = setuptools.Extension(
+     name='_re2',
+     sources=['_re2.cc'],
+     include_dirs=list(include_dirs()),
+-    libraries=['re2'],
+-    extra_compile_args=['-fvisibility=hidden'],
++    extra_compile_args=['-fvisibility=hidden', *pkg_config('--cflags')],
++    # The static libraries stay in the module: its link does not export them.
++    extra_link_args=[
++        '-Wl,--start-group', *pkg_config('--static', '--libs'), '-Wl,--end-group',
++        '-Wl,--exclude-libs,ALL',
++    ],
+ )
+ 
+ # We need `re2` to be a package, not a module, because it appears that
+ # modules can't have `.pyi` files, so munge the module into a package.
+ PACKAGE = 're2'
++# The package is in this folder and not yet built, so it must not be found
++# by what setup() loads: scikit-build-core's plugin for setuptools imports
++# pathspec, which takes the `re2` it finds here for Google's.
++sys.path[:] = [path for path in sys.path if os.path.abspath(path) != os.getcwd()]
++
+ try:
+   # If we are building from the sdist, we are already in package form.
+   if not os.path.exists('PKG-INFO'):

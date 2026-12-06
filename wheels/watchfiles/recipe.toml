@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# watchfiles, file watching on the notify crate, in Rust over PyO3: a shared
+# library for the stable ABI that maturin builds once, with the oldest line
+# (ADRs 0914 and 0915), at the version of Open WebUI's lock. It imports
+# anyio, whose recipe is beside it. Radix has no inotify yet, so notify's
+# `inotify` backend is not what runs (docs/deferred.md).
+name = "watchfiles"
+version = "1.3.0"
+license = "MIT"
+homepage = "https://github.com/samuelcolvin/watchfiles"
+backend = "maturin"
+abi3 = "3.12"
+imports = ["watchfiles", "watchfiles._rust_notify"]
+# A watch of a new, empty folder, which ends at its timeout with nothing seen.
+smoke = "(lambda w: (w.watch(50, 10, 50, None) == 'timeout', w.close())[0])(watchfiles._rust_notify.RustNotify([__import__('tempfile').mkdtemp()], False, False, 50, True, False))"
+
+[source]
+url = "https://files.pythonhosted.org/packages/b3/68/e6aa0b77d217b31f8f486ec0cdfe5e00e6e38dc0be657e7d85819b9faf0a/watchfiles-1.3.0.tar.gz"
+sha256 = "99aee4a07847c06820765fd7b1b49ceac4f3f711ccb7d104655a33231de1c207"
+epoch = 1789981735

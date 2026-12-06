@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# FreeType (ADR 0915): the font engine Pillow draws text with, as a static
+# library, position independent, with its headers and freetype2.pc in the
+# sysroot, for the wheels that link it. Nothing of it reaches an image.
+# FreeType is offered under the FreeType License or the GPL version 2 or
+# later; Dukovo takes it under the FreeType License.
+name = "freetype"
+version = "2.14.3"
+summary = "font rendering library"
+license = "FTL OR GPL-2.0-or-later"
+homepage = "https://freetype.org"
+depends = ["mlibc", "zlib"]
+notices = ["docs/FTL.TXT", "docs/GPLv2.TXT"]
+
+[source]
+git = "https://github.com/freetype/freetype.git"
+commit = "0a0221a1347e2f1e07c395263540026e9a0aa7c7"
+tag = "VER-2-14-3"

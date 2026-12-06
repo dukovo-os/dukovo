@@ -1,0 +1,59 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+config.h tells which POSIX features a system has by its name, and Radix, which
+the compiler names __radix__ and not __linux__, has mmap, thread-local
+storage, sched_yield and the pthread scheduling calls, as its C library,
+mlibc, gives them. Without mmap, Abseil leaves out LowLevelAlloc and, with it,
+the per-thread semaphores that Mutex waits on. Radix has no futex, so the
+waiter built on pthread's condition variables serves.
+
+diff --git a/absl/base/config.h b/absl/base/config.h
+--- a/absl/base/config.h
++++ b/absl/base/config.h
+@@ -235,7 +235,8 @@ static_assert(ABSL_INTERNAL_INLINE_NAMESPACE_STR[0] != 'h' ||
+ // compiled against libstdc++ with _GLIBCXX_HAVE_TLS defined.
+ #ifdef ABSL_HAVE_TLS
+ #error ABSL_HAVE_TLS cannot be directly set
+-#elif (defined(__linux__)) && (defined(__clang__) || defined(_GLIBCXX_HAVE_TLS))
++#elif (defined(__linux__) || defined(__radix__)) &&                          \
++    (defined(__clang__) || defined(_GLIBCXX_HAVE_TLS))
+ #define ABSL_HAVE_TLS 1
+ #elif defined(__INTEL_LLVM_COMPILER)
+ #define ABSL_HAVE_TLS 1
+@@ -374,8 +375,9 @@ static_assert(ABSL_INTERNAL_INLINE_NAMESPACE_STR[0] != 'h' ||
+ // POSIX.1-2001.
+ #ifdef ABSL_HAVE_MMAP
+ #error ABSL_HAVE_MMAP cannot be directly set
+-#elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) ||    \
+-    defined(_AIX) || defined(__ros__) || defined(__native_client__) ||       \
++#elif defined(__linux__) || defined(__radix__) || defined(__APPLE__) ||      \
++    defined(__FreeBSD__) || defined(_AIX) || defined(__ros__) ||             \
++    defined(__native_client__) ||                                            \
+     defined(__asmjs__) || defined(__EMSCRIPTEN__) || defined(__Fuchsia__) || \
+     defined(__sun) || defined(__myriad2__) || defined(__HAIKU__) ||          \
+     defined(__OpenBSD__) || defined(__NetBSD__) || defined(__QNX__) ||       \
+@@ -389,9 +391,9 @@ static_assert(ABSL_INTERNAL_INLINE_NAMESPACE_STR[0] != 'h' ||
+ // functions as defined in POSIX.1-2001.
+ #ifdef ABSL_HAVE_PTHREAD_GETSCHEDPARAM
+ #error ABSL_HAVE_PTHREAD_GETSCHEDPARAM cannot be directly set
+-#elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || \
+-    defined(_AIX) || defined(__ros__) || defined(__OpenBSD__) ||          \
+-    defined(__NetBSD__) || defined(__VXWORKS__)
++#elif defined(__linux__) || defined(__radix__) || defined(__APPLE__) ||   \
++    defined(__FreeBSD__) || defined(_AIX) || defined(__ros__) ||          \
++    defined(__OpenBSD__) || defined(__NetBSD__) || defined(__VXWORKS__)
+ #define ABSL_HAVE_PTHREAD_GETSCHEDPARAM 1
+ #endif
+ 
+@@ -410,8 +412,8 @@ static_assert(ABSL_INTERNAL_INLINE_NAMESPACE_STR[0] != 'h' ||
+ // POSIX.1-2001.
+ #ifdef ABSL_HAVE_SCHED_YIELD
+ #error ABSL_HAVE_SCHED_YIELD cannot be directly set
+-#elif defined(__linux__) || defined(__ros__) || defined(__native_client__) || \
+-    defined(__VXWORKS__)
++#elif defined(__linux__) || defined(__radix__) || defined(__ros__) ||         \
++    defined(__native_client__) || defined(__VXWORKS__)
+ #define ABSL_HAVE_SCHED_YIELD 1
+ #endif
+ 

@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# pycrdt, Python bindings of the Yrs CRDT library, in Rust over PyO3: a
+# shared library built by maturin (ADRs 0914 and 0915), at the version of
+# Open WebUI's lock. It imports anyio, whose recipe is beside it.
+name = "pycrdt"
+version = "0.14.8"
+license = "MIT"
+homepage = "https://github.com/y-crdt/pycrdt"
+backend = "maturin"
+pythons = ["3.12", "3.15"]
+imports = ["pycrdt"]
+# Two documents that exchange their changes end up with the same text.
+smoke = "(lambda a, b: (a.get('t', type=pycrdt.Text).__iadd__('hi'), b.apply_update(a.get_update()), str(b.get('t', type=pycrdt.Text)) == 'hi')[2])(pycrdt.Doc(), pycrdt.Doc())"
+
+[source]
+url = "https://files.pythonhosted.org/packages/c6/9f/540084c927f3ff2d22883abb722c6b9af1630b0ac31d7f4cf4ec4f1342df/pycrdt-0.14.8.tar.gz"
+sha256 = "45867f5ff08006d852d0cbb3e26b581977122b8f77dcd300359a16188b6cc931"
+epoch = 1790755188

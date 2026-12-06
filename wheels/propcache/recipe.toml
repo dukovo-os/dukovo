@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# propcache, cached properties for yarl and aiohttp, with its module made by
+# Cython.
+name = "propcache"
+version = "0.5.4"
+license = "Apache-2.0"
+homepage = "https://github.com/aio-libs/propcache"
+backend = "setuptools"
+in_tree_backend = "pep517_backend.hooks"
+pythons = ["3.12", "3.15"]
+imports = ["propcache", "propcache.api", "propcache._helpers_c"]
+smoke = 'type("Seven", (), {"value": propcache.api.cached_property(lambda self: 7)})().value == 7'
+
+[source]
+url = "https://files.pythonhosted.org/packages/b3/9a/9fbf4e4ec0c2d7f1c32519fff782ef467859b8faa9fbc5331a96f6395d43/propcache-0.5.4.tar.gz"
+sha256 = "ff6b113f50bc066a698db5d944d2c6dc7507168dd3341e255a8892fd0715a558"
+epoch = 1789517834

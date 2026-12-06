@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# multidict, dictionaries with more than one value to a key, with its C
+# module.
+name = "multidict"
+version = "7.2.1"
+license = "Apache-2.0"
+homepage = "https://github.com/aio-libs/multidict"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["multidict", "multidict._multidict"]
+smoke = 'multidict.MultiDict([("a", 1), ("a", 2)]).getall("a") == [1, 2]'
+
+[source]
+url = "https://files.pythonhosted.org/packages/7b/6b/29ef8e752f5854dcc267ded0652c475bec99b86f255957a0d4fcad657b18/multidict-7.2.1.tar.gz"
+sha256 = "e8af3e6f1bdbc31fd762b094133b478b89988eaebc63cbe82b1d9e3bbd15cede"
+epoch = 1792874495

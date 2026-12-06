@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# httptools, Python bindings of Node's llhttp parser, which uvicorn uses: C
+# from Cython, with llhttp in its sdist.
+name = "httptools"
+version = "0.9.0"
+license = "MIT"
+homepage = "https://github.com/MagicStack/httptools"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["httptools", "httptools.parser.parser", "httptools.parser.url_parser"]
+smoke = 'httptools.parse_url(b"http://example.org:8080/a?b=1").port == 8080'
+
+[source]
+url = "https://files.pythonhosted.org/packages/3a/ec/deed52912ab7ca6c0b12859330c571c60c61d7267b341b28951fcbf13694/httptools-0.9.0.tar.gz"
+sha256 = "d484ebb7e3a3f3597b0f645fbd1b85633674ca808c1f5ba11c2caf7c66f5c8b6"
+epoch = 1791575824

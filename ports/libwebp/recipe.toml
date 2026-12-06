@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# libwebp (ADR 0915): Google's WebP image codec with its mux and demux
+# libraries, which Pillow reads and writes WebP with, as static libraries,
+# position independent, with their headers and pkg-config files in the
+# sysroot, for the wheels that link them. Nothing of it reaches an image.
+name = "libwebp"
+version = "1.6.0"
+summary = "WebP image codec library"
+license = "BSD-3-Clause"
+homepage = "https://developers.google.com/speed/webp"
+depends = ["mlibc"]
+
+[source]
+git = "https://github.com/webmproject/libwebp.git"
+commit = "4fa21912338357f89e4fd51cf2368325b59e9bd9"
+tag = "v1.6.0"

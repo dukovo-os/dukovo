@@ -1,0 +1,169 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+gRPC chooses its platform by the compiler's name for the system (GPR_LINUX
+and the like) and, in setup.py, by sys.platform, and Radix, which is
+__radix__ and "radix", with mlibc for its C library, matches none. This gives
+it a block in port_platform.h and the places that list the POSIX systems (no
+epoll, so the poll engine, and no futex; it has MSG_NOSIGNAL and IP_PKTINFO,
+which radix-posix(7) and the kernel's inet code take), gives it in setup.py the flags
+and libraries of Linux, and gives c-ares a configuration, Linux's without
+getservbyport_r, which mlibc does not have.
+
+diff --git a/include/grpc/event_engine/port.h b/include/grpc/event_engine/port.h
+--- a/include/grpc/event_engine/port.h
++++ b/include/grpc/event_engine/port.h
+@@ -20,7 +20,7 @@
+ #if defined(GPR_ANDROID) || defined(GPR_LINUX) || defined(GPR_APPLE) ||     \
+     defined(GPR_FREEBSD) || defined(GPR_OPENBSD) || defined(GPR_SOLARIS) || \
+     defined(GPR_AIX) || defined(GPR_NACL) || defined(GPR_FUCHSIA) ||        \
+-    defined(GRPC_POSIX_SOCKET) || defined(GPR_NETBSD)
++    defined(GRPC_POSIX_SOCKET) || defined(GPR_NETBSD) || defined(GPR_RADIX)
+ #define GRPC_EVENT_ENGINE_POSIX
+ #include <arpa/inet.h>
+ #include <netdb.h>
+diff --git a/include/grpc/support/port_platform.h b/include/grpc/support/port_platform.h
+--- a/include/grpc/support/port_platform.h
++++ b/include/grpc/support/port_platform.h
+@@ -248,6 +248,30 @@
+ #else /* musl libc */
+ #define GPR_MUSL_LIBC_COMPAT 1
+ #endif
++#elif defined(__radix__)
++#define GPR_PLATFORM_STRING "radix"
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++#define GPR_RADIX 1
++#define GPR_CPU_POSIX 1
++#define GPR_GCC_ATOMIC 1
++#define GPR_POSIX_LOG 1
++#define GPR_POSIX_ENV 1
++#define GPR_POSIX_TMPFILE 1
++#define GPR_POSIX_STAT 1
++#define GPR_POSIX_STRING 1
++#define GPR_POSIX_SUBPROCESS 1
++#define GPR_POSIX_SYNC 1
++#define GPR_POSIX_TIME 1
++#define GPR_HAS_PTHREAD_H 1
++#define GPR_GETPID_IN_UNISTD_H 1
++#define GPR_SUPPORT_CHANNELS_FROM_FD 1
++#ifdef _LP64
++#define GPR_ARCH_64 1
++#else /* _LP64 */
++#define GPR_ARCH_32 1
++#endif /* _LP64 */
+ #elif defined(__ASYLO__)
+ #define GPR_ARCH_64 1
+ #define GPR_CPU_POSIX 1
+diff --git a/setup.py b/setup.py
+--- a/setup.py
++++ b/setup.py
+@@ -36,6 +36,9 @@ from subprocess import PIPE
+ import sys
+ import sysconfig
+ 
++# Radix is POSIX with Linux's compilers and flags, and has sys.platform "radix".
++LINUX_LIKE = "linux" in sys.platform or sys.platform == "radix"
++
+ from setuptools import Extension
+ from setuptools.command import egg_info
+ 
+@@ -64,6 +67,8 @@ if "freebsd" in sys.platform:
+     CARES_INCLUDE += (os.path.join("third_party", "cares", "config_freebsd"),)
+ if "linux" in sys.platform:
+     CARES_INCLUDE += (os.path.join("third_party", "cares", "config_linux"),)
++if sys.platform == "radix":
++    CARES_INCLUDE += (os.path.join("third_party", "cares", "config_radix"),)
+ if "openbsd" in sys.platform:
+     CARES_INCLUDE += (os.path.join("third_party", "cares", "config_openbsd"),)
+ RE2_INCLUDE = (os.path.join("third_party", "re2"),)
+@@ -271,7 +276,7 @@ if EXTRA_ENV_COMPILE_ARGS is None:
+         # Required to build upb from protobuf 33.x
+         # https://github.com/grpc/grpc/issues/41951
+         EXTRA_ENV_COMPILE_ARGS += " /Zc:preprocessor"
+-    elif "linux" in sys.platform:
++    elif LINUX_LIKE:
+         # GCC by defaults uses C17 so only C++17 needs to be specified.
+         EXTRA_ENV_COMPILE_ARGS += " -std=c++17"
+         EXTRA_ENV_COMPILE_ARGS += (
+@@ -287,11 +292,11 @@ if EXTRA_ENV_COMPILE_ARGS is None:
+ 
+ if EXTRA_ENV_LINK_ARGS is None:
+     EXTRA_ENV_LINK_ARGS = ""
+-    if "linux" in sys.platform or "darwin" in sys.platform:
++    if LINUX_LIKE or "darwin" in sys.platform:
+         EXTRA_ENV_LINK_ARGS += " -lpthread"
+         if check_linker_need_libatomic():
+             EXTRA_ENV_LINK_ARGS += " -latomic"
+-    if "linux" in sys.platform:
++    if LINUX_LIKE:
+         EXTRA_ENV_LINK_ARGS += " -static-libgcc"
+         _version_script = os.path.join(
+             os.path.dirname(os.path.abspath(__file__)),
+@@ -383,7 +388,7 @@ EXTENSION_INCLUDE_DIRECTORIES = (
+ )
+ 
+ EXTENSION_LIBRARIES = ()
+-if "linux" in sys.platform:
++if LINUX_LIKE:
+     EXTENSION_LIBRARIES += ("rt",)
+ if not "win32" in sys.platform:
+     EXTENSION_LIBRARIES += ("m",)
+@@ -493,7 +498,7 @@ DEFINE_MACROS += (("__STDC_FORMAT_MACROS", None),)
+ 
+ LDFLAGS = tuple(EXTRA_LINK_ARGS)
+ CFLAGS = tuple(EXTRA_COMPILE_ARGS)
+-if "linux" in sys.platform or "darwin" in sys.platform:
++if LINUX_LIKE or "darwin" in sys.platform:
+     pymodinit_type = "PyObject*"
+     pymodinit = 'extern "C" __attribute__((visibility ("default"))) {}'.format(
+         pymodinit_type
+diff --git a/src/core/lib/iomgr/port.h b/src/core/lib/iomgr/port.h
+--- a/src/core/lib/iomgr/port.h
++++ b/src/core/lib/iomgr/port.h
+@@ -149,6 +149,16 @@
+ #define GRPC_POSIX_SOCKET 1
+ #define GRPC_POSIX_SOCKETUTILS 1
+ #define GRPC_POSIX_WAKEUP_FD 1
++#elif defined(GPR_RADIX)
++#define GRPC_HAVE_IFADDRS 1
++#define GRPC_HAVE_IP_PKTINFO 1
++#define GRPC_HAVE_IPV6_RECVPKTINFO 1
++#define GRPC_HAVE_MSG_NOSIGNAL 1
++#define GRPC_HAVE_UNIX_SOCKET 1
++#define GRPC_POSIX_NO_SPECIAL_WAKEUP_FD 1
++#define GRPC_POSIX_SOCKET 1
++#define GRPC_POSIX_SOCKETUTILS 1
++#define GRPC_POSIX_WAKEUP_FD 1
+ #elif defined(GPR_OPENBSD)
+ #define GRPC_HAVE_IFADDRS 1
+ #define GRPC_HAVE_IPV6_RECVPKTINFO 1
+diff --git a/src/core/util/posix/directory_reader.cc b/src/core/util/posix/directory_reader.cc
+--- a/src/core/util/posix/directory_reader.cc
++++ b/src/core/util/posix/directory_reader.cc
+@@ -25,7 +25,8 @@
+ #include "absl/strings/string_view.h"
+ 
+ #if defined(GPR_LINUX) || defined(GPR_ANDROID) || defined(GPR_FREEBSD) || \
+-    defined(GPR_APPLE) || defined(GPR_NETBSD) || defined(GPR_OPENBSD)
++    defined(GPR_APPLE) || defined(GPR_NETBSD) || defined(GPR_OPENBSD) || \
++    defined(GPR_RADIX)
+ 
+ #include <dirent.h>
+ 
+diff --git a/third_party/cares/config_radix/ares_config.h b/third_party/cares/config_radix/ares_config.h
+new file mode 100644
+--- /dev/null
++++ b/third_party/cares/config_radix/ares_config.h
+@@ -0,0 +1,10 @@
++/* SPDX-FileCopyrightText: 2026 The Dukovo contributors */
++/* SPDX-License-Identifier: MIT */
++
++/* c-ares's configuration for Radix: Linux's, without getservbyport_r, which
++ * the C library does not have. */
++#include "../config_linux/ares_config.h"
++
++#undef HAVE_GETSERVBYPORT_R
++#undef GETSERVBYPORT_R_ARGS
++#undef GETSERVBYPORT_R_BUFSIZE

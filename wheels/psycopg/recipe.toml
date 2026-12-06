@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# psycopg 3 for PostgreSQL: Python alone, which finds psycopg-c as its C
+# implementation when that is installed. Under the LGPL: the catalog
+# publishes its sdist beside the wheel (ADR 0916).
+name = "psycopg"
+version = "3.3.4"
+license = "LGPL-3.0-only"
+homepage = "https://psycopg.org/psycopg3/"
+backend = "setuptools"
+pure = true
+pythons = ["3.15"]
+imports = ["psycopg", "psycopg.pq", "psycopg.sql"]
+smoke = 'psycopg.__version__ == "3.3.4" and psycopg.pq.__impl__ in ("python", "c", "binary")'
+
+[source]
+url = "https://files.pythonhosted.org/packages/db/2f/cb91e5502ec9de1de6f1b76cfbf69531932725361168bb06963620c77e2e/psycopg-3.3.4.tar.gz"
+sha256 = "e21207764952cff81b6b8bdacad9a3939f2793367fdac2987b3aac36a651b5bc"
+epoch = 1777678315

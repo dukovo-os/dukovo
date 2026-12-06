@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# grpcio, the Python package of gRPC: the core of gRPC in C++ with its
+# bundled abseil, BoringSSL, c-ares, re2, upb and zlib, and Cython's module
+# around it.
+name = "grpcio"
+version = "1.85.1"
+# The core of gRPC and BoringSSL are Apache-2.0; the bundled c-ares and
+# utf8_range are MIT, re2, upb and address_sorting BSD-3-Clause, xxhash
+# BSD-2-Clause and zlib Zlib; and the wheel ships roots.pem, Mozilla's list of
+# roots, under MPL-2.0.
+license = "Apache-2.0 AND BSD-3-Clause AND BSD-2-Clause AND MIT AND MPL-2.0 AND Zlib"
+homepage = "https://grpc.io"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["grpc", "grpc._cython.cygrpc"]
+smoke = '(lambda futures: (lambda server: (server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler("radix", {"Echo": grpc.unary_unary_rpc_method_handler(lambda request, context: request)}),)), (lambda port: (server.start(), (lambda channel: (channel.unary_unary("/radix/Echo")(b"ping", timeout=10) == b"ping", channel.close())[0])(grpc.insecure_channel("127.0.0.1:%d" % port)), server.stop(None).wait())[1])(server.add_insecure_port("127.0.0.1:0")))[1])(grpc.server(futures.ThreadPoolExecutor(max_workers=2))))(__import__("concurrent.futures").futures)'
+
+[env]
+GRPC_PYTHON_BUILD_EXT_COMPILER_JOBS = "4"
+# The bundled BoringSSL is built from its C code alone: setup.py would add its
+# assembly for any platform that is not Windows, and Radix has not tried it.
+GRPC_BUILD_WITH_BORING_SSL_ASM = "False"
+
+[source]
+url = "https://files.pythonhosted.org/packages/f0/03/f9e805772d4d01da2a1754a5f63c58601eacaf8f1e878729217188de7d16/grpcio-1.85.1.tar.gz"
+sha256 = "5f530287d5de5f7f66089ead81de44f6787162944dab3922efa65dfdff108a1d"
+epoch = 1793376076

@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# brotlicffi, Brotli through cffi: the module is built out of line, with the
+# cffi of the build environment, from the brotli of its sdist. Open WebUI's
+# lock names it for other implementations of Python than CPython, but it
+# builds here.
+name = "brotlicffi"
+version = "1.2.1.0"
+license = "MIT"
+homepage = "https://github.com/python-hyper/brotlicffi"
+backend = "setuptools"
+abi3 = "3.12"
+imports = ["brotlicffi", "brotlicffi._brotlicffi"]
+smoke = 'brotlicffi.decompress(brotlicffi.compress(b"radix" * 100)) == b"radix" * 100'
+
+[source]
+url = "https://files.pythonhosted.org/packages/92/8b/10c6c4bac3a7d292707c9b879b8b3bb7f6c8ca5db5e6dff559bd9d59d45e/brotlicffi-1.2.1.0.tar.gz"
+sha256 = "5d0b89e959f643aab4c58c15c06e1e87b6f6605e5e88c3c1c28f5ce1c58c4e5f"
+epoch = 1792685973

@@ -16,6 +16,7 @@
 //! ([`archive::zip`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -74,6 +75,11 @@ const CHECK_CODE: &[(&str, &[u8])] = &[
     ("check", include_bytes!("wheels/check.rs")),
     ("loaded", include_bytes!("elf/loaded.rs")),
     ("archive", include_bytes!("wheels/archive.rs")),
+    // The build's own logic and the wrappers it runs the compilers through.
+    ("builder", include_bytes!("wheels.rs")),
+    ("recipes", include_bytes!("wheels/recipe.rs")),
+    ("repro", include_bytes!("repro.rs")),
+    ("rustc-wrapper", include_bytes!("rustc_wrapper.rs")),
 ];
 
 /// `ob wheels [PROJECT...]`, `ob wheels --list` and `ob wheels check
@@ -101,7 +107,8 @@ pub fn run(ctx: &Ctx, args: &mut Args) -> Result<()> {
     build_all(ctx, &words)
 }
 
-/// Every recipe in `wheels/`, by project, with its folder.
+/// Every recipe in `wheels/`, by project and version, with its folder: a
+/// recipe with `also` versions is one recipe for each of them.
 ///
 /// # Errors
 ///
@@ -121,7 +128,9 @@ pub fn recipes(ctx: &Ctx) -> Result<Vec<(Recipe, PathBuf)>> {
                 bail!("wheels/{}: links {port}, which is no port", recipe.name);
             }
         }
-        found.insert(recipe.name.clone(), (recipe, dir));
+        for version in recipe.versions() {
+            found.insert((version.name.clone(), version.version.clone()), (version, dir.clone()));
+        }
     }
     Ok(found.into_values().collect())
 }
@@ -532,7 +541,13 @@ fn line_dir(ctx: &Ctx, line: &str) -> PathBuf {
 /// beside it: the recipe, its patches, the build requirements, the policy
 /// and the code that checks and writes the wheel, the scripts of the
 /// environment and the stamps of the ports it counts on.
-fn stamp(ctx: &Ctx, recipe: &Recipe, dir: &Path, line: &str) -> Result<String> {
+fn stamp(
+    ctx: &Ctx,
+    toolchain: &Toolchain,
+    recipe: &Recipe,
+    dir: &Path,
+    line: &str,
+) -> Result<String> {
     let mut hash = Sha256::new();
     let mut feed = |label: &str, bytes: &[u8]| {
         hash.update(label.as_bytes());
@@ -541,16 +556,11 @@ fn stamp(ctx: &Ctx, recipe: &Recipe, dir: &Path, line: &str) -> Result<String> {
     };
     let read = |path: &Path| std::fs::read(path).context(|| format!("reading {}", path.display()));
     feed("recipe", &read(&dir.join("recipe.toml"))?);
-    let patches = dir.join("patches");
-    if patches.is_dir() {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&patches)
-            .context(|| format!("reading {}", patches.display()))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .collect();
-        files.sort();
-        for file in files {
-            feed("patch", &read(&file)?);
-        }
+    // The recipe holds each version's sdist, but only this one is built.
+    feed("version", recipe.version.as_bytes());
+    feed("sdist", recipe.source.sha256.as_bytes());
+    for file in patches_of(dir, &recipe.version)? {
+        feed("patch", &read(&file)?);
     }
     feed(
         "requirements",
@@ -561,6 +571,7 @@ fn stamp(ctx: &Ctx, recipe: &Recipe, dir: &Path, line: &str) -> Result<String> {
         feed(label, code);
     }
     feed("sitecustomize", SITECUSTOMIZE.as_bytes());
+    feed("toolchain", toolchain.identity().as_bytes());
     let python = Python::of(ctx, line)?;
     let mut ports = vec![python.port.clone(), "mlibc".to_string(), "llvm-runtimes".to_string()];
     ports.extend(recipe.links.iter().cloned());
@@ -573,6 +584,24 @@ fn stamp(ctx: &Ctx, recipe: &Recipe, dir: &Path, line: &str) -> Result<String> {
         feed(&port, std::fs::read_to_string(&file).unwrap_or_default().as_bytes());
     }
     Ok(format!("{:x}", hash.finalize()))
+}
+
+/// The patches that apply to one version of a project: the `.patch` files
+/// of `patches/`, and then those of `patches/<version>/` when the folder is
+/// there, which belong to that version only (a project built in more than
+/// one version, `[[also]]`, keeps each version's own patches there, as a
+/// patch of one version applied to another could take a fuzz it should not).
+fn patches_of(dir: &Path, version: &str) -> Result<Vec<PathBuf>> {
+    let patches = dir.join("patches");
+    let mut files = Vec::new();
+    if patches.is_dir() {
+        files = ports::patch_files(&patches)?;
+        let own = patches.join(version);
+        if own.is_dir() {
+            files.extend(ports::patch_files(&own)?);
+        }
+    }
+    Ok(files)
 }
 
 /// `ob wheels [PROJECT...]`: each recipe asked for, for each line of
@@ -597,7 +626,7 @@ pub fn build_all(ctx: &Ctx, projects: &[String]) -> Result<()> {
             if asked {
                 wheels.push(build_wheel(ctx, &toolchain, &policy, recipe, dir, line)?);
             } else {
-                wheels.extend(up_to_date(ctx, &policy, recipe, dir, line)?);
+                wheels.extend(up_to_date(ctx, &toolchain, &policy, recipe, dir, line)?);
             }
         }
     }
@@ -646,6 +675,7 @@ fn entry(recipe: &Recipe, line: &str, file: &str, bytes: &[u8]) -> Entry {
 /// built from what it is made of now, as its stamp says.
 fn up_to_date(
     ctx: &Ctx,
+    toolchain: &Toolchain,
     policy: &Policy,
     recipe: &Recipe,
     dir: &Path,
@@ -654,7 +684,7 @@ fn up_to_date(
     let file = wheel_file(recipe, line, policy)?;
     let output = line_dir(ctx, line).join(&file);
     let stamped = std::fs::read_to_string(line_dir(ctx, line).join(format!("{file}.stamp")));
-    if !output.is_file() || stamped.ok() != Some(stamp(ctx, recipe, dir, line)?) {
+    if !output.is_file() || stamped.ok() != Some(stamp(ctx, toolchain, recipe, dir, line)?) {
         return Ok(None);
     }
     let bytes = std::fs::read(&output).context(|| format!("reading {}", output.display()))?;
@@ -691,6 +721,40 @@ fn remove_stale(ctx: &Ctx, files: &BTreeSet<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// Fails, saying which wheels, if `./ob wheels` has not built each wheel of
+/// each recipe as the recipes and ports are now: what a test that installs
+/// them needs, and no test builds them for itself.
+///
+/// # Errors
+///
+/// If a wheel is missing or was built from something that has changed.
+pub fn require_built(ctx: &Ctx) -> Result<()> {
+    let toolchain = ports::find_toolchain(ctx)?;
+    let policy = load_policy(ctx)?;
+    let mut stale = Vec::new();
+    for (recipe, dir) in recipes(ctx)? {
+        for line in recipe.built_with() {
+            if up_to_date(ctx, &toolchain, &policy, &recipe, &dir, line)?.is_none() {
+                stale.push(format!("{} {} for Python {line}", recipe.name, recipe.version));
+            }
+        }
+    }
+    if stale.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<&str> = stale.iter().take(5).map(String::as_str).collect();
+    let more = if stale.len() > shown.len() {
+        format!(" and {} more", stale.len() - shown.len())
+    } else {
+        String::new()
+    };
+    Err(Error::new(format!(
+        "{} wheels are missing or out of date: {}{more}; run `./ob wheels`",
+        stale.len(),
+        shown.join(", ")
+    )))
+}
+
 /// One recipe built for one line of Python: the wheel in
 /// `out/wheels/<line>/`, checked.
 fn build_wheel(
@@ -703,7 +767,7 @@ fn build_wheel(
 ) -> Result<Entry> {
     let python = Python::of(ctx, line)?;
     python.check_built()?;
-    if let Some(built) = up_to_date(ctx, policy, recipe, dir, line)? {
+    if let Some(built) = up_to_date(ctx, toolchain, policy, recipe, dir, line)? {
         return Ok(built);
     }
     let abi3 = recipe.abi3.is_some();
@@ -711,7 +775,7 @@ fn build_wheel(
     let out_dir = line_dir(ctx, line);
     let output = out_dir.join(&file);
     let stamp_file = out_dir.join(format!("{file}.stamp"));
-    let stamp = stamp(ctx, recipe, dir, line)?;
+    let stamp = stamp(ctx, toolchain, recipe, dir, line)?;
     step(&format!("Building wheel {} {} for Python {line}", recipe.name, recipe.version));
     check_toolchain(ctx, recipe)?;
     let env = ensure_env(ctx, &python)?;
@@ -735,12 +799,15 @@ fn build_wheel(
             .arg(&src)
             .args(["--strip-components=1", "--no-same-owner"]),
     )?;
+    // The backend is the build's: the recipe's patches may name another than
+    // the sdist's (tiktoken's setuptools-rust, which the build has not, for
+    // maturin).
+    ports::apply_patch_files(ctx, &patches_of(dir, &recipe.version)?, &src)?;
     check_backend(&src, recipe)?;
-    ports::apply_patches(ctx, dir, &src)?;
     let dist = work.join("dist");
     process::create_dir(&dist)?;
     if recipe.backend == Backend::Maturin {
-        fetch_crates(ctx, toolchain, &src)?;
+        fetch_crates(ctx, toolchain, &src.join(&recipe.crates))?;
     }
     let mut cmd = Command::new(env.join("bin/python"));
     cmd.args(["-m", "build", "--wheel", "--no-isolation", "--skip-dependency-check", "--outdir"])
@@ -849,7 +916,11 @@ fn finish(
             problems.join("\n  ")
         )))
     };
+    if abi3.is_some() {
+        retag(&mut members, &name)?;
+    }
     refuse(inspect(&members, &name, policy, &exports))?;
+    add_licenses_of_linked(ctx, recipe, &mut members)?;
     // What a package wrote of where it was built into its own files (numpy
     // writes its compilers and flags into `__config__.py`) is the same
     // wherever the checkout is.
@@ -887,6 +958,116 @@ fn finish(
     }
     refuse(inspect(&again, &name, policy, &exports))?;
     Ok(wheel)
+}
+
+/// The license and notice files of each port the recipe links, put into the
+/// wheel as `<dist-info>/licenses/<port>/<file>`: the wheel holds that
+/// code, and a wheel carries the licenses of what it holds (the port's own
+/// license expression is in the SBOM, `wheels.spdx`).
+fn add_licenses_of_linked(ctx: &Ctx, recipe: &Recipe, members: &mut Vec<Member>) -> Result<()> {
+    if recipe.links.is_empty() {
+        return Ok(());
+    }
+    let info = dist_info(members).map_err(Error::new)?;
+    let all = ports::recipes(ctx)?;
+    for port in &recipe.links {
+        let (linked, dir) =
+            all.iter().find(|(candidate, _)| &candidate.name == port).ok_or_else(|| {
+                Error::new(format!("{}: it links port {port}, which there is none of", recipe.name))
+            })?;
+        let source = ports::fetch_source(ctx, linked)?.ok_or_else(|| {
+            Error::new(format!(
+                "{}: port {port} has no source to take its license from",
+                recipe.name
+            ))
+        })?;
+        let notices = crate::licenses::port_notices(linked, &source, dir);
+        if notices.is_empty() {
+            return Err(Error::new(format!(
+                "port {port} has no license file to put in {}",
+                recipe.name
+            )));
+        }
+        for (file, name) in notices.iter().zip(crate::licenses::notice_names(&notices)) {
+            let bytes = std::fs::read(file).context(|| format!("reading {}", file.display()))?;
+            members.push(Member {
+                path: format!("{info}/licenses/{port}/{name}"),
+                bytes,
+                mode: 0o644,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Makes an `abi3` wheel say the tag it is named for. A package in Rust names
+/// the oldest Python its crate supports (`cp310-abi3`, from PyO3's
+/// `abi3-py310`), and Dukovo has the lines of its ports only: the wheel is
+/// the stable ABI of the line that built it, as its recipe says (`abi3 =
+/// "3.12"`), and its file and its `WHEEL` agree on that.
+///
+/// Only that tag is rewritten: every `Tag:` line must be `cp3N-abi3-` and
+/// the platform of the name, with N no newer than the line, and the wheel
+/// must hold no module built for one version (`.cpython-312-`), which the
+/// stable ABI does not allow. A build that is not the stable ABI is refused
+/// here and not labeled as it.
+fn retag(members: &mut [Member], name: &WheelName) -> Result<()> {
+    let line = name.line().map_err(Error::new)?;
+    let minor: u32 = line
+        .trim_start_matches("3.")
+        .parse()
+        .map_err(|_| Error::new(format!("`{}` has no minor version", name.python)))?;
+    if let Some(module) = members.iter().find(|m| m.path.contains(".cpython-3")) {
+        return Err(Error::new(format!(
+            "{} is an abi3 wheel, yet it holds {}, built for one version of Python",
+            name.distribution, module.path
+        )));
+    }
+    let info = dist_info(members).map_err(Error::new)?;
+    let path = format!("{info}/WHEEL");
+    let wanted = format!("Tag: {}-{}-{}", name.python, name.abi, name.platform);
+    let member = members
+        .iter_mut()
+        .find(|member| member.path == path)
+        .ok_or_else(|| Error::new(format!("the wheel built has no {path}")))?;
+    let text = String::from_utf8_lossy(&member.bytes).into_owned();
+    let mut changed = String::with_capacity(text.len());
+    let mut tags = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some(tag) = line.strip_prefix("Tag: ") {
+            let tag = tag.trim_end();
+            if !abi3_tag_of_no_newer_line(tag, &name.platform, minor) {
+                return Err(Error::new(format!(
+                    "{} is built as `{tag}`, not for the stable ABI of {} (cp3N-abi3-{}, N up to {minor})",
+                    name.distribution, name.python, name.platform
+                )));
+            }
+            let end = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
+            changed.push_str(&wanted);
+            changed.push_str(end);
+            tags += 1;
+        } else {
+            changed.push_str(line);
+        }
+    }
+    if tags == 0 {
+        return Err(Error::new(format!("{path} has no Tag")));
+    }
+    member.bytes = changed.into_bytes();
+    Ok(())
+}
+
+/// Whether `tag` is `cp3N-abi3-<platform>` for an N of `minor` or older.
+fn abi3_tag_of_no_newer_line(tag: &str, platform: &str, minor: u32) -> bool {
+    let parts: Vec<&str> = tag.split('-').collect();
+    let [python, "abi3", tag_platform] = parts.as_slice() else {
+        return false;
+    };
+    *tag_platform == platform
+        && python
+            .strip_prefix("cp3")
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| n <= minor)
 }
 
 /// The files of a wheel with their `RECORD` made again, in order, and
@@ -943,13 +1124,13 @@ fn fetch_sdist(ctx: &Ctx, recipe: &Recipe) -> Result<PathBuf> {
 }
 
 /// The backend `pyproject.toml` of the unpacked sdist names must be the
-/// recipe's (a project without one is setuptools').
+/// recipe's (a project without one is setuptools'), and one the sdist keeps
+/// in its own tree must be the one the recipe names (`in_tree_backend`).
 fn check_backend(src: &Path, recipe: &Recipe) -> Result<()> {
     let file = src.join("pyproject.toml");
     let named = match std::fs::read_to_string(&file) {
-        Ok(text) => {
-            backend_of(&text).map_err(|err| Error::new(format!("{}: {err}", file.display())))?
-        }
+        Ok(text) => backend_of(&text, recipe.in_tree_backend.as_deref())
+            .map_err(|err| Error::new(format!("{}: {err}", file.display())))?,
         Err(_) => Some(Backend::Setuptools),
     };
     if named == Some(recipe.backend) {
@@ -963,19 +1144,27 @@ fn check_backend(src: &Path, recipe: &Recipe) -> Result<()> {
 }
 
 /// The backend of a `pyproject.toml`, if it names one that is known: a
-/// file with no `build-backend` is setuptools'.
+/// file with no `build-backend` is setuptools', and so is the one the
+/// recipe names as the sdist's own (`in_tree`), if `backend-path` says the
+/// sdist keeps it.
 ///
 /// # Errors
 ///
 /// If the text is not TOML.
-pub fn backend_of(text: &str) -> std::result::Result<Option<Backend>, String> {
+pub fn backend_of(
+    text: &str,
+    in_tree: Option<&str>,
+) -> std::result::Result<Option<Backend>, String> {
     let table: toml::Table = toml::from_str(text).map_err(|err| err.to_string())?;
-    let named = table
-        .get("build-system")
-        .and_then(|system| system.get("build-backend"))
-        .and_then(toml::Value::as_str);
+    let system = table.get("build-system");
+    let named = system.and_then(|system| system.get("build-backend")).and_then(toml::Value::as_str);
+    let kept = system
+        .and_then(|system| system.get("backend-path"))
+        .and_then(toml::Value::as_array)
+        .is_some_and(|paths| !paths.is_empty());
     Ok(match named {
         None => Some(Backend::Setuptools),
+        Some(name) if kept && in_tree == Some(name) => Some(Backend::Setuptools),
         Some(name) => Backend::named(name),
     })
 }
@@ -1077,6 +1266,30 @@ struct Build<'a> {
     env: &'a Path,
     recipe: &'a Recipe,
     work: &'a Path,
+}
+
+/// The folder of a port's headers (`include`) and static libraries
+/// (`libraries`) that a recipe links: the port's `for-bundles` folder when
+/// it keeps one (openssl does, as its static libraries are not in the
+/// sysroot), else the sysroot's `system` folder, where the ports install
+/// theirs.
+///
+/// # Errors
+///
+/// If the port has built neither, which says what to build.
+fn linked_dir(ctx: &Ctx, port: &str) -> Result<PathBuf> {
+    let kept = ports::info_dir(ctx, port).join("for-bundles");
+    if kept.join("include").is_dir() {
+        return Ok(kept);
+    }
+    let sysroot = ctx.out.join("sysroot/system");
+    if sysroot.join("libraries").is_dir() && sysroot.join("include").is_dir() {
+        return Ok(sysroot);
+    }
+    Err(Error::new(format!(
+        "port {port} has installed no headers and libraries for a wheel to link; \
+         run `./ob ports {port}`"
+    )))
 }
 
 /// The folder of `libc++.so`, the link that a dynamic C++ link of the
@@ -1193,8 +1406,24 @@ impl Build<'_> {
         // What the compilers write down of where they ran, as the wrappers
         // do for the checkout; and the C++ runtime a dynamic link takes.
         let maps = c_maps(ctx, self.work).join(" ");
-        let cflags = format!("-I{} {maps}", headers.display());
-        let ldflags = format!("-L{}", libcxx_dir(ctx).display());
+        let mut cflags = format!("-I{} {maps}", headers.display());
+        let mut ldflags = format!("-L{}", libcxx_dir(ctx).display());
+        // The headers and static libraries of the ports it links.
+        let mut seen = Vec::new();
+        for port in &recipe.links {
+            let linked = linked_dir(ctx, port)?;
+            if !seen.contains(&linked) {
+                cflags += &format!(" -I{}", linked.join("include").display());
+                ldflags += &format!(" -L{}", linked.join("libraries").display());
+                seen.push(linked);
+            }
+        }
+        // A module that holds a port's static library keeps its symbols to
+        // itself: a second module that links the same library, or a program
+        // that loads it, would otherwise meet the first one's copy.
+        if !recipe.links.is_empty() {
+            ldflags += " -Wl,--exclude-libs,ALL";
+        }
         cmd.env_clear()
             .env(
                 "PATH",
@@ -1243,8 +1472,9 @@ impl Build<'_> {
     }
 
     /// What the backend adds: for maturin, the Rust toolchain and the
-    /// Python PyO3 builds for; for meson-python, the cross file. Settings
-    /// of the recipe follow.
+    /// Python PyO3 builds for; for meson-python, the cross file; for
+    /// scikit-build-core, the toolchain file of CMake. Settings of the
+    /// recipe follow.
     fn backend(&self, cmd: &mut Command) -> Result<()> {
         match self.recipe.backend {
             Backend::Maturin => self.rust_environment(cmd)?,
@@ -1252,6 +1482,11 @@ impl Build<'_> {
                 let file = self.work.join("meson-cross.ini");
                 ports::write_file(&file, &self.meson_cross())?;
                 cmd.arg(format!("-Csetup-args=--cross-file={}", file.display()));
+            }
+            // CMake builds for Radix with the toolchain's file, which makes
+            // the compilers and the sysroot its own.
+            Backend::ScikitBuildCore => {
+                cmd.env("CMAKE_TOOLCHAIN_FILE", self.toolchain.cmake_toolchain_file());
             }
             _ => {}
         }
@@ -1285,6 +1520,7 @@ impl Build<'_> {
             .env("PYO3_CROSS_LIB_DIR", self.env.join("target"))
             .env("PYO3_CROSS_PYTHON_VERSION", &self.python.line)
             .env("MATURIN_NO_INSTALL_RUST", "1")
+            .envs(self.openssl()?)
             .env("MATURIN_PEP517_ARGS", format!("--offline --target {RUST_TARGET}"))
             .env("CARGO_ENCODED_RUSTFLAGS", rust_maps(ctx, self.work).join("\x1f"));
         // Cargo's crates have the identities they would have anywhere.
@@ -1295,6 +1531,21 @@ impl Build<'_> {
                 .collect();
         crate::rustc_wrapper::configure_with(ctx, cmd, &folders);
         Ok(())
+    }
+
+    /// What the openssl crates need to link the openssl port's static
+    /// libraries (`OPENSSL_STATIC` and the folders), if the recipe links it.
+    fn openssl(&self) -> Result<Vec<(&'static str, OsString)>> {
+        if !self.recipe.links.iter().any(|port| port == "openssl") {
+            return Ok(Vec::new());
+        }
+        let dir = linked_dir(self.ctx, "openssl")?;
+        Ok(vec![
+            ("OPENSSL_STATIC", "1".into()),
+            ("OPENSSL_DIR", dir.clone().into()),
+            ("OPENSSL_INCLUDE_DIR", dir.join("include").into()),
+            ("OPENSSL_LIB_DIR", dir.join("libraries").into()),
+        ])
     }
 
     /// Meson's cross file for Radix: the toolchain's compilers and tools,
@@ -1387,12 +1638,21 @@ fn fetch_crates(ctx: &Ctx, toolchain: &Toolchain, src: &Path) -> Result<()> {
         cmd
     };
     // One at a time: moving a crate may move what it depends on too.
+    let mut tried: Vec<(String, String)> = Vec::new();
     for _ in 0..patched.len() * 4 {
         let lock = std::fs::read_to_string(&file).map_err(|_| {
             Error::new("a package in Rust ships its Cargo.lock in its sdist, and this one has none")
         })?;
         let moves = crates_to_move(&lock, &patched).map_err(Error::new)?;
         let Some((name, from, to)) = moves.into_iter().next() else { break };
+        if tried.contains(&(name.clone(), from.clone())) {
+            return Err(Error::new(format!(
+                "Cargo.lock still names {name} {from} after it was moved to {to}: the sdist \
+                 gets its crates from a source of its own (a vendored folder), which a patch of \
+                 the recipe should take away"
+            )));
+        }
+        tried.push((name.clone(), from.clone()));
         step(&format!(
             "Moving Cargo.lock from {name} {from} to {to}, which the ports patch for Radix"
         ));
@@ -1469,11 +1729,44 @@ fn crates_to_move(
 fn spdx(ctx: &Ctx, entries: &[Entry], epoch: u64) -> Result<String> {
     let ports_by_name: BTreeMap<String, ports::Recipe> =
         ports::recipes(ctx)?.into_iter().map(|(recipe, _)| (recipe.name.clone(), recipe)).collect();
-    Ok(render_spdx(entries, &ports_by_name, epoch))
+    // The licenses that are no SPDX license (`LicenseRef-`) have their text
+    // from the recipe of the wheel that names them.
+    let mut texts = BTreeMap::new();
+    for (recipe, _) in recipes(ctx)? {
+        for id in license_refs(&recipe.license) {
+            let text = recipe.license_texts.get(&id).ok_or_else(|| {
+                Error::new(format!("wheels/{}: license_texts has no text for {id}", recipe.name))
+            })?;
+            texts.insert(id, text.clone());
+        }
+    }
+    // A port's own, which its notices carry.
+    for port in entries.iter().flat_map(|entry| &entry.links) {
+        for id in ports_by_name.get(port).iter().flat_map(|r| license_refs(&r.license)) {
+            texts.entry(id).or_insert_with(|| {
+                format!("The text is in the notices of port {port}, which the wheel links.")
+            });
+        }
+    }
+    Ok(render_spdx(entries, &ports_by_name, &texts, epoch))
+}
+
+/// The `LicenseRef-` identifiers of a license expression.
+fn license_refs(expression: &str) -> Vec<String> {
+    expression
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+        .filter(|word| word.starts_with("LicenseRef-"))
+        .map(str::to_string)
+        .collect()
 }
 
 /// [`spdx`], for the facts it needs.
-fn render_spdx(entries: &[Entry], ports: &BTreeMap<String, ports::Recipe>, epoch: u64) -> String {
+fn render_spdx(
+    entries: &[Entry],
+    ports: &BTreeMap<String, ports::Recipe>,
+    texts: &BTreeMap<String, String>,
+    epoch: u64,
+) -> String {
     let id = |text: &str| -> String {
         text.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' }).collect()
     };
@@ -1550,6 +1843,12 @@ fn render_spdx(entries: &[Entry], ports: &BTreeMap<String, ports::Recipe>, epoch
         }
         let _ = writeln!(o, "PackageCopyrightText: NOASSERTION");
         let _ = writeln!(o, "PackageComment: <text>A port of Dukovo, linked statically.</text>");
+    }
+    for (license, text) in texts {
+        let _ = writeln!(o);
+        let _ = writeln!(o, "LicenseID: {license}");
+        let _ = writeln!(o, "LicenseName: {license}");
+        let _ = writeln!(o, "ExtractedText: <text>{}</text>", text.trim());
     }
     out
 }
@@ -1714,7 +2013,10 @@ mod tests {
     #[test]
     fn the_stamp_holds_the_code_of_the_check() {
         let labels: Vec<&str> = CHECK_CODE.iter().map(|(label, _)| *label).collect();
-        assert_eq!(labels, ["check", "loaded", "archive"]);
+        assert_eq!(
+            labels,
+            ["check", "loaded", "archive", "builder", "recipes", "repro", "rustc-wrapper"]
+        );
         assert!(CHECK_CODE.iter().all(|(_, code)| code.starts_with(b"// SPDX-FileCopyrightText")));
     }
 
@@ -1809,6 +2111,60 @@ mod tests {
     }
 
     #[test]
+    fn an_abi3_wheel_says_the_tag_it_is_named_for() {
+        let platform = "dukovo_1_0_x86_64";
+        let name = WheelName::parse("bcrypt-5.0.0-cp312-abi3-dukovo_1_0_x86_64.whl").unwrap();
+        let wheel =
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: cp310-abi3-dukovo_1_0_x86_64\n";
+        let mut members = vec![
+            member("bcrypt/__init__.py", b""),
+            member("bcrypt-5.0.0.dist-info/WHEEL", wheel.as_bytes()),
+        ];
+        // maturin's tag is its crate's oldest Python, which is not the name's.
+        assert!(!tag_problems(&name, wheel, platform).is_empty());
+        retag(&mut members, &name).unwrap();
+        let text = String::from_utf8(members[1].bytes.clone()).unwrap();
+        assert_eq!(
+            text,
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: cp312-abi3-dukovo_1_0_x86_64\n"
+        );
+        assert!(tag_problems(&name, &text, platform).is_empty());
+        assert_eq!(members[0].bytes, b"");
+        // A wheel with no WHEEL file is not retagged.
+        let mut none = vec![member("bcrypt-5.0.0.dist-info/METADATA", b"")];
+        assert!(retag(&mut none, &name).is_err());
+    }
+
+    #[test]
+    fn only_the_stable_abi_of_the_line_or_an_older_one_is_retagged() {
+        let name = WheelName::parse("bcrypt-5.0.0-cp312-abi3-dukovo_1_0_x86_64.whl").unwrap();
+        let with = |tag: &str| {
+            vec![member(
+                "bcrypt-5.0.0.dist-info/WHEEL",
+                format!("Wheel-Version: 1.0\nTag: {tag}\n").as_bytes(),
+            )]
+        };
+        for tag in ["cp312-abi3-dukovo_1_0_x86_64", "cp39-abi3-dukovo_1_0_x86_64"] {
+            assert!(retag(&mut with(tag), &name).is_ok(), "{tag}");
+        }
+        for tag in [
+            "cp312-cp312-dukovo_1_0_x86_64",
+            "cp313-abi3-dukovo_1_0_x86_64",
+            "cp310-abi3-linux_x86_64",
+            "py3-none-any",
+        ] {
+            assert!(retag(&mut with(tag), &name).is_err(), "{tag}");
+        }
+        // A module built for one version is no stable ABI.
+        let mut one = with("cp310-abi3-dukovo_1_0_x86_64");
+        one.push(member("bcrypt/_b.cpython-312-x86_64-radix.so", b""));
+        assert!(retag(&mut one, &name).unwrap_err().to_string().contains("one version"));
+        // No Tag at all is refused.
+        let mut none = vec![member("bcrypt-5.0.0.dist-info/WHEEL", b"Wheel-Version: 1.0\n")];
+        assert!(retag(&mut none, &name).is_err());
+    }
+
+    #[test]
     fn a_wheel_for_another_system_or_a_pure_one_is_refused() {
         let wheel = "Root-Is-Purelib: false\nTag: cp312-cp312-linux_x86_64\n";
         let name = WheelName::parse("m-1-cp312-cp312-linux_x86_64.whl").unwrap();
@@ -1853,14 +2209,32 @@ mod tests {
     #[test]
     fn the_backend_is_read_from_pyproject() {
         let text = "[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n";
-        assert_eq!(backend_of(text).unwrap(), Some(Backend::Setuptools));
-        assert_eq!(backend_of("[project]\nname = \"x\"\n").unwrap(), Some(Backend::Setuptools));
+        assert_eq!(backend_of(text, None).unwrap(), Some(Backend::Setuptools));
         assert_eq!(
-            backend_of("[build-system]\nbuild-backend = \"mesonpy\"\n").unwrap(),
+            backend_of("[project]\nname = \"x\"\n", None).unwrap(),
+            Some(Backend::Setuptools)
+        );
+        assert_eq!(
+            backend_of("[build-system]\nbuild-backend = \"mesonpy\"\n", None).unwrap(),
             Some(Backend::MesonPython)
         );
-        assert_eq!(backend_of("[build-system]\nbuild-backend = \"pdm.backend\"\n").unwrap(), None);
-        assert!(backend_of("not toml [").is_err());
+        assert_eq!(
+            backend_of("[build-system]\nbuild-backend = \"pdm.backend\"\n", None).unwrap(),
+            None
+        );
+        assert!(backend_of("not toml [", None).is_err());
+    }
+
+    #[test]
+    fn a_backend_of_the_sdists_own_is_setuptools_only_when_the_recipe_names_it() {
+        let own = "[build-system]\nbuild-backend = \"backend\"\nbackend-path = [\"b\"]\n";
+        assert_eq!(backend_of(own, Some("backend")).unwrap(), Some(Backend::Setuptools));
+        // Not named by the recipe: not a backend that was looked at.
+        assert_eq!(backend_of(own, None).unwrap(), None);
+        assert_eq!(backend_of(own, Some("other")).unwrap(), None);
+        // The name without a `backend-path` is a module of some other package.
+        let none = "[build-system]\nbuild-backend = \"backend\"\n";
+        assert_eq!(backend_of(none, Some("backend")).unwrap(), None);
     }
 
     fn entry(project: &str, links: &[&str]) -> Entry {
@@ -1888,6 +2262,7 @@ mod tests {
         let text = render_spdx(
             &[entry("cffi", &["libffi"]), entry("markupsafe", &[])],
             &BTreeMap::new(),
+            &BTreeMap::new(),
             1_790_982_442,
         );
         assert!(text.starts_with("SPDXVersion: SPDX-2.3\n"));
@@ -1900,9 +2275,22 @@ mod tests {
             render_spdx(
                 &[entry("cffi", &["libffi"]), entry("markupsafe", &[])],
                 &BTreeMap::new(),
+                &BTreeMap::new(),
                 1_790_982_442
             )
         );
+    }
+
+    #[test]
+    fn a_license_that_is_no_spdx_license_has_its_text_in_the_sbom() {
+        assert_eq!(
+            license_refs("LGPL-3.0-or-later AND (MIT OR LicenseRef-a.b-c) AND LicenseRef-d"),
+            ["LicenseRef-a.b-c", "LicenseRef-d"]
+        );
+        let texts = BTreeMap::from([("LicenseRef-x".to_string(), " Its text.\n".to_string())]);
+        let text = render_spdx(&[entry("m", &[])], &BTreeMap::new(), &texts, 0);
+        assert!(text.contains("LicenseID: LicenseRef-x\n"));
+        assert!(text.contains("ExtractedText: <text>Its text.</text>\n"));
     }
 
     #[test]
@@ -1921,21 +2309,34 @@ mod tests {
         for entry in std::fs::read_dir(&folder).unwrap() {
             let dir = entry.unwrap().path();
             if dir.join("recipe.toml").is_file() {
-                let recipe = Recipe::read(&dir).unwrap();
+                let whole = Recipe::read(&dir).unwrap();
                 found += 1;
-                for line in recipe.built_with() {
-                    let requirements = folder.join(format!("build-requirements-{line}.txt"));
-                    let text = std::fs::read_to_string(&requirements).unwrap();
-                    // Each requirement is pinned and hashed.
-                    for chunk in text.split("\n\n").filter(|c| !c.trim_start().starts_with('#')) {
+                // Each version of a project is a wheel of its own.
+                let files: BTreeSet<String> = whole
+                    .versions()
+                    .iter()
+                    .map(|one| recipe::wheel_file(&one.name, &one.version, "t"))
+                    .collect();
+                assert_eq!(files.len(), whole.versions().len(), "{}", whole.name);
+                for recipe in whole.versions() {
+                    for line in recipe.built_with() {
+                        let requirements = folder.join(format!("build-requirements-{line}.txt"));
+                        let text = std::fs::read_to_string(&requirements).unwrap();
+                        // Each requirement is pinned and hashed.
+                        for chunk in text.split("\n\n").filter(|c| !c.trim_start().starts_with('#'))
+                        {
+                            assert!(
+                                chunk.contains("==") && chunk.contains("--hash=sha256:"),
+                                "{chunk}"
+                            );
+                        }
+                    }
+                    for port in &recipe.links {
                         assert!(
-                            chunk.contains("==") && chunk.contains("--hash=sha256:"),
-                            "{chunk}"
+                            root.join("ports").join(port).join("recipe.toml").is_file(),
+                            "{port}"
                         );
                     }
-                }
-                for port in &recipe.links {
-                    assert!(root.join("ports").join(port).join("recipe.toml").is_file(), "{port}");
                 }
             }
         }

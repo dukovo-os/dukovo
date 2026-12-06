@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# psutil, the processes and the system's state as Python objects, with a
+# Radix backend that reads /processes (radix-proc(5)): the patch adds
+# psutil/_psradix.py and a small C module, psutil/_psutil_radix.c, for what
+# /processes does not give (the interface addresses, the users, the nice
+# calls), as ADR 0918 says; the same version as Open WebUI's lock.
+name = "psutil"
+version = "7.2.2"
+license = "BSD-3-Clause"
+homepage = "https://github.com/giampaolo/psutil"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["psutil", "psutil._psutil_radix", "psutil._psradix"]
+# This process is there, with memory, and the machine has memory, CPU times
+# and processes.
+smoke = "psutil.Process().memory_info().rss > 0 and psutil.Process().is_running() and psutil.virtual_memory().total > 0 and psutil.cpu_times().user >= 0 and psutil.pid_exists(__import__('os').getpid()) and __import__('os').getpid() in psutil.pids() and any(p.info['name'] and p.info['memory_info'] for p in psutil.process_iter(['name', 'memory_info']))"
+
+[source]
+url = "https://files.pythonhosted.org/packages/aa/c6/d1ddf4abb55e93cebc4f2ed8b5d6dbad109ecb8d63748dd2b20ab5e57ebe/psutil-7.2.2.tar.gz"
+sha256 = "0746f5f8d406af344fd547f1c8daa5f5c33dbc293bb8d6a16d80b4bb88f59372"
+epoch = 1769624094

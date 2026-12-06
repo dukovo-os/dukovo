@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# cryptography, the Python Cryptographic Authority's library, with its core
+# in Rust over PyO3 and OpenSSL: a shared library for the stable ABI that
+# maturin builds once, with the oldest line (ADRs 0914 and 0915), at the
+# version of Open WebUI's lock. It links the openssl port's static libraries
+# (OpenSSL 3.5, with no legacy provider), so that the wheel needs only
+# libc.so. It imports cffi, whose recipe is beside it.
+name = "cryptography"
+version = "48.0.1"
+license = "Apache-2.0 OR BSD-3-Clause"
+homepage = "https://github.com/pyca/cryptography"
+backend = "maturin"
+abi3 = "3.12"
+links = ["openssl"]
+imports = [
+    "cryptography",
+    "cryptography.hazmat.bindings._rust",
+    "cryptography.hazmat.primitives.hashes",
+    "cryptography.hazmat.primitives.asymmetric.rsa",
+    "cryptography.hazmat.primitives.asymmetric.padding",
+    "cryptography.hazmat.primitives.ciphers.aead",
+    "cryptography.x509",
+]
+# SHA-256 of "abc", an AES-GCM round trip, and a fresh RSA key that signs
+# and verifies: OpenSSL's code that the wheel carries.
+smoke = """(lambda h, rsa, pad, aead: (lambda d: d.update(b'abc') or d.finalize().hex() == 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')(h.Hash(h.SHA256())) and aead.AESGCM(bytes(16)).decrypt(bytes(12), aead.AESGCM(bytes(16)).encrypt(bytes(12), b'radix', None), None) == b'radix' and (lambda k: k.public_key().verify(k.sign(b'm', pad.PKCS1v15(), h.SHA256()), b'm', pad.PKCS1v15(), h.SHA256()) is None)(rsa.generate_private_key(65537, 1024)))(cryptography.hazmat.primitives.hashes, cryptography.hazmat.primitives.asymmetric.rsa, cryptography.hazmat.primitives.asymmetric.padding, cryptography.hazmat.primitives.ciphers.aead)"""
+
+[env]
+CRYPTOGRAPHY_OPENSSL_NO_LEGACY = "1"
+
+[source]
+url = "https://files.pythonhosted.org/packages/12/45/870e7f4bef50e5f53b9f51d4428aee5290eedf58ba443f16b1ebb7ab8e66/cryptography-48.0.1.tar.gz"
+sha256 = "266f4ee051abb2f725b74ef8072b521ce1feacf685a3364fa6a6b45548db791a"
+epoch = 1781044351

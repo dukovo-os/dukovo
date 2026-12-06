@@ -1331,6 +1331,16 @@ pub fn find_toolchain(ctx: &Ctx) -> Result<Toolchain> {
 }
 
 impl Toolchain {
+    /// The versions of the compiler and the other tools, as text: what a
+    /// build that depends on the toolchain is stamped with.
+    pub fn identity(&self) -> String {
+        let mut text = self.version.clone();
+        for (tool, version) in &self.tool_versions {
+            text.push_str(&format!("\n{tool}: {version}"));
+        }
+        text
+    }
+
     /// A toolchain of nothing but its folder, for tests of what reads no
     /// program of it.
     #[cfg(test)]
@@ -2082,6 +2092,23 @@ pub fn rust_channel(ctx: &Ctx) -> Result<String> {
         .ok_or_else(|| Error::new(format!("{} names no channel", ctx.display(&pin))))
 }
 
+/// The source of `recipe` as fetched, fetching it if it is not there: none
+/// for a port that has no source of its own.
+pub fn fetch_source(ctx: &Ctx, recipe: &Recipe) -> Result<Option<PathBuf>> {
+    let source = &recipe.source;
+    Ok(if source.rust_src {
+        Some(rust_src(ctx)?.0)
+    } else if !source.url.is_empty() {
+        Some(fetch_archive(ctx, &recipe.name, source)?)
+    } else if source.is_image() {
+        Some(fetch_image(ctx, &recipe.name, source)?)
+    } else if !source.git.is_empty() {
+        Some(fetch(ctx, &recipe.name, &source.git, &source.commit, &source.paths)?)
+    } else {
+        None
+    })
+}
+
 /// Builds every port that changed, in order, and returns them all.
 pub fn build_all(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
     build_ports(ctx, rebuild, false)
@@ -2117,18 +2144,7 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
     uninstall_gone(ctx, &recipes, &mut lists)?;
     let mut ports = Vec::new();
     for (recipe, dir) in recipes {
-        let source = &recipe.source;
-        let source = if source.rust_src {
-            Some(rust_src(ctx)?.0)
-        } else if !source.url.is_empty() {
-            Some(fetch_archive(ctx, &recipe.name, source)?)
-        } else if source.is_image() {
-            Some(fetch_image(ctx, &recipe.name, source)?)
-        } else if !source.git.is_empty() {
-            Some(fetch(ctx, &recipe.name, &source.git, &source.commit, &source.paths)?)
-        } else {
-            None
-        };
+        let source = fetch_source(ctx, &recipe)?;
         let mut extras = Vec::new();
         for extra in &recipe.extra {
             let name = extra.path.rsplit('/').next().unwrap_or(&extra.path);
@@ -3492,20 +3508,28 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
 pub fn apply_patches(ctx: &Ctx, dir: &Path, src: &Path) -> Result<()> {
     let patches = dir.join("patches");
     if patches.is_dir() {
-        let mut list: Vec<PathBuf> = std::fs::read_dir(&patches)
-            .context(|| format!("reading {}", patches.display()))?
-            .filter_map(|entry| entry.ok().map(|e| e.path()))
-            .filter(|path| path.extension().is_some_and(|e| e == "patch"))
-            .collect();
-        list.sort();
-        for patch in list {
-            let mut cmd = Command::new("patch");
-            cmd.args(["-p1", "--batch", "--forward", "--quiet", "-d"])
-                .arg(src)
-                .arg("-i")
-                .arg(&patch);
-            process::run(ctx, &mut cmd)?;
-        }
+        apply_patch_files(ctx, &patch_files(&patches)?, src)?;
+    }
+    Ok(())
+}
+
+/// The `.patch` files directly in `folder`, in name order.
+pub fn patch_files(folder: &Path) -> Result<Vec<PathBuf>> {
+    let mut list: Vec<PathBuf> = std::fs::read_dir(folder)
+        .context(|| format!("reading {}", folder.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "patch"))
+        .collect();
+    list.sort();
+    Ok(list)
+}
+
+/// Applies each of `files` to the source `src`, in the order given.
+pub fn apply_patch_files(ctx: &Ctx, files: &[PathBuf], src: &Path) -> Result<()> {
+    for patch in files {
+        let mut cmd = Command::new("patch");
+        cmd.args(["-p1", "--batch", "--forward", "--quiet", "-d"]).arg(src).arg("-i").arg(patch);
+        process::run(ctx, &mut cmd)?;
     }
     Ok(())
 }

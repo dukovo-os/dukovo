@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# hiredis, a fast reader of Redis's protocol: C that builds the hiredis
+# library of its sdist into its module.
+name = "hiredis"
+version = "3.4.2"
+license = "BSD-3-Clause AND MIT"
+homepage = "https://github.com/redis/hiredis-py"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["hiredis", "hiredis.hiredis"]
+smoke = 'hiredis.Reader().feed(b"+OK\r\n") is None and (lambda r: (r.feed(b"$5\r\nradix\r\n"), r.gets() == b"radix")[1])(hiredis.Reader())'
+
+[source]
+url = "https://files.pythonhosted.org/packages/38/da/41b341ebed1eb6f1074112936af98bb52880724737887ae9bade9d7ce107/hiredis-3.4.2.tar.gz"
+sha256 = "9a566dc70e9dd84be3550babc56a8e109bb65cafcac635aea027fa425196a7d7"
+epoch = 1790080760

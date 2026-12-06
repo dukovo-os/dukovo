@@ -1,0 +1,114 @@
+SPDX-FileCopyrightText: rep-nop <repnop@outlook.com>
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+mac_address reads the MAC addresses of Radix's interfaces from
+/kernel/class/net/<name>/address (radix-sysfs(5)). On Linux it takes them
+from getifaddrs, whose list on Radix has no link addresses. uuid-utils asks
+for one for its version 1 and 6 UUIDs.
+
+--- a/mac_address-1.1.8/src/lib.rs
++++ b/mac_address-1.1.8/src/lib.rs
+@@ -10,6 +10,10 @@
+ #[path = "windows.rs"]
+ mod os;
+ 
++#[cfg(target_os = "radix")]
++#[path = "radix.rs"]
++mod os;
++
+ #[cfg(any(
+     target_os = "linux",
+     target_os = "macos",
+--- a/mac_address-1.1.8/src/iter/mod.rs
++++ b/mac_address-1.1.8/src/iter/mod.rs
+@@ -2,6 +2,10 @@
+ #[path = "windows.rs"]
+ mod internal;
+ 
++#[cfg(target_os = "radix")]
++#[path = "radix.rs"]
++mod internal;
++
+ #[cfg(any(
+     target_os = "linux",
+     target_os = "macos",
+--- /dev/null
++++ b/mac_address-1.1.8/src/radix.rs
+@@ -0,0 +1,52 @@
++#![allow(dead_code)]
++
++//! Radix: each network interface is a directory of /kernel/class/net, with
++//! its MAC address in the file `address` as `52:54:00:12:34:56`
++//! (radix-sysfs(5)), and no getifaddrs link addresses.
++
++use crate::MacAddressError;
++use std::fs;
++
++const NET: &str = "/kernel/class/net";
++
++/// The six bytes of a MAC address as `address` writes them.
++fn parse(text: &str) -> Option<[u8; 6]> {
++    let mut bytes = [0u8; 6];
++    let mut parts = text.trim().split(':');
++    for byte in &mut bytes {
++        *byte = u8::from_str_radix(parts.next()?, 16).ok()?;
++    }
++    parts.next().is_none().then_some(bytes)
++}
++
++/// The interfaces that have a MAC address, by name, with it.
++pub(crate) fn interfaces() -> Result<Vec<(String, [u8; 6])>, MacAddressError> {
++    let entries = fs::read_dir(NET).map_err(|_| MacAddressError::InternalError)?;
++    let mut found = Vec::new();
++    for entry in entries.flatten() {
++        let Ok(name) = entry.file_name().into_string() else { continue };
++        let Ok(text) = fs::read_to_string(entry.path().join("address")) else { continue };
++        if let Some(bytes) = parse(&text) {
++            found.push((name, bytes));
++        }
++    }
++    found.sort();
++    Ok(found)
++}
++
++/// The first MAC address listed that isn't local-loopback's (all zeros), or
++/// that of the interface `name`.
++pub fn get_mac(name: Option<&str>) -> Result<Option<[u8; 6]>, MacAddressError> {
++    for (interface, bytes) in interfaces()? {
++        match name {
++            Some(name) if interface == name => return Ok(Some(bytes)),
++            None if bytes.iter().any(|&x| x != 0) => return Ok(Some(bytes)),
++            _ => {}
++        }
++    }
++    Ok(None)
++}
++
++pub fn get_ifname(mac: &[u8; 6]) -> Result<Option<String>, MacAddressError> {
++    Ok(interfaces()?.into_iter().find(|(_, bytes)| bytes == mac).map(|(name, _)| name))
++}
+--- /dev/null
++++ b/mac_address-1.1.8/src/iter/radix.rs
+@@ -0,0 +1,21 @@
++use crate::{MacAddress, MacAddressError};
++
++/// An iterator over all available MAC addresses on the system.
++pub struct MacAddressIterator {
++    iter: std::vec::IntoIter<(String, [u8; 6])>,
++}
++
++impl MacAddressIterator {
++    /// Creates a new `MacAddressIterator`.
++    pub fn new() -> Result<MacAddressIterator, MacAddressError> {
++        Ok(Self { iter: crate::os::interfaces()?.into_iter() })
++    }
++}
++
++impl Iterator for MacAddressIterator {
++    type Item = MacAddress;
++
++    fn next(&mut self) -> Option<MacAddress> {
++        self.iter.next().map(|(_, bytes)| MacAddress::new(bytes))
++    }
++}
