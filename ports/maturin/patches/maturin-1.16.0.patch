@@ -1,0 +1,150 @@
+SPDX-FileCopyrightText: The maturin authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+maturin knows Dukovo as a platform: the operating system Radix of the
+target-lexicon crate (x86_64-unknown-radix), on x86_64 only. It is a
+Unix; CPython there names its platform `radix`. A wheel for it is tagged
+`dukovo_1_0_x86_64`, the platform tag of ADR 0913, unless
+_PYTHON_HOST_PLATFORM names another, which maturin checks first for every
+target. maturin runs no manylinux or musllinux audit for it, as for any
+target that is not Linux: what a wheel may link is `ob wheels`'s check.
+A shared library of Rust links the shared C library, as on musl, so
+maturin builds it with `-C target-feature=-crt-static`. maturin reads
+the package's metadata with plain `cargo`, which does not know the
+target: for x86_64-unknown-radix it runs $CARGO, Cargo for Radix, which
+does.
+
+diff --git a/maturin-1.16.0/src/compile.rs b/maturin-1.16.0/src/compile.rs
+index b068bf9..4377ef2 100644
+--- a/maturin-1.16.0/src/compile.rs
++++ b/maturin-1.16.0/src/compile.rs
+@@ -511,13 +511,16 @@ fn configure_bin_lib_flags(
+             // https://github.com/rust-lang/rust/issues/59302#issue-422994250
+             // We must only do this for libraries as it breaks binaries
+             // For some reason this value is ignored when passed as rustc argument
+-            if target.is_musl_libc()
++            // Dukovo's C library is a shared one, which a shared library of
++            // Rust links as it does on musl: Rust's target defaults to a
++            // static C library, for programs.
++            if (target.is_musl_libc() || target.is_dukovo())
+                 && !rustflags
+                     .flags
+                     .iter()
+                     .any(|f| f == "target-feature=-crt-static")
+             {
+-                debug!("Setting `-C target-features=-crt-static` for musl dylib");
++                debug!("Setting `-C target-features=-crt-static` for musl or Dukovo dylib");
+                 rustflags.push("-C");
+                 rustflags.push("target-feature=-crt-static");
+             }
+diff --git a/maturin-1.16.0/src/project_layout.rs b/maturin-1.16.0/src/project_layout.rs
+index fe3e53b..e3e1b02 100644
+--- a/maturin-1.16.0/src/project_layout.rs
++++ b/maturin-1.16.0/src/project_layout.rs
+@@ -1,4 +1,4 @@
+-use crate::cargo_options::CargoOptions;
++use crate::cargo_options::{CargoOptions, TargetTriple};
+ use crate::{CargoToml, Metadata24, PyProjectToml};
+ use anyhow::{Context, Result, bail, format_err};
+ use cargo_metadata::{Metadata, MetadataCommand};
+@@ -371,11 +371,18 @@ impl ProjectResolver {
+     ) -> Result<Metadata> {
+         debug!("Resolving cargo metadata from {:?}", manifest_path);
+         let cargo_metadata_extra_args = cargo_options.cargo_metadata_args()?;
++        // Dukovo's target is known to Cargo for Radix only, which $CARGO is.
++        let cargo_path = match &cargo_options.target {
++            Some(TargetTriple::Regular(target)) if target == "x86_64-unknown-radix" => {
++                env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
++            }
++            _ => "cargo".into(),
++        };
+         let result = MetadataCommand::new()
+             // Force resolving metadata using cargo instead of instead of $CARGO env var
+             // to avoid getting wrong file path like target directory, for example `cross` would
+             // output paths in docker while we want paths on host.
+-            .cargo_path("cargo")
++            .cargo_path(cargo_path)
+             .manifest_path(manifest_path)
+             .verbose(true)
+             .other_options(cargo_metadata_extra_args)
+diff --git a/maturin-1.16.0/src/target/mod.rs b/maturin-1.16.0/src/target/mod.rs
+index 5a33573..33c5349 100644
+--- a/maturin-1.16.0/src/target/mod.rs
++++ b/maturin-1.16.0/src/target/mod.rs
+@@ -46,6 +46,7 @@ pub enum Os {
+     Solaris,
+     Illumos,
+     Haiku,
++    Dukovo,
+     Emscripten,
+     Wasi,
+     Aix,
+@@ -68,6 +69,7 @@ impl fmt::Display for Os {
+             Os::Solaris => write!(f, "Solaris"),
+             Os::Illumos => write!(f, "Illumos"),
+             Os::Haiku => write!(f, "Haiku"),
++            Os::Dukovo => write!(f, "Dukovo"),
+             Os::Emscripten => write!(f, "Emscripten"),
+             Os::Wasi => write!(f, "Wasi"),
+             Os::Aix => write!(f, "AIX"),
+@@ -230,6 +232,7 @@ fn get_supported_architectures(os: &Os) -> &'static [Arch] {
+         Os::Dragonfly => &[Arch::X86_64],
+         Os::Illumos => &[Arch::X86_64],
+         Os::Haiku => &[Arch::X86_64],
++        Os::Dukovo => &[Arch::X86_64],
+         Os::Solaris => &[Arch::X86_64, Arch::Sparc64, Arch::Sparcv9],
+         Os::Emscripten | Os::Wasi => &[Arch::Wasm32],
+         Os::Aix => &[Arch::Powerpc64],
+@@ -308,6 +311,7 @@ impl Target {
+             OperatingSystem::Solaris => Os::Solaris,
+             OperatingSystem::Illumos => Os::Illumos,
+             OperatingSystem::Haiku => Os::Haiku,
++            OperatingSystem::Radix => Os::Dukovo,
+             OperatingSystem::Emscripten => Os::Emscripten,
+             OperatingSystem::Wasi | OperatingSystem::WasiP1 | OperatingSystem::WasiP2 => Os::Wasi,
+             OperatingSystem::Aix => Os::Aix,
+@@ -536,6 +540,8 @@ impl Target {
+             Os::Solaris => "sunos",
+             Os::Illumos => "sunos",
+             Os::Haiku => "haiku",
++            // CPython on Dukovo names its platform after the kernel, Radix.
++            Os::Dukovo => "radix",
+             Os::Emscripten => "emscripten",
+             // This isn't real, there's no sys.platform here
+             Os::Wasi => "wasi",
+@@ -634,6 +640,7 @@ impl Target {
+             | Os::Solaris
+             | Os::Illumos
+             | Os::Haiku
++            | Os::Dukovo
+             | Os::Emscripten
+             | Os::Wasi
+             | Os::Aix
+@@ -715,6 +722,12 @@ impl Target {
+         self.os == Os::Haiku
+     }
+ 
++    /// Returns true if the current platform is Dukovo
++    #[inline]
++    pub fn is_dukovo(&self) -> bool {
++        self.os == Os::Dukovo
++    }
++
+     /// Returns true if the current platform is Emscripten
+     #[inline]
+     pub fn is_emscripten(&self) -> bool {
+diff --git a/maturin-1.16.0/src/target/platform_tag.rs b/maturin-1.16.0/src/target/platform_tag.rs
+index 0a04e26..204434b 100644
+--- a/maturin-1.16.0/src/target/platform_tag.rs
++++ b/maturin-1.16.0/src/target/platform_tag.rs
+@@ -162,6 +162,9 @@ pub fn get_platform_tag(
+                 "x86_64"
+             )
+         }
++        // Dukovo: its one wheel platform, which the system's policy names
++        // (_PYTHON_HOST_PLATFORM, which is checked above, gives another).
++        (Os::Dukovo, Arch::X86_64) => "dukovo_1_0_x86_64".to_string(),
+         // Emscripten
+         (Os::Emscripten, Arch::Wasm32) => emscripten_platform_tag()?,
+         (Os::Wasi, Arch::Wasm32) => wasi_platform_tag(is_bin),

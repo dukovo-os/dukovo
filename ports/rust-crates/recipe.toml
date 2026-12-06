@@ -12,7 +12,7 @@
 name = "rust-crates"
 version = "1"
 summary = "crates.io crates patched for Radix, for programs in Rust"
-license = "(MIT OR Apache-2.0) AND MIT AND (MIT OR BSD-3-Clause) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND Apache-2.0 AND ISC"
+license = "(MIT OR Apache-2.0) AND MIT AND (MIT OR BSD-3-Clause) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND Apache-2.0 WITH LLVM-exception AND Apache-2.0 AND ISC"
 homepage = "https://crates.io"
 depends = ["rust-std"]
 toolchain = true
@@ -51,6 +51,12 @@ license = "MIT"
 name = "getrandom"
 version = "0.2.17"
 sha256 = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
+license = "MIT OR Apache-2.0"
+
+[[crate]]
+name = "getrandom"
+version = "0.3.4"
+sha256 = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 license = "MIT OR Apache-2.0"
 
 [[crate]]
@@ -124,6 +130,12 @@ name = "socket2"
 version = "0.6.5"
 sha256 = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 license = "MIT OR Apache-2.0"
+
+[[crate]]
+name = "target-lexicon"
+version = "0.13.5"
+sha256 = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
+license = "Apache-2.0 WITH LLVM-exception"
 
 [[crate]]
 name = "tokio"

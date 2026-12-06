@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# NumPy, arrays and linear algebra: C and C++ built by Meson with its
+# SIMD dispatch, through meson-python and a cross file that ob writes for
+# the Radix toolchain (ADR 0915). No BLAS or LAPACK: numpy.linalg uses its
+# own lapack_lite (docs/deferred.md). Its C++ links libc++.so.1 (ADR 0919).
+name = "numpy"
+version = "2.5.5"
+license = "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0"
+homepage = "https://numpy.org"
+backend = "meson-python"
+pythons = ["3.12", "3.15"]
+config_settings = ["setup-args=-Dallow-noblas=true"]
+imports = ["numpy", "numpy.linalg", "numpy.fft", "numpy.random"]
+# A sum, a sort and the inverse of a 2 by 2 matrix.
+smoke = "numpy.arange(10).sum() == 45 and numpy.sort(numpy.array([3, 1, 2])).tolist() == [1, 2, 3] and numpy.allclose(numpy.linalg.inv(numpy.array([[2.0, 0.0], [0.0, 4.0]])), [[0.5, 0.0], [0.0, 0.25]])"
+
+[source]
+url = "https://files.pythonhosted.org/packages/4e/3a/8770c288c47f0b5c2a786d3c20e79f66fd245f2d42cd232d7cd5e00e83e5/numpy-2.5.5.tar.gz"
+sha256 = "5cddc243c75114ba845f01b1f87aca1572dbf7b6c2d88636ed3e1d2bccd7f1bf"
+epoch = 1794778348

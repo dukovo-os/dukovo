@@ -7,8 +7,9 @@
 //! Python's stable ABI, so that one build serves both of Python's lines.
 //! The test builds them here with the toolchain's compiler, as ob wheels
 //! (ADR 0915) builds a package's extension modules, and writes each as a
-//! wheel tagged cp312-abi3-dukovo_1_0_x86_64, so that the test needs no
-//! network, no build backend and no second Python on the build machine.
+//! wheel tagged cp312-abi3-dukovo_1_0_x86_64 with the zip writer that ob
+//! wheels uses, so that the test needs no network, no build backend and no
+//! second Python on the build machine.
 //!
 //! One probe is a module, `probe`. Another, `probe_missing`, needs
 //! libnothere.so, which no folder holds, and so cannot be imported. Two
@@ -17,9 +18,8 @@
 
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 use super::*;
+use crate::wheels::archive::{self, Member};
 
 /// The script that makes the checks, from the disk of bundles: its name on
 /// the disk, its text and the number of checks of each of its groups, which
@@ -199,13 +199,6 @@ fn wheel_file(name: &str) -> String {
     format!("{name}-{VERSION}-{TAG}.whl")
 }
 
-/// A file of a wheel: its path, contents and Unix mode.
-struct Member {
-    path: String,
-    bytes: Vec<u8>,
-    mode: u32,
-}
-
 /// The wheel of the distribution `name` holding `members`: a zip archive of
 /// them and of the metadata PEP 427 asks for, `WHEEL`, `METADATA` and
 /// `RECORD`, in the distribution's `.dist-info` folder.
@@ -229,136 +222,14 @@ fn wheel(name: &str, mut members: Vec<Member>) -> Result<Vec<u8>, String> {
         ),
     ));
     members.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut record = String::new();
-    for member in &members {
-        record.push_str(&format!(
-            "{},{},{}\n",
-            member.path,
-            record_hash(&member.bytes),
-            member.bytes.len()
-        ));
-    }
-    // The record does not hash itself.
-    record.push_str(&format!("{info}/RECORD,,\n"));
+    let record = archive::record(&info, &members);
     members.push(text("RECORD", record));
-    zip(&members)
-}
-
-/// `sha256=` and the digest of `bytes` as a wheel's `RECORD` writes it:
-/// URL-safe base64 with no padding.
-fn record_hash(bytes: &[u8]) -> String {
-    let digest = dkv::base64::encode(&Sha256::digest(bytes));
-    format!("sha256={}", digest.replace('+', "-").replace('/', "_").trim_end_matches('='))
-}
-
-/// A zip archive of `members`, each stored as it is: the archive's bytes
-/// are the same on every run, with the date the format starts at, so that
-/// a wheel is the same file whoever builds it.
-fn zip(members: &[Member]) -> Result<Vec<u8>, String> {
-    // 1980-01-01, midnight: what MS-DOS dates start from.
-    const DATE: u16 = 0x0021;
-    // Unix's, which carries the file's mode, and version 2.0 of the format.
-    const MADE_BY: u16 = 0x0314;
-    const NEEDED: u16 = 20;
-    let too_big = || "a wheel's file is over 4 GiB".to_string();
-    let mut out = Vec::new();
-    let mut central = Vec::new();
-    for member in members {
-        let size = u32::try_from(member.bytes.len()).map_err(|_| too_big())?;
-        let name = u16::try_from(member.path.len()).map_err(|_| too_big())?;
-        let offset = u32::try_from(out.len()).map_err(|_| too_big())?;
-        let crc = crc32(&member.bytes);
-        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        out.extend_from_slice(&NEEDED.to_le_bytes());
-        // No flags, stored, midnight, the date.
-        out.extend_from_slice(&[0; 2 + 2 + 2]);
-        out.extend_from_slice(&DATE.to_le_bytes());
-        out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&name.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(member.path.as_bytes());
-        out.extend_from_slice(&member.bytes);
-
-        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-        central.extend_from_slice(&MADE_BY.to_le_bytes());
-        central.extend_from_slice(&NEEDED.to_le_bytes());
-        central.extend_from_slice(&[0; 2 + 2 + 2]);
-        central.extend_from_slice(&DATE.to_le_bytes());
-        central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&name.to_le_bytes());
-        // No extra field, no comment, the first disk, no internal
-        // attributes.
-        central.extend_from_slice(&[0; 2 + 2 + 2 + 2]);
-        central.extend_from_slice(&((0o10_0000 | member.mode) << 16).to_le_bytes());
-        central.extend_from_slice(&offset.to_le_bytes());
-        central.extend_from_slice(member.path.as_bytes());
-    }
-    let entries = u16::try_from(members.len()).map_err(|_| too_big())?;
-    let at = u32::try_from(out.len()).map_err(|_| too_big())?;
-    let length = u32::try_from(central.len()).map_err(|_| too_big())?;
-    out.extend_from_slice(&central);
-    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-    out.extend_from_slice(&[0; 2 + 2]);
-    out.extend_from_slice(&entries.to_le_bytes());
-    out.extend_from_slice(&entries.to_le_bytes());
-    out.extend_from_slice(&length.to_le_bytes());
-    out.extend_from_slice(&at.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    Ok(out)
+    archive::zip(&members)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// What a zip archive of stored files holds, read back as the format
-    /// says: each file's name, mode and bytes, with its CRC checked.
-    fn read(zip: &[u8]) -> Vec<(String, u32, Vec<u8>)> {
-        let le16 = |at: usize| usize::from(u16::from_le_bytes([zip[at], zip[at + 1]]));
-        let le32 = |at: usize| u32::from_le_bytes([zip[at], zip[at + 1], zip[at + 2], zip[at + 3]]);
-        let end = zip.len() - 22;
-        assert_eq!(le32(end), 0x0605_4b50, "the end of the central directory");
-        let entries = le16(end + 10);
-        assert_eq!(le16(end + 8), entries);
-        assert_eq!(end, le32(end + 16) as usize + le32(end + 12) as usize);
-        let mut at = le32(end + 16) as usize;
-        let mut files = Vec::new();
-        for _ in 0..entries {
-            assert_eq!(le32(at), 0x0201_4b50);
-            let (method, crc, size) = (le16(at + 10), le32(at + 16), le32(at + 24) as usize);
-            assert_eq!((method, le32(at + 20) as usize), (0, size), "stored");
-            let name = String::from_utf8(zip[at + 46..at + 46 + le16(at + 28)].to_vec()).unwrap();
-            let mode = le32(at + 38) >> 16;
-            let local = le32(at + 42) as usize;
-            assert_eq!(le32(local), 0x0403_4b50);
-            assert_eq!(le16(local + 26), name.len());
-            assert_eq!(&zip[local + 30..local + 30 + name.len()], name.as_bytes());
-            let from = local + 30 + name.len() + le16(local + 28);
-            let bytes = zip[from..from + size].to_vec();
-            assert_eq!(crc32(&bytes), crc, "the CRC of {name}");
-            assert_eq!(le32(local + 14), crc, "the local header's CRC of {name}");
-            at += 46 + name.len() + le16(at + 30) + le16(at + 32);
-            files.push((name, mode, bytes));
-        }
-        assert_eq!(at, end, "the central directory ends where the end record starts");
-        files
-    }
-
-    #[test]
-    fn a_hash_is_urlsafe_and_unpadded() {
-        // RECORD's form, as pip reads it: SHA-256 of "abc" is ba7816bf....
-        assert_eq!(record_hash(b"abc"), "sha256=ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0");
-        for bytes in [&b""[..], b"a", b"ab", b"a longer text with / and + in its digest 7"] {
-            let hash = record_hash(bytes);
-            let digest = hash.strip_prefix("sha256=").unwrap();
-            assert_eq!(digest.len(), 43, "{hash}");
-            assert!(!digest.contains(['+', '/', '=']), "{hash}");
-        }
-    }
 
     #[test]
     fn a_wheel_holds_its_files_and_a_record_of_them() {
@@ -370,7 +241,7 @@ mod tests {
             },
             Member { path: "m/__init__.py".into(), bytes: b"# x\n".to_vec(), mode: 0o644 },
         ];
-        let files = read(&wheel("m", members).unwrap());
+        let files = archive::tests::read_stored(&wheel("m", members).unwrap());
         let names: Vec<&str> = files.iter().map(|(name, _, _)| name.as_str()).collect();
         // Sorted, with RECORD last, as it lists the others.
         assert_eq!(
@@ -395,7 +266,7 @@ mod tests {
         assert_eq!(lines.len(), files.len());
         assert_eq!(lines.last(), Some(&"m-1.0.dist-info/RECORD,,"));
         for (name, _, bytes) in files.iter().filter(|(name, _, _)| !name.ends_with("RECORD")) {
-            let wanted = format!("{name},{},{}", record_hash(bytes), bytes.len());
+            let wanted = format!("{name},{},{}", archive::record_hash(bytes), bytes.len());
             assert!(lines.contains(&wanted.as_str()), "{wanted} is not in {record}");
         }
     }

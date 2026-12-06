@@ -53,7 +53,9 @@ installed on, when the program starts or when it loads a plug-in.
   settings but those that say what is shared, so they have the same ABI
   and the same headers; the static libraries and headers in the sysroot
   are as before, byte for byte. It needs only `libc.so`.
-- **It is kept for bundles, never put in the sysroot**: in
+- **It is kept for bundles, never put in the sysroot** (since ADR 0919
+  the sysroot and the image have `libc++.so.1` under its soname, but
+  still no `libc++.so` link, and a bundle need not carry it): in
   `$PORT_INFO/for-bundles/libraries/`, beside the port's stamp, as
   OpenSSL's libraries are (ADR 0491), with a `libc++.so` link there for
   `-lc++`. A bundle's port links with `-L` naming that folder and

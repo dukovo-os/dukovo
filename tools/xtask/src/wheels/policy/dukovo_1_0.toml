@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The wheel platform dukovo_1_0 (ADRs 0913 and 0915): what a compiled file
+# of a wheel tagged dukovo_1_0_x86_64 may link, which `ob wheels` checks
+# and `ob wheels check` checks again. The rest of the policy is in the
+# check (tools/xtask/src/wheels/check.rs), and the same for every
+# platform: no RPATH or RUNPATH but $ORIGIN-relative ones into the wheel's
+# own <project>.libs/ folder, no executable stack, no segment both
+# writable and executable, no DT_TEXTREL.
+
+# The tag every wheel built for this platform has.
+tag = "dukovo_1_0_x86_64"
+
+# What a file may list as DT_NEEDED besides the libraries the wheel itself
+# holds in <project>.libs/.
+needed = ["libc.so", "libc++.so.1"]
+
+# Where the symbols of each library are read from, as a path under out/: a
+# symbol that a file leaves undefined (and not weak) must be one a library
+# it needs defines, one that python3 exports (Python's stable ABI alone for
+# an abi3 wheel), or one of a library of the wheel's own.
+#
+# While Dukovo is before 1.0.0 the lists are those of the current build.
+# When 1.0.0 is tagged they are frozen beside this file, and a wheel that
+# needs a symbol added after it is tagged for the first release that has it
+# (ADR 0913).
+[libraries]
+"libc.so" = "sysroot/system/libraries/libc.so"
+"libc++.so.1" = "ports/llvm-runtimes/for-bundles/libraries/libc++.so.1"

@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# pydantic-core, the validation of Pydantic, in Rust with PyO3: a shared
+# library that maturin builds with the toolchain's Cargo for Radix, from the
+# crates of the sdist's Cargo.lock, moved to the target-lexicon that knows
+# Radix (ADRs 0914 and 0915). It needs typing-extensions to import.
+name = "pydantic-core"
+version = "2.50.5"
+license = "MIT"
+homepage = "https://github.com/pydantic/pydantic"
+backend = "maturin"
+pythons = ["3.12", "3.15"]
+imports = ["pydantic_core", "pydantic_core._pydantic_core"]
+# A validator of a typed dict, and one of an int, each making an int of a
+# string as Pydantic's lax mode does.
+smoke = "pydantic_core.SchemaValidator({'type': 'typed-dict', 'fields': {'x': {'type': 'typed-dict-field', 'schema': {'type': 'int'}}}}).validate_python({'x': '5'}) == {'x': 5} and pydantic_core.SchemaValidator({'type': 'int'}).validate_python('7') == 7"
+
+[source]
+url = "https://files.pythonhosted.org/packages/fb/63/0ceb815a7762576027ce388544c573d440574f95afb1302a2496b96db548/pydantic_core-2.50.5.tar.gz"
+sha256 = "1e740886083ff95530d694e6a3f09ed914bcf92a496d16acd307c6c3484fc36d"
+epoch = 1795092998

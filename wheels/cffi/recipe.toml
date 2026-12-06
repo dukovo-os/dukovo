@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# cffi, which calls C from Python: its module _cffi_backend is C that links
+# libffi, the port's static library, so the wheel needs no libffi of its
+# own (ADRs 0912 and 0915).
+name = "cffi"
+version = "2.1.1"
+license = "MIT-0"
+homepage = "https://cffi.readthedocs.io"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+links = ["libffi"]
+imports = ["cffi", "_cffi_backend"]
+# A call through libffi into the C library, which dlopen(NULL) finds.
+smoke = "(lambda f: (f.cdef('size_t strlen(const char *);'), f.dlopen(None).strlen(b'radix') == 5)[1])(cffi.FFI())"
+
+[source]
+url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz"
+sha256 = "dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be"
+epoch = 1785792078

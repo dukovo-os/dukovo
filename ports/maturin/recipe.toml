@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# maturin (ADR 0914): builds Python packages written in Rust, with PyO3
+# or cffi, into wheels. A toolchain port: it runs on the build machine,
+# built from its crates.io source with the target-lexicon crate that
+# rust-crates patched for Radix, and patched to know Dukovo as a platform
+# (wheel tag dukovo_1_0_x86_64). What it installs is used to build and
+# never reaches an image.
+name = "maturin"
+version = "1.16.0"
+summary = "builds Python packages in Rust into wheels, for Dukovo"
+license = "MIT OR Apache-2.0"
+homepage = "https://www.maturin.rs"
+depends = ["rust-crates"]
+toolchain = true
+
+[[crate]]
+name = "maturin"
+version = "1.16.0"
+sha256 = "a43a8ce22bc9ae6a9bfefae5fc0701f4f23ecf4b5238203cd52617d766cc9648"
+license = "MIT OR Apache-2.0"

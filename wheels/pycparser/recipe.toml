@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# pycparser, a C parser in Python: what cffi needs to run (cffi's wheel
+# asks for it), as a wheel of Python alone for every line (ADR 0915).
+name = "pycparser"
+version = "3.12"
+license = "BSD-3-Clause"
+homepage = "https://github.com/eliben/pycparser"
+backend = "setuptools"
+pure = true
+pythons = ["3.15"]
+imports = ["pycparser"]
+smoke = "pycparser.c_parser.CParser().parse('int x;').ext[0].name == 'x'"
+
+[source]
+url = "https://files.pythonhosted.org/packages/cb/27/eeb9f307bf07060f3d9f9aa0fb8c15b01bdfded0a941e4b2719c7f94cacd/pycparser-3.12.tar.gz"
+sha256 = "f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6"
+epoch = 1792676403

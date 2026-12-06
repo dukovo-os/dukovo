@@ -666,6 +666,11 @@ const CONTAINER_BENCH_FILES: u8 = 58;
 /// the script that checks them ([`cases::python::make_disk`]).
 const PYTHON_FILES: u8 = 59;
 
+/// [`Disk::fat`] for a FAT32 disk that holds the bundles of Python's two
+/// lines, the wheels `ob wheels` builds for them and the script that checks
+/// them, for the `python-wheels` test ([`cases::python_wheels::make_disk`]).
+const PYTHON_WHEELS_FILES: u8 = 60;
+
 /// The start of the names of the bundle files of the catalog's programs
 /// built with Go (ADR 0600), about 37 MiB together: they are on the disks
 /// of the tests that install them ([`GO_APPS_FILES`]), so that the disks of
@@ -2130,6 +2135,7 @@ fn needs_packing(case: &Case) -> bool {
                 | POSTGRESQL_FILES
                 | POSTGRESQL_SERVICE_FILES
                 | PYTHON_FILES
+                | PYTHON_WHEELS_FILES
                 | WEBSITES_FILES
         )
     })
@@ -5930,6 +5936,11 @@ fn make_disks(
         }
         if disk.fat == PYTHON_FILES {
             cases::python::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == PYTHON_WHEELS_FILES {
+            cases::python_wheels::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

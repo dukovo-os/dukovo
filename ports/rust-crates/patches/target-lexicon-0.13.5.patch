@@ -1,0 +1,79 @@
+SPDX-FileCopyrightText: The target-lexicon authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+target-lexicon knows Radix as an operating system: `radix` parses to
+`OperatingSystem::Radix` and shows as `radix`, so that x86_64-unknown-radix
+is a triple. Radix is ELF (the default for an operating system the crate
+lists with no other format), and calls functions as Linux does, the System
+V way, which gives it the C data model of a 64-bit Unix, LP64. Tools that
+read the target's triple, such as pyo3-build-config and maturin, need it.
+
+diff --git a/target-lexicon-0.13.5/src/targets.rs b/target-lexicon-0.13.5/src/targets.rs
+index c908269..7fe621e 100644
+--- a/target-lexicon-0.13.5/src/targets.rs
++++ b/target-lexicon-0.13.5/src/targets.rs
+@@ -732,6 +732,7 @@ pub enum OperatingSystem {
+     None_,
+     Openbsd,
+     Psp,
++    Radix,
+     Redox,
+     Solaris,
+     SolidAsp3,
+@@ -794,6 +795,7 @@ impl OperatingSystem {
+             None_ => Cow::Borrowed("none"),
+             Openbsd => Cow::Borrowed("openbsd"),
+             Psp => Cow::Borrowed("psp"),
++            Radix => Cow::Borrowed("radix"),
+             Redox => Cow::Borrowed("redox"),
+             Solaris => Cow::Borrowed("solaris"),
+             SolidAsp3 => Cow::Borrowed("solid_asp3"),
+@@ -1645,6 +1647,7 @@ impl FromStr for OperatingSystem {
+             "none" => None_,
+             "openbsd" => Openbsd,
+             "psp" => Psp,
++            "radix" => Radix,
+             "redox" => Redox,
+             "solaris" => Solaris,
+             "solid_asp3" => SolidAsp3,
+@@ -2008,6 +2011,7 @@ mod tests {
+             "x86_64-unknown-none-hermitkernel",
+             "x86_64-unknown-none-linuxkernel",
+             "x86_64-unknown-openbsd",
++            "x86_64-unknown-radix",
+             "x86_64-unknown-redox",
+             "x86_64-unknown-uefi",
+             "x86_64-uwp-windows-gnu",
+@@ -2064,6 +2068,19 @@ mod tests {
+         assert_eq!(t.binary_format, BinaryFormat::Elf);
+     }
+ 
++    #[test]
++    fn radix() {
++        let t = Triple::from_str("x86_64-unknown-radix").expect("can't parse target");
++        assert_eq!(t.architecture, Architecture::X86_64);
++        assert_eq!(t.vendor, Vendor::Unknown);
++        assert_eq!(t.operating_system, OperatingSystem::Radix);
++        assert_eq!(t.environment, Environment::Unknown);
++        assert_eq!(t.binary_format, BinaryFormat::Elf);
++        assert_eq!(t.to_string(), "x86_64-unknown-radix");
++        assert_eq!(t.default_calling_convention(), Ok(crate::CallingConvention::SystemV));
++        assert_eq!(t.data_model(), Ok(crate::CDataModel::LP64));
++    }
++
+     #[test]
+     fn fuchsia_rename() {
+         // Fuchsia targets were renamed to add the `unknown`.
+diff --git a/target-lexicon-0.13.5/src/triple.rs b/target-lexicon-0.13.5/src/triple.rs
+index d92ea67..867a016 100644
+--- a/target-lexicon-0.13.5/src/triple.rs
++++ b/target-lexicon-0.13.5/src/triple.rs
+@@ -138,6 +138,7 @@ impl Triple {
+             | OperatingSystem::Linux
+             | OperatingSystem::Netbsd
+             | OperatingSystem::Openbsd
++            | OperatingSystem::Radix
+             | OperatingSystem::Redox
+             | OperatingSystem::Solaris => CallingConvention::SystemV,
+             OperatingSystem::Windows => CallingConvention::WindowsFastcall,
