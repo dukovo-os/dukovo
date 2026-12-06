@@ -892,8 +892,19 @@ python ports/libffi/ ports/python3.12/ userspace/posix/dynamic/nothere.c userspa
 python ports/mlibc/patches/0150-dlopen-fails-instead-of-stopping.patch
 python ports/mlibc/patches/0151-the-dynamic-linker-serves-one-thread-at-a-time.patch
 python ports/mlibc/patches/0152-dlopen-by-path-finds-that-file.patch
-python tools/xtask/src/test/wheels.rs tools/xtask/src/test/wheels/
+python tools/xtask/src/test/wheels.rs tools/xtask/src/test/wheels/ tools/xtask/src/wheels/archive.rs
 python ports/libedit/
+python-wheels ports/bzip2/ ports/libedit/ ports/libffi/ ports/ncurses/ ports/openssl/ ports/python/ ports/python3.12/
+python-wheels ports/sqlite/ ports/xz/ ports/zlib/ ports/zstd/ ports/llvm-runtimes/
+python-wheels tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs tools/xtask/src/ports.rs
+python-wheels tools/xtask/src/wheels.rs tools/xtask/src/wheels/ tools/xtask/src/test/wheels/wheels-checks.py
+python-wheels tools/xtask/src/elf/
+python-wheels userspace/programs/dkv/ userspace/programs/manifest/
+python-wheels userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles/
+python-wheels ports/mlibc/patches/0150-dlopen-fails-instead-of-stopping.patch
+python-wheels ports/mlibc/patches/0151-the-dynamic-linker-serves-one-thread-at-a-time.patch
+python-wheels ports/mlibc/patches/0152-dlopen-by-path-finds-that-file.patch
+python-wheels wheels/
 power-button kernel/lib/acpi/ kernel/lib/uacpi/ userspace/programs/systools/src/power.rs
 principals userspace/posix/names.h userspace/posix/principals.c
 problem-report abi/crash.ridl kernel/radix/src/fs/crashes.rs kernel/radix/src/user/crash.rs

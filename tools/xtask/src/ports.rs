@@ -1669,16 +1669,12 @@ exec '{clang}' "$@"
     /// through a link to the toolchain's Rust folder, `.radix-rust`, in the
     /// workspace's folder, and links with the toolchain's C compiler, which
     /// the cc crate builds C with too. The pinned Rust toolchain builds,
-    /// whatever a port's tree pins.
+    /// whatever a port's tree pins. Given `--target`, as maturin gives it
+    /// the name of this target, it builds for that only, by its file,
+    /// which the name stands for; the caller's `CARGO_ENCODED_RUSTFLAGS`
+    /// follow its own flags.
     fn cargo_script(&self, ctx: &Ctx) -> Result<String> {
-        let pin = ctx.root.join("rust-toolchain.toml");
-        let text =
-            std::fs::read_to_string(&pin).context(|| format!("reading {}", pin.display()))?;
-        let channel = text
-            .lines()
-            .find_map(|line| line.strip_prefix("channel = "))
-            .map(|value| value.trim().trim_matches('"').to_string())
-            .ok_or_else(|| Error::new(format!("{} names no channel", ctx.display(&pin))))?;
+        let channel = rust_channel(ctx)?;
         let tool = |name: &str| self.bin().join(format!("{TRIPLE}-{name}"));
         Ok(format!(
             r#"#!/bin/sh
@@ -1745,14 +1741,60 @@ for patch in '{patches}'/*.toml; do
 		set -- --config "$patch" "$@"
 	fi
 done
+# The target: this one, unless the caller gives --target, as maturin does
+# with the name x86_64-unknown-radix, which is this one's name: Rust takes
+# the target's description from the file, and finds a library built for it
+# only by the file, so the name becomes the file, in --filter-platform of
+# `cargo metadata` too. Two --target options would build for both.
+given=
+filtered=
+swap=
+rest=$#
+while [ "$rest" -gt 0 ]; do
+	arg=$1
+	shift
+	rest=$((rest - 1))
+	if [ -n "$swap" ]; then
+		swap=
+		[ "$arg" = '{name}' ] && arg='{spec}'
+	else
+		case $arg in
+		--)
+			set -- "$@" "$arg"
+			while [ "$rest" -gt 0 ]; do
+				set -- "$@" "$1"
+				shift
+				rest=$((rest - 1))
+			done
+			break ;;
+		--target) given=yes swap=yes ;;
+		--target=*)
+			given=yes
+			[ "${{arg#--target=}}" = '{name}' ] && arg='--target={spec}' ;;
+		--filter-platform) filtered=yes swap=yes ;;
+		--filter-platform=*)
+			filtered=yes
+			[ "${{arg#--filter-platform=}}" = '{name}' ] && arg='--filter-platform={spec}' ;;
+		esac
+	fi
+	set -- "$@" "$arg"
+done
 case $command in
 build | b | check | c | clippy | doc | d | fetch | run | r | rustc | test | t | tree)
-	set -- --target '{spec}' -Zjson-target-spec "$@" ;;
+	if [ -n "$given" ]; then
+		set -- -Zjson-target-spec "$@"
+	else
+		set -- --target '{spec}' -Zjson-target-spec "$@"
+	fi ;;
+metadata)
+	[ -n "$filtered" ] && set -- -Zjson-target-spec "$@" ;;
 esac
 unset RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET
 us=$(printf '\037')
 export RUSTUP_TOOLCHAIN='{channel}'
-export CARGO_ENCODED_RUSTFLAGS='--sysroot={rust}'{remaps}
+# The caller's own CARGO_ENCODED_RUSTFLAGS follow ours: maturin gives
+# -C target-feature=-crt-static for a shared library that way.
+export CARGO_ENCODED_RUSTFLAGS='--sysroot={rust}'{remaps}${{CARGO_ENCODED_RUSTFLAGS:+"$us$CARGO_ENCODED_RUSTFLAGS"}}
 export CARGO_TARGET_X86_64_UNKNOWN_RADIX_LINKER='{cc}'
 export CC_x86_64_unknown_radix='{cc}'
 export AR_x86_64_unknown_radix='{ar}'
@@ -1768,6 +1810,7 @@ exec cargo "$command" "$@"
                 .iter()
                 .fold(String::new(), |all, flag| format!("{all}\"$us\"'{flag}'")),
             spec = ctx.root.join(crate::userspace::STD_TARGET_SPEC).display(),
+            name = crate::userspace::STD_TARGET_NAME,
             rust = self.rust().display(),
             cc = self.cc().display(),
             ar = tool("ar").display(),
@@ -2005,7 +2048,12 @@ pub fn write_file(path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text).context(|| format!("writing {}", path.display()))
 }
 
-fn write_script(path: &Path, text: &str) -> Result<()> {
+/// Writes `text` to `path` as an executable file.
+///
+/// # Errors
+///
+/// If the file cannot be written.
+pub fn write_script(path: &Path, text: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     write_file(path, text)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
@@ -2017,6 +2065,21 @@ pub struct Ports {
     pub toolchain: Toolchain,
     /// Every port, each after those it needs.
     pub ports: Vec<Port>,
+}
+
+/// The channel of the Rust toolchain the tree pins (`rust-toolchain.toml`),
+/// which the wrappers for Radix select through `RUSTUP_TOOLCHAIN`.
+///
+/// # Errors
+///
+/// If the file cannot be read or names no channel.
+pub fn rust_channel(ctx: &Ctx) -> Result<String> {
+    let pin = ctx.root.join("rust-toolchain.toml");
+    let text = std::fs::read_to_string(&pin).context(|| format!("reading {}", pin.display()))?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("channel = "))
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .ok_or_else(|| Error::new(format!("{} names no channel", ctx.display(&pin))))
 }
 
 /// Builds every port that changed, in order, and returns them all.
@@ -2226,7 +2289,7 @@ const INSTALL_LISTS: &str = "install lists 1";
 /// (its version, and the wrappers, cross files and site file ob writes),
 /// what the environment ob gives build.sh names the toolchain's programs
 /// and how its Rust crates are named, the time it is built at
-/// ([`PORT_TIME`]), that its files in the sysroot are listed
+/// ([`PORT_TIME`]), for a port of rust-src the target's description, that its files in the sysroot are listed
 /// ([`INSTALL_LISTS`]), the kernel's system call headers, and the builds
 /// of the ports it needs.
 fn inputs_hash(
@@ -2254,6 +2317,10 @@ fn inputs_hash(
     INSTALL_LISTS.hash(&mut hasher);
     if recipe.source.rust_src {
         rust_src(ctx)?.1.hash(&mut hasher);
+        // The target the library is built for: a change to it, such as
+        // `dynamic-linking` (ADR 0914), builds the library again.
+        let spec = ctx.root.join(crate::userspace::STD_TARGET_SPEC);
+        std::fs::read(&spec).context(|| format!("reading {}", spec.display()))?.hash(&mut hasher);
     }
     for dep in &recipe.depends {
         stamps.get(dep).hash(&mut hasher);

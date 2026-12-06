@@ -14,14 +14,18 @@
 # links with libc++, not there until this has built it.
 #
 # A second build makes libc++ a shared library, libc++.so.1, with
-# libc++abi and libunwind in it, for the catalog's bundles whose C++
-# code is in shared libraries of their own (ADR 0900). It goes into
-# $PORT_INFO/for-bundles, beside the port's stamp, and never into the
-# sysroot: x86_64-radix-c++ links -lc++ after -Bdynamic in its -dynamic
-# and -shared modes, so a libc++.so in /system/libraries would be taken
-# by every dynamic C++ link of the image's ports, and the image carries
-# no libc++.so. Both builds take the same settings but the ones that say
-# what is shared, so both have the same ABI and the same headers.
+# libc++abi and libunwind in it (ADR 0900), the C++ runtime of the
+# system (ADR 0919): the sysroot's /system/libraries has the file under
+# its soname, which the recipe's image list puts in the image, for C++
+# code in shared libraries, as the modules of Python's wheels. The
+# unversioned libc++.so link, which -lc++ looks for, goes into
+# $PORT_INFO/for-bundles with a copy of the file, for the catalog's
+# bundles that link it, and never into the sysroot: x86_64-radix-c++
+# links -lc++ after -Bdynamic in its -dynamic and -shared modes, so a
+# libc++.so in /system/libraries would be taken by every dynamic C++
+# link of the image's ports. Both builds take the same settings but the
+# ones that say what is shared, so both have the same ABI and the same
+# headers.
 set -eu
 
 # Configures and builds the runtimes in the folder $1 with the settings
@@ -82,6 +86,9 @@ build_in "$PORT_BUILD/shared" \
 	-DLIBCXX_ENABLE_SHARED=ON \
 	-DLIBCXX_ENABLE_STATIC=OFF \
 	-DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON
+# The system's copy, under its soname, and no link to it.
+rm -f "$SYSROOT/system/libraries/libc++.so"
+install -m 0755 "$PORT_BUILD/shared/lib/libc++.so.1.0" "$SYSROOT/system/libraries/libc++.so.1"
 kept="$PORT_INFO/for-bundles/libraries"
 rm -rf "$PORT_INFO/for-bundles"
 mkdir -p "$kept"

@@ -4,7 +4,11 @@
 //! Reading ELF64 little-endian files: the kernel `ob` post-processes after
 //! linking (its symbol table, `ksyms`, and its relocation table, `krelocs`),
 //! and the libraries a bundle's programs ask the dynamic linker for
-//! (`bundles`, ADR 0900).
+//! (`bundles`, ADR 0900). [`loaded`] reads a shared object as the dynamic
+//! linker does, without its section headers, for the check of a wheel's
+//! compiled files (ADR 0915).
+
+pub mod loaded;
 
 /// Section type of a symbol table.
 pub const SHT_SYMTAB: u32 = 2;

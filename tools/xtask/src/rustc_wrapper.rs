@@ -64,6 +64,13 @@ const OUT_DIR_NAME: &str = "/dukovo-out";
 
 /// Has `cmd`, a Cargo command, run rustc through `ob`.
 pub fn configure(ctx: &Ctx, cmd: &mut Command) {
+    configure_with(ctx, cmd, &[]);
+}
+
+/// [`configure`], with folders of the build's own that are written as
+/// names too, besides those of [`crate::repro::maps`]: the work folder of a
+/// wheel's build, which the package's own folder is in.
+pub fn configure_with(ctx: &Ctx, cmd: &mut Command, more: &[(PathBuf, &'static str)]) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
@@ -72,7 +79,9 @@ pub fn configure(ctx: &Ctx, cmd: &mut Command) {
     {
         cmd.env(NEXT, next);
     }
-    cmd.env("RUSTC_WRAPPER", exe).env(MAPS, encode(&crate::repro::maps(ctx)));
+    let mut maps = crate::repro::maps(ctx);
+    maps.extend_from_slice(more);
+    cmd.env("RUSTC_WRAPPER", exe).env(MAPS, encode(&maps));
 }
 
 /// Undoes [`configure`] for `cmd`, a Cargo command whose compiler is not

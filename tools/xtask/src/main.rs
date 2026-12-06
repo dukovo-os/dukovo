@@ -78,6 +78,7 @@ mod upstream;
 mod userspace;
 mod vex;
 mod vt;
+mod wheels;
 mod writelog;
 
 use std::fmt;
@@ -98,6 +99,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("build", "Build the kernel, with its symbol table, and the user programs into out/sysroot"),
     ("ports", "Build the ports (the C library and programs from elsewhere) into out/sysroot"),
     ("crates", "Fetch the crates.io crates the kernel patches, and patch them into kernel/patched"),
+    (
+        "wheels",
+        "Build Python packages for Dukovo as wheels, from their sources, and check what they link",
+    ),
     ("image", "Build the bootable USB image, an ISO or an installed system's disk"),
     ("run", "Boot the image in QEMU with the serial console on this terminal"),
     ("test", "Run unit tests, then boot the image in QEMU under UEFI and BIOS"),
@@ -187,6 +192,35 @@ out/sysroot/boot/usertests, and writes the boot archive.
 
   --debug      Build without optimisation
   --release    Build with optimisation (the default from dukovo.toml)"
+        }
+        "wheels" => {
+            "Usage: ./ob wheels [<project>]...
+       ./ob wheels --list
+       ./ob wheels check <file.whl>
+
+Builds the Python packages that wheels/<project>/recipe.toml lists (ADR
+0915), or the projects named, as wheels for Dukovo (ADR 0913): for each
+line of Python the recipe names, from the project's sdist, which is fetched
+from PyPI once and checked against the recipe's SHA-256, with the build
+Python of the python port (out/ports/<port>/build-python), a virtual
+environment of the pinned requirements in wheels/build-requirements-<line>.txt,
+and the toolchain's compilers. Each wheel's compiled files must follow the
+policy of tools/xtask/src/wheels/policy/dukovo_1_0.toml: they need only the
+C library and the C++ runtime, use only their symbols and the
+interpreter's, and keep no executable stack, no segment both writable and
+executable and no text relocations. A wheel that breaks it stops the build,
+with the file and the name. The wheels are written the same on every run to
+out/wheels/<line>/, with out/wheels/wheels.json and an SPDX document beside
+them. A wheel whose inputs did not change is not built again.
+
+A C++ module needs libc++.so.1 (ADR 0919), a package built with Meson is
+given a cross file for Radix, and a package in Rust is built by the
+toolchain's maturin, with its crates fetched into target/wheels/cargo (ADR
+0914), so that these need the llvm-runtimes and maturin ports built too.
+
+`check` checks a wheel that is already built, against the same policy, and
+its tag and its RECORD.
+Run `./ob ports` first."
         }
         "ports" => {
             "Usage: ./ob ports [--rebuild <name>]...
@@ -1346,6 +1380,7 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
             userspace::install_headers(&ctx)?;
             ports::build_and_pack(&ctx, &rebuild).map(|_| ())
         }
+        "wheels" => wheels::run(&ctx, &mut args),
         "image" => {
             let kinds = [
                 (args.flag("--iso"), image::Kind::Iso),

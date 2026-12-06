@@ -185,6 +185,23 @@ _target/userspace/_).
 	commands of your own on the kernel, such as cargo-deny's, which CI
 	runs after it.
 
+*wheels* [_project_]... | *--list* | *check* _file.whl_
+	Build the Python packages of _wheels/_ as wheels for Dukovo, from their
+	sources, and check them (see *WHEELS*, ADR 0915). Without a project,
+	every recipe is built, for each line of Python it names; with
+	projects, those. A wheel whose inputs did not change is not built
+	again. Run *ports* first: the wheels are built with the python ports'
+	own host Pythons, their target data and the toolchain.
+
+	*--list*
+		List the recipes, their versions and the lines of Python they are
+		built for.
+
+	*check* _file.whl_
+		Check a wheel that exists against the platform's policy: the
+		libraries and symbols of each compiled file, its run path, its
+		stack and segments, the wheel's tag and its _RECORD_.
+
 *image* [*--iso* | *--installed* | *--cloud* | *--lab* [*--lab-key* _file_] [*--lab-password* _file_]] [*--cmdline* _flags_] [*--microcode* _path_] [*--disk-check* _serial_] [*--debug* | *--release*]
 	Build the kernel, then the install stick's image
 	_out/dukovo-VERSION-x86_64.img_, which starts under UEFI and under
@@ -3098,12 +3115,14 @@ for C++, on LLVM's libc++, libc++abi and libunwind, which the
 *llvm-runtimes* port builds (ADR 0090): it puts libc++'s headers before
 the C library's, unless given *-nostdinc++*, and links the three
 libraries before the C library, unless given *-nostdlib++* or
-*-nodefaultlibs*. The sysroot has them as static libraries only. The
-port keeps them as one shared library too, _libc++.so.1_ with libc++abi
-and libunwind in it, in its _for-bundles/libraries_, for a bundle whose
-C++ code is in shared libraries of its own: given *-L* that folder,
-*-dynamic* and *-shared* links take _libc++.so.1_, which the bundle then
-carries beside them (ADR 0900).
+*-nodefaultlibs*. The sysroot has them as static libraries, and as
+one shared library too, _libc++.so.1_ with libc++abi and libunwind in
+it, which the image carries in _/system/libraries_ as the system's C++
+runtime (ADR 0919); it has no _libc++.so_ link, so that links take the
+static libraries. The port keeps that link, and a copy of the file, in
+its _for-bundles/libraries_, for a bundle whose C++ code is in shared
+libraries of its own: given *-L* that folder, *-dynamic* and *-shared*
+links take _libc++.so.1_ (ADR 0900).
 
 _cmake/radix.cmake_ is the toolchain file for ports that build with
 CMake (3.28 or later): it names the wrappers and the sysroot, in which
@@ -3139,6 +3158,14 @@ the programs on Rust's standard library itself, it gives Cargo
 *SQLITE3_LIB_DIR* and *SQLITE3_INCLUDE_DIR*, the sysroot's _libraries_
 and _include_, and *SQLITE3_STATIC*, so that libsqlite3-sys links the
 sqlite port's _libsqlite3.a_ instead of building a copy (ADR 0511).
+
+Given *--target x86_64-unknown-radix*, as maturin gives it (and *cargo
+metadata* *--filter-platform* with that name), Cargo for Radix builds for
+the target's file, which the name stands for, and never for two targets.
+Programs are static, but a shared library of Rust (a *cdylib*, ADR 0914)
+links the shared C library: build it with *-C target-feature=-crt-static*,
+which Cargo for Radix takes from the *CARGO_ENCODED_RUSTFLAGS* of its
+caller and puts after its own flags.
 
 _bin/x86_64-radix-go_ is Go for programs in Go (ADR 0600), used as *go*
 is, in a module's folder or one below it: it builds for *radix/amd64*
@@ -3206,6 +3233,106 @@ standard library this way, and puts them on a disk, with the tests of those
 packages that _userspace/go/skips.txt_ leaves out: a line each of a package, a
 test or a subtest (_Test/sub_, with _\*_ for any run of letters) and the
 reason, which names the feature Radix lacks.
+
+# WHEELS
+
+A wheel is a Python package's built form, which *pip* installs. *ob wheels*
+builds each wheel for Dukovo from the package's sdist, so that a package
+with code in C, C++ or Rust installs and runs on a system that has no
+compiler and that PyPI has no wheels for (ADRs 0913 and 0915).
+
+A recipe is a directory _wheels/<project>/_, named for the project's
+normalized name on PyPI, holding:
+
+_recipe.toml_
+	The project's *name*, *version*, SPDX *license* and *homepage*; its
+	sdist, in *[source]*: the *url* on files.pythonhosted.org, its
+	*sha256* and the *epoch* it was published, which is the date the build
+	gives the wheel; the *backend* that builds it (*setuptools*,
+	*meson-python*, *maturin*, *scikit-build-core*, *hatchling* or
+	*flit-core*), which
+	_pyproject.toml_ must name too; *pythons*, the lines of Python it is
+	built for, or *abi3* with the oldest line, for one wheel of the stable
+	ABI; *pure = true* for a project of Python alone, built once; *links*,
+	the ports whose static libraries it links; *[env]*, settings of the
+	build, as environment variables, of which the names the build sets
+	itself are refused (the search path, the clock, the language, the
+	compilers and tools, and what begins with *DUKOVO\_*, *\_PYTHON\_*,
+	*PYO3\_*, *CARGO*, *RUST*, *PIP\_* and the like), and only *CFLAGS*,
+	*CXXFLAGS* and *LDFLAGS*, which follow the build's, may be set among
+	them; *config_settings*, options for the backend, each as
+	*python -m build* takes it after *-C* (*setup-args=-Dname=value*
+	gives meson-python's Meson an option); *imports*, the modules the *python-wheels* boot test imports; and
+	*smoke*, one line of Python that must hold after them.
+
+_patches/_
+	Patches to the sdist's source, applied in order of name as a port's are.
+
+_wheels/build-requirements-<line>.txt_ holds what each line's build
+environment installs from PyPI: every requirement pinned by version and by
+the SHA-256 of a wheel, installed with *--require-hashes*.
+
+For each recipe and line, *ob* unpacks the sdist, checked against its
+SHA-256, and builds it with the python port's host build of that line
+(_out/ports/PORT/build-python_), in a virtual environment of
+_out/wheels/env/LINE_. The backend sees Dukovo: _sitecustomize.py_ gives it
+the platform Radix, the uname of Dukovo and the sysconfig data of Python as
+built for Dukovo, which names the toolchain's compilers (*CC*, *CXX*,
+*LDSHARED*, *AR*, *NM*, *STRIP*), with *PKG_CONFIG_LIBDIR* the sysroot's, the
+headers of the python port, *\_PYTHON\_HOST\_PLATFORM* *dukovo-1.0-x86_64*,
+*SOURCE_DATE_EPOCH* the sdist's date and *PYTHONHASHSEED* 0, with no
+index. Only the first build of a line needs the network. Whatever is
+built, the compilers write the checkout's, the build directory's and the
+work folder's names (_/dukovo_, _/dukovo-target_, _/build_, and _/cargo_
+for Cargo's home) where they would write their paths, so that a wheel is
+the same file whichever folder the tree is in; so are those names in the
+text files of a wheel that hold them (numpy writes its compilers and flags
+into _\_\_config\_\_.py_).
+
+A C++ module is linked with *-L* naming the llvm-runtimes port's
+_for-bundles/libraries_, where the unversioned _libc++.so_ is, so that it
+needs _libc++.so.1_, which the image has as a system library, and not a
+copy of the C++ runtime (ADR 0919). A package built with Meson
+(*meson-python*) is given a cross file that *ob* writes into the work
+folder: the toolchain's compilers and tools, the build Python, the host
+machine (system *radix*, CPU x86_64, little endian), that programs it
+builds cannot be run, and the layout of *long double* that those programs
+would be asked. A package in Rust (*maturin*) is built by the toolchain's
+maturin, never the one on PyPI, with Cargo for Radix (_out/toolchain/bin_),
+for the target _x86_64-unknown-radix_, with *PYO3_CROSS_LIB_DIR* the
+target's sysconfig data (and its _build-details.json_, for the lines that
+write one) and *PYO3_CROSS_PYTHON_VERSION* the line. Its _Cargo.lock_ is
+moved to target-lexicon 0.13.5, the version the rust-crates port patches
+for Radix (ADR 0914), and its crates are fetched, as the lock names them,
+into _target/wheels/cargo_, which CI may keep; the build itself is
+offline. Run *ports* first for these two as well: they need the maturin and
+llvm-runtimes ports.
+
+Each compiled file of the wheel is then read as the dynamic linker reads
+it, from its program headers and its dynamic segment (a file that cannot be
+read whole is refused), and checked against
+_tools/xtask/src/wheels/policy/dukovo_1_0.toml_: it is a shared library for
+x86-64 named _\*.so_ (or _\*.so.N_ in _<project>.libs/_), not a program, and
+not in the _scripts_, _headers_ or _data_ of the wheel's _.data_ folder; it
+may need only _libc.so_, _libc++.so.1_ and libraries of the wheel's own
+_<project>.libs/_ folder; its run path may only be *$ORIGIN*-relative into
+that folder; every undefined symbol that is not weak must be defined by a
+library it needs, or be one of Python's own, whose names start with *Py* or
+*\_Py*, that _python3_ exports (Python's stable ABI alone, for an *abi3*
+wheel); and it has no executable stack, no segment both writable and
+executable and no text relocations. A wheel tagged for the platform holds a
+compiled file, and a wheel of Python alone none. A file that breaks the
+policy stops the build, and the message gives the file, the rule and the
+library or symbol. The compiled files are stripped, the tag is checked,
+_RECORD_ is made again, and the wheel is written the same on every run.
+
+The output is _out/wheels/LINE/NAME.whl_, _out/wheels/wheels.json_, which
+lists each wheel of the recipes as they are now with its SHA-256, size,
+project, version, line, license, sdist and ports, and
+_out/wheels/wheels.spdx_, an SPDX 2.3 document that says each wheel was made
+from its sdist and links its ports. A wheel of a recipe that has gone, or of
+an earlier version, is removed. The sdists are in
+_target/wheels/sources_.
 
 # ENVIRONMENT
 
@@ -3310,7 +3437,8 @@ _ports/_
 _out/toolchain/_
 	The C toolchain's wrapper scripts and Meson cross files, and the
 	toolchain ports' files: Rust's standard library for Radix, and the Go
-	toolchain in _go/_.
+	toolchain in _go/_, and maturin, which builds Python packages in
+	Rust, in _maturin/bin/maturin_ (ADR 0914).
 
 _target/go/_
 	The build cache, module cache and _GOPATH_ of the programs in Go that

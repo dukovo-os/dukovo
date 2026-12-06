@@ -519,14 +519,93 @@ jobs:
           path: ${{ runner.temp }}/virtualbox/serial.log
           retention-days: 14
 
+  # The wheels ob builds from the recipes in wheels/ (ADR 0915): built and
+  # checked against the platform's policy, for a pull request that changes
+  # what they are made from. The boot tests wait for this job, and the
+  # python-wheels test installs what it left in the cache it restores (the
+  # cache is named by the ports' key and by the files the wheels are built
+  # from), building only what that lacks.
+  wheels:
+    name: Wheels
+    needs: [scope, ports]
+    if: needs.scope.outputs.wheels == 'true' && needs.scope.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            gcc flex gawk scdoc mandoc
+            clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          shared-key: wheels
+          save-if: false
+
+      - name: Restore the built ports
+        id: ports
+        uses: ./.github/actions/restore-ports
+        with:
+          key: ${{ needs.ports.outputs.key }}
+          restore-keys: ${{ needs.ports.outputs.prefix }}
+
+      # The crates a package in Rust is built from are in target/wheels/cargo,
+      # fetched once by `ob wheels` with each package's Cargo.lock (ADR 0915).
+      - name: Restore the wheels
+        uses: actions/cache@v4
+        with:
+          path: |
+            out/wheels
+            target/wheels/cargo
+          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**') }}
+
+      - name: ./ob setup
+        run: ./ob setup
+
+      - name: ./ob ports
+        if: steps.ports.outputs.cache-hit != 'true'
+        timeout-minutes: 75
+        run: ./ob ports
+
+      - name: ./ob wheels
+        run: ./ob wheels
+
+      - name: ./ob wheels check
+        run: |
+          for wheel in out/wheels/*/*.whl; do
+            ./ob wheels check "$wheel"
+          done
+
+      - name: Upload the wheels
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheels
+          path: |
+            out/wheels/*/*.whl
+            out/wheels/wheels.json
+            out/wheels/wheels.spdx
+
   # A pull request runs the boot tests its changes reach (ADR 0421), on
   # as many machines as they need; main and the nightly run run them all
   # on twenty. --shard gives each the same amount of work by the times in
   # tools/xtask/src/test/times.txt.
   boot:
     name: Boot tests (${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }})
-    needs: [scope, ports]
-    if: needs.scope.outputs.boot-parts != '0'
+    # After the wheels job, whose cache the python-wheels test restores; it
+    # runs whether that job passed, failed or was skipped, as the other
+    # tests do not need it, and the CI passed job fails the run for a
+    # wheels job that failed.
+    needs: [scope, ports, wheels]
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.ports.result == 'success' && needs.scope.outputs.boot-parts != '0' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -556,6 +635,7 @@ jobs:
             xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils openssh-server samba smbclient nfs-kernel-server krb5-kdc krb5-admin-server krb5-user restic scdoc mandoc
             udftools udfclient genisoimage
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
 
       # smbcacls has no -p: smbd's unit test and boot test listen on
       # SMB's own port, 445, for it (ADR 0229). Installing samba started
@@ -643,6 +723,14 @@ jobs:
         with:
           key: ${{ needs.ports.outputs.key }}
           restore-keys: ${{ needs.ports.outputs.prefix }}
+
+      # The wheels the python-wheels test installs, which the wheels job
+      # built for this run when it ran; the test builds what this lacks.
+      - name: Restore the wheels
+        uses: actions/cache/restore@v4
+        with:
+          path: out/wheels
+          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**') }}
 
       - name: ./ob setup
         run: ./ob setup
@@ -833,6 +921,7 @@ jobs:
       virtualbox: ${{ steps.scope.outputs.virtualbox }}
       go: ${{ steps.scope.outputs.go }}
       linux: ${{ steps.scope.outputs.linux }}
+      wheels: ${{ steps.scope.outputs.wheels }}
       boot-parts: ${{ steps.boot.outputs.parts }}
       boot-shards: ${{ steps.boot.outputs.shards }}
       bench: ${{ steps.bench.outputs.bench }}
@@ -896,6 +985,14 @@ jobs:
             # kernel's Linux table or its libraries, radix-bpf, linuxd, linux
             # run, the Linux base, the suite's programs or the suite itself.
             echo "linux=$(needs '^(kernel/radix/src/user/linux/|kernel/lib/(linux|bpf)/|userspace/programs/linuxd/|userspace/programs/systools/src/linux/|userspace/linux/|userspace/posix/linux/|ports/linux-base/|tools/xtask/src/test/linux(_suite\.rs|-suite-skips\.txt))')"
+            # The wheels are built for a pull request that changes the recipes,
+            # the Python ports and what they are built on (the C library, the
+            # C++ runtime, Rust's standard library and crates, maturin, and
+            # the ports whose static libraries python3 links), or the code and
+            # the policy that build, check and write them: ob's wheels, its
+            # ELF reader, its ports, its rustc wrapper and its CRC, and dkv's
+            # zip and base64.
+            echo "wheels=$(needs '^(wheels/|ports/(python|python3\.12|libffi|openssl|zlib|xz|zstd|bzip2|libedit|ncurses|sqlite|mlibc|llvm-runtimes|rust-std|rust-crates|maturin)/|tools/xtask/src/(wheels(\.rs|/)|elf/|ports\.rs|rustc_wrapper\.rs|image\.rs)|userspace/programs/dkv/src/(zip|base64)\.rs)')"
             # VirtualBox boots the cloud image: cloud-setup, the guest
             # agent, the image, and the drivers VirtualBox's machine uses.
             echo "virtualbox=$(needs '^(userspace/programs/systools/src/(cloud|guest_agent)|userspace/defaults/spark/services/(cloud-setup|guest-agent)\.toml|tools/xtask/src/image\.rs|tools/virtualbox/|kernel/drivers/(ahci|intel)/)')"
@@ -1251,7 +1348,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [lint, build, docs, unit, chkdsk, smb-windows, virtualbox, boot, instructions, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows]
+    needs: [lint, build, docs, unit, chkdsk, smb-windows, virtualbox, boot, wheels, instructions, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows]
     runs-on: ubuntu-24.04
     steps:
       - name: Check that every job passed or was skipped

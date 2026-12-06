@@ -79,6 +79,35 @@ make -j"$JOBS" >make.log 2>&1 || {
 }
 python="$PORT_BUILD/host/python"
 
+# The same Python, installed, is what `ob wheels` builds packages with
+# (ADR 0915): its virtual environments run it, and it must have what the
+# build backends and pip ask of a Python (zlib, TLS, ctypes, bz2 and
+# lzma), which the build machine's -dev packages give it (the
+# Containerfile's). It is kept in $PORT_INFO/build-python, which CI's
+# cache holds as it holds the rest of out/ports, and run from there: it
+# finds its library by where its program is, so that the folder may be
+# moved. Both lines of the catalog keep one, whose version is the line's.
+make install >install-host.log 2>&1 || {
+	tail -n 60 install-host.log >&2
+	exit 1
+}
+rm -rf "$PORT_INFO/build-python"
+cp -R "$PORT_BUILD/host-install" "$PORT_INFO/build-python"
+# Without what only a program built against it needs (its static library
+# and configuration), the test suite, IDLE and Tk's module: about 100 MB
+# less in the cache.
+rm -rf "$PORT_INFO/build-python/lib/python$line"/config-* \
+	"$PORT_INFO/build-python/lib/python$line/test" \
+	"$PORT_INFO/build-python/lib/python$line/idlelib" \
+	"$PORT_INFO/build-python/lib/python$line/tkinter" \
+	"$PORT_INFO/build-python/lib/libpython$line.a"
+if ! "$PORT_INFO/build-python/bin/python3" -I -c \
+	'import bz2, ctypes, lzma, ssl, sys, zlib; sys.exit(0 if sys.base_prefix.endswith("/build-python") else 1)'; then
+	echo "python: the build machine's Python lacks zlib, ssl, ctypes, bz2 or lzma" \
+		"(install zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev)" >&2
+	exit 1
+fi
+
 mkdir -p "$PORT_BUILD/radix/Modules"
 cd "$PORT_BUILD/radix"
 # The modules that are files of their own. configure leaves a Setup.local
@@ -192,6 +221,8 @@ if [ ! -f "$from/include/python$line/pyconfig.h" ]; then
 	echo "python: the install has no include/python$line/pyconfig.h" >&2
 	exit 1
 fi
+# The stable ABI's names, which ob wheels (ADR 0915) holds an abi3 wheel to.
+cp "$PORT_SRC/Misc/stable_abi.toml" "$PORT_INFO/stable_abi.toml"
 rm -rf "$PORT_INFO/include/python$line"
 mkdir -p "$PORT_INFO/include"
 cp -R "$from/include/python$line" "$PORT_INFO/include/python$line"
@@ -227,18 +258,15 @@ printf '%s\n' "The extension modules that python3 loads from files are in this f
 	"The others are part of python3, which has them built in, and Python finds" \
 	"its library by this folder." >"$dynload/README"
 
-# build-details.json names the interpreter python$line, which the
-# install made and the bundle does not keep: the bundle's interpreter is
-# bin/python3. A program that reads the file to start Python (the
-# standard library's test checks that the path exists) must find one. The
-# file is PEP 739's, which the lines before 3.14 do not have.
+# build-details.json (PEP 739, which the lines before 3.14 do not have)
+# is written by the build machine's Python: it names the interpreter
+# python$line, which the bundle does not keep, Linux's names of extension
+# modules, and not this Python's, which a tool that builds packages for
+# Dukovo reads from it (build-details.py).
 details="$lib/build-details.json"
 if [ -f "$details" ]; then
-	sed -i "s|\"base_interpreter\": \"$prefix/bin/python$line\"|\"base_interpreter\": \"$prefix/bin/python3\"|" "$details"
-	if ! grep -q "\"base_interpreter\": \"$prefix/bin/python3\"" "$details"; then
-		echo "python: $details does not name $prefix/bin/python3 as base_interpreter" >&2
-		exit 1
-	fi
+	"$python" -I -B "$here/build-details.py" --self-test
+	"$python" -I -B "$here/build-details.py" "$details" "$prefix" "$suffix" x86_64-radix
 fi
 
 # What sysconfig keeps of the build is the Makefile's variables, and a

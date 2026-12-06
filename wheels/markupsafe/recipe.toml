@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# MarkupSafe, which escapes strings for HTML and XML: Jinja2's escaping.
+# Its C speedups are one module, built against Python's C API for each
+# line (ADR 0915). The simplest recipe: setuptools, C, no library.
+name = "markupsafe"
+version = "3.0.4"
+license = "BSD-3-Clause"
+homepage = "https://markupsafe.palletsprojects.com"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["markupsafe", "markupsafe._speedups"]
+# The C speedups are the ones the package escapes with.
+smoke = "markupsafe.escape('<&>') == '&lt;&amp;&gt;' and markupsafe._speedups._escape_inner('\"') == '&#34;'"
+
+[source]
+url = "https://files.pythonhosted.org/packages/38/9b/e422a865e1d5d57d0e509b4e0bf1c1a70a7f6382c29a5aa428df994c8bc8/markupsafe-3.0.4.tar.gz"
+sha256 = "2e9ad7dd851bf45fab9f75cbff4cb493fee9979e8d8c7c9c3ee119022518edd6"
+epoch = 1790982442

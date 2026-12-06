@@ -365,7 +365,8 @@ on it at every boot. Each folder is named for what it holds:
 |  _/system/commands_
 :< the programs, where the shell's *PATH* leads
 |  _/system/libraries_
-:< the libraries, the dynamic linker _ld.so_ and the locales
+:< the libraries (the C library, the C++ runtime _libc++.so.1_), the
+   dynamic linker _ld.so_ and the locales
 |  _/system/resources_
 :< everything else the programs read: manual pages, terminal
    descriptions, completions, the PCI ID database, the licenses, and the

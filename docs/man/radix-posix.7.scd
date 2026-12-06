@@ -858,7 +858,8 @@ time is UTC.
 # DYNAMIC LINKING
 
 mlibc's dynamic linker is _/system/libraries/ld.so_ and the shared C library
-_/system/libraries/libc.so_. A dynamically linked program's libraries are
+_/system/libraries/libc.so_; LLVM's C++ runtime, with libc++abi and libunwind
+in it, is _/system/libraries/libc++.so.1_ (ADR 0919). A dynamically linked program's libraries are
 looked for in the run path of the object that needs them, where
 *$ORIGIN* is that object's directory, then in *LD_LIBRARY_PATH* and
 _/system/libraries_. *dlopen*, *dlsym*, *dlclose*, constructors, and

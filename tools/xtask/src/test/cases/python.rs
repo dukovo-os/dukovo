@@ -45,8 +45,8 @@ const BUNDLE_PREFIX: &str = "org.python.python-";
 pub(in crate::test) const OLDER_LINE_PREFIX: &str = "org.python.python-3.12.";
 
 /// The bundle files of the newest line, 3.15, and the older, 3.12.
-const FILE: &str = "org.python.python-3.15.2.dkv";
-const FILE_312: &str = "org.python.python-3.12.16.dkv";
+pub(in crate::test) const FILE: &str = "org.python.python-3.15.2.dkv";
+pub(in crate::test) const FILE_312: &str = "org.python.python-3.12.16.dkv";
 
 /// What the kernel logs the first time a program that may not have memory
 /// that is writable and executable asks for it.
