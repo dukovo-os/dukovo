@@ -228,7 +228,9 @@ no tree, whose root the launcher's view attaches at `/proc` and `/sys`.
 (`fs::shm::apart`), which the view attaches at `/dev/shm`: the MAP_FILE
 path shares the pages of a memory filesystem's files alone, so a folder of
 the person's would refuse `shm_open`'s and LTP's shared writable
-mappings with ENODEV. Its pages come from the memory files' room.
+mappings with ENODEV. Its pages come from the memory files' room. Of
+extended attributes its nodes keep the owner record alone (ADR 0632), so
+what is made in it through a user map shows its maker's owner and mode.
 
 ## Locks
 

@@ -12,7 +12,9 @@
 // chown and chmod write the record and never the real owner, and move the
 // real mode toward the forced one; that what is made through it gets a
 // record; that the record's name is hidden; that a device a record shows
-// does not open; that a process the test made joins the map and takes
+// does not open; that a memory filesystem, as a container's /dev/shm,
+// keeps the records of what is made in it and no other attribute; that a
+// process the test made joins the map and takes
 // credentials in it; and that a process may be given an exec filter,
 // which its exec checks and its end drops, and which a Linux program the
 // process runs takes, in no map with no_new_privs alone and in the map
@@ -261,6 +263,53 @@ static void devices(void) {
 	CHECK(radix_directory_open(tree_slot, "device", 6, 0, RADIX_RIGHTS_READ, slot, 0,
 			      &opened) == 0);
 	radix_capability_delete(slot);
+}
+
+// A memory filesystem, a container's /dev/shm, keeps the record of what
+// is made in it through the map, which chmod through the map changes,
+// and no other attribute.
+static void memory(void) {
+	uint32_t slots[3];
+	spare(slots, 3);
+	uint32_t memory = slots[0], mapped = slots[1], made = slots[2];
+	CHECK(radix_directory_memory_filesystem(tree_slot, memory) == 0);
+	CHECK(radix_directory_map_owners(memory, map_slot, mapped) == 0);
+	mode_t mask = umask(022);
+	struct radix_directory_open_results opened;
+	CHECK(radix_directory_open(mapped, "segment", 7, RADIX_OPEN_FLAGS_CREATE,
+			      RADIX_RIGHTS_READ | RADIX_RIGHTS_WRITE, made, 0666, &opened) == 0);
+	radix_capability_delete(made);
+	umask(mask);
+	char record[64];
+	struct radix_directory_get_attribute_results got;
+	CHECK(radix_directory_get_attribute(memory, "segment", 7, 0, RECORD, strlen(RECORD),
+			      record, sizeof(record) - 1, &got) == 0);
+	record[got.len < sizeof(record) ? got.len : 0] = 0;
+	CHECK(strcmp(record, "0:0:0644:file") == 0);
+	CHECK(status_of(memory, "segment").mode == 0600);
+	CHECK(status_of(mapped, "segment").mode == 0644);
+	CHECK(radix_directory_set_access(mapped, "segment", 7, 0, RADIX_DIRECTORY_KEEP,
+			      RADIX_DIRECTORY_KEEP, 0640) == 0);
+	CHECK(status_of(mapped, "segment").mode == 0640);
+	CHECK(radix_directory_get_attribute(memory, "segment", 7, 0, RECORD, strlen(RECORD),
+			      record, sizeof(record) - 1, &got) == 0);
+	record[got.len < sizeof(record) ? got.len : 0] = 0;
+	CHECK(strcmp(record, "0:0:0640:file") == 0);
+	// A record of another owner's file: the test, root inside with no
+	// capabilities there, may not open it.
+	CHECK(radix_directory_set_attribute(memory, "segment", 7, 0, RECORD, strlen(RECORD),
+			      "70:70:0600:file", 15) == 0);
+	CHECK(status_of(mapped, "segment").owner == 70);
+	CHECK_STATUS(radix_directory_open(mapped, "segment", 7, 0, RADIX_RIGHTS_READ, made, 0,
+				     &opened),
+			EACCES);
+	CHECK_STATUS(radix_directory_set_attribute(memory, "segment", 7, 0, "user.other", 10,
+				     "x", 1),
+			EOPNOTSUPP);
+	// Its folder is sticky, and the record's owner is not the test.
+	CHECK(radix_directory_remove(memory, "segment", 7) == 0);
+	radix_capability_delete(mapped);
+	radix_capability_delete(memory);
 }
 
 // A process the test made, which has not run, joins the map (ADR 0634):
@@ -526,6 +575,7 @@ int main(void) {
 	RUN(changed);
 	RUN(hidden);
 	RUN(devices);
+	RUN(memory);
 	RUN(joined);
 	RUN(exec_filters);
 	RUN(filtered_linux);
