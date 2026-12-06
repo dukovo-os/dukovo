@@ -63,6 +63,13 @@ of Podman's own is the nearest system to start from.
   user map (ADR 0632). The map is the person's id as 0 and 100000 for
   65536 ids from 1, the range `useradd` gives on Linux, which Hull shows
   and enforces nothing of; no `/etc/subuid` is read.
+- **Archives unpack in Podman's own process.** containers/storage
+  re-executes itself to unpack or pack an archive in a chroot, which a
+  program on Radix does not have; on Radix it unpacks and packs in the
+  calling process, as on macOS. Its unpacker finds each entry's folder
+  with `securejoin`, which follows links as if the destination were the
+  root, so a link in the archive or the folder cannot lead an entry out.
+  The API's builds, `volume import` and `export` take this path.
 - **Hull is the OCI runtime and hull-monitor is conmon.** The bundle's
   `containers.conf` names `hull` at `/system/commands/hull`,
   `/system/commands/hull-monitor` as the monitor and `/system/commands` as

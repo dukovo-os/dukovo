@@ -36,6 +36,14 @@ is in their own applications folder (ADR 0223), so no fixed path names
 it. A program that re-executes itself (reexec.Command) runs the path it
 was given, as Radix has no /proc/self/exe.
 
+A program on Radix does not chroot, so pkg/chrootarchive unpacks and
+packs in the calling process, as on macOS (archive_radix.go,
+diff_radix.go): archive.Unpack and UnpackLayer already find each entry's
+folder with securejoin, which follows links as if the destination were
+the root, and Tar finds the folder it packs within its root the same
+way. Podman's API builds, volume imports and exports, and kube play
+archives unpack through it.
+
 drivers/btrfs/btrfs_radix.go is the "btrfs" driver of Radix: it keeps
 each layer as a subvolume that Hull makes, with hull layer create
 [--parent], remove and apply (a tar on standard input, the size of what
@@ -890,6 +898,154 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/records_radix.go b/go.podma
 +	}
 +	return nil
 +}
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/archive_radix.go b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/archive_radix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/archive_radix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/archive_radix.go
+@@ -0,0 +1,62 @@
++package chrootarchive
++
++import (
++	"fmt"
++	"io"
++	"path/filepath"
++
++	securejoin "github.com/cyphar/filepath-securejoin"
++	"go.podman.io/storage/pkg/archive"
++)
++
++// On Radix a program does not chroot, so nothing re-executes to unpack or
++// pack in one. archive.Unpack keeps every entry inside dest itself: it
++// finds each entry's folder with securejoin, which follows links as if
++// dest were the root, as the chroot does.
++type unpackDestination struct {
++	dest string
++}
++
++func (dst *unpackDestination) Close() error {
++	return nil
++}
++
++// newUnpackDestination checks that dest is within root, as the chroot's
++// path to it must be.
++func newUnpackDestination(root, dest string) (*unpackDestination, error) {
++	if root == "" {
++		return nil, fmt.Errorf("must specify a root to unpack in")
++	}
++	rel, err := filepath.Rel(root, dest)
++	if err != nil {
++		return nil, err
++	}
++	if !filepath.IsLocal(rel) && rel != "." {
++		return nil, fmt.Errorf("%q is not within %q", dest, root)
++	}
++	return &unpackDestination{dest: dest}, nil
++}
++
++func invokeUnpack(decompressedArchive io.Reader, dest *unpackDestination, options *archive.TarOptions) error {
++	return archive.Unpack(decompressedArchive, dest.dest, options)
++}
++
++// invokePack packs srcPath as it is found within root, links on the way
++// followed as if root were the root, as from the chroot.
++func invokePack(srcPath string, options *archive.TarOptions, root string) (io.ReadCloser, error) {
++	if root == "" {
++		return archive.TarWithOptions(srcPath, options)
++	}
++	rel, err := filepath.Rel(root, srcPath)
++	if err != nil {
++		return nil, err
++	}
++	if !filepath.IsLocal(rel) && rel != "." {
++		return nil, fmt.Errorf("%q is not within %q", srcPath, root)
++	}
++	src, err := securejoin.SecureJoin(root, rel)
++	if err != nil {
++		return nil, err
++	}
++	return archive.TarWithOptions(src, options)
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/archive_unix.go b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/archive_unix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/archive_unix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/archive_unix.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !darwin
++//go:build !windows && !darwin && !radix
+ 
+ package chrootarchive
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/chroot_unix.go b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/chroot_unix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/chroot_unix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/chroot_unix.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !linux && !darwin
++//go:build !windows && !linux && !darwin && !radix
+ 
+ package chrootarchive
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/diff_radix.go b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/diff_radix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/diff_radix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/diff_radix.go
+@@ -0,0 +1,33 @@
++package chrootarchive
++
++import (
++	"fmt"
++	"io"
++	"path/filepath"
++
++	"go.podman.io/storage/pkg/archive"
++)
++
++// applyLayerHandler parses a diff in the standard layer format from `layer`, and
++// applies it to the directory `dest`, in this process: on Radix nothing
++// chroots, and archive.UnpackLayer keeps each entry inside dest with
++// securejoin. Returns the size in bytes of the contents of the layer.
++func applyLayerHandler(dest string, layer io.Reader, options *archive.TarOptions, decompress bool) (size int64, err error) {
++	dest = filepath.Clean(dest)
++
++	if decompress {
++		decompressed, err := archive.DecompressStream(layer)
++		if err != nil {
++			return 0, err
++		}
++		defer decompressed.Close()
++
++		layer = decompressed
++	}
++
++	s, err := archive.UnpackLayer(dest, layer, options)
++	if err != nil {
++		return 0, fmt.Errorf("ApplyLayer failed UnpackLayer to %s: %w", dest, err)
++	}
++	return s, nil
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/diff_unix.go b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/diff_unix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/diff_unix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/diff_unix.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !darwin
++//go:build !windows && !darwin && !radix
+ 
+ package chrootarchive
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/init_unix.go b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/init_unix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/init_unix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/init_unix.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !darwin
++//go:build !windows && !darwin && !radix
+ 
+ package chrootarchive
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/jsoniter.go b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/jsoniter.go
+--- a/go.podman.io_storage@v1.65.1/pkg/chrootarchive/jsoniter.go
++++ b/go.podman.io_storage@v1.65.1/pkg/chrootarchive/jsoniter.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !darwin
++//go:build !windows && !darwin && !radix
+ 
+ package chrootarchive
+ 
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/configfile/path.go b/go.podman.io_storage@v1.65.1/pkg/configfile/path.go
 --- a/go.podman.io_storage@v1.65.1/pkg/configfile/path.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/configfile/path.go
