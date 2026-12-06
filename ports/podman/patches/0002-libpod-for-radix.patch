@@ -8,7 +8,10 @@ and hull-monitor for conmon, whose command lines they keep (PR 5a). Files
 for FreeBSD are copied to _radix.go with the changes Radix needs:
 - a container's network is Hull's (annotation org.dukovo.hull.network
   none), so Podman enters and sets up no network namespace here and
-  refuses --network container:ID and pasta;
+  refuses --network container:ID and pasta; and no socket reserves a
+  published port before the monitor starts, as hull-network's
+  publication holds the machine's port in the kernel and would find it
+  taken (oci_conmon_common.go);
 - statistics come from hull events --stats ID, whose JSON is runc's;
   libpod/runtimestats reads it, in a package that builds on every system
   so that its test runs where Podman is built;
@@ -1556,7 +1559,7 @@ index 0000000..55d83d9
 +	return net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: tmpsockpath, Net: "unixpacket"})
 +}
 diff --git a/libpod/oci_conmon_common.go b/libpod/oci_conmon_common.go
-index d80f986..c786129 100644
+index d80f986..a213d90 100644
 --- a/libpod/oci_conmon_common.go
 +++ b/libpod/oci_conmon_common.go
 @@ -1,4 +1,4 @@
@@ -1565,6 +1568,26 @@ index d80f986..c786129 100644
  
  package libpod
  
+@@ -14,6 +14,7 @@ import (
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
++	"runtime"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -1186,7 +1187,10 @@ func (r *ConmonOCIRuntime) createOCIContainer(ctr *Container, restoreOptions *Co
+ 	cmd.Env = append(cmd.Env, conmonEnv...)
+ 	cmd.ExtraFiles = append(cmd.ExtraFiles, childSyncPipe, childStartPipe)
+ 
+-	if ctr.config.PostConfigureNetNS {
++	// On Radix hull-network's publication holds the machine's port in the
++	// kernel for as long as the container publishes it, so no socket
++	// reserves it beforehand: the publication would find it taken.
++	if ctr.config.PostConfigureNetNS && runtime.GOOS != "radix" {
+ 		// netns was not setup yet but we have to bind ports now so we can leak the fd to conmon
+ 		ports, err := ctr.bindPorts()
+ 		if err != nil {
 diff --git a/libpod/oci_conmon_exec_common.go b/libpod/oci_conmon_exec_common.go
 index 63fe7b1..2312412 100644
 --- a/libpod/oci_conmon_exec_common.go
