@@ -516,22 +516,27 @@ pub fn sqlite_env(sysroot: &Path) -> [(&'static str, PathBuf); 3] {
     ]
 }
 
-/// Forgets what `target/programs` built for Radix against an older build
-/// of the rust-std port, before Cargo builds there. Cargo does not see
-/// Rust's standard library change under it, so it would keep crates
+/// Forgets what `target/programs` built for Radix against another build
+/// of Rust's standard library, before Cargo builds there. Cargo does not
+/// see the standard library change under it, so it would keep crates
 /// built against the old one, which rustc cannot load (E0463, E0460): a
-/// change to the C library builds the port again, and CI restores a
-/// target directory main built against main's.
+/// change to the C library builds the rust-std port again, `ob clean`
+/// takes `out/` away and the port is built afresh beside the old crates,
+/// and CI restores a target directory another branch built.
+///
+/// The libraries themselves say which build Cargo built against, not the
+/// port's stamp: a build from the same recipe gives the same stamp, but
+/// not the same libraries, and rustc refuses crates built against other
+/// bytes.
 ///
 /// # Errors
 ///
-/// If the old builds cannot be taken away, or the port's stamp kept.
-pub fn forget_stale_std(ctx: &Ctx) -> Result<()> {
-    let stamp = std::fs::read_to_string(ctx.out.join("ports").join("rust-std.stamp"))
-        .context(|| "reading the rust-std port's stamp".to_string())?;
+/// If the libraries cannot be read, or the old builds taken away.
+pub fn forget_stale_std(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<()> {
+    let sums = std_sums(ctx, toolchain)?;
     let dir = ctx.target.join("programs");
-    let seen = dir.join("rust-std.stamp");
-    if std::fs::read_to_string(&seen).ok().as_deref() == Some(stamp.as_str()) {
+    let seen = dir.join("rust-std.sha256");
+    if std::fs::read_to_string(&seen).ok().as_deref() == Some(sums.as_str()) {
         return Ok(());
     }
     let built = dir.join(STD_TARGET_NAME);
@@ -540,7 +545,31 @@ pub fn forget_stale_std(ctx: &Ctx) -> Result<()> {
         std::fs::remove_dir_all(&built).context(|| format!("removing {}", built.display()))?;
     }
     process::create_dir(&dir)?;
-    ports::write_file(&seen, &stamp)
+    ports::write_file(&seen, &sums)
+}
+
+/// The SHA-256 of each library of Rust's standard library for Radix that
+/// the rust-std port installed, a line each in `sha256sum`'s form, by
+/// name.
+fn std_sums(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<String> {
+    let lib = toolchain.rust().join("lib/rustlib").join(STD_TARGET_NAME).join("lib");
+    let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(&lib)
+        .context(|| format!("reading {}", lib.display()))?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<std::io::Result<_>>()
+        .context(|| format!("reading {}", lib.display()))?;
+    // Given no files, sha256sum reads its standard input instead.
+    if names.is_empty() {
+        return Err(Error::new(format!(
+            "{} holds no libraries: build the rust-std port again with \
+             `./ob ports --rebuild rust-std`",
+            lib.display()
+        )));
+    }
+    names.sort();
+    let out =
+        process::output(ctx, Command::new("sha256sum").arg("--").args(&names).current_dir(&lib))?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The workspace of programs on Rust's standard library.
@@ -613,7 +642,7 @@ pub fn host_cargo_of(ctx: &Ctx, subcommand: &str, packages: &[&str]) -> Command 
 pub fn std_program(ctx: &Ctx, package: &str) -> Result<PathBuf> {
     install_headers(ctx)?;
     let ports = ports::build_all(ctx, &[])?;
-    forget_stale_std(ctx)?;
+    forget_stale_std(ctx, &ports.toolchain)?;
     step(&format!("Building {package} for Radix"));
     let mut cmd = std_cargo(ctx, "build", &ports.toolchain);
     cmd.args(["-p", package, "--release"]);
@@ -1094,7 +1123,7 @@ fn build_std(
     toolchain: &ports::Toolchain,
     lab: bool,
 ) -> Result<Vec<(String, PathBuf)>> {
-    forget_stale_std(ctx)?;
+    forget_stale_std(ctx, toolchain)?;
     let routes = if lab { ", with the lab's routes" } else { "" };
     step(&format!("Building the programs on Rust's standard library ({profile}{routes})"));
     let mut cmd = std_cargo(ctx, "build", toolchain);
@@ -1343,6 +1372,64 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    /// An empty checkout named for the test `name`, and its toolchain.
+    fn std_tree(name: &str) -> (Ctx, ports::Toolchain) {
+        let root = std::env::temp_dir().join(format!("ob-std-{name}-{}", std::process::id()));
+        // Only a run that stopped part way leaves a tree here.
+        let _ = std::fs::remove_dir_all(&root);
+        let ctx = Ctx {
+            root: root.clone(),
+            out: root.join("out"),
+            target: root.join("target"),
+            config: crate::config::Config::default(),
+            verbose: false,
+        };
+        let toolchain = ports::Toolchain::bare(ctx.out.join("toolchain"));
+        (ctx, toolchain)
+    }
+
+    /// Rust's standard library for Radix, as the rust-std port installs
+    /// it: one library, of `bytes`.
+    fn put_std(toolchain: &ports::Toolchain, bytes: &str) {
+        let lib = toolchain.rust().join("lib/rustlib").join(STD_TARGET_NAME).join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("libcore-0123456789abcdef.rlib"), bytes).unwrap();
+    }
+
+    /// A program built against the standard library, as Cargo leaves it.
+    fn build_program(ctx: &Ctx) -> PathBuf {
+        let program = ctx.target.join("programs").join(STD_TARGET_NAME).join("release/nukesh");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "program").unwrap();
+        program
+    }
+
+    #[test]
+    fn programs_are_built_afresh_when_the_standard_library_is() {
+        let (ctx, toolchain) = std_tree("rebuilt");
+        put_std(&toolchain, "first build");
+        forget_stale_std(&ctx, &toolchain).unwrap();
+        let program = build_program(&ctx);
+        forget_stale_std(&ctx, &toolchain).unwrap();
+        assert!(program.exists(), "the same library forgot the programs built against it");
+        // The same recipe, built again after `ob clean`: the same names and
+        // the same length, but other bytes.
+        put_std(&toolchain, "other build");
+        forget_stale_std(&ctx, &toolchain).unwrap();
+        let _ = std::fs::remove_dir_all(&ctx.root);
+        assert!(!program.exists(), "kept programs built against another library");
+    }
+
+    #[test]
+    fn a_standard_library_of_no_libraries_is_an_error() {
+        let (ctx, toolchain) = std_tree("empty");
+        let lib = toolchain.rust().join("lib/rustlib").join(STD_TARGET_NAME).join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let err = forget_stale_std(&ctx, &toolchain).unwrap_err().to_string();
+        let _ = std::fs::remove_dir_all(&ctx.root);
+        assert!(err.contains("holds no libraries"), "{err}");
+    }
 
     /// The tools systools starts itself, from its own program, and never
     /// by a name in /system/commands: cert's responder of HTTP-01 (ADR
