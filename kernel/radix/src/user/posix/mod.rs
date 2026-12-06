@@ -359,28 +359,25 @@ pub fn tree_place(pid: u64) -> Option<(u64, u64, u64, bool)> {
     })
 }
 
-/// The process numbered `pid` if it has ended and its parent has not
-/// waited for it (a zombie), for `/processes`: the store keeps a process
-/// only while a capability names it, which a zombie's seldom does.
-pub fn zombie(pid: u64) -> Option<ProcessRef> {
-    with_tree(|tree| {
-        let member = tree.get(pid)?;
-        matches!(member.life, radix_posix::tree::Life::Zombie { .. }).then(|| member.handle.clone())
-    })
+/// The process numbered `pid` if it is in the tree, alive or a zombie,
+/// for `/processes` (ADR 0927). The tree holds a process from its `fork`
+/// until its parent waits for it, as Linux's table of numbers holds a
+/// task until `release_task`. The store holds one only while a capability
+/// names it, and the one a forked process holds to itself goes as it
+/// finishes, before its parent is told and it becomes a zombie.
+pub fn member(pid: u64) -> Option<ProcessRef> {
+    with_tree(|tree| tree.get(pid).map(|member| member.handle.clone()))
 }
 
-/// Adds the numbers of the zombies to `numbers`, as many as it has room
-/// for after room for those there are now was asked for.
-pub fn zombie_numbers(numbers: &mut Vec<u64, Kmalloc>) {
-    let is_zombie = |m: &radix_posix::tree::Member<ProcessRef>| {
-        matches!(m.life, radix_posix::tree::Life::Zombie { .. })
-    };
-    let count = with_tree(|tree| tree.members().filter(|m| is_zombie(m)).count());
+/// Adds the numbers of the processes in the tree to `numbers`, as many
+/// as it has room for after room for those there are now was asked for.
+pub fn member_numbers(numbers: &mut Vec<u64, Kmalloc>) {
+    let count = with_tree(|tree| tree.members().count());
     if numbers.try_reserve(count).is_err() {
         return;
     }
     with_tree(|tree| {
-        for member in tree.members().filter(|m| is_zombie(m)) {
+        for member in tree.members() {
             if numbers.push_within_capacity(member.pid).is_err() {
                 break;
             }
