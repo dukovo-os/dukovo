@@ -36,6 +36,12 @@ use crate::{Context, Ctx, Result, VERSION, baseline, kernel, pin, userspace};
 /// The CPUs of both virtual machines: as many as a CI runner has.
 const CPUS: u32 = 4;
 
+/// How many more times, at most, `--gate` boots both sides while a row is
+/// over it (ADR 0107). It stays at six where `ob bench` takes four (ADR
+/// 0926): this gate has no other runner to measure a row close to parity
+/// again, and a run takes half a minute.
+const MORE_RUNS: u32 = 6;
+
 /// The workers of each row, as the C program runs them.
 const WORKERS: [u32; 3] = [1, 4, 8];
 
@@ -118,7 +124,7 @@ pub fn command(
     // stays (ADR 0107).
     let mut measured = runs;
     if gate && !linux_vm.is_empty() {
-        while measured < runs + bench::MORE_RUNS {
+        while measured < runs + MORE_RUNS {
             let over = over_gate(&radix, &linux_vm);
             if over.is_empty() {
                 break;
@@ -128,7 +134,7 @@ pub fn command(
                 over.join("; ")
             ));
             measured += 1;
-            let of = format!(", run {measured} of at most {}", runs + bench::MORE_RUNS);
+            let of = format!(", run {measured} of at most {}", runs + MORE_RUNS);
             measure(&mut radix, &mut linux_vm, &of)?;
         }
     }

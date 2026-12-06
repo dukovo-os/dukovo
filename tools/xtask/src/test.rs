@@ -1961,7 +1961,7 @@ const MICROCODE_REVISION: u32 = 0x7f;
 // Each phase that is built in parallel with others adds its boot tests to
 // a file of its own, so that two pull requests do not add theirs at the
 // same place in CASES. They run after CASES, in the order of the phases.
-mod affected;
+pub(crate) mod affected;
 mod console_client;
 pub(crate) mod container_fixtures;
 mod fuzz;
@@ -3950,13 +3950,26 @@ fn build_for(ctx: &Ctx, profile: crate::config::Profile, cases: &[&Case]) -> Res
     upgrade::adopt_keys(ctx, cases)?;
     let built =
         Built { kernel: kernel::build(ctx, profile)?, programs: userspace::build(ctx, profile)? };
-    // The catalog's bundles are packed only for a case that installs
-    // them: packing builds a bundle's port again when what it packs
-    // from is gone, as it is after a restored cache.
+    pack_for(ctx, cases)?;
+    Ok(built)
+}
+
+/// Packs the catalog's bundles if one of `cases` installs them, and only
+/// then: packing builds a bundle's port again when what it packs from is
+/// gone, as it is after a restored cache.
+fn pack_for(ctx: &Ctx, cases: &[&Case]) -> Result<()> {
     if cases.iter().any(|case| needs_packing(case)) {
         crate::ports::build_and_pack(ctx, &[])?;
     }
-    Ok(built)
+    Ok(())
+}
+
+/// Readies the machine of `ob bench` that boots as the boot tests do,
+/// [`linux_bench`]'s, on the kernel and programs that `ob bench` built:
+/// the bundles it installs are packed once here, for every run that boots
+/// it, as packing takes minutes (ADR 0926).
+pub(crate) fn ready_bench_machines(ctx: &Ctx) -> Result<()> {
+    pack_for(ctx, &[&linux_bench::LINUX_BENCH])
 }
 
 /// Builds for `cases` and runs them.

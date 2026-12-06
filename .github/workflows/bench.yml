@@ -4,12 +4,13 @@
 # The cost of system calls, IPC round trips, files, POSIX calls, the
 # network and disks on Radix, held to Linux in the same kind of virtual
 # machine (ADR 0039), each operation's fastest of three runs on each side
-# (ADR 0046), measured again while one is over (ADR 0107), and once more
-# on another runner when the only rows still over are close to parity
-# (ADR 0559). The report goes into the job's summary and the numbers into
-# an artifact.
+# (ADR 0046), the rows of a machine with one over the gate measured again
+# (ADRs 0107 and 0926), and once more on another runner when the only rows
+# still over are close to parity (ADR 0559). The report goes into the
+# job's summary and the numbers into an artifact.
 #
-# CI runs it on every pull request and merge to main. It also runs every
+# CI runs it on every merge to main, and on every pull request whose
+# changes reach what it measures (ADR 0926). It also runs every
 # night on main (ADR 0290): a merge cancels the run of the merge before
 # it, so without this main's own numbers were seldom recorded, and a row
 # that grew slower over several merges showed up first on someone else's

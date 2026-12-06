@@ -118,6 +118,30 @@ const CORE: &[&str] = &[
 /// Where each boot test's own file is: a change to it runs that test.
 const CASE_FILES: &str = "tools/xtask/src/test/cases/";
 
+/// What CI's benchmark jobs read besides the [`CORE`] (ADR 0926): the
+/// programs that print the rows on either system, the Linux layer and
+/// ports of the rows they report, the parts of ob that only they run,
+/// some of which [`NOTHING`] counts as no boot test's, and the lab's net
+/// boot, which the parity job checks because it has KVM.
+const BENCH: &[&str] = &[
+    "userspace/usertests/",
+    "userspace/posix/bench.c",
+    "userspace/posix/serverbench.c",
+    "tools/linux-bench/",
+    "userspace/programs/linuxd/",
+    "userspace/programs/systools/src/linux/",
+    "ports/linux-base/",
+    "ports/git/",
+    "tools/xtask/src/baseline.rs",
+    "tools/xtask/src/scaling.rs",
+    // The boot test whose settings the machine of the Linux program's rows
+    // takes.
+    "tools/xtask/src/test/cases/linux-view.rs",
+    "tools/lab-writer/",
+    "tools/xtask/src/lab_net.rs",
+    "tools/xtask/src/lab_net/",
+];
+
 /// The broad sample a change to the [`CORE`] runs, about 14 minutes on
 /// CI: each way of booting, the kernel's self-tests, Spark and the
 /// services, the console, the C library's and the commands' suite, a
@@ -283,6 +307,43 @@ pub fn choose(changed: &[String], has_examples: &dyn Fn(&str) -> bool) -> Choice
     }
     let cases = all_cases().filter(|case| chosen.contains(case.name)).collect();
     Choice { cases, sample, reasons }
+}
+
+/// Whether changes reach what CI's benchmark jobs measure, and why.
+pub struct Bench {
+    /// Whether a change reaches it.
+    pub runs: bool,
+    /// One line for each changed file: whether it reaches it, and why.
+    pub reasons: Vec<String>,
+}
+
+/// Whether changes to `changed`, paths from the repository's root, reach
+/// what CI's benchmark jobs measure (ADR 0926): a file in [`BENCH`] or the
+/// [`CORE`] does, and so does one no boot test names, which anything
+/// could read, as it runs the boot tests' [`SAMPLE`]. A file of
+/// [`NOTHING`], a boot test's own file, or one that only the boot tests
+/// that name it read, does not.
+pub fn bench(changed: &[String]) -> Bench {
+    let mut runs = false;
+    let mut reasons = Vec::new();
+    for path in changed {
+        let (reaches, why) = if matches_any(BENCH, path) {
+            (true, "the benchmarks' own")
+        } else if matches_any(NOTHING, path) {
+            (false, "nothing the benchmarks read")
+        } else if path.starts_with(CASE_FILES) {
+            (false, "a boot test's own file")
+        } else if matches_any(CORE, path) {
+            (true, "what every boot stands on")
+        } else if covers().any(|(_, pattern)| matches(pattern, path)) {
+            (false, "only the boot tests that name it read it")
+        } else {
+            (true, "no boot test names it, so anything could read it")
+        };
+        runs |= reaches;
+        reasons.push(format!("{path}: {why}"));
+    }
+    Bench { runs, reasons }
 }
 
 /// The boot tests that test/covers.txt does not name, which run whenever
@@ -477,6 +538,61 @@ mod tests {
         assert!(choice.sample);
         let chosen = names(&choice);
         assert!(SAMPLE.iter().all(|name| chosen.contains(name)));
+    }
+
+    fn bench_for(paths: &[&str]) -> Bench {
+        bench(&paths.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_benchmarks_run_for_the_core_their_own_files_and_unnamed_ones() {
+        for path in [
+            "kernel/radix/src/sched/mod.rs",
+            "ports/mlibc/patches/0100-x.patch",
+            "userspace/spark/src/main.rs",
+            "tools/xtask/src/bench.rs",
+            ".github/workflows/bench.yml",
+            "userspace/usertests/src/bin/bench.rs",
+            "userspace/posix/bench.c",
+            "tools/linux-bench/src/main.rs",
+            "userspace/programs/linuxd/src/main.rs",
+            "tools/xtask/src/test/cases/linux-view.rs",
+            // NOTHING has these as no boot test's; the benchmark job runs
+            // them.
+            "tools/xtask/src/scaling.rs",
+            "tools/xtask/src/baseline.rs",
+            "tools/lab-writer/src/main.rs",
+            "tools/xtask/src/lab_net/check.rs",
+            "userspace/programs/brand-new/src/main.rs",
+        ] {
+            let choice = bench_for(&[path]);
+            assert!(choice.runs, "{path}: {:?}", choice.reasons);
+        }
+    }
+
+    #[test]
+    fn the_benchmarks_skip_writing_lab_tests_test_files_and_what_tests_name() {
+        let choice = bench_for(&[
+            "docs/adr/0926-x.md",
+            "lab/tests/network/a.toml",
+            "kernel/cap/tla/Capabilities.tla",
+            "tools/xtask/src/test/times.txt",
+            "tools/xtask/src/test/cases/admin-accounts.rs",
+            "userspace/programs/sshd/src/main.rs",
+            "userspace/posix/accounttest.c",
+        ]);
+        assert!(!choice.runs, "{:?}", choice.reasons);
+        assert_eq!(choice.reasons.len(), 7);
+        let choice = bench_for(&["userspace/programs/sshd/src/main.rs", "kernel/net/src/lib.rs"]);
+        assert!(choice.runs, "one file that reaches them is enough");
+    }
+
+    #[test]
+    fn the_benchmarks_own_paths_are_in_the_tree() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for path in BENCH {
+            assert!(root.join(path.trim_end_matches('/')).exists(), "BENCH: `{path}` is gone");
+        }
     }
 
     #[test]

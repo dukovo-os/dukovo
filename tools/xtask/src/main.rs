@@ -540,6 +540,7 @@ The boot tests are:
             "Usage: ./ob bench [--no-linux] [--gate [--defer-close]] [--linux-kernel <file>]
                 [--runs <n>] [--instructions] [--shell] [--scaling] [--from <file>] [--summary <file>]
                 [--debug | --release]
+       ./ob bench --affected <commit>
 
 Boots Radix in QEMU on 2 CPUs with selftest=bench, where user programs time
 the cheapest system calls and IPC round trips over endpoints,
@@ -558,8 +559,9 @@ and take minutes.
                       (out/bench-scaling/report.md); with --gate, every
                       row is held to Linux's time
   --gate              Fail if Radix takes longer than Linux in the same
-                      virtual machine at any operation, measuring both
-                      again (up to 6 more runs) while one is over
+                      virtual machine at any operation, measuring its
+                      machine and Linux again (up to 4 more runs) while
+                      one is over
   --defer-close       With --gate: when every operation over it is within
                       1.10 times Linux's time, name them in
                       out/bench/close.txt and pass, for CI to run the gate
@@ -575,6 +577,9 @@ and take minutes.
                       if an operation on one CPU goes over its budget
   --from <file>       Measure nothing: report a real machine's numbers, from
                       the dukovo-bench.txt of the disk check's run.sh
+  --affected <commit> Measure nothing: print bench=true if the changes since
+                      <commit> reach what CI's benchmark jobs measure, else
+                      bench=false, and why for each changed file
   --summary <file>    Also append the Markdown report to <file> (CI passes
                       $GITHUB_STEP_SUMMARY)"
         }
