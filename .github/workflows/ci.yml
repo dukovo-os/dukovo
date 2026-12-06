@@ -570,8 +570,9 @@ jobs:
             target/wheels/cargo
           key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**') }}
 
-      - name: ./ob setup
-        run: ./ob setup
+      # No ./ob setup: its ./ob doctor asks for the boot tests' packages,
+      # which this job does not install; it needs only the toolchain, as
+      # the Ports workflow does.
 
       - name: ./ob ports
         if: steps.ports.outputs.cache-hit != 'true'
