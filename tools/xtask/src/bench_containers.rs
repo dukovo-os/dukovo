@@ -79,6 +79,7 @@
 //! without Podman and crun, or one that cannot run a rootless container,
 //! gives no number for them and says why.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
@@ -541,18 +542,37 @@ fn pasta(program: &Path) -> Option<f64> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let said = Command::new("timeout")
+    let client = Command::new("timeout")
         .args(["-k", "5", TCP_SECONDS])
         .arg(pasta)
         .args(["--config-net", "--quiet", "--"])
         .arg(program)
         .args(["client", &address, TCP_PORT, &EXCHANGES.to_string()])
         .stdin(Stdio::null())
-        .output();
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let printed = client.ok().and_then(|mut client| {
+        let status = client.wait().ok()?;
+        // A pasta that fails to set up leaves a process of its own behind
+        // that holds the client's output open, which would never end: it
+        // is in the process group `timeout` makes of itself, which goes.
+        end_group(client.id());
+        let mut text = String::new();
+        client.stdout.take()?.read_to_string(&mut text).ok()?;
+        status.success().then_some(text)
+    });
     let _ = server.kill();
     let _ = server.wait();
-    let said = said.ok()?;
-    said.status.success().then(|| exchange_ns(&String::from_utf8_lossy(&said.stdout)))?
+    exchange_ns(&printed?)
+}
+
+/// Kills what is left of the process group `group`, if anything is.
+fn end_group(group: u32) {
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{group}")])
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Podman as the Podman rows run it: the program, the runtime it is told to
@@ -572,6 +592,9 @@ impl Podman {
         let mut cmd = Command::new(&self.program);
         cmd.arg("--root").arg(self.state.join("storage"));
         cmd.arg("--runroot").arg(self.state.join("run"));
+        // Where its containers' exit files and locks go, which is
+        // otherwise a folder of the runner's own.
+        cmd.arg("--tmpdir").arg(self.state.join("tmp"));
         cmd.arg("--runtime").arg(&self.runtime);
         cmd.args(["--cgroup-manager", "cgroupfs", "--events-backend", "file"]);
         cmd.stdin(Stdio::null());
@@ -825,8 +848,14 @@ fn unpack_busybox(ctx: &Ctx, layer: &Path, bundle: &Path) -> Result<()> {
 
 /// Writes the bundle's `config.json` from the runtime's own default, which
 /// is right for the runtime's version, with the process of busybox running
-/// `args`, no terminal and a writable root.
+/// `args`, no terminal and a writable root. A `config.json` already there
+/// goes first, as `spec` will not write over one.
 fn write_config(runtime: &Path, bundle: &Path, rootless: bool, args: &[&str]) -> Result<()> {
+    let file = bundle.join("config.json");
+    match std::fs::remove_file(&file) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        removed => removed.context(|| format!("removing {}", file.display()))?,
+    }
     let mut spec = Command::new(runtime);
     spec.arg("spec").arg("--bundle").arg(bundle);
     if rootless {
@@ -840,7 +869,6 @@ fn write_config(runtime: &Path, bundle: &Path, rootless: bool, args: &[&str]) ->
             String::from_utf8_lossy(&said.stderr).trim()
         )));
     }
-    let file = bundle.join("config.json");
     let text = std::fs::read_to_string(&file).context(|| format!("reading {}", file.display()))?;
     let patched = with_process(&text, args)?;
     std::fs::write(&file, patched).context(|| format!("writing {}", file.display()))
@@ -888,6 +916,40 @@ mod tests {
     }
 
     #[test]
+    fn a_bundle_gets_a_config_for_each_process_from_a_runtime_that_writes_over_none() {
+        let dir = std::env::temp_dir().join(format!("ob-bench-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A runtime whose `spec` refuses to write over a config.json, as
+        // runc's does. A shell writes it: a file this process held open
+        // to write could be in a child another test forks meanwhile, and
+        // running it would then fail with ETXTBSY.
+        let runtime = dir.join("runtime");
+        let script = "#!/bin/sh\n\
+             [ -e \"$3/config.json\" ] && { echo 'File config.json exists' >&2; exit 1; }\n\
+             echo '{\"process\":{\"args\":[\"sh\"]},\"root\":{\"path\":\"rootfs\"}}' \
+             > \"$3/config.json\"\n";
+        let wrote = Command::new("sh")
+            .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", script])
+            .arg(&runtime)
+            .status()
+            .unwrap();
+        assert!(wrote.success());
+        let config = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).unwrap())
+                .unwrap()
+        };
+        write_config(&runtime, &dir, false, &["true"]).unwrap();
+        assert_eq!(config()["process"]["args"], serde_json::json!(["/bin/busybox", "true"]));
+        write_config(&runtime, &dir, false, &["sleep", "600"]).unwrap();
+        assert_eq!(
+            config()["process"]["args"],
+            serde_json::json!(["/bin/busybox", "sleep", "600"])
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_config_that_is_not_json_is_refused_by_name() {
         assert!(with_process("{", &["true"]).unwrap_err().to_string().starts_with("config.json:"));
     }
@@ -910,10 +972,10 @@ mod tests {
         let args: Vec<String> =
             cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
         let joined = args.join(" ");
-        assert!(
-            joined
-                .starts_with("--root /work/podman-state/storage --runroot /work/podman-state/run ")
-        );
+        assert!(joined.starts_with(
+            "--root /work/podman-state/storage --runroot /work/podman-state/run \
+             --tmpdir /work/podman-state/tmp "
+        ));
         assert!(joined.contains("--runtime /usr/bin/crun"));
         assert!(joined.contains("--cgroup-manager cgroupfs --events-backend file"));
     }
