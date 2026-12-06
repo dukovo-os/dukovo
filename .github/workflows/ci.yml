@@ -762,11 +762,13 @@ jobs:
         timeout-minutes: 75
         run: ./ob ports
 
-      # Main's first shard saves its build, made from nothing, for pull
-      # requests to start from (ADR 0928). It is the build its tests make,
-      # which then find it done.
+      # The system the tests boot, built before them so that the build,
+      # some 13 minutes from nothing and about one from main's build,
+      # does not count against the tests' timeout (ADR 0929); the tests
+      # then find it done. Main's first shard saves it, made from
+      # nothing, for pull requests to start from (ADR 0928).
       - name: ./ob build --release
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && matrix.shard == 1
+        timeout-minutes: 30
         run: ./ob build --release
 
       - name: Save the build for pull requests
@@ -777,11 +779,11 @@ jobs:
           save: true
 
       - name: ./ob test boot --shard ${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }}
-        # A shard takes about 30 minutes once the ports are built: some 8
-        # of them building the system, and at most a tenth of the boot
-        # tests by times.txt, which leaves room for a failed test to run
-        # once more (--retry, ADR 0560). One that hangs fails here, with
-        # its logs, instead of running until the job's six hours.
+        # A shard's tests take at most a twentieth of all the boot tests
+        # by times.txt (MOST_PARTS in test/affected.rs), some 33 minutes,
+        # which leaves room for a failed test to run once more (--retry,
+        # ADR 0560). One that hangs fails here, with its logs, instead of
+        # running until the job's six hours.
         timeout-minutes: 45
         env:
           SHARD: ${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }}
@@ -836,7 +838,10 @@ jobs:
     permissions:
       actions: write
     steps:
+      # With pipefail (`shell: bash`), a listing that fails fails the job
+      # rather than deleting nothing.
       - name: Delete main's builds but the two newest
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
