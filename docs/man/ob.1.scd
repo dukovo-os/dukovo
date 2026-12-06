@@ -1848,7 +1848,11 @@ _target/userspace/_).
 	nginx and Python ones, signed with throwaway keys, for the web
 	console's test of adding an app, and names its folder,
 	_out/lab-catalog_, in *DUKOVO_LAB_CATALOG*. A test that needs one
-	skips when the folder is not named, as with *--image*.
+	skips when the folder is not named, as with *--image*. It also makes
+	the archives of the images the container tests pull, alpine, nginx
+	and postgres, from the boot tests' fixtures, and names their folder,
+	_out/lab/images_, in *DUKOVO_LAB_IMAGES*: a machine on the lab
+	network, which has no way out, loads them in place of a pull.
 
 	*dukovo-lab* is found on *PATH*, or at *OB_LAB*. The handbook's Lab
 	tests chapter shows how to write a test, and its Coverage section

@@ -3,7 +3,8 @@
 
 # The containers-compose boot test's first steps on the machine's real
 # disk, with nginx and postgres pulled from Docker Hub in place of loaded
-# archives (ADR 0644). Docker Compose runs a web server with its database
+# archives (ADR 0644), or, on the lab network, which has no way out (ADR
+# 0429), loaded from the archives the lab PC copies. Docker Compose runs a web server with its database
 # under Podman: `podman compose up -d` starts Podman's API service on
 # demand, builds `tiny` from a Dockerfile through Podman's build
 # endpoint and makes the three containers on a network of the project's own.
@@ -11,9 +12,8 @@
 # fetches nginx's page through the published port, lists and logs the
 # project, and takes it down with its volume. `docker compose` then does the
 # same under the other name. The lab PC copies the project, a Compose file
-# and a Dockerfile, as for containers/run it copies images; the machine
-# needs the network for Docker Hub.
-about = "Docker Compose from the catalog runs a web server with its database under Podman on images pulled from Docker Hub: podman compose up -d starts Podman's API service on demand, builds a third service from a Dockerfile and makes nginx, which depends on postgres, and postgres with a named volume and a health check on a network of the project's own; both health checks say healthy, the web container finds db by name, nginx's page comes through the published port, compose ps and logs show the project, and compose down -v leaves nothing; docker compose does the same (ADR 0644)"
+# and a Dockerfile, as for containers/run it copies images.
+about = "Docker Compose from the catalog runs a web server with its database under Podman on images pulled from Docker Hub, or loaded from the lab PC's archives where the machine has no way out: podman compose up -d starts Podman's API service on demand, builds a third service from a Dockerfile and makes nginx, which depends on postgres, and postgres with a named volume and a health check on a network of the project's own; both health checks say healthy, the web container finds db by name, nginx's page comes through the published port, compose ps and logs show the project, and compose down -v leaves nothing; docker compose, Podman by the name of the bundle's docker command, does the same (ADR 0644)"
 time = "60m"
 host_needs = ["scp", "ssh"]
 
@@ -23,6 +23,9 @@ expect = "copied: io.podman.podman"
 [[step]]
 host = "sh {here}/../services/copy-bundle.sh com.docker.compose {machine} {machine-port:22}"
 expect = "copied: com.docker.compose"
+[[step]]
+host = "sh {here}/copy-pull-images.sh {machine} {machine-port:22} alpine nginx postgres"
+expect = "copied: the images alpine nginx postgres"
 [[step]]
 host = "sh {here}/copy-compose.sh {machine} {machine-port:22}"
 expect = "copied: the compose project"
@@ -52,7 +55,11 @@ expect = ["library/nginx:1.30.8-alpine ", "library/postgres:19.0-alpine3.24 ", "
 run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose down --volumes > /dev/null 2>&1; echo cleared: $((40 + 2))' '''
 expect = "cleared: 42"
 
-# The images come from Docker Hub by the project's tags, and tiny is built.
+# The images come from Docker Hub by the project's tags as up pulls them,
+# or on the lab network from the lab PC, and tiny is built.
+[[step]]
+run = '''sh -c 'cd /users/lab/podman-images && sh pull-or-load.sh --leave alpine docker.io/library/alpine:3.24.4 && sh pull-or-load.sh --leave nginx docker.io/library/nginx:1.30.8-alpine && sh pull-or-load.sh --leave postgres docker.io/library/postgres:19.0-alpine3.24' '''
+expect = ["library/alpine:3.24.4 from", "library/nginx:1.30.8-alpine from", "library/postgres:19.0-alpine3.24 from"]
 [[step]]
 run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose up -d > ~/demo/up.log 2>&1; echo "up exit $?"; tail -n 3 ~/demo/up.log' '''
 expect = "up exit 0"
@@ -95,22 +102,28 @@ run = "sh -c '/applications/io.podman.podman/bin/podman ps --all --format \"{{.N
 expect = "listed"
 expect_not = ["demo-", "demo_dbdata"]
 
-# The same commands as docker, once.
+# The same commands as docker, once: the bundle's command docker, which
+# bundle(1) runs as Podman by that name. bundle asks before it first runs
+# Podman with the account's access, which no step can answer, so the steps
+# run the program by that name through a link of the account's own.
 [[step]]
-run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/docker compose up -d > ~/demo/docker-up.log 2>&1; echo "docker up exit $?"; tail -n 3 ~/demo/docker-up.log' '''
+run = "sh -c 'readlink /applications/commands/docker && mkdir -p ~/lab-docker && ln -sf /applications/io.podman.podman/bin/podman ~/lab-docker/docker && echo linked'"
+expect = ["/system/commands/bundle", "linked"]
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH ~/lab-docker/docker compose up -d > ~/demo/docker-up.log 2>&1; echo "docker up exit $?"; tail -n 3 ~/demo/docker-up.log' '''
 expect = "docker up exit 0"
 [[step]]
-run = "/applications/io.podman.podman/bin/docker ps --format '{{.Names}}'"
+run = "/users/lab/lab-docker/docker ps --format '{{.Names}}'"
 expect = "demo-web-1"
 [[step]]
-run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/docker compose down -v > /dev/null 2>&1; echo "docker down exit $?"' '''
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH ~/lab-docker/docker compose down -v > /dev/null 2>&1; echo "docker down exit $?"' '''
 expect = "docker down exit 0"
 
 # What the test made goes: its project's folder, the image it built and the
 # images it pulled that were not there before, and the bundles that were not
 # installed before.
 [[step]]
-run = '''sh -c 'for image in localhost/demo-tiny:latest $(grep " absent$" ~/lab-compose-images | cut -d" " -f1); do /applications/io.podman.podman/bin/podman rmi --ignore $image > /dev/null || echo "rmi failed: $image"; done; rm -rf ~/demo ~/lab-compose-images; echo "images done: $((40 + 2))"' '''
+run = '''sh -c 'for image in localhost/demo-tiny:latest $(grep " absent$" ~/lab-compose-images | cut -d" " -f1); do /applications/io.podman.podman/bin/podman rmi --ignore $image > /dev/null || echo "rmi failed: $image"; done; rm -rf ~/demo ~/lab-compose-images ~/lab-docker ~/podman-images; echo "images done: $((40 + 2))"' '''
 expect = "images done: 42"
 expect_not = ["rmi failed"]
 [[step]]

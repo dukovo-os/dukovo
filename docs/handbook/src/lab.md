@@ -319,7 +319,15 @@ that installs nginx or Python installs them from it, by the name
 `labtest` (`lab/tests/services/lab-catalog.sh` copies it over and
 `lab-catalog-add.sh` adds it): an app installed from a catalog stays
 bound to it after it is removed (ADR 0383), so a test of the same boot
-that installed one from a file would be refused. The lab image has
+that installed one from a file would be refused. The container tests
+`containers/podman`, `containers/compose` and `containers/service` pull
+alpine, nginx and postgres from Docker Hub where the machine reaches it.
+The lab network has no way out (ADR 0429), so `./ob lab` also makes the
+three images' archives from the boot tests' fixtures, names their folder,
+`out/lab/images`, in `DUKOVO_LAB_IMAGES`, and
+`lab/tests/containers/copy-pull-images.sh` copies them over with
+`pull-or-load.sh`, which pulls where it can and loads the archive where
+it cannot, and says which it did. The lab image has
 Dukovo's own catalog turned off, so that a machine that reaches the
 internet, as QEMU's does, is as the real machines on the lab network,
 which do not: a catalog that vouches for an app's publisher refuses any

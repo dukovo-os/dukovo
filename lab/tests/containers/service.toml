@@ -3,21 +3,25 @@
 
 # The containers-service boot test's first steps on the machine's real disk,
 # with nginx pulled from Docker Hub into the service's own storage (ADR
-# 0646). Podman is installed for everyone. A service file with a
+# 0646), or, on the lab network, which has no way out (ADR 0429), loaded
+# there from the archive the lab PC copies. Podman is installed for everyone. A service file with a
 # `[container]` runs nginx through Podman: `service check` passes it and
 # refuses a copy that publishes 9090, which `network.listen` does not name,
 # with the setting, the port and what to add; `service start` runs the
 # container as service-ctr-web, whose page answers at 127.0.0.1 and whose
 # output is in the service's log; `service enable` has Spark start it at
 # boot, and after a reboot of the machine it answers again with no one
-# signed in. The machine needs the network for Docker Hub.
-about = "A container is a Spark service: with Podman installed for everyone and nginx pulled into the service's own storage, a service file with a [container] that has pull never and port 8080 published and listened on passes service check, and a file that publishes a port network.listen does not name is refused with the setting, the port and what to add; service start runs the container as service-ctr-web, whose page answers at 127.0.0.1 and whose output is in the service's log; enabled, it comes back after a reboot with no one signed in (ADR 0646)"
+# signed in.
+about = "A container is a Spark service: with Podman installed for everyone and nginx pulled into the service's own storage (or loaded there from the lab PC's archive where the machine has no way out), a service file with a [container] that has pull never and port 8080 published and listened on passes service check, and a file that publishes a port network.listen does not name is refused with the setting, the port and what to add; service start runs the container as service-ctr-web, whose page answers at 127.0.0.1 and whose output is in the service's log; enabled, it comes back after a reboot with no one signed in (ADR 0646)"
 time = "40m"
-host_needs = ["scp"]
+host_needs = ["scp", "ssh"]
 
 [[step]]
 host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
 expect = "copied: io.podman.podman"
+[[step]]
+host = "sh {here}/copy-pull-images.sh {machine} {machine-port:22} nginx"
+expect = "copied: the images nginx"
 # From nothing: a run before may have left it installed.
 [[step]]
 run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1'"
@@ -31,7 +35,11 @@ expect = "podman version 6.2.1"
 # The image goes into the service's own storage, as root, where the service
 # will look for it: pull = "never" finds nothing else.
 [[step]]
-run = "sh -c '/applications/io.podman.podman/bin/podman --root /system/state/services/ctr-web/storage --runroot /system/live/containers/services/ctr-web/storage --tmpdir /system/live/containers/services/ctr-web/libpod pull --quiet docker.io/library/nginx:1.30.8-alpine > /dev/null && /applications/io.podman.podman/bin/podman --root /system/state/services/ctr-web/storage --runroot /system/live/containers/services/ctr-web/storage --tmpdir /system/live/containers/services/ctr-web/libpod images --format \"{{.Repository}}:{{.Tag}}\"'"
+run = "sh /users/lab/podman-images/pull-or-load.sh nginx docker.io/library/nginx:1.30.8-alpine --root /system/state/services/ctr-web/storage --runroot /system/live/containers/services/ctr-web/storage --tmpdir /system/live/containers/services/ctr-web/libpod"
+root = true
+expect = "docker.io/library/nginx:1.30.8-alpine from"
+[[step]]
+run = "sh -c '/applications/io.podman.podman/bin/podman --root /system/state/services/ctr-web/storage --runroot /system/live/containers/services/ctr-web/storage --tmpdir /system/live/containers/services/ctr-web/libpod images --format \"{{.Repository}}:{{.Tag}}\"'"
 root = true
 expect = "docker.io/library/nginx:1.30.8-alpine"
 
@@ -103,7 +111,7 @@ run = "sh -c 'rm -f /system/settings/spark/services/ctr-web.toml; rm -rf /system
 root = true
 expect = "removed: 42"
 [[step]]
-run = "rm -f /users/lab/ctr-web.toml /users/lab/ctr-web-bad.toml"
+run = "rm -rf /users/lab/ctr-web.toml /users/lab/ctr-web-bad.toml /users/lab/podman-images"
 [[step]]
 run = "bundle remove --for-everyone --purge io.podman.podman"
 root = true
