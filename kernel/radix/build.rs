@@ -6,6 +6,10 @@
 //! makes the table that moves the kernel at boot (KASLR, `radix-relocs`).
 
 fn main() {
+    // Naming a file keeps Cargo from running this again whenever the
+    // newest time among the crate's files differs from its last build's,
+    // as it does in a build CI restores (ADR 0928).
+    println!("cargo:rerun-if-changed=build.rs");
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if target_os == "none" && target_arch == "x86_64" {

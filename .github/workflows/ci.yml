@@ -173,6 +173,13 @@ jobs:
           key: ${{ needs.ports.outputs.key }}
           restore-keys: ${{ needs.ports.outputs.prefix }}
 
+      # A pull request's image starts from main's newest build of the
+      # kernel and programs (ADR 0928).
+      - name: Restore main's build of the system
+        uses: ./.github/actions/build-cache
+        with:
+          ports-key: ${{ needs.ports.outputs.key }}
+
       - name: ./ob setup
         run: ./ob setup
 
@@ -644,6 +651,13 @@ jobs:
           key: ${{ needs.ports.outputs.key }}
           restore-keys: ${{ needs.ports.outputs.prefix }}
 
+      # A pull request's shard starts from main's newest build of the
+      # kernel and programs (ADR 0928).
+      - name: Restore main's build of the system
+        uses: ./.github/actions/build-cache
+        with:
+          ports-key: ${{ needs.ports.outputs.key }}
+
       - name: ./ob setup
         run: ./ob setup
 
@@ -656,6 +670,20 @@ jobs:
         if: steps.ports.outputs.cache-hit != 'true'
         timeout-minutes: 75
         run: ./ob ports
+
+      # Main's first shard saves its build, made from nothing, for pull
+      # requests to start from (ADR 0928). It is the build its tests make,
+      # which then find it done.
+      - name: ./ob build --release
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && matrix.shard == 1
+        run: ./ob build --release
+
+      - name: Save the build for pull requests
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && matrix.shard == 1
+        uses: ./.github/actions/build-cache
+        with:
+          ports-key: ${{ needs.ports.outputs.key }}
+          save: true
 
       - name: ./ob test boot --shard ${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }}
         # A shard takes about 30 minutes once the ports are built: some 8
@@ -703,6 +731,30 @@ jobs:
             out/test/*.log
             out/test/*.ppm
           if-no-files-found: ignore
+
+  # Main keeps its two newest builds in the cache for pull requests (ADR
+  # 0928), the newest and the one pull requests started before it may
+  # still be restoring: a build saved on every push would fill the
+  # cache's 100 GB within days, and what goes over is evicted oldest
+  # first, the ports' caches among it.
+  build-cache:
+    name: Forget main's older builds
+    needs: boot
+    if: always() && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Delete main's builds but the two newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&key=system-build-&sort=created_at&direction=desc&per_page=100" \
+            --jq '.actions_caches[2:][] | "\(.id) \(.key)"' |
+            while read -r id key; do
+              echo "Deleting $key"
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" > /dev/null
+            done
 
   # The cost of system calls and IPC round trips on Radix, held to Linux
   # in the same kind of virtual machine (ADR 0039): the job is
@@ -799,6 +851,13 @@ jobs:
         with:
           key: ${{ needs.ports.outputs.key }}
           restore-keys: ${{ needs.ports.outputs.prefix }}
+
+      # A pull request's counts start from main's newest build of the
+      # kernel and programs (ADR 0928).
+      - name: Restore main's build of the system
+        uses: ./.github/actions/build-cache
+        with:
+          ports-key: ${{ needs.ports.outputs.key }}
 
       - name: ./ob bench --instructions
         run: ./ob bench --instructions --gate --summary "$GITHUB_STEP_SUMMARY"
