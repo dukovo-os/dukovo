@@ -7,8 +7,11 @@
 // waitpid has. The child's descriptors are capabilities derived from the
 // parent's, which the parent can revoke while the child uses them. An
 // orphan goes to the nearest ancestor that adopts orphans, if any. A
-// signal that reaches a child as it starts is the child's to take.
+// signal that reaches a child as it starts is the child's to take. A
+// child is under /processes from its fork until its parent waits for it,
+// and a zombie there only once the parent can.
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <radix/radix.h>
@@ -303,6 +306,118 @@ static void waits(void) {
 	CHECK(waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 6);
 }
 
+// How much memory each child of `listed_until_waited` writes: the kernel
+// frees it while it finishes the child, which then lasts long enough for
+// the parent's looks to fall in it.
+#define ENDING_BYTES (16 << 20)
+
+// Whether /processes lists process `pid`.
+static int listed(pid_t pid) {
+	char name[24];
+	snprintf(name, sizeof(name), "%d", (int)pid);
+	DIR *dir = opendir("/processes");
+	CHECK(dir != NULL);
+	if(!dir)
+		return 0;
+	int found = 0;
+	for(struct dirent *entry; !found && (entry = readdir(dir));)
+		found = !strcmp(entry->d_name, name);
+	closedir(dir);
+	return found;
+}
+
+// Looks at child `pid` in /processes until its status says it is a
+// zombie, for at most 10 seconds: by its status, and at every other look
+// in the listing, which ps(1) walks. Whether it said so; a look that does
+// not find the child fails the check.
+static int watched_to_zombie(pid_t pid) {
+	char path[64], text[4096] = "";
+	snprintf(path, sizeof(path), "/processes/%d/status", (int)pid);
+	long long deadline = check_now_ns() + 10000000000LL;
+	for(int look = 0; check_now_ns() < deadline; look++) {
+		if(look % 2) {
+			if(!listed(pid)) {
+				CHECK(!"the child is in the listing of /processes");
+				return 0;
+			}
+			continue;
+		}
+		int fd = open(path, O_RDONLY | O_CLOEXEC);
+		CHECK(fd >= 0);
+		if(fd < 0)
+			return 0;
+		ssize_t got = read(fd, text, sizeof(text) - 1);
+		close(fd);
+		text[got > 0 ? got : 0] = 0;
+		if(strstr(text, "\nrun: zombie\n"))
+			return 1;
+	}
+	CHECK(strstr(text, "\nrun: zombie\n") != NULL);
+	return 0;
+}
+
+// A child is under /processes from its fork until its parent waits for
+// it, as on Linux, also while the kernel finishes its end, and its status
+// says zombie only once waitpid can take it (ADR 0927). Each child exits
+// on another CPU than this process, which looks at it meanwhile.
+static void listed_until_waited(void) {
+	cpu_set_t all, here, there;
+	CPU_ZERO(&all);
+	CHECK(sched_getaffinity(0, sizeof(all), &all) == 0);
+	int first = -1, second = -1;
+	for(int cpu = 0; cpu < CPU_SETSIZE && second < 0; cpu++) {
+		if(!CPU_ISSET(cpu, &all))
+			continue;
+		if(first < 0)
+			first = cpu;
+		else
+			second = cpu;
+	}
+	CPU_ZERO(&here);
+	CPU_ZERO(&there);
+	if(second >= 0) {
+		CPU_SET(first, &here);
+		CPU_SET(second, &there);
+		CHECK(sched_setaffinity(0, sizeof(here), &here) == 0);
+	}
+	for(int round = 0; round < 8; round++) {
+		int gate[2];
+		CHECK(pipe(gate) == 0);
+		pid_t pid = check_fork();
+		if(pid == 0) {
+			close(gate[1]);
+			if(second >= 0 && sched_setaffinity(0, sizeof(there), &there) != 0)
+				_exit(1);
+			char *memory = mmap(NULL, ENDING_BYTES, PROT_READ | PROT_WRITE,
+					MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+			if(memory == MAP_FAILED)
+				_exit(2);
+			memset(memory, 1, ENDING_BYTES);
+			char byte;
+			// The memory is read, so that its writes are not left out.
+			_exit(read(gate[0], &byte, 1) == 1 && memory[ENDING_BYTES - 1] == 1 ? 0 : 3);
+		}
+		close(gate[0]);
+		CHECK(write(gate[1], "x", 1) == 1);
+		close(gate[1]);
+		int status = 0;
+		pid_t waited = 0;
+		if(watched_to_zombie(pid)) {
+			// A zombie is a child its parent can wait for at once.
+			waited = waitpid(pid, &status, WNOHANG);
+			CHECK(waited == pid);
+		}
+		if(waited != pid)
+			status = check_wait(pid);
+		CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+		if(waited != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+			printf("%s: round %d's child %d failed\n", check_name, round, (int)pid);
+			break;
+		}
+	}
+	CHECK(sched_setaffinity(0, sizeof(all), &all) == 0);
+}
+
 // Descriptors are copied, and a copy shares its description's offset.
 static void descriptors(void) {
 	int fd = open("/tmp/fork-offset", O_RDWR | O_CREAT | O_TRUNC, 0644);
@@ -562,6 +677,7 @@ int main(void) {
 	RUN(shared_mutex);
 	RUN(statuses);
 	RUN(waits);
+	RUN(listed_until_waited);
 	RUN(descriptors);
 	RUN(revoked_while_used);
 	RUN(orphans);

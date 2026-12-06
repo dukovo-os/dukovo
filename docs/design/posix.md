@@ -160,6 +160,9 @@ member's `ProcessRef`, so that a zombie lasts until it is waited for. A
 process joins when it is forked, when `exec` starts a process `create`
 made, or when it first calls a method that needs the tree, as the root of
 a session of its own (Spark, and programs started the Phase 6 way).
+`/processes` finds a member through the tree for as long as it is one
+(ADR 0927): the store lets a forked process go as it finishes, when its
+own capability goes, before the tree makes it a zombie.
 
 A process is reported to its parent when it finishes
 (`ProcessObject::finish`), which may run with the capability store
