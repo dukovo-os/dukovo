@@ -209,9 +209,10 @@ mod tests {
         assert!(SCRIPT.contains("waits_on pg postgres-init 1500 "));
         assert!(SCRIPT.contains("waits_on pg postgres-ready 600 "));
         for wait in SCRIPT.lines() {
-            let seconds = match wait.split(' ').collect::<Vec<_>>()[..] {
-                ["waits", _, seconds, ..] | ["waits_on", _, _, seconds, ..] => seconds,
-                _ => continue,
+            let (["waits", _, seconds, ..] | ["waits_on", _, _, seconds, ..]) =
+                wait.split(' ').collect::<Vec<_>>()[..]
+            else {
+                continue;
             };
             let seconds: u64 = seconds.parse().unwrap();
             assert!((1..=1500).contains(&seconds), "{wait}");

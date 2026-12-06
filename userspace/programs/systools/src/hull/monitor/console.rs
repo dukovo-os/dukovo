@@ -117,7 +117,7 @@ mod tests {
     #[test]
     fn the_terminal_a_runtime_sends_arrives_as_a_descriptor() {
         let console =
-            ConsoleSocket::create(&folder("descriptor")).expect("the console socket is made");
+            ConsoleSocket::create(folder("descriptor")).expect("the console socket is made");
         let client = UnixStream::from(OwnedFd::from(connect(console.path())));
         let (from, to) = fd::pipe().expect("a pipe");
         net::send_with_fds(&client, b"/dev/pts/9", &[to.as_fd()]).expect("the send");
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_message_without_a_descriptor_is_no_terminal() {
-        let console = ConsoleSocket::create(&folder("plain")).expect("the console socket is made");
+        let console = ConsoleSocket::create(folder("plain")).expect("the console socket is made");
         let mut client = UnixStream::from(OwnedFd::from(connect(console.path())));
         client.write_all(b"hello").expect("the send");
         let error = console.receive_terminal().expect_err("no descriptor came");
@@ -138,8 +138,7 @@ mod tests {
 
     #[test]
     fn the_socket_is_removed_when_the_monitor_lets_go_of_it() {
-        let console =
-            ConsoleSocket::create(&folder("removed")).expect("the console socket is made");
+        let console = ConsoleSocket::create(folder("removed")).expect("the console socket is made");
         let path = PathBuf::from(console.path());
         assert!(path.exists());
         drop(console);

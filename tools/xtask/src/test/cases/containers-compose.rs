@@ -225,9 +225,10 @@ mod tests {
         assert!(SCRIPT.contains("waits_on demo-db-1 db-healthy 1500 "));
         assert!(SCRIPT.contains("waits_on demo-web-1 web-healthy 300 "));
         for wait in SCRIPT.lines() {
-            let seconds = match wait.split(' ').collect::<Vec<_>>()[..] {
-                ["waits", _, seconds, ..] | ["waits_on", _, _, seconds, ..] => seconds,
-                _ => continue,
+            let (["waits", _, seconds, ..] | ["waits_on", _, _, seconds, ..]) =
+                wait.split(' ').collect::<Vec<_>>()[..]
+            else {
+                continue;
             };
             let seconds: u64 = seconds.parse().unwrap();
             assert!((1..=1500).contains(&seconds), "{wait}");
