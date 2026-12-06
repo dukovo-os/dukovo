@@ -40,9 +40,9 @@
 //! `ct_tcp_carried`, `ct_podman_run` and `ct_nginx`, compare Dukovo with the
 //! runner's own Linux, since the virtual machine's initramfs has no container
 //! runtime: [`bench_containers`] measures the runner's side, and Dukovo's is
-//! measured under KVM, in each of the runs, on a machine of its own with
-//! Podman installed, which runs the POSIX benchmarks' program with
-//! `--containers` ([`test::container_bench`]). A side that cannot be
+//! measured under KVM, in the first run alone, as nothing gates them, on a
+//! machine of its own with Podman installed, which runs the POSIX
+//! benchmarks' program with `--containers` ([`test::container_bench`]). A side that cannot be
 //! measured gives no number and says why, and the report shows the other
 //! alone. They are reported, not gated, until CI's first numbers say what each
 //! can be held to, and `--instructions` leaves them out.
@@ -788,15 +788,17 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         keep_best(&mut numbers.radix, posix);
         step(&format!("Running linux-bench --only linux under linux run on Dukovo{of}"));
         keep_best(&mut numbers.radix, test::linux_bench::radix_numbers(ctx, profile)?);
-        if kvm {
+        if kvm && numbers.runs == 0 {
             step(&format!("Booting Dukovo with Podman installed for the container rows{of}"));
             // The rows are not gated yet, so a machine that fails leaves them
             // with Linux's number alone, as a row Dukovo cannot measure is.
+            // The runs after the first are for the gated rows, and this
+            // machine's image and bundle take minutes to make each time.
             match test::container_bench::radix_numbers(ctx, profile) {
                 Ok(containers) => keep_best(&mut numbers.radix, containers),
                 Err(err) => eprintln!("    No container rows on Dukovo this time: {err}"),
             }
-        } else {
+        } else if !kvm {
             eprintln!(
                 "    No KVM: the container rows on Dukovo, which take Podman minutes to run, are left out."
             );

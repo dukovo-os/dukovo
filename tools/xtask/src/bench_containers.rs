@@ -573,7 +573,7 @@ impl Podman {
         cmd.arg("--root").arg(self.state.join("storage"));
         cmd.arg("--runroot").arg(self.state.join("run"));
         cmd.arg("--runtime").arg(&self.runtime);
-        cmd.args(["--cgroup-manager", "cgroupfs", "--events-logger", "file"]);
+        cmd.args(["--cgroup-manager", "cgroupfs", "--events-backend", "file"]);
         cmd.stdin(Stdio::null());
         cmd
     }
@@ -915,7 +915,7 @@ mod tests {
                 .starts_with("--root /work/podman-state/storage --runroot /work/podman-state/run ")
         );
         assert!(joined.contains("--runtime /usr/bin/crun"));
-        assert!(joined.contains("--cgroup-manager cgroupfs --events-logger file"));
+        assert!(joined.contains("--cgroup-manager cgroupfs --events-backend file"));
     }
 
     #[test]

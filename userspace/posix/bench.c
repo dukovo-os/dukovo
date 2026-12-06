@@ -1556,7 +1556,7 @@ static int ct_hull(const char *into, ...) {
 // settings too.
 static int ct_podman(const char *into, ...) {
 	const char *prefix[] = {CT_PODMAN, "--root", NULL, "--runroot", NULL, "--cgroup-manager",
-	                        "cgroupfs", "--events-logger", "file"};
+	                        "cgroupfs", "--events-backend", "file"};
 	prefix[2] = ct_format("%s/podman/storage", ct_work);
 	prefix[4] = ct_format("%s/podman/run", ct_work);
 	va_list arguments;
