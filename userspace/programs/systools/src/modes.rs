@@ -246,7 +246,8 @@ fn new_mode(mode: &str, old: u32, is_dir: bool, umask: u32) -> Result<u32, Strin
 
 /// The process's umask.
 fn umask() -> u32 {
-    u32::from(process::current_umask())
+    // mode_t is not u32 on every target.
+    process::current_umask() as u32
 }
 
 /// A mode as ls shows it, `rwxr-xr-x`.
