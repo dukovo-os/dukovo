@@ -82,7 +82,11 @@ below the service's own (ADR 0630). Podman's own `podman` command asks
     [--network NETWORK] IMAGE [COMMAND...]
   ```
 
-  `STATE` is `/system/state/services/NAME` and `LIVE` the service's live
+  `STATE` is `/system/state/services/NAME`, in a folder that Spark keeps
+  root's with mode 0755 at each start, so that a service with an account
+  reaches its own folder in it even after root's Podman made it with its
+  0700 (loading an image into a service's storage before its first start
+  does), and `LIVE` the service's live
   folder, one of its own so that two container services share no run root
   or temporary folder: `/system/live/containers/services/NAME`, or
   `/system/live/services/ACCOUNT/containers/NAME` with an `account`. The

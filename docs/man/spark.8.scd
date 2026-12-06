@@ -987,7 +987,9 @@ _/system/live/containers/services/_*name*, or, for a service with an
 *account*, the folder *name* in the _containers_ folder of the account's
 live folder, _/system/live/services/_*account*. Each is the account's, and
 its view holds both read-write. A folder is made, and given to the
-account, only when it is not there. With an account the view holds the
+account, only when it is not there. _/system/state/services_ itself is
+root's with mode 0755, which Spark gives it at each start, so that an
+account reaches its folder there whoever made it. With an account the view holds the
 account's live folder, which holds the service's own and which every
 service of the account shares, in place of the service's own. Podman
 keeps its images, containers and volumes in _STATE/storage_, writes an

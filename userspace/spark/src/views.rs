@@ -166,7 +166,14 @@ pub fn build(
 ) -> Result<View, String> {
     // A container service's folders, the state folder before the one in
     // it: Podman needs them made and its own, and the run folder of root's
-    // networks is deeper in /system/live than a place is made.
+    // networks is deeper in /system/live than a place is made. The folder
+    // of the states is root's and open to search whoever made it.
+    if !spec.folders.is_empty() {
+        let states = &service::STATES[1..];
+        services::make_dirs(root, states)?;
+        root.set_access(states, Some(0), Some(0), Some(service::STATES_MODE))
+            .map_err(|err| format!("cannot open /{states} to search: {err}"))?;
+    }
     for folder in &spec.folders {
         let path = &folder[1..];
         if root.stat(path).is_err() {

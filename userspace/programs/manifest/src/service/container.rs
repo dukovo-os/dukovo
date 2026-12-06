@@ -118,8 +118,15 @@ pub const CONTAINER_ROOT: &[(&str, bool, &str)] = &[
 /// until then.
 pub const STOP_MARGIN: u32 = 10;
 
-/// The folder of the states of the services, each in a folder of its name.
-const STATES: &str = "/system/state/services/";
+/// The folder of the states of the container services, each in a folder
+/// of its name: root's, and open to search, so that a service with an
+/// account reaches its own folder in it. Spark gives it [`STATES_MODE`] at
+/// each start of a container service, as a root Podman that loads an image
+/// into a service's storage before the service first starts makes it, with
+/// Podman's 0700.
+pub const STATES: &str = "/system/state/services";
+/// The mode of [`STATES`].
+pub const STATES_MODE: u16 = 0o755;
 
 /// What `network` may not say: Podman's network modes, which are not a
 /// network made by `podman network create`.
@@ -563,7 +570,7 @@ impl Volume {
 /// images, containers and volumes (`STATE/storage`), which Spark makes
 /// as it does for `files.read-write`.
 pub fn state_folder(name: &str) -> String {
-    format!("{STATES}{name}")
+    format!("{STATES}/{name}")
 }
 
 /// The live folder of an account's services, which bundled's services
