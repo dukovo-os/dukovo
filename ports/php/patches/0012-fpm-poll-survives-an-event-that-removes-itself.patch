@@ -1,0 +1,168 @@
+SPDX-FileCopyrightText: The PHP Group
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: PHP-3.01
+
+PHP-FPM's poll events survive an event that removes itself
+
+PHP-FPM's poll module fired the events that poll(2) found ready by
+walking the queue of events, and read each element's next pointer after
+its event had run. An event's callback may remove any event, its own
+among them, and a removal frees the event's element. A worker that
+writes and then ends before the master reads has its own event do so:
+the master reads the output, then the pipe's end, and
+fpm_stdio_child_said removes the event. Every request ends with such a
+write (fpm_stdio_flush_child), so a reload, a kill or pm.max_requests
+under load brings it about, and the walk then read the freed element. A
+C library that keeps a key in a freed block's second word, as glibc's
+tcache and Dukovo's C library (mlibc patch 0141) do, makes the key the
+next pointer, and the master ended with a protection fault.
+
+The events are now fired slot by slot of the poll set, from an array of
+the event each slot holds, which a removal clears together with the
+slot's readiness of the wait in progress. An event added after poll()
+returned is not fired until the next wait, as before. An event placed
+by the search for a free slot also gets that slot as its index, where
+it got the next free slot's; the walk compared descriptors and skipped
+such an event, whose output then waited for the worker's end, and its
+removal searched for it.
+
+The select module walks the queue the same way; Dukovo's PHP-FPM uses
+poll (php-fpm.conf).
+
+diff --git a/sapi/fpm/fpm/events/poll.c b/sapi/fpm/fpm/events/poll.c
+index 30ebbc7..0e893b6 100644
+--- a/sapi/fpm/fpm/events/poll.c
++++ b/sapi/fpm/fpm/events/poll.c
+@@ -43,6 +43,8 @@ static struct fpm_event_module_s poll_module = {
+ 
+ static struct pollfd *pollfds = NULL;
+ static struct pollfd *active_pollfds = NULL;
++/* the event registered in each slot of pollfds, NULL for a free slot */
++static struct fpm_event_s **slot_events = NULL;
+ static int npollfds = 0;
+ static int next_free_slot = 0;
+ #endif /* HAVE_POLL */
+@@ -94,6 +96,17 @@ static int fpm_event_poll_init(int max)
+ 	}
+ 	memset(active_pollfds, 0, sizeof(struct pollfd) * max);
+ 
++	/* alloc and clear slot_events */
++	slot_events = calloc(max, sizeof(struct fpm_event_s *));
++	if (!slot_events) {
++		free(pollfds);
++		pollfds = NULL;
++		free(active_pollfds);
++		active_pollfds = NULL;
++		zlog(ZLOG_ERROR, "poll: unable to allocate %d events", max);
++		return -1;
++	}
++
+ 	/* save max */
+ 	npollfds = max;
+ 	return 0;
+@@ -116,6 +129,12 @@ static int fpm_event_poll_clean(void)
+ 		active_pollfds = NULL;
+ 	}
+ 
++	/* free slot_events */
++	if (slot_events) {
++		free(slot_events);
++		slot_events = NULL;
++	}
++
+ 	npollfds = 0;
+ 	return 0;
+ }
+@@ -126,7 +145,7 @@ static int fpm_event_poll_clean(void)
+ static int fpm_event_poll_wait(struct fpm_event_queue_s *queue, unsigned long int timeout) /* {{{ */
+ {
+ 	int ret;
+-	struct fpm_event_queue_s *q;
++	int i;
+ 
+ 	if (npollfds > 0) {
+ 		/* copy pollfds because poll() alters it */
+@@ -147,25 +166,26 @@ static int fpm_event_poll_wait(struct fpm_event_queue_s *queue, unsigned long in
+ 	/* events have been triggered */
+ 	if (ret > 0) {
+ 
+-		/* trigger POLLIN events */
+-		q = queue;
+-		while (q) {
+-			/* ensure ev->index is valid */
+-			if (q->ev && q->ev->index >= 0 && q->ev->index < npollfds && q->ev->fd == active_pollfds[q->ev->index].fd) {
++		/* trigger POLLIN events, slot by slot: an event's callback may
++		 * remove any event, its own included, and the removal frees the
++		 * event's element of the queue, so a walk of the queue would read
++		 * freed memory. A worker's output that ends with the worker removes
++		 * its own event (fpm_stdio_child_said). A removal clears its slot's
++		 * revents, so a removed event is not fired. */
++		for (i = 0; i < npollfds; i++) {
++			struct fpm_event_s *ev = slot_events[i];
+ 
+-				/* has the event has been triggered ? */
+-				if (active_pollfds[q->ev->index].revents & POLLIN) {
++			/* has the event been triggered? */
++			if (ev && (active_pollfds[i].revents & POLLIN)) {
+ 
+-					/* fire the event */
+-					fpm_event_fire(q->ev);
++				/* fire the event */
++				fpm_event_fire(ev);
+ 
+-					/* sanity check */
+-					if (fpm_globals.parent_pid != getpid()) {
+-						return -2;
+-					}
++				/* sanity check */
++				if (fpm_globals.parent_pid != getpid()) {
++					return -2;
+ 				}
+ 			}
+-			q = q->next; /* iterate */
+ 		}
+ 	}
+ 
+@@ -185,6 +205,7 @@ static int fpm_event_poll_add(struct fpm_event_s *ev) /* {{{ */
+ 		/* register the event */
+ 		pollfds[next_free_slot].fd = ev->fd;
+ 		pollfds[next_free_slot].events = POLLIN;
++		slot_events[next_free_slot] = ev;
+ 
+ 		/* remember the event place in the fd list and suppose next slot is free */
+ 		ev->index = next_free_slot++;
+@@ -204,9 +225,11 @@ static int fpm_event_poll_add(struct fpm_event_s *ev) /* {{{ */
+ 		/* register the event */
+ 		pollfds[i].fd = ev->fd;
+ 		pollfds[i].events = POLLIN;
++		slot_events[i] = ev;
+ 
+ 		/* remember the event place in the fd list and suppose next slot is free */
+-		ev->index = next_free_slot++;
++		ev->index = i;
++		next_free_slot = i + 1;
+ 		if (next_free_slot >= npollfds) {
+ 			next_free_slot = 0;
+ 		}
+@@ -233,6 +256,10 @@ static int fpm_event_poll_remove(struct fpm_event_s *ev) /* {{{ */
+ 		/* clear event in pollfds */
+ 		pollfds[ev->index].fd = -1;
+ 		pollfds[ev->index].events = 0;
++		slot_events[ev->index] = NULL;
++
++		/* nor fire it from a wait in progress, whatever takes the slot */
++		active_pollfds[ev->index].revents = 0;
+ 
+ 		/* mark the event as not registered */
+ 		ev->index = -1;
+@@ -254,6 +281,10 @@ static int fpm_event_poll_remove(struct fpm_event_s *ev) /* {{{ */
+ 		/* clear event in pollfds */
+ 		pollfds[i].fd = -1;
+ 		pollfds[i].events = 0;
++		slot_events[i] = NULL;
++
++		/* nor fire it from a wait in progress, whatever takes the slot */
++		active_pollfds[i].revents = 0;
+ 
+ 		/* mark the event as not registered */
+ 		ev->index = -1;

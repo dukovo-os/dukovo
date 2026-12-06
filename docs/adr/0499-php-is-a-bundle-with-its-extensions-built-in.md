@@ -71,8 +71,8 @@ a person's own `~/applications` (ADR 0223), with only the command's name as
   built without JIT as well, ADR 0491); `dl()` and extensions from PECL,
   as the program is static. PHP-FPM, which ADR 0520 adds to the bundle, is
   built with the same extensions.
-- **Eight patches** fit PHP to Radix, each with its reason in its header
-  (0008 and 0009 are PHP-FPM's, ADR 0520):
+- **Twelve patches** fit PHP to Radix, each with its reason in its header
+  (0008, 0009 and 0012 are PHP-FPM's, ADR 0520):
   - `0001-executable-from-auxv`: `PHP_BINARY`, and so the folder PHP looks
     for its `php.ini` in, is the path the kernel gave the program in the
     auxiliary vector (`AT_EXECFN`), as Python's patch 0003 does, and a file

@@ -13,12 +13,13 @@
 //! page that checks its surroundings finds the FastCGI interface, the
 //! account `php`, opcache, a session, a POST field, a file written into a
 //! folder the account owns and none written into the site's own. A PHP page
-//! that is not there is a 404. Three reloads of PHP-FPM while 150 requests
-//! come lose none and leave its process as it was. A setting that does not
-//! read is named by `php-fpm -t` and stops a reload, as upstream's PHP-FPM
-//! does, and a restart serves again once it is gone. A PHP error is in `log
-//! php-fpm`, and with the service stopped, nginx answers 502. The power
-//! button ends it.
+//! that is not there is a 404. A worker that answers and ends while
+//! PHP-FPM's master is stopped leaves it running once it goes on. Three
+//! reloads of PHP-FPM while 150 requests come lose none and leave its
+//! process as it was. A setting that does not read is named by `php-fpm -t`
+//! and stops a reload, as upstream's PHP-FPM does, and a restart serves
+//! again once it is gone. A PHP error is in `log php-fpm`, and with the
+//! service stopped, nginx answers 502. The power button ends it.
 
 use super::super::*;
 
@@ -52,7 +53,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "php-fpm",
-    about: "PHP-FPM, the PHP bundle's service, runs PHP pages for nginx (ADR 0520): installed with nginx for everyone from their .dkv files and enabled, it runs as its own account, and elevate php-fpm -t checks its settings after asking in her pane; with nginx's PHP location turned on and a site in /shared/www, the front page is index.php, and a page finds the FastCGI interface, the account php, opcache, a session, a POST field, a file written into a folder the account owns and none into the site's own; a missing PHP page is a 404; three reloads while 150 requests come lose none and keep its process; a setting that does not read is named by php-fpm -t and stops a reload, and a restart serves again once it is gone; a PHP error is in log php-fpm; stopped, nginx answers 502",
+    about: "PHP-FPM, the PHP bundle's service, runs PHP pages for nginx (ADR 0520): installed with nginx for everyone from their .dkv files and enabled, it runs as its own account, and elevate php-fpm -t checks its settings after asking in her pane; with nginx's PHP location turned on and a site in /shared/www, the front page is index.php, and a page finds the FastCGI interface, the account php, opcache, a session, a POST field, a file written into a folder the account owns and none into the site's own; a missing PHP page is a 404; a worker that answers and ends while its master is stopped leaves the master running; three reloads while 150 requests come lose none and keep its process; a setting that does not read is named by php-fpm -t and stops a reload, and a restart serves again once it is gone; a PHP error is in log php-fpm; stopped, nginx answers 502",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -115,8 +116,9 @@ fn php_fpm(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // Its settings, checked as root: the command asks, in her pane, whether
     // it may run with root's access (ADR 0493), and she allows it always.
     run_answering_until(vm, "clear; elevate php-fpm -t", "test is successful", 120)?;
-    // The site: an index page, a page of checks, a page with an error, and
-    // a folder the account php may write in.
+    // The site: an index page, a page of checks, a page with an error, a
+    // page that signals PHP-FPM's processes, and a folder the account php
+    // may write in.
     answer_prompt(
         vm,
         "$",
@@ -137,12 +139,24 @@ fn php_fpm(vm: &mut Vm, case: &Case) -> Result<(), String> {
          'echo \"n=\",$_GET[\"n\"]??0,\"\\n\";' >> ~/info.php; printf '%s\\n' '<?php' \
          'trigger_error(\"boom-fpm\",E_USER_WARNING);' > ~/err.php",
     )?;
+    // A page that sleeps for `sleep` seconds, then sends the signal named by
+    // `master` to PHP-FPM's master and the one named by `self` to the
+    // worker that runs it, and says how many workers there are.
+    answer_prompt(
+        vm,
+        "$",
+        "clear; printf '%s\\n' '<?php' 'sleep((int)($_GET[\"sleep\"]??0));' \
+         'foreach([\"master\"=>posix_getppid(),\"self\"=>getmypid()] as $to=>$pid)' \
+         'if(isset($_GET[$to]))posix_kill($pid,constant($_GET[$to]));' \
+         'echo \"workers \",count(fpm_get_status()[\"procs\"]),\"\\n\";' > ~/signal.php",
+    )?;
     unlock(vm)?;
     answer_prompt(
         vm,
         "$",
-        "clear; elevate sh -c 'cd /users/alice && cp index.php info.php err.php /shared/www/ && \
-         mkdir /shared/www/uploads && chown php /shared/www/uploads'; echo \"site $?\"",
+        "clear; elevate sh -c 'cd /users/alice && cp index.php info.php err.php signal.php \
+         /shared/www/ && mkdir /shared/www/uploads && chown php /shared/www/uploads'; echo \"site \
+         $?\"",
     )?;
     vm.expect_screen(&["site 0"])?;
     // With nginx's PHP location off, as shipped, none of it is served.
@@ -210,6 +224,36 @@ fn php_fpm(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "clear; echo \"problems $(elevate log php-fpm | grep -c -e WARNING -e ERROR -e ALERT)\"",
     )?;
     vm.expect_screen(&["problems 0"])?;
+    // A worker that answers and ends while the master is stopped: each
+    // answer ends with a write to the pipe the master reads the worker's
+    // output from, so the master, let go on, reads that write and then the
+    // pipe's end in one go, and removes the worker's event while it fires
+    // the events poll(2) found (patch 0012). It goes on, the same process.
+    // Two slow pages keep both workers busy, so PHP-FPM starts a third,
+    // which answers the page that stops the master and then ends. A worker
+    // started while PHP-FPM runs has its events before PHP-FPM's signals'
+    // in its queue of events, so the master reads its pipe before it hears
+    // that it ended; and as the first one started, the third has the poll
+    // set's next free slots, where the walk of the queue fires its events.
+    // Elevate's root may not signal a service's processes, which its
+    // workers may. Nothing ends a worker before this, so the slots are
+    // still those of the start.
+    unlock(vm)?;
+    run_within(
+        vm,
+        "clear; elevate service php-fpm status -n 0 | grep -o 'as process [0-9]*' > /tmp/master; \
+         for i in 1 2; do curl -s 'http://localhost/signal.php?sleep=8' > /dev/null & done; for i \
+         in 1 2 3 4 5 6; do sleep 1; curl -s -m 5 http://localhost/signal.php | grep -q 'workers \
+         [3-8]' && break; done; curl -s 'http://localhost/signal.php?master=SIGSTOP&self=SIGQUIT' \
+         > /dev/null; wait; curl -s 'http://localhost/signal.php?master=SIGCONT' > /dev/null; \
+         sleep 2; elevate service php-fpm status -n 0 | grep -o 'as process [0-9]*' > \
+         /tmp/master-after; cmp -s /tmp/master /tmp/master-after && echo 'outlived its worker'; \
+         for i in 1 2 3 4 5 6 7 8 9 10; do curl -s http://localhost/ | grep -q php-front && echo \
+         'serving again' && break; sleep 1; done",
+        120,
+    )?;
+    vm.expect_screen(&["outlived its worker", "serving again"])
+        .map_err(|err| format!("{err}; in the serial log: {}", fpm_ended(&vm.log())))?;
     // Reloads while requests come: 150 at 50 a second, three reloads, none
     // lost, and the process the same.
     unlock(vm)?;
@@ -278,8 +322,9 @@ fn php_fpm(vm: &mut Vm, case: &Case) -> Result<(), String> {
 }
 
 /// What the serial log says of the reloads' requests that were not served,
-/// from the first of them on: nginx's line for each, its errors, and
-/// PHP-FPM's warnings and errors, the first 12 of them.
+/// from the first of them on: nginx's line for each, its errors, PHP-FPM's
+/// warnings and errors, and the lines that say one of its processes ended,
+/// the first 12 of them.
 fn not_served(log: &str) -> String {
     let from = log.find("info.php?n=").unwrap_or(log.len());
     let lines: Vec<&str> = log[from..]
@@ -289,9 +334,24 @@ fn not_served(log: &str) -> String {
                 || ["[error]", "[crit]", "[alert]", "WARNING", "ERROR"]
                     .iter()
                     .any(|word| line.contains(word))
+                || says_ended(line)
         })
         .take(12)
         .map(|line| line.char_indices().nth(240).map_or(line, |(at, _)| &line[..at]))
         .collect();
     if lines.is_empty() { "nothing".into() } else { lines.join(" | ") }
+}
+
+/// The serial log's lines that say a process of PHP-FPM ended, the first 4.
+fn fpm_ended(log: &str) -> String {
+    let lines: Vec<&str> = log.lines().filter(|line| says_ended(line)).take(4).collect();
+    if lines.is_empty() { "nothing".into() } else { lines.join(" | ") }
+}
+
+/// Whether `line` says a process of PHP-FPM ended: the kernel's line for a
+/// fault, which names where it was, or Spark's for the signal that ended
+/// the service's process, its master.
+fn says_ended(line: &str) -> bool {
+    line.contains("(php-fpm) ended")
+        || (line.contains("php-fpm (process") && line.contains("ended"))
 }
