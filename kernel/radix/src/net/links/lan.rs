@@ -194,6 +194,17 @@ static FILTERS: AtomicU32 = AtomicU32::new(0);
 /// woken.
 static PORTS_GIVEN: AtomicBool = AtomicBool::new(false);
 
+/// The interfaces that ever had a LAN port, a bit each: the only stacks
+/// whose frames [`divert`] and [`inward`] take `STATE` for, so that the
+/// others, a VLAN's or a bridge's parent among them, take no lock more
+/// for each frame they send or receive.
+static PARENTS: AtomicU32 = AtomicU32::new(0);
+
+/// Whether interface `number` ever had a LAN port.
+fn is_parent(number: usize) -> bool {
+    number < MAX_INTERFACES && PARENTS.load(Ordering::Relaxed) & (1 << number) != 0
+}
+
 impl State {
     /// The port of `id`, if it is still there.
     fn port_mut(&mut self, id: PortId) -> Option<&mut Port> {
@@ -271,14 +282,14 @@ impl State {
     }
 
     /// Gives a copy of `frame`, for a group, to each port of interface
-    /// `parent` that takes it, but `from`'s, in its slot, and when `inside`
-    /// only those that deliver inside: whether any took it.
+    /// `parent` that takes it, but `from`'s, in its slot, and only to
+    /// those whose mode `reaches`: whether any took it.
     fn give_group(
         &mut self,
         parent: usize,
         frame: &[u8],
         from: Option<usize>,
-        inside: bool,
+        reaches: impl Fn(LanMode) -> bool,
     ) -> bool {
         let State { demux, ports, .. } = self;
         let Some(demux) = demux.get(parent).and_then(Option::as_ref) else { return false };
@@ -287,7 +298,7 @@ impl State {
         for &slot in &demux.all {
             let slot = usize::from(slot);
             let Some(port) = ports.get_mut(slot).and_then(Option::as_mut) else { continue };
-            if Some(slot) == from || (inside && !port.mode.inside()) || !port.takes_group(target) {
+            if Some(slot) == from || !reaches(port.mode) || !port.takes_group(target) {
                 continue;
             }
             if port.up.push(copy(frame)) {
@@ -323,17 +334,29 @@ impl State {
         }
         let Some((to, from)) = layer2::addresses(frame) else { return false };
         if layer2::is_group(to) {
-            // A group's frame one of its own macvlan ports sent, which the
-            // switch sent back (vepa), is not given back to that port, and
-            // one a private port sent reaches no other.
+            // One that one of its own macvlan ports sent, which the switch
+            // sent back, goes where it did not go on its way out, as
+            // Linux's macvlan_process_broadcast sends it: a vepa port's to
+            // the machine and every other port but the private ones, a
+            // bridge port's to the vepa ports alone, and a private port's
+            // nowhere.
             let sender = self.demux[number].as_ref().and_then(|demux| demux.by_mac(from));
-            let private = sender.is_some_and(|slot| {
-                self.ports[slot].as_ref().is_some_and(|port| port.mode == LanMode::Private)
-            });
-            if !private {
-                self.give_group(number, frame, sender, false);
-            }
-            return false;
+            let sent_by = sender.and_then(|slot| self.ports[slot].as_ref()).map(|port| port.mode);
+            return match sent_by {
+                None => {
+                    self.give_group(number, frame, None, |_| true);
+                    false
+                }
+                Some(LanMode::Vepa) => {
+                    self.give_group(number, frame, sender, |mode| mode != LanMode::Private);
+                    false
+                }
+                Some(LanMode::Bridge) => {
+                    self.give_group(number, frame, sender, |mode| mode == LanMode::Vepa);
+                    true
+                }
+                Some(_) => true,
+            };
         }
         match self.port_for(number, to, frame) {
             Some(slot) => {
@@ -361,7 +384,7 @@ impl State {
             {
                 return false;
             }
-            self.give_group(parent, frame, Some(slot), true);
+            self.give_group(parent, frame, Some(slot), LanMode::inside);
             self.give_inward(parent, copy(frame));
             return self.give_out(parent, copy(frame));
         }
@@ -397,7 +420,7 @@ fn copy(frame: &[u8]) -> impl FnOnce(&mut [u8]) -> Option<usize> + '_ {
 /// one of its ports that delivers inside; one for a group is copied to each
 /// such port and sent on the link too.
 pub(super) fn divert(number: usize, frame: &[u8]) -> bool {
-    if !ANY.load(Ordering::Relaxed) {
+    if !is_parent(number) {
         return false;
     }
     let mut state = STATE.lock();
@@ -406,7 +429,7 @@ pub(super) fn divert(number: usize, frame: &[u8]) -> bool {
     }
     let Some((to, _)) = layer2::addresses(frame) else { return false };
     if layer2::is_group(to) {
-        state.give_group(number, frame, None, true);
+        state.give_group(number, frame, None, LanMode::inside);
         return false;
     }
     let Some(slot) = state.port_for(number, to, frame) else { return false };
@@ -417,7 +440,7 @@ pub(super) fn divert(number: usize, frame: &[u8]) -> bool {
 /// The next frame interface `number`'s ports sent its own stack, copied
 /// into `frame`.
 pub(super) fn inward(number: usize, frame: &mut [u8]) -> Option<usize> {
-    if !ANY.load(Ordering::Relaxed) {
+    if !is_parent(number) {
         return None;
     }
     STATE.lock().inward.get_mut(number)?.as_mut()?.pop(frame)
@@ -562,6 +585,7 @@ pub fn add_port(
         }
         if needs.1 {
             state.inward[parent] = inward.take();
+            PARENTS.fetch_or(1 << parent, Ordering::Relaxed);
         }
         if mode.is_macvlan() {
             state.filters_changed(parent);
@@ -707,7 +731,9 @@ pub fn announce(id: PortId) {
 
 /// Wakes the threads of the ports given frames since the last call.
 pub(super) fn wake_ports() {
-    if !PORTS_GIVEN.swap(false, Ordering::Relaxed) {
+    // Looked at first: every interface's thread calls this after each
+    // poll, and most machines have no LAN port.
+    if !PORTS_GIVEN.load(Ordering::Relaxed) || !PORTS_GIVEN.swap(false, Ordering::Relaxed) {
         return;
     }
     let mut state = STATE.lock();
@@ -735,6 +761,11 @@ pub enum Wanted {
 /// thread, which tells the card with no lock of the links held.
 pub fn filters_due(number: usize) -> Option<Wanted> {
     let bit = 1u32.checked_shl(u32::try_from(number).ok()?)?;
+    // Looked at first, as every card's thread asks at each poll, and a
+    // change is rare.
+    if FILTERS.load(Ordering::Relaxed) & bit == 0 {
+        return None;
+    }
     // Taken first: a change after this marks the card again.
     if FILTERS.fetch_and(!bit, Ordering::Relaxed) & bit == 0 {
         return None;
@@ -777,9 +808,11 @@ impl State {
             .map(|port| port.mac)
     }
 
-    /// Whether interface `number` has LAN ports.
+    /// Whether interface `number` has LAN ports: in the table, where a
+    /// port is from the moment it is made, before its parent's demux is
+    /// made anew with it.
     pub(super) fn has_ports(&self, number: usize) -> bool {
-        self.demux.get(number).is_some_and(Option::is_some)
+        self.ports.iter().flatten().any(|port| port.parent == number)
     }
 }
 
