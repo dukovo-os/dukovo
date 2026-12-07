@@ -47,7 +47,7 @@ mod rings;
 
 use radix_hw::pci::Function;
 use radix_hw::{Dma, Mmio};
-use radix_nic::{Error, Info, Interrupt, Link, Nic, usable_mac};
+use radix_nic::{Error, Filtered, Info, Interrupt, Link, Nic, Receive, usable_mac};
 
 use crate::ape::{Ape, State};
 use crate::phy::Phy;
@@ -645,6 +645,10 @@ impl Nic for Card {
             self.stopped = true;
             init::stop(&self.regs, &self.chip, &mut spin(self.clock));
         }
+    }
+
+    fn set_receive(&mut self, receive: Receive<'_>) -> Result<Filtered, Error> {
+        Ok(init::set_receive(&self.regs, receive))
     }
 }
 

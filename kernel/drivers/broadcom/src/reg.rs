@@ -95,6 +95,12 @@ pub const MAC_STS: usize = 0x0404;
 pub const MAC_EVT_ENB: usize = 0x0408;
 pub const MAC_ADDR1_LO: usize = 0x0410;
 pub const MAC_ADDR1_HI: usize = 0x0414;
+/// The second of the three extra address registers pairs, each 8 bytes
+/// after the one before.
+pub const MAC_ADDR2_LO: usize = 0x0418;
+/// How many extra addresses the MAC compares frames with: `MAC_ADDR2`
+/// to `MAC_ADDR4`.
+pub const MAC_EXTRA_ADDRS: usize = 3;
 pub const TX_RANDOM_BACKOFF: usize = 0x0438;
 pub const RX_MTU: usize = 0x043c;
 pub const MI_COMM: usize = 0x044c;

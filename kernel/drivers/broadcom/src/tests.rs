@@ -18,7 +18,7 @@ use std::vec::Vec;
 
 use radix_hw::pci::{Address, CONFIG_SIZE, Function};
 use radix_hw::{Dma, Mmio, Registers, fake_memory, fake_memory_write};
-use radix_nic::{Error, Interrupt, Link, Nic, PAGE};
+use radix_nic::{Error, Filtered, Interrupt, Link, Nic, PAGE, Receive};
 
 use crate::reg::{self, ape, hcc, mac_mode, mi, mode_ctl, pci, rcb, rx_mode, sram, tx_mode};
 use crate::{Card, Model, VENDOR, asic, chipid, device, identify, start};
@@ -1497,4 +1497,81 @@ fn dropping_a_card_stops_it() {
     drop(card);
     assert_eq!(fake.resets(), 3);
     assert_eq!(fake.reg32(reg::RX_MODE) & rx_mode::ENABLE, 0);
+}
+
+/// The extra address registers' contents, as pairs: the first two
+/// bytes, then the last four.
+fn extra_addresses(fake: &Fake) -> Vec<(u32, u32)> {
+    (0..reg::MAC_EXTRA_ADDRS)
+        .map(|slot| {
+            let at = reg::MAC_ADDR2_LO + 8 * slot;
+            (fake.reg32(at), fake.reg32(at + 4))
+        })
+        .collect()
+}
+
+const EXTRA: [[u8; 6]; 4] = [
+    [0x02, 0x00, 0x00, 0x00, 0x00, 0x11],
+    [0x02, 0x00, 0x00, 0x00, 0x00, 0x22],
+    [0x02, 0x00, 0x00, 0x00, 0x00, 0x33],
+    [0x02, 0x00, 0x00, 0x00, 0x00, 0x44],
+];
+
+#[test]
+fn extra_addresses_go_in_the_extra_registers_in_order() {
+    let (fake, mut card) = started(&bcm5720(), Interrupt::Msi);
+    let rx = fake.reg32(reg::RX_MODE);
+    let own = (fake.reg32(reg::MAC_ADDR1_LO), fake.reg32(reg::MAC_ADDR1_HI));
+    assert_eq!(card.set_receive(Receive::Extra(&EXTRA[..2])), Ok(Filtered::Exact));
+    // The third register is cleared, and the card's own is untouched.
+    assert_eq!(extra_addresses(&fake), [(0x0200, 0x0000_0011), (0x0200, 0x0000_0022), (0, 0)]);
+    assert_eq!((fake.reg32(reg::MAC_ADDR1_LO), fake.reg32(reg::MAC_ADDR1_HI)), own);
+    assert_eq!(fake.reg32(reg::RX_MODE), rx);
+    assert_eq!(card.set_receive(Receive::Extra(&EXTRA[..3])), Ok(Filtered::Exact));
+    assert_eq!(
+        extra_addresses(&fake),
+        [(0x0200, 0x0000_0011), (0x0200, 0x0000_0022), (0x0200, 0x0000_0033)]
+    );
+    assert_eq!(fake.reg32(reg::RX_MODE), rx);
+}
+
+#[test]
+fn more_addresses_than_registers_turn_promiscuous_mode_on() {
+    let (fake, mut card) = started(&bcm5720(), Interrupt::Msi);
+    let rx = fake.reg32(reg::RX_MODE);
+    assert_eq!(card.set_receive(Receive::Extra(&EXTRA)), Ok(Filtered::Promiscuous));
+    assert_eq!(fake.reg32(reg::RX_MODE), rx | rx_mode::RX_PROMISC);
+    // The registers that exist still hold the first addresses.
+    assert_eq!(
+        extra_addresses(&fake),
+        [(0x0200, 0x0000_0011), (0x0200, 0x0000_0022), (0x0200, 0x0000_0033)]
+    );
+    // Fewer again: exact, and promiscuous mode off.
+    assert_eq!(card.set_receive(Receive::Extra(&EXTRA[..1])), Ok(Filtered::Exact));
+    assert_eq!(fake.reg32(reg::RX_MODE), rx);
+}
+
+#[test]
+fn own_clears_the_extra_registers_and_promiscuous_mode() {
+    let (fake, mut card) = started(&bcm5720(), Interrupt::Msi);
+    let rx = fake.reg32(reg::RX_MODE);
+    card.set_receive(Receive::Extra(&EXTRA[..3])).unwrap();
+    assert_eq!(card.set_receive(Receive::Own), Ok(Filtered::Exact));
+    assert_eq!(extra_addresses(&fake), [(0, 0); 3]);
+    assert_eq!(fake.reg32(reg::RX_MODE), rx);
+    card.set_receive(Receive::Extra(&EXTRA)).unwrap();
+    assert_eq!(card.set_receive(Receive::Own), Ok(Filtered::Exact));
+    assert_eq!(fake.reg32(reg::RX_MODE), rx);
+}
+
+#[test]
+fn all_turns_promiscuous_mode_on_and_keeps_the_other_receive_bits() {
+    let (fake, mut card) = started(&bcm5720(), Interrupt::Msi);
+    let rx = fake.reg32(reg::RX_MODE);
+    assert_eq!(rx & rx_mode::RX_PROMISC, 0);
+    assert_eq!(card.set_receive(Receive::All), Ok(Filtered::Exact));
+    assert_eq!(fake.reg32(reg::RX_MODE), rx | rx_mode::RX_PROMISC);
+    assert_eq!(extra_addresses(&fake), [(0, 0); 3]);
+    assert_eq!(card.set_receive(Receive::Own), Ok(Filtered::Exact));
+    assert_eq!(fake.reg32(reg::RX_MODE), rx);
 }
