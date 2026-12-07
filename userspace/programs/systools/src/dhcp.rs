@@ -24,7 +24,7 @@
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
-use smoltcp::wire::{DhcpMessageType, DhcpPacket, DhcpRepr, EthernetAddress};
+use smoltcp::wire::{DhcpMessageType, DhcpOption, DhcpPacket, DhcpRepr, EthernetAddress};
 
 use crate::ip::Cidr;
 
@@ -152,6 +152,8 @@ pub struct Client {
     /// it starts again.
     refused: u32,
     random: u64,
+    /// The host name sent as option 12, for a server that registers it.
+    host_name: Option<String>,
 }
 
 impl Client {
@@ -171,7 +173,42 @@ impl Client {
             refused: 0,
             // xorshift64* needs a state other than 0.
             random: seed | 1,
+            host_name: None,
         }
+    }
+
+    /// The client with `name` as the host name its messages carry
+    /// (option 12), which the DHCP server may register in its DNS.
+    #[must_use]
+    pub fn with_host_name(mut self, name: &str) -> Client {
+        self.host_name = Some(name.to_owned());
+        self
+    }
+
+    /// Gives the lease up: the DHCPRELEASE to its server and the unbinding
+    /// of its address, after which the client has no lease and is to be
+    /// dropped. A client with no address on the card has nothing to say.
+    pub fn release(&mut self, now: Instant) -> Vec<Action> {
+        let Some((lease, _)) = self.lease.take() else { return Vec::new() };
+        let applied = core::mem::take(&mut self.applied);
+        self.phase = Phase::Init;
+        self.offer = None;
+        if !applied {
+            return Vec::new();
+        }
+        self.start(now);
+        // Sent from the address, to the server alone, and answered by no
+        // one, so it is sent once.
+        let message = self.message(
+            DhcpMessageType::Release,
+            now,
+            Some(lease.address.ip),
+            None,
+            Some(lease.server),
+        );
+        let mut actions = Client::send(lease.server, message);
+        actions.push(Action::Unbind);
+        actions
     }
 
     /// A client whose card had `lease`, given at `given`: it asks for the
@@ -407,6 +444,9 @@ impl Client {
         server: Option<Ipv4Addr>,
     ) -> Option<Vec<u8>> {
         let secs = u16::try_from(now.saturating_duration_since(self.began).as_secs());
+        let host_name =
+            self.host_name.as_ref().map(|name| DhcpOption { kind: 12, data: name.as_bytes() });
+        let options: &[DhcpOption] = host_name.as_slice();
         let repr = DhcpRepr {
             message_type: kind,
             transaction_id: self.xid,
@@ -429,7 +469,7 @@ impl Client {
             lease_duration: None,
             renew_duration: None,
             rebind_duration: None,
-            additional_options: &[],
+            additional_options: options,
         };
         let mut bytes = vec![0; repr.buffer_len().max(MESSAGE_MIN)];
         repr.emit(&mut DhcpPacket::new_unchecked(&mut bytes[..])).ok()?;
@@ -683,6 +723,39 @@ mod tests {
         // Another acknowledgement changes nothing.
         assert_eq!(client.receive(&ack, given), []);
         assert_eq!(client.tick(given + secs(1799)), []);
+    }
+
+    #[test]
+    fn the_host_name_goes_in_option_12_of_the_messages() {
+        let now = Instant::now();
+        let mut client = Client::new(MAC, 7, now).with_host_name("web");
+        let (_, discover) = sent(&client.tick(now));
+        let packet = DhcpPacket::new_checked(&discover[..]).unwrap();
+        let options: Vec<_> = packet.options().map(|o| (o.kind, o.data.to_vec())).collect();
+        assert!(options.contains(&(12, b"web".to_vec())), "{options:?}");
+    }
+
+    #[test]
+    fn a_lease_is_released_to_its_server_and_taken_off_the_card() {
+        let now = Instant::now();
+        let (mut client, _) = bound(now);
+        let actions = client.release(now + secs(5));
+        let release = actions
+            .iter()
+            .find_map(|action| match action {
+                Action::Send { to, message } => Some((*to, message.clone())),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(release.0, SERVER);
+        let said = read(&release.1);
+        assert_eq!(said.message_type, DhcpMessageType::Release);
+        assert_eq!(said.client_ip, OFFERED);
+        assert_eq!(said.server_identifier, Some(SERVER));
+        assert_eq!(actions.last(), Some(&Action::Unbind));
+        assert_eq!(client.lease(), None);
+        // Nothing is released twice.
+        assert_eq!(client.release(now + secs(6)), []);
     }
 
     #[test]
