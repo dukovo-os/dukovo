@@ -3031,7 +3031,7 @@ _recipe.toml_
 	comment above it that says why), and *interpreter = true* when the
 	bundle carries the line's interpreter and standard library (the port
 	*depends* on the python port of the line, which is named
-	_python_ and the line, as _python3.12_; ADR 0932); and its
+	_python_ and the line, as _python3.12_; ADR 0934); and its
 	*[python-licenses]*: the license of a distribution whose metadata
 	names none that *ob* can read, by the project's normalized name, each
 	with a comment above it that says where the license is stated; an
@@ -3455,7 +3455,7 @@ _target/wheels/sources_.
 A port whose recipe has *[python]* (see *PORTS*) is the bundle of a Python
 application, and *ob* installs the packages it runs on into the bundle's
 _lib/python<line>/site-packages_ before the port's _build.sh_ runs (ADR
-0932). The wheels it uses are those of *ob wheels*, so run *wheels* after
+0934). The wheels it uses are those of *ob wheels*, so run *wheels* after
 the python ports and before this port. *ob*
 
 - reads the lock and keeps the lines whose environment markers hold on

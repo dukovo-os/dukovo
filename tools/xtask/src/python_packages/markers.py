@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# Run by ob (ob(1), PORTS; ADR 0932) with the build Python of a line:
+# Run by ob (ob(1), PORTS; ADR 0934) with the build Python of a line:
 #   python -I markers.py '<json>'
 # The argument is {"line": "3.12", "environment": {...}, "markers": [...]}.
 # It prints one JSON list, whether each marker holds on Radix. The evaluation

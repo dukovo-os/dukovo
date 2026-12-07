@@ -145,7 +145,7 @@ pub struct Recipe {
     #[serde(default, rename = "npm-licenses")]
     pub npm_licenses: BTreeMap<String, String>,
     /// For a bundle of a Python application: the packages its lock pins,
-    /// which ob installs into its site-packages (ADR 0932).
+    /// which ob installs into its site-packages (ADR 0934).
     #[serde(default)]
     pub python: Option<crate::python_packages::Python>,
     /// For a port with `[python]`: the license of a distribution whose

@@ -1526,7 +1526,7 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
 /// holds in `python-packages.json`: each of them, with its license and the
 /// license files of its `.dist-info` folder, which are in the bundle's
 /// staging folder; each added to `packages` unless it is there already
-/// (ADR 0932).
+/// (ADR 0934).
 fn python_packages(
     ctx: &Ctx,
     ports: &Ports,

@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
-# 0932. ob installs a Python application's packages from a pinned lock, with the wheels it built
+# 0934. ob installs a Python application's packages from a pinned lock, with the wheels it built
 
 - Status: Accepted
 - Date: 2026-12-07
