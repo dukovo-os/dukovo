@@ -58,7 +58,14 @@ root = true
 expect = "containers-lan: every step passed"
 expect_not = ["FAILED"]
 
-# The address from the network's DHCP server: skipped where none answers.
+# The network whose addresses come from DHCP is made on every machine; a
+# container on it has an address where the network's DHCP server answers,
+# and the step is skipped where none does.
+[[step]]
+run = "sh /users/lab/podman-images/lan.sh {peer} dhcpnet"
+root = true
+expect = "containers-lan: every step passed"
+expect_not = ["FAILED"]
 [[step]]
 run = "sh /users/lab/podman-images/lan.sh {peer} dhcp"
 root = true

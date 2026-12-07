@@ -17,8 +17,11 @@
 # the lab leaves spare (its DHCP server's range is static), with the router
 # the lab PC has, or QEMU's own 10.0.2.2. Phases: `bridge` (macvlan, two
 # containers that reach the router and each other), `ipvlan` (two of mode
-# l2), `dhcp` (an address from the network's DHCP server, if it has a pool),
-# and `down`, which removes what the others made, networks included.
+# l2), `dhcpnet` (a macvlan network whose addresses come from the network's
+# DHCP server, which names no subnet, as Podman and hull-network require),
+# `dhcp` (a container on it, which has an address if the server has a pool
+# for unknown clients), and `down`, which removes what the others made,
+# networks included.
 set -u
 
 folder=/system/state/containers-lan
@@ -64,12 +67,14 @@ fail() {
 	echo "containers-lan: FAILED $1: $2"
 }
 
-# fetch NAME ADDRESS: the container fetches the router's web page at its
-# port 22 banner is not assumed: the router answers a ping.
+# pings NAME ADDRESS: the container NAME pings ADDRESS, which every router
+# and container here answers.
 pings() {
 	if $podman exec "$1" ping -c 2 -W 3 "$2" > /tmp/lan-ping 2>&1; then pass "$1-pings-$2" "$(tail -n 1 /tmp/lan-ping)"; else fail "$1-pings-$2" "$(tail -n 2 /tmp/lan-ping | tr '\n' ' ')"; fi
 }
 
+# serve NAME NETWORK ADDRESS: a container that sleeps, at ADDRESS on
+# NETWORK.
 serve() {
 	$podman run -d --name "$1" --network "$2" --ip "$3" $image sleep 3600 > /tmp/lan-run 2>&1 || fail "start-$1" "$(tail -n 2 /tmp/lan-run | tr '\n' ' ')"
 }
@@ -99,8 +104,10 @@ ipvlan)
 	pings c "$router"
 	pings c "$prefix.123"
 	;;
+dhcpnet)
+	$podman network create -d macvlan -o parent="$card" --ipam-driver dhcp lanlabd > /tmp/lan-net 2>&1 && pass net-dhcp "$(tail -n 1 /tmp/lan-net)" || fail net-dhcp "$(tail -n 2 /tmp/lan-net | tr '\n' ' ')"
+	;;
 dhcp)
-	$podman network create -d macvlan -o parent="$card" --subnet "$subnet" --gateway "$router" --ipam-driver dhcp lanlabd > /tmp/lan-net 2>&1 || fail net-dhcp "$(tail -n 2 /tmp/lan-net | tr '\n' ' ')"
 	if timeout -k 2 90 /applications/io.podman.podman/bin/podman --root "$folder/storage" --runroot "$live/storage" --tmpdir "$live/libpod" --network-config-dir "$folder/networks" run -d --name e --network lanlabd $image sleep 600 > /tmp/lan-run 2>&1; then
 		leased=$($podman exec e ip -o -4 addr show eth0 | awk '{ print $4 }' | cut -d/ -f1)
 		echo "dhcp lease: $leased"
