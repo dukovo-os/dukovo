@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::vec::Vec;
 
 use radix_hw::{Mmio, Registers, fake_memory, fake_memory_write};
+use radix_nic::{Filtered, Receive};
 
 use crate::net::{HEADER, MAX_FRAME, Net, SLOT, feature};
 use crate::tests::{BAR_SIZE, alloc, function};
@@ -34,12 +35,17 @@ struct State {
     driver_features: u64,
     status: u8,
     select: u16,
-    rings: [Ring; 2],
+    rings: [Ring; 3],
     link_up: bool,
     /// Frames the driver sent, without their headers.
     sent: Vec<Vec<u8>>,
     /// Whether the card takes frames to send when its doorbell rings.
     stalled: bool,
+    /// The control commands the card took: class, command and data.
+    commands: Vec<Vec<u8>>,
+    /// The answer the card gives them, and whether it gives none.
+    control_answer: u8,
+    control_silent: bool,
 }
 
 struct Card {
@@ -103,6 +109,36 @@ impl Card {
         fake_memory_write(event, &ring.last_avail.to_le_bytes());
     }
 
+    /// Takes every command the driver made available on the control
+    /// queue, and answers each with the state's answer.
+    fn control(s: &mut State) {
+        let answer = s.control_answer;
+        let ring = &mut s.rings[2];
+        let mut taken = Vec::new();
+        while u16_at(ring.driver + 2) != ring.last_avail {
+            let head =
+                u16_at(ring.driver + 4 + 2 * (u64::from(ring.last_avail) % u64::from(ring.size)));
+            ring.last_avail = ring.last_avail.wrapping_add(1);
+            let first = read_mem(ring.desc + 16 * u64::from(head), 16);
+            let flags = u16::from_le_bytes(first[12..14].try_into().unwrap());
+            assert_eq!(flags & 1, 1, "a command and its answer chain");
+            let next = u16::from_le_bytes(first[14..16].try_into().unwrap());
+            let last = read_mem(ring.desc + 16 * u64::from(next), 16);
+            let last_flags = u16::from_le_bytes(last[12..14].try_into().unwrap());
+            assert_eq!(last_flags & 2, 2, "the answer is the card's to write");
+            assert_eq!(u32::from_le_bytes(last[8..12].try_into().unwrap()), 1);
+            let addr = u64::from_le_bytes(first[0..8].try_into().unwrap());
+            let len = u32::from_le_bytes(first[8..12].try_into().unwrap());
+            taken.push(read_mem(addr, len as usize));
+            fake_memory_write(u64::from_le_bytes(last[0..8].try_into().unwrap()), &[answer]);
+            Card::put_used(ring, head, 1);
+        }
+        // Told of what comes next, with event indexes.
+        let event = ring.device + 4 + 8 * u64::from(ring.size);
+        fake_memory_write(event, &ring.last_avail.to_le_bytes());
+        s.commands.extend(taken);
+    }
+
     /// Puts `frame` on the wire to the driver, saying it is `claimed`
     /// bytes long (header included): false if the driver gave no buffer.
     fn deliver(&self, frame: &[u8], claimed: Option<u32>) -> bool {
@@ -128,7 +164,13 @@ impl Registers for Card {
         let s = self.state.lock().unwrap();
         match (offset, size) {
             (0x04, 4) => (self.features >> (32 * s.device_select)) & 0xffff_ffff,
-            (0x12, 2) => 2,
+            (0x12, 2) => {
+                if self.features & feature::CTRL_VQ != 0 {
+                    3
+                } else {
+                    2
+                }
+            }
             (0x14, 1) => u64::from(s.status),
             (0x15, 1) => 0,
             (0x18, 2) => 256,
@@ -159,7 +201,7 @@ impl Registers for Card {
                     s.status = value;
                 }
                 if value == 0 {
-                    s.rings = [Ring::default(); 2];
+                    s.rings = [Ring::default(); 3];
                 }
             }
             0x16 => s.select = value as u16,
@@ -168,10 +210,13 @@ impl Registers for Card {
             0x20 => s.rings[select].desc = value,
             0x28 => s.rings[select].driver = value,
             0x30 => s.rings[select].device = value,
-            0x3000 | 0x3004 => {
+            0x3000 | 0x3004 | 0x3008 => {
                 assert!(s.status & status::DRIVER_OK != 0, "notified before ready");
                 if offset == 0x3004 && !s.stalled {
                     Card::transmit(&mut s);
+                }
+                if offset == 0x3008 && !s.control_silent {
+                    Card::control(&mut s);
                 }
             }
             _ => {}
@@ -319,4 +364,123 @@ fn says_the_queue_is_full_until_the_card_sends() {
     net.send(&frame(9, 60)).unwrap();
     net.notify();
     assert_eq!(card.state.lock().unwrap().sent.len(), 257);
+}
+
+const FILTERING: u64 = FEATURES | feature::CTRL_VQ | feature::CTRL_RX;
+
+fn commands(card: &Card) -> Vec<Vec<u8>> {
+    core::mem::take(&mut card.state.lock().unwrap().commands)
+}
+
+#[test]
+fn asks_for_the_control_queue_only_with_the_filtering_commands() {
+    let (card, net) = setup(FILTERING);
+    assert_eq!(card.state.lock().unwrap().driver_features & (3 << 17), 3 << 17);
+    drop(net);
+    let (card, mut net) = setup(FEATURES | feature::CTRL_VQ);
+    assert_eq!(card.state.lock().unwrap().driver_features & (3 << 17), 0);
+    assert_eq!(
+        net.set_receive(Receive::All),
+        Err(radix_nic::Error::Unsupported("receive filtering"))
+    );
+    let (card, mut net) = setup(FEATURES | feature::CTRL_RX);
+    assert_eq!(card.state.lock().unwrap().driver_features & (3 << 17), 0);
+    assert_eq!(
+        net.set_receive(Receive::Own),
+        Err(radix_nic::Error::Unsupported("receive filtering"))
+    );
+}
+
+#[test]
+fn a_card_without_the_control_queue_still_runs() {
+    let (card, mut net) = setup(FEATURES);
+    assert_eq!(
+        net.set_receive(Receive::Extra(&[[2, 0, 0, 0, 0, 9]])),
+        Err(radix_nic::Error::Unsupported("receive filtering"))
+    );
+    assert!(card.deliver(&frame(1, 60), None));
+    let mut buf = [0u8; 2048];
+    assert_eq!(net.receive(&mut buf), Some(60));
+    net.send(&frame(2, 60)).unwrap();
+    net.notify();
+    assert_eq!(card.state.lock().unwrap().sent.len(), 1);
+}
+
+#[test]
+fn own_sends_promiscuous_off_all_multicast_on_and_an_empty_table() {
+    let (card, mut net) = setup(FILTERING);
+    assert_eq!(net.set_receive(Receive::Own), Ok(Filtered::Exact));
+    assert_eq!(
+        commands(&card),
+        [
+            std::vec![0, 0, 0],
+            std::vec![0, 1, 1],
+            // The class, the command, no unicast addresses, no multicast.
+            std::vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ]
+    );
+}
+
+#[test]
+fn extra_sends_the_unicast_addresses_and_an_empty_multicast_table() {
+    let (card, mut net) = setup(FILTERING);
+    let extra = [[2, 0, 0, 0, 0, 1], [2, 0, 0, 0, 0, 2]];
+    assert_eq!(net.set_receive(Receive::Extra(&extra)), Ok(Filtered::Exact));
+    let sent = commands(&card);
+    assert_eq!(&sent[..2], [std::vec![0, 0, 0], std::vec![0, 1, 1]]);
+    let mut table = std::vec![1, 0, 2, 0, 0, 0];
+    table.extend_from_slice(&extra[0]);
+    table.extend_from_slice(&extra[1]);
+    table.extend_from_slice(&[0; 4]);
+    assert_eq!(sent[2], table);
+}
+
+#[test]
+fn all_sends_promiscuous_on() {
+    let (card, mut net) = setup(FILTERING);
+    assert_eq!(net.set_receive(Receive::All), Ok(Filtered::Exact));
+    assert_eq!(commands(&card), [std::vec![0, 0, 1]]);
+}
+
+#[test]
+fn more_addresses_than_the_table_holds_turn_promiscuous_on() {
+    let (card, mut net) = setup(FILTERING);
+    let full: Vec<[u8; 6]> = (0..64u8).map(|n| [2, 0, 0, 0, 0, n]).collect();
+    assert_eq!(net.set_receive(Receive::Extra(&full)), Ok(Filtered::Exact));
+    let sent = commands(&card);
+    assert_eq!(sent[2].len(), 6 + 6 * 64 + 4);
+    let mut more = full;
+    more.push([2, 0, 0, 0, 0, 64]);
+    assert_eq!(net.set_receive(Receive::Extra(&more)), Ok(Filtered::Promiscuous));
+    assert_eq!(commands(&card), [std::vec![0, 0, 1]]);
+}
+
+#[test]
+fn a_card_that_answers_an_error_is_reported_and_asked_again_later() {
+    let (card, mut net) = setup(FILTERING);
+    card.state.lock().unwrap().control_answer = 1;
+    assert_eq!(
+        net.set_receive(Receive::All),
+        Err(radix_nic::Error::Device("a receive filter command was refused"))
+    );
+    card.state.lock().unwrap().control_answer = 0;
+    assert_eq!(net.set_receive(Receive::All), Ok(Filtered::Exact));
+}
+
+#[test]
+fn a_card_that_never_answers_is_given_up_on_without_a_reset() {
+    let (card, mut net) = setup(FILTERING);
+    card.state.lock().unwrap().control_silent = true;
+    assert_eq!(
+        net.set_receive(Receive::All),
+        Err(radix_nic::Error::Timeout("a receive filter command"))
+    );
+    assert_eq!(
+        net.set_receive(Receive::All),
+        Err(radix_nic::Error::Timeout("the control queue after no answer"))
+    );
+    // Frames still go.
+    net.send(&frame(2, 60)).unwrap();
+    net.notify();
+    assert_eq!(card.state.lock().unwrap().sent.len(), 1);
 }
