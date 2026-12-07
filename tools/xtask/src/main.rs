@@ -54,6 +54,7 @@ mod personality;
 mod pin;
 mod ports;
 mod process;
+mod python_packages;
 mod qemu;
 mod redteam;
 mod release;

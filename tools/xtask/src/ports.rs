@@ -144,6 +144,17 @@ pub struct Recipe {
     /// error, so that an entry does not outlive its package.
     #[serde(default, rename = "npm-licenses")]
     pub npm_licenses: BTreeMap<String, String>,
+    /// For a bundle of a Python application: the packages its lock pins,
+    /// which ob installs into its site-packages (ADR 0934).
+    #[serde(default)]
+    pub python: Option<crate::python_packages::Python>,
+    /// For a port with `[python]`: the license of a distribution whose
+    /// metadata names none ob can read, as an SPDX expression by the
+    /// project's normalized name. The recipe says in a comment above each
+    /// line where the license is stated. A name the bundle does not hold is
+    /// an error, so that an entry does not outlive its package.
+    #[serde(default, rename = "python-licenses")]
+    pub python_licenses: BTreeMap<String, String>,
     /// Files of the sysroot the boot archive holds, as paths beneath it;
     /// one that ends in `/` is a directory, with everything in it.
     #[serde(default)]
@@ -829,6 +840,15 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
     if let Some(problem) = bootstrap_problem(recipe) {
         return Err(Error::new(format!("{what}: {problem}")));
     }
+    let python = crate::python_packages::recipe_problem(
+        recipe.python.as_ref(),
+        &recipe.python_licenses,
+        recipe.bundle.is_some(),
+        &recipe.depends,
+    );
+    if let Some(problem) = python {
+        return Err(Error::new(format!("{what}: {problem}")));
+    }
     if !dir.join("build.sh").is_file() {
         return Err(Error::new(format!("{what}: the port has no build.sh")));
     }
@@ -1134,7 +1154,7 @@ fn go_release_at_least(version: &str, minimum: &str) -> Option<bool> {
 /// The first path `recipe` names that leaves the tree it is taken from:
 /// an extra source's place in the source, the source's paths, the
 /// sysroot's files for the image (a directory ends in `/`), the notices
-/// in the source or in the port's directory, and its npm lock.
+/// in the source or in the port's directory, and its npm and Python locks.
 fn outside_path(recipe: &Recipe) -> Option<&str> {
     let image = recipe.image.iter().map(|p| p.strip_suffix('/').unwrap_or(p));
     let bundled = recipe.bundled.iter().flat_map(|b| b.notices.iter().map(String::as_str));
@@ -1147,6 +1167,7 @@ fn outside_path(recipe: &Recipe) -> Option<&str> {
         .chain(recipe.notices.iter().map(String::as_str))
         .chain(bundled)
         .chain(recipe.npm.iter().map(|npm| npm.lock.as_str()))
+        .chain(recipe.python.iter().map(|python| python.lock.as_str()))
         .find(|path| !inside(path))
 }
 
@@ -2184,7 +2205,9 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
             || (installed
                 && crate::licenses::crates_fetched(ctx, &recipe.name)
                 && crate::licenses::go_modules_fetched(ctx, &recipe.name));
-        if built && staged && !again.contains(&recipe.name) {
+        let wheels_changed = recipe.python.is_some()
+            && crate::python_packages::wheels_changed(ctx, &info_dir(ctx, &recipe.name));
+        if built && staged && !again.contains(&recipe.name) && !wheels_changed {
             step(&format!("Port {} {} is up to date", recipe.name, recipe.version));
         } else {
             build_listed(ctx, &toolchain, &port, stamp, &mut lists)?;
@@ -2340,6 +2363,11 @@ fn inputs_hash(
     }
     for dep in &recipe.depends {
         stamps.get(dep).hash(&mut hasher);
+    }
+    // What the code that installs a bundle's Python packages decides, and
+    // the policy it checks the compiled files by.
+    if let Some(python) = &recipe.python {
+        crate::python_packages::hash_inputs(ctx, python, &mut hasher)?;
     }
     Ok(hasher.finish())
 }
@@ -3410,6 +3438,13 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
     if recipe.bundle.is_some() {
         process::create_dir(&bundle)?;
     }
+    // The Python packages of an application are installed before build.sh
+    // runs, which may add to them.
+    let mut python_env = Vec::new();
+    if let Some(python) = &recipe.python {
+        python_env =
+            crate::python_packages::prepare(ctx, recipe, python, dir, &src, &bundle, &info)?;
+    }
     let sysroot = ctx.out.join("sysroot");
     process::create_dir(&sysroot)?;
     let jobs = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
@@ -3463,7 +3498,8 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
         // Rust's compiler, as Cargo's CARGO_ENCODED_RUSTFLAGS has them,
         // separated by the unit separator.
         .env("REMAP_RUSTFLAGS", crate::repro::rustc_flags(ctx).join("\x1f"))
-        .envs(npm_env);
+        .envs(npm_env)
+        .envs(python_env);
     // A port's crates and the crates ports patch for Radix are path
     // dependencies outside its workspace, whose identity Cargo would take
     // from where the checkout is (ADR 0535).
@@ -3479,6 +3515,9 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
                 )));
             }
         }
+    }
+    if let Some(python) = &recipe.python {
+        crate::python_packages::finish(ctx, recipe, python, &bundle, &info)?;
     }
     // The packages of npm's that reach the output are listed, so that
     // their licenses are known.

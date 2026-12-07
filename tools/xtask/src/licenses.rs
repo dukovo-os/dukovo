@@ -189,6 +189,10 @@ pub struct Package {
     /// SPDX license expression.
     pub license: String,
     pub area: Area,
+    /// Its package URL when its ecosystem says so, for a component whose
+    /// download address does not (a Python package built from its source
+    /// distribution): else [`Package::purl`] works it out from `download`.
+    pub purl: Option<String>,
     /// SPDX download location, or `NOASSERTION`.
     pub download: String,
     /// SHA-256 of the source archive, when there is one (crates.io).
@@ -211,8 +215,12 @@ impl Package {
 
     /// Its package URL, by which advisories name it (ADR 0389): a crate's
     /// from crates.io, an npm package's from npm's registry (a scope's `@`
-    /// written `%40`), and none for other components.
+    /// written `%40`), a Python package's from PyPI (set by the package
+    /// itself), and none for other components.
     fn purl(&self) -> Option<String> {
+        if self.purl.is_some() {
+            return self.purl.clone();
+        }
         let version = self.version.replace('+', "%2B");
         if self.download.starts_with(CRATES_DOWNLOAD) {
             Some(format!("pkg:cargo/{}@{version}", self.name))
@@ -620,6 +628,7 @@ fn listed_packages(
         let mut package = Package {
             license: entry.license,
             area: Area::Kernel,
+            purl: None,
             download: "NOASSERTION".into(),
             sha256: None,
             notices: Vec::new(),
@@ -751,6 +760,7 @@ fn patched_crate(ports: &Ports, name: &str, version: &str) -> Option<Package> {
             version: krate.version.clone(),
             license: krate.license.clone(),
             area: Area::Kernel,
+            purl: None,
             download: crate_download(name, version),
             sha256: Some(krate.sha256.clone()),
             notices: notice_files(dir),
@@ -802,6 +812,7 @@ fn std_packages(ctx: &Ctx, ports: &Ports) -> Result<Vec<Package>> {
         let mut package = Package {
             license: entry.license,
             area: Area::Kernel,
+            purl: None,
             download: String::new(),
             sha256: None,
             notices: Vec::new(),
@@ -1306,6 +1317,7 @@ fn sysroot_crates(ctx: &Ctx) -> Result<Vec<Package>> {
             version,
             license: field("license").unwrap_or_default().to_string(),
             area: Area::Kernel,
+            purl: None,
             download: format!("git+https://github.com/rust-lang/rust@{}", rustc.commit),
             sha256: None,
             notices,
@@ -1363,6 +1375,7 @@ fn c_packages(ctx: &Ctx, ports: &Ports) -> Result<Vec<Package>> {
         version: VERSION.into(),
         license: "Apache-2.0 OR MIT".into(),
         area: Area::Kernel,
+        purl: None,
         download: format!("git+https://github.com/dukovo-os/dukovo@{commit}"),
         sha256: None,
         notices: Vec::new(),
@@ -1385,6 +1398,7 @@ fn compiler_rt(ports: &Ports) -> Package {
         version: llvm.clone(),
         license: "Apache-2.0 WITH LLVM-exception".into(),
         area: Area::Kernel,
+        purl: None,
         download: "https://github.com/llvm/llvm-project".into(),
         sha256: None,
         notices: Vec::new(),
@@ -1422,6 +1436,7 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
             version: recipe.version.clone(),
             license: recipe.license.clone(),
             area: Area::Port,
+            purl: None,
             download: recipe.source.download(),
             sha256: (!recipe.source.sha256.is_empty()).then(|| recipe.source.sha256.clone()),
             notices: if recipe.notices.is_empty() {
@@ -1445,6 +1460,7 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
             version: extra.commit[..12].to_string(),
             license: extra.license.clone(),
             area: Area::Port,
+            purl: None,
             download: format!("git+{}@{}", extra.git, extra.commit),
             sha256: None,
             notices: notice_files(source),
@@ -1460,6 +1476,7 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
             version: krate.version.clone(),
             license: krate.license.clone(),
             area: Area::Port,
+            purl: None,
             download: crate_download(&krate.name, &krate.version),
             sha256: Some(krate.sha256.clone()),
             notices: notice_files(source),
@@ -1475,6 +1492,7 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
             version: bundled.version.clone(),
             license: bundled.license.clone(),
             area: Area::Port,
+            purl: None,
             download: bundled.homepage.clone(),
             sha256: None,
             notices: bundled.notices.iter().map(|file| port.dir.join(file)).collect(),
@@ -1506,7 +1524,90 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
         }
     }
     go_packages(ctx, ports, port, packages)?;
-    npm_packages(ctx, port, packages)
+    npm_packages(ctx, port, packages)?;
+    python_packages(ctx, ports, port, packages)
+}
+
+/// A port with `[python]`, whose build lists the distributions its bundle
+/// holds in `python-packages.json`: each of them, with its license and the
+/// license files of its `.dist-info` folder, which are in the bundle's
+/// staging folder; each added to `packages` unless it is there already
+/// (ADR 0934).
+fn python_packages(
+    ctx: &Ctx,
+    ports: &Ports,
+    port: &Port,
+    packages: &mut Vec<Package>,
+) -> Result<()> {
+    let recipe = &port.recipe;
+    let info = ports::info_dir(ctx, &recipe.name);
+    let Some(listed) = crate::python_packages::listed(&info)? else {
+        return Ok(());
+    };
+    let staging = crate::bundles::staging(ctx, &recipe.name);
+    let mut links = BTreeSet::new();
+    for package in listed {
+        links.extend(package.links.iter().cloned());
+        if packages.iter().any(|p| p.name == package.name && p.version == package.version) {
+            continue;
+        }
+        packages.push(Package {
+            name: package.name,
+            version: package.version,
+            license: package.license,
+            area: Area::Port,
+            purl: Some(package.purl),
+            download: package.download,
+            sha256: package.sha256,
+            notices: package.notices.iter().map(|file| staging.join(file)).collect(),
+            comment: format!(
+                "A Python package, installed into {} {} by ports/{} of Dukovo.{}",
+                recipe.name,
+                recipe.version,
+                recipe.name,
+                package.patches.as_deref().map_or_else(String::new, |name| format!(
+                    " {}",
+                    crate::wheels::patches_note(name, package.patches_sha256.as_deref())
+                ))
+            ),
+        });
+    }
+    // The ports a wheel of Dukovo's links statically are in the bundle's
+    // programs' own files as much as any library of a C program's.
+    for name in &links {
+        let linked = ports.ports.iter().find(|p| p.recipe.name == *name).ok_or_else(|| {
+            Error::new(format!(
+                "port {}: a Python package links port {name}, which there is none of",
+                recipe.name
+            ))
+        })?;
+        let there = packages
+            .iter()
+            .any(|p| p.name == linked.recipe.name && p.version == linked.recipe.version);
+        if !there {
+            port_packages(ctx, ports, linked, packages)?;
+        }
+    }
+    if !links.is_empty() && !packages.iter().any(|p| p.name == "compiler-rt-builtins") {
+        packages.push(compiler_rt(ports));
+    }
+    Ok(())
+}
+
+/// Whether `expression`, a project's own words for its license, is an SPDX
+/// license expression: it parses, and each license in it has its text in
+/// the repository or is named as SPDX names those with a version (`EPL-2.0`,
+/// not `BSD`, which does not say which).
+pub fn is_known(root: &Path, expression: &str) -> bool {
+    let Ok(parsed) = Expr::parse(expression) else {
+        return false;
+    };
+    let mut ids = BTreeSet::new();
+    parsed.collect_ids(&mut ids);
+    ids.iter().all(|id| {
+        text_source(root, id).is_file()
+            || (id.contains('-') && id.chars().any(|c| c.is_ascii_digit()))
+    })
 }
 
 /// A port whose build runs npm, which lists the packages its output holds
@@ -1543,6 +1644,7 @@ fn npm_packages(ctx: &Ctx, port: &Port, packages: &mut Vec<Package>) -> Result<(
             version: package.version.clone(),
             license,
             area: Area::Port,
+            purl: None,
             download: package.resolved.clone(),
             sha256: Some(process::sha256(ctx, &tarball)?),
             notices,
@@ -1705,6 +1807,7 @@ fn patched_go_module(
         version: module.version.clone(),
         license: module.license.clone(),
         area: Area::Port,
+        purl: None,
         download: module.url(),
         sha256: Some(module.sha256.clone()),
         notices: go_notices(tree),
@@ -1733,6 +1836,7 @@ fn proxy_go_module(
         version: version.to_string(),
         license,
         area: Area::Port,
+        purl: None,
         download: ports::go_proxy_url(path, version),
         sha256: None,
         notices: go_notices(dir),
@@ -1752,6 +1856,7 @@ fn grub(grub: &crate::grub::Grub) -> Package {
         version: version.into(),
         license: "GPL-3.0-or-later".into(),
         area: Area::Bootloader,
+        purl: None,
         download: crate::grub::URL.into(),
         sha256: Some(crate::grub::SHA256.into()),
         notices: vec![grub.copying.clone()],
@@ -1775,6 +1880,7 @@ fn memtest(memtest: &crate::memtest::Memtest) -> Package {
         version: version.into(),
         license: "GPL-2.0-only".into(),
         area: Area::Bootloader,
+        purl: None,
         download: crate::memtest::URL.into(),
         sha256: Some(crate::memtest::SHA256.into()),
         notices: vec![memtest.license.clone()],
@@ -1794,6 +1900,7 @@ fn intel_microcode() -> Package {
         version: "NOASSERTION".into(),
         license: "LicenseRef-Intel-Microcode".into(),
         area: Area::Firmware,
+        purl: None,
         download: "https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files".into(),
         sha256: None,
         notices: Vec::new(),
@@ -1810,6 +1917,7 @@ fn amd_microcode() -> Package {
         version: "NOASSERTION".into(),
         license: "LicenseRef-AMD-Microcode".into(),
         area: Area::Firmware,
+        purl: None,
         download: "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/amd-ucode"
             .into(),
         sha256: None,
@@ -2973,6 +3081,87 @@ mod tests {
     }
 
     #[test]
+    fn the_ports_a_python_wheel_links_are_in_the_manifest_with_the_packages_purls() {
+        let root = scratch("python-links");
+        let ctx = context(&root);
+        let source = folder_with(&root, "openssl-src", &[("LICENSE.txt", &text_of("Apache-2.0"))]);
+        let openssl = recipe("openssl", "3.5.0", "Apache-2.0", "");
+        let app = recipe("app", "1.0", "MIT", "depends = [\"openssl\"]\n");
+        let info = ports::info_dir(&ctx, "app");
+        std::fs::create_dir_all(&info).unwrap();
+        let listed = [
+            crate::python_packages::Listed {
+                name: "cryptography".into(),
+                version: "46.0.1".into(),
+                license: "Apache-2.0 OR BSD-3-Clause".into(),
+                notices: Vec::new(),
+                download: "https://files.pythonhosted.org/packages/c/cryptography-46.0.1.tar.gz"
+                    .into(),
+                sha256: Some("ab".repeat(32)),
+                purl: "pkg:pypi/cryptography@46.0.1".into(),
+                links: vec!["openssl".into()],
+                patches: None,
+                patches_sha256: None,
+            },
+            crate::python_packages::Listed {
+                name: "Pure_Thing".into(),
+                version: "1.0+local".into(),
+                license: "MIT".into(),
+                notices: Vec::new(),
+                download: "https://pypi.org/project/pure-thing/1.0+local/".into(),
+                sha256: None,
+                purl: "pkg:pypi/pure-thing@1.0%2Blocal".into(),
+                links: Vec::new(),
+                patches: None,
+                patches_sha256: None,
+            },
+            crate::python_packages::Listed {
+                name: "psycopg-c".into(),
+                version: "3.2.1".into(),
+                license: "LGPL-3.0-only".into(),
+                notices: Vec::new(),
+                download: "https://files.pythonhosted.org/packages/p/psycopg_c-3.2.1.tar.gz".into(),
+                sha256: Some("ab".repeat(32)),
+                purl: "pkg:pypi/psycopg-c@3.2.1".into(),
+                links: Vec::new(),
+                patches: Some("psycopg_c-3.2.1.dukovo-patches.tar".into()),
+                patches_sha256: Some("cd".repeat(32)),
+            },
+        ];
+        std::fs::write(info.join("python-packages.json"), serde_json::to_string(&listed).unwrap())
+            .unwrap();
+        let ports = Ports {
+            toolchain: Toolchain::bare(root.join("out/toolchain")),
+            ports: vec![port(openssl, &root, Some(source), vec![]), port(app, &root, None, vec![])],
+        };
+        let app = ports.ports.iter().find(|p| p.recipe.name == "app").unwrap();
+        let mut packages = Vec::new();
+        python_packages(&ctx, &ports, app, &mut packages).unwrap();
+        let names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["cryptography", "Pure_Thing", "psycopg-c", "openssl", "compiler-rt-builtins"]
+        );
+        // The patches of the one under the LGPL are named beside its sdist,
+        // and only its.
+        assert!(packages[2].comment.contains(&format!(
+            "{}python/sources/psycopg_c-3.2.1.dukovo-patches.tar (SHA-256 {})",
+            crate::catalog::URL,
+            "cd".repeat(32)
+        )));
+        assert!(!packages[0].comment.contains("patches"));
+        // The purl is the distribution's, not guessed from where the
+        // wheel's sources are.
+        assert_eq!(packages[0].purl().as_deref(), Some("pkg:pypi/cryptography@46.0.1"));
+        assert_eq!(packages[1].purl().as_deref(), Some("pkg:pypi/pure-thing@1.0%2Blocal"));
+        assert_eq!(packages[3].purl(), None);
+        // A second pass adds nothing.
+        python_packages(&ctx, &ports, app, &mut packages).unwrap();
+        assert_eq!(packages.len(), 5);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn a_package_is_listed_once_though_a_bundle_names_its_port_and_a_port_it_links() {
         let root = scratch("go-once");
         let (ctx, ports) = go_bundle(&root);
@@ -3134,6 +3323,7 @@ mod tests {
             version: "0.1.160".into(),
             license: "MIT".into(),
             area: Area::Kernel,
+            purl: None,
             download,
             sha256: Some("ab".into()),
             notices: vec!["LICENSE.txt".into()],
