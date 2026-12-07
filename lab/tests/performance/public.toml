@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The measurement behind dukovo.org's performance page on a real machine
+# (ADR 1001). The machine boots its Linux twin, then Dukovo afresh, and
+# both run the same POSIX benchmarks (userspace/posix/bench.c, built for
+# each system): every row, the network rows among them, and the
+# open/close scaling rows with a worker for each CPU. No row is held to
+# Linux's here: `measure` keeps what each system printed, and
+# `dukovo-lab perf export` makes the machine's result file from every run
+# of this test with one build. Run it by name, with --no-rerun, as many
+# times as the file needs runs: a run that failed is named in the file,
+# and a test run again to replace it would be a run chosen.
+about = "Dukovo and Linux run the same benchmarks on the machine, for dukovo.org's performance page"
+time = "15m"
+only_by_name = true
+fresh = true
+
+# Both systems run at the base clock (ADR 0557): the benchmark profile
+# holds Dukovo's CPUs there, and the Linux kit holds the twin's own.
+[[step]]
+run = "tune set benchmark"
+root = true
+expect = "the profile is benchmark"
+
+[[step]]
+measure = "/system/tests/posix/bench --network"
+
+[[step]]
+measure = "/system/tests/posix/bench --scaling"
+
+[[step]]
+run = "tune set balanced"
+root = true
+expect = "the profile is balanced"

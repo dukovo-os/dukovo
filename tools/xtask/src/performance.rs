@@ -100,8 +100,17 @@ struct ResultFile<'a> {
     linux: Linux,
     method: Method,
     clock: Clock,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<Source>,
     discarded: &'a [Discarded],
     rows: Vec<Row>,
+}
+
+/// Where the numbers came from, for a reader to see the run itself.
+#[derive(Serialize)]
+struct Source {
+    /// The address of the CI run that measured them.
+    ci_run: String,
 }
 
 #[derive(Serialize)]
@@ -217,6 +226,7 @@ pub(crate) fn vm_result(ctx: &Ctx, runs: &[Run], discarded: &[Discarded]) -> Res
             dukovo_end_ns: samples(runs, CYCLE_END_ROW, radix),
             linux_end_ns: samples(runs, CYCLE_END_ROW, linux),
         },
+        source: ci_run().map(|ci_run| Source { ci_run }),
         discarded,
         rows,
     };
@@ -224,6 +234,22 @@ pub(crate) fn vm_result(ctx: &Ctx, runs: &[Run], discarded: &[Discarded]) -> Res
         .map_err(|err| crate::Error::new(format!("writing the result file: {err}")))?;
     text.push('\n');
     Ok(text)
+}
+
+/// The address of the GitHub Actions run this is, when it is one.
+fn ci_run() -> Option<String> {
+    ci_run_from(|name| std::env::var(name).ok())
+}
+
+/// The address of the GitHub Actions run whose variables `var` gives.
+fn ci_run_from(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let var = |name| var(name).filter(|value| !value.is_empty());
+    Some(format!(
+        "{}/{}/actions/runs/{}",
+        var("GITHUB_SERVER_URL")?,
+        var("GITHUB_REPOSITORY")?,
+        var("GITHUB_RUN_ID")?
+    ))
 }
 
 /// Today's date in UTC, as YYYY-MM-DD.
@@ -297,6 +323,22 @@ mod tests {
         runs.push(Run { radix: vec![measured(CYCLE_ROW, 0.4)], linux: vec![] });
         assert_eq!(samples(&runs, "posix_fork_wait", radix), [30.0, 10.0]);
         assert_eq!(samples(&runs, "posix_fork_wait", linux), [40.0, 20.0]);
+    }
+
+    #[test]
+    fn a_ci_runs_file_gives_the_runs_address_and_another_none() {
+        let github = |name: &str| match name {
+            "GITHUB_SERVER_URL" => Some("https://github.com".to_string()),
+            "GITHUB_REPOSITORY" => Some("dukovo-os/dukovo".to_string()),
+            "GITHUB_RUN_ID" => Some("1234".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            ci_run_from(github).as_deref(),
+            Some("https://github.com/dukovo-os/dukovo/actions/runs/1234")
+        );
+        assert_eq!(ci_run_from(|name| github(name).filter(|_| name != "GITHUB_RUN_ID")), None);
+        assert_eq!(ci_run_from(|_| Some(String::new())), None);
     }
 
     #[test]
