@@ -132,7 +132,7 @@ _target/userspace/_).
 		If it fails, the build must not be used; CI then builds from
 		nothing.
 
-*ports* [*--rebuild* _name_]...
+*ports* [*--rebuild* _name_]... [*--no-python-apps*]
 	Build the ports in _ports/_, software from elsewhere built for Radix,
 	each after the ports it needs: the C library (mlibc) and the
 	C++ headers it is built with, Rust's standard library, the C.UTF-8
@@ -153,7 +153,8 @@ _target/userspace/_).
 	that no list names, as one an older *ob* made, *ob* cannot tell the
 	files, so it stops before building until *ob clean* has removed them.
 	After Rust's standard library is built, its *libc* crate is checked
-	against the C library (see *PORTS*). *build* runs this first.
+	against the C library (see *PORTS*). *build* runs this first,
+	without the ports of Python applications.
 	The ports of the catalog's bundles, ripgrep and bat, go into no
 	image: each is packed into a signed _out/bundles/ID-VERSION.dkv_
 	(see *PORTS*, ADR 0370), once ld.so would find every library that
@@ -164,9 +165,25 @@ _target/userspace/_).
 	lacks one, or whose run path names a folder outside it, is refused,
 	with the file and the library (ADR 0900).
 
+	A port whose recipe has *[python]* is the bundle of a Python
+	application, built on the wheels of *wheels*, which are built on
+	the other ports (see *PYTHON PACKAGES*, ADR 0936): on a new tree,
+	run *ports --no-python-apps*, then *wheels*, then *ports*. Without
+	the wheels, such a port fails, naming each project whose wheel is
+	not built. *ports* and *catalog sign* are the only commands that
+	build these ports: *build*, *test*, *image*, *lab* and the others
+	that build the ports on their way leave them out, and a boot test
+	that installs one takes the bundle *ports* packed last.
+
 	*--rebuild* _name_
 		Build this port even if nothing changed; repeat the option for
 		more.
+
+	*--no-python-apps*
+		Leave out the ports of Python applications, and every port that
+		needs one: nothing of theirs is fetched, built, packed or
+		removed. CI's Ports job builds the ports so, and its wheels job
+		builds the rest after the wheels.
 
 *ports outdated* [*--tsv*]
 	Ask each port's git repository for its tags and list, for each port,
@@ -189,13 +206,14 @@ _target/userspace/_).
 	cargo-audit --locked*). A vulnerability fails it; crates that are only
 	unmaintained or unsound are shown. CI runs it each day.
 
-*ports stamps*
+*ports stamps* [*--no-python-apps*]
 	Print each port's name and the stamp a build of it would have, a
 	port a line, without fetching or building anything. A stamp counts
 	what *ports* compares to decide whether to build a port again: its
 	directory, the toolchain, the system call headers and the stamps of
 	the ports it needs. CI names its cache of the built ports by them
-	(ADR 0920).
+	(ADR 0920). With *--no-python-apps*, only those of the ports that
+	*ports --no-python-apps* builds are printed.
 
 *crates*
 	Fetch each crate from crates.io that _kernel/patches/crates.toml_
@@ -2180,7 +2198,9 @@ _target/userspace/_).
 	*root* signs the next root from the keys in _catalog/keys/_, each
 	role signed for by any one of its keys, with every YubiKey plugged in
 	that holds a root key of the old root or the new one; it is good for
-	a year. *sign* packs the bundles as *ob ports* does, then lists what
+	a year. *sign* builds the ports, the wheels and then the ports of
+	Python applications, which are built on the wheels (ADR 0936), and
+	packs the bundles as *ob ports* does, then lists what
 	changes in targets, the bundles in _out/bundles/_, or those named,
 	and the paths
 	*--remove* takes out, asks, and signs the next targets with one touch
@@ -3027,7 +3047,13 @@ _recipe.toml_
 	path, version, the SHA-256 of the proxy's zip of it, license, and
 	*all-versions = true* for one that takes the place of every version
 	of its path, ADR 0600), as the *go-modules* port, which patches them
-	for Radix, names them; for a program in Go, its *[go-licenses]*: the
+	for Radix, names them; files downloaded as they are and copied into
+	its source (*[[download]]*: name, version, an https:// *url* of the
+	file, its *sha256*, the *path* it goes to in the source, and
+	license, and *build-only* for a tool the build only runs), such as
+	the wheels a web page installs in the browser from its own server
+	(ADR 0935), each a package of its own in the license manifest unless
+	*build-only*; for a program in Go, its *[go-licenses]*: the
 	license of a module it links whose license files *ob* cannot read,
 	by the module's path, each with a comment above it that says where
 	the license is stated;
@@ -3137,7 +3163,10 @@ checked to be that commit; release archives from their *url* or, when
 that cannot be reached, from each of their *mirrors* in turn, the first
 copy whose SHA-256 is the one pinned; crates from crates.io, checked
 against their SHA-256; Go modules from proxy.golang.org, checked
-against theirs; the layers of an image from its registry, with the
+against theirs; the files of *[[download]]*, from their *url*, checked
+against their SHA-256 and kept in _target/ports/sources/downloads/_
+under it, so that a file already there with that name is used without
+the network; the layers of an image from its registry, with the
 anonymous token the registry gives for the repository, as the blobs of the
 digests pinned, each checked against its SHA-256 and size and kept as
 _layer-N.blob_ in the source's folder, which a build reads and unpacks
@@ -3174,14 +3203,22 @@ manifest does, and _licenses/_ with their texts and notices, after
 checking them against the ports' allow-list, MPL-2.0, PCRE2's license
 with its exception, the Boost license, those of PHP and what it
 bundles, the Unlicense, the GPL with the GCC Runtime Library Exception,
-which the runtime libraries of GCC are under, and the public domain
-notices of llama.cpp's hashes. For a program in Go, each module
+which the runtime libraries of GCC are under, the public domain
+notices of llama.cpp's hashes, and those of Open WebUI's page: its own
+license, CC-BY-4.0, the PSF's, CNRI's and the MIT-CMU licenses and the
+license of a Svelte package named LIL. For a program in Go, each module
 _modules.txt_ names is a component: one the *go-modules* port patched,
 with that recipe's license, and any other with the license its files
 state, which *ob* reads by phrase from its folder in the module cache;
 a text it cannot read, or one of a license the lists do not allow,
 fails the bundle unless *[go-licenses]* gives the module's license. Go's
 standard library and runtime, in every program, are a component too.
+Each *[[download]]* but a *build-only* one is a component, with the
+license the recipe gives, its URL and SHA-256, and, for a wheel or
+another zip, the license and
+notice files of its _.dist-info_ folder: all those in a _licenses_ or
+_license_files_ folder there, and those at its top whose names begin
+with LICENSE, COPYING and the like.
 For a port with *[npm]*, each package _npm-packages.json_ lists, and
 each of its *generators*, is a component, with the license its
 _package.json_ gives or *[npm-licenses]* states, and the license and
@@ -3483,7 +3520,8 @@ A port whose recipe has *[python]* (see *PORTS*) is the bundle of a Python
 application, and *ob* installs the packages it runs on into the bundle's
 _lib/python<line>/site-packages_ before the port's _build.sh_ runs (ADR
 0934). The wheels it uses are those of *ob wheels*, so run *wheels* after
-the python ports and before this port. *ob*
+the python ports and before this port: *ports --no-python-apps*, then
+*wheels*, then *ports* (ADR 0936). *ob*
 
 - reads the lock and keeps the lines whose environment markers hold on
   Radix: *sys_platform* is _radix_, *os_name* _posix_, *platform_machine*

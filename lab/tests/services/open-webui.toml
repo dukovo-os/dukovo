@@ -1,0 +1,70 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Open WebUI from the catalog, a chat page for the models Ollama runs (ADRs
+# 0934 to 0936), on the machine's own network card: installed for everyone
+# beside Ollama and enabled, its service open-webui answers the lab PC on
+# port 8080 with a 503 that says to run open-webui-server admin until an
+# administrator exists, and lets no one sign in or up. Once
+# open-webui-server admin has made the administrator, the page serves the
+# lab PC, a sign-in through its API gives an administrator's token, and
+# the token lists the models, while Ollama answers on the machine alone.
+# The boot test `open-webui` chats with a model; this one needs no model,
+# so it downloads nothing.
+about = "Open WebUI from the catalog answers the lab PC with a 503 until open-webui-server admin makes its administrator, then serves its page and API to that administrator, while Ollama answers on the machine alone (ADRs 0934 to 0936)"
+time = "10m"
+host_needs = ["curl", "scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh com.ollama.ollama {machine} {machine-port:22}"
+expect = "copied: com.ollama.ollama"
+[[step]]
+host = "sh {here}/copy-bundle.sh com.openwebui.open-webui {machine} {machine-port:22}"
+expect = "copied: com.openwebui.open-webui"
+# From nothing: a run before may have left them installed, with an
+# administrator in Open WebUI's data.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge com.openwebui.open-webui > /dev/null 2>&1; bundle remove --for-everyone --purge com.ollama.ollama > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/com.ollama.ollama.dkv | tail -1'"
+root = true
+expect = "installed com.ollama.ollama"
+[[step]]
+run = "sh -c 'bundle install --for-everyone --yes /users/lab/com.openwebui.open-webui.dkv | tail -1'"
+root = true
+expect = "installed com.openwebui.open-webui"
+[[step]]
+run = "service ollama enable"
+root = true
+[[step]]
+run = "service open-webui enable"
+root = true
+# Until an administrator exists, every request is a 503 that says how to
+# make one, the sign-in's too. The first start migrates its database.
+[[step]]
+host = "sh -c 'for i in $(seq 1 240); do curl -s -m 10 http://{machine}:{machine-port:8080}/ | grep -q \"open-webui-server admin\" && echo says-how && exit 0; sleep 1; done; exit 1'"
+expect = "says-how"
+[[step]]
+host = """sh -c 'curl -s -o /dev/null -w "signin-%{http_code}" -m 10 -H "Content-Type: application/json" -d "{\\"email\\":\\"a@b.c\\",\\"password\\":\\"x\\"}" http://{machine}:{machine-port:8080}/api/v1/auths/signin'"""
+expect = "signin-503"
+# The administrator, the password on standard input, which the running
+# service makes; the page then serves.
+[[step]]
+run = "sh -c 'printf \"%s\\n\" lab-open-webui-pass | /applications/com.openwebui.open-webui/bin/open-webui-server admin --name Admin --email admin@lab.example && echo admin-made'"
+root = true
+expect = "admin-made"
+[[step]]
+host = "sh -c 'for i in $(seq 1 30); do test \"$(curl -s -o /dev/null -w %{http_code} -m 10 http://{machine}:{machine-port:8080}/)\" = 200 && echo serves && exit 0; sleep 1; done; exit 1'"
+expect = "serves"
+[[step]]
+host = """sh -c 'curl -s -m 30 -H "Content-Type: application/json" -d "{\\"email\\":\\"admin@lab.example\\",\\"password\\":\\"lab-open-webui-pass\\"}" http://{machine}:{machine-port:8080}/api/v1/auths/signin > /tmp/open-webui-signin.json && grep -q "\\"role\\":\\"admin\\"" /tmp/open-webui-signin.json && echo signed-in'"""
+expect = "signed-in"
+[[step]]
+host = """sh -c 'token=$(sed "s/.*\\"token\\":\\"\\([^\\"]*\\)\\".*/\\1/" /tmp/open-webui-signin.json); curl -s -m 30 -H "Authorization: Bearer $token" http://{machine}:{machine-port:8080}/api/models | grep -q "\\"data\\"" && echo listed'"""
+expect = "listed"
+# Ollama itself answers on the machine alone.
+[[step]]
+host = "sh -c 'curl -s -m 5 http://{machine}:{machine-port:11434}/api/version || echo unreached'"
+expect = "unreached"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge com.openwebui.open-webui && bundle remove --for-everyone --purge com.ollama.ollama'"
+root = true
+expect = "removed com.ollama.ollama"

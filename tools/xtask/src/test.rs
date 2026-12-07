@@ -675,6 +675,11 @@ const PYTHON_FILES: u8 = 59;
 /// them, for the `python-wheels` test ([`cases::python_wheels::make_disk`]).
 const PYTHON_WHEELS_FILES: u8 = 60;
 
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds Ollama's and Open
+/// WebUI's bundles alone, with the tiny model and the `open-webui` test's
+/// script ([`cases::open_webui::make_disk`]).
+const OPEN_WEBUI_FILES: u8 = 61;
+
 /// The start of the names of the bundle files of the catalog's programs
 /// built with Go (ADR 0600), about 37 MiB together: they are on the disks
 /// of the tests that install them ([`GO_APPS_FILES`]), so that the disks of
@@ -2134,6 +2139,7 @@ fn needs_packing(case: &Case) -> bool {
                 | LINUX_SUITE_FILES
                 | LINUX_VIEW_FILES
                 | OLLAMA_FILES
+                | OPEN_WEBUI_FILES
                 | PHP_FILES
                 | PODMAN_FILES
                 | POSTGRESQL_FILES
@@ -4014,10 +4020,13 @@ fn build_for(ctx: &Ctx, profile: crate::config::Profile, cases: &[&Case]) -> Res
 
 /// Packs the catalog's bundles if one of `cases` installs them, and only
 /// then: packing builds a bundle's port again when what it packs from is
-/// gone, as it is after a restored cache.
+/// gone, as it is after a restored cache. The ports of Python applications
+/// are left out: they are built on the wheels, which no test builds, so a
+/// test that installs one takes the bundle `./ob ports` packed after `./ob
+/// wheels`, as CI's wheels job does for the boot tests (ADR 0936).
 fn pack_for(ctx: &Ctx, cases: &[&Case]) -> Result<()> {
     if cases.iter().any(|case| needs_packing(case)) {
-        crate::ports::build_and_pack(ctx, &[])?;
+        crate::ports::build_and_pack(ctx, &[], crate::ports::PythonApps::LeftOut)?;
     }
     Ok(())
 }
@@ -5935,6 +5944,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == OPEN_WEBUI_FILES {
+            cases::open_webui::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == PHP_FILES {
             cases::php::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6673,12 +6687,12 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 
 /// Makes a [`BUNDLE_FILES`] disk: FAT32 holding every `.dkv` file of
 /// out/bundles but Go's, those of the programs built with it, Ollama's,
-/// Hollama's, Podman's and Compose's, the Linux bundles and Python's older
+/// Hollama's, Open WebUI's, Podman's and Compose's, the Linux bundles and Python's older
 /// line's, copied in with mtools. Go's bundle, about 72 MiB, is on the disks
 /// of the two runs that install it ([`GO_TOOLCHAIN_FILES`]), the programs'
 /// on the disks of theirs
 /// ([`GO_APPS_FILES`]), Ollama's and Hollama's on their tests'
-/// ([`OLLAMA_FILES`], [`HOLLAMA_FILES`]), and the Linux base's and
+/// ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), and the Linux base's and
 /// Node.js's on the disks of the tests that run Linux programs
 /// ([`LINUX_VIEW_FILES`], [`LINUX_NODE_FILES`]), and Python 3.12's on the
 /// disk of the `python` test ([`PYTHON_FILES`]), so that the disks of the
@@ -6692,6 +6706,7 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
             && !name.starts_with(cases::linux_view::BUNDLE_PREFIX)
             && !name.starts_with(cases::linux_node::BUNDLE_PREFIX)
             && !name.starts_with(cases::hollama::BUNDLE_PREFIX)
+            && !name.starts_with(cases::open_webui::BUNDLE_PREFIX)
             && !cases::containers_podman::BUNDLE_PREFIXES
                 .iter()
                 .any(|prefix| name.starts_with(prefix))

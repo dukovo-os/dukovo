@@ -30,10 +30,11 @@
 //! Sources are fetched once into `target/ports`, with git by commit, as
 //! release archives by checksum (from their home, or from a mirror when
 //! that cannot be reached), as the blobs of an image's layers by digest
-//! from its registry, from crates.io by checksum, and, for a port whose
-//! build runs npm, from npm's registry by the SHA-512 its lock pins
-//! (crate::npm), and checked to be what the recipe names, so a build uses
-//! nothing else. Of a large
+//! from its registry, from crates.io by checksum, for a port whose build
+//! runs npm, from npm's registry by the SHA-512 its lock pins
+//! (crate::npm), and as files by URL and SHA-256 (`[[download]]`, kept
+//! under their SHA-256 in `sources/downloads`), and checked to be what
+//! the recipe names, so a build uses nothing else. Of a large
 //! repository, such as LLVM's, a recipe can name the directories it
 //! needs, and only their files are fetched. A port is
 //! built again only when something that went into its last build
@@ -118,6 +119,10 @@ pub struct Recipe {
     /// More sources, unpacked inside the port's source tree.
     #[serde(default)]
     pub extra: Vec<Extra>,
+    /// Files downloaded as they are and placed inside the port's source
+    /// tree, each pinned by its SHA-256.
+    #[serde(default, rename = "download")]
+    pub downloads: Vec<Download>,
     /// Crates from crates.io, unpacked inside the port's source tree.
     #[serde(default, rename = "crate")]
     pub crates: Vec<Crate>,
@@ -357,7 +362,7 @@ impl Layer {
     /// `sha256sum` prints; none for a digest that is not one.
     pub fn sha256(&self) -> Option<&str> {
         let hex = self.digest.strip_prefix("sha256:")?;
-        (is_hex(hex, 64) && !hex.bytes().any(|b| b.is_ascii_uppercase())).then_some(hex)
+        is_hex(hex, 64).then_some(hex)
     }
 }
 
@@ -432,6 +437,31 @@ pub struct Extra {
     pub commit: String,
     /// SPDX license expression.
     pub license: String,
+}
+
+/// A file downloaded as it is and copied into a port's tree, such as a
+/// wheel a browser installs from the port's own server: pinned by its
+/// SHA-256, and a component of the port's license manifest.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Download {
+    /// The component's name in the license manifest: a Python package's,
+    /// say.
+    pub name: String,
+    pub version: String,
+    /// Where it is served from, an https:// URL of the file.
+    pub url: String,
+    /// The file's SHA-256, which pins it.
+    pub sha256: String,
+    /// Where it goes, relative to the port's source, as a file.
+    pub path: String,
+    /// SPDX license expression.
+    pub license: String,
+    /// Whether the build only runs it, as a tool, and no output holds it:
+    /// it is fetched and checked as any other, and left out of the
+    /// license manifest, which lists what the output holds.
+    #[serde(default, rename = "build-only")]
+    pub build_only: bool,
 }
 
 /// A crate from crates.io unpacked inside a port's tree: the crates a port
@@ -788,7 +818,10 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
         return Err(Error::new(format!("{what}: sha256 and mirrors go with url")));
     }
     if archive && !is_hex(&source.sha256, 64) {
-        return Err(Error::new(format!("{what}: `{}` is not a SHA-256", source.sha256)));
+        return Err(Error::new(format!(
+            "{what}: `{}` is not a SHA-256 in lower-case hexadecimal",
+            source.sha256
+        )));
     }
     for url in archive.then_some(&source.url).into_iter().chain(&source.mirrors) {
         if !url.starts_with("https://") || url.ends_with('/') {
@@ -821,6 +854,9 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
         }
     }
     if let Some(problem) = modules_problem(recipe) {
+        return Err(Error::new(format!("{what}: {problem}")));
+    }
+    if let Some(problem) = downloads_problem(recipe) {
         return Err(Error::new(format!("{what}: {problem}")));
     }
     if let Some(problem) = upstream_problem(recipe) {
@@ -1095,6 +1131,38 @@ fn modules_problem(recipe: &Recipe) -> Option<String> {
     None
 }
 
+/// What is wrong with the recipe's downloads, if anything: each is a
+/// name and a version, an https:// URL of a file, a SHA-256 and a place in
+/// the source, and no two go to one place.
+fn downloads_problem(recipe: &Recipe) -> Option<String> {
+    let mut paths = std::collections::BTreeSet::new();
+    for download in &recipe.downloads {
+        let what = format!("download `{}` `{}`", download.name, download.version);
+        let plain = |s: &str| {
+            !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.+".contains(&b))
+        };
+        if !plain(&download.name) || !plain(&download.version) {
+            return Some(format!("{what} is not a name and a version"));
+        }
+        if !download.url.starts_with("https://") || download.url.ends_with('/') {
+            return Some(format!("{what}: `{}` is not an https:// URL of a file", download.url));
+        }
+        if !is_hex(&download.sha256, 64) {
+            return Some(format!(
+                "{what}: `{}` is not a SHA-256 in lower-case hexadecimal",
+                download.sha256
+            ));
+        }
+        if !inside(&download.path) {
+            return Some(format!("{what}: `{}` is not a path inside the source", download.path));
+        }
+        if !paths.insert(download.path.as_str()) {
+            return Some(format!("{what} goes where another download does, {}", download.path));
+        }
+    }
+    None
+}
+
 /// What is wrong with the recipe's `[bootstrap]`, if anything: the oldest
 /// release is a version, the download is an https:// URL of a zip pinned by
 /// its SHA-256 and size, and the tree in the zip is a path inside it.
@@ -1177,9 +1245,11 @@ fn inside(path: &str) -> bool {
     !path.starts_with('/') && path.split('/').all(|part| !part.is_empty() && part != "..")
 }
 
-/// Whether `text` is `len` hexadecimal digits.
+/// Whether `text` is `len` hexadecimal digits in lower case, as `sha256sum`
+/// and git print them: a download is kept under its SHA-256, and a file
+/// named with capitals would not be found again.
 fn is_hex(text: &str, len: usize) -> bool {
-    text.len() == len && text.bytes().all(|b| b.is_ascii_hexdigit())
+    text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The host programs the toolchain is made of.
@@ -2130,22 +2200,44 @@ pub fn fetch_source(ctx: &Ctx, recipe: &Recipe) -> Result<Option<PathBuf>> {
     })
 }
 
-/// Builds every port that changed, in order, and returns them all.
+/// Whether a build of the ports takes those with a `[python]`, the bundles
+/// of Python applications (ADR 0934). Their packages come from the wheels
+/// in `out/wheels`, which `./ob wheels` builds on the other ports, so such
+/// a port is built only after both (ADR 0936); no image and no other port
+/// needs one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PythonApps {
+    /// Built with the others, as `./ob ports` and `./ob catalog sign` build
+    /// them: one whose wheels are not built fails, saying to run `./ob
+    /// wheels` first.
+    Built,
+    /// Left out, with every port that needs one: nothing of theirs is
+    /// fetched, built, packed or removed. `./ob ports --no-python-apps`, and
+    /// every build of the ports that a command makes on its way to
+    /// something else, none of which builds the wheels.
+    LeftOut,
+}
+
+/// Builds every port that changed, in order, and returns them all but the
+/// Python applications' ([`PythonApps::LeftOut`]): what the commands that
+/// build on the ports need, `./ob build` first among them.
 pub fn build_all(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
-    build_ports(ctx, rebuild, false)
+    build_ports(ctx, rebuild, false, PythonApps::LeftOut)
 }
 
-/// Builds every port that changed, as [`build_all`] does, and packs the
-/// bundles of the ports the catalog carries into out/bundles (ADR 0370).
-pub fn build_and_pack(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
-    build_ports(ctx, rebuild, true)
+/// Builds every port that changed, as [`build_all`] does, the Python
+/// applications' too when `apps` says so, and packs the bundles of the
+/// ports the catalog carries into out/bundles (ADR 0370).
+pub fn build_and_pack(ctx: &Ctx, rebuild: &[String], apps: PythonApps) -> Result<Ports> {
+    build_ports(ctx, rebuild, true, apps)
 }
 
-fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
+fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool, apps: PythonApps) -> Result<Ports> {
     let toolchain = find_toolchain(ctx)?;
     toolchain.write(ctx)?;
     let recipes = recipes(ctx)?;
-    let again = with_dependents(&recipes, rebuild)?;
+    let left_out = left_out(&recipes, apps);
+    let again = rebuilt(&recipes, rebuild, &left_out)?;
     if !rebuild.is_empty() {
         let brought: Vec<&str> = again
             .iter()
@@ -2165,6 +2257,15 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
     uninstall_gone(ctx, &recipes, &mut lists)?;
     let mut ports = Vec::new();
     for (recipe, dir) in recipes {
+        if left_out.contains(&recipe.name) {
+            let why = if recipe.python.is_some() {
+                "as a Python application's"
+            } else {
+                "as it needs a Python application's port"
+            };
+            step(&format!("Port {} {} is left out, {why}", recipe.name, recipe.version));
+            continue;
+        }
         let source = fetch_source(ctx, &recipe)?;
         let mut extras = Vec::new();
         for extra in &recipe.extra {
@@ -2178,6 +2279,11 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
         let mut modules = Vec::new();
         for module in &recipe.modules {
             modules.push(fetch_go_module(ctx, module)?);
+        }
+        // Fetched whether or not the port is built, as the licenses of
+        // the files its bundle holds are read from them.
+        for download in &recipe.downloads {
+            fetch_download(ctx, download)?;
         }
         // Fetched whether or not the port is built, as the licenses of the
         // packages its bundle holds are read from them.
@@ -2247,20 +2353,75 @@ fn stamps(
 }
 
 /// `./ob ports stamps`: each port's name and the stamp `./ob ports` would
-/// build it to, one port a line, without fetching or building anything.
-/// CI names its cache of the built ports by them (ADR 0920), so that a run
-/// whose stamps a cache already holds builds nothing.
+/// build it to, one port a line, without fetching or building anything;
+/// with [`PythonApps::LeftOut`], only the ports `./ob ports
+/// --no-python-apps` builds. CI names its cache of the built ports by them
+/// (ADR 0920), so that a run whose stamps a cache already holds builds
+/// nothing, and its Ports job leaves the Python applications out of both
+/// (ADR 0936).
 ///
 /// # Errors
 ///
 /// When the toolchain is missing or a port's files cannot be read.
-pub fn print_stamps(ctx: &Ctx) -> Result<()> {
+pub fn print_stamps(ctx: &Ctx, apps: PythonApps) -> Result<()> {
     let toolchain = find_toolchain(ctx)?;
     toolchain.write(ctx)?;
-    for (name, stamp) in stamps(ctx, &toolchain, &recipes(ctx)?)? {
+    for (name, stamp) in taken_stamps(ctx, &toolchain, &recipes(ctx)?, apps)? {
         println!("{name} {stamp:016x}");
     }
     Ok(())
+}
+
+/// The stamps of the ports of `recipes` that a build with `apps` takes, by
+/// name: those [`left_out`] does not name.
+fn taken_stamps(
+    ctx: &Ctx,
+    toolchain: &Toolchain,
+    recipes: &[(Recipe, PathBuf)],
+    apps: PythonApps,
+) -> Result<BTreeMap<String, u64>> {
+    let left_out = left_out(recipes, apps);
+    let mut stamps = stamps(ctx, toolchain, recipes)?;
+    stamps.retain(|name, _| !left_out.contains(name));
+    Ok(stamps)
+}
+
+/// The ports of `recipes`, in the order they build, that a build with
+/// `apps` leaves out: none, or each with a `[python]` and each that needs
+/// one of those, directly or through others.
+fn left_out(recipes: &[(Recipe, PathBuf)], apps: PythonApps) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if apps == PythonApps::Built {
+        return out;
+    }
+    for (recipe, _) in recipes {
+        if recipe.python.is_some() || recipe.depends.iter().any(|dep| out.contains(dep)) {
+            out.insert(recipe.name.clone());
+        }
+    }
+    out
+}
+
+/// What [`with_dependents`] gives for `rebuild`, less the ports a build
+/// leaves out ([`left_out`]), which `rebuild` must not name.
+///
+/// # Errors
+///
+/// If `rebuild` names something that is not a port, or one left out.
+fn rebuilt(
+    recipes: &[(Recipe, PathBuf)],
+    rebuild: &[String],
+    left_out: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    if let Some(name) = rebuild.iter().find(|name| left_out.contains(*name)) {
+        return Err(Error::new(format!(
+            "port {name} is left out with the Python applications' ports"
+        ))
+        .hint("build it with `./ob ports`, after `./ob wheels`"));
+    }
+    let mut again = with_dependents(recipes, rebuild)?;
+    again.retain(|name| !left_out.contains(name));
+    Ok(again)
 }
 
 /// The ports `rebuild` names and every port that needs one of them,
@@ -3030,6 +3191,91 @@ pub fn fetch_crate(ctx: &Ctx, krate: &Crate) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Where [`fetch_download`] keeps the file pinned by `sha256`: named by its
+/// SHA-256 alone, so that a file already there, however it came, is the
+/// one the recipe pins.
+pub fn fetched_download(ctx: &Ctx, sha256: &str) -> PathBuf {
+    ctx.target.join("ports/sources/downloads").join(sha256)
+}
+
+/// Fetches a file the recipe lists with `[[download]]` into
+/// `target/ports/sources/downloads`, once, and checks its SHA-256: a file
+/// already there that has it is used without the network. Returns where it
+/// is.
+pub fn fetch_download(ctx: &Ctx, download: &Download) -> Result<PathBuf> {
+    fetch_download_with(ctx, download, |partial| {
+        let mut cmd = Command::new("curl");
+        cmd.args(process::CURL_DOWNLOAD).arg("-o").arg(partial).arg(&download.url);
+        process::run(ctx, &mut cmd)
+    })
+}
+
+/// [`fetch_download`] with the way the file is got: `get` writes it to the
+/// path it is given. A file that does not have the SHA-256 is removed,
+/// and so is a cached file that does not have it, which is fetched again.
+fn fetch_download_with(
+    ctx: &Ctx,
+    download: &Download,
+    get: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    let file = fetched_download(ctx, &download.sha256);
+    if file.is_file() && process::sha256(ctx, &file)? == download.sha256 {
+        return Ok(file);
+    }
+    step(&format!("Fetching {} {} from {}", download.name, download.version, download.url));
+    let downloads = file.parent().expect("a download is in the downloads' folder");
+    process::create_dir(downloads)?;
+    let partial = downloads.join(format!("{}.partial", download.sha256));
+    let got = get(&partial);
+    let sum = got.and_then(|()| process::sha256(ctx, &partial));
+    let sum = sum.inspect_err(|_| {
+        let _ = std::fs::remove_file(&partial);
+    })?;
+    if sum != download.sha256 {
+        let _ = std::fs::remove_file(&partial);
+        return Err(Error::new(format!(
+            "{} has SHA-256 {sum}, not the {} the recipe pins; not using it",
+            download.url, download.sha256
+        )));
+    }
+    std::fs::rename(&partial, &file).context(|| format!("moving it to {}", file.display()))?;
+    Ok(file)
+}
+
+/// Copies each of the recipe's downloads to its path in the source `src`.
+/// A folder of the source that is a link, as the unpacked release may have
+/// one, would take the copy outside it, so none of the existing parts of a
+/// path may be a link.
+fn copy_downloads(ctx: &Ctx, recipe: &Recipe, src: &Path) -> Result<()> {
+    for download in &recipe.downloads {
+        let to = src.join(&download.path);
+        let mut at = src.to_path_buf();
+        for part in download.path.split('/') {
+            at.push(part);
+            match std::fs::symlink_metadata(&at) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(Error::new(format!(
+                        "download {} goes to {}, which is a link in the source",
+                        download.name, download.path
+                    )));
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                Err(err) => {
+                    return Err(Error::new(format!("reading {}: {err}", at.display())));
+                }
+            }
+        }
+        if let Some(parent) = to.parent() {
+            process::create_dir(parent)?;
+        }
+        let from = fetched_download(ctx, &download.sha256);
+        std::fs::copy(&from, &to)
+            .context(|| format!("copying {} to the source", from.display()))?;
+    }
+    Ok(())
+}
+
 /// Go's module cache for the ports' programs in Go: the modules Go for
 /// Radix fetches from Go's module proxy, each checked against the
 /// program's go.sum.
@@ -3400,6 +3646,7 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
     for (module, source) in recipe.modules.iter().zip(&port.modules) {
         copy_tree(ctx, source, &src.join(module.dir()))?;
     }
+    copy_downloads(ctx, recipe, &src)?;
     apply_patches(ctx, dir, &src)?;
     // The lock, at the top of the patched source, and an npm cache that
     // holds every package of it, for an `npm ci` without the network.
@@ -3718,6 +3965,167 @@ mod tests {
     }
 
     #[test]
+    fn without_python_apps_their_ports_are_left_out_of_the_stamps_and_the_build() {
+        let root = scratch("python-apps");
+        let ctx = test_ctx(&root);
+        let toolchain = Toolchain::bare(root.join("out/toolchain"));
+        for dir in [toolchain.bin(), toolchain.dir.join("meson"), toolchain.autotools()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::create_dir_all(toolchain.cmake()).unwrap();
+        std::fs::create_dir_all(root.join("out/sysroot/system/include/radix")).unwrap();
+        // The line's build requirements, which an application's stamp holds.
+        std::fs::create_dir_all(root.join("wheels")).unwrap();
+        std::fs::write(root.join("wheels/build-requirements-3.12.txt"), "pip==1\n").unwrap();
+        let recipe = |name: &str, depends: &str, extra: &str| -> (Recipe, PathBuf) {
+            let text = format!(
+                "name = \"{name}\"\nversion = \"1\"\nsummary = \"{name}\"\nlicense = \"MIT\"\n\
+                 homepage = \"https://x\"\ndepends = [{depends}]\n[source]\n\
+                 git = \"https://x/{name}.git\"\n\
+                 commit = \"0123456789012345678901234567890123456789\"\n{extra}"
+            );
+            let dir = root.join("ports").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("recipe.toml"), &text).unwrap();
+            (toml::from_str(&text).unwrap(), dir)
+        };
+        let app = "[python]\nline = \"3.12\"\nlock = \"requirements.lock\"\n";
+        // In build order: the application after its Python, a plugin of it
+        // after the application, and a port that needs neither.
+        let recipes = [
+            recipe("libc", "", ""),
+            recipe("python3.12", "\"libc\"", ""),
+            recipe("webui", "\"python3.12\"", app),
+            recipe("webui-plugin", "\"webui\"", ""),
+            recipe("zlib", "\"libc\"", ""),
+        ];
+        assert!(left_out(&recipes, PythonApps::Built).is_empty());
+        let out = left_out(&recipes, PythonApps::LeftOut);
+        assert_eq!(out.iter().map(String::as_str).collect::<Vec<_>>(), ["webui", "webui-plugin"]);
+        let all = taken_stamps(&ctx, &toolchain, &recipes, PythonApps::Built).unwrap();
+        assert_eq!(all, stamps(&ctx, &toolchain, &recipes).unwrap());
+        let taken = taken_stamps(&ctx, &toolchain, &recipes, PythonApps::LeftOut).unwrap();
+        assert_eq!(taken.keys().collect::<Vec<_>>(), ["libc", "python3.12", "zlib"]);
+        // The ports both lists hold have the same stamps in each, so that the
+        // ports built without the applications are those a build with them
+        // finds up to date.
+        for (name, stamp) in &taken {
+            assert_eq!(all[name], *stamp, "{name}");
+        }
+        // What the build takes again: a change to the Python the
+        // application needs builds it again only when it is not left out,
+        // and the application cannot be asked for by name when it is.
+        let again = |rebuild: &str, apps| {
+            rebuilt(&recipes, &[rebuild.to_string()], &left_out(&recipes, apps))
+                .map(|again| again.into_iter().collect::<Vec<_>>())
+        };
+        assert_eq!(
+            again("python3.12", PythonApps::Built).unwrap(),
+            ["python3.12", "webui", "webui-plugin"]
+        );
+        assert_eq!(again("python3.12", PythonApps::LeftOut).unwrap(), ["python3.12"]);
+        assert_eq!(again("webui", PythonApps::Built).unwrap(), ["webui", "webui-plugin"]);
+        let err = again("webui", PythonApps::LeftOut).unwrap_err();
+        assert!(err.to_string().contains("port webui is left out"), "{err}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Whether `name` matches `pattern`, whose `*` stands for any run of
+    /// characters, as a path of actions/cache does within a folder.
+    fn glob_matches(pattern: &str, name: &str) -> bool {
+        match pattern.split_once('*') {
+            None => pattern == name,
+            Some((head, rest)) => name.strip_prefix(head).is_some_and(|tail| {
+                (0..=tail.len())
+                    .any(|at| tail.is_char_boundary(at) && glob_matches(rest, &tail[at..]))
+            }),
+        }
+    }
+
+    /// CI builds the ports of Python applications in ci.yml's wheels job
+    /// alone, after the wheels, and keeps each with them in that job's cache,
+    /// which the boot job restores with the same paths and key, as a cache
+    /// is found only by both (ADR 0936). A change to such a port runs the
+    /// job and names another cache. Every other job that builds the ports
+    /// builds no wheels, and leaves them out.
+    #[test]
+    fn ci_builds_the_python_applications_in_the_wheels_job_alone() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+        // The wheels job's step that restores and saves the cache, and the
+        // boot job's that restores it.
+        let steps: Vec<(Vec<&str>, &str)> = ci
+            .split("- name: Restore the wheels\n")
+            .skip(1)
+            .map(|step| {
+                let paths = step.split("path: |\n").nth(1).unwrap_or_default();
+                let paths = paths
+                    .lines()
+                    .map(str::trim)
+                    .take_while(|line| {
+                        !line.is_empty() && !line.starts_with('#') && !line.contains(':')
+                    })
+                    .collect();
+                let key = step.lines().map(str::trim).find(|line| line.starts_with("key: "));
+                (paths, key.unwrap_or_default())
+            })
+            .collect();
+        assert_eq!(steps.len(), 2, "ci.yml has a step to restore the wheels in two jobs");
+        assert_eq!(steps[0], steps[1], "the wheels job saves the cache the boot job restores");
+        let (paths, key) = &steps[0];
+        assert!(paths.contains(&"out/wheels"), "{paths:?}");
+        let scope = ci.lines().find(|line| line.contains("echo \"wheels=$(needs '")).unwrap();
+        let scoped = scope.split("ports/(").nth(1).unwrap().split(")/").next().unwrap();
+        let ctx = test_ctx(&root);
+        let recipes = recipes(&ctx).unwrap();
+        for (recipe, _) in recipes.iter().filter(|(recipe, _)| recipe.python.is_some()) {
+            let name = &recipe.name;
+            for path in [format!("out/ports/{name}.stamp"), format!("out/ports/{name}.files")] {
+                assert!(paths.contains(&path.as_str()), "the wheels' cache lacks {path}");
+            }
+            assert!(paths.contains(&format!("out/ports/{name}").as_str()), "{name}'s folder");
+            if let Some(bundle) = &recipe.bundle {
+                let file = format!("{}-{}.{}", bundle.id, recipe.version, dkv::EXTENSION);
+                assert!(
+                    paths.iter().any(|path| path
+                        .strip_prefix("out/bundles/")
+                        .is_some_and(|pattern| glob_matches(pattern, &file))),
+                    "the wheels' cache lacks out/bundles/{file}"
+                );
+            }
+            assert!(key.contains(&format!("'ports/{name}/**'")), "the key does not name {name}");
+            assert!(scoped.split('|').any(|port| port == name), "{name} does not run the job");
+        }
+        // Every `./ob ports` that builds, or prints the stamps, in a workflow
+        // or an action leaves the applications out, but the wheels job's.
+        let mut files = Vec::new();
+        for folder in [".github/workflows", ".github/actions"] {
+            list_files(&root.join(folder), &mut files).unwrap();
+        }
+        let mut building = Vec::new();
+        for file in files.iter().filter(|file| file.extension().is_some_and(|e| e == "yml")) {
+            let text = std::fs::read_to_string(file).unwrap();
+            for line in text.lines().map(str::trim) {
+                let line = line.strip_prefix("run: ").unwrap_or(line);
+                let Some(command) = line.strip_prefix("./ob ") else { continue };
+                let mut words = command.split_whitespace().skip_while(|w| w.starts_with("--"));
+                if words.next() != Some("ports") {
+                    continue;
+                }
+                let words: Vec<&str> = words.collect();
+                if matches!(words.first(), Some(&("outdated" | "audit"))) {
+                    continue;
+                }
+                if !words.contains(&"--no-python-apps") {
+                    building.push(format!("{}: {line}", file.display()));
+                }
+            }
+        }
+        assert_eq!(building.len(), 1, "{building:?}");
+        assert!(building[0].contains("ci.yml: ./ob ports"), "{building:?}");
+    }
+
+    #[test]
     fn header_hash_ignores_comments_but_not_code() {
         let strip = |text: &str| without_c_comments(text.as_bytes());
         let header = "struct s {\n    /*\n     * Old words.\n     */\n    int a; // why\n};\n";
@@ -3923,6 +4331,176 @@ mod tests {
         checked.unwrap();
         let err = refused.unwrap_err().to_string();
         assert!(err.contains("a port needs a source"), "{err}");
+    }
+
+    /// A recipe with the downloads `tables` gives, after its source.
+    fn with_downloads(tables: &str) -> Recipe {
+        toml::from_str(&format!(
+            "name = \"x\"\nversion = \"1\"\nsummary = \"x\"\nlicense = \"MIT\"\n\
+             homepage = \"https://x\"\n{tables}"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_download_is_a_name_a_url_a_checksum_and_a_place() {
+        let sum = "0123456789abcdef".repeat(4);
+        let table = |name: &str, url: &str, sha256: &str, path: &str| {
+            format!(
+                "[[download]]\nname = \"{name}\"\nversion = \"1.0\"\nlicense = \"MIT\"\n\
+                 url = \"{url}\"\nsha256 = \"{sha256}\"\npath = \"{path}\"\n"
+            )
+        };
+        let good = table("a", "https://x/a.whl", &sum, "static/a.whl");
+        assert_eq!(downloads_problem(&with_downloads(&good)), None);
+        for (bad, says) in [
+            (table("a b", "https://x/a.whl", &sum, "a"), "not a name and a version"),
+            (table("a", "http://x/a.whl", &sum, "a"), "not an https:// URL"),
+            (table("a", "https://x/", &sum, "a"), "not an https:// URL"),
+            (table("a", "https://x/a.whl", "abc", "a"), "not a SHA-256"),
+            (table("a", "https://x/a.whl", &sum, "/etc/a"), "not a path inside the source"),
+            (table("a", "https://x/a.whl", &sum, "../a"), "not a path inside the source"),
+            (format!("{good}{good}"), "goes where another download does"),
+        ] {
+            let problem = downloads_problem(&with_downloads(&bad)).unwrap();
+            assert!(problem.contains(says), "{problem}");
+        }
+    }
+
+    /// A file in the downloads' folder named by its SHA-256 is the
+    /// download, with no network: the URL here names no host.
+    #[test]
+    fn a_download_already_fetched_is_used_as_it_is() {
+        let root = std::env::temp_dir().join(format!("ob-download-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ctx = Ctx {
+            out: root.join("out"),
+            target: root.join("target"),
+            root: root.clone(),
+            config: crate::config::Config::default(),
+            verbose: false,
+        };
+        let seed = root.join("seed");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&seed, "a wheel\n").unwrap();
+        let sum = process::sha256(&ctx, &seed).unwrap();
+        let recipe = with_downloads(&format!(
+            "[[download]]\nname = \"a\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+             url = \"https://invalid.invalid/a.whl\"\nsha256 = \"{sum}\"\npath = \"a.whl\"\n"
+        ));
+        let held = fetched_download(&ctx, &sum);
+        std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+        std::fs::rename(&seed, &held).unwrap();
+        let found = fetch_download(&ctx, &recipe.downloads[0]);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found.unwrap(), held);
+    }
+
+    /// A context whose folders are in a new folder of the temporary one.
+    fn download_ctx(name: &str) -> Ctx {
+        let root = std::env::temp_dir().join(format!("ob-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Ctx {
+            out: root.join("out"),
+            target: root.join("target"),
+            root,
+            config: crate::config::Config::default(),
+            verbose: false,
+        }
+    }
+
+    /// The SHA-256 of `bytes`, and a recipe with a download of that file.
+    fn download_of(ctx: &Ctx, bytes: &[u8], path: &str) -> Recipe {
+        let seed = ctx.root.join("seed");
+        std::fs::write(&seed, bytes).unwrap();
+        let sum = process::sha256(ctx, &seed).unwrap();
+        with_downloads(&format!(
+            "[[download]]\nname = \"a\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+             url = \"https://invalid.invalid/a.whl\"\nsha256 = \"{sum}\"\npath = \"{path}\"\n"
+        ))
+    }
+
+    #[test]
+    fn a_checksum_with_capitals_is_refused_for_archives_and_downloads() {
+        let upper = "0123456789ABCDEF".repeat(4);
+        let table = format!(
+            "[[download]]\nname = \"a\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+             url = \"https://x/a.whl\"\nsha256 = \"{upper}\"\npath = \"a\"\n"
+        );
+        let problem = downloads_problem(&with_downloads(&table)).unwrap();
+        assert!(problem.contains("lower-case"), "{problem}");
+        assert!(is_hex(&upper.to_ascii_lowercase(), 64) && !is_hex(&upper, 64));
+
+        let ctx = download_ctx("upper-archive");
+        let dir = ctx.root.join("ports/x");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("build.sh"), "#!/bin/sh\n").unwrap();
+        let archive = format!("[source]\nurl = \"https://x/x-1.tar.gz\"\nsha256 = \"{upper}\"\n");
+        let err = check(&ctx, &with_downloads(&archive), &dir).unwrap_err().to_string();
+        std::fs::remove_dir_all(&ctx.root).unwrap();
+        assert!(err.contains("lower-case"), "{err}");
+    }
+
+    #[test]
+    fn a_download_with_the_wrong_checksum_leaves_nothing_in_the_cache() {
+        let ctx = download_ctx("download-wrong");
+        let recipe = download_of(&ctx, b"the pinned file", "a.whl");
+        let got = fetch_download_with(&ctx, &recipe.downloads[0], |partial| {
+            std::fs::write(partial, b"another file").map_err(|e| Error::new(e.to_string()))
+        });
+        let held = fetched_download(&ctx, &recipe.downloads[0].sha256);
+        let partial = held.with_file_name(format!("{}.partial", recipe.downloads[0].sha256));
+        let (cached, left) = (held.exists(), partial.exists());
+        std::fs::remove_dir_all(&ctx.root).unwrap();
+        let err = got.unwrap_err().to_string();
+        assert!(err.contains("not the") && err.contains("the recipe pins"), "{err}");
+        assert!(!cached && !left);
+    }
+
+    #[test]
+    fn a_cached_download_that_is_corrupt_is_fetched_again() {
+        let ctx = download_ctx("download-corrupt");
+        let recipe = download_of(&ctx, b"the pinned file", "a.whl");
+        let held = fetched_download(&ctx, &recipe.downloads[0].sha256);
+        std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+        std::fs::write(&held, b"cut short").unwrap();
+        let mut fetched = 0;
+        let got = fetch_download_with(&ctx, &recipe.downloads[0], |partial| {
+            fetched += 1;
+            std::fs::write(partial, b"the pinned file").map_err(|e| Error::new(e.to_string()))
+        });
+        let text = std::fs::read(&held).unwrap();
+        std::fs::remove_dir_all(&ctx.root).unwrap();
+        assert_eq!(got.unwrap(), held);
+        assert_eq!((fetched, text.as_slice()), (1, b"the pinned file".as_slice()));
+    }
+
+    #[test]
+    fn downloads_are_copied_into_nested_paths_and_never_through_a_link() {
+        let ctx = download_ctx("download-copy");
+        let recipe = download_of(&ctx, b"wheel bytes", "static/pyodide/a.whl");
+        let held = fetched_download(&ctx, &recipe.downloads[0].sha256);
+        std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+        std::fs::write(&held, b"wheel bytes").unwrap();
+
+        let src = ctx.root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        copy_downloads(&ctx, &recipe, &src).unwrap();
+        let copied = std::fs::read(src.join("static/pyodide/a.whl")).unwrap();
+        assert_eq!(copied, b"wheel bytes");
+
+        // A folder of the source that is a link to somewhere else.
+        let src = ctx.root.join("linked");
+        let outside = ctx.root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::os::unix::fs::symlink(&outside, src.join("static")).unwrap();
+        let err = copy_downloads(&ctx, &recipe, &src).unwrap_err().to_string();
+        let escaped = outside.join("pyodide").exists();
+        std::fs::remove_dir_all(&ctx.root).unwrap();
+        assert!(err.contains("is a link in the source"), "{err}");
+        assert!(!escaped);
     }
 
     #[test]

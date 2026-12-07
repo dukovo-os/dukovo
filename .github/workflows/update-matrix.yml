@@ -293,11 +293,14 @@ jobs:
         run: ./ob setup
 
       # Should the cache not restore, the ports build here, in about 30
-      # minutes that must not count against the job's time for the tests.
-      - name: ./ob ports
+      # minutes that must not count against the job's time for the tests;
+      # without the Python applications', as ci.yml's Ports job builds
+      # them, since no test here installs one and their wheels are not
+      # built here (ADR 0936).
+      - name: ./ob ports --no-python-apps
         if: ${{ steps.kind.outputs.kind == 'boot' }}
         timeout-minutes: 60
-        run: ./ob ports
+        run: ./ob ports --no-python-apps
 
       # Some of the TUF suite's tests run the client under faketime, and
       # it runs in a Python virtual environment.

@@ -1,0 +1,806 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Open WebUI 0.13.5, a chat interface for language models: a service bundle
+# of the Dukovo catalog, not of the image, that runs beside Ollama (ADRs
+# 0370, 0934, 0935 and 0936). One port makes all of it.
+# - The page, a SvelteKit app that runs in the browser, is built from
+#   source on the build machine with npm, offline, from the lock beside
+#   this file (ADRs 0904 and 0935). build.sh leaves it in build/ of the
+#   source tree, where the wheel of Open WebUI takes it from (patch 0004).
+# - The wheel is built from the same tree with hatchling, from the wheels
+#   pinned under [[download]], and installed with the packages of the
+#   [python] table into the bundle's own CPython 3.12 (ADR 0934).
+# - The service is open-webui-server, Dukovo's own (server/, ADR 0936).
+# The npm packages are upstream's lock less the tools the build does not
+# run (patch 0001); update-lock.sh makes the lock again.
+# - The browser's code interpreter, Pyodide, runs from files of the page:
+#   its own from its npm package, and its packages as the wheels pinned
+#   below, which upstream's build fetches when it runs (patch 0002).
+# - The page holds files that upstream's tree keeps without their notices:
+#   fonts, emoji graphics, and the WebAssembly module of its encryption,
+#   which upstream builds from Rust and commits.
+name = "open-webui"
+version = "0.13.5"
+summary = "a chat interface for the language models Ollama runs"
+# The Open WebUI License: BSD-3-Clause with a fourth clause that forbids
+# altering its branding, so its page and its name stay as upstream has them
+# (LICENSE, LICENSE_NOTICE, LICENSE_HISTORY; ADR 0935). The older parts of
+# the code are under the MIT and the BSD-3-Clause licenses, as LICENSE_NOTICE
+# says: those are the licenses of the older code, which the bundle's own
+# expression names so that its check covers them. The service program and
+# the port's other files are Dukovo's, under Apache-2.0 or MIT, of which
+# the bundle takes MIT, as Hollama's does.
+license = "LicenseRef-Open-WebUI AND BSD-3-Clause AND MIT"
+homepage = "https://openwebui.com"
+# The interpreter and standard library that the bundle carries ([python]
+# interpreter): Open WebUI requires Python below 3.13.
+depends = ["python3.12"]
+notices = [
+	"LICENSE",
+	"LICENSE_NOTICE",
+	"LICENSE_HISTORY",
+	"src/lib/encryption/vendor/THIRD_PARTY_LICENSES.txt",
+]
+
+# The sdist PyPI holds, which is the whole repository at the release, and
+# what the wheel is built from: GitHub's archives of other organizations'
+# repositories are not reachable from every build machine, and PyPI's file
+# is pinned by its SHA-256 as an archive of any other port is.
+[source]
+url = "https://files.pythonhosted.org/packages/8e/2f/2f73b40a3833d51f8833dd11b4a5eca21d12ca7d205902f58231e7755aa5/open_webui-0.13.5.tar.gz"
+sha256 = "0f67332cf9777f6bf2268d1564676aae0362445470e0b70e8815e448406f9e1b"
+
+[upstream]
+git = "https://github.com/open-webui/open-webui.git"
+tag = "v0.13.5"
+
+# The npm packages the page is built from, locked by update-lock.sh. Tailwind
+# writes its CSS and its plugins' (typography and container queries), and
+# Vite adds the loader of the page's modules to the output, none of which a
+# module of the page names, and Pyodide, which only the page's worker
+# imports (src/lib/workers/pyodide.worker.ts) and Vite 5 builds a worker
+# with its own plugins, which the list's does not reach.
+[npm]
+lock = "package-lock.json"
+generators = ["tailwindcss", "@tailwindcss/typography", "@tailwindcss/container-queries", "vite", "pyodide"]
+
+[npm-licenses]
+# The package.json of khroma 2.1.0 names none; its file `license` is the
+# text of the MIT license, by Fabio Spampinato and Andrew Maney.
+khroma = "MIT"
+# The package.json of svelte-toolbelt 0.10.6 names none; its LICENSE is the
+# text of the MIT license, by Hunter Johnston and Thomas G. Lopes.
+svelte-toolbelt = "MIT"
+# The package.json of rgbcolor 1.0.1 says "MIT OR SEE LICENSE IN
+# FEEL-FREE.md", which is no license expression: its LICENSE.md is the text
+# of the MIT license, and FEEL-FREE.md a note that asks to be told of uses.
+rgbcolor = "MIT"
+# The package.json of svelte-virtual-list 3.0.1 says "LIL", which SPDX has no
+# identifier for: its LICENSE file is that license's text, by Rich Harris.
+"@sveltejs/svelte-virtual-list" = "LicenseRef-LIL"
+
+# The Python packages of the bundle, from upstream's lock of the slim set,
+# which the source holds (backend/requirements-slim.lock, ADR 0934): ob
+# installs each, compiled ones from the wheels of Dukovo's catalog and pure
+# ones from PyPI by the lock's SHA-256, with the interpreter of the 3.12
+# line, since Open WebUI requires Python below 3.13.
+[python]
+line = "3.12"
+lock = "backend/requirements-slim.lock"
+# Open WebUI's lock names psycopg-binary, which has no source distribution
+# to build; psycopg-c is the same version of the same driver, built from its
+# source against the PostgreSQL port's libpq.
+replace = { psycopg-binary = "psycopg-c" }
+# uvloop carries libuv, which has no Radix backend yet; uvicorn runs on
+# asyncio's own event loop without it (ADR 0936).
+leave-out = ["uvloop"]
+interpreter = true
+
+# Packages whose metadata names no license an SPDX expression can hold, each
+# stated by a license file of its own.
+[python-licenses]
+# open-webui 0.13.5's metadata holds the text of its LICENSE in the license
+# field; that is the Open WebUI License, the port's own (ADR 0935).
+open-webui = "LicenseRef-Open-WebUI"
+# aiocache's metadata names a license file and no license; its LICENSE is
+# the text of the BSD-3-Clause license.
+aiocache = "BSD-3-Clause"
+# isodate's License field holds a copyright line and its classifier says
+# only "BSD License"; its LICENSE is the text of the BSD-3-Clause license.
+isodate = "BSD-3-Clause"
+# itsdangerous's metadata says only "BSD License" in a classifier; its
+# LICENSE.txt is the text of the BSD-3-Clause license.
+itsdangerous = "BSD-3-Clause"
+# qrcode's License field says "BSD" and its classifiers add "Other/
+# Proprietary License"; its LICENSE is the text of the BSD-3-Clause license.
+qrcode = "BSD-3-Clause"
+# python-dateutil's License field says "Dual License" and its classifiers
+# name the BSD and Apache licenses; its LICENSE puts the contributions since
+# 2017-12-01 under Apache-2.0 and all of the code under BSD-3-Clause.
+python-dateutil = "Apache-2.0 AND BSD-3-Clause"
+
+# The fonts in Open WebUI's static/assets/fonts, which its source carries
+# without their notices: Inter 3.019 and Vazirmatn 33.003, as their name
+# tables say.
+[[bundled]]
+name = "Inter"
+version = "3.019"
+license = "OFL-1.1"
+homepage = "https://rsms.me/inter/"
+notices = ["notices/Inter-COPYRIGHT"]
+
+[[bundled]]
+name = "Vazirmatn"
+version = "33.003"
+license = "OFL-1.1"
+homepage = "https://github.com/rastikerdar/vazirmatn"
+notices = ["notices/Vazirmatn-COPYRIGHT"]
+
+# The emoji graphics in static/assets/emojis, which its About page credits
+# to Twemoji. The files are those of Emoji 15 (none of Emoji 16's is
+# there) and not byte for byte those of the @twemoji/svg package, so no
+# release is named more closely.
+[[bundled]]
+name = "Twemoji"
+version = "15"
+license = "CC-BY-4.0"
+homepage = "https://github.com/jdecked/twemoji"
+notices = ["notices/Twemoji-COPYRIGHT"]
+
+# What Pyodide's pyodide.asm.wasm holds, which the page serves to the
+# browser's code interpreter: CPython 3.14 and the libraries it is linked
+# with, and the runtime libraries of Emscripten 5.0.3 (the platform of
+# Pyodide 314.0.3's lock). The npm package of Pyodide (MPL-2.0) ships no
+# notices of them, so each is the project's own at its release. The
+# versions of the libraries are those the wasm file names (zlib, expat,
+# bzip2); the others are named for Pyodide's release, which built them.
+[[bundled]]
+name = "CPython in Pyodide"
+version = "3.14.0"
+license = "Python-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause"
+homepage = "https://www.python.org"
+notices = ["notices/Pyodide-CPython-LICENSE"]
+
+[[bundled]]
+name = "zlib in Pyodide"
+version = "1.3.1"
+license = "Zlib"
+homepage = "https://zlib.net"
+notices = ["notices/Pyodide-zlib-LICENSE"]
+
+[[bundled]]
+name = "bzip2 in Pyodide"
+version = "1.0.6"
+license = "bzip2-1.0.6"
+homepage = "https://sourceware.org/bzip2/"
+notices = ["notices/Pyodide-bzip2-LICENSE"]
+
+[[bundled]]
+name = "liblzma in Pyodide"
+version = "314.0.3"
+license = "0BSD"
+homepage = "https://tukaani.org/xz/"
+notices = ["notices/Pyodide-liblzma-COPYING.0BSD"]
+
+[[bundled]]
+name = "Expat in Pyodide"
+version = "2.7.3"
+license = "MIT"
+homepage = "https://libexpat.github.io"
+notices = ["notices/Pyodide-expat-COPYING"]
+
+[[bundled]]
+name = "libffi in Pyodide"
+version = "314.0.3"
+license = "MIT"
+homepage = "https://sourceware.org/libffi/"
+notices = ["notices/Pyodide-libffi-LICENSE"]
+
+[[bundled]]
+name = "SQLite in Pyodide"
+version = "314.0.3"
+license = "blessing"
+homepage = "https://sqlite.org"
+notices = ["notices/Pyodide-SQLite-NOTICE"]
+
+# Emscripten's runtime: its own code and the JavaScript that loads the wasm
+# (MIT, or the University of Illinois/NCSA license, as its LICENSE says),
+# musl's C library (MIT), and LLVM's libc++, libc++abi, libunwind and
+# compiler-rt (Apache-2.0 with the LLVM exception).
+[[bundled]]
+name = "Emscripten runtime in Pyodide"
+version = "5.0.3"
+license = "MIT"
+homepage = "https://emscripten.org"
+notices = ["notices/Pyodide-Emscripten-LICENSE"]
+
+[[bundled]]
+name = "musl in Pyodide"
+version = "5.0.3"
+license = "MIT"
+homepage = "https://musl.libc.org"
+notices = ["notices/Pyodide-musl-COPYRIGHT"]
+
+[[bundled]]
+name = "LLVM runtime libraries in Pyodide"
+version = "5.0.3"
+license = "Apache-2.0 WITH LLVM-exception"
+homepage = "https://llvm.org"
+notices = ["notices/Pyodide-LLVM-LICENSE.TXT"]
+
+# The Rust crates of the page's encryption module, compiled to the
+# WebAssembly file upstream commits in src/lib/encryption/vendor: 145 crates
+# its manifest.json lists with their versions. Most are MIT or Apache-2.0,
+# alone or by choice; the curve25519-dalek and ed25519-dalek crates are
+# BSD-3-Clause, and unicode-ident also has the Unicode license. Three
+# crates are MPL-2.0, file by file, whose source is the crate on crates.io
+# the notice names with its address. The notice is upstream's own list of
+# the crates with their license texts.
+[[bundled]]
+name = "encryption module crates"
+version = "0.1.0"
+license = "MIT AND Apache-2.0 AND BSD-3-Clause AND Unicode-3.0"
+homepage = "https://github.com/open-webui/open-webui/tree/v0.13.5/crypto/encryption"
+notices = ["notices/Encryption-THIRD_PARTY_LICENSES.txt"]
+
+[[bundled]]
+name = "hpke-rs"
+version = "0.7.0"
+license = "MPL-2.0"
+homepage = "https://crates.io/crates/hpke-rs/0.7.0"
+notices = ["notices/Encryption-THIRD_PARTY_LICENSES.txt"]
+
+[[bundled]]
+name = "hpke-rs-crypto"
+version = "0.7.0"
+license = "MPL-2.0"
+homepage = "https://crates.io/crates/hpke-rs-crypto/0.7.0"
+notices = ["notices/Encryption-THIRD_PARTY_LICENSES.txt"]
+
+[[bundled]]
+name = "hpke-rs-rust-crypto"
+version = "0.7.0"
+license = "MPL-2.0"
+homepage = "https://crates.io/crates/hpke-rs-rust-crypto/0.7.0"
+notices = ["notices/Encryption-THIRD_PARTY_LICENSES.txt"]
+
+# The files of the page's Pyodide, which the browser's code interpreter
+# installs from the page's own server (patch 0002).
+#
+# Pyodide 314.0.3's packages, from its CDN, each at the version and
+# SHA-256 that the pyodide-lock.json of the npm package of the same
+# version pins: what upstream's build fetches with micropip, with the
+# packages they need.
+[[download]]
+name = "annotated-types"
+version = "0.7.0"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/annotated_types-0.7.0-py3-none-any.whl"
+sha256 = "7beddfd593719e92d8d4d6c290a512ceff0f0879428417fced1384cf5417e8c4"
+path = "static/pyodide/annotated_types-0.7.0-py3-none-any.whl"
+
+[[download]]
+name = "anyio"
+version = "4.13.0"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/anyio-4.13.0-py3-none-any.whl"
+sha256 = "6e4139828bae2bdbc968ac43fafb20007af8fcd22b683f60d245ebd6992cbe3c"
+path = "static/pyodide/anyio-4.13.0-py3-none-any.whl"
+
+[[download]]
+name = "beautifulsoup4"
+version = "4.14.3"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/beautifulsoup4-4.14.3-py3-none-any.whl"
+sha256 = "95a87dbe58c8dafab021c1f2c003fc9a9c69759a81495ae739f1df483805115e"
+path = "static/pyodide/beautifulsoup4-4.14.3-py3-none-any.whl"
+
+[[download]]
+name = "certifi"
+version = "2026.4.22"
+license = "MPL-2.0"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/certifi-2026.4.22-py3-none-any.whl"
+sha256 = "93071d4b932b2c9d0f4aa9a74c8b320135d0cf9f8f8a2c8575b59ee57621d801"
+path = "static/pyodide/certifi-2026.4.22-py3-none-any.whl"
+
+[[download]]
+name = "charset-normalizer"
+version = "3.4.7"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/charset_normalizer-3.4.7-py3-none-any.whl"
+sha256 = "fdb1aad0f2606f2c05b27de59beabd9c4fc897795996492ccc5e2b7ef2967248"
+path = "static/pyodide/charset_normalizer-3.4.7-py3-none-any.whl"
+
+[[download]]
+name = "click"
+version = "8.3.1"
+license = "BSD-3-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/click-8.3.1-py3-none-any.whl"
+sha256 = "200b390f193f56180bfb06987ae9fbb4f3efded531356163b14371d7044469e7"
+path = "static/pyodide/click-8.3.1-py3-none-any.whl"
+
+[[download]]
+name = "contourpy"
+version = "1.3.3"
+license = "BSD-3-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/contourpy-1.3.3-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "8af5f4338988b30a65f5c81c0a3f335353546809538e81d35b572ed4595f80b6"
+path = "static/pyodide/contourpy-1.3.3-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+[[download]]
+name = "cycler"
+version = "0.12.1"
+license = "BSD-3-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/cycler-0.12.1-py3-none-any.whl"
+sha256 = "3569bab200be7f85520bf64a3ff334b016e19441ba89b588d2625c3b89da09c7"
+path = "static/pyodide/cycler-0.12.1-py3-none-any.whl"
+
+[[download]]
+name = "distro"
+version = "1.9.0"
+license = "Apache-2.0"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/distro-1.9.0-py3-none-any.whl"
+sha256 = "56ae1ed8841379b6948b9a564555c1547907a0ecbf863e7cc42a265d0b2728ff"
+path = "static/pyodide/distro-1.9.0-py3-none-any.whl"
+
+[[download]]
+name = "fonttools"
+version = "4.62.1"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/fonttools-4.62.1-py3-none-any.whl"
+sha256 = "6d8caa09c191f26c47403499d6cff62f3fb9685b978baa047bf791862bcb298a"
+path = "static/pyodide/fonttools-4.62.1-py3-none-any.whl"
+
+[[download]]
+name = "httpx"
+version = "0.28.1"
+license = "BSD-3-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/httpx-0.28.1-py3-none-any.whl"
+sha256 = "80fdeea708b53a5ce509b3669b89b67124acdd241f7bfd131ff8bf215d620400"
+path = "static/pyodide/httpx-0.28.1-py3-none-any.whl"
+
+[[download]]
+name = "idna"
+version = "3.11"
+license = "BSD-3-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/idna-3.11-py3-none-any.whl"
+sha256 = "1c8df7b3fbc3e2767635c9fd38a8e970ddc0bb36d94ff223250a348e1dfa0e7d"
+path = "static/pyodide/idna-3.11-py3-none-any.whl"
+
+[[download]]
+name = "jiter"
+version = "0.13.0"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/jiter-0.13.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "a058ea3b1f99a0fab68e96f9a331d65593452f1a1fce965dcd56fd32ee03db1a"
+path = "static/pyodide/jiter-0.13.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+[[download]]
+name = "joblib"
+version = "1.5.3"
+license = "BSD-3-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/joblib-1.5.3-py3-none-any.whl"
+sha256 = "b2263b31e10db62fc9b7d307a270064017040001e6c24a8d6aff1db2d62d4821"
+path = "static/pyodide/joblib-1.5.3-py3-none-any.whl"
+
+[[download]]
+name = "kiwisolver"
+version = "1.5.0"
+license = "BSD-3-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/kiwisolver-1.5.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "7591db9cc1181815eeefb2e7c5b5622a18a3fa334788e1b49eb3e8ad7f90186f"
+path = "static/pyodide/kiwisolver-1.5.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+# lxml is BSD-3-Clause, and its wheel links libxml2 and libxslt, which are
+# MIT, as the catalog's own wheel of lxml says (wheels/lxml/recipe.toml).
+[[download]]
+name = "lxml"
+version = "6.0.2"
+license = "BSD-3-Clause AND MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/lxml-6.0.2-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "f37f82e09f6d7957aa167440db7ef683439cc3ce1befac1d2ca27e35bd7c95d4"
+path = "static/pyodide/lxml-6.0.2-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+# matplotlib is under its own PSF-based license, and its wheel holds the
+# DejaVu fonts, under the Bitstream Vera license (LICENSE_DEJAVU), and the
+# STIX fonts, under the SIL Open Font License (LICENSE_STIX).
+[[download]]
+name = "matplotlib"
+version = "3.10.8"
+license = "PSF-2.0 AND Bitstream-Vera AND OFL-1.1"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/matplotlib-3.10.8-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "2867b2003ee66d0d2478423f783ec035d432c6560ae86d0e58d096ff98cab6a8"
+path = "static/pyodide/matplotlib-3.10.8-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+[[download]]
+name = "micropip"
+version = "0.11.1"
+license = "MPL-2.0"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/micropip-0.11.1-py3-none-any.whl"
+sha256 = "668cd1270f480ac9f93da4a2b4873a252743e4ad3da723d37a7e4c637c4f2314"
+path = "static/pyodide/micropip-0.11.1-py3-none-any.whl"
+
+[[download]]
+name = "mpmath"
+version = "1.4.1"
+license = "BSD-3-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/mpmath-1.4.1-py3-none-any.whl"
+sha256 = "625a8215b09034296e02e6a432a26997e08a865e2637d43a7b13ab5faa59306e"
+path = "static/pyodide/mpmath-1.4.1-py3-none-any.whl"
+
+[[download]]
+name = "numpy"
+version = "2.4.3"
+license = "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/numpy-2.4.3-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "0cad9c1b91f0082e4f959bc0e0bf5835a2efbba6ab3b1e9d1fe6e7e564cca98e"
+path = "static/pyodide/numpy-2.4.3-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+[[download]]
+name = "openai"
+version = "2.30.0"
+license = "Apache-2.0"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/openai-2.30.0-py3-none-any.whl"
+sha256 = "365c3b95509e66a2303130a94f6a66d78e4260d1922ddca272b1d397b299a581"
+path = "static/pyodide/openai-2.30.0-py3-none-any.whl"
+
+[[download]]
+name = "packaging"
+version = "26.1"
+license = "Apache-2.0 OR BSD-2-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/packaging-26.1-py3-none-any.whl"
+sha256 = "2719239437268bcea22845651a242f2c252e2ed984645161dd203546f2a52219"
+path = "static/pyodide/packaging-26.1-py3-none-any.whl"
+
+[[download]]
+name = "pandas"
+version = "3.0.2"
+license = "BSD-3-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/pandas-3.0.2-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "51475a2026084c3b600566658fffc95efc5a71593472ab8a561d92a504a15a3e"
+path = "static/pyodide/pandas-3.0.2-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+[[download]]
+name = "pillow"
+version = "12.2.0"
+license = "MIT-CMU"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/pillow-12.2.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "a50d83a8a76d646768e99e93ed5bf365d0b83563fd8b597e77562e75c8f575a9"
+path = "static/pyodide/pillow-12.2.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+[[download]]
+name = "platformdirs"
+version = "4.9.4"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/platformdirs-4.9.4-py3-none-any.whl"
+sha256 = "df6b888248eaf3d0ae8938f73c00a57755d66df97b6f8a280f5332cae626aa12"
+path = "static/pyodide/platformdirs-4.9.4-py3-none-any.whl"
+
+[[download]]
+name = "pydantic"
+version = "2.12.5"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/pydantic-2.12.5-py3-none-any.whl"
+sha256 = "f27dd6df3cbc35ce8fdc56571bcd431e724dbee4c48aef4012a33201bf737b68"
+path = "static/pyodide/pydantic-2.12.5-py3-none-any.whl"
+
+[[download]]
+name = "pydantic-core"
+version = "2.41.5"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/pydantic_core-2.41.5-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "fad0d59f3602537b4b0342ba6f1a997062b991dffe40f74722cc2b69cb95b075"
+path = "static/pyodide/pydantic_core-2.41.5-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+[[download]]
+name = "pyparsing"
+version = "3.3.2"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/pyparsing-3.3.2-py3-none-any.whl"
+sha256 = "101eece4e324f842bf46e6f821fe5bc62d79b9ebfa3b399b6aff0e0ab0ee400f"
+path = "static/pyodide/pyparsing-3.3.2-py3-none-any.whl"
+
+[[download]]
+name = "python-dateutil"
+version = "2.9.0.post0"
+license = "Apache-2.0 AND BSD-3-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/python_dateutil-2.9.0.post0-py2.py3-none-any.whl"
+sha256 = "e0dad39eec43965d30ef0dbe870617bd5a7ca795c65fda722a7ab2bbd2b747e3"
+path = "static/pyodide/python_dateutil-2.9.0.post0-py2.py3-none-any.whl"
+
+[[download]]
+name = "pytz"
+version = "2026.1.post1"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/pytz-2026.1.post1-py2.py3-none-any.whl"
+sha256 = "b746aea4d621b01e8c9c5e8e3a6498daecec99f5bffa429beaf3cd6483b14f61"
+path = "static/pyodide/pytz-2026.1.post1-py2.py3-none-any.whl"
+
+[[download]]
+name = "regex"
+version = "2026.3.32"
+license = "Apache-2.0 AND CNRI-Python"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/regex-2026.3.32-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "116203af92638f05a67791cc5a217f860bfab7f6635a41cb6dce08e2691ae6bc"
+path = "static/pyodide/regex-2026.3.32-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+[[download]]
+name = "requests"
+version = "2.33.1"
+license = "Apache-2.0"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/requests-2.33.1-py3-none-any.whl"
+sha256 = "6a7c3f883c3b3daa44f03430d812e0b2ff7b9c1714d64aef6418be0e18b51780"
+path = "static/pyodide/requests-2.33.1-py3-none-any.whl"
+
+# scikit-learn is BSD-3-Clause, and its wheel holds array_api_compat and
+# array_api_extra, under the MIT license (sklearn/externals).
+[[download]]
+name = "scikit-learn"
+version = "1.8.0"
+license = "BSD-3-Clause AND MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/scikit_learn-1.8.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "2ebb90e80c0efc5fe4d392197d6838878a7cd8c899c1aa59369d18d0ffe13ca9"
+path = "static/pyodide/scikit_learn-1.8.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+# scipy is BSD-3-Clause, and its wheel holds Qhull, under its own license
+# (scipy/spatial/qhull_src/COPYING_QHULL.txt).
+[[download]]
+name = "scipy"
+version = "1.18.0"
+license = "BSD-3-Clause AND Qhull"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/scipy-1.18.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "4ef1569eac793bec84a92fa2eaf24eafb4529ff10c5ed87d1e335063f26142f3"
+path = "static/pyodide/scipy-1.18.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+[[download]]
+name = "six"
+version = "1.17.0"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/six-1.17.0-py2.py3-none-any.whl"
+sha256 = "c6681057bd87fdec57e811b8e4007bad38deea284052817fa400d542c6423e2d"
+path = "static/pyodide/six-1.17.0-py2.py3-none-any.whl"
+
+[[download]]
+name = "sniffio"
+version = "1.3.1"
+license = "MIT OR Apache-2.0"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/sniffio-1.3.1-py3-none-any.whl"
+sha256 = "4b7eb20cfa667229d721e3b41fd628633f7007a7296af1f731008728bd54145e"
+path = "static/pyodide/sniffio-1.3.1-py3-none-any.whl"
+
+[[download]]
+name = "soupsieve"
+version = "2.8.3"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/soupsieve-2.8.3-py3-none-any.whl"
+sha256 = "5dad54616ed5b536f4801bed57a9b87e392046869047bb83b41843ffd1152379"
+path = "static/pyodide/soupsieve-2.8.3-py3-none-any.whl"
+
+[[download]]
+name = "sympy"
+version = "1.14.0"
+license = "BSD-3-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/sympy-1.14.0-py3-none-any.whl"
+sha256 = "b95cce43522f14f9cf476b950a91c752e801be3369c1c1fc043a49f0a24bc2e4"
+path = "static/pyodide/sympy-1.14.0-py3-none-any.whl"
+
+[[download]]
+name = "threadpoolctl"
+version = "3.6.0"
+license = "BSD-3-Clause"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/threadpoolctl-3.6.0-py3-none-any.whl"
+sha256 = "3aaf76e073749216354f3bf597768410ed3d2575e103e79ecaaf100b84e4ac6e"
+path = "static/pyodide/threadpoolctl-3.6.0-py3-none-any.whl"
+
+[[download]]
+name = "tiktoken"
+version = "0.12.0"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/tiktoken-0.12.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+sha256 = "719895996dd047ade3c4083fcba9c327be8b3d492b21adca3e94e6eb398863c5"
+path = "static/pyodide/tiktoken-0.12.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+
+[[download]]
+name = "typing-extensions"
+version = "4.15.0"
+license = "PSF-2.0"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/typing_extensions-4.15.0-py3-none-any.whl"
+sha256 = "213fc049fb8bbea5f8369b06c7270cdddd634c2c000f721ce445e22473d66fd5"
+path = "static/pyodide/typing_extensions-4.15.0-py3-none-any.whl"
+
+[[download]]
+name = "typing-inspection"
+version = "0.4.2"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/typing_inspection-0.4.2-py3-none-any.whl"
+sha256 = "b9719c895b2b6123042043573cbd110c8712d508201dcb3126c378a6face49cb"
+path = "static/pyodide/typing_inspection-0.4.2-py3-none-any.whl"
+
+[[download]]
+name = "urllib3"
+version = "2.6.3"
+license = "MIT"
+url = "https://cdn.jsdelivr.net/pyodide/v314.0.3/full/urllib3-2.6.3-py3-none-any.whl"
+sha256 = "890b138aa020e1f17842d735901a8869585894b994a3d6a8636f704551de29b3"
+path = "static/pyodide/urllib3-2.6.3-py3-none-any.whl"
+
+# The pure Python wheels that Pyodide's distribution has not, as PyPI
+# served them for upstream's release of 0.13.5 (the files of its wheel).
+# Their entries in pyodide-lock.json are written by the build.
+
+[[download]]
+name = "black"
+version = "26.10.1"
+license = "MIT"
+url = "https://files.pythonhosted.org/packages/b1/28/9dd29175c1db777e6189e2a0bb5f37101adf19c3e509b236c8920f778d0b/black-26.10.1-py3-none-any.whl"
+sha256 = "28842f9a8207cc1df6eb983a35a14c5a0dfcd603d214fe82d84bef552afd2e3a"
+path = "static/pyodide/black-26.10.1-py3-none-any.whl"
+
+[[download]]
+name = "et-xmlfile"
+version = "2.0.0"
+license = "MIT"
+url = "https://files.pythonhosted.org/packages/c1/8b/5fe2cc11fee489817272089c4203e679c63b570a5aaeb18d852ae3cbba6a/et_xmlfile-2.0.0-py3-none-any.whl"
+sha256 = "7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa"
+path = "static/pyodide/et_xmlfile-2.0.0-py3-none-any.whl"
+
+[[download]]
+name = "mypy-extensions"
+version = "1.2.0"
+license = "MIT"
+url = "https://files.pythonhosted.org/packages/b5/99/7b1adac7e97ce7bbda34792dc6e9b2f5cc5cffd1875883f78a818b2a2687/mypy_extensions-1.2.0-py3-none-any.whl"
+sha256 = "993e7a20aa5671eb41a7132cf555af30062da99729601601b9a8382b11cae768"
+path = "static/pyodide/mypy_extensions-1.2.0-py3-none-any.whl"
+
+[[download]]
+name = "openpyxl"
+version = "3.1.5"
+license = "MIT"
+url = "https://files.pythonhosted.org/packages/c0/da/977ded879c29cbd04de313843e76868e6e13408a94ed6b987245dc7c8506/openpyxl-3.1.5-py2.py3-none-any.whl"
+sha256 = "5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2"
+path = "static/pyodide/openpyxl-3.1.5-py2.py3-none-any.whl"
+
+[[download]]
+name = "pathspec"
+version = "1.1.1"
+license = "MPL-2.0"
+url = "https://files.pythonhosted.org/packages/f1/d9/7fb5aa316bc299258e68c73ba3bddbc499654a07f151cba08f6153988714/pathspec-1.1.1-py3-none-any.whl"
+sha256 = "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189"
+path = "static/pyodide/pathspec-1.1.1-py3-none-any.whl"
+
+[[download]]
+name = "python-docx"
+version = "1.2.0"
+license = "MIT"
+url = "https://files.pythonhosted.org/packages/d0/00/1e03a4989fa5795da308cd774f05b704ace555a70f9bf9d3be057b680bcf/python_docx-1.2.0-py3-none-any.whl"
+sha256 = "3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7"
+path = "static/pyodide/python_docx-1.2.0-py3-none-any.whl"
+
+[[download]]
+name = "python-pptx"
+version = "1.0.2"
+license = "MIT"
+url = "https://files.pythonhosted.org/packages/d9/4f/00be2196329ebbff56ce564aa94efb0fbc828d00de250b1980de1a34ab49/python_pptx-1.0.2-py3-none-any.whl"
+sha256 = "160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba"
+path = "static/pyodide/python_pptx-1.0.2-py3-none-any.whl"
+
+[[download]]
+name = "pytokens"
+version = "0.4.1"
+license = "MIT"
+url = "https://files.pythonhosted.org/packages/c6/78/397db326746f0a342855b81216ae1f0a32965deccfd7c830a2dbc66d2483/pytokens-0.4.1-py3-none-any.whl"
+sha256 = "26cef14744a8385f35d0e095dc8b3a7583f6c953c2e3d269c7f82484bf5ad2de"
+path = "static/pyodide/pytokens-0.4.1-py3-none-any.whl"
+
+[[download]]
+name = "seaborn"
+version = "0.13.2"
+license = "BSD-3-Clause"
+url = "https://files.pythonhosted.org/packages/83/11/00d3c3dfc25ad54e731d91449895a79e4bf2384dc3ac01809010ba88f6d5/seaborn-0.13.2-py3-none-any.whl"
+sha256 = "636f8336facf092165e27924f223d3c62ca560b1f2bb5dff7ab7fad265361987"
+path = "static/pyodide/seaborn-0.13.2-py3-none-any.whl"
+
+[[download]]
+name = "xlsxwriter"
+version = "3.3.4"
+license = "BSD-2-Clause"
+url = "https://files.pythonhosted.org/packages/a4/f4/42d98147a0e3e2ae905a1c51bd6fcac1e551e4223b35fbf5d9769f59ffb6/xlsxwriter-3.3.4-py3-none-any.whl"
+sha256 = "da62fecb24fdd0f003c874c86109b9e1245ae89533052745ab85a085eb2b04d7"
+path = "static/pyodide/xlsxwriter-3.3.4-py3-none-any.whl"
+
+# The tools that build Open WebUI's wheel offline, build.sh's second part:
+# hatchling, which pyproject.toml names as the build backend, and the
+# packages it imports. Its packaging and pathspec are the wheels of the
+# list above (static/pyodide), which hatchling accepts at these versions.
+# They are tools of the build, not in the bundle, so build-only: fetched
+# and checked as the others, and left out of the license manifest.
+
+[[download]]
+name = "hatchling"
+version = "1.33.0"
+license = "MIT"
+url = "https://files.pythonhosted.org/packages/32/64/4afe5dd77b2939a93e8c9513f8082dbd049ecba9c1484a379a0f6ae29d6b/hatchling-1.33.0-py3-none-any.whl"
+sha256 = "415290b84f464d2884303fca8974d38e7b85579069fab02a15db0828fbb1446d"
+path = "build-tools/hatchling-1.33.0-py3-none-any.whl"
+build-only = true
+
+[[download]]
+name = "pluggy"
+version = "1.7.0"
+license = "MIT"
+url = "https://files.pythonhosted.org/packages/40/9e/2b38731e0fc536806f16490e1a12d7f0dc2a1235aa8cc07bcc75416a7daa/pluggy-1.7.0-py3-none-any.whl"
+sha256 = "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec"
+path = "build-tools/pluggy-1.7.0-py3-none-any.whl"
+build-only = true
+
+[[download]]
+name = "tomlkit"
+version = "0.15.3"
+license = "MIT"
+url = "https://files.pythonhosted.org/packages/c3/49/6b0a22e69c844c0b18cb66c206bdd791693d0cf845badc5f84e6448f2192/tomlkit-0.15.3-py3-none-any.whl"
+sha256 = "a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1"
+path = "build-tools/tomlkit-0.15.3-py3-none-any.whl"
+build-only = true
+
+[[download]]
+name = "trove-classifiers"
+version = "2026.9.21.13"
+license = "Apache-2.0"
+url = "https://files.pythonhosted.org/packages/30/81/0da8afb52a71d0a4f2bd3152357b1a441e393b286374802b9d3addab4ab5/trove_classifiers-2026.9.21.13-py3-none-any.whl"
+sha256 = "8b1ff4f9c191b1040b71c37f1e445ab99732911e3cd91de52838453a854d7a17"
+path = "build-tools/trove_classifiers-2026.9.21.13-py3-none-any.whl"
+build-only = true
+
+[bundle]
+id = "com.openwebui.open-webui"
+name = "Open WebUI"
+description = "A chat interface for Ollama, served on port 8080 with accounts of its own: chat with the models Ollama runs on this machine from a browser anywhere on the network, with chats kept on the machine, several users with roles and groups, and the code interpreter running in the browser. It answers 503 until open-webui-server admin makes its administrator."
+commands = ["open-webui-server"]
+
+# open-webui-server serve is the service, in the foreground, its log on its
+# standard error (ADR 0936).
+# - Spark holds port 8080, for IPv6 and IPv4 together, across restarts and
+#   updates, so that no browser is refused (ADR 0477); the server takes it
+#   as descriptor 3.
+# - It is ready once port 8080 listens, which the socket Spark holds does
+#   from the start, as Hollama's; the first requests wait in its queue
+#   while Open WebUI imports its modules (15 seconds on Linux). Until an
+#   administrator exists the page answers 503 and says how to make one.
+# - TERM finishes the requests in flight, an answer Ollama is streaming
+#   among them, for up to 15 seconds.
+# - The service names no certificate: the administrator adds one with
+#   `service edit`, as for Hollama (ADR 0512; a field of the manifest is
+#   deferred). Spark copies a renewed certificate and sends SIGHUP, which
+#   open-webui-server reads again, so that no restart is needed; naming a
+#   certificate for the first time takes one.
+[[bundle.services]]
+name = "open-webui"
+program = "open-webui-server"
+arguments = ["serve"]
+account = "open-webui"
+restart = "on-failure"
+start = "when-enabled"
+ready = { when = "listening", port = 8080, timeout = 120 }
+sockets = [{ port = 8080, name = "page" }]
+stop = { signal = "SIGTERM", timeout = 15 }
+
+[bundle.permissions."network.listen"]
+ports = [8080]
+need = "required"
+why = "Serves the chat interface on port 8080"
+
+# Reaching Ollama on 127.0.0.1:11434 needs the right to send (ADRs 0183 and
+# 0184), as Hollama's does, so the permission is required. Open WebUI
+# reaches nothing else until the administrator turns on a feature that
+# does: web search, image generation or an OpenAI-compatible API, which are
+# off in a new installation.
+[bundle.permissions."network.outbound"]
+need = "required"
+why = "Reaches Ollama on this machine, and the web search and outside APIs that the administrator turns on"
+
+# Backups keep the service's settings (its secret key and the conf of its
+# folder) and its data (the database, the uploads and the cache).
+[bundle.data]
+settings = true
+data = true

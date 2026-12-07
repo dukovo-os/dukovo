@@ -1318,6 +1318,76 @@ the address of Ollama's API, `127.0.0.1:11434` unless changed, and the
 name of the certificate to serve HTTPS with. hollama-server(8) has the
 rest.
 
+<!-- guide: com.openwebui.open-webui -->
+
+## A chat interface with accounts for Ollama: Open WebUI
+
+Open WebUI is a chat interface for the models Ollama runs on this
+machine, which anyone on the network opens in a browser, with an account
+of its own. It keeps the chats, prompts, model presets and folders on
+the machine, has users, groups and roles, and runs code in the browser.
+Install it beside Ollama, turn it on and make its administrator:
+
+```
+$ elevate bundle install --for-everyone com.openwebui.open-webui
+$ elevate service open-webui enable
+$ elevate open-webui-server admin --name Admin --email admin@example.com
+```
+
+The command asks for the administrator's password, twice, or reads it
+from its input when that is not a terminal, and has the service make
+the account, so the service must be on: it waits for the service for up
+to two minutes. Then open `http://server.local:8080/`, with the
+machine's name, and sign in with the email and the password. The models
+Ollama has are in the model list; pull more from the admin pages. Until
+an administrator exists the page answers 503 and says how to make one,
+so that nobody on the network can claim the first account; the same
+command with `--reset` sets a new password for the existing one.
+
+Spark holds the service's port, so the service is ready at once, but
+the first start takes a while, as Open WebUI loads about 150 modules:
+the first requests wait in the port's queue until it answers. The
+bundle is large, about 600 MiB installed.
+
+### Accounts and sign-ups
+
+New sign-ups are off. The administrator opens them in *Admin Panel,
+Settings, General*, or adds users there, and sets what each role and
+group may do. These settings are kept in Open WebUI's database, which is
+in the service's data folder, so a backup keeps them.
+
+### HTTPS
+
+Without a certificate the page is served over HTTP, and the passwords
+cross the network as readable as the chats. Name the machine's own
+certificate, `this-machine`, or one you added with `cert add`, in its
+service file and restart it:
+
+```
+$ elevate service edit open-webui        # add: certificates = ["this-machine"]
+$ elevate service open-webui restart
+```
+
+A renewed certificate reaches it without a restart. Browsers warn of `this-machine` until
+told to trust it; the [Certificates](certificates.md) chapter has that.
+
+### What it reaches
+
+A new installation reaches nothing but Ollama on `127.0.0.1`: its checks
+for new versions, its model lists of outside services and its downloads
+are off, and the machine's firewall needs only port 8080. The service
+may connect out (`network.outbound`, which the bundle requires, as
+reaching Ollama even on `127.0.0.1` takes it), so web search, image
+generation and OpenAI-compatible services work once the administrator
+turns them on in the admin pages.
+
+### Limits
+
+This first version of Open WebUI for Dukovo does not have documents,
+knowledge bases and memory (they need a vector database, which Dukovo
+does not have yet), nor speech to text on the machine; the browser's own
+speech input works. open-webui-server(8) has the rest.
+
 ## The database: PostgreSQL
 
 PostgreSQL, the relational database server, runs as a service of its

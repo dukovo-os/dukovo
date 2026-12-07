@@ -10,6 +10,10 @@
 //
 // Every module of the graph counts, also one the bundler then leaves out,
 // so that the list may name a package more, never one less.
+//
+// Two ports use it: Hollama's, on Vite 8, whose builds each have an
+// environment, and Open WebUI's, on Vite 5, whose server build is told
+// apart by `build.ssr`.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
@@ -17,14 +21,16 @@ const NODE_MODULES = `${sep}node_modules${sep}`;
 
 export function shippedPackages(out) {
 	let root = process.cwd();
+	let server = false;
 	return {
 		name: 'dukovo-shipped-packages',
 		apply: 'build',
 		configResolved(config) {
 			root = config.root;
+			server = Boolean(config.build.ssr);
 		},
 		generateBundle() {
-			if (!out || this.environment.name !== 'client') return;
+			if (!out || (this.environment ? this.environment.name !== 'client' : server)) return;
 			const packages = new Map();
 			for (const id of this.getModuleIds()) {
 				// Virtual modules start with \0; a query follows a file's path.
