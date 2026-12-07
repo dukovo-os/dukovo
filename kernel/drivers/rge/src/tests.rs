@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::vec::Vec;
 
 use radix_hw::{Dma, Mmio, Registers, fake_memory, fake_memory_write};
-use radix_nic::{Error, Interrupt, Link, Nic, PAGE, SLOT};
+use radix_nic::{Error, Filtered, Interrupt, Link, Nic, PAGE, Receive, SLOT};
 
 use crate::ocp::Ocp;
 use crate::reg::{self, cmd, isr, phystat, rxcfg};
@@ -970,4 +970,42 @@ fn sends_frames_through_the_rtl8127s_ring() {
         assert!(card.send(&frame(60, n as u8)), "frame {n}");
     }
     assert!(!card.can_send());
+}
+
+#[test]
+fn a_bridge_port_takes_every_frame_and_an_own_card_takes_its_own_again() {
+    for (kind, revision) in KINDS {
+        let (chip, mut card) = started(revision, Interrupt::Msi);
+        let own = chip.reg(reg::RXCFG, 4) as u32;
+        assert_eq!(own & rxcfg::ALLPHYS, 0, "{kind:?}");
+        assert_eq!(card.set_receive(Receive::All), Ok(Filtered::Exact), "{kind:?}");
+        assert_eq!(chip.reg(reg::RXCFG, 4) as u32, own | rxcfg::ALLPHYS, "{kind:?}");
+        assert_eq!(card.set_receive(Receive::Own), Ok(Filtered::Exact), "{kind:?}");
+        assert_eq!(chip.reg(reg::RXCFG, 4) as u32, own, "{kind:?}");
+    }
+}
+
+#[test]
+fn extra_addresses_make_the_card_promiscuous_as_it_has_one_address_register() {
+    let (chip, mut card) = started(KINDS[0].1, Interrupt::Msi);
+    let own = chip.reg(reg::RXCFG, 4) as u32;
+    let extra = [[0x02, 0, 0, 0, 0, 9], [0x02, 0, 0, 0, 0, 10]];
+    assert_eq!(card.set_receive(Receive::Extra(&extra)), Ok(Filtered::Promiscuous));
+    assert_eq!(chip.reg(reg::RXCFG, 4) as u32, own | rxcfg::ALLPHYS);
+    assert_eq!(card.set_receive(Receive::Own), Ok(Filtered::Exact));
+    assert_eq!(chip.reg(reg::RXCFG, 4) as u32, own);
+}
+
+#[test]
+fn the_other_receive_configuration_bits_are_kept() {
+    for (kind, revision) in KINDS {
+        let (chip, mut card) = started(revision, Interrupt::Msi);
+        let own = chip.reg(reg::RXCFG, 4) as u32;
+        let wanted = rxcfg::INDIV | rxcfg::BROAD | rxcfg::MULTI;
+        assert_eq!(own & wanted, wanted, "{kind:?}");
+        card.set_receive(Receive::All).unwrap();
+        card.set_receive(Receive::Extra(&[])).unwrap();
+        card.set_receive(Receive::Own).unwrap();
+        assert_eq!(chip.reg(reg::RXCFG, 4) as u32, own, "{kind:?}");
+    }
 }

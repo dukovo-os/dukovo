@@ -40,10 +40,10 @@ mod setup;
 
 use radix_hw::{Dma, Mmio};
 pub use radix_nic::Interrupt;
-use radix_nic::{Error, Info, Link, Nic, usable_mac};
+use radix_nic::{Error, Filtered, Info, Link, Nic, Receive, usable_mac};
 
 use crate::ocp::Ocp;
-use crate::reg::{isr, phystat};
+use crate::reg::{isr, phystat, rxcfg};
 use crate::rings::{Format, Rings};
 
 /// Realtek's PCI vendor ID, which Killer's cards have too.
@@ -388,6 +388,20 @@ impl Nic for Card {
             let mut delay = spin(self.clock);
             setup::stop(&mut Ocp::new(&self.regs, self.kind, &mut delay));
         }
+    }
+
+    fn set_receive(&mut self, receive: Receive<'_>) -> Result<Filtered, Error> {
+        // The chip has one address register, so a card asked for more
+        // addresses than its own takes every frame, as it does for a
+        // bridge port.
+        let config = self.regs.read32(reg::RXCFG);
+        let (config, filtered) = match receive {
+            Receive::Own => (config & !rxcfg::ALLPHYS, Filtered::Exact),
+            Receive::Extra(_) => (config | rxcfg::ALLPHYS, Filtered::Promiscuous),
+            Receive::All => (config | rxcfg::ALLPHYS, Filtered::Exact),
+        };
+        self.regs.write32(reg::RXCFG, config);
+        Ok(filtered)
     }
 }
 
