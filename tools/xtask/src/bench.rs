@@ -37,7 +37,7 @@
 //! the same on every machine, unlike the timings. With `--gate` it fails
 //! if an operation on one CPU takes more than its [`BUDGETS`].
 //!
-//! The container rows, `ct_start`, `ct_exec`, `ct_freeze`, `ct_lan_tcp`,
+//! The container rows, `ct_start`, `ct_exec`, `ct_freeze`,
 //! `sched_switch_limited`, `ct_tcp_segment`,
 //! `ct_tcp_carried`, `ct_podman_run` and `ct_nginx`, compare Dukovo with the
 //! runner's own Linux, since the virtual machine's initramfs has no container
@@ -656,14 +656,9 @@ const ROWS: &[Row] = &[
         "`runc pause` and `runc resume` on the same image, where the runner has cgroup v2",
     ),
     container(
-        crate::bench_containers::LAN_TCP_ROW,
-        "Container: a 64-byte request and its response between the machine and a container on a macvlan network of the machine's card, on one TCP connection",
-        "`pingpong` through a loopback segment, the same exchange (no root, so not measured on a runner)",
-    ),
-    container(
         crate::bench_containers::SWITCH_LIMITED_ROW,
-        "A byte through two pipes between two CPUs, in a container whose CPU quota is four CPUs (`pingpong pipes`)",
-        "the same program on the runner's Linux with no quota; held within 5 percent of `endpoint_call_cross_cpu`'s kind of round trip",
+        "A byte through two pipes between two CPUs, in a container whose CPU quota is four CPUs (`pingpong pipes`); the target is within 5 percent of `pipe_roundtrip_cross_cpu`",
+        "the same program on the runner's Linux with no quota",
     ),
 ];
 
@@ -2602,7 +2597,6 @@ mod tests {
                 "ct_podman_run",
                 "ct_nginx",
                 "ct_freeze",
-                "ct_lan_tcp",
                 "sched_switch_limited"
             ]
         );

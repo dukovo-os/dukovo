@@ -58,7 +58,7 @@ number space.
   `group`, `hgroup`, `hpid`, `huid`, `huser`, `label`, `nice`, `pcpu`,
   `pgid`, `pid`, `ppid`, `rgroup`, `ruser`, `rss`, `seccomp`, `state`,
   `stime`, `time`, `tty`, `uid`, `user`, `vsz`), runs `hull ps --format
-  figures` and formats each descriptor from the fields as psgo does: user
+  figures`, and `libpod/runtimetop` formats each descriptor from the fields as psgo does: user
   and group names come from the container's `/etc/passwd` and
   `/etc/group`, read through its root as psgo reads them; a capability set
   is its names, sorted and joined by commas, or `full` or `none`; and the
@@ -96,10 +96,11 @@ ways:
 ## Consequences
 
 - `podman top` works on any image and shows `%CPU`; `podman top ID pid
-  ppid capeff seccomp` prints the container's numbers, the names of the
-  effective set and `filter`; `podman top ID -ef` runs the image's `ps`
-  still.
-- The boot case `containers-podman` runs `podman top` on the distroless
-  fixture image. Host tests cover `hull ps`'s formats from a figures
-  fixture, and a Go test covers `container_top_radix.go`'s formatting.
+  ppid capeff seccomp` prints the container's numbers, the effective set
+  by name (`EFFECTIVE CAPS`, or `full` and `none`, as psgo prints it) and
+  `filter`; `podman top ID -ef` runs the image's `ps` still.
+- The boot case `containers-podman` runs `podman top` on Debian's base
+  image, which has no `ps`, and `podman top -ef` on alpine's. Host tests
+  cover `hull ps`'s formats from a figures fixture, and the Go tests of
+  `libpod/runtimetop` cover its parsing and formatting.
 - The row for `podman top` that needs the image's `ps` is closed.

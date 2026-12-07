@@ -22,10 +22,12 @@ and `podman stats` showed "0B / 0B" for the network.
 
 Podman 5 and 6 with netavark and aardvark-dns give a container `eth0`,
 `eth1` and on, one for each network, in the order they were joined, each
-with its addresses and a default route with a metric (100 for the first,
-then 101 and so on, or `-o metric=N`); `podman network connect` and
-`disconnect` change them while it runs; `--internal` gives a network no
-default route and no way out; and `routes` adds static routes.
+with its addresses and a default route with a metric (100 for every
+bridge network and 99 for a macvlan or ipvlan one, whatever the
+container's other networks are, or `-o metric=N`); `podman network
+connect` and `disconnect` change them while it runs; `--internal` gives a
+network no default route and no way out; and `podman network create
+--route` adds static routes.
 aardvark-dns answers a name with the addresses its container has on the
 networks the asker shares with it, so a container on network `a` alone
 does not resolve one on `b` alone.
@@ -88,10 +90,12 @@ does not resolve one on `b` alone.
   segment counts its port's frames. `lo` counts too.
 - **Hull and Podman.** The keeper's `connect` joins one more place, with
   the next free `ethN` unless netavark's `interface_name` says, and
-  `disconnect` leaves it. `hull-network` takes `internal`, `mtu`,
-  `metric`, `no_default_route`, `routes`, `isolate` (no effect: segments
-  are always apart) and `mode` `bridge`, and refuses the bridge option
-  `vlan` with "use a macvlan network on a VLAN interface"; `setup` takes
+  `disconnect` leaves it. `hull-network` takes `internal`, the network's
+  static routes (`--route`), the options `mtu`, `metric` (by default
+  netavark's 100 for a bridge network and 99 for a LAN one),
+  `no_default_route`, `isolate` (no effect: segments are always apart) and
+  `mode` `bridge`, and refuses the bridge option `vlan` with "use a
+  macvlan network on a VLAN interface"; `setup` takes
   every network of the request in `interface_name` order, and teardown
   takes each.
 - **hull-dns answers by shared networks.** It keeps a map from each
@@ -106,7 +110,7 @@ does not resolve one on `b` alone.
 ## Linux, and where Dukovo differs
 
 Dukovo matches netavark's naming and order of interfaces, its default
-route metrics, the `routes` option, `--internal`'s lack of a default
+route metrics, static routes, `--internal`'s lack of a default
 route, `network connect` and `disconnect` of a running container, the
 route choice by longest prefix and then lowest metric, and aardvark-dns's
 answers by shared networks. It differs in these ways:
@@ -139,7 +143,7 @@ answers by shared networks. It differs in these ways:
 
 - `podman run --network a,b`, `podman network connect` and `disconnect`
   while the container runs, `--internal`, `-o mtu`, `-o metric`,
-  `-o routes` and Compose's several `networks:` for a service work;
+  `--route` and Compose's several `networks:` for a service work;
   `ip route`, `ip addr` and `/proc/net/dev` show each place.
 - A space's `places` lock comes before a segment's `members` lock, as
   before; routing copies what it needs under `places` and lets go before

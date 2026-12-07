@@ -127,10 +127,11 @@ of 3. It differs in these ways:
   it holds arithmetic only and never allocates, wakes or takes another
   lock. A throttle found in `charge` or `switch_grant` only
   sets bits; nothing is woken under the run queue's lock.
-- The boot case `containers-cpu` checks the quota, threads, burst, nested
-  caps, limits, idle and CPU time after exit; host tests of `Bandwidth`
-  check refills over 0, 1 and 1,000 periods, burst carry-over, debt, the
-  counters and the limits.
+- The boot case `containers-cpu` checks the quota, threads, burst, limits,
+  idle and CPU time after exit; host tests of `Bandwidth` check refills
+  over 0, 1 and 1,000 periods, burst carry-over, debt, the counters and the
+  limits. Caps on nested domains have no boot check yet, as Hull makes no
+  domain below a container's: `docs/deferred.md` has the row.
 - The row for a CPU quota of a resource domain, and the row for a domain
   that keeps the CPU time of its ended processes, are closed.
 - **Not yet:** real-time group budgets (`realtimeRuntime`,
