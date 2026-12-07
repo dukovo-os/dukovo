@@ -23,6 +23,10 @@ use std::process::Command;
 use crate::process::{self, step};
 use crate::{Ctx, Error, Result};
 
+/// The distribution whose default install boots the pinned kernel, as a
+/// result file names it (ADR 1001).
+pub const DISTRIBUTION: &str = "Ubuntu 26.04 LTS";
+
 /// The pinned kernel's release, as `uname -r` gives it.
 pub const RELEASE: &str = "7.0.0-48-generic";
 
@@ -56,8 +60,14 @@ pub struct Baseline {
     pub modules: PathBuf,
 }
 
+/// The pinned packages, each as its name and SHA-256, for a result file
+/// to name exactly which Linux it measured.
+pub(crate) fn packages() -> impl Iterator<Item = (&'static str, &'static str)> {
+    PACKAGES.iter().copied()
+}
+
 /// The file name of the package `name`.
-fn deb_name(name: &str) -> String {
+pub(crate) fn deb_name(name: &str) -> String {
     format!("{name}-{RELEASE}_{VERSION}_amd64.deb")
 }
 
