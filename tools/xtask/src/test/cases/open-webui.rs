@@ -7,18 +7,29 @@
 //! and a second disk holds the `.dkv` files `ob ports` packed for Ollama and
 //! Open WebUI, the tiny model of the `ollama` test with its Modelfile, and
 //! the script that makes the checks. Through elevate, Alice installs both
-//! for everyone and enables them: authd makes the accounts ollama and
+//! for everyone; a sampler of the machine's TCP and UDP sockets starts, and
+//! she enables the services: authd makes the accounts ollama and
 //! open-webui, and open-webui-server takes the port Spark holds. Until an
 //! administrator exists every request, the sign-in's among them, is a 503
 //! that says how to make one. `elevate open-webui-server admin`, given the
-//! password on its input, makes the administrator; the page then answers.
-//! The model `tiny` is made from the Modelfile. A sign-in through Open
-//! WebUI's API gives a token, and with it the model is listed and an answer
-//! of 16 tokens streams, as server-sent events that end with `[DONE]`.
-//! After a restart of the service the same token still works, as the
-//! secret key and the database are kept in the data folder. In all that
-//! time the service has opened no connection to an address but the
-//! machine's own. Stopped, its port refuses. The power button ends it.
+//! password on its input, leaves its request in the service's data folder,
+//! which the running service carries out; the page then answers, and no
+//! request or answer is left in the folder. The model `tiny` is made from
+//! the Modelfile. A sign-in through Open WebUI's API gives a token, and
+//! with it the model is listed and an answer of 16 tokens streams, as
+//! server-sent events that end with `[DONE]`. The answer is kept in a chat
+//! through the chat API, as the page keeps it when an answer ends, and read
+//! back: Open WebUI writes a streamed answer into a chat itself only for a
+//! page that holds a socket.io session, which curl cannot. After a restart
+//! of the service the same token still works and the chat is there, as the
+//! secret key and the database are kept in the data folder. Stopped, its
+//! port refuses. In all that time, by the sampler's record from before the
+//! service started, no socket had an end outside the machine's own
+//! addresses. The machine has no network card, so a connection out fails
+//! at once and leaves no socket; what the record would show is a
+//! connection or an attempt that got a socket with an outside end, in any
+//! state, TIME-WAIT's after a short one among them. The power button ends
+//! it.
 
 use super::super::*;
 
@@ -42,9 +53,32 @@ const SCRIPT: &str = "/volumes/vdb/open-webui.sh";
 /// root has 3 GiB, for the bundle's 600 MiB or so and its data.
 const ROOM_KIB: u64 = 2560 * 1024;
 
-/// What installing the bundle takes under emulation: it is copied and
-/// checked file by file, some 40,000 of them.
-const INSTALL_SECONDS: u64 = 1200;
+/// How long each wait of the test may take without KVM, in seconds,
+/// which together fit in the test's time, three times its line in
+/// test/times.txt (a unit test below checks). What the waits on the log
+/// take, from the boot to the sign-in, the root's growing, Ollama's
+/// install and the power button's stop, is counted as AROUND_SECONDS.
+/// Installing Open WebUI copies and checks some 40,000 files. Each first
+/// run of a bundle's command asks a question. The steps' own waits are
+/// shorter than theirs: Open WebUI's first start imports about 150
+/// modules while the first requests wait in the socket's queue, and the
+/// engine loads the model in a minute or two.
+const INSTALL_SECONDS: u64 = 600;
+const FIRST_RUN_SECONDS: u64 = 60;
+const AROUND_SECONDS: u64 = 180;
+
+/// The steps after the services are on, in order: each name, the checks
+/// it makes, and the seconds it may take. `watch`, which starts the
+/// sampler, runs before.
+const STEPS: &[(&str, usize, u64)] = &[
+    ("gate", 3, 270),
+    ("admin", 5, 150),
+    ("chat", 3, 300),
+    ("restart", 5, 300),
+    ("stop", 2, 60),
+    ("outbound", 3, 30),
+];
+const WATCH_SECONDS: u64 = 30;
 
 /// Dukovo's root on a copy of the test image with room after it, and the
 /// two bundles, with the model and the checks' script beside them.
@@ -60,7 +94,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "open-webui",
-    about: "Open WebUI, the catalog's chat interface for Ollama, runs on the bundle's own CPython 3.12 (ADRs 0934 to 0936): installed for everyone with Ollama on a root grown to 3 GiB and enabled, it runs as its own account on port 8080, which Spark holds; until an administrator exists every request is a 503 that says how to make one; open-webui-server admin, given the password on its input, makes the administrator; a sign-in through the API gives a token, with which the model made from a Modelfile is listed and an answer of 16 tokens streams as server-sent events; after a restart of the service the same token works; the service opened no connection to an address but the machine's own; stopped, its port refuses",
+    about: "Open WebUI, the catalog's chat interface for Ollama, runs on the bundle's own CPython 3.12 (ADRs 0934 to 0936): installed for everyone with Ollama on a root grown to 3 GiB and enabled, it runs as its own account on port 8080, which Spark holds; until an administrator exists every request is a 503 that says how to make one; open-webui-server admin, given the password on its input, has the running service make the administrator and leaves nothing in its data folder; a sign-in through the API gives a token, with which the model made from a Modelfile is listed, an answer of 16 tokens streams as server-sent events, and the answer is kept in a chat; after a restart of the service the same token works and the chat is there; stopped, its port refuses; from before the service started, no TCP or UDP socket had an end outside the machine",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -86,6 +120,7 @@ const STEPS_SCRIPT: &str = r#"# The steps of the open-webui test that the shell 
 # through elevate, which the test has unlocked in the pane.
 here=$(cd "$(dirname "$0")" && pwd)
 page=http://127.0.0.1:8080
+data=/shared/services/com.openwebui.open-webui/open-webui
 email=admin@example.com
 password=lantern-river-42
 held=0
@@ -103,26 +138,27 @@ check() {
 	fi
 }
 
-# The status of the answer to a request, curl's arguments being given.
+# The status of the answer to a request, curl's arguments being given: a
+# service that does not answer within 10 seconds gives 000.
 status() {
-	curl -s -o /dev/null -w '%{http_code}' "$@"
+	curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$@"
 }
 
-# Whether the page answers $1 to a request for /, within $2 seconds: the
-# service imports about 150 modules when it starts, which takes a while
-# under emulation.
+# Whether the page answers $1 to a request for / within $2 seconds: the
+# first requests wait in the socket's queue while the service imports
+# about 150 modules, which takes a while under emulation.
 answers() {
-	tries=0
+	end=$(($(date +%s) + $2))
 	until test "$(status "$page/")" = "$1"; do
-		tries=$((tries + 1))
-		[ "$tries" -lt "$2" ] || return 1
+		[ "$(date +%s)" -lt "$end" ] || return 1
 		sleep 1
 	done
 }
 
-# A request with the token of the sign-in.
+# A request with the token of the sign-in, for up to 30 seconds unless
+# the arguments say otherwise.
 with_token() {
-	curl -s -H "Authorization: Bearer $(cat /tmp/token)" "$@"
+	curl -s --max-time 30 -H "Authorization: Bearer $(cat /tmp/token)" "$@"
 }
 
 signin() {
@@ -133,67 +169,131 @@ signin() {
 		test "$(jq -r '.role' /tmp/signin.json)" = admin
 }
 
+# Whether the admin command left nothing in the data folder: its request
+# holds the password until the service takes it.
+cleaned() {
+	elevate ls -A "$data" >/tmp/data.list &&
+		! grep -q '^\.admin-' /tmp/data.list
+}
+
 listed() {
-	with_token --max-time 60 "$page/api/models" | jq -r '.data[].id' | grep -q '^tiny:latest$'
+	with_token "$page/api/models" | jq -r '.data[].id' | grep -q '^tiny:latest$'
 }
 
 # An answer of 16 tokens, streamed as server-sent events: a line for
-# each chunk, with the text in it, and the line that ends them.
+# each chunk, with the text in it, and the line that ends them. The text
+# is kept in /tmp/answer.
 streamed() {
-	with_token -N --max-time 600 "$page/api/chat/completions" \
+	with_token -N --max-time 210 "$page/api/chat/completions" \
 		-H 'Content-Type: application/json' -d \
 		'{"model":"tiny:latest","stream":true,"max_tokens":16,"temperature":0,"seed":1,"messages":[{"role":"user","content":"a"}]}' \
 		>/tmp/chat &&
 		test "$(grep -c '^data: {' /tmp/chat)" -gt 2 &&
-		test "$(tail -n 2 /tmp/chat | grep -c '^data: \[DONE\]')" = 1
+		test "$(tail -n 2 /tmp/chat | grep -c '^data: \[DONE\]')" = 1 &&
+		sed -n 's/^data: {/{/p' /tmp/chat | jq -j '.choices[0].delta.content // empty' >/tmp/answer
 }
 
-# The account the token is of, which the page's own check of a token
-# answers.
+# The answer kept in a new chat of the account's, as the page keeps it
+# when an answer ends: the question and the answer, in the chat's history.
+stored() {
+	jq -n --rawfile answer /tmp/answer '{chat: {title: "open-webui test", models: ["tiny:latest"],
+		history: {currentId: "answer", messages: {
+			question: {id: "question", parentId: null, childrenIds: ["answer"], role: "user", content: "a"},
+			answer: {id: "answer", parentId: "question", childrenIds: [], role: "assistant",
+				content: $answer, model: "tiny:latest", done: true}}},
+		messages: [{id: "question", role: "user", content: "a"},
+			{id: "answer", role: "assistant", content: $answer}]}}' >/tmp/new-chat.json &&
+		with_token "$page/api/v1/chats/new" -H 'Content-Type: application/json' \
+			-d @/tmp/new-chat.json | jq -r '.id' >/tmp/chat-id &&
+		kept
+}
+
+# Whether the chat holds the answer as it streamed.
+kept() {
+	with_token "$page/api/v1/chats/$(cat /tmp/chat-id)" |
+		jq -j '.chat.history.messages.answer.content' >/tmp/kept &&
+		test "$(cat /tmp/kept)" = "$(cat /tmp/answer)"
+}
+
 token_works() {
-	test "$(with_token --max-time 60 "$page/api/v1/auths/" | jq -r '.email')" = "$email"
+	test "$(with_token "$page/api/v1/auths/" | jq -r '.email')" = "$email"
 }
 
-# The TCP connections of the machine that are not to itself, one a line,
-# in any state but listening: a connection out of the machine would be
-# one of them, as would an attempt that is not answered.
+# Whether nothing answers on the page's port: curl's 7 is a connection
+# refused.
+refused() {
+	curl -s -o /dev/null --max-time 10 "$page/"
+	test $? = 7
+}
+
+# The machine's TCP and UDP sockets in every state, each second from
+# before the service starts, into /tmp/sockets.log: a connection that
+# came and went between two samples is in the next, ending (TIME-WAIT).
+sample() {
+	while :; do
+		echo "sample $(date +%s)"
+		ss -a -t -u -n -H || echo ss-failed
+		sleep 1
+	done
+}
+
+# The far ends of the sockets the sampler saw, with each one's protocol,
+# but the machine's own and those of sockets not connected: a connection
+# out of the machine, an attempt at one, or a UDP socket connected
+# outside, would be one of them.
 outside() {
-	ss -t -n -H | awk '{ print $5 }' |
-		grep -v -e '^127\.' -e '^\[::1\]' -e '^\[::ffff:127\.' -e '^$' || true
+	grep -v -e '^sample ' -e '^ss-failed' /tmp/sockets.log | awk '{ print $1, $6 }' |
+		grep -v -e ' 127\.' -e ' \[::1\]' -e ' \[::ffff:127\.' -e ':\*$' -e ' \*' -e ' $' |
+		sort -u || true
 }
 
 no_outside() {
-	test -z "$(outside)"
+	found=$(outside)
+	test -z "$found" || {
+		echo "$found"
+		return 1
+	}
 }
 
 case "$1" in
+watch)
+	sample >/tmp/sockets.log 2>&1 &
+	echo $! >/tmp/sampler
+	sleep 2
+	check sampling grep -q '^sample ' /tmp/sockets.log
+	;;
 gate)
-	check unavailable answers 503 300
-	check says_how sh -c "curl -s $page/ | grep -q 'open-webui-server admin'"
+	check unavailable answers 503 240
+	check says_how sh -c "curl -s --max-time 10 $page/ | grep -q 'open-webui-server admin'"
 	check signin_unavailable test "$(status -X POST "$page/api/v1/auths/signin" -H 'Content-Type: application/json' -d '{"email":"a@b.c","password":"x"}')" = 503
 	;;
 admin)
 	check made sh -c "printf '%s\n' '$password' | elevate open-webui-server admin --name Admin --email $email"
-	check serves answers 200 120
+	check cleaned cleaned
+	check serves answers 200 30
 	check create ollama create tiny -f "$here/Modelfile"
 	check signin signin
 	;;
 chat)
 	check listed listed
 	check streamed streamed
+	check stored stored
 	;;
 restart)
 	check restart elevate service open-webui restart
-	check serves answers 200 300
+	check serves answers 200 240
 	check same_token token_works
 	check signin_again signin
-	;;
-outbound)
-	check none no_outside
+	check kept kept
 	;;
 stop)
 	check stop elevate service open-webui stop
-	check refuses sh -c "! curl -s -o /dev/null $page/"
+	check refuses refused
+	;;
+outbound)
+	check sampled kill "$(cat /tmp/sampler)"
+	check samples test "$(grep -c '^sample ' /tmp/sockets.log)" -ge 30
+	check none no_outside
 	;;
 esac
 echo "$1 $held of $checked"
@@ -223,9 +323,8 @@ fn open_webui(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 3 GiB."])?;
     answer_prompt(vm, "$", "clear; elevate device resize max /system/settings")?;
     vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
-    // Both for everyone, through elevate, which the unlock above opened: their services
-    // wait to be enabled. Open WebUI's installs file by file, which takes
-    // a while under emulation.
+    // Both for everyone, through elevate, which the unlock above opened:
+    // their services wait to be enabled.
     answer_prompt(
         vm,
         "$",
@@ -249,6 +348,9 @@ fn open_webui(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "installed com.openwebui.open-webui 0.13.5, for everyone",
     ])?;
     vm.expect_anywhere("authd: made the account open-webui (")?;
+    // The sampler of the sockets starts before the services do.
+    run_step(vm, SCRIPT, "watch", 1, WATCH_SECONDS)?;
+    unlock(vm)?;
     answer_prompt(
         vm,
         "$",
@@ -258,23 +360,42 @@ fn open_webui(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // The commands of the catalog's bundles run with the access of whoever
     // runs them, and through elevate with root's: each first run asks, with
     // a warning, in her pane (ADR 0493).
-    run_answering_until(vm, "clear; ollama --version", "ollama version is 0.40.19", 120)?;
+    run_answering_until(
+        vm,
+        "clear; ollama --version",
+        "ollama version is 0.40.19",
+        FIRST_RUN_SECONDS,
+    )?;
     unlock(vm)?;
-    run_answering_until(vm, "clear; elevate open-webui-server --help", "serve", 120)?;
-    run_step(vm, SCRIPT, "gate", 3, 400)?;
-    unlock(vm)?;
-    // The administrator, and the model: the tiny model's creation is quick.
-    run_step(vm, SCRIPT, "admin", 4, 400)?;
-    unlock(vm)?;
-    // The engine loads the model under emulation in a minute or two.
-    run_step(vm, SCRIPT, "chat", 2, 600)?;
-    unlock(vm)?;
-    run_step(vm, SCRIPT, "restart", 4, 600)?;
-    run_step(vm, SCRIPT, "outbound", 1, 60)?;
-    unlock(vm)?;
-    run_step(vm, SCRIPT, "stop", 2, 120)?;
+    run_answering_until(vm, "clear; elevate open-webui-server --help", "serve", FIRST_RUN_SECONDS)?;
+    for &(name, checks, seconds) in STEPS {
+        // A long step may take elevate's unlock from the pane.
+        unlock(vm)?;
+        run_step(vm, SCRIPT, name, checks, seconds)?;
+    }
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
     vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_waits_fit_in_the_tests_time() {
+        let steps: u64 = STEPS.iter().map(|&(_, _, seconds)| seconds).sum();
+        let waits =
+            AROUND_SECONDS + INSTALL_SECONDS + WATCH_SECONDS + 2 * FIRST_RUN_SECONDS + steps;
+        let time = 3 * u64::from(case_seconds(&CASE));
+        assert!(waits <= time, "the waits take {waits} s, and test/times.txt gives {time} s");
+    }
+
+    #[test]
+    fn each_step_of_the_script_is_run() {
+        for (name, _, _) in STEPS.iter().chain([&("watch", 1, WATCH_SECONDS)]) {
+            assert!(STEPS_SCRIPT.contains(&format!("\n{name})\n")), "{name}");
+        }
+    }
 }

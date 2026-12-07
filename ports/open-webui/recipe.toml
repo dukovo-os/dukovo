@@ -759,10 +759,10 @@ commands = ["open-webui-server"]
 # - Spark holds port 8080, for IPv6 and IPv4 together, across restarts and
 #   updates, so that no browser is refused (ADR 0477); the server takes it
 #   as descriptor 3.
-# - It is ready once it listens, which is after Open WebUI has imported
-#   its modules: 120 seconds is more than a start is likely to take (15
-#   seconds on Linux). Until an administrator exists the page answers 503
-#   and says how to make one.
+# - It is ready once port 8080 listens, which the socket Spark holds does
+#   from the start, as Hollama's; the first requests wait in its queue
+#   while Open WebUI imports its modules (15 seconds on Linux). Until an
+#   administrator exists the page answers 503 and says how to make one.
 # - TERM finishes the requests in flight, an answer Ollama is streaming
 #   among them, for up to 15 seconds.
 # - The service names no certificate: the administrator adds one with

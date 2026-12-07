@@ -73,24 +73,49 @@ Ollama should do.
   (descriptor 3), after the launcher's own tests have run at build time.
   Until an administrator exists it serves only a 503 page that says to run
   `elevate open-webui-server admin`, and nothing else is reachable: no
-  sign-in, no first-visit sign-up. `admin` makes the administrator
-  through Open WebUI's own code from a name, an email and a password, the
-  password from standard input when that is not a terminal, and refuses
-  when one exists unless `--reset`, which sets the existing one's new
-  password.
+  sign-in, no first-visit sign-up. `admin` has the service make the
+  administrator from a name, an email and a password, the password from
+  standard input when that is not a terminal, and refuses when one exists
+  unless `--reset`, which sets the existing one's new password.
+- **Root never runs Open WebUI.** `admin` runs as root, through elevate,
+  and Open WebUI's code works in a folder the service's account controls:
+  at each import it empties the top of `static/` and copies files in,
+  following links, and it opens and migrates `webui.db`, wherever a link
+  there leads. Run as root, it would let the account have root delete or
+  write files anywhere, or change any SQLite database. So `admin` asks its
+  questions and leaves one request, `.admin-request`, in the data folder:
+  it opens the folder with `O_DIRECTORY|O_NOFOLLOW` and refuses it unless
+  it is a folder owned by the account whose name it has, makes the file
+  beneath that descriptor with `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600,
+  root's until written, then gives it to the account. The service looks
+  for it once a second while it runs, as its account, reads it, removes
+  it, and carries it out through Open WebUI's own models, with its own
+  environment: its `DATABASE_URL`, its `PASSWORD_HASH_ALGORITHM`, its
+  `ENABLE_PASSWORD_VALIDATION`, and no race with its first start's
+  migrations. Its answer is a file of the request's id, written and
+  renamed into place, which `admin` reads without following a link and
+  removes. `admin` waits up to 120 seconds for the service to take the
+  request, and 60 more for the answer once it is taken, and removes the
+  request when the wait runs out or it is stopped; a request that
+  outlives its command's wait is dropped by the service. The
+  password is in that file for the second or so before the service takes
+  it, never in an argument or a log line, and the file is not synced, so
+  it need not reach the disk at all.
 - **The service** `open-webui` runs as the account of that name,
   `start = "when-enabled"`, `restart = "on-failure"`, ready once it
-  listens on 8080, with 120 seconds for it, since Open WebUI imports about 150
-  modules at start, and TERM with 15 seconds. Spark holds port 8080 (ADR
-  0477). It needs `network.listen` 8080 and `network.outbound`, which is
-  required as Hollama's is, since reaching Ollama on 127.0.0.1 takes the
-  right to send (ADRs 0183 and 0184); nothing else is reached until the
-  administrator turns on web search or an outside API. A recipe cannot
-  name the certificate (a field of the manifest is deferred): the
-  administrator adds `certificates = ["this-machine"]` with `service edit`,
-  as for Hollama, and a renewed certificate reaches the service as
-  Spark's SIGHUP (ADR 0512), which the launcher answers by reading it
-  again, so that uvicorn's reading it only at start costs no restart.
+  listens on 8080, and TERM with 15 seconds. Spark holds port 8080 (ADR
+  0477), so the service is ready as soon as it starts, as Hollama is; the
+  first requests wait in the socket's queue while Open WebUI imports its
+  150 or so modules. It needs `network.listen` 8080 and
+  `network.outbound`, which is required as Hollama's is, since reaching
+  Ollama on 127.0.0.1 takes the right to send (ADRs 0183 and 0184);
+  nothing else is reached until the administrator turns on web search or
+  an outside API. A recipe cannot name the certificate (a field of the
+  manifest is deferred): the administrator adds
+  `certificates = ["this-machine"]` with `service edit`, as for Hollama,
+  and a renewed certificate reaches the service as Spark's SIGHUP (ADR
+  0512), which the launcher answers by reading it again, so that
+  uvicorn's reading it only at start costs no restart.
 
 - **The settings the launcher gives Open WebUI**, because a fresh install
   would otherwise write in its package folder or reach outside:
@@ -110,6 +135,9 @@ Ollama should do.
 
   What the administrator changes in Open WebUI's pages is kept in its
   database, as upstream keeps it; the environment only seeds a new one.
+  `TIKTOKEN_CACHE_DIR` is left out: the bundle carries no tiktoken
+  encodings, and Open WebUI's default splitter of documents, by
+  characters, needs none.
 - **The data folder holds** the database (SQLite), uploads, cache, the
   secret key and the writable copy of the static files, and the
   bundle's `[bundle.data]` has backups keep settings and data.
@@ -127,12 +155,20 @@ Ollama should do.
   for the paths that run the wheels job. `ob catalog sign` builds the
   other ports, then the wheels, then these.
 - **The boot test `open-webui`** installs both bundles on a root grown to
-  3 GiB, enables the services, and checks the 503 (the sign-in's too),
-  the administrator made from standard input, a sign-in through
+  3 GiB, starts a sampler of the machine's TCP and UDP sockets, enables
+  the services, and checks the 503 (the sign-in's too), the
+  administrator made from standard input by the running service with
+  nothing left in its data folder, a sign-in through
   `/api/v1/auths/signin`, the tiny model listed through `/api/models`, a
-  streamed completion through `/api/chat/completions`, the same token
-  after a restart of the service, and that no TCP connection leaves the
-  machine's own addresses.
+  streamed completion through `/api/chat/completions`, the answer kept
+  in a chat through `/api/v1/chats/new` (Open WebUI writes a streamed
+  answer into a chat itself only for a page that holds a socket.io
+  session), the same token and the chat after a restart of the service,
+  its port refused once it is stopped, and that no socket the sampler
+  saw, in any state, from before the service started, had an end
+  outside the machine's own addresses. The test machine has no network
+  card, so the sampler sees a connection or an attempt that got a
+  socket, not one that failed at once for want of a route.
 
 ## Consequences
 
@@ -142,7 +178,9 @@ Ollama should do.
   226 MB, most of it the page with Pyodide's packages and the Python
   packages.
 - The first start's time on Radix is a number only a run shows; the
-  service's 120 seconds are a guess, and the test allows 300.
+  test allows 240 seconds for the first answer.
+- An administrator is made only while the service runs: `admin` says so
+  when Spark says it does not run, and waits for one that is starting.
 - Updating Open WebUI means a new lock (ADR 0934, `update-lock.sh` for the
   npm lock), new pins for Pyodide's wheels, and compiled projects with
   recipes at the locked versions first.

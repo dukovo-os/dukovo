@@ -1326,26 +1326,28 @@ Open WebUI is a chat interface for the models Ollama runs on this
 machine, which anyone on the network opens in a browser, with an account
 of its own. It keeps the chats, prompts, model presets and folders on
 the machine, has users, groups and roles, and runs code in the browser.
-Install it beside Ollama, make its administrator and turn it on:
+Install it beside Ollama, turn it on and make its administrator:
 
 ```
 $ elevate bundle install --for-everyone com.openwebui.open-webui
-$ elevate open-webui-server admin --name Admin --email admin@example.com
 $ elevate service open-webui enable
+$ elevate open-webui-server admin --name Admin --email admin@example.com
 ```
 
 The command asks for the administrator's password, twice, or reads it
-from its input when that is not a terminal. Then open
-`http://server.local:8080/`, with the machine's name, and sign in with
-the email and the password. The models Ollama has are in the model list;
-pull more from the admin pages. Until an administrator exists the page
-answers 503 and says how to make one, so that nobody on the network can
-claim the first account; the same command with `--reset` sets a new
-password for the existing one.
+from its input when that is not a terminal, and has the service make
+the account, so the service must be on: it waits for the service for up
+to two minutes. Then open `http://server.local:8080/`, with the
+machine's name, and sign in with the email and the password. The models
+Ollama has are in the model list; pull more from the admin pages. Until
+an administrator exists the page answers 503 and says how to make one,
+so that nobody on the network can claim the first account; the same
+command with `--reset` sets a new password for the existing one.
 
-The first start takes a while, as Open WebUI loads about 150 modules:
-the service is ready after up to two minutes. The bundle is large, about
-600 MiB installed.
+Spark holds the service's port, so the service is ready at once, but
+the first start takes a while, as Open WebUI loads about 150 modules:
+the first requests wait in the port's queue until it answers. The
+bundle is large, about 600 MiB installed.
 
 ### Accounts and sign-ups
 
@@ -1373,11 +1375,11 @@ told to trust it; the [Certificates](certificates.md) chapter has that.
 
 A new installation reaches nothing but Ollama on `127.0.0.1`: its checks
 for new versions, its model lists of outside services and its downloads
-are off, and the machine's firewall needs only port 8080. Web search,
-image generation and OpenAI-compatible services work once the
-administrator turns them on in the admin pages and the service is
-allowed to reach the network (`network.outbound`, which the bundle asks
-for as optional).
+are off, and the machine's firewall needs only port 8080. The service
+may connect out (`network.outbound`, which the bundle requires, as
+reaching Ollama even on `127.0.0.1` takes it), so web search, image
+generation and OpenAI-compatible services work once the administrator
+turns them on in the admin pages.
 
 ### Limits
 

@@ -4,17 +4,22 @@
 """Tests of open_webui_server.py that run without Open WebUI, with the
 standard library alone, at each build of the bundle: the environment, the
 secret key, the socket Spark passes, the certificate, the 503 gate, the
-command line, the questions of the admin command and its steps, with a
+command line, the questions of the admin command, its request and the
+service's answer, and what the service does with a request, with a
 stand-in for Open WebUI's models."""
 
 import asyncio
 import base64
 import io
+import json
 import os
+import pwd
 import socket
 import stat
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 import unittest.mock
@@ -141,6 +146,33 @@ class SecretKeyTest(TemporaryFolder):
         with self.assertRaises(server.Refusal):
             server.secret_key(self.path)
 
+    def test_a_pipe_is_refused_without_waiting_on_it(self):
+        os.mkfifo(self.path, 0o600)
+        with self.assertRaisesRegex(server.Refusal, "is not a file"):
+            server.secret_key(self.path)
+
+    def test_a_key_another_start_made_meanwhile_is_taken(self):
+        read = server.read_secret_key
+
+        def racing(path):
+            # The other start makes its key as this one finds none.
+            if not self.path.exists():
+                server.create_private_file(self.path, "theirs\n")
+                return None
+            return read(path)
+
+        with unittest.mock.patch.object(server, "read_secret_key", racing):
+            self.assertEqual(server.secret_key(self.path), "theirs")
+        self.assertEqual(self.path.read_text(), "theirs\n")
+
+    def test_a_file_is_made_only_where_there_is_none(self):
+        self.assertTrue(server.create_private_file(self.path, "first\n"))
+        self.assertFalse(server.create_private_file(self.path, "second\n"))
+        self.assertEqual(self.path.read_text(), "first\n")
+        (self.folder / "link").symlink_to(self.folder / "target")
+        self.assertFalse(server.create_private_file(self.folder / "link", "third\n"))
+        self.assertFalse((self.folder / "target").exists())
+
     def write(self, text, mode=0o600):
         self.path.write_text(text)
         self.path.chmod(mode)
@@ -239,30 +271,31 @@ class CertificateTest(TemporaryFolder):
             server.load_certificate(directory, None)
 
 
-class Clock:
-    def __init__(self):
-        self.now = 100.0
-
-    def __call__(self):
-        return self.now
-
-
 class GateTest(unittest.TestCase):
     def setUp(self):
         self.administrator = False
         self.asked = 0
+        self.looked_for_requests = 0
+        self.failing = None
         self.served = []
-        self.clock = Clock()
-        self.gate = server.AdministratorGate(self.app, self.has_administrator, self.clock)
+        self.gate = server.AdministratorGate(self.app, self.has_administrator, self.answer_requests)
 
     async def app(self, scope, receive, send):
         self.served.append(scope["type"])
+        if scope["type"] == "lifespan":
+            # Open WebUI runs until it is stopped.
+            await asyncio.sleep(0.05)
 
     async def has_administrator(self):
         self.asked += 1
         if self.administrator is None:
             raise RuntimeError("no such table: user")
         return self.administrator
+
+    async def answer_requests(self):
+        self.looked_for_requests += 1
+        if self.looked_for_requests == self.failing:
+            raise OSError("Input/output error")
 
     def request(self, kind="http", method="GET", accept=b"*/*"):
         sent = []
@@ -277,6 +310,9 @@ class GateTest(unittest.TestCase):
         asyncio.run(self.gate(scope, receive, send))
         return sent
 
+    def look(self):
+        asyncio.run(self.gate.look())
+
     def test_without_an_administrator_every_request_is_a_503(self):
         start, body = self.request()
         self.assertEqual(start["status"], 503)
@@ -284,6 +320,8 @@ class GateTest(unittest.TestCase):
         self.assertIn((b"cache-control", b"no-store"), start["headers"])
         self.assertIn(server.ADMIN_COMMAND.encode(), body["body"])
         self.assertEqual(self.served, [])
+        # A request does not ask the database: the look once a second does.
+        self.assertEqual(self.asked, 0)
 
     def test_a_browser_is_given_a_page(self):
         start, body = self.request(accept=b"text/html,application/xhtml+xml")
@@ -299,46 +337,56 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.request(kind="websocket"), [{"type": "websocket.close", "code": 1013}])
         self.assertEqual(self.served, [])
 
-    def test_open_webui_starts_without_an_administrator(self):
-        self.request(kind="lifespan")
+    def test_open_webui_starts_and_the_look_runs_while_it_does(self):
+        self.failing = 2
+        with unittest.mock.patch.object(server, "LOOK_INTERVAL", 0.001), self.assertLogs(server.log):
+            self.request(kind="lifespan")
         self.assertEqual(self.served, ["lifespan"])
-        self.assertEqual(self.asked, 0)
-
-    def test_the_database_is_asked_once_a_second_at_most(self):
-        self.request()
-        self.clock.now += 0.5
-        self.request()
-        self.assertEqual(self.asked, 1)
-        self.clock.now += 0.6
-        self.request()
-        self.assertEqual(self.asked, 2)
+        # The first look is at once, and a failed one does not end the
+        # looking.
+        self.assertGreater(self.looked_for_requests, 2)
+        looked = self.looked_for_requests
+        time.sleep(0.01)
+        self.assertEqual(self.looked_for_requests, looked)
 
     def test_once_there_is_an_administrator_it_stays_open(self):
-        self.request()
+        self.look()
+        self.assertEqual(self.request()[0]["status"], 503)
         self.administrator = True
-        self.clock.now += 1
+        self.look()
         self.assertEqual(self.request(), [])
         self.request(kind="websocket")
         self.assertEqual(self.served, ["http", "websocket"])
-        self.assertEqual(self.asked, 2)
+        # Open, it asks the database no more, and still looks for requests.
+        self.look()
+        self.assertEqual((self.asked, self.looked_for_requests), (2, 3))
 
     def test_the_log_says_once_that_there_is_no_administrator(self):
         with self.assertLogs(server.log, "INFO") as logged:
-            self.request()
-            self.clock.now += 1
-            self.request()
+            self.look()
+            self.look()
             self.administrator = True
-            self.clock.now += 1
-            self.request()
+            self.look()
         self.assertEqual(len(logged.output), 2)
         self.assertIn(server.ADMIN_COMMAND, logged.output[0])
         self.assertIn("its page is open", logged.output[1])
 
+    def test_a_look_that_fails_is_logged(self):
+        self.failing = 1
+        with self.assertLogs(server.log, "WARNING") as logged:
+            self.look()
+        self.assertIn("Input/output error", logged.output[0])
+        self.assertEqual(self.asked, 1)
+
     def test_a_database_that_does_not_answer_keeps_it_closed(self):
         self.administrator = None
-        with self.assertLogs(server.log, "WARNING"):
-            start, _ = self.request()
+        with self.assertLogs(server.log, "WARNING") as logged:
+            self.look()
+            self.look()
+        start, _ = self.request()
         self.assertEqual(start["status"], 503)
+        # Said once while it holds.
+        self.assertEqual(len(logged.output), 1)
 
 
 class ArgumentsTest(unittest.TestCase):
@@ -378,7 +426,7 @@ class ArgumentsTest(unittest.TestCase):
 
     def test_a_missing_data_folder_is_said_plainly(self):
         with unittest.mock.patch("sys.stderr", io.StringIO()) as stderr:
-            status = server.main(["admin", "--data", "/nonexistent/open-webui"])
+            status = server.main(["admin", "--reset", "--data", "/nonexistent/open-webui"])
         self.assertEqual(status, 1)
         self.assertIn("is Open WebUI's bundle installed?", stderr.getvalue())
 
@@ -426,14 +474,26 @@ class QuestionsTest(unittest.TestCase):
         args = server.parse_arguments(["admin", "--email", "ada@example.com"])
         self.assertEqual(server.ask_identity(args, questions("")), ("Admin", "ada@example.com"))
 
+    def test_a_reset_asks_the_password_alone(self):
+        args = server.parse_arguments(["admin", "--reset"])
+        asked = questions("new\n")
+        request = server.ask_request(args, asked, clock=lambda: 1000.0)
+        self.assertEqual(
+            {key: request[key] for key in ("action", "name", "email", "password")},
+            {"action": "reset", "name": None, "email": None, "password": "new"},
+        )
+        self.assertRegex(request["id"], "^[0-9a-f]{32}$")
+        self.assertEqual(request["until"], 1000.0 + server.REQUEST_WAIT + server.ANSWER_WAIT)
+        self.assertEqual(server.parse_request(json.dumps(request).encode()), request)
+
 
 class FakeOpenWebUI:
-    """Open WebUI's models, as the admin command uses them."""
+    """Open WebUI's models, as the service uses them for the admin
+    command's requests."""
 
     def __init__(self, *users):
         self.users = list(users)
         self.passwords = {}
-        self.closed = False
 
     async def administrator(self):
         return next((user for user in self.users if user.role == "admin"), None)
@@ -458,25 +518,29 @@ class FakeOpenWebUI:
     async def set_password(self, user, password):
         self.passwords[user.email] = password
 
-    async def close(self):
-        self.closed = True
-
 
 def user(email, role="user"):
     return types.SimpleNamespace(name=email.split("@")[0], email=email, role=role)
 
 
-class AdminTest(unittest.TestCase):
-    def run_admin(self, argv, webui, answers="password\n"):
-        args = server.parse_arguments(["admin", *argv])
-        asked = questions(answers)
-        asyncio.run(server.administer(args, asked, webui))
-        self.assertTrue(webui.closed)
-        return asked.out.getvalue()
+def request(action="create", name="Ada", email="ada@example.com", password="password"):
+    return {
+        "id": "0" * 32,
+        "until": time.time() + 60,
+        "action": action,
+        "name": name,
+        "email": email,
+        "password": password,
+    }
+
+
+class CarryOutTest(unittest.TestCase):
+    def carry_out(self, webui, **fields):
+        return asyncio.run(server.carry_out(request(**fields), webui))
 
     def test_the_administrator_is_made(self):
         webui = FakeOpenWebUI(user("someone@example.com"))
-        said = self.run_admin(["--name", "Ada", "--email", "Ada@Example.com"], webui)
+        said = self.carry_out(webui)
         self.assertEqual(
             webui.users[-1], types.SimpleNamespace(name="Ada", email="ada@example.com", role="admin")
         )
@@ -486,66 +550,329 @@ class AdminTest(unittest.TestCase):
     def test_a_second_administrator_is_refused(self):
         webui = FakeOpenWebUI(user("ada@example.com", "admin"))
         with self.assertRaisesRegex(server.Refusal, "has an administrator, ada@example.com; .* --reset"):
-            self.run_admin(["--email", "bob@example.com"], webui)
-        self.assertTrue(webui.closed)
+            self.carry_out(webui, email="bob@example.com")
         self.assertEqual(webui.passwords, {})
 
     def test_a_wrong_or_taken_email_is_refused(self):
         with self.assertRaisesRegex(server.Refusal, "not an email address"):
-            self.run_admin(["--email", "ada"], FakeOpenWebUI())
+            self.carry_out(FakeOpenWebUI(), email="ada")
         with self.assertRaisesRegex(server.Refusal, "already an account's"):
-            self.run_admin(["--email", "bob@example.com"], FakeOpenWebUI(user("bob@example.com")))
+            self.carry_out(FakeOpenWebUI(user("bob@example.com")), email="bob@example.com")
 
     def test_the_hashs_limit_is_upstreams(self):
         with self.assertRaisesRegex(server.Refusal, "too long"):
-            self.run_admin(["--email", "ada@example.com"], FakeOpenWebUI(), answers="x" * 73 + "\n")
+            self.carry_out(FakeOpenWebUI(), password="x" * 73)
 
     def test_reset_sets_the_administrators_password(self):
         webui = FakeOpenWebUI(user("ada@example.com", "admin"))
-        said = self.run_admin(["--reset"], webui, answers="new\n")
+        said = self.carry_out(webui, action="reset", name=None, email=None, password="new")
         self.assertEqual(webui.passwords, {"ada@example.com": "new"})
         self.assertIn("sessions are signed out", said)
 
     def test_reset_of_an_email_that_is_no_administrators_is_refused(self):
         webui = FakeOpenWebUI(user("ada@example.com", "admin"), user("bob@example.com"))
         with self.assertRaisesRegex(server.Refusal, "bob@example.com is not the email of an administrator"):
-            self.run_admin(["--reset", "--email", "Bob@example.com"], webui)
-        self.run_admin(["--reset", "--email", "ADA@example.com"], webui)
+            self.carry_out(webui, action="reset", name=None, email="bob@example.com")
+        self.carry_out(webui, action="reset", name=None, email="ada@example.com")
         self.assertEqual(list(webui.passwords), ["ada@example.com"])
 
     def test_reset_without_an_administrator_is_refused(self):
         with self.assertRaisesRegex(server.Refusal, "no administrator yet"):
-            self.run_admin(["--reset"], FakeOpenWebUI(user("bob@example.com")))
+            self.carry_out(FakeOpenWebUI(user("bob@example.com")), action="reset", name=None, email=None)
 
 
-class GiveBackTest(TemporaryFolder):
+class RequestTest(TemporaryFolder):
+    """The admin command's request and the service's answer, each side
+    through the data folder as it opens it."""
+
     def setUp(self):
         super().setUp()
-        (self.folder / "uploads").mkdir()
-        (self.folder / "uploads" / "file").write_text("x")
-        (self.folder / "webui.db").write_text("x")
-        (self.folder / "link").symlink_to("webui.db")
-        self.changed = []
+        self.data = self.folder / "open-webui"
+        self.data.mkdir(mode=0o700)
+        self.account = os.geteuid()
+        self.carried_out = []
+        self.said = []
 
-    def chown(self, path, owner, group):
-        self.changed.append((os.path.relpath(path, self.folder), owner, group))
+    def open(self, path=None, account=None):
+        folder = server.DataFolder(path or self.data, self.account if account is None else account)
+        self.addCleanup(lambda: folder.close() if folder.descriptor is not None else None)
+        return folder
 
-    def test_what_this_process_made_goes_to_the_folders_owner(self):
-        uid = os.geteuid()
-        server.give_back(self.folder, 1234, 5678, uid, chown=self.chown)
+    def service(self, carry_out=None, clock=time.time):
+        descriptor = os.open(self.data, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, descriptor)
+        return server.AdminRequests(descriptor, carry_out or self.carry_out, clock)
+
+    async def carry_out(self, request):
+        self.carried_out.append(request)
+        if request["action"] == "reset":
+            raise server.Refusal("Open WebUI has no administrator yet")
+        return "made"
+
+    def names(self):
+        return sorted(os.listdir(self.data))
+
+    def test_the_request_is_one_file_of_the_services_account(self):
+        folder = self.open()
+        folder.ask(request())
+        made = os.stat(self.data / server.REQUEST_FILE)
+        self.assertEqual(stat.S_IMODE(made.st_mode), 0o600)
+        self.assertEqual((made.st_uid, made.st_gid), (self.account, self.data.stat().st_gid))
         self.assertEqual(
-            sorted(self.changed),
-            [
-                ("link", 1234, 5678),
-                ("uploads", 1234, 5678),
-                ("uploads/file", 1234, 5678),
-                ("webui.db", 1234, 5678),
-            ],
+            json.loads((self.data / server.REQUEST_FILE).read_text()),
+            request() | {"until": unittest.mock.ANY},
         )
 
-    def test_the_owners_own_run_changes_nothing(self):
-        server.give_back(self.folder, os.geteuid(), 0, os.geteuid(), chown=self.chown)
-        self.assertEqual(self.changed, [])
+    def test_a_request_is_made_only_where_there_is_none(self):
+        self.open().ask(request())
+        with self.assertRaisesRegex(server.Refusal, "another admin command waits"):
+            self.open().ask(request())
+
+    def test_a_link_in_place_of_the_request_is_not_followed(self):
+        target = self.folder / "target"
+        (self.data / server.REQUEST_FILE).symlink_to(target)
+        with self.assertRaisesRegex(server.Refusal, "another admin command waits"):
+            self.open().ask(request())
+        self.assertFalse(target.exists())
+
+    def test_a_link_to_a_folder_is_refused(self):
+        link = self.folder / "link"
+        link.symlink_to(self.data)
+        with self.assertRaisesRegex(server.Refusal, "is not a folder, but a link"):
+            self.open(link)
+        (self.folder / "file").write_text("")
+        with self.assertRaisesRegex(server.Refusal, "is not a folder"):
+            self.open(self.folder / "file")
+        with self.assertRaisesRegex(server.Refusal, "is Open WebUI's bundle installed"):
+            self.open(self.folder / "missing")
+
+    def test_a_folder_of_another_account_is_refused(self):
+        with self.assertRaisesRegex(server.Refusal, f"its owner is the account numbered {self.account}"):
+            self.open(account=self.account + 1)
+        self.assertEqual(self.names(), [])
+
+    def test_the_account_is_the_one_the_folder_is_named_after(self):
+        try:
+            name = pwd.getpwuid(self.account).pw_name
+        except KeyError:
+            self.skipTest("this account has no name")
+        self.assertEqual(server.account_of(Path("/shared/services/x") / name), self.account)
+        with self.assertRaisesRegex(server.Refusal, "no account no-such-account-here"):
+            server.account_of(Path("/shared/services/x/no-such-account-here"))
+
+    def test_the_service_carries_the_request_out_and_answers(self):
+        folder = self.open()
+        folder.ask(request(password="secret password"))
+        with self.assertLogs(server.log, "INFO") as logged:
+            asyncio.run(self.service().answer())
+        self.assertEqual(
+            self.carried_out, [request(password="secret password") | {"until": unittest.mock.ANY}]
+        )
+        self.assertNotIn("secret password", "".join(logged.output))
+        self.assertEqual(self.names(), [server.ANSWER_PREFIX + "0" * 32])
+        self.assertEqual(folder.wait_for_answer(self.said.append), (True, "made"))
+        folder.close()
+        self.assertEqual(self.names(), [])
+        self.assertEqual(self.said, [])
+
+    def test_a_refusal_is_the_answer(self):
+        folder = self.open()
+        folder.ask(request(action="reset", name=None, email=None))
+        with self.assertLogs(server.log, "WARNING"):
+            asyncio.run(self.service().answer())
+        self.assertEqual(
+            folder.wait_for_answer(self.said.append), (False, "Open WebUI has no administrator yet")
+        )
+
+    def test_open_webuis_failure_is_the_answer_without_its_values(self):
+        async def failing(request):
+            raise RuntimeError("UNIQUE constraint failed: auth.email\n[parameters: ('$2b$12$hash',)]")
+
+        folder = self.open()
+        folder.ask(request())
+        with self.assertLogs(server.log, "WARNING") as logged:
+            asyncio.run(self.service(failing).answer())
+        done, said = folder.wait_for_answer(self.said.append)
+        self.assertFalse(done)
+        self.assertIn("UNIQUE constraint failed", said)
+        self.assertNotIn("hash", said + "".join(logged.output))
+
+    def test_with_no_request_the_service_does_nothing(self):
+        asyncio.run(self.service().answer())
+        self.assertEqual((self.carried_out, self.names()), ([], []))
+
+    def test_a_request_that_does_not_read_is_removed(self):
+        later = self.service(clock=lambda: time.time() + server.UNREAD_WAIT)
+        for text in ["", "{", "[]", json.dumps(request() | {"id": "../x"}), json.dumps(request(name=None))]:
+            (self.data / server.REQUEST_FILE).write_text(text)
+            with self.subTest(text=text), self.assertLogs(server.log, "WARNING"):
+                asyncio.run(later.answer())
+            self.assertEqual((self.carried_out, self.names()), ([], []))
+
+    def test_a_request_being_written_is_left_until_it_reads(self):
+        (self.data / server.REQUEST_FILE).write_text('{"id": ')
+        asyncio.run(self.service().answer())
+        self.assertEqual((self.carried_out, self.names()), ([], [server.REQUEST_FILE]))
+        (self.data / server.REQUEST_FILE).write_text(json.dumps(request()))
+        asyncio.run(self.service().answer())
+        self.assertEqual(len(self.carried_out), 1)
+
+    def test_a_request_no_command_waits_for_is_removed(self):
+        self.open().ask(request())
+        with self.assertLogs(server.log, "WARNING") as logged:
+            asyncio.run(self.service(clock=lambda: time.time() + 3600).answer())
+        self.assertIn("no longer waits", logged.output[0])
+        self.assertEqual((self.carried_out, self.names()), ([], []))
+
+    def test_a_link_in_place_of_the_request_is_removed_unread(self):
+        target = self.folder / "target"
+        target.write_text(json.dumps(request()))
+        (self.data / server.REQUEST_FILE).symlink_to(target)
+        with self.assertLogs(server.log, "WARNING"):
+            asyncio.run(self.service().answer())
+        self.assertEqual((self.carried_out, self.names()), ([], []))
+        self.assertTrue(target.exists())
+
+    def test_a_request_withdrawn_as_it_is_read_is_not_carried_out(self):
+        folder = self.open()
+        folder.ask(request())
+        unlink = os.unlink
+
+        def withdrawn_first(path, *, dir_fd=None):
+            # The admin command's, as its wait ran out, then the service's.
+            unlink(path, dir_fd=dir_fd)
+            unlink(path, dir_fd=dir_fd)
+
+        with unittest.mock.patch.object(server.os, "unlink", withdrawn_first):
+            asyncio.run(self.service().answer())
+        self.assertEqual((self.carried_out, self.names()), ([], []))
+
+    def test_a_service_that_does_not_take_it_leaves_nothing(self):
+        clock = Clock()
+        folder = self.open()
+        folder.ask(request())
+        with self.assertRaisesRegex(server.Refusal, "did not take the request .* nothing was changed"):
+            folder.wait_for_answer(self.said.append, clock=clock, sleep=clock.sleep)
+        self.assertEqual(self.names(), [])
+        self.assertEqual(clock.now, server.REQUEST_WAIT)
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("Waiting for the service open-webui", self.said[0])
+
+    def test_a_request_taken_as_the_wait_ends_gets_more_time(self):
+        clock = Clock()
+        folder = self.open()
+        folder.ask(request())
+        service = self.service()
+
+        def sleep(seconds):
+            clock.sleep(seconds)
+            if clock.now == server.REQUEST_WAIT - 1:
+                service.take()
+            elif clock.now == server.REQUEST_WAIT + 30:
+                service.reply("0" * 32, True, "made")
+
+        self.assertEqual(folder.wait_for_answer(self.said.append, clock=clock, sleep=sleep), (True, "made"))
+
+    def test_a_request_taken_and_never_answered_is_said(self):
+        clock = Clock()
+        folder = self.open()
+        folder.ask(request())
+        self.service().take()
+        with self.assertRaisesRegex(server.Refusal, "took the request but did not answer"):
+            folder.wait_for_answer(self.said.append, clock=clock, sleep=clock.sleep)
+        self.assertEqual(clock.now, server.REQUEST_WAIT + server.ANSWER_WAIT)
+
+    def test_a_stop_while_it_waits_removes_the_request(self):
+        folder = self.open()
+        folder.ask(request())
+
+        def interrupted(seconds):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            folder.wait_for_answer(self.said.append, sleep=interrupted)
+        folder.close()
+        self.assertEqual(self.names(), [])
+
+    def test_another_commands_request_is_not_withdrawn(self):
+        folder = self.open()
+        folder.ask(request())
+        self.service().take()
+        self.open().ask(request() | {"id": "1" * 32})
+        folder.close()
+        self.assertEqual(self.names(), [server.REQUEST_FILE])
+
+    def test_an_answer_that_does_not_read_is_refused(self):
+        folder = self.open()
+        folder.ask(request())
+        (self.data / (server.ANSWER_PREFIX + "0" * 32)).write_text("{")
+        with self.assertRaisesRegex(server.Refusal, "answer does not read"):
+            folder.wait_for_answer(self.said.append)
+
+
+class Clock:
+    """A clock that each sleep moves on by a second, for the admin
+    command's wait."""
+
+    def __init__(self):
+        self.now = 0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += 1
+
+
+class AdminCommandTest(TemporaryFolder):
+    """The admin command from its command line to the answer, with the
+    service in a thread of its own."""
+
+    def setUp(self):
+        super().setUp()
+        try:
+            self.data = self.folder / pwd.getpwuid(os.geteuid()).pw_name
+        except KeyError:
+            self.skipTest("this account has no name")
+        self.data.mkdir()
+        self.carried_out = []
+
+    def serve(self, stop):
+        async def carry_out(request):
+            self.carried_out.append(request)
+            return f"{request['name']} ({request['email']}) is Open WebUI's administrator"
+
+        async def run():
+            descriptor = os.open(self.data, os.O_RDONLY | os.O_DIRECTORY)
+            requests = server.AdminRequests(descriptor, carry_out)
+            try:
+                while not stop.is_set():
+                    await requests.answer()
+                    await asyncio.sleep(0.01)
+            finally:
+                os.close(descriptor)
+
+        asyncio.run(run())
+
+    def test_the_command_asks_and_the_service_answers(self):
+        stop = threading.Event()
+        service = threading.Thread(target=self.serve, args=(stop,))
+        service.start()
+        self.addCleanup(service.join)
+        self.addCleanup(stop.set)
+        stdin = io.StringIO("password\n")
+        with (
+            unittest.mock.patch("sys.stdin", stdin),
+            unittest.mock.patch("sys.stderr", io.StringIO()) as stderr,
+            unittest.mock.patch.object(server, "POLL_INTERVAL", 0.01),
+            self.assertLogs(server.log, "INFO"),
+            unittest.mock.patch.object(server.signal, "signal"),
+        ):
+            status = server.main(["admin", "--email", "Ada@Example.com", "--data", str(self.data)])
+        self.assertEqual(status, 0, stderr.getvalue())
+        self.assertIn("Admin (ada@example.com) is Open WebUI's administrator", stderr.getvalue())
+        self.assertEqual(self.carried_out[0]["password"], "password")
+        self.assertEqual(os.listdir(self.data), [])
 
 
 if __name__ == "__main__":
