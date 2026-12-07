@@ -3029,11 +3029,13 @@ _recipe.toml_
 	projects of the same version (*replace*, as _psycopg-binary =
 	"psycopg-c"_), the projects it does without (*leave-out*, each with a
 	comment above it that says why), and *interpreter = true* when the
-	bundle carries the line's interpreter and standard library, which
-	the port then *depends* on (ADR 0932); and its *[python-licenses]*:
-	the license of a distribution whose metadata names none that *ob*
-	can read, by the project's normalized name, each with a comment
-	above it that says where the license is stated;
+	bundle carries the line's interpreter and standard library (the port
+	*depends* on the python port of the line, which is named
+	_python_ and the line, as _python3.12_; ADR 0932); and its
+	*[python-licenses]*: the license of a distribution whose metadata
+	names none that *ob* can read, by the project's normalized name, each
+	with a comment above it that says where the license is stated; an
+	entry for a distribution whose metadata states a license is an error;
 	the ports it *depends* on; whether it belongs to the
 	*toolchain*, so that what it installs is only used to build and
 	never reaches an image; the files of the sysroot it puts in the boot
@@ -3170,9 +3172,14 @@ have, or whose license is not known, fails the bundle. For a port with
 the license its *License-Expression*, else its *License* where that is
 an SPDX expression or a name *ob* knows, else its one license
 classifier gives, or else *[python-licenses]* states (a wheel of Dukovo's
-whose metadata names none has the license of its recipe in _wheels/_),
-and the files of its _.dist-info_ folder that hold licenses or notices;
-a distribution whose license is none of these fails the bundle. It then signs the folder and packs it into
+whose metadata names none has the license of its recipe in _wheels/_;
+the classifiers that do not say which license, as _Apache Software
+License_, name none), with the package URL of PyPI that advisories name it
+by, and the files of its _.dist-info_ folder that hold licenses or
+notices; a distribution whose license is none of these fails the bundle.
+The ports a wheel of Dukovo's links statically (*links* in its recipe) are
+components too, with the compiler-rt builtins, as for a bundle's
+*links*. It then signs the folder and packs it into
 _out/bundles/ID-VERSION.dkv_ with the code *bundle*(1) packs with. The
 key is the file *OB_BUNDLE_KEY* names, or the build's own,
 _out/bundles/build.key_, made the first time; Dukovo trusts neither, and
@@ -3461,7 +3468,11 @@ the python ports and before this port. *ob*
 - takes the wheel of each project that has a recipe in _wheels/_ from
   _out/wheels/LINE_, at the version the lock pins, as the project named by
   *replace* when it names one; another version, or a recipe whose wheel is
-  not built, is an error;
+  not built, is an error, and so is a wheel whose bytes are not the
+  SHA-256 that _wheels.json_ records or that the lock does not pin, as the
+  wheel's own hash or the source distribution's it was built from (the
+  error says how to make the lock again; a *replace*d project is not
+  checked against the lock, which pins another project's files);
 - takes the wheel of every other project from PyPI, once, into
   _target/ports/sources/pypi_ (CI keeps it with the other sources): the
   file of the pinned version that is of Python alone (_py3-none-any_,
@@ -3472,16 +3483,20 @@ the python ports and before this port. *ob*
   before it installs anything;
 - installs the wheels with the pip of the line's build environment
   (_out/wheels/env/LINE_), offline, from the wheels alone and each checked
-  against its SHA-256 (*--no-deps --no-index --require-hashes
-  --only-binary=:all:*, for the platform of Dukovo and the line);
+  against its SHA-256 (*-I --isolated --no-deps --no-index
+  --require-hashes --only-binary=:all:*, for the platform of Dukovo and
+  the line, with no *PIP_* variable of the caller's);
 - with *interpreter = true*, copies _bin/python3_ and the standard library
   of the line from the python port's bundle, without its test suite and its
   own _site-packages_ (the port must *depend* on that python port).
 
 *build.sh* then runs with *PORT_PYTHON*, the environment's Python, and
 *PORT_SITE_PACKAGES*, and may add to the site-packages. Afterwards *ob*
-removes the programs and headers *pip* wrote beside the library, whose
-first lines name the build machine's Python; checks every ELF file in the
+removes the programs, headers and other files of a wheel's *data* scheme
+that *pip* wrote beside the library (the first lines of programs name the
+build machine's Python), with their lines of _RECORD_, and each
+_direct_url.json_, which names the checkout a wheel was installed from;
+checks every ELF file in the
 site-packages as *ob wheels check* checks a wheel, each as the file of its
 distribution (a compiled file that no _RECORD_ lists, or in a wheel of
 Python alone, is refused); compiles the library's files with
@@ -3489,7 +3504,9 @@ Python alone, is refused); compiles the library's files with
 are the same on every run, for the path they have once the bundle is
 installed; and lists the distributions and their licenses for the
 bundle's SBOM (see *PORTS*). A port is built again when a wheel of
-Dukovo's it holds is not the one in _out/wheels_.
+Dukovo's it holds is not the one in _out/wheels_, and when the build
+requirements of the line, the recipes in _wheels/_ or the policy and its
+check change.
 
 # ENVIRONMENT
 

@@ -39,9 +39,6 @@ mod lock;
 mod metadata;
 mod pypi;
 
-pub use lock::normalize;
-pub use pypi::PROJECT_PAGE;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -68,6 +65,40 @@ pub const CODE: &[(&str, &str)] = &[
     ("pypi", include_str!("python_packages/pypi.rs")),
     ("markers", MARKERS),
 ];
+
+/// What the packages of a bundle depend on besides the lock and the wheels
+/// themselves, which a port with `[python]` counts in its stamp: the code
+/// above, the policy and the code that checks the compiled files by it, the
+/// release the platform tag names, the line's build requirements (the pip
+/// that installs, and the `packaging` that evaluates the markers), and which
+/// projects have a recipe in `wheels/`, as that decides where each comes
+/// from. Both `ob ports` and `ob ports stamps` take it from here.
+///
+/// # Errors
+///
+/// If the build requirements or `wheels/` cannot be read.
+pub fn hash_inputs(ctx: &Ctx, spec: &Python, hasher: &mut impl std::hash::Hasher) -> Result<()> {
+    use std::hash::Hash as _;
+    CODE.hash(hasher);
+    wheels::check::DUKOVO_1_0.hash(hasher);
+    include_bytes!("wheels/check.rs").hash(hasher);
+    wheels::RELEASE.hash(hasher);
+    let folder = ctx.root.join("wheels");
+    let requirements = folder.join(format!("build-requirements-{}.txt", spec.line));
+    std::fs::read(&requirements)
+        .context(|| format!("reading {}", requirements.display()))?
+        .hash(hasher);
+    let mut recipes = Vec::new();
+    for entry in std::fs::read_dir(&folder).context(|| format!("reading {}", folder.display()))? {
+        let path = entry.context(|| format!("reading {}", folder.display()))?.path();
+        if path.join("recipe.toml").is_file() {
+            recipes.push(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        }
+    }
+    recipes.sort();
+    recipes.hash(hasher);
+    Ok(())
+}
 
 /// What Radix is to a marker (PEP 508), as the python port reports it:
 /// `sys.platform` is `radix` (ADR 0495), `platform.system()` is the kernel's
@@ -124,6 +155,7 @@ pub fn recipe_problem(
     python: Option<&Python>,
     licenses: &BTreeMap<String, String>,
     is_bundle: bool,
+    depends: &[String],
 ) -> Option<String> {
     let Some(python) = python else {
         return licenses
@@ -137,6 +169,13 @@ pub fn recipe_problem(
     let minor = python.line.strip_prefix("3.").unwrap_or_default();
     if minor.is_empty() || !minor.bytes().all(|b| b.is_ascii_digit()) {
         return Some(format!("[python] line `{}` is not a line of Python 3, as 3.12", python.line));
+    }
+    // The build Python and its stamp are the python port's: without the
+    // dependency, the packages are installed by a Python that is not built
+    // yet or not rebuilt when the port changes.
+    let port = format!("python{}", python.line);
+    if !depends.contains(&port) {
+        return Some(format!("[python] needs the port {port}, which its depends does not name"));
     }
     let names = python
         .replace
@@ -189,6 +228,10 @@ struct Chosen {
     /// The license of a wheel of Dukovo's, as its recipe states it; empty
     /// for a wheel from PyPI, whose metadata is all there is.
     license: String,
+    /// The ports whose static libraries a wheel of Dukovo's links, which
+    /// its bundle's license manifest lists (`wheels.spdx` says STATIC_LINK).
+    #[serde(default)]
+    links: Vec<String>,
 }
 
 /// A project chosen, with the wheel that is installed.
@@ -289,7 +332,12 @@ fn resolve(
                 built.iter().filter(|wheel| wheel.entry.project == *project).collect();
             let found = wheels.iter().find(|wheel| wheel.entry.version == requirement.version);
             match (found, wheels.is_empty()) {
-                (Some(wheel), _) => picked.push(dukovo_wheel(project, wheel)),
+                (Some(wheel), _) => {
+                    match dukovo_wheel(project, requirement, project != &requirement.name, wheel) {
+                        Ok(pick) => picked.push(pick),
+                        Err(why) => problems.push(format!("{what}: {why}")),
+                    }
+                }
                 (None, true) => problems.push(format!(
                     "{what}: wheels/{project} is not built for this line; run `./ob wheels`"
                 )),
@@ -330,6 +378,7 @@ fn resolve(
                         ),
                         download_sha256: sha256,
                         license: String::new(),
+                        links: Vec::new(),
                     },
                     file: pypi::file_name(&path),
                     bytes,
@@ -339,6 +388,11 @@ fn resolve(
                 pypi::Choice::Compiled => {
                     format!("{what}: compiled, and wheels/ has no recipe for it")
                 }
+                pypi::Choice::LaterLine => format!(
+                    "{what}: the lock pins a wheel of Python alone for a later line than {}, \
+                     and none for this one",
+                    spec.line
+                ),
                 pypi::Choice::SdistOnly => format!(
                     "{what}: of Python alone, but PyPI has only its source distribution, \
                      which ob does not build"
@@ -350,23 +404,52 @@ fn resolve(
     Ok((picked, problems))
 }
 
-/// A project of `out/wheels` as one chosen for the bundle.
-fn dukovo_wheel(project: &str, wheel: &Built) -> Picked {
+/// A project of `out/wheels` as one chosen for the bundle, once its bytes
+/// are the file `wheels.json` records and the lock pins what it was built
+/// from. The lock holds PyPI's hashes, so it pins the wheel by the SHA-256
+/// of the wheel itself (a lock written for Dukovo) or of the source
+/// distribution `ob wheels` built it from (upstream's lock); a project the
+/// recipe `replace`s is another project's files than the lock pins, and
+/// only the first check applies.
+fn dukovo_wheel(
+    project: &str,
+    requirement: &Requirement,
+    replaced: bool,
+    wheel: &Built,
+) -> std::result::Result<Picked, String> {
     let entry = &wheel.entry;
-    Picked {
+    let sha256 = pypi::sha256_hex(&wheel.bytes);
+    if sha256 != entry.sha256 {
+        return Err(format!(
+            "out/wheels/{} has SHA-256 {sha256}, and wheels.json records {}; run `./ob wheels`",
+            entry.file, entry.sha256
+        ));
+    }
+    let pinned = |hash: &String| *hash == sha256 || *hash == entry.sdist_sha256;
+    if !replaced && !requirement.hashes.iter().any(pinned) {
+        return Err(format!(
+            "the lock pins none of the hashes of wheels/{project}'s wheel ({sha256}) or of the \
+             source distribution it was built from ({}); regenerate the lock's hashes for \
+             {project} {} (the port's update-lock.sh, or `uv pip compile --universal \
+             --generate-hashes`) or fix the sdist in wheels/{project}/recipe.toml",
+            entry.sdist_sha256, requirement.version
+        ));
+    }
+    Ok(Picked {
         chosen: Chosen {
             name: project.to_string(),
             version: entry.version.clone(),
-            sha256: pypi::sha256_hex(&wheel.bytes),
+            sha256,
             dukovo: true,
             abi3: entry.abi3,
             download: entry.sdist.clone(),
             download_sha256: entry.sdist_sha256.clone(),
             license: entry.license.clone(),
+            links: entry.links.clone(),
         },
         file: entry.file.clone(),
         bytes: wheel.bytes.clone(),
-    }
+    })
 }
 
 /// The lock of the port `recipe`: its file in the port's directory, else in
@@ -413,7 +496,8 @@ fn pip_install(
     let list = work.join("requirements.txt");
     ports::write_file(&list, &requirements)?;
     let mut cmd = Command::new(python);
-    cmd.args(["-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--quiet"])
+    cmd.args(["-I", "-m", "pip", "install", "--isolated", "--disable-pip-version-check"])
+        .args(["--no-input", "--quiet", "--root-user-action", "ignore"])
         .args(["--no-cache-dir", "--no-compile", "--no-deps", "--no-index", "--require-hashes"])
         .args(["--only-binary=:all:", "--implementation", "cp", "--platform", platform])
         .args(["--python-version", line, "--abi", &format!("cp{}", line.replace('.', ""))])
@@ -423,10 +507,15 @@ fn pip_install(
         .arg(target)
         .arg("-r")
         .arg(&list)
-        // The build machine's pip settings must not reach this install.
-        .env("PIP_CONFIG_FILE", "/dev/null")
-        .env("PIP_ROOT_USER_ACTION", "ignore")
         .env_remove("PYTHONPATH");
+    // The build machine's pip settings must not reach this install: no
+    // configuration file (`--isolated`), and no `PIP_*` variable of the
+    // caller's, which pip reads as options.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("PIP_") {
+            cmd.env_remove(name);
+        }
+    }
     process::run(ctx, &mut cmd)
 }
 
@@ -435,11 +524,22 @@ fn pip_install(
 fn dukovo_wheels(ctx: &Ctx, line: &str) -> Result<(BTreeSet<String>, Vec<Built>)> {
     let recipes: BTreeSet<String> =
         wheels::recipes(ctx)?.into_iter().map(|(recipe, _)| recipe.name).collect();
-    // With no wheel built, each project that has a recipe is named as
-    // missing, which says what to run.
-    let built = wheels::built(ctx, line).unwrap_or_default();
-    let built = built.into_iter().map(|(entry, bytes)| Built { entry, bytes }).collect();
-    Ok((recipes, built))
+    Ok((recipes, built_wheels(ctx, line)?))
+}
+
+/// The wheels in `out/wheels` that the Python of `line` takes. With none
+/// built for the line, or no index yet, there are none, and each project
+/// that has a recipe is named as missing, which says what to run; an index
+/// that cannot be read, or a wheel file it lists that is gone, is an error
+/// that says so.
+fn built_wheels(ctx: &Ctx, line: &str) -> Result<Vec<Built>> {
+    let built = match wheels::built(ctx, line) {
+        Ok(built) => built,
+        Err(why) if why.starts_with("out/wheels has no wheel for Python") => Vec::new(),
+        Err(_) if !ctx.out.join("wheels/wheels.json").is_file() => Vec::new(),
+        Err(why) => return Err(Error::new(why)),
+    };
+    Ok(built.into_iter().map(|(entry, bytes)| Built { entry, bytes }).collect())
 }
 
 /// Resolves and installs the packages of the port `recipe` into `bundle`
@@ -463,9 +563,9 @@ pub fn prepare(
     let port = &recipe.name;
     let python = wheels::Python::of(ctx, &spec.line)?;
     python.check_built()?;
-    if spec.interpreter && !recipe.depends.contains(&python.port) {
+    if !recipe.depends.contains(&python.port) {
         bail!(
-            "port {port}: [python] interpreter needs the port {}, which its depends does not name",
+            "port {port}: [python] needs the port {}, which its depends does not name",
             python.port
         );
     }
@@ -597,12 +697,18 @@ fn dist_infos(site: &Path) -> Result<Vec<PathBuf>> {
 /// headers.
 const SCHEME_FOLDERS: [&str; 2] = ["bin", "include"];
 
-/// Removes `site/bin` and `site/include`, and the lines of each `RECORD`
-/// that name files outside the library, which pip writes for them as
-/// `../../bin/tool`. The first line of a program says the Python of the
-/// build machine, which the bundle does not have and which differs from one
-/// build to the next, a bundle gives its commands itself, and it has no
-/// compiler to use headers.
+/// Removes `site/bin` and `site/include`, every file the wheels put outside
+/// their library by another scheme (`.data/data`: `site/share/...`), each
+/// `direct_url.json`, and the lines of each `RECORD` that name them.
+///
+/// Pip writes a file outside the library in `RECORD` as `../../bin/tool`
+/// and keeps it beneath the target; each such file goes, so that nothing is
+/// left that the `RECORD` no longer lists. The first line of a program says
+/// the Python of the build machine, which the bundle does not have and
+/// which differs from one build to the next, a bundle gives its commands
+/// itself, and it has no compiler to use headers. `direct_url.json` is
+/// written when build.sh installs a wheel by its path, and holds the path
+/// of the build machine's checkout.
 fn remove_scheme_folders(site: &Path) -> Result<()> {
     for name in SCHEME_FOLDERS {
         let folder = site.join(name);
@@ -612,14 +718,55 @@ fn remove_scheme_folders(site: &Path) -> Result<()> {
         }
     }
     for info in dist_infos(site)? {
+        let direct = info.join("direct_url.json");
+        if direct.is_file() {
+            std::fs::remove_file(&direct).context(|| format!("removing {}", direct.display()))?;
+        }
+        let own =
+            format!("{}/direct_url.json", info.file_name().unwrap_or_default().to_string_lossy());
         let file = info.join("RECORD");
         let text =
             std::fs::read_to_string(&file).context(|| format!("reading {}", file.display()))?;
-        let kept: Vec<&str> =
-            text.lines().filter(|line| !record_path(line).starts_with("../")).collect();
+        let mut kept = Vec::new();
+        for line in text.lines() {
+            let path = record_path(line);
+            if path == own {
+                continue;
+            }
+            if let Some(outside) = path.strip_prefix("../") {
+                remove_outside(site, outside)?;
+                continue;
+            }
+            kept.push(line);
+        }
         if kept.len() != text.lines().count() {
             ports::write_file(&file, &format!("{}\n", kept.join("\n")))?;
         }
+    }
+    Ok(())
+}
+
+/// Removes the file that a `RECORD` line `../<outside>` names, which pip
+/// keeps at `<outside>` beneath `site` (more `../` come off first), and
+/// the folders it leaves empty. A path with anything but plain names in it
+/// is not pip's and is left alone.
+fn remove_outside(site: &Path, outside: &str) -> Result<()> {
+    let relative = Path::new(outside.trim_start_matches("../"));
+    let plain = relative.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+    let file = site.join(relative);
+    if !plain || relative.as_os_str().is_empty() || std::fs::symlink_metadata(&file).is_err() {
+        return Ok(());
+    }
+    if !file.is_dir() {
+        std::fs::remove_file(&file).context(|| format!("removing {}", file.display()))?;
+    }
+    let mut folder = file.parent();
+    while let Some(dir) = folder.filter(|dir| *dir != site && dir.starts_with(site)) {
+        // `remove_dir` only removes an empty folder.
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+        folder = dir.parent();
     }
     Ok(())
 }
@@ -717,7 +864,10 @@ fn compiled_problems(
 /// files in the order of their names: marshal writes a back reference for
 /// each object that something else holds too, so a worker that compiled
 /// other files before writes some files differently from another, and
-/// which worker gets which file changes from run to run.
+/// which worker gets which file changes from run to run. The compiled code
+/// does not depend on the hashes of strings, as marshal writes the items of a
+/// frozenset in sorted order, so no `PYTHONHASHSEED` is set (`-I` would
+/// ignore it).
 fn compile(ctx: &Ctx, python: &Path, bundle: &Path, lib: &Path, prefix: &str) -> Result<()> {
     remove_caches(lib)?;
     let mut cmd = Command::new(python);
@@ -725,10 +875,7 @@ fn compile(ctx: &Ctx, python: &Path, bundle: &Path, lib: &Path, prefix: &str) ->
         .args(["--invalidation-mode", "unchecked-hash", "-s"])
         .arg(bundle)
         .args(["-p", prefix])
-        .arg(lib)
-        // The order of a set's items in the compiled code follows the
-        // hashes of its strings.
-        .env("PYTHONHASHSEED", "0");
+        .arg(lib);
     if ctx.verbose {
         eprintln!("+ {}", process::render(&cmd));
     }
@@ -757,6 +904,14 @@ pub struct Listed {
     /// Where its sources are, or `NOASSERTION`.
     pub download: String,
     pub sha256: Option<String>,
+    /// Its package URL on PyPI (`pkg:pypi/<name>@<version>`, the name as
+    /// PEP 503 normalizes it), by which advisories name it: every
+    /// distribution of the bundle is a PyPI project, whatever its wheel
+    /// was built from.
+    pub purl: String,
+    /// The ports whose static libraries its wheel links.
+    #[serde(default)]
+    pub links: Vec<String>,
 }
 
 /// Every distribution in `site`, with the license its metadata gives, or
@@ -772,6 +927,7 @@ fn list_packages(
 ) -> Result<Vec<Listed>> {
     let mut listed = Vec::new();
     let mut unread = Vec::new();
+    let mut stale = Vec::new();
     let mut seen = BTreeSet::new();
     for info in dist_infos(site)? {
         let meta = metadata::read(&info)?;
@@ -784,6 +940,11 @@ fn list_packages(
         // catalog's own manifest.
         let recipe_license = source.map(|c| c.license.clone()).filter(|l| !l.is_empty());
         let read = || metadata::license(&meta, known).or_else(|why| recipe_license.ok_or(why));
+        // A license the recipe states for a distribution whose metadata
+        // already gives one would hide a change of the metadata.
+        if stated.is_some() && metadata::license(&meta, known).is_ok() {
+            stale.push(meta.name.clone());
+        }
         let license = match stated.map_or_else(read, Ok) {
             Ok(license) => license,
             Err(why) => {
@@ -795,14 +956,16 @@ fn list_packages(
             .iter()
             .map(|file| file.strip_prefix(bundle).unwrap_or(file).to_string_lossy().into_owned())
             .collect();
-        seen.insert(key);
+        seen.insert(key.clone());
         listed.push(Listed {
-            name: meta.name,
-            version: meta.version,
+            name: meta.name.clone(),
+            version: meta.version.clone(),
             license,
             notices,
             download: source.map_or_else(|| "NOASSERTION".into(), |c| c.download.clone()),
             sha256: source.map(|c| c.download_sha256.clone()),
+            purl: format!("pkg:pypi/{key}@{}", meta.version.replace('+', "%2B")),
+            links: source.map_or_default(|c| c.links.clone()),
         });
     }
     if !unread.is_empty() {
@@ -814,6 +977,13 @@ fn list_packages(
             "a recipe gives the license of a package whose metadata names none under \
              [python-licenses], with a comment saying where it is stated",
         ));
+    }
+    if !stale.is_empty() {
+        bail!(
+            "port {port}: [python-licenses] gives a license for {}, whose metadata states one \
+             already; remove the entry",
+            stale.join(", ")
+        );
     }
     if let Some(name) = licenses.keys().find(|name| !seen.contains(*name)) {
         bail!(
@@ -1001,11 +1171,15 @@ mod tests {
     #[test]
     fn a_recipe_with_python_is_a_bundle_whose_names_are_normalized_projects() {
         let none = BTreeMap::new();
+        let needs = ["python3.12".to_string()];
         let problem = |python: Option<&Python>, licenses: &BTreeMap<String, String>, bundle| {
-            recipe_problem(python, licenses, bundle)
+            recipe_problem(python, licenses, bundle, &needs)
         };
         assert_eq!(problem(Some(&spec_of("")), &none, true), None);
         assert!(problem(Some(&spec_of("")), &none, false).unwrap().contains("[bundle]"));
+        // The python port must be a dependency.
+        let alone = recipe_problem(Some(&spec_of("")), &none, true, &[]).unwrap();
+        assert!(alone.contains("needs the port python3.12"), "{alone}");
         let licenses = BTreeMap::from([("aiocache".to_string(), "MIT".to_string())]);
         assert!(problem(None, &licenses, true).unwrap().contains("no [python]"));
         assert_eq!(problem(None, &none, false), None);
@@ -1031,9 +1205,10 @@ mod tests {
     }
 
     fn built(project: &str, version: &str, pure: bool) -> Built {
+        let bytes = format!("{project} {version}").into_bytes();
         let entry = Entry {
             file: format!("{project}-{version}.whl"),
-            sha256: SUM.into(),
+            sha256: pypi::sha256_hex(&bytes),
             size: 5,
             project: project.into(),
             version: version.into(),
@@ -1048,7 +1223,37 @@ mod tests {
             imports: Vec::new(),
             smoke: None,
         };
-        Built { entry, bytes: format!("{project} {version}").into_bytes() }
+        Built { entry, bytes }
+    }
+
+    #[test]
+    fn a_wheel_of_dukovo_s_is_the_file_wheels_json_records_and_one_the_lock_pins() {
+        let wheel = built("numpy", "2.4.6", false);
+        let own = wheel.entry.sha256.clone();
+        let pick = |hashes: &[&str], wheel: &Built, replaced| {
+            let requirement = Requirement {
+                hashes: hashes.iter().map(ToString::to_string).collect(),
+                ..requirement("numpy", "2.4.6")
+            };
+            dukovo_wheel("numpy", &requirement, replaced, wheel)
+        };
+        // Upstream's lock pins the source distribution the wheel is built
+        // from, a lock written for Dukovo the wheel itself.
+        assert!(pick(&[SUM], &wheel, false).is_ok());
+        assert!(pick(&[&own], &wheel, false).is_ok());
+        let err = pick(&["b".repeat(64).as_str()], &wheel, false).err().unwrap();
+        assert!(err.contains("the lock pins none of") && err.contains("update-lock.sh"), "{err}");
+        // A project taken as another's is not pinned by the lock's hashes.
+        assert!(pick(&["b".repeat(64).as_str()], &wheel, true).is_ok());
+        // The file must be the one the index records, even if the lock
+        // pins it.
+        let mut changed = built("numpy", "2.4.6", false);
+        changed.bytes.push(b'!');
+        let err = pick(&[SUM], &changed, true).err().unwrap();
+        assert!(err.contains("wheels.json records"), "{err}");
+        let linked =
+            Built { entry: Entry { links: vec!["openssl".into()], ..wheel.entry }, ..wheel };
+        assert_eq!(pick(&[SUM], &linked, false).unwrap().chosen.links, ["openssl"]);
     }
 
     #[test]
@@ -1109,6 +1314,7 @@ mod tests {
                     "idna" => pypi::Fetched::Wheel { path: file.clone(), sha256: SUM.into() },
                     "grpcio" => pypi::Fetched::Absent(pypi::Choice::Compiled),
                     "old" => pypi::Fetched::Absent(pypi::Choice::SdistOnly),
+                    "gone" => pypi::Fetched::Absent(pypi::Choice::LaterLine),
                     _ => pypi::Fetched::Absent(pypi::Choice::NotListed),
                 })
             })
@@ -1120,10 +1326,55 @@ mod tests {
         assert_eq!(picked[0].chosen.download, "https://pypi.org/project/idna/3.20/");
         assert!(!picked[0].chosen.dukovo);
         assert_eq!(problems.len(), 3);
+        assert!(problems[2].contains("a later line than 3.12"), "{problems:?}");
         assert!(problems[0].starts_with("grpcio 1.85.1: compiled, and wheels/ has no recipe"));
         assert!(problems[1].contains("only its source distribution, which ob does not build"));
-        assert!(problems[2].contains("no file of it on PyPI has a hash the lock pins"));
+
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_wheels_index_is_reported_and_a_missing_one_means_nothing_is_built() {
+        let root = scratch("index");
+        let ctx = context(&root);
+        assert!(built_wheels(&ctx, "3.12").unwrap().is_empty());
+        let folder = ctx.out.join("wheels");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("wheels.json"), "{not json").unwrap();
+        let err = built_wheels(&ctx, "3.12").err().unwrap().to_string();
+        assert!(err.contains("wheels.json"), "{err}");
+        std::fs::write(folder.join("wheels.json"), r#"{"wheels": []}"#).unwrap();
+        assert!(built_wheels(&ctx, "3.12").unwrap().is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn what_a_stamp_counts_of_the_wheels_changes_with_each_of_them() {
+        let root = scratch("stamp");
+        let ctx = context(&root);
+        let folder = root.join("wheels");
+        std::fs::create_dir_all(folder.join("numpy")).unwrap();
+        std::fs::write(folder.join("numpy/recipe.toml"), "x").unwrap();
+        std::fs::write(folder.join("build-requirements-3.12.txt"), "pip==1\n").unwrap();
+        let spec = spec_of("");
+        let stamp = |ctx: &Ctx| {
+            use std::hash::Hasher as _;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            hash_inputs(ctx, &spec, &mut hasher).unwrap();
+            hasher.finish()
+        };
+        let first = stamp(&ctx);
+        assert_eq!(first, stamp(&ctx));
+        // A recipe of the catalog, which moves a project from PyPI's wheel
+        // to Dukovo's.
+        std::fs::create_dir_all(folder.join("orjson")).unwrap();
+        std::fs::write(folder.join("orjson/recipe.toml"), "x").unwrap();
+        let second = stamp(&ctx);
+        assert_ne!(first, second);
+        // The pip that installs and evaluates the markers.
+        std::fs::write(folder.join("build-requirements-3.12.txt"), "pip==2\n").unwrap();
+        assert_ne!(second, stamp(&ctx));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1210,6 +1461,7 @@ mod tests {
                 download: format!("https://example.org/{name}"),
                 download_sha256: SUM.into(),
                 license: String::new(),
+                links: Vec::new(),
             },
             file: format!("{name}-{version}-{tag}.whl"),
             bytes,
@@ -1231,6 +1483,7 @@ mod tests {
                     ("app-1.0.dist-info/licenses/LICENSE", b"MIT, by app\n".to_vec()),
                     ("app-1.0.data/scripts/app-tool", b"#!python\nprint(1)\n".to_vec()),
                     ("app-1.0.data/headers/app.h", b"int app;\n".to_vec()),
+                    ("app-1.0.data/data/share/app/extra.txt", b"data\n".to_vec()),
                 ],
             ),
             wheel(
@@ -1314,11 +1567,28 @@ mod tests {
         assert!(site.join("bin/app-tool").is_file());
         // Its place under include/ is the running Python's, which pip names.
         assert!(site.join("include").is_dir());
+        // A file of the `data` scheme is put beneath the target as well.
+        assert!(site.join("share/app/extra.txt").is_file());
+        // Pip writes `direct_url.json` for a wheel it was given by its path,
+        // with the build machine's folder in it.
+        let info = site.join("app-1.0.dist-info");
+        std::fs::write(info.join("direct_url.json"), "{\"url\": \"file:///home/me/app\"}").unwrap();
+        let record = std::fs::read_to_string(info.join("RECORD")).unwrap();
+        let more = format!("{record}app-1.0.dist-info/direct_url.json,sha256=x,5\n");
+        std::fs::write(info.join("RECORD"), more).unwrap();
         remove_scheme_folders(&site).unwrap();
         assert!(!site.join("bin").exists() && !site.join("include").exists());
-        let record = std::fs::read_to_string(site.join("app-1.0.dist-info/RECORD")).unwrap();
+        assert!(!site.join("share").exists(), "{:?}", files_of(&site));
+        assert!(!info.join("direct_url.json").exists());
+        let record = std::fs::read_to_string(info.join("RECORD")).unwrap();
         assert!(record.contains("app/__init__.py,"), "{record}");
-        assert!(!record.contains("../") && !record.contains("app-tool"), "{record}");
+        assert!(
+            !record.contains("../")
+                && !record.contains("app-tool")
+                && !record.contains("direct_url"),
+            "{record}"
+        );
+        assert!(!record.contains("extra.txt"), "{record}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1444,6 +1714,9 @@ mod tests {
             ["lib/python3.12/site-packages/app-1.0.dist-info/licenses/LICENSE"]
         );
         assert_eq!(listed[0].download, "https://example.org/app");
+        // The package URL is PyPI's whatever the download address is.
+        let purls: Vec<&str> = listed.iter().map(|p| p.purl.as_str()).collect();
+        assert_eq!(purls, ["pkg:pypi/app@1.0", "pkg:pypi/ext@3.0", "pkg:pypi/lib@2.0"]);
         assert_eq!(listed[0].sha256.as_deref(), Some(SUM));
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1475,6 +1748,11 @@ mod tests {
         let listed =
             list_packages(&ctx, "app", &site, &bundle, &resolved, &BTreeMap::new()).unwrap();
         assert_eq!(listed[2].license, "MIT");
+        // An entry for a distribution whose metadata states its license
+        // would hide a change of the metadata.
+        let stale = BTreeMap::from([("app".to_string(), "Apache-2.0".to_string())]);
+        let err = list_packages(&ctx, "app", &site, &bundle, &resolved, &stale).unwrap_err();
+        assert!(err.to_string().contains("gives a license for app, whose metadata states one"));
         // An entry for a package the bundle does not hold would outlive it.
         let stale = BTreeMap::from([("gone".to_string(), "MIT".to_string())]);
         let err = list_packages(&ctx, "app", &site, &bundle, &resolved, &stale).unwrap_err();

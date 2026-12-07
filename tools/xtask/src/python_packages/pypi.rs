@@ -75,6 +75,9 @@ pub enum Choice {
     /// The lock pins the release's source distribution alone: building it
     /// is the one thing ob does not do on its own.
     SdistOnly,
+    /// The lock pins a wheel of Python alone for a later line of Python
+    /// than the one asked for, and nothing compiled.
+    LaterLine,
     /// No file of the release has a hash the lock holds.
     NotListed,
 }
@@ -96,14 +99,40 @@ fn is_pure(filename: &str, minor: u32) -> bool {
     name.abi == "none" && name.platform == "any" && name.python.split('.').any(line_ok)
 }
 
-/// The file of the release `json` that the lock's `hashes` pin, as a wheel
-/// of Python alone for Python 3.`minor` if there is one.
+/// Whether `filename` is safe to write into a folder of ob's and is the wheel
+/// of `project` at `version`: PyPI's answer names the file, and curl writes
+/// what the name says, so a name with a path in it, or one that is a
+/// hidden file, or one of another project or version than the lock's, is
+/// refused before anything is written.
+fn check_filename(filename: &str, project: &str, version: &str) -> Result<()> {
+    if filename.contains(['/', '\\']) || filename.starts_with('.') {
+        bail!("PyPI lists a file named {filename:?} for {project} {version}; not using it");
+    }
+    let name = WheelName::parse(filename).map_err(Error::new)?;
+    if super::lock::normalize(&name.distribution) != project || name.version != version {
+        bail!(
+            "PyPI lists {filename} for {project} {version}, which is the wheel of another \
+             project or version; not using it"
+        );
+    }
+    Ok(())
+}
+
+/// The file of the release `json` of `project` at `version` that the lock's
+/// `hashes` pin, as a wheel of Python alone for Python 3.`minor` if there
+/// is one.
 ///
 /// # Errors
 ///
 /// If `json` is not a release of PyPI's, or its file is not on PyPI's file
-/// host.
-pub fn choose(json: &str, hashes: &[String], minor: u32) -> Result<Choice> {
+/// host or is not named as the wheel of that project and version.
+pub fn choose(
+    json: &str,
+    project: &str,
+    version: &str,
+    hashes: &[String],
+    minor: u32,
+) -> Result<Choice> {
     let release: Release =
         serde_json::from_str(json).map_err(|err| Error::new(format!("PyPI's answer: {err}")))?;
     let locked: Vec<&Listed> =
@@ -121,14 +150,23 @@ pub fn choose(json: &str, hashes: &[String], minor: u32) -> Result<Choice> {
         if !file.url.starts_with(FILES) {
             bail!("PyPI lists {} at {}, which is not on {FILES}", file.filename, file.url);
         }
+        check_filename(&file.filename, project, version)?;
         return Ok(Choice::Pure(Wheel {
             filename: file.filename.clone(),
             url: file.url.clone(),
             sha256: file.digests.sha256.clone(),
         }));
     }
-    let wheels = locked.iter().any(|file| file.packagetype == "bdist_wheel");
-    Ok(if wheels { Choice::Compiled } else { Choice::SdistOnly })
+    let wheels: Vec<&&Listed> =
+        locked.iter().filter(|file| file.packagetype == "bdist_wheel").collect();
+    let compiled = wheels.iter().any(|file| !is_pure(&file.filename, u32::MAX));
+    Ok(if compiled {
+        Choice::Compiled
+    } else if wheels.is_empty() {
+        Choice::SdistOnly
+    } else {
+        Choice::LaterLine
+    })
 }
 
 /// The SHA-256 of `bytes`, in lower case hexadecimal.
@@ -192,7 +230,7 @@ pub fn fetch(
         Error::new(format!("port {port}: asking PyPI for {name} {version}: {err}"))
     })?;
     let json = String::from_utf8_lossy(&answer.stdout);
-    let wheel = match choose(&json, hashes, minor)? {
+    let wheel = match choose(&json, name, version, hashes, minor)? {
         Choice::Pure(wheel) => wheel,
         other => return Ok(Fetched::Absent(other)),
     };
@@ -256,7 +294,7 @@ mod tests {
 
     #[test]
     fn the_wheel_of_python_alone_whose_hash_the_lock_holds_is_chosen() {
-        let chosen = choose(&release(), &hashes(&[SDIST, PURE, MANY]), 12).unwrap();
+        let chosen = choose(&release(), "p", "1.0", &hashes(&[SDIST, PURE, MANY]), 12).unwrap();
         let Choice::Pure(wheel) = chosen else {
             panic!("{chosen:?}");
         };
@@ -266,10 +304,16 @@ mod tests {
 
     #[test]
     fn a_lock_without_the_pure_wheel_says_what_it_pins_instead() {
-        assert_eq!(choose(&release(), &hashes(&[SDIST, MANY]), 12).unwrap(), Choice::Compiled);
-        assert_eq!(choose(&release(), &hashes(&[SDIST]), 12).unwrap(), Choice::SdistOnly);
         assert_eq!(
-            choose(&release(), &hashes(&["5".repeat(64).as_str()]), 12).unwrap(),
+            choose(&release(), "p", "1.0", &hashes(&[SDIST, MANY]), 12).unwrap(),
+            Choice::Compiled
+        );
+        assert_eq!(
+            choose(&release(), "p", "1.0", &hashes(&[SDIST]), 12).unwrap(),
+            Choice::SdistOnly
+        );
+        assert_eq!(
+            choose(&release(), "p", "1.0", &hashes(&["5".repeat(64).as_str()]), 12).unwrap(),
             Choice::NotListed
         );
     }
@@ -277,8 +321,11 @@ mod tests {
     #[test]
     fn a_wheel_for_a_later_line_of_python_is_not_one_for_this_line() {
         let later = "4".repeat(64);
-        assert_eq!(choose(&release(), std::slice::from_ref(&later), 12).unwrap(), Choice::Compiled);
-        assert!(matches!(choose(&release(), &[later], 14).unwrap(), Choice::Pure(_)));
+        assert_eq!(
+            choose(&release(), "p", "1.0", std::slice::from_ref(&later), 12).unwrap(),
+            Choice::LaterLine
+        );
+        assert!(matches!(choose(&release(), "p", "1.0", &[later], 14).unwrap(), Choice::Pure(_)));
     }
 
     #[test]
@@ -299,11 +346,29 @@ mod tests {
     }
 
     #[test]
+    fn a_file_name_with_a_path_or_of_another_project_or_version_is_refused_before_a_write() {
+        let with = |name: &str| release().replace("p-1.0-py3-none-any.whl", name);
+        for name in [
+            "../p-1.0-py3-none-any.whl",
+            "a/p-1.0-py3-none-any.whl",
+            "a\\\\p-1.0-py3-none-any.whl",
+            ".p-1.0-py3-none-any.whl",
+            "q-1.0-py3-none-any.whl",
+            "p-2.0-py3-none-any.whl",
+        ] {
+            let err = choose(&with(name), "p", "1.0", &hashes(&[PURE]), 12).unwrap_err();
+            assert!(err.to_string().contains("not using it"), "{name}: {err}");
+        }
+        // The name is the project's in any spelling PEP 503 equates.
+        assert!(choose(&with("P-1.0-py3-none-any.whl"), "p", "1.0", &hashes(&[PURE]), 12).is_ok());
+    }
+
+    #[test]
     fn a_file_off_pypi_s_file_host_is_refused() {
         let json = release().replace("https://files.pythonhosted.org/", "https://example.org/");
-        let err = choose(&json, &hashes(&[PURE]), 12).unwrap_err().to_string();
+        let err = choose(&json, "p", "1.0", &hashes(&[PURE]), 12).unwrap_err().to_string();
         assert!(err.contains("not on https://files.pythonhosted.org/"), "{err}");
-        assert!(choose("[]", &[], 12).is_err());
+        assert!(choose("[]", "p", "1.0", &[], 12).is_err());
     }
 
     #[test]

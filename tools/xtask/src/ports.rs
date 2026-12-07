@@ -844,6 +844,7 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
         recipe.python.as_ref(),
         &recipe.python_licenses,
         recipe.bundle.is_some(),
+        &recipe.depends,
     );
     if let Some(problem) = python {
         return Err(Error::new(format!("{what}: {problem}")));
@@ -2365,9 +2366,8 @@ fn inputs_hash(
     }
     // What the code that installs a bundle's Python packages decides, and
     // the policy it checks the compiled files by.
-    if recipe.python.is_some() {
-        crate::python_packages::CODE.hash(&mut hasher);
-        crate::wheels::check::DUKOVO_1_0.hash(&mut hasher);
+    if let Some(python) = &recipe.python {
+        crate::python_packages::hash_inputs(ctx, python, &mut hasher)?;
     }
     Ok(hasher.finish())
 }

@@ -7,7 +7,7 @@
 //! version and the license, and the folder's license files, which its
 //! credits keep.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::{Context, Error, Result};
 
@@ -81,7 +81,6 @@ const NAMES: &[(&str, &str)] = &[
     ("apache license 2.0", "Apache-2.0"),
     ("apache license, version 2.0", "Apache-2.0"),
     ("apache license version 2.0", "Apache-2.0"),
-    ("apache software license", "Apache-2.0"),
     ("apache software license 2.0", "Apache-2.0"),
     ("apache-2", "Apache-2.0"),
     ("bsd 3-clause", "BSD-3-Clause"),
@@ -104,12 +103,13 @@ const NAMES: &[(&str, &str)] = &[
 ];
 
 /// The trove classifiers of a license that name one SPDX license. The
-/// generic ones ("BSD License", "OSI Approved", "Public Domain") are left
-/// out: they do not say which.
+/// generic ones ("BSD License", "OSI Approved", "Public Domain", "Apache
+/// Software License", which has no version, and "LGPLv2", which does not say
+/// whether "only" or "or later") are left out: they do not say which, and
+/// the recipe's `[python-licenses]` states it.
 const CLASSIFIERS: &[(&str, &str)] = &[
     ("License :: OSI Approved :: MIT License", "MIT"),
     ("License :: OSI Approved :: MIT No Attribution License (MIT-0)", "MIT-0"),
-    ("License :: OSI Approved :: Apache Software License", "Apache-2.0"),
     ("License :: OSI Approved :: ISC License (ISCL)", "ISC"),
     ("License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)", "MPL-2.0"),
     ("License :: OSI Approved :: Python Software Foundation License", "PSF-2.0"),
@@ -118,7 +118,6 @@ const CLASSIFIERS: &[(&str, &str)] = &[
     ("License :: OSI Approved :: Boost Software License 1.0 (BSL-1.0)", "BSL-1.0"),
     ("License :: CC0 1.0 Universal (CC0 1.0) Public Domain Dedication", "CC0-1.0"),
     ("License :: OSI Approved :: Eclipse Public License 2.0 (EPL-2.0)", "EPL-2.0"),
-    ("License :: OSI Approved :: GNU Lesser General Public License v2 (LGPLv2)", "LGPL-2.0-only"),
     (
         "License :: OSI Approved :: GNU Lesser General Public License v2 or later (LGPLv2+)",
         "LGPL-2.0-or-later",
@@ -207,6 +206,8 @@ const NOTICE_PREFIXES: &[&str] =
 ///
 /// If the folder cannot be read.
 pub fn notice_files(dist_info: &Path, listed: &[String]) -> Result<Vec<PathBuf>> {
+    let root =
+        std::fs::canonicalize(dist_info).context(|| format!("reading {}", dist_info.display()))?;
     let mut files = Vec::new();
     let entries =
         std::fs::read_dir(dist_info).context(|| format!("reading {}", dist_info.display()))?;
@@ -218,12 +219,19 @@ pub fn notice_files(dist_info: &Path, listed: &[String]) -> Result<Vec<PathBuf>>
     }
     walk(&dist_info.join("licenses"), &mut files)?;
     for name in listed {
-        let path = dist_info.join(name);
-        // A name that leaves the folder is no file of the distribution.
-        if path.is_file() && !name.split('/').any(|part| part == "..") {
-            files.push(path);
+        // A `License-File` is a path inside the folder: an absolute one, or
+        // one with `..` in it, is no file of the distribution.
+        let relative = Path::new(name);
+        let plain = relative.components().all(|part| matches!(part, Component::Normal(_)));
+        if plain && !name.is_empty() {
+            files.push(dist_info.join(relative));
         }
     }
+    // What a link inside the folder leads out of it to is no file of the
+    // distribution either.
+    files.retain(|path| {
+        path.is_file() && std::fs::canonicalize(path).is_ok_and(|real| real.starts_with(&root))
+    });
     files.sort();
     files.dedup();
     Ok(files)
@@ -307,12 +315,25 @@ mod tests {
         assert!(err.contains("Permission is hereby"), "{err}");
         metadata.classifiers = vec![
             "License :: OSI Approved :: MIT License".into(),
-            "License :: OSI Approved :: Apache Software License".into(),
+            "License :: OSI Approved :: ISC License (ISCL)".into(),
         ];
-        assert!(license(&metadata, known).unwrap_err().contains("Apache-2.0, MIT"));
+        assert!(license(&metadata, known).unwrap_err().contains("ISC, MIT"));
         // The generic classifiers do not say which license.
         metadata.classifiers = vec!["License :: OSI Approved :: BSD License".into()];
         assert!(license(&metadata, known).is_err());
+        // The classifiers with no version, and the one that does not say
+        // "only" or "or later", are as generic.
+        for name in [
+            "License :: OSI Approved :: Apache Software License",
+            "License :: OSI Approved :: GNU Lesser General Public License v2 (LGPLv2)",
+        ] {
+            metadata.classifiers = vec![name.into()];
+            assert!(license(&metadata, known).is_err(), "{name}");
+        }
+        metadata.license = Some("Apache Software License".into());
+        assert!(license(&metadata, known).is_err());
+        metadata.license = Some("Apache Software License 2.0".into());
+        assert_eq!(license(&metadata, known).unwrap(), "Apache-2.0");
     }
 
     #[test]
@@ -335,6 +356,32 @@ mod tests {
         let names: Vec<String> =
             found.iter().map(|p| p.strip_prefix(&info).unwrap().display().to_string()).collect();
         assert_eq!(names, ["AUTHORS", "NOTICE.txt", "licenses/LICENSE", "licenses/vendor/COPYING"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_license_file_that_leaves_the_folder_by_its_name_or_a_link_is_not_taken() {
+        let root = std::env::temp_dir().join(format!("ob-pymeta-escape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let info = root.join("p-1.dist-info");
+        std::fs::create_dir_all(info.join("licenses")).unwrap();
+        std::fs::write(info.join("METADATA"), "x").unwrap();
+        std::fs::write(info.join("LICENSE"), "ok").unwrap();
+        std::fs::write(root.join("secret"), "outside").unwrap();
+        std::os::unix::fs::symlink(root.join("secret"), info.join("licenses/LICENSE-link"))
+            .unwrap();
+        std::os::unix::fs::symlink(root.join("secret"), info.join("COPYING")).unwrap();
+        let listed = [
+            "/etc/passwd".to_string(),
+            "../secret".to_string(),
+            "./LICENSE".to_string(),
+            format!("{}/secret", root.display()),
+            "LICENSE".to_string(),
+        ];
+        let found = notice_files(&info, &listed).unwrap();
+        let names: Vec<String> =
+            found.iter().map(|p| p.strip_prefix(&info).unwrap().display().to_string()).collect();
+        assert_eq!(names, ["LICENSE"]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
