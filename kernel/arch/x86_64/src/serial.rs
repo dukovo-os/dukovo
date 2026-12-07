@@ -21,7 +21,8 @@
 //! [`line_set`] sets the speed and the character format a program asks
 //! for. While a program has the terminal open ([`line_open`]), the port's
 //! receive interrupt is on and the kernel log stays off the line, since
-//! the program draws on it; `kdb` and a panic report still go out on it.
+//! the program draws on it, until a shutdown begins ([`log_always`], ADR
+//! 0932); `kdb` and a panic report still go out on it.
 //! DTR and RTS stay raised all along, as the kernel log needs them, and
 //! the line has no flow control.
 
@@ -91,6 +92,9 @@ static RECEIVED: Once<fn(u8)> = Once::new();
 /// Whether a program has the line's terminal open, which keeps the
 /// kernel log off it.
 static LINE_OPEN: AtomicBool = AtomicBool::new(false);
+/// Whether the kernel log goes out on the line even while it is open:
+/// from the start of a shutdown on.
+static LOG_ALWAYS: AtomicBool = AtomicBool::new(false);
 
 impl Serial {
     /// Checks that a UART answers, then programs 115200 baud, 8 data bits,
@@ -212,17 +216,25 @@ pub fn read() -> Option<u8> {
 }
 
 /// The kernel log's serial console. While a program has the line's
-/// terminal open the log stays off it, but for a panic's report; and none
-/// goes out if `serial-log=` leaves COM1 out.
+/// terminal open the log stays off it, but for a panic's report and once
+/// a shutdown has begun; and none goes out if `serial-log=` leaves COM1
+/// out.
 pub struct SerialSink;
 
 impl Sink for SerialSink {
     fn write(&self, text: &str, _style: Style) {
-        if LINE_OPEN.load(Ordering::Relaxed) && !radix_sync::in_panic_mode() {
+        let kept_off = LINE_OPEN.load(Ordering::Relaxed) && !LOG_ALWAYS.load(Ordering::Relaxed);
+        if kept_off && !radix_sync::in_panic_mode() {
             return;
         }
         write(text);
     }
+}
+
+/// Sends the kernel log on the line from now on even while its terminal
+/// is open, as the machine shuts down.
+pub fn log_always() {
+    LOG_ALWAYS.store(true, Ordering::Relaxed);
 }
 
 /// Makes COM1 the line of a terminal: routes its ISA interrupt to a

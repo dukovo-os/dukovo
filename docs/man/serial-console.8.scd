@@ -98,7 +98,11 @@ to at the port's own pace, what the log wrote before the line was
 opened goes out first, all the kernel's ring still holds of it, and the
 session's output follows it (*uart*(4)). The question for the size of
 the terminal goes out after that log, and the half second the console
-waits for the answer starts once it has gone (*tcdrain*(3)). Between sessions the log goes out on it again. The kernel
+waits for the answer starts once it has gone (*tcdrain*(3)). Between sessions the log goes out on it again. Once a
+shutdown begins, it goes out on the line while a session has it open
+too, so that the console shows the services stopping and the machine
+restarting or powering off, as Linux's serial consoles do (*spark*(8),
+ADR 0932). The kernel
 flag *serial-log=* keeps the log, *kdb* and panic reports off a port
 altogether, as *serial-log=ttyS0* sends them to COM1 alone.
 

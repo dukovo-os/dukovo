@@ -363,8 +363,9 @@ for example *./ob run --cmdline kdb*. The kernel then enters *kdb*:
 Each serial port is also a terminal, COM1 _/devices/ttyS0_
 (*serial-console*(8), ADRs 0318 and 0480). While a program has one
 open the kernel log stays off the line, which the program draws on,
-but *kdb* and a panic report still go out on it, and at a breakpoint
-what is typed on it is *kdb*'s until it is left.
+until a shutdown begins (ADR 0932), but *kdb* and a panic report
+still go out on it, and at a breakpoint what is typed on it is
+*kdb*'s until it is left.
 
 Only the CPU that entered *kdb* stops; the others keep running, except
 after a panic. Without a debug console *kdb* says so in the log and does

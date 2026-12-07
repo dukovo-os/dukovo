@@ -539,7 +539,7 @@ jobs:
     needs: [scope, ports]
     if: needs.scope.outputs.wheels == 'true' && needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
 
@@ -583,7 +583,7 @@ jobs:
 
       - name: ./ob ports
         if: steps.ports.outputs.cache-hit != 'true'
-        timeout-minutes: 75
+        timeout-minutes: 120
         run: ./ob ports
 
       - name: ./ob wheels
@@ -763,7 +763,7 @@ jobs:
       # takes, which must not count against the shard's timeout.
       - name: ./ob ports
         if: steps.ports.outputs.cache-hit != 'true'
-        timeout-minutes: 75
+        timeout-minutes: 120
         run: ./ob ports
 
       # The system the tests boot, built before them so that the build,

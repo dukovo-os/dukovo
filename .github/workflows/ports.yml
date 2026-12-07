@@ -134,11 +134,11 @@ jobs:
             ${{ steps.name.outputs.prefix }}
 
       # A port that hangs fails here, not at the job's six hours; a build
-      # of every port, after a change to the C library, takes about 50
-      # minutes.
+      # of every port, after a change to the C library or the system call
+      # interface, took about 80 minutes on 2026-12-06 (ADR 0933).
       - name: ./ob ports
         if: steps.cached.outputs.cache-hit != 'true'
-        timeout-minutes: 75
+        timeout-minutes: 120
         run: ./ob ports
 
       # The cache is saved under the stamps worked out before the build,
