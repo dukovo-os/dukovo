@@ -132,6 +132,8 @@ Ollama should do.
   | `RAG_EMBEDDING_ENGINE` | `ollama` | no sentence-transformers |
   | `ENABLE_SIGNUP` | `false` | the administrator opens sign-ups |
   | `SCARF_NO_ANALYTICS`, `DO_NOT_TRACK`, `ANONYMIZED_TELEMETRY` | `true`, `true`, `false` | for the libraries that read them |
+  | `DATABASE_ENABLE_SQLITE_WAL` | `false`, always | SQLite's WAL keeps its index in a shared writable mapping of the `-shm` file, which Radix gives only under `/dev/shm` (ADR 0511), so the first query would fail with a disk I/O error; the rollback journal works |
+  | `DATABASE_SQLITE_PRAGMA_SYNCHRONOUS` | `FULL` | SQLite's default for the rollback journal; upstream's `NORMAL` suits WAL |
 
   What the administrator changes in Open WebUI's pages is kept in its
   database, as upstream keeps it; the environment only seeds a new one.

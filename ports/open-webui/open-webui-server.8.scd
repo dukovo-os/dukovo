@@ -112,12 +112,16 @@ otherwise in its admin pages:
 *USE_SLIM_DOCKER*=_true_, *RAG_EMBEDDING_ENGINE*=_ollama_++
 *ENABLE_SIGNUP*=_false_++
 *SCARF_NO_ANALYTICS*=_true_, *DO_NOT_TRACK*=_true_, *ANONYMIZED_TELEMETRY*=_false_++
-*ENV*=_prod_
+*ENV*=_prod_++
+*DATABASE_SQLITE_PRAGMA_SYNCHRONOUS*=_FULL_
 
 and, over HTTPS, *WEBUI_SESSION_COOKIE_SECURE* and
 *WEBUI_AUTH_COOKIE_SECURE*=_true_. The service's own *environment*
 (*service.toml*(5)) may set any of Open WebUI's settings, these among
-them; *DATA_DIR*, *STATIC_DIR* and *WEBUI_SECRET_KEY* are the service's.
+them; *DATA_DIR*, *STATIC_DIR* and *WEBUI_SECRET_KEY* are the service's, and
+*DATABASE_ENABLE_SQLITE_WAL* is always _false_: SQLite's WAL needs a
+shared writable mapping that Radix gives only under _/dev/shm_, so the
+database keeps a rollback journal.
 Most of Open WebUI's settings only seed its database at its first start;
 after that, its admin pages change them.
 

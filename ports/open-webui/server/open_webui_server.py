@@ -124,10 +124,19 @@ def service_environment(data, secret_key, https):
         # As upstream's "open-webui serve" sets it: Open WebUI then finds
         # its page in its package and its version in its metadata.
         "FROM_INIT_PY": "true",
+        # The rollback journal, not WAL: SQLite keeps a WAL database's index
+        # in a shared writable mapping of its -shm file, which Radix gives
+        # only under /dev/shm, so Open WebUI's first query would fail with
+        # a disk I/O error (ports/sqlite/build.sh, ADR 0511).
+        "DATABASE_ENABLE_SQLITE_WAL": "false",
     }
     defaults = {
         # As upstream's image: no pages of API documentation.
         "ENV": "prod",
+        # SQLite's own default for the rollback journal. Open WebUI's,
+        # NORMAL, suits WAL; with the rollback journal, a power failure at
+        # the wrong moment could corrupt the database.
+        "DATABASE_SQLITE_PRAGMA_SYNCHRONOUS": "FULL",
         # Set, Open WebUI does not probe ports 11434 and 12434 at start.
         "OLLAMA_BASE_URL": "http://127.0.0.1:11434",
         # Nothing fetched from Hugging Face, and no version check. Updates

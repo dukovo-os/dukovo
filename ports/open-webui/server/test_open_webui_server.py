@@ -72,6 +72,13 @@ class EnvironmentTest(unittest.TestCase):
         self.assertEqual(environ["WEBUI_SECRET_KEY"], "KEY")
         self.assertEqual(environ["FROM_INIT_PY"], "true")
 
+    def test_the_database_keeps_a_rollback_journal(self):
+        environ = self.environment({"DATABASE_ENABLE_SQLITE_WAL": "true"})
+        self.assertEqual(environ["DATABASE_ENABLE_SQLITE_WAL"], "false")
+        self.assertEqual(environ["DATABASE_SQLITE_PRAGMA_SYNCHRONOUS"], "FULL")
+        environ = self.environment({"DATABASE_SQLITE_PRAGMA_SYNCHRONOUS": "EXTRA"})
+        self.assertEqual(environ["DATABASE_SQLITE_PRAGMA_SYNCHRONOUS"], "EXTRA")
+
     def test_nothing_is_reached_but_ollama_on_the_machine(self):
         environ = self.environment()
         expected = {
