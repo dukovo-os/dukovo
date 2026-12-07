@@ -229,8 +229,13 @@ _/processes/_*n*_/threads_
 	*waits* (what it is blocked on, with _\__ for spaces) if it is
 	blocked, *seccomp* (*off*, *strict*, or *filter:*_n_ with the _n_
 	filters along a Linux thread's chain, *radix-linux*(7)) and
-	*no_new_privs* (*yes* or *no*), and *name* last. (*seccomp* and
-	*no_new_privs* since Phase 18.)
+	*no_new_privs* (*yes* or *no*), and *name* last. A thread of a
+	resource domain that is frozen (*radix-resource-domain*(2),
+	*set_frozen*, which *hull pause* calls) or whose CPU quota is spent
+	waits on its way back to user mode: its *run* is *sleeping* and its
+	*waits* is *held*, until the domain thaws or its period ends. A
+	thread blocked in a call when its domain freezes keeps the reason of
+	its call. (*seccomp* and *no_new_privs* since Phase 18.)
 
 _/processes/_*n*_/files_
 	A line per capability the process holds, by slot: *fd*=_n_ for a
@@ -295,6 +300,13 @@ _/processes/meminfo_
 	how much of it is free (*swapon*(8)), and *hardware_corrupted*, the
 	memory a machine check said went bad, which is out of use for good or
 	leaves use when freed (Linux's *HardwareCorrupted*; *dukovo-boot*(7)).
+	Last, for each memory node _N_ of the machine, *node*_N_*_total* and
+	*node*_N_*_free*: the memory of that node the kernel manages and what
+	of it is free, in KiB, as Linux's
+	_/sys/devices/system/node/node_N_/meminfo_ shows them. They show where
+	the pages of a resource domain that names memory nodes
+	(*radix-resource-domain*(2), *set_cpus*) are taken from and moved to.
+	(Since Phase 18.)
 
 _/processes/stat_
 	A line per online CPU, *cpu*_n_*:* then the fields *user_ns*,
