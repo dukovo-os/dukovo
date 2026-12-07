@@ -41,7 +41,7 @@ use std::net::TcpListener;
 
 use super::super::*;
 use super::containers_podman::{
-    ARCHIVES, DISKS, PODMAN_FILE, first_run, install, power_off, ready, run_script,
+    DISKS, PODMAN_FILE, first_run, install, power_off, ready, run_script,
 };
 
 /// How long each phase of the script may take, in seconds.
@@ -423,7 +423,7 @@ fn last_mac_of_a_is_new(vm: &Vm) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::containers_podman::unbounded_calls;
+    use super::super::containers_podman::{ARCHIVES, unbounded_calls};
     use super::*;
 
     /// A pcap file with `frames`.

@@ -1330,6 +1330,13 @@ static void scaling(void) {
 //   ct_tcp_carried   `pingpong` in a container timing CT_EXCHANGES
 //                    exchanges with this program's own server, which it
 //                    reaches at the segment's gateway
+//   ct_freeze        `hull pause` and `hull resume` of a container of 64
+//                    busy processes, CT_ROUNDS times
+//   sched_switch_limited
+//                    `pingpong pipes` in a container whose CPU quota is
+//                    four CPUs: a byte through two pipes between two CPUs
+//   ct_lan_tcp       not measured here: a macvlan network is made by root,
+//                    and this program runs as alice
 //   ct_podman_run    `podman run --rm` of busybox's `true`, CT_ROUNDS
 //                    times after one that is not counted
 //   ct_nginx         `serverbench --http` against nginx in a container,
@@ -1669,6 +1676,27 @@ static void ct_exec(const char *bundle) {
 		ct_row("ct_exec", (double)(ended - began) / CT_ROUNDS, CT_ROUNDS);
 }
 
+// `ct_freeze`: the average of `hull pause` and then `hull resume` over
+// CT_ROUNDS rounds, of a container that is created and started first and
+// killed and deleted last.
+static void ct_freeze(const char *bundle) {
+	const char *id = "ob-bench-freeze";
+	int running = ct_hull(NULL, "create", "--bundle", bundle, id, NULL) == 0
+	              && ct_hull(NULL, "start", id, NULL) == 0;
+	int failed = !running;
+	uint64_t began = now_ns();
+	for(int round = 0; !failed && round < CT_ROUNDS; round++)
+		failed = ct_hull(NULL, "pause", id, NULL) != 0 || ct_hull(NULL, "resume", id, NULL) != 0;
+	uint64_t ended = now_ns();
+	ct_hull(NULL, "kill", id, "KILL", NULL);
+	ct_hull(NULL, "delete", "--force", id, NULL);
+	if(failed)
+		ct_why("ct_freeze", "%s", running ? "hull pause or hull resume failed in the running container"
+		                                  : "hull could not create and start the container");
+	else
+		ct_row("ct_freeze", (double)(ended - began) / CT_ROUNDS, CT_ROUNDS);
+}
+
 // The server of `ct_tcp_carried`, on this machine: a child that takes one
 // connection and answers each request of CT_EXCHANGE_BYTES bytes with as
 // many, as pingpong's server does, then exits. Gives its number, or -1.
@@ -1770,8 +1798,9 @@ static void ct_tcp_carried(const char *client) {
 static void ct_hull_rows(void) {
 	char why[400];
 	if(ct_unpack(why, sizeof(why)) != 0) {
-		for(const char *const *row = (const char *const[]){"ct_start", "ct_exec", "ct_tcp_segment",
-		                                                  "ct_tcp_carried", NULL};
+		for(const char *const *row = (const char *const[]){"ct_start", "ct_exec", "ct_freeze",
+		                                                  "sched_switch_limited", "ct_lan_tcp",
+		                                                  "ct_tcp_segment", "ct_tcp_carried", NULL};
 		    *row; row++)
 			ct_why(*row, "%s", why);
 		return;
@@ -1786,7 +1815,18 @@ static void ct_hull_rows(void) {
 		ct_exec(exec);
 	else
 		ct_why("ct_exec", "%s", why);
+	char *freeze = ct_bundle("freeze", why, sizeof(why));
+	if(freeze)
+		ct_freeze(freeze);
+	else
+		ct_why("ct_freeze", "%s", why);
 	char *program = ct_format("%s/%s", ct_dir, CT_PINGPONG);
+	char *limited = ct_bundle("limited", why, sizeof(why));
+	if(limited && access(program, F_OK) == 0)
+		ct_client("sched_switch_limited", limited);
+	else
+		ct_why("sched_switch_limited", "%s", limited ? "the disk has no pingpong" : why);
+	ct_why("ct_lan_tcp", "a macvlan network is made by root and this program runs as alice");
 	char *server = ct_bundle("server", why, sizeof(why));
 	char *segment_client = server ? ct_bundle("client", why, sizeof(why)) : NULL;
 	char *carried_client = segment_client ? ct_bundle("carried", why, sizeof(why)) : NULL;

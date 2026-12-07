@@ -37,7 +37,8 @@
 //! the same on every machine, unlike the timings. With `--gate` it fails
 //! if an operation on one CPU takes more than its [`BUDGETS`].
 //!
-//! The container rows, `ct_start`, `ct_exec`, `ct_tcp_segment`,
+//! The container rows, `ct_start`, `ct_exec`, `ct_freeze`, `ct_lan_tcp`,
+//! `sched_switch_limited`, `ct_tcp_segment`,
 //! `ct_tcp_carried`, `ct_podman_run` and `ct_nginx`, compare Dukovo with the
 //! runner's own Linux, since the virtual machine's initramfs has no container
 //! runtime: [`bench_containers`] measures the runner's side, and Dukovo's is
@@ -648,6 +649,21 @@ const ROWS: &[Row] = &[
         crate::bench_containers::NGINX_ROW,
         "Container: one request for nginx's page, on one of 8 keep-alive connections, through a published port",
         "nginx in a container under Podman with crun on the runner's Linux, the same image, settings and client",
+    ),
+    container(
+        crate::bench_containers::FREEZE_ROW,
+        "Container: `hull pause` and then `hull resume` of a container of 64 busy processes",
+        "`runc pause` and `runc resume` on the same image, where the runner has cgroup v2",
+    ),
+    container(
+        crate::bench_containers::LAN_TCP_ROW,
+        "Container: a 64-byte request and its response between the machine and a container on a macvlan network of the machine's card, on one TCP connection",
+        "`pingpong` through a loopback segment, the same exchange (no root, so not measured on a runner)",
+    ),
+    container(
+        crate::bench_containers::SWITCH_LIMITED_ROW,
+        "A byte through two pipes between two CPUs, in a container whose CPU quota is four CPUs (`pingpong pipes`)",
+        "the same program on the runner's Linux with no quota; held within 5 percent of `endpoint_call_cross_cpu`'s kind of round trip",
     ),
 ];
 
@@ -2584,7 +2600,10 @@ mod tests {
                 "ct_tcp_segment",
                 "ct_tcp_carried",
                 "ct_podman_run",
-                "ct_nginx"
+                "ct_nginx",
+                "ct_freeze",
+                "ct_lan_tcp",
+                "sched_switch_limited"
             ]
         );
         // Not gated until CI's numbers say which ratio each is held to.
@@ -2670,6 +2689,7 @@ mod tests {
                     Some("posix") => Boot::Posix,
                     Some("lx") => Boot::LinuxProgram,
                     Some("ct") => Boot::Containers,
+                    Some("sched") if row.radix == "sched_switch_limited" => Boot::Containers,
                     _ => Boot::Selftest,
                 };
                 (row.radix.to_string(), boot)
