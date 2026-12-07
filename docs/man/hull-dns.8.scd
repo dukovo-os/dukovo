@@ -88,15 +88,22 @@ with a comma, a space or a newline) is never written.
 
 # ANSWERS
 
-A name of a container on the network, or an alias, with or without
-*.dns.podman* and in any case, is answered with that container's addresses
-and a time to live of 60 seconds: the A records of its IPv4 addresses and
-the AAAA records of its IPv6 ones, as the question asks. A name the network
+A name of a container, or an alias, with or without *.dns.podman* and in
+any case, is answered with that container's addresses on the networks it
+shares with the client, and a time to live of 60 seconds: the A records
+of its IPv4 addresses and the AAAA records of its IPv6 ones, as the question
+asks. The program reads the files of all the networks and finds the client
+by the address the question came from, which is the address of one of
+its places, so a container on two networks is known on both. A container
+the client shares no network with is no name: the answer is NXDOMAIN, as it
+is for a name of another network. A client whose address no file lists is
+taken to be on the network of the server that was asked. A name the network
 holds with no address of the type asked is answered with no records and no
-error. PTR questions about a container's address are answered, with a time to
-live of 0 and the names as the file has them (without *.dns.podman*), but
-only for a client that is a container of the network; any other client's
-is relayed. A question for a name that ends in *.dns.podman* and that the
+error. PTR questions about the address of a container that shares a network with
+the client are answered, with a time to live of 0 and the names as the
+files have them (without *.dns.podman*), but only for a client that is a
+container of a network; any other client's is relayed, and the address of
+a container the client shares no network with is answered with NXDOMAIN. A question for a name that ends in *.dns.podman* and that the
 network does not hold is answered with NXDOMAIN and never relayed.
 
 Every other question is relayed, with the number it came with and in the
@@ -105,14 +112,20 @@ network's, or else the machine's resolver at 127.0.0.53 port 53 (or the
 address *--resolver* gives). The relay uses the program's own network,
 never the space that serves. The servers share five seconds: each has that time divided
 by their number, and then the next one is asked, and a question no server answers is answered
-with SERVFAIL. A name of another network is not an answer of this one: it
-goes on as the others do.
+with SERVFAIL. A name that no network holds goes on as the others do.
 
 Over UDP an answer is cut at the size the client says it takes, 512 bytes
 if it sends no EDNS record, and marked truncated, so that it asks again
 over TCP, where the answer comes whole with the length in front of it, as
 DNS over TCP has it. At most 64 questions wait for a server at once, and
 16 TCP clients are served at once; one more is dropped.
+
+# LAN NETWORKS
+
+A network of the drivers *macvlan* and *ipvlan* has no name server and no
+file: its containers are not served and their names are not known to any
+other. Their resolvers are those of the machine's LAN, from its DHCP
+server or the container's own options.
 
 # OPTIONS
 

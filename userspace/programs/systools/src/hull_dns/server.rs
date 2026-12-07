@@ -361,9 +361,14 @@ impl Server {
     /// # Errors
     ///
     /// Why the sockets could not be had, or a thread started.
-    pub fn start(binder: &mut dyn Binder, network: &Network, relay: Relay) -> io::Result<Server> {
+    pub fn start(
+        binder: &mut dyn Binder,
+        network: &Network,
+        world: &[Network],
+        relay: Relay,
+    ) -> io::Result<Server> {
         let bound = binder.bind(network)?;
-        let zone: Shared = Arc::new(RwLock::new(Arc::new(Zone::of(network))));
+        let zone: Shared = Arc::new(RwLock::new(Arc::new(Zone::of(network, world))));
         let context = Arc::new(Context {
             zone: zone.clone(),
             relay,
@@ -413,8 +418,9 @@ impl Server {
             && self.gateways == network.gateways
     }
 
-    fn replace(&self, network: &Network) {
-        *self.zone.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(Zone::of(network));
+    fn replace(&self, network: &Network, world: &[Network]) {
+        *self.zone.write().unwrap_or_else(PoisonError::into_inner) =
+            Arc::new(Zone::of(network, world));
     }
 }
 
@@ -627,10 +633,10 @@ impl<B: Binder> Servers<B> {
         let mut problems = Vec::new();
         for network in networks {
             if let Some(server) = self.running.get(&network.name) {
-                server.replace(network);
+                server.replace(network, networks);
                 continue;
             }
-            match Server::start(&mut self.binder, network, self.relay) {
+            match Server::start(&mut self.binder, network, networks, self.relay) {
                 Ok(server) => {
                     self.running.insert(network.name.clone(), server);
                 }

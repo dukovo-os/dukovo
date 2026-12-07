@@ -31,9 +31,9 @@ on *hull*(1). It is not a command for a person to run.
 A Podman network is a segment of the kernel's (*radix-network*(2)), named
 by the network's interface name: the first member of the segment makes it
 with the network's subnets, and the last to leave lets it go. A container
-is a network space (*radix-network-space*(2)) that takes a place on its
-network's segment, at the address Podman's address assignment chose, and
-has its ports published on the machine. The segment's gateway is the first
+is a network space (*radix-network-space*(2)) that takes a place on the
+segment of each of its networks, at the address Podman's address assignment
+chose, and has its ports published on the machine. The segment's gateway is the first
 host of each subnet, as it is for the networks of *hull*(1).
 
 Podman writes a JSON document on the standard input of *create*, *setup*
@@ -48,34 +48,46 @@ The options before the command are netavark's, as Podman writes them:
 *--rootless* and *--plugin-directory* are read and have no effect, since a
 network on Dukovo is the person's own and no plugin is run.
 
+A network of the driver *macvlan* or *ipvlan* is a segment on the machine's
+LAN: its containers are reached at their own addresses, as the machine's
+neighbours are, and not through the machine. See LAN NETWORKS.
+
 # COMMANDS
 
 *create*
 	Reads the network Podman describes, with what is used already and the
 	pools to take subnets from, and writes the network complete: the
 	interface name, the subnets with their gateways, the creation time and
-	*host-local* as the address assignment. See NETWORKS.
+	the address assignment (*host-local*, or *dhcp* for a macvlan network
+	that asks for it). See NETWORKS and LAN NETWORKS.
 
 *setup* _netns_
 	Puts a container on its network. _netns_ is the container's network
 	namespace as a container runtime names it, */proc/*_pid_*/ns/net*,
-	where _pid_ is the container's process. The options name one network.
+	where _pid_ is the container's process. The options name the networks
+	of the container, which may be several (*podman run --network a,b*).
 	The steps are these, in this order, and a step that fails takes the
 	ones before it back, the last first:
 
 	- The container's network space is opened through the path. It must
-	  have no place on a segment.
-	- The space is given a place on the network's segment, at the
-	  addresses in *static_ips*, or the next free host of a family with
-	  none.
-	- Each port of *port_mappings* is published: one publication for each
-	  port of a range and each protocol, on the address in *host_ip* or,
-	  for none or all zeros, on all the machine's.
-	- For a network with DNS enabled, the container's line is put in the
-	  name server's file, and *hull-dns*(8) is told to read it, or started
-	  if it is not running.
+	  have no place on a segment of the networks asked for, and none named
+	  as one of their interfaces.
+	- The space is given a place on the segment of each network, in the
+	  order of the interface names (*eth0*, *eth1*...), at the addresses in
+	  *static_ips*, or the next free host of a family with none. A place
+	  has the metric of the network's option *metric*, or 100 for the first
+	  and 1 more for each after, so that the first network carries the
+	  default route; the network's routes are then set on the place.
+	- Each port of *port_mappings* is published once: one publication for
+	  each port of a range and each protocol, on the address in *host_ip*
+	  or, for none or all zeros, on all the machine's. Where every network
+	  is a LAN network, nothing is published and a warning is written to
+	  the standard error: the container is reached at its own address.
+	- For each network with DNS enabled, the container's line is put in
+	  the name server's file, and *hull-dns*(8) is told to read it, or
+	  started if it is not running.
 
-	It then writes the network's *StatusBlock*: the interface, with the
+	It then writes the *StatusBlock* of each network: the interface, with the
 	container's address and the gateway of each subnet, its MAC address,
 	the gateways as the name servers (with DNS, and also without DNS when
 	the container asked for no servers) and *dns.podman* as the search
@@ -84,11 +96,11 @@ network on Dukovo is the person's own and no plugin is run.
 	for a space publishes 64 and each port of a range counts.
 
 *teardown* _netns_
-	Unpublishes the container's ports, takes it off its segment, and
-	removes its line from the name server's file, which is read again. The
-	places are taken off only for the place that *setup* made: the same
-	segment and an address Podman gives, so that a space that has another
-	place (a process number that was reused) is left alone. A space that is
+	Unpublishes the container's ports, takes it off its segments, and
+	removes its lines from the name servers' files, which are read again. The
+	places are taken off only for the places that *setup* made: the same
+	segment and interface name, and an address Podman gives, so that a space
+	that has other places (a process number that was reused) is left alone. A space that is
 	gone (the container ended) is no failure: its places went with it, and
 	only the names are removed. Each step is tried whatever
 	the one before it did, and the first failure is the answer.
@@ -105,8 +117,8 @@ network on Dukovo is the person's own and no plugin is run.
 
 # NETWORKS
 
-*create* takes the driver *bridge* and a name Podman has checked, and
-fills in, as netavark does:
+*create* takes the drivers *bridge*, *macvlan* and *ipvlan* and a name
+Podman has checked. For a bridge network it fills in, as netavark does:
 
 - The interface name, the first of *podman1*, *podman2*... that is not an
 interface of another network or the name of one, unless the network names
@@ -122,15 +134,81 @@ family or the default's); for IPv6 when Podman asks for it, a random
 another address is refused.
 - The creation time.
 
+The options of a bridge network, given with *-o* as netavark takes them:
+
+*mtu*=_bytes_
+	The segment's MTU, from 1280 to 65520.
+
+*metric*=_number_
+	The metric of the container's place on the network, which decides
+	which network's default route is used: the lower wins.
+
+*no_default_route*=_bool_
+	The place has no default route through the gateway.
+
+*routes*=_DEST,GATEWAY[,METRIC]_[;...]
+	Routes of the place, at most 16 with those Podman gives. The gateway is
+	a host of one of the network's subnets and of the same family as
+	_DEST_; on a bridge network it is the subnet's gateway.
+
+*isolate*=_bool_
+	Taken and without effect: a segment's members reach each other and
+	the machine's network through the gateway only.
+
+*mode*=*bridge*
+	The only mode.
+
+*internal* (Podman's *--internal*) is given to the segment: its members
+reach no network beyond it.
+
+# LAN NETWORKS
+
+A network of the driver *macvlan* or *ipvlan* is a segment on a parent
+interface of the machine, so that its containers have addresses on the
+LAN. *create* takes:
+
+*parent*=_interface_
+	The machine's interface the segment is made on (Podman's
+	_network_interface_). Without it, the interface of the machine's
+	default route is the parent.
+
+*mode*=_mode_
+	For *macvlan*, *bridge* (the default), *private* or *vepa*; for
+	*ipvlan*, *l2* (the default) or *l3*. *passthru* and *l3s* are refused
+	by name, with the reason.
+
+*mtu*=_bytes_
+	As for a bridge network.
+
+A subnet and its gateway, the LAN's router, are required, and a gateway
+must be a host of its subnet; an IPv6 subnet is required for a network
+with IPv6. *metric*, *no_default_route* and *routes* are taken as for a
+bridge network, with any gateway of the subnets. A LAN network has no name
+server (*dns_enabled* is false): the names of its containers are not
+served, and its containers use the servers of the machine's LAN.
+
+A macvlan network may ask for *--ipam-driver dhcp*, and then its
+containers' addresses come from the LAN's DHCP server: *setup* joins the
+place with no IPv4 address, and *hull*(1) runs a DHCP client for it, from
+the container's start, in the container's own space. A container has the
+MAC address Podman gives it (*--mac-address*) or one the kernel makes.
+Each macvlan place has its own MAC address; for that reason an ipvlan
+network, whose places share the parent's, is refused with *dhcp*, as the
+server cannot tell the containers apart.
+
 # THE MAC ADDRESS
 
-A network space has no link layer, so there is no hardware address to
-give. Podman wants one to show, and *setup* makes one from the container's
-IPv4 address, as the CNI plugins do: *0a:58* and the four bytes of the
-address, as in *0a:58:0a:59:01:07* for 10.89.1.7. The first byte has the
-locally administered bit and not the multicast one. No frame carries it, and
-a program that reads it learns nothing a program that reads the address
-does not.
+A place on a bridge network's segment has no link layer, so there is no
+hardware address to give. Podman wants one to show, and *setup* makes one
+from the container's IPv4 address, as the CNI plugins do: *0a:58* and the
+four bytes of the address, as in *0a:58:0a:59:01:07* for 10.89.1.7. The
+first byte has the locally administered bit and not the multicast one. No
+frame carries it.
+
+A place on a macvlan network has a real one: Podman's *static_mac*, which
+must be six hexadecimal bytes that are a unicast address, or the one the
+kernel made, which *setup* reports. A fixed address on any other network is
+refused.
 
 # FILES
 
@@ -152,20 +230,23 @@ Each refusal is a failure with its reason in the error text. A network on
 Dukovo is a segment of the kernel's, and what a segment cannot be is
 refused:
 
-*macvlan* and *ipvlan*
-	"A container network on Dukovo is a segment of your own." They share
-	a card's link layer, which a segment has none of. Other drivers are
-	plugins that would be run, and none is.
+Drivers other than *bridge*, *macvlan* and *ipvlan*
+	They are plugins that would be run, and none is.
 
-*internal* networks
-	A segment's members reach the machine's network through the gateway.
+The option *vlan*
+	"use a macvlan network on a VLAN interface": name the VLAN's interface
+	as the *parent*.
 
-Bridge options (*mtu*, *vlan*, *mode*, *isolate*) and routes
-	A segment has no link to set up, and the gateway's route only.
+The modes *passthru* and *l3s*
+	The first gives a container the parent itself, the second needs
+	connection tracking the segment does not have; the error says so.
 
-The *dhcp* and *none* address assignments
-	Podman's *host-local* assignment gives each container an address, and
-	a container on a segment has one.
+*internal* on a LAN network
+	A LAN network is reached on the LAN.
+
+The *dhcp* address assignment on a bridge or ipvlan network, and *none*
+	Only a macvlan network has a MAC address of its own for a server to
+	know a container by.
 
 More than one subnet of a family
 	A segment has one prefix of each.
@@ -173,16 +254,17 @@ More than one subnet of a family
 A subnet whose prefix a segment cannot have
 	An IPv4 prefix from 1 to 30 bits, an IPv6 one from 1 to 120.
 
-A container on two networks
-	A network space has one place on a segment, and *setup* of a container
-	that has one says which. (Podman refuses the second network before it
-	asks.)
+A container on one network twice, or two networks on one interface name
+	A network space has one place on a segment, and *setup* says which.
 
-A fixed MAC address (*static_mac*), interface options, a port with no
-machine port or the protocol *sctp*, more than one address of a family
-for a container
-	There is no link layer to give an address to, and a space publishes
-	TCP and UDP ports of the machine's by number.
+A fixed MAC address on a network that is not macvlan, a malformed one
+or a group address, interface options, a port with no machine port or the
+protocol *sctp*, more than one address of a family for a container
+	A bridge segment has no link layer to give an address to, and a space
+	publishes TCP and UDP ports of the machine's by number.
+
+More than 8 networks for a container
+	A space has 8 places.
 
 A network that is up with other subnets than Podman holds for it
 	The kernel refuses to open it. The error names the subnets Podman

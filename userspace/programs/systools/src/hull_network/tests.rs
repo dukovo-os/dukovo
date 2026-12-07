@@ -22,7 +22,8 @@ use super::types::{CreateConfig, Failure, Options};
 use super::{Command, create, parse, run};
 use crate::args::Args;
 use crate::hull::assemble::{Failed, Spaces};
-use crate::hull::network::{Place, Prefixes};
+use crate::hull::network::Prefixes;
+use crate::hull::places::{Link, PlaceSpec, Route, SegmentSpec};
 use crate::hull::plan::{Protocol, Publish};
 use crate::hull_dns::files::Entry;
 
@@ -34,10 +35,14 @@ struct Fake {
     log: Log,
     fail: Vec<&'static str>,
     publishes_allowed: usize,
-    place: Option<Place>,
-    segment: Option<String>,
+    /// The places the space has, in the order of their numbers.
+    links: Vec<Link>,
+    /// The segments made, by the slot that holds each.
+    segments: BTreeMap<u32, SegmentSpec>,
+    /// The address `join_place` gives where none is asked for.
     give: Ipv4Addr,
     next: u32,
+    next_index: u32,
     /// What `namespace_of` fails with when it is in `fail`.
     namespace_error: &'static str,
 }
@@ -48,10 +53,11 @@ impl Fake {
             log: log.clone(),
             fail: Vec::new(),
             publishes_allowed: usize::MAX,
-            place: None,
-            segment: None,
+            links: Vec::new(),
+            segments: BTreeMap::new(),
             give: Ipv4Addr::new(10, 89, 1, 2),
             next: 10,
+            next_index: 2,
             namespace_error: "namespace_of refused",
         }
     }
@@ -75,30 +81,16 @@ impl Spaces for Fake {
         Ok(self.slot())
     }
 
-    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed> {
-        self.call(
-            format!("open_segment {name} {:?} {:?}", prefixes.v4, prefixes.v6),
-            "open_segment",
-        )?;
-        self.segment = Some(name.to_owned());
-        Ok(self.slot())
+    fn open_segment(&mut self, _: &str, _: &Prefixes) -> Result<u32, Failed> {
+        panic!("hull-network makes its segments with make_segment")
     }
 
-    fn join_segment(&mut self, _: u32, _: u32, v4: &[u8], v6: &[u8]) -> Result<(), Failed> {
-        self.call(format!("join_segment {v4:?} {v6:?}"), "join_segment")?;
-        let address = <[u8; 4]>::try_from(v4).map_or(self.give, Ipv4Addr::from);
-        self.place = Some(Place {
-            segment: self.segment.clone().unwrap_or_default(),
-            ipv4: Some(address),
-            ipv6: None,
-        });
-        Ok(())
+    fn join_segment(&mut self, _: u32, _: u32, _: &[u8], _: &[u8]) -> Result<(), Failed> {
+        panic!("hull-network joins with join_place")
     }
 
     fn leave_segment(&mut self, _: u32) -> Result<(), Failed> {
-        self.call("leave_segment".into(), "leave_segment")?;
-        self.place = None;
-        Ok(())
+        panic!("hull-network leaves with leave_place")
     }
 
     fn publish(&mut self, _: u32, port: &Publish) -> Result<(), Failed> {
@@ -116,8 +108,83 @@ impl Spaces for Fake {
         Ok(())
     }
 
-    fn place(&mut self, _: u32) -> Result<Option<Place>, Failed> {
-        Ok(self.place.clone())
+    fn make_segment(&mut self, spec: &SegmentSpec) -> Result<u32, Failed> {
+        self.call(
+            format!(
+                "make_segment {} lan={:?} internal={} dhcp={} mtu={} parent={:?} v4={:?} gw={:?}",
+                spec.name,
+                spec.lan,
+                spec.internal,
+                spec.dhcp,
+                spec.mtu,
+                spec.parent,
+                spec.v4,
+                spec.v4_gateway
+            ),
+            "make_segment",
+        )?;
+        let slot = self.slot();
+        self.segments.insert(slot, spec.clone());
+        Ok(slot)
+    }
+
+    fn join_place(&mut self, _: u32, segment: u32, place: &PlaceSpec) -> Result<u32, Failed> {
+        self.call(
+            format!(
+                "join_place {} metric={} v4={:?} v6={:?} mac={:?}{}",
+                place.name,
+                place.metric,
+                place.v4,
+                place.v6,
+                place.mac,
+                if place.no_default_route { " no_default_route" } else { "" }
+            ),
+            "join_place",
+        )?;
+        let spec = self.segments[&segment].clone();
+        let index = self.next_index;
+        self.next_index += 1;
+        let v4 = place.v4.or_else(|| (!spec.dhcp).then_some(self.give));
+        let mac = place.mac.unwrap_or(if spec.lan.is_some() { [2, 0, 0, 0, 0, 9] } else { [0; 6] });
+        self.links.push(Link {
+            index,
+            name: place.name.clone(),
+            segment: spec.name,
+            lan: spec.lan.is_some(),
+            v4,
+            v6: place.v6,
+            mac,
+            ..Link::default()
+        });
+        Ok(index)
+    }
+
+    fn leave_place(&mut self, _: u32, index: u32) -> Result<(), Failed> {
+        self.call(format!("leave_place {index}"), "leave_place")?;
+        self.links.retain(|link| link.index != index);
+        Ok(())
+    }
+
+    fn set_routes(&mut self, _: u32, index: u32, routes: &[Route]) -> Result<(), Failed> {
+        let shown: Vec<String> = routes
+            .iter()
+            .map(|r| format!("{}/{} via {} metric {}", r.to, r.prefix, r.via, r.metric))
+            .collect();
+        self.call(format!("set_routes {index} {shown:?}"), "set_routes")
+    }
+
+    fn places(&mut self, _: u32) -> Result<Vec<Link>, Failed> {
+        self.call("places".into(), "places")?;
+        Ok(self.links.clone())
+    }
+
+    fn set_place_address(
+        &mut self,
+        _: u32,
+        index: u32,
+        lease: Option<(Ipv4Addr, u8, Option<Ipv4Addr>)>,
+    ) -> Result<(), Failed> {
+        self.call(format!("set_place_address {index} {lease:?}"), "set_place_address")
     }
 
     fn close(&mut self, _: u32) {
@@ -211,7 +278,8 @@ fn made(network: &Value, used: &Value, check: bool) -> Result<Value, String> {
     let config: CreateConfig = serde_json::from_str(&create_input(network, used, &options))
         .map_err(|error| error.to_string())?;
     let mut random = counting();
-    let network = create::create(config, "2026-12-05T10:00:00Z", &mut random)?;
+    let network =
+        create::create(config, "2026-12-05T10:00:00Z", &mut random, &|| Some("net0".to_string()))?;
     Ok(serde_json::to_value(network).unwrap())
 }
 
@@ -311,17 +379,10 @@ fn create_keeps_a_name_for_the_segment_that_is_one_and_the_dockers_option_for_it
 #[test]
 fn create_refuses_what_a_segment_cannot_be_and_says_why() {
     let refused = |extra: Value| made(&podman_network(&extra), &nothing_used(), true).unwrap_err();
-    let driver = "a container network on Dukovo is a segment of your own; macvlan and ipvlan are \
-                  not available";
-    assert_eq!(refused(json!({"driver": "macvlan"})), driver);
-    assert_eq!(refused(json!({"driver": "ipvlan"})), driver);
     assert!(refused(json!({"driver": "calico"})).contains("no driver plugin is run"));
-    assert!(refused(json!({"ipam_options": {"driver": "dhcp"}})).contains("dhcp is not available"));
+    assert!(refused(json!({"ipam_options": {"driver": "dhcp"}})).contains("macvlan networks only"));
     assert!(refused(json!({"ipam_options": {"driver": "none"}})).contains("none is not available"));
-    assert!(refused(json!({"internal": true})).contains("no way out"));
-    assert!(refused(json!({"options": {"mtu": "1400"}})).contains("bridge option mtu"));
-    let route = json!({"routes": [{"destination": "10.1.0.0/16", "gateway": "10.89.0.9"}]});
-    assert!(refused(route).contains("routes of a network are not available"));
+    assert!(refused(json!({"options": {"vrf": "x"}})).contains("bridge option vrf"));
     let two = json!({"subnets": [{"subnet": "10.89.5.0/24"}, {"subnet": "10.89.6.0/24"}]});
     assert!(refused(two).contains("one IPv4 subnet and one IPv6 subnet at most"));
     let gateway = json!({"subnets": [{"subnet": "10.89.5.0/24", "gateway": "10.89.5.9"}]});
@@ -333,6 +394,140 @@ fn create_refuses_what_a_segment_cannot_be_and_says_why() {
         refused(servers),
         "cannot set NetworkDNSServers if DNS is not enabled for the network"
     );
+}
+
+#[test]
+fn a_bridge_network_takes_internal_mtu_metric_routes_and_the_options_that_change_nothing() {
+    let options = json!({"mtu": "1400", "metric": "250", "no_default_route": "true",
+                         "isolate": "strict", "mode": "bridge"});
+    let given = json!({"internal": true, "options": options});
+    let network = made(&podman_network(&given), &nothing_used(), true).unwrap();
+    assert_eq!(network["internal"], true);
+    assert_eq!(network["options"]["mtu"], "1400");
+    // The gateway of the subnet is the one next hop a route has inside
+    // the machine, and a metric is optional.
+    let route = json!({"routes": [{"destination": "10.1.0.0/16", "gateway": "10.89.5.1", "metric": 7}],
+                       "subnets": [{"subnet": "10.89.5.0/24"}]});
+    let network = made(&podman_network(&route), &nothing_used(), true).unwrap();
+    assert_eq!(network["routes"][0]["destination"], "10.1.0.0/16");
+    // `-o routes` is the same route, in netavark's DEST,GATEWAY[,METRIC].
+    let given = json!({"options": {"routes": "10.1.0.0/16,10.89.5.1,7;10.2.0.0/16,10.89.5.1"},
+                       "subnets": [{"subnet": "10.89.5.0/24"}]});
+    let network = made(&podman_network(&given), &nothing_used(), true).unwrap();
+    assert_eq!(network["routes"].as_array().unwrap().len(), 2);
+    assert_eq!(network["routes"][1]["gateway"], "10.89.5.1");
+    assert!(network.get("options").is_none());
+}
+
+#[test]
+fn a_bridge_network_refuses_the_options_it_cannot_have_in_netavarks_words() {
+    let refused = |options: Value| {
+        made(&podman_network(&json!({"options": options})), &nothing_used(), true).unwrap_err()
+    };
+    assert_eq!(refused(json!({"vlan": "7"})), "use a macvlan network on a VLAN interface");
+    assert!(refused(json!({"mtu": "1279"})).contains("invalid mtu"));
+    assert!(refused(json!({"metric": "x"})).contains("invalid metric"));
+    assert!(refused(json!({"mode": "private"})).contains("bridge is its only mode"));
+    assert!(refused(json!({"isolate": "x"})).contains("invalid isolate"));
+    assert!(refused(json!({"no_default_route": "1"})).contains("true or false"));
+    assert!(refused(json!({"routes": "10.1.0.0/16"})).contains("DEST,GATEWAY[,METRIC]"));
+    let routed = |extra: Value| made(&podman_network(&extra), &nothing_used(), true).unwrap_err();
+    let outside = json!({"routes": [{"destination": "10.1.0.0/16", "gateway": "10.99.0.1"}]});
+    assert!(routed(outside).contains("in none of the network's subnets"));
+    let member = json!({"routes": [{"destination": "10.1.0.0/16", "gateway": "10.89.5.9"}],
+                        "subnets": [{"subnet": "10.89.5.0/24"}]});
+    assert!(routed(member).contains("not the network's gateway"));
+    let blank = json!({"routes": [{"destination": "10.1.0.0/16"}]});
+    assert!(routed(blank).contains("has no gateway"));
+    let many: Vec<Value> = (0..17)
+        .map(|n| json!({"destination": format!("10.{}.0.0/16", n + 1), "gateway": "10.89.5.1"}))
+        .collect();
+    let too_many = json!({"routes": many, "subnets": [{"subnet": "10.89.5.0/24"}]});
+    assert!(routed(too_many).contains("at most 16 routes"));
+}
+
+fn lan(driver: &str, extra: &Value) -> Result<Value, String> {
+    let mut given = json!({"driver": driver, "dns_enabled": true,
+        "subnets": [{"subnet": "192.168.77.0/24", "gateway": "192.168.77.1"}]});
+    for (key, value) in extra.as_object().unwrap() {
+        given[key] = value.clone();
+    }
+    made(&podman_network(&given), &nothing_used(), true)
+}
+
+#[test]
+fn a_lan_network_is_on_the_parent_with_the_lans_prefix_and_no_name_server() {
+    let network = lan("macvlan", &json!({"options": {"mode": "private", "mtu": "1400"}})).unwrap();
+    assert_eq!(network["driver"], "macvlan");
+    // The parent is the interface of the default route when none is given.
+    assert_eq!(network["network_interface"], "net0");
+    assert_eq!(network["dns_enabled"], false);
+    assert_eq!(
+        network["subnets"],
+        json!([{"subnet": "192.168.77.0/24", "gateway": "192.168.77.1"}])
+    );
+    assert_eq!(network["ipam_options"], json!({"driver": "host-local"}));
+    // `-o parent` is the network's interface, and no option of its own.
+    let named = lan("ipvlan", &json!({"options": {"parent": "net1", "mode": "l3"}})).unwrap();
+    assert_eq!(named["network_interface"], "net1");
+    assert_eq!(named["options"], json!({"mode": "l3"}));
+    // A VLAN interface is a name like any other.
+    assert_eq!(
+        lan("macvlan", &json!({"network_interface": "net0.7"})).unwrap()["network_interface"],
+        "net0.7"
+    );
+    // DHCP on a macvlan network leaves the gateway to the lease.
+    let dhcp = json!({"ipam_options": {"driver": "dhcp"},
+                      "subnets": [{"subnet": "192.168.77.0/24"}]});
+    assert_eq!(lan("macvlan", &dhcp).unwrap()["ipam_options"], json!({"driver": "dhcp"}));
+}
+
+#[test]
+fn a_lan_network_refuses_what_netavark_or_dukovo_cannot_give_it_and_says_why() {
+    let refused = |driver: &str, extra: Value| lan(driver, &extra).unwrap_err();
+    let mode = |driver: &str, mode: &str| refused(driver, json!({"options": {"mode": mode}}));
+    assert!(mode("macvlan", "passthru").contains("macvlan mode passthru is not available"));
+    assert!(mode("ipvlan", "l3s").contains("ipvlan mode l3s is not available"));
+    assert!(mode("macvlan", "l3").contains("invalid macvlan mode"));
+    assert!(mode("ipvlan", "private").contains("invalid ipvlan mode"));
+    let dhcp = json!({"ipam_options": {"driver": "dhcp"}});
+    let why = refused("ipvlan", dhcp);
+    assert!(why.contains("DHCP server cannot tell the containers apart"), "{why}");
+    assert!(refused("macvlan", json!({"internal": true})).contains("no internal form"));
+    assert!(refused("macvlan", json!({"options": {"vlan": "7"}})).contains("VLAN interface"));
+    // The LAN's prefix and router are asked for.
+    let bare = json!({"subnets": []});
+    assert!(refused("macvlan", bare).contains("needs a subnet"));
+    let no_gateway = json!({"subnets": [{"subnet": "192.168.77.0/24"}]});
+    assert!(refused("macvlan", no_gateway).contains("needs a gateway"));
+    let outside = json!({"subnets": [{"subnet": "192.168.77.0/24", "gateway": "192.168.78.1"}]});
+    assert!(refused("ipvlan", outside).contains("is not a host of subnet"));
+    let v6 = json!({"ipv6_enabled": true});
+    assert!(refused("macvlan", v6).contains("needs an IPv6 subnet"));
+    let parent = json!({"network_interface": "a/b"});
+    assert!(refused("macvlan", parent).contains("the parent interface"));
+    let mut random = counting();
+    let config: CreateConfig = serde_json::from_str(&create_input(
+        &podman_network(&json!({"driver": "macvlan", "subnets": [{"subnet": "192.168.77.0/24", "gateway": "192.168.77.1"}]})),
+        &nothing_used(),
+        &json!({"subnet_pools": pools(), "default_interface_name": "podman", "check_used_subnets": true}),
+    ))
+    .unwrap();
+    let why = create::create(config, "", &mut random, &|| None).unwrap_err();
+    assert!(why.contains("no default route to take one from"), "{why}");
+}
+
+#[test]
+fn the_parent_of_a_lan_network_is_the_interface_of_the_first_default_route() {
+    let header =
+        "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n";
+    let routes = format!(
+        "{header}net1\t0050A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n\
+         net0\t00000000\t0150A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
+    );
+    assert_eq!(super::default_interface(&routes).as_deref(), Some("net0"));
+    assert_eq!(super::default_interface(header), None);
+    assert_eq!(super::default_interface(""), None);
 }
 
 #[test]
@@ -451,9 +646,11 @@ fn setup_puts_the_container_on_its_segment_and_answers_as_netavark_does() {
         lines(&log),
         [
             "namespace_of 77",
-            "open_segment podman1 [10, 89, 1, 0, 24] []",
-            "join_segment [10, 89, 1, 7] []",
+            "places",
+            "make_segment podman1 lan=None internal=false dhcp=false mtu=0 parent=\"\" v4=Some((10.89.1.0, 24)) gw=None",
+            "join_place eth0 metric=100 v4=Some(10.89.1.7) v6=None mac=None",
             "close",
+            "places",
             "publish tcp 8080",
             "publish tcp 8081",
             "publish udp 5353",
@@ -487,7 +684,7 @@ fn a_port_with_an_address_is_published_on_it_and_all_zero_is_all() {
     let plan = options(&input);
     setup::setup(&mut sys, None, "/proc/self/ns/net", 5, &plan).unwrap();
     assert_eq!(
-        lines(&log)[4..8],
+        lines(&log)[6..10],
         ["publish tcp 8080", "publish tcp 8081", "publish udp 8081", "close"]
     );
 }
@@ -495,7 +692,7 @@ fn a_port_with_an_address_is_published_on_it_and_all_zero_is_all() {
 #[test]
 fn a_failed_join_leaves_nothing_to_take_back() {
     let (log, mut sys, mut names) = rig();
-    sys.fail = vec!["join_segment"];
+    sys.fail = vec!["join_place"];
     let why = setup::setup(
         &mut sys,
         Some(&mut names),
@@ -504,13 +701,14 @@ fn a_failed_join_leaves_nothing_to_take_back() {
         &options(&setup_input(&json!({}))),
     )
     .unwrap_err();
-    assert_eq!(why, "join_segment refused");
+    assert_eq!(why, "join_place refused");
     assert_eq!(
         lines(&log),
         [
             "namespace_of 9",
-            "open_segment podman1 [10, 89, 1, 0, 24] []",
-            "join_segment [10, 89, 1, 7] []",
+            "places",
+            "make_segment podman1 lan=None internal=false dhcp=false mtu=0 parent=\"\" v4=Some((10.89.1.0, 24)) gw=None",
+            "join_place eth0 metric=100 v4=Some(10.89.1.7) v6=None mac=None",
             "close",
             "close"
         ]
@@ -531,7 +729,7 @@ fn a_port_that_cannot_be_published_takes_the_place_and_the_earlier_ports_back() 
     .unwrap_err();
     assert_eq!(why, "the port is taken");
     assert_eq!(
-        lines(&log)[4..],
+        lines(&log)[6..],
         [
             "publish tcp 8080",
             "publish tcp 8081",
@@ -539,11 +737,11 @@ fn a_port_that_cannot_be_published_takes_the_place_and_the_earlier_ports_back() 
             // The earlier ports, the last first, then the place.
             "unpublish tcp 8081",
             "unpublish tcp 8080",
-            "leave_segment",
+            "leave_place 2",
             "close"
         ]
     );
-    assert!(sys.place.is_none());
+    assert!(sys.links.is_empty());
 }
 
 #[test]
@@ -560,13 +758,13 @@ fn a_name_server_that_cannot_be_written_takes_the_ports_and_the_place_back_in_re
     .unwrap_err();
     assert_eq!(why, "error while applying dns entries: the folder is read-only");
     assert_eq!(
-        lines(&log)[7..],
+        lines(&log)[9..],
         [
             "names add lab podman1 [\"10.89.1.0/24\"] [10.89.1.1] [] abcdef0123456789",
             "unpublish udp 5353",
             "unpublish tcp 8081",
             "unpublish tcp 8080",
-            "leave_segment",
+            "leave_place 2",
             "close"
         ]
     );
@@ -586,7 +784,7 @@ fn a_name_server_that_cannot_start_loses_the_line_just_written_then_the_rest() {
     .unwrap_err();
     assert!(why.contains("it would not start"), "{why}");
     assert_eq!(
-        lines(&log)[7..],
+        lines(&log)[9..],
         [
             "names add lab podman1 [\"10.89.1.0/24\"] [10.89.1.1] [] abcdef0123456789",
             "names refresh lab true",
@@ -594,7 +792,7 @@ fn a_name_server_that_cannot_start_loses_the_line_just_written_then_the_rest() {
             "unpublish udp 5353",
             "unpublish tcp 8081",
             "unpublish tcp 8080",
-            "leave_segment",
+            "leave_place 2",
             "close"
         ]
     );
@@ -631,11 +829,18 @@ fn a_space_that_cannot_be_opened_touches_nothing_else() {
 #[test]
 fn a_container_that_is_on_a_segment_already_is_refused_before_anything_changes() {
     let (log, mut sys, _) = rig();
-    sys.place = Some(Place { segment: "default".into(), ipv4: None, ipv6: None });
+    sys.links = vec![Link { segment: "podman1".into(), name: "eth0".into(), ..Link::default() }];
     let why = setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&setup_input(&json!({}))))
         .unwrap_err();
-    assert!(why.contains("on the network default already"), "{why}");
-    assert_eq!(lines(&log), ["namespace_of 9", "close"]);
+    assert!(why.contains("on the network lab already"), "{why}");
+    assert_eq!(lines(&log), ["namespace_of 9", "places", "close"]);
+    // A link of the name, on another segment, is taken as well.
+    let (log, mut sys, _) = rig();
+    sys.links = vec![Link { segment: "podman9".into(), name: "eth0".into(), ..Link::default() }];
+    let why = setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&setup_input(&json!({}))))
+        .unwrap_err();
+    assert!(why.contains("interface eth0 of the container exists already"), "{why}");
+    assert_eq!(lines(&log), ["namespace_of 9", "places", "close"]);
 }
 
 #[test]
@@ -644,15 +849,8 @@ fn what_the_options_ask_that_a_segment_cannot_give_is_refused_before_the_kernel_
     let refused = |sys: &mut Fake, extra: Value| {
         setup::setup(sys, None, "/proc/9/ns/net", 5, &options(&setup_input(&extra))).unwrap_err()
     };
-    let two = json!({"networks": [
-        {"name": "lab", "interface_name": "eth0"}, {"name": "other", "interface_name": "eth1"}]});
-    assert_eq!(
-        refused(&mut sys, two),
-        "a container on two networks at once is not available: a network space has one place \
-         on a segment"
-    );
     let mac = json!({"networks": [{"name": "lab", "interface_name": "eth0", "static_mac": "aa:bb:cc:dd:ee:ff"}]});
-    assert!(refused(&mut sys, mac).contains("a fixed MAC address is not available"));
+    assert!(refused(&mut sys, mac).contains("a fixed MAC address needs a macvlan network"));
     let outside = json!({"networks": [{"name": "lab", "interface_name": "eth0", "static_ips": ["10.1.1.1"]}]});
     assert_eq!(
         refused(&mut sys, outside),
@@ -774,13 +972,19 @@ fn an_address_the_kernel_did_not_give_is_a_failure_that_takes_the_place_back() {
     let why = setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&value.to_string()))
         .unwrap_err();
     assert!(why.contains("no IPv4 address on the network"), "{why}");
-    assert!(lines(&log).contains(&"leave_segment".to_owned()));
+    assert!(lines(&log).contains(&"leave_place 2".to_owned()));
 }
 
 /// The place `setup_input`'s container has: on its segment, at the address
 /// Podman gave it.
-fn its_place() -> Place {
-    Place { segment: "podman1".into(), ipv4: Some(Ipv4Addr::new(10, 89, 1, 7)), ipv6: None }
+fn its_link() -> Link {
+    Link {
+        index: 2,
+        name: "eth0".into(),
+        segment: "podman1".into(),
+        v4: Some(Ipv4Addr::new(10, 89, 1, 7)),
+        ..Link::default()
+    }
 }
 
 const GONE: &str = "joining the network namespace of process 9: no_such_process";
@@ -792,16 +996,17 @@ fn teardown(sys: &mut Fake, names: &mut FakeNames, input: &str) -> Result<(), St
 #[test]
 fn teardown_unpublishes_leaves_and_removes_the_names() {
     let (log, mut sys, mut names) = rig();
-    sys.place = Some(its_place());
+    sys.links = vec![its_link()];
     teardown(&mut sys, &mut names, &setup_input(&json!({}))).unwrap();
     assert_eq!(
         lines(&log),
         [
             "namespace_of 9",
+            "places",
             "unpublish udp 5353",
             "unpublish tcp 8081",
             "unpublish tcp 8080",
-            "leave_segment",
+            "leave_place 2",
             "close",
             "names remove lab ABCDEF0123456789",
             "names refresh lab false",
@@ -821,16 +1026,17 @@ fn teardown_after_the_networks_dns_servers_were_changed_still_takes_everything_o
         setup::setup(&mut sys, Some(&mut names), "/proc/9/ns/net", 5, &options(&value.to_string()));
     assert!(refused.unwrap_err().contains("forward queries to itself"));
     assert!(lines(&log).is_empty());
-    sys.place = Some(its_place());
+    sys.links = vec![its_link()];
     teardown(&mut sys, &mut names, &value.to_string()).unwrap();
     assert_eq!(
         lines(&log),
         [
             "namespace_of 9",
+            "places",
             "unpublish udp 5353",
             "unpublish tcp 8081",
             "unpublish tcp 8080",
-            "leave_segment",
+            "leave_place 2",
             "close",
             "names remove lab ABCDEF0123456789",
             "names refresh lab false",
@@ -839,12 +1045,12 @@ fn teardown_after_the_networks_dns_servers_were_changed_still_takes_everything_o
     // What setup refuses for other reasons is no reason to keep a
     // container on its network either.
     let (log, mut sys, mut names) = rig();
-    sys.place = Some(its_place());
+    sys.links = vec![its_link()];
     let mut value: Value = serde_json::from_str(&setup_input(&json!({}))).unwrap();
     value["networks"][0]["options"] = json!({"mtu": "9000"});
     value["port_mappings"] = json!([{"host_ip": "", "container_port": 1, "host_port": 1, "range": 1, "protocol": "sctp"}]);
     teardown(&mut sys, &mut names, &value.to_string()).unwrap();
-    assert!(lines(&log).contains(&"leave_segment".to_owned()), "{:?}", lines(&log));
+    assert!(lines(&log).contains(&"leave_place 2".to_owned()), "{:?}", lines(&log));
 }
 
 #[test]
@@ -853,35 +1059,36 @@ fn teardown_of_a_process_number_that_was_reused_leaves_the_other_container_alone
     // address of the same one: what Podman gave this container is not
     // what the space has.
     for other in [
-        Place { segment: "podman2".into(), ..its_place() },
-        Place { ipv4: Some(Ipv4Addr::new(10, 89, 1, 8)), ..its_place() },
-        Place { ipv4: None, ..its_place() },
+        Link { segment: "podman2".into(), ..its_link() },
+        Link { name: "eth1".into(), ..its_link() },
+        Link { v4: Some(Ipv4Addr::new(10, 89, 1, 8)), ..its_link() },
+        Link { v4: None, ..its_link() },
     ] {
         let (log, mut sys, mut names) = rig();
-        sys.place = Some(other.clone());
+        sys.links = vec![other.clone()];
         teardown(&mut sys, &mut names, &setup_input(&json!({}))).unwrap();
         assert_eq!(
             lines(&log),
             [
                 "namespace_of 9",
+                "places",
                 "close",
                 "names remove lab ABCDEF0123456789",
                 "names refresh lab false"
             ],
             "{other:?}"
         );
-        assert_eq!(sys.place, Some(other));
+        assert_eq!(sys.links, [other]);
     }
     // The IPv6 address Podman gave is as good a sign as the IPv4 one.
     let (log, mut sys, mut names) = rig();
-    sys.place =
-        Some(Place { ipv4: None, ipv6: Some("fd00:89::7".parse().unwrap()), ..its_place() });
+    sys.links = vec![Link { v4: None, v6: Some("fd00:89::7".parse().unwrap()), ..its_link() }];
     let mut value: Value = serde_json::from_str(&setup_input(&json!({}))).unwrap();
     value["networks"][0]["static_ips"] = json!(["fd00:89::7"]);
     value["network_info"]["lab"]["subnets"] =
         json!([{"subnet": "10.89.1.0/24"}, {"subnet": "fd00:89::/64"}]);
     teardown(&mut sys, &mut names, &value.to_string()).unwrap();
-    assert!(lines(&log).contains(&"leave_segment".to_owned()));
+    assert!(lines(&log).contains(&"leave_place 2".to_owned()));
 }
 
 #[test]
@@ -937,7 +1144,7 @@ fn teardown_reports_what_else_the_path_gives_after_it_has_removed_the_names() {
 fn teardown_of_a_space_with_no_place_unpublishes_nothing() {
     let (log, mut sys, mut names) = rig();
     teardown(&mut sys, &mut names, &setup_input(&json!({}))).unwrap();
-    assert_eq!(lines(&log)[..2], ["namespace_of 9", "close"]);
+    assert_eq!(lines(&log)[..3], ["namespace_of 9", "places", "close"]);
 }
 
 #[test]
@@ -946,6 +1153,290 @@ fn update_changes_the_servers_and_has_the_name_server_read_them() {
     let servers: Vec<IpAddr> = vec!["1.1.1.1".parse().unwrap(), "9.9.9.9".parse().unwrap()];
     setup::update(&mut names, "lab", &servers).unwrap();
     assert_eq!(lines(&log), ["names servers lab [1.1.1.1, 9.9.9.9]", "names refresh lab false"]);
+}
+
+// ---- several networks, LAN networks and DHCP ----
+
+/// A second bridge network, `other`, on its segment `podman2`.
+fn other_network() -> Value {
+    json!({
+        "name": "other", "id": ID, "driver": "bridge", "network_interface": "podman2",
+        "ipv6_enabled": false, "internal": false, "dns_enabled": true,
+        "subnets": [{"subnet": "10.90.1.0/24", "gateway": "10.90.1.1"}],
+        "ipam_options": {"driver": "host-local"}
+    })
+}
+
+/// A macvlan network, `wan`, on `net0`, as `create` leaves it.
+fn wan_network(extra: &Value) -> Value {
+    let mut network = json!({
+        "name": "wan", "id": ID, "driver": "macvlan", "network_interface": "net0",
+        "ipv6_enabled": false, "internal": false, "dns_enabled": false,
+        "subnets": [{"subnet": "192.168.77.0/24", "gateway": "192.168.77.1"}],
+        "ipam_options": {"driver": "host-local"}
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        network[key] = value.clone();
+    }
+    network
+}
+
+fn two_networks_input() -> Value {
+    let mut value: Value = serde_json::from_str(&setup_input(&json!({}))).unwrap();
+    value["networks"] = json!([
+        {"name": "other", "static_ips": ["10.90.1.5"], "interface_name": "eth1"},
+        {"name": "lab", "static_ips": ["10.89.1.7"], "interface_name": "eth0"}
+    ]);
+    value["network_info"]["other"] = other_network();
+    value
+}
+
+const LAB_SEGMENT: &str = "make_segment podman1 lan=None internal=false dhcp=false mtu=0 \
+                           parent=\"\" v4=Some((10.89.1.0, 24)) gw=None";
+
+#[test]
+fn setup_puts_the_container_on_each_network_in_the_order_of_its_interfaces() {
+    let (log, mut sys, mut names) = rig();
+    let input = two_networks_input().to_string();
+    let got =
+        setup::setup(&mut sys, Some(&mut names), "/proc/9/ns/net", 5, &options(&input)).unwrap();
+    // A status for each network, each with its own interface.
+    let status = serde_json::to_value(&got).unwrap();
+    assert_eq!(status["lab"]["interfaces"]["eth0"]["subnets"][0]["ipnet"], "10.89.1.7/24");
+    assert_eq!(status["other"]["interfaces"]["eth1"]["subnets"][0]["ipnet"], "10.90.1.5/24");
+    assert_eq!(status["other"]["dns_server_ips"], json!(["10.90.1.1"]));
+    // eth0 first, whatever the order of the options, with the metrics 100
+    // and 101.
+    let calls = lines(&log);
+    assert_eq!(
+        calls[..9],
+        [
+            "namespace_of 9",
+            "places",
+            LAB_SEGMENT,
+            "join_place eth0 metric=100 v4=Some(10.89.1.7) v6=None mac=None",
+            "close",
+            "make_segment podman2 lan=None internal=false dhcp=false mtu=0 parent=\"\" v4=Some((10.90.1.0, 24)) gw=None",
+            "join_place eth1 metric=101 v4=Some(10.90.1.5) v6=None mac=None",
+            "close",
+            "places",
+        ]
+    );
+    // The ports are published once, and each network has its line.
+    assert_eq!(calls.iter().filter(|line| line.starts_with("publish tcp 8080")).count(), 1);
+    assert!(calls.iter().any(|line| line.starts_with("names add lab podman1")));
+    assert!(calls.iter().any(|line| line.starts_with("names add other podman2")));
+}
+
+#[test]
+fn a_network_set_up_later_takes_the_next_metric_and_leaves_the_first_alone() {
+    // `podman network connect`: the options hold the new network alone.
+    let (log, mut sys, _) = rig();
+    sys.links = vec![its_link()];
+    let mut value = two_networks_input();
+    value["networks"] =
+        json!([{"name": "other", "static_ips": ["10.90.1.5"], "interface_name": "eth1"}]);
+    setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&value.to_string())).unwrap();
+    assert!(
+        lines(&log)
+            .contains(&"join_place eth1 metric=101 v4=Some(10.90.1.5) v6=None mac=None".to_owned())
+    );
+    assert_eq!(sys.links.len(), 2);
+    assert_eq!(sys.links[0], its_link());
+}
+
+#[test]
+fn a_network_that_cannot_be_joined_takes_the_ones_before_it_back() {
+    let (log, mut sys, mut names) = rig();
+    sys.fail = vec!["set_routes"];
+    let mut value = two_networks_input();
+    value["network_info"]["other"]["routes"] =
+        json!([{"destination": "10.1.0.0/16", "gateway": "10.90.1.1", "metric": 7}]);
+    let why =
+        setup::setup(&mut sys, Some(&mut names), "/proc/9/ns/net", 5, &options(&value.to_string()))
+            .unwrap_err();
+    assert_eq!(why, "set_routes refused");
+    let calls = lines(&log);
+    assert!(calls.contains(&"set_routes 3 [\"10.1.0.0/16 via 10.90.1.1 metric 7\"]".to_owned()));
+    // The place whose routes failed, then the one before it.
+    let after = &calls[calls.iter().position(|line| line.starts_with("set_routes")).unwrap()..];
+    assert_eq!(
+        after,
+        [
+            "set_routes 3 [\"10.1.0.0/16 via 10.90.1.1 metric 7\"]",
+            "leave_place 3",
+            "leave_place 2",
+            "close"
+        ]
+    );
+    assert!(sys.links.is_empty());
+}
+
+#[test]
+fn the_options_of_a_network_are_the_segments_and_the_places() {
+    let (log, mut sys, _) = rig();
+    let mut value: Value =
+        serde_json::from_str(&setup_input(&json!({"port_mappings": []}))).unwrap();
+    value["network_info"]["lab"]["internal"] = json!(true);
+    value["network_info"]["lab"]["options"] =
+        json!({"mtu": "1400", "metric": "250", "no_default_route": "true", "isolate": "true"});
+    value["network_info"]["lab"]["routes"] =
+        json!([{"destination": "10.1.0.0/16", "gateway": "10.89.1.1"}]);
+    setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&value.to_string())).unwrap();
+    assert_eq!(
+        lines(&log)[2..6],
+        [
+            "make_segment podman1 lan=None internal=true dhcp=false mtu=1400 parent=\"\" v4=Some((10.89.1.0, 24)) gw=None",
+            "join_place eth0 metric=250 v4=Some(10.89.1.7) v6=None mac=None no_default_route",
+            "close",
+            "set_routes 2 [\"10.1.0.0/16 via 10.89.1.1 metric 0\"]",
+        ]
+    );
+}
+
+fn lan_input(info: &Value, network: &Value) -> String {
+    let mut value: Value = serde_json::from_str(&setup_input(&json!({}))).unwrap();
+    value["networks"] = json!([network]);
+    value["network_info"] = json!({"wan": info});
+    value.to_string()
+}
+
+#[test]
+fn a_macvlan_network_gets_its_fixed_mac_address_and_no_published_ports() {
+    let (log, mut sys, mut names) = rig();
+    let info = wan_network(&json!({"options": {"mode": "private", "mtu": "1400"}}));
+    let network = json!({"name": "wan", "static_ips": ["192.168.77.50"], "interface_name": "eth0",
+                         "static_mac": "02:42:c0:a8:4d:34"});
+    let input = lan_input(&info, &network);
+    let got =
+        setup::setup(&mut sys, Some(&mut names), "/proc/9/ns/net", 5, &options(&input)).unwrap();
+    assert_eq!(
+        serde_json::to_value(&got).unwrap(),
+        json!({"wan": {"interfaces": {"eth0": {
+            "subnets": [{"ipnet": "192.168.77.50/24", "gateway": "192.168.77.1"}],
+            "mac_address": "02:42:c0:a8:4d:34"
+        }}}})
+    );
+    // The segment is named from the network's ID, on the parent, with
+    // the LAN's router; nothing is published and no name is given.
+    assert_eq!(
+        lines(&log),
+        [
+            "namespace_of 9",
+            "places",
+            "make_segment lan0123456789ab lan=Some(Macvlan(Private)) internal=false dhcp=false \
+         mtu=1400 parent=\"net0\" v4=Some((192.168.77.0, 24)) gw=Some(192.168.77.1)",
+            "join_place eth0 metric=100 v4=Some(192.168.77.50) v6=None mac=Some([2, 66, 192, 168, 77, 52])",
+            "close",
+            "places",
+            "close",
+        ]
+    );
+}
+
+#[test]
+fn an_ipvlan_network_has_the_parents_mac_and_a_mode_of_its_own() {
+    let (log, mut sys, _) = rig();
+    let info = wan_network(&json!({"driver": "ipvlan", "options": {"mode": "l3"}}));
+    let network = json!({"name": "wan", "static_ips": ["192.168.77.50"], "interface_name": "eth0"});
+    let input = lan_input(&info, &network);
+    setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&input)).unwrap();
+    assert!(lines(&log)[2].contains("lan=Some(Ipvlan(L3))"), "{:?}", lines(&log));
+    assert!(lines(&log)[3].ends_with("mac=None"));
+}
+
+#[test]
+fn a_dhcp_network_joins_with_no_ipv4_address_and_answers_with_none() {
+    let (log, mut sys, _) = rig();
+    let info = wan_network(&json!({
+        "ipam_options": {"driver": "dhcp"},
+        "subnets": [{"subnet": "192.168.77.0/24"}]
+    }));
+    let network = json!({"name": "wan", "static_ips": [], "interface_name": "eth0"});
+    let input = lan_input(&info, &network);
+    let got = setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&input)).unwrap();
+    let calls = lines(&log);
+    assert!(calls[2].contains("dhcp=true") && calls[2].ends_with("gw=None"), "{calls:?}");
+    assert_eq!(calls[3], "join_place eth0 metric=100 v4=None v6=None mac=None");
+    // A MAC address the kernel made, and no address yet.
+    let status = serde_json::to_value(&got).unwrap();
+    assert_eq!(status["wan"]["interfaces"]["eth0"]["subnets"], json!([]));
+    assert_eq!(status["wan"]["interfaces"]["eth0"]["mac_address"], "02:00:00:00:00:09");
+}
+
+#[test]
+fn what_a_lan_network_asks_that_dukovo_cannot_give_is_refused_before_the_kernel_is_asked() {
+    let (log, mut sys, _) = rig();
+    let network = json!({"name": "wan", "static_ips": ["192.168.77.50"], "interface_name": "eth0"});
+    let refused = |sys: &mut Fake, info: &Value, network: &Value| {
+        let input = lan_input(info, network);
+        setup::setup(sys, None, "/proc/9/ns/net", 5, &options(&input)).unwrap_err()
+    };
+    let passthru = wan_network(&json!({"options": {"mode": "passthru"}}));
+    assert!(refused(&mut sys, &passthru, &network).contains("passthru is not available"));
+    let l3s = wan_network(&json!({"driver": "ipvlan", "options": {"mode": "l3s"}}));
+    assert!(refused(&mut sys, &l3s, &network).contains("l3s is not available"));
+    let mut mac = network.clone();
+    for (text, says) in [
+        ("02:42:c0:a8:4d", "not six hexadecimal bytes"),
+        ("02:42:c0:a8:4d:zz", "not six hexadecimal bytes"),
+        ("02:42:c0:a8:4d:34:00", "not six hexadecimal bytes"),
+        ("03:42:c0:a8:4d:34", "group address"),
+    ] {
+        mac["static_mac"] = json!(text);
+        assert!(refused(&mut sys, &wan_network(&json!({})), &mac).contains(says), "{text}");
+    }
+    // A fixed MAC address is a macvlan network's.
+    mac["static_mac"] = json!("02:42:c0:a8:4d:34");
+    let ipvlan = wan_network(&json!({"driver": "ipvlan"}));
+    assert!(refused(&mut sys, &ipvlan, &mac).contains("needs a macvlan network"));
+    // Two networks cannot be one interface.
+    let mut value = two_networks_input();
+    value["networks"][0]["interface_name"] = json!("eth0");
+    let why = setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&value.to_string()))
+        .unwrap_err();
+    assert!(
+        why.contains("interface name eth0 is asked for by the networks other and lab"),
+        "{why}"
+    );
+    assert!(lines(&log).is_empty(), "{:?}", lines(&log));
+}
+
+#[test]
+fn a_lan_network_with_other_networks_still_publishes_the_ports_once() {
+    let (log, mut sys, _) = rig();
+    let mut value = two_networks_input();
+    value["network_info"]["wan"] = wan_network(&json!({}));
+    value["networks"] = json!([
+        {"name": "lab", "static_ips": ["10.89.1.7"], "interface_name": "eth0"},
+        {"name": "wan", "static_ips": ["192.168.77.50"], "interface_name": "eth1"}
+    ]);
+    setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&value.to_string())).unwrap();
+    assert_eq!(lines(&log).iter().filter(|line| line.starts_with("publish ")).count(), 3);
+}
+
+#[test]
+fn teardown_takes_each_of_the_planned_places_and_leaves_the_others() {
+    let (log, mut sys, mut names) = rig();
+    let wan = Link {
+        index: 3,
+        name: "eth1".into(),
+        segment: "podman2".into(),
+        v4: Some(Ipv4Addr::new(10, 90, 1, 5)),
+        ..Link::default()
+    };
+    let stranger =
+        Link { index: 4, name: "eth2".into(), segment: "elsewhere".into(), ..Link::default() };
+    sys.links = vec![its_link(), wan, stranger.clone()];
+    teardown(&mut sys, &mut names, &two_networks_input().to_string()).unwrap();
+    let calls = lines(&log);
+    assert_eq!(calls.iter().filter(|line| line.starts_with("leave_place")).count(), 2);
+    assert!(
+        calls.contains(&"leave_place 2".to_owned()) && calls.contains(&"leave_place 3".to_owned())
+    );
+    assert_eq!(sys.links, [stranger]);
+    assert!(calls.contains(&"names remove other ABCDEF0123456789".to_owned()));
+    assert!(calls.contains(&"names remove lab ABCDEF0123456789".to_owned()));
 }
 
 // ---- the command line and the error protocol ----
@@ -1034,11 +1525,19 @@ fn an_error_is_one_field_and_podman_decodes_it_with_no_other() {
     assert_eq!(value["error"], "no \"way\"\n");
     // A command given input it cannot read fails with that text.
     let (_, mut sys, _) = rig();
-    let why =
-        run(&Command::Setup("/proc/1/ns/net".into()), "{", &mut sys, None, "", &mut counting())
-            .unwrap_err();
+    let why = run(
+        &Command::Setup("/proc/1/ns/net".into()),
+        "{",
+        &mut sys,
+        None,
+        "",
+        &mut counting(),
+        &|| None,
+    )
+    .unwrap_err();
     assert!(why.starts_with("failed to load network options: "), "{why}");
-    let why = run(&Command::Create, "[]", &mut sys, None, "", &mut counting()).unwrap_err();
+    let why =
+        run(&Command::Create, "[]", &mut sys, None, "", &mut counting(), &|| None).unwrap_err();
     assert!(why.starts_with("failed to load network create: "), "{why}");
 }
 
@@ -1050,9 +1549,16 @@ fn create_answers_one_line_of_json_through_run() {
         &nothing_used(),
         &json!({"subnet_pools": pools(), "default_interface_name": "podman", "check_used_subnets": true}),
     );
-    let out =
-        run(&Command::Create, &input, &mut sys, None, "2026-12-05T10:00:00Z", &mut counting())
-            .unwrap();
+    let out = run(
+        &Command::Create,
+        &input,
+        &mut sys,
+        None,
+        "2026-12-05T10:00:00Z",
+        &mut counting(),
+        &|| None,
+    )
+    .unwrap();
     assert!(!out.contains('\n'));
     let network: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(network["network_interface"], "podman1");

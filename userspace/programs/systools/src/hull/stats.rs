@@ -12,8 +12,9 @@
 //! It includes linuxd's time, which the counter cannot tell apart. While the
 //! domain has a CPU quota, the line has runc's `throttling` figures too.
 //!
-//! The statistics have no `network_interfaces`: a network space keeps no
-//! counters yet, and Podman shows 0 for a container that lists none.
+//! The line has runc's `network_interfaces`, one for each place of the
+//! container's network space, from the counters `places` gives; a container
+//! on no network, or on the host's, lists none, and Podman shows 0 for it.
 
 use std::collections::BTreeMap;
 
@@ -22,8 +23,20 @@ use sysapi::domain::PAGE_BYTES;
 
 use radix_abi::resource_domain::{NO_LIMIT, NO_THREAD_LIMIT};
 
+use super::places::{Counters, Link};
+
+/// One interface of the container, as runc's `NetworkInterface`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interface {
+    /// Its name in the container: `eth0`.
+    pub name: String,
+    /// What it has received and sent.
+    #[serde(flatten)]
+    pub counters: Counters,
+}
+
 /// What the domain keeps, as the keeper reads it and sends it to `events`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Figures {
     /// The CPU time its processes ran in user mode, in nanoseconds.
     pub user_ns: u64,
@@ -49,21 +62,27 @@ pub struct Figures {
     pub throttled_periods: u64,
     /// For how long it was held back in all, in nanoseconds.
     pub throttled_ns: u64,
+    /// Its interfaces, which the keeper reads from the network space and
+    /// the domain does not know.
+    #[serde(default)]
+    pub interfaces: Vec<Interface>,
 }
 
 #[derive(Serialize)]
 struct Event<'a> {
     r#type: &'static str,
     id: &'a str,
-    data: Data,
+    data: Data<'a>,
 }
 
 #[derive(Serialize)]
-struct Data {
+struct Data<'a> {
     cpu: Cpu,
     memory: Memory,
     pids: Pids,
     blkio: Blkio,
+    #[serde(skip_serializing_if = "<[Interface]>::is_empty")]
+    network_interfaces: &'a [Interface],
 }
 
 #[derive(Serialize)]
@@ -136,6 +155,15 @@ struct Transfer {
     value: u64,
 }
 
+/// The interfaces of the places of a container's network space.
+#[must_use]
+pub fn interfaces(links: &[Link]) -> Vec<Interface> {
+    links
+        .iter()
+        .map(|link| Interface { name: link.name.clone(), counters: link.counters })
+        .collect()
+}
+
 /// The line `events --stats` prints for container `id`, as runc's: a
 /// memory limit that is none is the largest number, as runc reads cgroup
 /// v2's `max`, and a thread limit that is none is 0, as runc writes it.
@@ -179,6 +207,7 @@ pub fn event(id: &str, figures: &Figures) -> serde_json::Result<String> {
                     Transfer { op: "write", value: figures.written_bytes },
                 ],
             },
+            network_interfaces: &figures.interfaces,
         },
     };
     serde_json::to_string(&event)
@@ -202,6 +231,7 @@ mod tests {
             periods: 0,
             throttled_periods: 0,
             throttled_ns: 0,
+            interfaces: Vec::new(),
         }
     }
 
@@ -227,11 +257,64 @@ mod tests {
     }
 
     #[test]
-    fn the_line_leaves_out_the_network_interfaces() {
+    fn a_container_on_no_network_lists_no_interfaces() {
         let line: serde_json::Value =
             serde_json::from_str(&event("x", &Figures::default()).unwrap()).unwrap();
         assert!(line["data"].get("network_interfaces").is_none());
         assert_eq!(line["data"]["cpu"]["usage"]["total"], 0);
+    }
+
+    #[test]
+    fn the_interfaces_are_the_places_in_their_order() {
+        let counters = Counters { rx_bytes: 5, tx_packets: 2, ..Counters::default() };
+        let links = [
+            Link { name: "eth0".into(), counters, ..Link::default() },
+            Link { name: "eth1".into(), ..Link::default() },
+        ];
+        assert_eq!(
+            interfaces(&links),
+            [
+                Interface { name: "eth0".into(), counters },
+                Interface { name: "eth1".into(), counters: Counters::default() },
+            ]
+        );
+        assert_eq!(interfaces(&[]), []);
+    }
+
+    #[test]
+    fn each_interface_has_runcs_counters() {
+        let counters = Counters {
+            rx_bytes: 1000,
+            rx_packets: 10,
+            rx_errors: 1,
+            rx_dropped: 2,
+            tx_bytes: 2000,
+            tx_packets: 20,
+            tx_errors: 3,
+            tx_dropped: 4,
+        };
+        let two = Figures {
+            interfaces: vec![
+                Interface { name: "eth0".into(), counters },
+                Interface { name: "eth1".into(), counters: Counters::default() },
+            ],
+            ..figures()
+        };
+        let line: serde_json::Value = serde_json::from_str(&event("web", &two).unwrap()).unwrap();
+        assert_eq!(
+            line["data"]["network_interfaces"],
+            serde_json::json!([
+                {"name": "eth0", "rx_bytes": 1000, "rx_packets": 10, "rx_errors": 1,
+                 "rx_dropped": 2, "tx_bytes": 2000, "tx_packets": 20, "tx_errors": 3,
+                 "tx_dropped": 4},
+                {"name": "eth1", "rx_bytes": 0, "rx_packets": 0, "rx_errors": 0,
+                 "rx_dropped": 0, "tx_bytes": 0, "tx_packets": 0, "tx_errors": 0,
+                 "tx_dropped": 0}
+            ])
+        );
+        // They cross from the keeper to `events` with the rest.
+        let sent = serde_json::to_string(&two).unwrap();
+        assert_eq!(serde_json::from_str::<Figures>(&sent).unwrap(), two);
     }
 
     #[test]

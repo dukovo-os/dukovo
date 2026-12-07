@@ -45,8 +45,10 @@ mod hooks;
 #[allow(dead_code)]
 mod image;
 mod keeper;
+mod lease;
 pub mod monitor;
 pub(crate) mod network;
+pub(crate) mod places;
 pub(crate) mod plan;
 pub mod seccomp;
 mod spec;
