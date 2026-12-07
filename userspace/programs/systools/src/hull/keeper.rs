@@ -761,9 +761,9 @@ mod running {
     struct UdpWire(Udp);
 
     impl Wire for UdpWire {
-        fn send(&mut self, to: Ipv4Addr, message: &[u8]) {
-            // The client sends again when no answer comes.
-            let _ = self.0.send_to(message, SocketAddr::from((to, DHCP_SERVER)));
+        fn send(&mut self, to: Ipv4Addr, message: &[u8]) -> Result<(), String> {
+            let sent = self.0.send_to(message, SocketAddr::from((to, DHCP_SERVER)));
+            sent.map(drop).map_err(|error| error.to_string())
         }
 
         fn receive(&mut self) -> Option<Vec<u8>> {

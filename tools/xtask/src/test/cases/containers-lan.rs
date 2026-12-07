@@ -362,6 +362,45 @@ struct Dhcp {
 const DHCPACK: u8 = 5;
 const DHCPRELEASE: u8 = 7;
 
+/// The names of DHCP's message types, from 1 (RFC 2132, option 53).
+const DHCP_KINDS: [&str; 8] =
+    ["DISCOVER", "OFFER", "REQUEST", "DECLINE", "ACK", "NAK", "RELEASE", "INFORM"];
+
+/// The most DHCP messages a failure lists.
+const DHCP_LISTED: usize = 16;
+
+impl std::fmt::Display for Dhcp {
+    /// `DISCOVER 02:42:c0:a8:4d:34`, with the client's address and the one
+    /// it is given where they are not 0.0.0.0: `ACK 02:42:c0:a8:4d:34 for
+    /// 192.168.77.16`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match DHCP_KINDS.get(usize::from(self.kind).wrapping_sub(1)) {
+            Some(name) => write!(f, "{name} {}", self.client)?,
+            None => write!(f, "type {} {}", self.kind, self.client)?,
+        }
+        if self.ciaddr != "0.0.0.0" {
+            write!(f, " from {}", self.ciaddr)?;
+        }
+        if self.yiaddr != "0.0.0.0" {
+            write!(f, " for {}", self.yiaddr)?;
+        }
+        Ok(())
+    }
+}
+
+/// The DHCP messages `messages` holds, as a failure lists them: the first
+/// [`DHCP_LISTED`], and how many more there were.
+fn listed(messages: &[Dhcp]) -> String {
+    if messages.is_empty() {
+        return "none".into();
+    }
+    let mut said: Vec<String> = messages.iter().take(DHCP_LISTED).map(Dhcp::to_string).collect();
+    if messages.len() > DHCP_LISTED {
+        said.push(format!("and {} more", messages.len() - DHCP_LISTED));
+    }
+    said.join(", ")
+}
+
 /// The DHCP messages of the hub's dump, in the order they were seen: the
 /// UDP datagrams to or from port 67 in IPv4 frames, whose BOOTP message has
 /// the magic cookie and a message type.
@@ -411,7 +450,10 @@ fn dhcp_messages(dump: &[u8]) -> Vec<Dhcp> {
 fn the_lease_was_given_back(dump: &[u8]) -> Result<(), String> {
     let messages = dhcp_messages(dump);
     let Some(lease) = messages.iter().find(|m| m.kind == DHCPACK && m.client != CARD_MAC) else {
-        return Err("the hub's dump has no DHCPACK for a container".into());
+        return Err(format!(
+            "the hub's dump has no DHCPACK for a container; its DHCP messages: {}",
+            listed(&messages)
+        ));
     };
     let released = messages.iter().any(|m| {
         m.kind == DHCPRELEASE && m.client == lease.client && m.ciaddr == lease.yiaddr
@@ -636,7 +678,19 @@ mod tests {
         let wrong = dhcp(one, one, DHCPRELEASE, [192, 168, 77, 17], none, 0);
         let err = the_lease_was_given_back(&pcap(&[card_ack.clone(), ack, wrong])).unwrap_err();
         assert!(err.contains("02:42:c0:a8:4d:40") && err.contains("192.168.77.16"), "{err}");
-        assert!(the_lease_was_given_back(&pcap(&[card_ack])).is_err());
+        // With none for a container, the failure lists what the dump holds.
+        let discover = dhcp(one, one, 1, none, none, 0);
+        let err = the_lease_was_given_back(&pcap(&[card_ack, discover])).unwrap_err();
+        assert_eq!(
+            err,
+            "the hub's dump has no DHCPACK for a container; its DHCP messages: ACK \
+             52:54:00:12:34:77 for 192.168.77.15, DISCOVER 02:42:c0:a8:4d:40"
+        );
+        assert!(the_lease_was_given_back(&pcap(&[])).unwrap_err().ends_with("messages: none"));
+        let any = || "0.0.0.0".to_string();
+        let odd = || Dhcp { kind: 9, client: "02".into(), ciaddr: any(), yiaddr: any() };
+        let many: Vec<Dhcp> = (0..20).map(|_| odd()).collect();
+        assert!(listed(&many).ends_with("type 9 02, and 4 more"), "{}", listed(&many));
         // Other UDP and other frames are no DHCP messages.
         let mut dns = dhcp(one, one, DHCPRELEASE, none, none, 0);
         dns[14 + 20..14 + 24].copy_from_slice(&[0, 53, 0, 53]);

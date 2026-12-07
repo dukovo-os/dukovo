@@ -29,9 +29,10 @@ pub const FIRST_LEASE: Duration = Duration::from_secs(10);
 /// The socket of one place: DHCP messages to port 67 of a server or the
 /// broadcast address, and the messages that came to port 68.
 pub trait Wire {
-    /// Sends `message` to port 67 of `to`. A message that cannot be sent
-    /// is sent again by the client, so a failure is no one's to handle.
-    fn send(&mut self, to: Ipv4Addr, message: &[u8]);
+    /// Sends `message` to port 67 of `to`, or says why it could not. The
+    /// client sends again when no answer comes; a start that gets no lease
+    /// says why the last message that failed did.
+    fn send(&mut self, to: Ipv4Addr, message: &[u8]) -> Result<(), String>;
 
     /// The next message that came, if one waits.
     fn receive(&mut self) -> Option<Vec<u8>>;
@@ -58,6 +59,12 @@ pub struct Lessee<W> {
     client: Client,
     wire: W,
     servers: Vec<Ipv4Addr>,
+    /// How many messages it sent and how many came to it, and why the last
+    /// one that could not be sent was not: what a start that gets no lease
+    /// says of the place.
+    sent: u32,
+    came: u32,
+    unsent: Option<String>,
 }
 
 impl<W: Wire> Lessee<W> {
@@ -71,6 +78,9 @@ impl<W: Wire> Lessee<W> {
             client: Client::new(link.mac, seed, now).with_host_name(host_name),
             wire,
             servers: Vec::new(),
+            sent: 0,
+            came: 0,
+            unsent: None,
         }
     }
 
@@ -89,6 +99,27 @@ impl<W: Wire> Lessee<W> {
         &self.servers
     }
 
+    /// What became of its messages, for a place that has no lease: none
+    /// sent and why, none answered, or answers that gave no lease.
+    pub fn heard(&self) -> String {
+        let unsent = self.unsent.as_deref();
+        match (self.sent, self.came) {
+            (0, _) => format!("no request could be sent: {}", unsent.unwrap_or("none was made")),
+            (sent, 0) => {
+                let mut said = format!("{sent} {} sent, no answer came", plural(sent, "request"));
+                if let Some(why) = unsent {
+                    said.push_str(&format!("; one could not be sent: {why}"));
+                }
+                said
+            }
+            (sent, came) => format!(
+                "{sent} {} sent, {came} {} came, none with a lease for it",
+                plural(sent, "request"),
+                plural(came, "answer")
+            ),
+        }
+    }
+
     /// When [`Lessee::poll`] next has something to do without a message.
     pub fn next(&self) -> Instant {
         self.client.next()
@@ -99,6 +130,7 @@ impl<W: Wire> Lessee<W> {
     pub fn poll(&mut self, now: Instant) -> Vec<Change> {
         let mut changes = Vec::new();
         while let Some(bytes) = self.wire.receive() {
+            self.came = self.came.saturating_add(1);
             let actions = self.client.receive(&bytes, now);
             self.apply(actions, &mut changes);
         }
@@ -118,7 +150,10 @@ impl<W: Wire> Lessee<W> {
     fn apply(&mut self, actions: Vec<Action>, changes: &mut Vec<Change>) {
         for action in actions {
             match action {
-                Action::Send { to, message } => self.wire.send(to, &message),
+                Action::Send { to, message } => match self.wire.send(to, &message) {
+                    Ok(()) => self.sent = self.sent.saturating_add(1),
+                    Err(why) => self.unsent = Some(why),
+                },
                 Action::Bind(lease) => {
                     self.servers.clone_from(&lease.dns);
                     changes.push(Change::Bind {
@@ -143,7 +178,8 @@ impl<W: Wire> Lessee<W> {
 /// # Errors
 ///
 /// What `apply` says, and "no DHCP lease for eth1 on SEGMENT within 10 s"
-/// for the first place that has none.
+/// for the first place that has none, with what became of its messages
+/// ([`Lessee::heard`]).
 pub fn first_leases<W: Wire>(
     lessees: &mut [Lessee<W>],
     clock: &mut dyn FnMut() -> Instant,
@@ -161,14 +197,20 @@ pub fn first_leases<W: Wire>(
         let Some(waiting) = lessees.iter().find(|lessee| !lessee.bound()) else { return Ok(()) };
         if now.saturating_duration_since(began) >= FIRST_LEASE {
             return Err(format!(
-                "no DHCP lease for {} on {} within {} s",
+                "no DHCP lease for {} on {} within {} s: {}",
                 waiting.interface,
                 waiting.segment,
-                FIRST_LEASE.as_secs()
+                FIRST_LEASE.as_secs(),
+                waiting.heard()
             ));
         }
         pause();
     }
+}
+
+/// `noun`, with an s for any `count` but one.
+fn plural(count: u32, noun: &str) -> String {
+    if count == 1 { noun.to_owned() } else { format!("{noun}s") }
 }
 
 /// The text of a resolv.conf with the `nameserver` lines of `old` taken
@@ -220,16 +262,22 @@ mod tests {
     /// A message and where it went.
     type Sent = (Ipv4Addr, Vec<u8>);
 
-    /// What the lessee sent and what is to come, shared with the test.
+    /// What the lessee sent and what is to come, shared with the test,
+    /// and why a send fails, if it does.
     #[derive(Clone, Default)]
     struct Fake {
         sent: Rc<RefCell<Vec<Sent>>>,
         coming: Rc<RefCell<VecDeque<Vec<u8>>>>,
+        refused: Rc<RefCell<Option<String>>>,
     }
 
     impl Wire for Fake {
-        fn send(&mut self, to: Ipv4Addr, message: &[u8]) {
+        fn send(&mut self, to: Ipv4Addr, message: &[u8]) -> Result<(), String> {
+            if let Some(why) = self.refused.borrow().clone() {
+                return Err(why);
+            }
             self.sent.borrow_mut().push((to, message.to_vec()));
+            Ok(())
         }
 
         fn receive(&mut self) -> Option<Vec<u8>> {
@@ -422,9 +470,46 @@ mod tests {
         let (now, mut clock, mut pause) = clock_and_pause(start);
         let why =
             first_leases(&mut lessees, &mut clock, &mut pause, &mut |_, _| Ok(())).unwrap_err();
-        assert_eq!(why, "no DHCP lease for eth0 on wan within 10 s");
+        // Sent again after 3 to 5 seconds, then after 7 to 9 more.
+        assert_eq!(
+            why,
+            "no DHCP lease for eth0 on wan within 10 s: 2 requests sent, no answer came"
+        );
         assert_eq!(now.get(), start + secs(10));
+        assert_eq!(fake.sent.borrow().len(), 2);
         assert_eq!(fake.last().1, DhcpMessageType::Discover);
+    }
+
+    #[test]
+    fn a_start_without_a_lease_says_what_became_of_the_requests() {
+        let start = Instant::now();
+        let without = |fake: &Fake| {
+            let mut lessees = [lessee(fake, start)];
+            let (_, mut clock, mut pause) = clock_and_pause(start);
+            first_leases(&mut lessees, &mut clock, &mut pause, &mut |_, _| Ok(())).unwrap_err()
+        };
+        // None could be sent.
+        let fake = Fake::default();
+        *fake.refused.borrow_mut() = Some("Network unreachable".into());
+        let none_sent = "no request could be sent: Network unreachable";
+        assert_eq!(
+            without(&fake),
+            format!("no DHCP lease for eth0 on wan within 10 s: {none_sent}")
+        );
+        // An answer came that is for another client.
+        let fake = Fake::default();
+        let mut lessee = lessee(&fake, start);
+        lessee.poll(start);
+        fake.answer(DhcpMessageType::Offer, 3600);
+        let mut other = fake.coming.borrow().front().unwrap().clone();
+        other[4] ^= 1;
+        *fake.coming.borrow_mut() = [other].into();
+        let mut lessees = [lessee];
+        let (_, mut clock, mut pause) = clock_and_pause(start);
+        let why =
+            first_leases(&mut lessees, &mut clock, &mut pause, &mut |_, _| Ok(())).unwrap_err();
+        let other_came = "2 requests sent, 1 answer came, none with a lease for it";
+        assert_eq!(why, format!("no DHCP lease for eth0 on wan within 10 s: {other_came}"));
     }
 
     #[test]
