@@ -34,7 +34,7 @@ Go software runs on it today. Linux containers through Podman, rack
 servers' own hardware (RAID controllers, 10 to 100 Gb/s network cards, the
 management controller and firmware updates) and managing several servers
 from one web console complete 1.0. The window manager (`windowd`), and the
-graphical side that builds on it, follow in release 1.1.
+graphical side that builds on it, follow after it.
 
 ## Where the project is
 
