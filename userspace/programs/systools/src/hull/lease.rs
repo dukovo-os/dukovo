@@ -71,6 +71,11 @@ impl<W: Wire> Lessee<W> {
         Lessee { segment, interface, index, client, wire, servers: Vec::new() }
     }
 
+    /// The socket.
+    pub fn wire(&self) -> &W {
+        &self.wire
+    }
+
     /// Whether the place has an address from a lease.
     pub fn bound(&self) -> bool {
         self.client.lease().is_some()
@@ -112,7 +117,7 @@ impl<W: Wire> Lessee<W> {
             match action {
                 Action::Send { to, message } => self.wire.send(to, &message),
                 Action::Bind(lease) => {
-                    self.servers = lease.dns.clone();
+                    self.servers.clone_from(&lease.dns);
                     changes.push(Change::Bind {
                         address: lease.address.ip,
                         prefix: lease.address.prefix,
@@ -207,10 +212,13 @@ mod tests {
     const LEASED: Ipv4Addr = Ipv4Addr::new(192, 168, 77, 60);
     const DNS: Ipv4Addr = Ipv4Addr::new(192, 168, 77, 53);
 
+    /// A message and where it went.
+    type Sent = (Ipv4Addr, Vec<u8>);
+
     /// What the lessee sent and what is to come, shared with the test.
     #[derive(Clone, Default)]
     struct Fake {
-        sent: Rc<RefCell<Vec<(Ipv4Addr, Vec<u8>)>>>,
+        sent: Rc<RefCell<Vec<Sent>>>,
         coming: Rc<RefCell<VecDeque<Vec<u8>>>>,
     }
 

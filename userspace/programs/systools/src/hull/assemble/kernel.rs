@@ -178,6 +178,7 @@ impl Kernel {
             periods: cpu.periods,
             throttled_periods: cpu.throttled_periods,
             throttled_ns: cpu.throttled_ns,
+            interfaces: Vec::new(),
         })
     }
 

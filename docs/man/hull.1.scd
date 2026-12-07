@@ -176,8 +176,11 @@ network namespace of its own is.
 	limit, which is the largest number when there is none), _pids_ (the
 	threads and their limit, 0 when there is none) and _blkio_ (the bytes
 	read and written, as _ioServiceBytesRecursive_ entries _read_ and
-	_write_). The line has no _network_interfaces_: a network space keeps
-	no counters, and Podman shows 0. It asks the keeper, so it works for
+	_write_). _network_interfaces_ has an entry for each place of the
+	container's network space, in the order of the places: its _name_ and
+	_rx_bytes_, _rx_packets_, _rx_errors_, _rx_dropped_ and the _tx_
+	figures, from the counters the kernel keeps for the place; a container
+	on your own network lists none. It asks the keeper, so it works for
 	a container that is created or running. *--interval* is read and
 	ignored, with a line on the standard error, as the line is written
 	once. *events* without *--stats* fails, as *checkpoint* does.
@@ -266,16 +269,21 @@ network namespace of its own is.
 	_containers_ on it, each with its _id_, _ipv4_ and _ipv6_.
 
 *network connect* [*--ip* _address_] _name_ _id_
-	Puts the network space of a container on a network, with the next free
-	host of each prefix, or with the IPv4 or IPv6 address of *--ip* and
-	the next free host of the other. It fails if the container is on a
-	network already ("disconnect it first"), for an address that is not a
-	free host of the prefix, and for one that is the gateway's.
+	Puts the network space of a container on one more network, as the
+	next place of the space: the first of *eth0*, *eth1*... that is free,
+	with the next free host of each prefix, or with the IPv4 or IPv6
+	address of *--ip* and the next free host of the other. The place has
+	the metric 100 and the number of places there are, so that the
+	networks the container was on first keep the default route. It fails
+	if the container is on that network already ("disconnect it first"),
+	for an address that is not a free host of the prefix, for one that is
+	the gateway's, and for a container with 8 places.
 
 *network disconnect* _name_ _id_
-	Takes the container's space off the network, which is the one it is on
-	("container ID is on the network X, not NAME", or on no network). Its
-	sockets on the segment are of no use after.
+	Takes the container's place on the network off, and no other. It fails
+	for a container that is not on the network ("the container is not on
+	the network NAME"). The sockets of the place are of no use after, and a
+	DHCP lease of the place is given back.
 
 *network publish* _id_ _host_:_container_[/_proto_]
 	Has the machine's port _host_, TCP or with */udp* UDP, take what
@@ -355,7 +363,9 @@ A container on a segment has *lo* and *eth0* with its address on it, reaches
 the other containers of the segment by theirs, and reaches the machine at
 the segment's gateway, the first host: its resolver at port 53 and any
 other port at the machine's own address. *hull network* changes it while
-the container lives. Both annotations are refused for a container that
+the container lives. A container on several networks has a place for each,
+*eth0*, *eth1*..., and a default route through the one with the lowest
+metric. Both annotations are refused for a container that
 joined another process's network or has none of its own. A _network_
 namespace left out is your own network: the container shares the
 machine's addresses and ports, and none of the *network* commands applies.
@@ -363,6 +373,19 @@ machine's addresses and ports, and none of the *network* commands applies.
 The network of a path is that process's space, and it is the process's to
 change, so *network connect*, *disconnect*, *publish* and *unpublish*
 refuse it.
+
+*A network of the LAN.* Podman's *macvlan* and *ipvlan* networks, made
+through *hull-network*(8), give the container a place on a segment of the
+machine's LAN, at an address of the LAN. A container whose macvlan network
+has *--ipam-driver dhcp* gets its address from the LAN's DHCP server: the
+keeper runs a DHCP client for each such place, in the container's own space,
+which asks with the container's host name, renews the lease at half its time
+and asks any server at seven eighths of it, takes the address away when the
+lease ends or is refused, and gives the lease back when the container stops.
+The lease's DNS servers are put in the container's _/etc/resolv.conf_ and
+changed there with the lease. *start* waits ten seconds for the first lease
+of each, and fails with "no DHCP lease for NETWORK within 10 s" without it,
+before the program runs.
 
 *Sysctls.* _linux.sysctl_ takes the four settings a network space has:
 *net.ipv4.ip_forward* (0 or 1), *net.ipv4.ip_local_port_range* (two
