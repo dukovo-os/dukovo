@@ -71,8 +71,7 @@
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::array;
-use core::iter::{self, Flatten};
+use core::iter;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -1516,9 +1515,9 @@ fn waits_for_lease(place: &Where, device: u32, port: u16) -> bool {
     place.lan.is_some() && !place.has_v4() && device == place.index && port == DHCP_CLIENT_PORT
 }
 
-/// The most stacks a socket of a space is on: its `lo`, and both
-/// addresses of each place.
-const STACKS_MAX: usize = 1 + 2 * PLACES_MAX;
+/// A stack a socket is on, and the address its part there is bound to
+/// (any if none).
+pub type OnStack = (InterfaceRef, Option<IpAddress>);
 
 /// The stacks and the addresses on them where a socket of a space bound to
 /// `address` (any if none) and to the link numbered `device` (0 for none),
@@ -1526,8 +1525,80 @@ const STACKS_MAX: usize = 1 + 2 * PLACES_MAX;
 /// socket binds and listens on a `lo` that is down (nothing is sent through
 /// it until it is up), and each of its places, for any address at its own
 /// addresses there and for one of its own at that one, on any port, or on
-/// port 53 alone for a name server's (ADR 0643).
-pub type Stacks = Flatten<array::IntoIter<Option<(InterfaceRef, Option<IpAddress>)>, STACKS_MAX>>;
+/// port 53 alone for a name server's (ADR 0643). Walked a place at a time,
+/// as [`PlacesList`] is, so that no caller holds every place's stacks in
+/// its frame (ADR 0058).
+pub struct Stacks<'a> {
+    space: &'a NetworkSpace,
+    address: Option<IpAddress>,
+    device: u32,
+    versions: Versions,
+    port: u16,
+    /// Whether `lo` was looked at.
+    lo_seen: bool,
+    /// The places not looked at yet.
+    places: PlacesList<'a>,
+    /// The last place's second stack, given next.
+    held: Option<OnStack>,
+}
+
+impl Stacks<'_> {
+    /// Where on `place` the socket is: none, one or both of its addresses.
+    fn on_place(&self, place: &Where) -> [Option<OnStack>; 2] {
+        if (self.device != 0 && self.device != place.index)
+            || !subnet::on_segment(self.port, place.serves_names)
+        {
+            return [None, None];
+        }
+        let segment = InterfaceRef::Space(place.interface.clone());
+        match self.address {
+            None => {
+                let v4 = matches!(self.versions, Versions::Ipv4 | Versions::Both);
+                let v6 = matches!(self.versions, Versions::Ipv6 | Versions::Both) && place.has_v6();
+                let first = if v4 && place.has_v4() {
+                    Some((segment.clone(), Some(IpAddress::Ipv4(place.v4))))
+                } else if v4 && waits_for_lease(place, self.device, self.port) {
+                    // Its DHCP client's, on the place it is bound to: at
+                    // any address, to take the server's broadcast.
+                    Some((segment.clone(), None))
+                } else {
+                    None
+                };
+                [first, v6.then_some((segment, Some(IpAddress::Ipv6(place.v6))))]
+            }
+            Some(own) if place.owns(own) => [Some((segment, Some(own))), None],
+            Some(_) => [None, None],
+        }
+    }
+}
+
+impl Iterator for Stacks<'_> {
+    type Item = OnStack;
+
+    fn next(&mut self) -> Option<OnStack> {
+        if !self.lo_seen {
+            self.lo_seen = true;
+            let lo_has = |address| self.space.loopback.stack.lock().has_address(address);
+            if (self.device == 0 || self.device == LO_INDEX) && self.address.is_none_or(lo_has) {
+                return Some((self.space.lo(), self.address));
+            }
+        }
+        if let Some(held) = self.held.take() {
+            return Some(held);
+        }
+        while let Some(place) = self.places.next() {
+            let [first, second] = self.on_place(&place);
+            if let Some(first) = first {
+                self.held = second;
+                return Some(first);
+            }
+            if second.is_some() {
+                return second;
+            }
+        }
+        None
+    }
+}
 
 /// A space's places, each copied as the walk comes to it, in the order of
 /// their links' numbers. No walk holds more than one: a [`Where`] is
@@ -1834,44 +1905,9 @@ impl NetworkSpace {
         device: u32,
         versions: Versions,
         port: u16,
-    ) -> Stacks {
-        let mut found: [Option<(InterfaceRef, Option<IpAddress>)>; STACKS_MAX] = Default::default();
-        let mut slots = found.iter_mut();
-        let mut put = |entry| {
-            if let Some(slot) = slots.next() {
-                *slot = Some(entry);
-            }
-        };
-        let lo_has = |address: IpAddress| self.loopback.stack.lock().has_address(address);
-        if (device == 0 || device == LO_INDEX) && address.is_none_or(lo_has) {
-            put((self.lo(), address));
-        }
-        for place in self.places() {
-            if (device != 0 && device != place.index)
-                || !subnet::on_segment(port, place.serves_names)
-            {
-                continue;
-            }
-            let segment = InterfaceRef::Space(place.interface.clone());
-            match address {
-                None => {
-                    let v4 = matches!(versions, Versions::Ipv4 | Versions::Both);
-                    if v4 && place.has_v4() {
-                        put((segment.clone(), Some(IpAddress::Ipv4(place.v4))));
-                    } else if v4 && waits_for_lease(&place, device, port) {
-                        // Its DHCP client's, on the place it is bound to:
-                        // at any address, to take the server's broadcast.
-                        put((segment.clone(), None));
-                    }
-                    if matches!(versions, Versions::Ipv6 | Versions::Both) && place.has_v6() {
-                        put((segment, Some(IpAddress::Ipv6(place.v6))));
-                    }
-                }
-                Some(own) if place.owns(own) => put((segment, Some(own))),
-                Some(_) => {}
-            }
-        }
-        found.into_iter().flatten()
+    ) -> Stacks<'_> {
+        let places = self.places();
+        Stacks { space: self, address, device, versions, port, lo_seen: false, places, held: None }
     }
 
     /// Adds addresses to its `lo`, as many as fit.

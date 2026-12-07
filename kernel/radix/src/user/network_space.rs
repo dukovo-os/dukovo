@@ -565,24 +565,7 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             space::unpublish(&space, protocol_of(a.protocol), port_of(a.host_port)?)?;
             answer(label, 0, [0; 8])
         }
-        abi::LINKS => {
-            let a = LinksArgs::decode(args)?;
-            let (_, space) = lookup(user, slot, Rights::READ)?;
-            let mut links = [[0u8; SpaceLink::SIZE]; 1 + PLACES_MAX];
-            links[0] = lo_link(&space);
-            let mut count = 1;
-            for (link, place) in links[1..].iter_mut().zip(space.places()) {
-                *link = place_link(&place);
-                count += 1;
-            }
-            let mut out = Records::new(a.buffer);
-            for link in &links[..count] {
-                out.put(link)?;
-            }
-            // At most 1 + PLACES_MAX.
-            let results = LinksResults { count: count as u32 };
-            answer(label, LinksResults::WORDS, results.encode())
-        }
+        abi::LINKS => links(user, slot, label, args),
         abi::SET_LINK => {
             let a = SetLinkArgs::decode(args)?;
             let (_, space) = lookup(user, slot, Rights::CONTROL)?;
@@ -639,21 +622,7 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             space::join(&space, &segment, &asked).map_err(space::JoinError::status)?;
             answer(label, 0, [0; 8])
         }
-        abi::JOIN_PLACE => {
-            let a = JoinPlaceArgs::decode(args)?;
-            // In join_segment's order: the space's rights, then the segment's.
-            let (_, space) = lookup(user, slot, Rights::CONTROL)?;
-            let segment = segment_in(user, a.segment)?;
-            let mut bytes = [0u8; PlaceRequest::SIZE];
-            if read(a.place, &mut bytes)? != PlaceRequest::SIZE {
-                return Err(error(Kernel::InvalidArgument));
-            }
-            let (mut asked, name, name_len) = place_request(&bytes)?;
-            asked.name = Some(&name[..name_len]);
-            let index = space::join(&space, &segment, &asked).map_err(space::JoinError::status)?;
-            let results = JoinPlaceResults { index };
-            answer(label, JoinPlaceResults::WORDS, results.encode())
-        }
+        abi::JOIN_PLACE => join_place(user, slot, label, args),
         abi::LEAVE_PLACE => {
             let a = LeavePlaceArgs::decode(args)?;
             let (_, space) = lookup(user, slot, Rights::CONTROL)?;
@@ -662,46 +631,8 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             }
             answer(label, 0, [0; 8])
         }
-        abi::SET_ROUTES => {
-            let a = SetRoutesArgs::decode(args)?;
-            let (_, space) = lookup(user, slot, Rights::CONTROL)?;
-            let len = usize::try_from(a.routes.len).map_err(|_| error(Kernel::InvalidArgument))?;
-            if len % SpaceRoute::SIZE != 0 {
-                return Err(error(Kernel::InvalidArgument));
-            }
-            if len / SpaceRoute::SIZE > ROUTES_MAX {
-                return Err(error(Kernel::NoRoom));
-            }
-            let mut bytes = [0u8; SpaceRoute::SIZE * ROUTES_MAX];
-            read(a.routes, &mut bytes[..len])?;
-            let mut routes = Vec::new_in(radix_mm::HEAP.with(radix_mm::Flags::MAY_SLEEP));
-            routes
-                .try_reserve_exact(len / SpaceRoute::SIZE)
-                .map_err(|_| error(Kernel::NoMemory))?;
-            for record in bytes[..len].as_chunks::<{ SpaceRoute::SIZE }>().0 {
-                // Room was made for each.
-                let _ = routes.push_within_capacity(route_in(record)?);
-            }
-            space.set_routes(a.index, routes)?;
-            answer(label, 0, [0; 8])
-        }
-        abi::PLACES => {
-            let a = PlacesArgs::decode(args)?;
-            let (_, space) = lookup(user, slot, Rights::READ)?;
-            let mut out = Records::new(a.buffer);
-            let mut count = 0;
-            for place in space.places() {
-                out.put(&place_record(&place))?;
-                count += 1;
-            }
-            for place in space.places() {
-                for route in space.routes_of(place.index).iter().flatten() {
-                    out.put(&route_record(route, place.index))?;
-                }
-            }
-            let results = PlacesResults { count };
-            answer(label, PlacesResults::WORDS, results.encode())
-        }
+        abi::SET_ROUTES => set_routes(user, slot, label, args),
+        abi::PLACES => places(user, slot, label, args),
         abi::SET_PLACE_ADDRESS => {
             let a = SetPlaceAddressArgs::decode(args)?;
             let (_, space) = lookup(user, slot, Rights::CONTROL)?;
@@ -718,4 +649,92 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
         }
         _ => Err(error(Kernel::NoSuchMethod)),
     }
+}
+
+/// Method `links`: the space's links, its `lo` and each place.
+/// Never inlined into [`method`], so that its records and buffers are in
+/// its own frame, not added to every method's (ADR 0058).
+#[inline(never)]
+fn links(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = LinksArgs::decode(args)?;
+    let (_, space) = lookup(user, slot, Rights::READ)?;
+    // Written one at a time, as the places are walked: a record
+    // is large, and all of them would not fit the frame (ADR 0058).
+    let mut out = Records::new(a.buffer);
+    out.put(&lo_link(&space))?;
+    let mut count = 1;
+    for place in space.places() {
+        out.put(&place_link(&place))?;
+        count += 1;
+    }
+    let results = LinksResults { count };
+    answer(label, LinksResults::WORDS, results.encode())
+}
+
+/// Method `join_place`: joins the space to a segment as one more place.
+/// Never inlined into [`method`], so that its records and buffers are in
+/// its own frame, not added to every method's (ADR 0058).
+#[inline(never)]
+fn join_place(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = JoinPlaceArgs::decode(args)?;
+    // In join_segment's order: the space's rights, then the segment's.
+    let (_, space) = lookup(user, slot, Rights::CONTROL)?;
+    let segment = segment_in(user, a.segment)?;
+    let mut bytes = [0u8; PlaceRequest::SIZE];
+    if read(a.place, &mut bytes)? != PlaceRequest::SIZE {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    let (mut asked, name, name_len) = place_request(&bytes)?;
+    asked.name = Some(&name[..name_len]);
+    let index = space::join(&space, &segment, &asked).map_err(space::JoinError::status)?;
+    let results = JoinPlaceResults { index };
+    answer(label, JoinPlaceResults::WORDS, results.encode())
+}
+
+/// Method `set_routes`: sets a place's static routes.
+/// Never inlined into [`method`], so that its records and buffers are in
+/// its own frame, not added to every method's (ADR 0058).
+#[inline(never)]
+fn set_routes(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = SetRoutesArgs::decode(args)?;
+    let (_, space) = lookup(user, slot, Rights::CONTROL)?;
+    let len = usize::try_from(a.routes.len).map_err(|_| error(Kernel::InvalidArgument))?;
+    if len % SpaceRoute::SIZE != 0 {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    if len / SpaceRoute::SIZE > ROUTES_MAX {
+        return Err(error(Kernel::NoRoom));
+    }
+    let mut bytes = [0u8; SpaceRoute::SIZE * ROUTES_MAX];
+    read(a.routes, &mut bytes[..len])?;
+    let mut routes = Vec::new_in(radix_mm::HEAP.with(radix_mm::Flags::MAY_SLEEP));
+    routes.try_reserve_exact(len / SpaceRoute::SIZE).map_err(|_| error(Kernel::NoMemory))?;
+    for record in bytes[..len].as_chunks::<{ SpaceRoute::SIZE }>().0 {
+        // Room was made for each.
+        let _ = routes.push_within_capacity(route_in(record)?);
+    }
+    space.set_routes(a.index, routes)?;
+    answer(label, 0, [0; 8])
+}
+
+/// Method `places`: the space's places, then their routes.
+/// Never inlined into [`method`], so that its records and buffers are in
+/// its own frame, not added to every method's (ADR 0058).
+#[inline(never)]
+fn places(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = PlacesArgs::decode(args)?;
+    let (_, space) = lookup(user, slot, Rights::READ)?;
+    let mut out = Records::new(a.buffer);
+    let mut count = 0;
+    for place in space.places() {
+        out.put(&place_record(&place))?;
+        count += 1;
+    }
+    for place in space.places() {
+        for route in space.routes_of(place.index).iter().flatten() {
+            out.put(&route_record(route, place.index))?;
+        }
+    }
+    let results = PlacesResults { count };
+    answer(label, PlacesResults::WORDS, results.encode())
 }
