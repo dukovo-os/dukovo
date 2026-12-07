@@ -1374,9 +1374,13 @@ extern char **environ;
 #define CT_ARGUMENTS 32
 // How long one command of a container row may run, in seconds: Hull's and
 // Podman's take seconds, and the longest, a client's 20,000 exchanges, a
-// few. One still running then is stuck; it is killed, so that its row
-// says why and the rows after it are measured all the same.
+// few. One still running then is stuck: the kernel log shows its
+// container's threads, twice CT_LOOK_SECONDS apart, and it is killed, so
+// that its row says why and the rows after it are measured all the same.
 #define CT_STEP_SECONDS 300
+#define CT_LOOK_SECONDS 2
+// The most lines of threads one look shows.
+#define CT_LOOK_LINES 24
 
 // The files of the disk: busybox's image as an OCI layout, the program of
 // the TCP rows, the OCI archives of the images named in `images`, nginx's
@@ -1553,38 +1557,95 @@ static pid_t ct_vstart(const char *into, const char *const *prefix, size_t count
 	return pid;
 }
 
-// The command `ct_wait` waits for, which the alarm kills once it has run
-// for CT_STEP_SECONDS, and whether it did.
-static volatile pid_t ct_waited;
+// Whether the command `ct_wait` waits for has run for CT_STEP_SECONDS.
 static volatile sig_atomic_t ct_overdue;
 
+// Marks the wait overdue, which ends it with EINTR, and comes again a
+// little later in case the wait had not begun.
 static void ct_alarm(int signal) {
 	(void)signal;
 	ct_overdue = 1;
-	kill(ct_waited, SIGKILL);
+	alarm(1);
+}
+
+// The value of `key` in a line of `/processes/N/threads`, `key=VALUE`
+// among words, or "-".
+static const char *ct_field(const char *line, const char *key) {
+	size_t length = strlen(key);
+	for(const char *at = line; (at = strstr(at, key)); at += length) {
+		if((at == line || at[-1] == ' ') && at[length] == '=') {
+			at += length + 1;
+			return ct_format("%.*s", (int)strcspn(at, " "), at);
+		}
+	}
+	return "-";
+}
+
+// Logs the threads of the processes in the containers' domains, those
+// below the person's own (`people/NAME/CONTAINER`, and below), as
+// `posix-bench: ct_stuck:` lines short enough for the kernel log's 200
+// bytes: what each waits for, the CPU it last ran on, its CPU time in
+// user mode and in the kernel, and its switches, voluntary and not.
+static void ct_show_threads(void) {
+	DIR *processes = opendir("/processes");
+	if(!processes)
+		return;
+	int shown = 0;
+	for(struct dirent *entry; shown < CT_LOOK_LINES && (entry = readdir(processes));) {
+		if(entry->d_name[0] < '0' || entry->d_name[0] > '9')
+			continue;
+		char *status = ct_read(ct_format("/processes/%s/status", entry->d_name));
+		char *domain = status ? strstr(status, "domain: people/") : NULL;
+		if(!domain)
+			continue;
+		domain += strlen("domain: people/");
+		domain[strcspn(domain, "\n")] = 0;
+		char *container = strchr(domain, '/');
+		if(!container)
+			continue;
+		char *threads = ct_read(ct_format("/processes/%s/threads", entry->d_name));
+		for(char *line = threads ? strtok(threads, "\n") : NULL; line && shown < CT_LOOK_LINES;
+		    line = strtok(NULL, "\n"), shown++) {
+			const char *waits = ct_field(line, "waits");
+			const char *doing = strcmp(waits, "-") != 0 ? ct_format("waits=%s", waits) : ct_field(line, "run");
+			ct_log("posix-bench: ct_stuck: %.23s %s/%s %s %s cpu=%s u=%s k=%s sw=%s/%s", container + 1,
+			       entry->d_name, ct_field(line, "number"), ct_field(line, "name"), doing, ct_field(line, "cpu"),
+			       ct_field(line, "user_ns"), ct_field(line, "system_ns"), ct_field(line, "voluntary_switches"),
+			       ct_field(line, "involuntary_switches"));
+		}
+	}
+	closedir(processes);
+	if(shown == 0)
+		ct_log("posix-bench: ct_stuck: no container's process is listed");
 }
 
 // Waits for `pid` and gives its exit status, or -1 if it did not exit or
-// ran for CT_STEP_SECONDS, when it is killed and the kernel log says so.
-// The alarm kills it rather than ending the wait, so no alarm is lost
-// between a look at the time and the wait.
+// ran for CT_STEP_SECONDS: then the kernel log names it and shows the
+// containers' threads, and it is killed.
 static int ct_wait(pid_t pid) {
-	struct sigaction action = {.sa_handler = ct_alarm, .sa_flags = SA_RESTART};
+	struct sigaction action = {.sa_handler = ct_alarm};
 	sigemptyset(&action.sa_mask);
-	ct_waited = pid;
 	ct_overdue = 0;
 	if(sigaction(SIGALRM, &action, NULL) != 0)
 		fail("sigaction");
 	alarm(CT_STEP_SECONDS);
 	int status;
 	pid_t done;
-	while((done = waitpid(pid, &status, 0)) < 0 && errno == EINTR)
+	while((done = waitpid(pid, &status, 0)) < 0 && errno == EINTR && !ct_overdue)
 		;
 	alarm(0);
-	if(ct_overdue)
-		ct_log("posix-bench: %s ran for %d s, and was killed",
+	if(ct_overdue && done != pid) {
+		ct_log("posix-bench: ct_stuck: %s has run for %d s, and is killed",
 		       pid == ct_command_pid ? ct_command : ct_format("process %d", (int)pid), CT_STEP_SECONDS);
-	if(done != pid || ct_overdue)
+		ct_show_threads();
+		sleep(CT_LOOK_SECONDS);
+		ct_show_threads();
+		kill(pid, SIGKILL);
+		while((done = waitpid(pid, &status, 0)) < 0 && errno == EINTR)
+			;
+		return -1;
+	}
+	if(done != pid)
 		return -1;
 	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }

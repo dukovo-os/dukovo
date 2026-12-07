@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The Dukovo side of `ob bench`'s container rows, `ct_start`, `ct_exec`,
-//! `ct_tcp_segment`, `ct_tcp_carried`, `ct_podman_run` and `ct_nginx`
-//! (Phase 18, ADRs 0635, 0638 and 0641), whose Linux side is
+//! `ct_freeze`, `sched_switch_limited`, `ct_tcp_segment`, `ct_tcp_carried`,
+//! `ct_podman_run` and `ct_nginx` (Phase 18, ADRs 0635, 0638, 0641, 0940
+//! and 0941), whose Linux side is
 //! [`crate::bench_containers`]'s: the POSIX benchmarks' own boot, where
 //! Spark runs the program alone, has no bundled to install Podman with, no
 //! linuxd for the containers' programs and no person to run Hull and Podman
@@ -19,10 +20,11 @@
 //! Alice installs Podman's bundle and answers the question of its first run,
 //! and then runs the POSIX benchmarks' program, `/system/tests/posix/bench
 //! --containers`, from her shell (`userspace/posix/bench.c` says what it
-//! times). Its `BENCH` lines, and the reasons it gives for a row it could
-//! not measure, are in the kernel log, which the serial log keeps whole
-//! though the screen scrolls; the test saves them to a file that
-//! [`radix_numbers`] reads.
+//! times). Its `BENCH` lines, the reasons it gives for a row it could not
+//! measure, and the threads of the containers when a command runs too long
+//! (`posix-bench: ct_stuck:`) are in the kernel log, which the serial log
+//! keeps whole though the screen scrolls; the test saves them to a file
+//! that [`radix_numbers`] reads, and the job's log shows all but the rows.
 //!
 //! The machine has the CPUs of the other Radix measurements and more memory
 //! than [`bench::VM_MEMORY`], for Podman. It does not run without KVM:
@@ -190,12 +192,15 @@ fn run_command() -> String {
     format!("clear; {PROGRAM} --containers {}", podman::ARCHIVES)
 }
 
-/// The lines of `log` that are the program's: the rows it measured and the
-/// reasons it gives for the rows it did not.
+/// The lines of `log` that are the program's: the rows it measured
+/// (`ct_` and `sched_switch_limited`), the reasons it gives for the rows it
+/// did not, and what it shows of a command that ran too long, but not its
+/// last line.
 fn rows_of(log: &str) -> Vec<&str> {
     log.lines()
         .map(str::trim)
-        .filter(|line| line.contains("BENCH name=ct_") || line.contains("posix-bench: ct_"))
+        .filter(|line| line.contains("BENCH name=") || line.contains("posix-bench: "))
+        .filter(|line| !line.ends_with("posix-bench: done"))
         .collect()
 }
 
@@ -247,17 +252,24 @@ mod tests {
         let log = "[ 1.0] spark: started\n\
                    [ 2.0] BENCH name=ct_start ns=31000000.00 iterations=20\n\
                    [ 3.0] posix-bench: ct_exec: hull exec of true failed in the running container\n\
-                   [ 4.0] posix-bench: done\n";
+                   [ 4.0] BENCH name=sched_switch_limited ns=9000.00 iterations=20000\n\
+                   [ 5.0] posix-bench: ct_stuck: hull run --bundle /b ob-bench-client has run for 300 s, and is killed\n\
+                   [ 6.0] posix-bench: ct_stuck: ob-bench-client 90/91 pingpong waits=held cpu=1 u=1 k=2 sw=3/4\n\
+                   [ 7.0] posix-bench: done\n";
         assert_eq!(
             rows_of(log),
             [
                 "[ 2.0] BENCH name=ct_start ns=31000000.00 iterations=20",
                 "[ 3.0] posix-bench: ct_exec: hull exec of true failed in the running container",
+                "[ 4.0] BENCH name=sched_switch_limited ns=9000.00 iterations=20000",
+                "[ 5.0] posix-bench: ct_stuck: hull run --bundle /b ob-bench-client has run for 300 s, and is killed",
+                "[ 6.0] posix-bench: ct_stuck: ob-bench-client 90/91 pingpong waits=held cpu=1 u=1 k=2 sw=3/4",
             ]
         );
         let measured = bench::parse(&rows_of(log).join("\n"));
-        assert_eq!(measured.len(), 1);
+        assert_eq!(measured.len(), 2);
         assert_eq!(measured[0].name, "ct_start");
+        assert_eq!(measured[1].name, "sched_switch_limited");
         let source = include_str!("../../../../userspace/posix/bench.c");
         assert!(source.contains("\"posix-bench: %s: %s\""));
         assert!(source.contains("\"BENCH name=%s ns=%.2f iterations=%llu\""));
