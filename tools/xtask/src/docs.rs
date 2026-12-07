@@ -298,7 +298,59 @@ fn check_coverage(ctx: &Ctx) -> Result<Vec<String>> {
             problems.push(format!("{page} does not document the {what} `{name}`"));
         }
     }
+    let boot = read(ctx, "docs/man/dukovo-boot.7.scd")?;
+    for (name, says) in unmarked_refusals(&boot, radix_hal::cmdline::FLAGS) {
+        problems.push(format!(
+            "docs/man/dukovo-boot.7.scd: the entry of the kernel flag `{name}` does not say \
+             \"{says}\", as lockdown refuses it (ADR 0968)"
+        ));
+    }
     Ok(problems)
+}
+
+/// The flags lockdown refuses (ADR 0968) whose entry in dukovo-boot(7)
+/// does not say so, each with the words it lacks: "Refused under Secure
+/// Boot" for a flag refused in any form, and "*off* is refused under
+/// Secure Boot" for each value refused of one refused only with some.
+/// An entry is the line that starts with the flag in bold and the
+/// indented lines after it, read as one line.
+fn unmarked_refusals(
+    page: &str,
+    flags: &[radix_hal::cmdline::Flag],
+) -> Vec<(&'static str, String)> {
+    use radix_hal::cmdline::Locked;
+    let mut unmarked = Vec::new();
+    for flag in flags {
+        let wanted: Vec<String> = match flag.locked {
+            Locked::Allowed => continue,
+            Locked::Refused => vec!["Refused under Secure Boot".into()],
+            Locked::RefusedValues(values) => values
+                .iter()
+                .map(|value| format!("*{value}* is refused under Secure Boot"))
+                .collect(),
+        };
+        let entry = entry(page, flag.name);
+        for says in wanted {
+            if !entry.contains(&says) {
+                unmarked.push((flag.name, says));
+            }
+        }
+    }
+    unmarked
+}
+
+/// The entry of `name` in a page's list: its heading, `*name*` at the
+/// start of a line, and the indented lines after it, joined by spaces.
+/// Empty if there is no such heading.
+fn entry(page: &str, name: &str) -> String {
+    let heading = format!("*{name}*");
+    let mut lines = page.lines().skip_while(|line| {
+        line.strip_prefix(&heading)
+            .is_none_or(|rest| !(rest.is_empty() || rest.starts_with(['=', '[', ' '])))
+    });
+    let Some(first) = lines.next() else { return String::new() };
+    let body = lines.take_while(|line| line.starts_with('\t')).map(str::trim);
+    core::iter::once(first).chain(body).collect::<Vec<_>>().join(" ")
 }
 
 /// Each decision record in `dir` (docs/adr): its file name and text, in
@@ -554,6 +606,30 @@ mod tests {
         assert_eq!(page.output(Path::new("out")), Path::new("out/man5/dukovo.toml.5"));
         assert!(Page::from_path(Path::new("docs/man/README.scd")).is_none());
         assert!(Page::from_path(Path::new("docs/man/ob.x.scd")).is_none());
+    }
+
+    #[test]
+    fn finds_the_refused_flags_whose_entry_does_not_say_so() {
+        use radix_hal::cmdline::{Flag, Locked};
+        let flag = |name, locked| Flag { name, value: None, summary: "", locked };
+        let flags = [
+            flag("kdb", Locked::Refused),
+            flag("kdbx", Locked::Refused),
+            flag("iommu", Locked::RefusedValues(&["off"])),
+            flag("tsx", Locked::RefusedValues(&["on"])),
+            flag("trace", Locked::Allowed),
+        ];
+        let page = "*kdb*\n\tStart the debugger.\n\tRefused under Secure\n\tBoot.\n\n\
+                    *kdbx*\n\tAnother.\n\nRefused under Secure Boot\n\n\
+                    *iommu*=off\n\tLeave it off. *off* is refused under Secure Boot.\n\n\
+                    *tsx*=_mode_\n\t*off* is refused under Secure Boot.\n";
+        assert_eq!(
+            unmarked_refusals(page, &flags),
+            [
+                ("kdbx", "Refused under Secure Boot".to_string()),
+                ("tsx", "*on* is refused under Secure Boot".to_string())
+            ]
+        );
     }
 
     #[test]

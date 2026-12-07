@@ -225,6 +225,13 @@ impl Cpu for Arch {
         }
     }
 
+    fn copy_in_order(dst: &mut [u8], src: &[u8]) {
+        assert_eq!(dst.len(), src.len(), "a copy between slices of two lengths");
+        // SAFETY: both are the caller's slices, of one length, and a
+        // slice borrowed to write overlaps no other.
+        unsafe { copy::in_order(dst.as_mut_ptr(), src.as_ptr(), src.len()) };
+    }
+
     fn machine_check_banks() -> usize {
         mce::banks()
     }
@@ -317,6 +324,14 @@ impl CpuLocal for Arch {
 
     fn interrupted_user() -> bool {
         percpu::interrupted_user()
+    }
+
+    fn rest(resting: bool) {
+        percpu::rest(resting);
+    }
+
+    fn resting(cpu: usize) -> bool {
+        percpu::resting(cpu)
     }
 
     fn running_word() -> usize {
@@ -426,6 +441,18 @@ impl Timer for Arch {
 
     fn set_deadline(deadline_ns: u64) {
         time::set_deadline(deadline_ns);
+    }
+
+    fn put_off_deadline(deadline_ns: u64) {
+        time::put_off_deadline(deadline_ns);
+    }
+
+    fn tick_pause(until_ns: u64, at_once: bool) {
+        time::tick_pause(until_ns, at_once);
+    }
+
+    fn tick_resume() -> bool {
+        time::tick_resume()
     }
 
     fn next_interrupt_ns() -> u64 {
@@ -832,6 +859,23 @@ impl PageTable for Arch {
     fn describe(line: &mut dyn FnMut(fmt::Arguments<'_>)) {
         let (places, moved) = kaslr::statistics();
         let (map_places, window_places) = memory::layout_places();
+        if let Some(state) = entry::SECURE_BOOT.get() {
+            let on = if state.read_failed {
+                "not read by the startup stub"
+            } else if state.on {
+                "on"
+            } else {
+                "off"
+            };
+            let mode = if state.setup_mode {
+                ", setup mode"
+            } else if state.deployed_mode {
+                ", deployed mode"
+            } else {
+                ""
+            };
+            line(format_args!("Secure Boot: {on}{mode}"));
+        }
         line(format_args!("Random: {}", random::Summary));
         match kaslr::status() {
             kaslr::Status::On => line(format_args!(
@@ -1175,6 +1219,14 @@ impl UserMode for Arch {
         user::copy_to_user(dst, src)
     }
 
+    fn copy_user_to_frames(phys: u64, src: u64, len: usize) -> bool {
+        user::copy_user_to_frames(phys, src, len)
+    }
+
+    fn copy_frames_to_user(dst: u64, phys: u64, len: usize) -> bool {
+        user::copy_frames_to_user(dst, phys, len)
+    }
+
     fn user_compare_exchange(address: u64, expected: u32, new: u32) -> Option<u32> {
         user::compare_exchange(address, expected, new)
     }
@@ -1217,6 +1269,10 @@ impl UserMode for Arch {
 
     fn read_frames(phys: u64, dst: &mut [u8]) {
         user::read_frames(phys, dst);
+    }
+
+    fn read_frames_in_order(phys: u64, dst: &mut [u8]) {
+        user::read_frames_in_order(phys, dst);
     }
 
     fn cycle_counter_hz() -> u64 {

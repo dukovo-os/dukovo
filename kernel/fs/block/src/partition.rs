@@ -71,19 +71,49 @@ impl core::fmt::Display for Kind {
     /// three fields little-endian on the disk
     /// (`c12a7328-f81f-11d2-ba4b-00a0c93ec93b`).
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let guid = match self {
-            Kind::Mbr(byte) => return write!(f, "{byte:#04x}"),
-            Kind::Gpt(guid) => guid,
-        };
-        for (i, at) in
-            [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15].into_iter().enumerate()
-        {
-            if matches!(i, 4 | 6 | 8 | 10) {
-                f.write_str("-")?;
-            }
-            write!(f, "{:02x}", guid[at])?;
+        match self {
+            Kind::Mbr(byte) => write!(f, "{byte:#04x}"),
+            Kind::Gpt(guid) => write_guid(f, guid),
         }
-        Ok(())
+    }
+}
+
+/// `guid`, in its on-disk byte order, as text: lowercase, its first three
+/// fields little-endian on the disk.
+fn write_guid(f: &mut core::fmt::Formatter<'_>, guid: &[u8; 16]) -> core::fmt::Result {
+    for (i, at) in [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15].into_iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            f.write_str("-")?;
+        }
+        write!(f, "{:02x}", guid[at])?;
+    }
+    Ok(())
+}
+
+/// What tells a partition apart from every other, as Linux's PARTUUID,
+/// and as a UEFI device path names a partition's disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unique {
+    /// An MBR partition's.
+    Mbr {
+        /// Its disk's signature, the MBR's four bytes at 440.
+        signature: u32,
+        /// Its number.
+        number: u32,
+    },
+    /// A GPT partition's own GUID, in its on-disk byte order.
+    Gpt([u8; 16]),
+}
+
+impl core::fmt::Display for Unique {
+    /// As Linux's PARTUUID and blkid's PART_ENTRY_UUID give it: the disk's
+    /// signature and the partition's number in hexadecimal for an MBR
+    /// partition (`1c2a6bd5-01`), or the GUID as [`Kind`]'s.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Unique::Mbr { signature, number } => write!(f, "{signature:08x}-{number:02x}"),
+            Unique::Gpt(guid) => write_guid(f, guid),
+        }
     }
 }
 
@@ -98,6 +128,8 @@ pub struct Partition {
     pub sectors: u64,
     /// What kind it is.
     pub kind: Kind,
+    /// What tells it apart from every other.
+    pub unique: Unique,
     /// Its name, for GPT: UTF-16, up to the first NUL.
     pub name: [u16; 36],
     /// Whether the table has it reach past the disk's end, and it was cut
@@ -251,11 +283,21 @@ struct Disk {
 
 impl Disk {
     /// A partition of the table's: from block `first`, `blocks` of them.
-    fn partition(&self, number: u32, first: u64, blocks: u64, kind: Kind) -> Partition {
+    fn partition(
+        &self,
+        number: u32,
+        first: u64,
+        blocks: u64,
+        kind: Kind,
+        unique: Unique,
+    ) -> Partition {
         let (first, sectors) = (first * self.unit, blocks * self.unit);
-        Partition { number, first, sectors, kind, name: [0; 36], truncated: false }
+        Partition { number, first, sectors, kind, unique, name: [0; 36], truncated: false }
     }
 }
+
+/// Where an MBR keeps its disk's signature.
+const SIGNATURE_AT: usize = 440;
 
 /// Reads the partition table of a disk of `disk` sectors in logical
 /// blocks of `unit` sectors ([`crate::Info::unit`]), reading sectors with
@@ -283,6 +325,8 @@ pub fn read(
     if entries.iter().all(|e| e.kind == 0) {
         return Ok((Scheme::None, found));
     }
+    let signature = u32_at(&sector, SIGNATURE_AT);
+    let unique = |number| Unique::Mbr { signature, number };
     for (i, entry) in entries.iter().enumerate() {
         if entry.kind == 0 {
             continue;
@@ -301,23 +345,22 @@ pub fn read(
             // by mistake cannot wipe the logical partitions inside.
             let shown = Partition {
                 sectors: (blocks * disk.unit).min(2.max(disk.unit)),
-                ..disk.partition(number, first, blocks, kind)
+                ..disk.partition(number, first, blocks, kind, unique(number))
             };
             mem::push(&mut found, shown)?;
-            logical(disk, first, blocks, read, &mut found)?;
+            logical(disk, first, blocks, signature, read, &mut found)?;
         } else {
-            mem::push(
-                &mut found,
-                Partition { truncated, ..disk.partition(number, first, blocks, kind) },
-            )?;
+            let partition = disk.partition(number, first, blocks, kind, unique(number));
+            mem::push(&mut found, Partition { truncated, ..partition })?;
         }
     }
     Ok((Scheme::Mbr, found))
 }
 
 /// The logical partitions of the extended partition at block `base`, of
-/// `size` blocks: a chain of extended boot records, each with a partition
-/// (relative to it) and the next record (relative to `base`). A record
+/// `size` blocks, on the disk of the MBR signature `signature`: a chain of
+/// extended boot records, each with a partition (relative to it) and the
+/// next record (relative to `base`). A record
 /// that cannot be read or is not one, or a link backwards or outside,
 /// ends the chain there, as on Linux, keeping what came before. Kept out
 /// of [`read`], as [`gpt`] is, so that each sector buffer is in a frame
@@ -327,6 +370,7 @@ fn logical(
     disk: Disk,
     base: u64,
     size: u64,
+    signature: u32,
     read: ReadSector<'_>,
     found: &mut KVec<Partition>,
 ) -> Result<(), Error> {
@@ -342,11 +386,9 @@ fn logical(
             && let Some(first) = record.checked_add(u64::from(this.first))
             && let Some((blocks, truncated)) = fit(first, u64::from(this.sectors), disk.blocks)
         {
-            let kind = Kind::Mbr(this.kind);
-            mem::push(
-                found,
-                Partition { truncated, ..disk.partition(number, first, blocks, kind) },
-            )?;
+            let (kind, unique) = (Kind::Mbr(this.kind), Unique::Mbr { signature, number });
+            let partition = disk.partition(number, first, blocks, kind, unique);
+            mem::push(found, Partition { truncated, ..partition })?;
         }
         let next = entries[1];
         if !is_extended(next.kind) || next.first == 0 {
@@ -463,8 +505,11 @@ fn gpt_entries(
             for (j, c) in name.iter_mut().enumerate() {
                 *c = u16::from_le_bytes([entry[56 + 2 * j], entry[57 + 2 * j]]);
             }
+            let mut unique = [0u8; 16];
+            unique.copy_from_slice(&entry[16..32]);
             if found.len() < MAX_PARTITIONS {
-                let partition = disk.partition(number, first, last - first + 1, Kind::Gpt(kind));
+                let (kind, unique) = (Kind::Gpt(kind), Unique::Gpt(unique));
+                let partition = disk.partition(number, first, last - first + 1, kind, unique);
                 mem::push(found, Partition { name, ..partition })?;
             }
         }

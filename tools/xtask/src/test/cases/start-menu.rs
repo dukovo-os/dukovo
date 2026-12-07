@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! An installed system's start menu in Dukovo's colours (ADR 0505). The
-//! first start, seen through, keeps the menu up for a minute and a half
-//! when it shows, as the menu's timeout on the EFI system partition is
-//! made 90 seconds, and gets a health check that never ends. The next start is
-//! cut short by a power cut, so the start after it shows the menu (ADR
-//! 0501). The screen draws it with the slot's theme, beside its GRUB: the
-//! slate background, the box's blue-grey line and the chosen entry on
-//! tan. The serial port gets GRUB's plain menu, with Troubleshooting on
-//! it, and Enter starts Dukovo, long before the menu's countdown would.
-//! GRUB says "Booting" only for an entry it starts by itself, so the
-//! test tells Enter's start from the countdown's by the time it takes.
+//! An installed system's start menu, under UEFI, after a start cut short
+//! (ADRs 0501 and 0964). The first start, seen through, gets a health
+//! check that never ends, so that the next start, cut short by a power
+//! cut, is not seen through, and the start after it shows the boot
+//! manager's start-trouble screen, on the serial port too: "Dukovo did not
+//! finish starting last time", then its choices, Start normally first, with
+//! More choices last (the test image has no Rescue, so Rescue is not one).
+//! Any key stops the countdown, so that the screen stays up past the 10
+//! seconds it would take to start Dukovo; Enter then starts Dukovo. The serial text menu is drawn by cursor moves, so the
+//! test expects its words, never whole lines. The screen's picture is
+//! compared with the look's reference in boot-manager-menu.
 
 use super::super::*;
 use super::update_stage::{power_off, restart, run, started};
@@ -19,7 +19,7 @@ use super::update_stage::{power_off, restart, run, started};
 /// The test.
 pub const CASE: Case = Case {
     name: "start-menu",
-    about: "an installed system's start menu, shown after a start cut short, is drawn on the screen in Dukovo's colours from the slot's theme, and plain on the serial port; Enter starts Dukovo (ADR 0505)",
+    about: "an installed system's boot manager shows its start-trouble screen on the serial port after a start cut short, a key stops its countdown, and Enter starts Dukovo (ADRs 0501 and 0964)",
     firmware: Firmware::Uefi,
     media: Media::Disk,
     cmdline: "console-sign-in=off",
@@ -35,25 +35,19 @@ pub const CASE: Case = Case {
 };
 
 /// A health check that never ends, so that no start is seen through.
-const NEVER_HEALTHY: &str =
-    "[[check]]\\nname = \"wait\"\\ncommand = [\"sleep\", \"600\"]\\nrequired = true\\ntimeout = 600\\n";
+const NEVER_HEALTHY: &str = "[[check]]\\nname = \"wait\"\\ncommand = [\"sleep\", \"600\"]\\nrequired = true\\ntimeout = 600\\n";
 
-/// The test disk's EFI system partition, its second.
-const ESP: &str = "sda2";
+/// How long the screen is left up after a key, in seconds: far more than
+/// the 1 second the start-trouble screen counts down from on the test
+/// image, whose timeout is 0 (ADR 0501), and than the 10 seconds it takes
+/// on a machine.
+const HELD_SECONDS: u64 = 15;
 
-/// How long the menu may take to be drawn once the serial port has it.
-const DRAWN_SECONDS: u64 = 15;
-
-/// The menu's timeout on the EFI system partition, in seconds.
-const MENU_SECONDS: u64 = 90;
-
-/// How soon Dukovo must have started after Enter: well inside what is
-/// left of the menu's countdown once the menu is drawn, so that a start
-/// this soon is Enter's.
-const STARTED_SECONDS: u64 = 40;
-
-/// Shows the menu, and looks at it.
-fn start_menu(vm: &mut Vm, _case: &Case) -> Result<(), String> {
+/// An installed system started and seen through, then started again and
+/// cut short once it reaches its services: the next start shows the boot
+/// manager's start-trouble screen. Its words are expected on the serial
+/// port, which has the screen once: the title, then each choice in order.
+pub fn cut_short(vm: &mut Vm) -> Result<(), String> {
     started(vm, 'a')?;
     vm.expect_anywhere(&format!(
         "sysupdate: this start of slot A (Dukovo {VERSION}) is seen through"
@@ -61,11 +55,8 @@ fn start_menu(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     run(
         vm,
         &format!(
-            "printf '{NEVER_HEALTHY}' > /system/settings/sysupdate/health.toml && mkdir -p \
-             /tmp/esp && mount -t fat {ESP} /tmp/esp && sed -i 's/^set dukovo_timeout=0$/set \
-             dukovo_timeout={MENU_SECONDS}/' /tmp/esp/boot/grub/grub.cfg && grep -q '^set \
-             dukovo_timeout={MENU_SECONDS}$' \
-             /tmp/esp/boot/grub/grub.cfg && umount /tmp/esp && sync && echo \"menu: $((6 * 7))\""
+            "printf '{NEVER_HEALTHY}' > /system/settings/sysupdate/health.toml && echo \"menu: \
+             $((6 * 7))\""
         ),
         &["menu: 42"],
     )?;
@@ -77,64 +68,30 @@ fn start_menu(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect("spark: started logd (")?;
     vm.monitor("system_reset")?;
 
-    // The serial port's menu is GRUB's own.
-    vm.expect("Dukovo Server")?;
-    vm.expect("Troubleshooting")?;
-    vm.expect("The highlighted entry will be executed automatically in")?;
+    // The serial port's screen is the boot manager's own words. The test
+    // image has one slot and no Rescue, so the screen offers no previous
+    // version and no Rescue.
+    vm.expect("did not finish starting")?;
+    vm.expect("Start normally")?;
+    vm.expect("Start only the essentials")?;
+    vm.expect("More choices")
+}
 
-    // The screen's is the theme's: its background from corner to corner,
-    // the box's line, and the chosen entry's tan.
-    let background = crate::grub_theme::BACKGROUND;
-    let deadline = Instant::now() + Duration::from_secs(DRAWN_SECONDS);
-    let image = loop {
-        let image = vm.screenshot()?;
-        if image.pixel(0, 0) == background || Instant::now() > deadline {
-            break image;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    };
-    let corners = [
-        (0, 0),
-        (image.width - 1, 0),
-        (0, image.height - 1),
-        (image.width - 1, image.height - 1),
-    ];
-    for (x, y) in corners {
-        if image.pixel(x, y) != background {
-            return Err(format!(
-                "the screen's corner at ({x}, {y}) is {:02x?}, not the theme's background",
-                image.pixel(x, y)
-            ));
-        }
-    }
-    let count = |rgb: [u8; 3]| {
-        (0..image.height)
-            .flat_map(|y| (0..image.width).map(move |x| (x, y)))
-            .filter(|&(x, y)| image.pixel(x, y) == rgb)
-            .count()
-    };
-    // The chosen entry's bar is the box's width less its border, a row
-    // of the font high; the box's line runs round it, two pixels thick.
-    let chosen = count(crate::grub_theme::TAN);
-    let line = count(crate::grub_theme::BLUE_GREY);
-    if chosen < 500 * 20 || line < 2 * 1000 {
+/// Shows the screen, and holds it with a key.
+fn start_menu(vm: &mut Vm, _case: &Case) -> Result<(), String> {
+    cut_short(vm)?;
+
+    // A key stops the countdown: Dukovo does not start by itself.
+    vm.press(&["down"])?;
+    vm.press(&["up"])?;
+    std::thread::sleep(Duration::from_secs(HELD_SECONDS));
+    if vm.said("spark: started slot a") {
         return Err(format!(
-            "the menu shows {chosen} pixels of the chosen entry's tan and {line} of the box's \
-             blue grey: it is not drawn with the theme"
+            "Dukovo started within {HELD_SECONDS} s of a key on the start-trouble screen: the \
+             key did not stop its countdown"
         ));
     }
-
-    // Enter starts the default entry, Dukovo, at once: the countdown
-    // would take more than another half minute.
-    let pressed = Instant::now();
     vm.press(&["ret"])?;
     started(vm, 'a')?;
-    let took = pressed.elapsed().as_secs();
-    if took > STARTED_SECONDS {
-        return Err(format!(
-            "Dukovo started {took} s after Enter, as late as the menu's countdown of \
-             {MENU_SECONDS} s would start it: Enter did not choose the entry"
-        ));
-    }
     power_off(vm)
 }

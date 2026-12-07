@@ -3,9 +3,10 @@
 
 //! consoled(8): Dukovo's virtual consoles (ADR 0100).
 //!
-//! The kernel draws its log on the screen until consoled takes the screen
-//! (_/devices/fb0_, radix-framebuffer(2)). Then consoled draws six consoles on
-//! it, one at a time, each a terminal for TERM=linux (`term`) with
+//! The kernel draws its log on the screens until consoled takes them from
+//! it (_/devices/display/control_, radix-display(2)). Then consoled draws
+//! six consoles, one at a time, on every screen a monitor is plugged into
+//! (`screen`), each a terminal for TERM=linux (`term`) with
 //! login(1)'s sign-in on a pseudo-terminal (`session`, ADR 0250), or with
 //! `--shell`, root's shell and no sign-in, and turns the keys read from
 //! _/devices/kbd_ (radix-input(2)) into what the terminal sends (`keys`).
@@ -15,7 +16,9 @@
 //! the bottom line, where no program draws or reads (`prompts`, ADR
 //! 0251). Ctrl+Alt+Delete, which no program ever receives, brings that
 //! prompt back cleared, or else consoled's own menu: sign in, on a console
-//! where nobody is, restart or power off. The keys type in the layout
+//! where nobody is, restart or power off. Where prompt.toml(5) says the
+//! key is required, a password is typed only after it (`required`, ADR
+//! 0846). The keys type in the layout
 //! _/system/settings/keyboard_ names (keymap(1), ADR 0149), read again on
 //! SIGHUP, which `service consoled reload` sends. With the kernel flag
 //! `install`, tty1 runs the installer's screens before its shell
@@ -30,18 +33,33 @@
 //! and fingerprint (`welcome`); one nobody has typed on is drawn again when
 //! admind(8) writes them after it was drawn, as it does once it starts, or
 //! writes new ones, and the log says "ttyN: drawing the sign-in screen
-//! again for the web console's address". When
-//! consoled ends, the screen is the kernel log's again. Spark starts it as
-//! a service (spark(8)).
+//! again for the web console's address". A program that draws the screens
+//! itself, such as a desktop, borrows them from consoled (`lend`, ADR
+//! 0702), and no key is typed into a console while it has them. What is
+//! asked for on a terminal the desktop's programs made is asked for on
+//! the desktop's console (`descent`), and consoled tells the desktop
+//! that a prompt waits there, which the person answers after the secure
+//! key (ADR 0846).
+//! Ctrl+Alt+Delete is the secure key (ADR 0708): the kernel sees it
+//! before any program and puts consoled, the holder of
+//! _/devices/display/attention_, in front of whatever has the screens,
+//! where it alone reads the keys while its menu, or the password prompt
+//! the key cleared, shows. When
+//! consoled ends, what it showed stays for three seconds, in which the
+//! consoled that Spark starts in its place takes the screens with no
+//! kernel log between; after them the screens are the kernel log's
+//! again. Spark starts it as a service (spark(8)).
 
 #![forbid(unsafe_code)]
 
-mod access;
 mod braille;
+mod descent;
 mod keys;
+mod lend;
 mod notices;
 mod prompts;
 mod reader;
+mod required;
 mod screen;
 mod session;
 mod term;
@@ -56,10 +74,14 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use access::{Access, Size};
+use aids::SlowKeys;
+use aids::settings::{self as access, Access, Size};
 use braille::Braille;
+use display::loan::Told;
+use display::loan::reader::{Named, Readers, Typed as BrailleKey};
 use keymap::Keymap;
-use keys::{Action, Keyboard, SlowKeys};
+use keys::{Action, Keyboard};
+use lend::Lender;
 use notices::Notices;
 use prompts::{Prompts, Typed};
 use radix_abi::input::{Event, PRESSED, SET_LEDS};
@@ -68,12 +90,24 @@ use screen::Screen;
 use session::{Console, Shell};
 use sysapi::poll::{self, PollFd};
 use sysapi::signal::{self, Caught};
-use sysapi::{fd, kernel, process, users};
+use sysapi::{Pid, fd, kernel, process, users};
 
 const USAGE: &str = "usage: consoled [--consoles N] [--shell PATH]";
 
+/// Where the consoles' masters begin in the list the loop waits on,
+/// after what it waits on whatever the consoles are.
+const CONSOLES_FROM: usize = 12;
+
 /// The consoles there are, at most: Alt+F1 to Alt+F12.
 const CONSOLES_MAX: usize = 12;
+
+/// The display layer's file as consoled has it, which the screens are
+/// drawn through: its one holder is the one the secure key puts in front
+/// (ADR 0708).
+const ATTENTION: &str = "/devices/display/attention";
+
+/// The display layer's file as a program the screens are lent to has it.
+const DISPLAY: &str = "/devices/display/control";
 
 /// Where the text shown before each session comes from.
 const ISSUE: &str = "/system/settings/issue";
@@ -121,6 +155,16 @@ static CHILD: Caught = Caught::new();
 
 /// Set by SIGHUP: read the keyboard layout's setting again.
 static RELOAD: Caught = Caught::new();
+
+/// The consoles' accessibility.toml(5), its mistakes logged; the
+/// defaults if it is not there.
+fn read_access() -> Access {
+    let (access, problems) = Access::read();
+    for problem in problems {
+        eprintln!("consoled: {}: {problem}", access::SETTINGS);
+    }
+    access
+}
 
 /// The layout the setting names, saying which; US when it cannot be had.
 fn chosen_keymap() -> Keymap {
@@ -282,6 +326,14 @@ fn run(path: &str) {
     }
 }
 
+/// Logs the consoles' geometry on each screen, which the boot tests read
+/// the first screen by.
+fn log_geometry(screen: &Screen) {
+    for line in screen.describe() {
+        eprintln!("consoled: {line}");
+    }
+}
+
 /// What consoled's own bottom line shows, over a notification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Bar {
@@ -312,12 +364,26 @@ struct Consoled {
     reader: Reader,
     /// The console whose text is kept for the reader, while it listens.
     speaking: Option<usize>,
+    /// Whether the reader last found the screens another program's: the
+    /// console is named when it shows again.
+    spoke_away: bool,
     /// The text size, sticky keys and slow keys (accessibility.toml(5),
     /// ADR 0325).
     access: Access,
     slow: SlowKeys,
     /// The braille display's connection, through BRLTTY (ADR 0326).
     braille: Braille,
+    /// Where a program asks for the screens, to draw them itself.
+    lender: Lender,
+    /// Whether the keys were last another program's, with the screens.
+    keys_away: bool,
+    /// Whether the secure key cleared a password prompt, which keeps
+    /// the key's hold while it shows.
+    cleared: bool,
+    /// Whether the person chose the consoles from the secure key's menu:
+    /// they stay in front of a program that had the screens until the
+    /// menu is closed with Esc.
+    stays: bool,
     /// admind's file of the web console's address and fingerprint, which
     /// sign-in screens are drawn again for when it changes.
     web_console: welcome::WebConsoleWatch,
@@ -335,6 +401,13 @@ impl Consoled {
         if index >= self.consoles.len() {
             return;
         }
+        // A desktop stands in this console: it has the screens again,
+        // and the console itself shows only if it cannot.
+        if self.lender.stands_in() == Some(index) && self.lender.lend_again(&mut self.screen) {
+            self.active = index;
+            self.screen.invalidate();
+            return;
+        }
         if !self.consoles[index].has_session() {
             self.start(index);
         }
@@ -344,6 +417,33 @@ impl Consoled {
             let console = &mut self.consoles[index];
             self.reader.switched(console.number, &mut console.term);
         }
+    }
+
+    /// Takes in what the desktop that stands in a console wrote: the
+    /// console it asks for is the one that shows when it gives the
+    /// screens back, which it does next.
+    fn borrower_asks(&mut self) {
+        let own = self.lender.stands_in();
+        let heard = self.lender.hear();
+        // What it has the screen reader say is said while it has the
+        // screens, and dropped otherwise (ADR 0882).
+        let speech = self.lender.take_speech();
+        if self.screen.away() && !heard.left {
+            for speech in &speech {
+                self.reader.relay(speech);
+            }
+        }
+        if let Some(console) = heard.console.filter(|&console| Some(console) != own)
+            && !heard.left
+        {
+            self.switch(console);
+        }
+    }
+
+    /// Who reads the screens to the person, for a program that has the
+    /// screens to know.
+    fn readers(&self) -> Readers {
+        Readers { speech: self.reader.connected(), braille: self.braille.connected() }
     }
 
     fn start(&mut self, index: usize) {
@@ -364,6 +464,23 @@ impl Consoled {
                 console.retry_at = Some(Instant::now() + std::time::Duration::from_secs(10));
             }
         }
+    }
+
+    /// Whether the keys are the consoles'. They are not while a program
+    /// that borrowed the screens has them, or its last picture is still
+    /// on them: a key typed then is never typed into a console nobody
+    /// sees. As they go, what is held is let go of.
+    fn takes_keys(&mut self) -> bool {
+        let away = self.screen.away();
+        if away && !self.keys_away {
+            self.keyboard.let_go();
+        }
+        // A borrower lit the lock lights as its own keyboard has them.
+        if !away && self.keys_away {
+            self.lights();
+        }
+        self.keys_away = away;
+        !away
     }
 
     /// A key event from the keyboard, as slow keys let it through.
@@ -446,17 +563,27 @@ impl Consoled {
     /// What a braille display's keys ask for (ADR 0326): a key, as if
     /// typed on the keyboard, or another console.
     fn braille_input(&mut self, input: braille::Input) {
+        // A desktop that has the screens types the display's keys
+        // itself, and leaves for the console the display asks for.
+        let lent = self.screen.away() && self.lender.stands_in().is_some();
         match input {
             braille::Input::Key { name, shift, ctrl, alt } => {
                 let modes = self.consoles[self.active].term.modes();
-                match keys::named(&name, (shift, ctrl, alt), modes) {
-                    Some(action) => {
-                        self.notices.key();
-                        self.act(action);
-                    }
-                    None => {
-                        eprintln!("consoled: the braille display sent {name}, which no key types");
-                    }
+                let Some(key) = Named::parse(&name) else {
+                    eprintln!("consoled: the braille display sent {name}, which no key types");
+                    return;
+                };
+                if lent {
+                    self.lender.pass(Told::Key(BrailleKey { key, shift, ctrl, alt }));
+                } else if let Some(action) = keys::named(key, (shift, ctrl, alt), modes) {
+                    self.notices.key();
+                    self.act(action);
+                }
+            }
+            braille::Input::Switch(number) if lent => {
+                let console = u32::try_from(number).ok().filter(|_| number <= self.consoles.len());
+                if let Some(console) = console {
+                    self.lender.pass(Told::Console(console));
                 }
             }
             braille::Input::Switch(number) => self.switch(number - 1),
@@ -479,6 +606,13 @@ impl Consoled {
             None
         };
         let console = &self.consoles[self.active];
+        // A desktop that has the screens writes the display's screen.
+        if self.screen.away()
+            && let Some(screen) = self.lender.braille()
+        {
+            self.braille.show(braille::lent(console.number, screen));
+            return;
+        }
         self.braille.show(braille::screen(console.number, &console.term, bottom, asking));
     }
 
@@ -502,26 +636,41 @@ impl Consoled {
     /// Draws the text in the size the settings say, as far as the screen
     /// allows, each console as many cells as then fit.
     fn apply_size(&mut self) {
-        match self.screen.set_size(self.access.size) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(err) => {
-                eprintln!("consoled: cannot change the text size: {err}");
-                return;
-            }
+        if !self.screen.set_size(self.access.size) {
+            return;
         }
         eprintln!("consoled: text size {}", self.access.size.name());
-        eprintln!("consoled: {}", self.screen.describe());
+        self.fit_consoles();
+    }
+
+    /// Gives each console the cells the screens now show, and logs how
+    /// they show them.
+    fn fit_consoles(&mut self) {
+        log_geometry(&self.screen);
         let (cols, rows) = (self.screen.cols(), self.screen.rows());
         for console in &mut self.consoles {
             console.resize(cols, rows);
         }
     }
 
+    /// The console a password or a question asked for on `terminal`,
+    /// named as `pts/N`, is asked on: the console whose terminal it is,
+    /// or the console a desktop stands in if the session on the
+    /// terminal was started from that console, as a terminal window's
+    /// was (ADR 0846).
+    fn console_of(consoles: &[Console], stands_in: Option<usize>, terminal: &str) -> Option<usize> {
+        let own = consoles.iter().position(|console| console.terminal() == Some(terminal));
+        own.or_else(|| {
+            let console = stands_in?;
+            let session = consoles.get(console)?.session()?;
+            descent::started_from(terminal, session).then_some(console)
+        })
+    }
+
     /// accessibility.toml(5) again, on SIGHUP: its text size, sticky keys
     /// and slow keys from now on.
     fn reload_access(&mut self) {
-        let access = Access::read();
+        let access = read_access();
         if access == self.access {
             return;
         }
@@ -559,10 +708,53 @@ impl Consoled {
     fn attention(&mut self) {
         let active = self.active;
         if self.prompts.as_mut().is_some_and(|p| p.clear(active)) {
-            self.bar = None;
+            (self.bar, self.cleared) = (None, true);
             return;
         }
         self.bar = Some(Bar::Menu);
+    }
+
+    /// Ctrl+Alt+Delete as the kernel saw it (ADR 0708), which put
+    /// consoled in front of whatever had the screens. What consoled
+    /// shows next is said, not where the cursor was.
+    fn secure_key(&mut self) {
+        if self.screen.take_key() {
+            self.reader.forget();
+            self.attention();
+        }
+    }
+
+    /// Says consoled is done with the secure key once nothing the key
+    /// brought up is left: the menu is closed, and the password prompt
+    /// the key cleared is answered. Every program reads the keys again
+    /// then, and a program that had the screens has them back, unless
+    /// the person chose the consoles from the menu.
+    fn settle_key(&mut self) {
+        if !self.screen.raised() {
+            (self.cleared, self.stays) = (false, false);
+            return;
+        }
+        let menu = self.bar == Some(Bar::Menu);
+        let prompt =
+            self.cleared && self.prompts.as_ref().is_some_and(|p| p.shown(self.active).is_some());
+        if menu || prompt || (self.stays && self.screen.over()) {
+            return;
+        }
+        (self.cleared, self.stays) = (false, false);
+        self.screen.lower();
+        // Pressed again as the layer was told.
+        self.secure_key();
+    }
+
+    /// What Enter does in the Ctrl+Alt+Delete menu.
+    fn menu_enter(&self) -> prompts::Enter {
+        if self.shell.sign_in {
+            prompts::Enter::SignIn
+        } else if self.screen.over() {
+            prompts::Enter::Consoles
+        } else {
+            prompts::Enter::Nothing
+        }
     }
 
     /// A key's bytes while consoled's own line shows.
@@ -572,10 +764,17 @@ impl Consoled {
             return;
         }
         match bytes {
-            b"\r" if self.shell.sign_in => {
-                self.bar = None;
-                self.sign_in();
-            }
+            b"\r" => match self.menu_enter() {
+                prompts::Enter::SignIn => {
+                    (self.bar, self.stays) = (None, true);
+                    self.sign_in();
+                }
+                prompts::Enter::Consoles => {
+                    (self.bar, self.stays) = (None, true);
+                    eprintln!("consoled: Ctrl+Alt+Delete menu: the consoles stay in front");
+                }
+                prompts::Enter::Nothing => {}
+            },
             b"r" | b"R" => {
                 self.bar = None;
                 eprintln!("consoled: Ctrl+Alt+Delete menu: restarting the machine");
@@ -586,7 +785,7 @@ impl Consoled {
                 eprintln!("consoled: Ctrl+Alt+Delete menu: powering off the machine");
                 run(POWEROFF);
             }
-            b"\x1b" | b"\x03" => self.bar = None,
+            b"\x1b" | b"\x03" => (self.bar, self.stays) = (None, false),
             _ => {}
         }
     }
@@ -618,7 +817,7 @@ impl Consoled {
             return Some(ask.cells(cols));
         }
         match self.bar {
-            Some(Bar::Menu) => return Some(prompts::menu_cells(cols, self.shell.sign_in)),
+            Some(Bar::Menu) => return Some(prompts::menu_cells(cols, self.menu_enter())),
             Some(Bar::Note(text)) => return Some(prompts::note_cells(cols, text)),
             None => {}
         }
@@ -650,16 +849,27 @@ impl Consoled {
             return;
         }
         let console = &mut self.consoles[self.active];
+        // A program that has the screens speaks for itself, through
+        // consoled (ADR 0882): the console under it is not read, and
+        // is named when it shows again.
+        if self.screen.away() {
+            self.reader.away(&mut console.term);
+            self.spoke_away = true;
+            return;
+        }
         if connected {
             self.reader.screen(console.number, &mut console.term);
+        } else if self.spoke_away {
+            self.reader.switched(console.number, &mut console.term);
         }
+        self.spoke_away = false;
         self.reader.written(&mut console.term, now);
         // consoled's own line, as it shows: its prompt, menu or note,
         // after the trusted sound; then a notification, as any other text.
         let ask = self.prompts.as_ref().and_then(|p| p.shown(self.active));
         self.reader.prompt(ask.map(|ask| (ask.id(), ask.spoken())));
         let bar = match self.bar {
-            Some(Bar::Menu) => Some(prompts::menu_text(self.shell.sign_in)),
+            Some(Bar::Menu) => Some(prompts::menu_text(self.menu_enter())),
             Some(Bar::Note(text)) => Some(text),
             None => None,
         };
@@ -731,6 +941,9 @@ impl Consoled {
         loop {
             // The wake pipe, the keyboard, notifyd, authd's prompts,
             // readerd, the braille display's socket and its connection,
+            // the display layer's events, the socket the screens are
+            // asked for on, the borrower's connection, the socket a
+            // borrower asks on to stand again and the one that asked,
             // then each console's master.
             let now = Instant::now();
             let next = self
@@ -741,6 +954,7 @@ impl Consoled {
                 .chain(self.prompts.as_ref().and_then(Prompts::deadline))
                 .chain(self.reader.deadline())
                 .chain(self.slow.deadline())
+                .chain(self.screen.deadline())
                 .chain(self.web_console.deadline(self.newest_redrawable()))
                 .min();
             let timeout = next.map(|at| at.saturating_duration_since(now));
@@ -755,6 +969,11 @@ impl Consoled {
                 ];
                 let (display, wanted) = self.braille.client_fd();
                 fds.push(PollFd::optional(display, wanted));
+                fds.push(PollFd::new(self.screen.fd(), libc::POLLIN));
+                fds.push(PollFd::optional(self.lender.fd(), libc::POLLIN));
+                fds.push(PollFd::optional(self.lender.borrower_fd(), libc::POLLIN));
+                fds.push(PollFd::optional(self.lender.stands_fd(), libc::POLLIN));
+                fds.push(PollFd::optional(self.lender.asking_fd(), libc::POLLIN));
                 for (i, console) in self.consoles.iter().enumerate() {
                     let held = i == self.active && self.keyboard.scroll;
                     let fd = console.master_fd().filter(|_| !held);
@@ -775,19 +994,26 @@ impl Consoled {
             if RELOAD.take() {
                 self.keyboard.set_keymap(chosen_keymap());
                 self.reload_access();
+                if let Some(prompts) = self.prompts.as_mut() {
+                    prompts.require_key(required::read());
+                }
             }
             self.reap();
+            let typed = self.takes_keys();
             if revents[1] != 0
                 && let Some(kbd) = self.kbd.as_mut()
             {
                 match kbd.read(&mut events) {
-                    Ok(n) => {
+                    // Read either way, so that none waits to be typed
+                    // when the keys are the consoles' again.
+                    Ok(n) if typed => {
                         let batch = events[..n].to_vec();
                         let now = Instant::now();
                         for event in batch.as_chunks::<{ Event::SIZE }>().0 {
                             self.key_event(event, now);
                         }
                     }
+                    Ok(_) => {}
                     // Fell behind: the next read goes on with what is kept.
                     Err(err) if err.raw_os_error() == Some(libc::EPIPE) => {}
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
@@ -800,7 +1026,9 @@ impl Consoled {
             let now = Instant::now();
             // Keys held long enough, with slow keys.
             for (code, value) in self.slow.tick(now) {
-                self.key(code, value);
+                if typed {
+                    self.key(code, value);
+                }
             }
             if revents[2] != 0 {
                 self.notices.read(now);
@@ -808,10 +1036,8 @@ impl Consoled {
             if revents[3] != 0
                 && let Some(prompts) = self.prompts.as_mut()
             {
-                let consoles = &self.consoles;
-                prompts.read(now, |terminal| {
-                    consoles.iter().position(|c| c.terminal() == Some(terminal))
-                });
+                let (consoles, stands_in) = (&self.consoles, self.lender.stands_in());
+                prompts.read(now, |terminal| Consoled::console_of(consoles, stands_in, terminal));
             }
             if revents[4] != 0 {
                 self.reader.read(now);
@@ -827,8 +1053,36 @@ impl Consoled {
                     self.braille_input(input);
                 }
             }
+            // A screen came, went or changed its size, or the front
+            // passed: the consoles take the cells the screens now show.
+            let arranged = revents[7] != 0 && self.screen.events();
+            if revents[9] != 0 {
+                self.borrower_asks();
+            }
+            if revents[8] != 0 {
+                let session = self.consoles[self.active].session();
+                self.lender.accept(&mut self.screen, self.active, session);
+            }
+            // The one that asked before is heard before the next takes
+            // its place.
+            if revents[10] != 0 || revents[11] != 0 {
+                let sessions: Vec<Option<Pid>> =
+                    self.consoles.iter().map(Console::session).collect();
+                if revents[11] != 0 {
+                    self.lender.stand(&mut self.screen, self.active, &sessions);
+                }
+                if revents[10] != 0 {
+                    self.lender.accept_standing(&sessions);
+                }
+            }
+            self.secure_key();
+            // After the events, one of which may start the wait for
+            // another borrower.
+            if self.screen.tick(now) || arranged {
+                self.fit_consoles();
+            }
             for (i, console) in self.consoles.iter_mut().enumerate() {
-                if revents[7 + i] != 0 {
+                if revents[CONSOLES_FROM + i] != 0 {
                     console.read();
                 }
             }
@@ -842,10 +1096,16 @@ impl Consoled {
                 prompts.tick(now);
             }
             self.redraw_sign_ins(now);
+            // Before the screens go back to a desktop whose prompt was
+            // answered, so that its first frame shows no notice of it.
+            let prompts = self.prompts.as_ref();
+            let readers = self.readers();
+            self.lender.tell(|console| prompts?.shown(console).map(prompts::Ask::asked), readers);
+            self.settle_key();
             self.speak(now);
             // Only the cells that changed are drawn.
             let bottom = self.bottom();
-            self.screen.draw(&self.consoles[self.active].term, bottom.as_deref())?;
+            self.screen.draw(&self.consoles[self.active].term, bottom.as_deref());
             self.show_braille(bottom.as_deref());
         }
     }
@@ -865,26 +1125,22 @@ fn main() -> ExitCode {
         eprintln!("consoled: install: the installer's screens are on {place}");
     }
     let grid = if install { INSTALLER_GRID } else { radix_fbcon::MIN_GRID };
-    let mut screen = match Screen::open("/devices/fb0", grid) {
+    let mut screen = match Screen::open(ATTENTION, DISPLAY, grid) {
         Ok(screen) => screen,
         Err(err) => {
             // No screen to draw on, as with a serial console only: nothing
             // to do, and nothing to start again.
-            eprintln!("consoled: no screen for consoles (/devices/fb0: {err})");
+            eprintln!("consoled: no screen for consoles ({ATTENTION}: {err})");
             return ExitCode::SUCCESS;
         }
     };
-    eprintln!("consoled: {}", screen.describe());
+    log_geometry(&screen);
     // The text size accessibility.toml(5) asks for, before the consoles
     // take their size from the screen.
-    let access = Access::read();
-    match screen.set_size(access.size) {
-        Ok(true) => {
-            eprintln!("consoled: text size {}", access.size.name());
-            eprintln!("consoled: {}", screen.describe());
-        }
-        Ok(false) => {}
-        Err(err) => eprintln!("consoled: cannot change the text size: {err}"),
+    let access = read_access();
+    if screen.set_size(access.size) {
+        eprintln!("consoled: text size {}", access.size.name());
+        log_geometry(&screen);
     }
     let kbd = OpenOptions::new()
         .read(true)
@@ -893,6 +1149,13 @@ fn main() -> ExitCode {
         .open("/devices/kbd")
         .map_err(|err| eprintln!("consoled: no keyboard (/devices/kbd: {err})"))
         .ok();
+    // The keys are the consoles' while the consoles are in front, and
+    // theirs alone once the secure key put them there (radix-input(2)).
+    if let Some(kbd) = &kbd
+        && let Err(err) = screen.tie(kbd)
+    {
+        eprintln!("consoled: the keyboard does not follow the screens: {err}");
+    }
     // Sign-in on each console, unless a shell was asked for, which then
     // runs as root with no sign-in.
     let (sign_in, path, home) = match options.shell {
@@ -944,7 +1207,11 @@ fn main() -> ExitCode {
     let notices = Notices::new(Instant::now());
     // Passwords are asked on the consoles only where people sign in;
     // root's shells need none.
-    let prompts = shell.sign_in.then(|| Prompts::new(Instant::now()));
+    let prompts = shell.sign_in.then(|| {
+        let mut prompts = Prompts::new(Instant::now());
+        prompts.require_key(required::read());
+        prompts
+    });
     let mut consoled = Consoled {
         screen,
         consoles,
@@ -956,15 +1223,23 @@ fn main() -> ExitCode {
         prompts,
         bar: None,
         reader: Reader::new(Instant::now()),
+        spoke_away: false,
         speaking: None,
         access,
         slow,
         braille: Braille::listen(braille::SOCKET),
+        lender: Lender::listen(lend::SOCKET, lend::STANDS),
+        keys_away: false,
+        cleared: false,
+        stays: false,
         web_console: welcome::WebConsoleWatch::new(welcome::WEB_CONSOLE, Instant::now()),
     };
     consoled.lights();
     consoled.switch(0);
-    eprintln!("consoled: {} consoles; tty1 is shown", options.consoles);
+    // A consoled started while a program has the screens stands under
+    // it, and shows tty1 when the program is done (consoled(8)).
+    let shown = if consoled.screen.away() { "a program has the screens" } else { "tty1 is shown" };
+    eprintln!("consoled: {} consoles; {shown}", options.consoles);
     match consoled.run(&mut wake) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -1017,18 +1292,18 @@ mod tests {
             names.iter().map(|name| (*name).to_string()).collect()
         };
         assert_eq!(
-            serial_place("live install console=ttyS0", &devices(&["ttyS0", "fb0"])),
+            serial_place("live install console=ttyS0", &devices(&["ttyS0", "display"])),
             Some("the serial port, ttyS0".to_string())
         );
         // A port the computer lacks leaves the installer on tty1.
         assert_eq!(serial_place("live install console=ttyS1", &devices(&["ttyS0"])), None);
         let any = "live install serial-console=any console-sign-in=off";
         assert_eq!(
-            serial_place(any, &devices(&["fb0", "ttyS4", "kbd"])),
+            serial_place(any, &devices(&["display", "ttyS4", "kbd"])),
             Some("the serial port Enter is pressed on".to_string())
         );
         // Without a serial port there is nothing to press Enter on.
-        assert_eq!(serial_place(any, &devices(&["fb0", "kbd", "ttyX", "ttyS"])), None);
+        assert_eq!(serial_place(any, &devices(&["display", "kbd", "ttyX", "ttyS"])), None);
         // The word beats console= as it does in serial-console.
         assert_eq!(
             serial_place("serial-console=any console=ttyS0", &devices(&["ttyS1"])),

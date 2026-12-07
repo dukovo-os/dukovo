@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-about = "A start cut short before the health check saw it through makes GRUB show its menu at the next start, then start Dukovo by itself; GRUB writes the slot state on the machine's own EFI system partition (ADR 0452)"
+about = "A start cut short before the health check saw it through makes the boot manager show its start-trouble screen at the next start, then start Dukovo by itself after its countdown; the boot manager writes the slot state on the machine's own EFI system partition (ADRs 0452, 0960)"
 time = "10m"
 fresh = true
 
@@ -24,12 +24,13 @@ serial = "spark: started slot a, @system.a"
 power = "cut"
 [[step]]
 power = "on"
-# The menu shows, and its Dukovo entry starts once its time is up.
-# GRUB says this before the system starts, so a console that starts with
-# the network (netlog) never carries it; the step needs the console from
-# the power-on.
+# The start-trouble screen shows, and its first choice, Start normally,
+# starts once its countdown is over.
+# The boot manager draws its start-trouble screen before the system
+# starts, so a console that starts with the network (netlog) never
+# carries it; the step needs the console from the power-on.
 [[step]]
-serial = "Booting `Dukovo Server"
+serial = "did not finish starting"
 early = true
 [[step]]
 serial = "spark: started slot a, @system.a"

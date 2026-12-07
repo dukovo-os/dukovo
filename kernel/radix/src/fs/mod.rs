@@ -44,17 +44,14 @@ pub mod counter;
 pub mod crashdump;
 pub mod crashes;
 pub mod devfs;
+pub mod device_changes;
 pub mod disk;
-mod events;
-pub mod framebuffer;
 pub mod fuse;
 pub mod inet;
 pub mod ipmi;
-pub mod keyboard;
 pub mod kmsg;
 pub mod locks;
 pub mod map_file;
-pub mod mouse;
 pub mod namespace_file;
 pub mod notify;
 mod own_file;
@@ -187,12 +184,9 @@ enum Special {
     ProcessFile,
     /// `/devices/kmsg`.
     Kmsg,
-    /// `/devices/kbd`.
-    Keyboard,
-    /// `/devices/mouse`.
-    Mouse,
-    /// `/devices/fb0`.
-    Framebuffer,
+    /// An input file: `/devices/kbd`, `/devices/mouse`, or one of
+    /// `/devices/input` (ADR 0706).
+    Input,
     /// A connection of `/devices/fuse`.
     Fuse,
     /// The program's end of a tunnel (ADR 0339).
@@ -203,6 +197,10 @@ enum Special {
     Audio,
     /// `/devices/crashes` (ADR 0530).
     Crashes,
+    /// A holder's file of `/devices/display` (ADR 0700).
+    Display,
+    /// `/kernel/device_changes` (ADR 0821).
+    DeviceChanges,
     /// `/devices/ipmi0` (ADR 0661).
     Ipmi,
 }
@@ -489,14 +487,16 @@ impl FileObject {
                 Special::ProcessFile
             }
             Kind::CharDevice if kmsg::is_kmsg(&at.node) => Special::Kmsg,
-            Kind::CharDevice if keyboard::is_keyboard(&at.node) => Special::Keyboard,
-            Kind::CharDevice if mouse::is_mouse(&at.node) => Special::Mouse,
-            Kind::CharDevice if framebuffer::is_framebuffer(&at.node) => Special::Framebuffer,
+            Kind::CharDevice if crate::input::is_input(&at.node) => Special::Input,
             Kind::CharDevice if fuse::channel_of(&at.node).is_some() => Special::Fuse,
             Kind::CharDevice if tunnel::end_of(&at.node).is_some() => Special::Tunnel,
             Kind::CharDevice if capture::end_of(&at.node).is_some() => Special::Capture,
             Kind::CharDevice if crate::audio::is_audio(&at.node) => Special::Audio,
             Kind::CharDevice if crashes::is_crashes(&at.node) => Special::Crashes,
+            Kind::CharDevice if crate::display::is_display(&at.node) => Special::Display,
+            Kind::CharDevice if device_changes::is_device_changes(&at.node) => {
+                Special::DeviceChanges
+            }
             Kind::CharDevice if ipmi::is_ipmi(&at.node) => Special::Ipmi,
             _ => Special::No,
         };
@@ -530,7 +530,12 @@ impl FileObject {
             Opened::write_at(&raw mut (*place).opened, &(*place).at, from);
         }
         // SAFETY: written just above.
-        Some(unsafe { object.assume_init() })
+        let object = unsafe { object.assume_init() };
+        if special == Special::Input {
+            // A reader from now, at the address it stays at.
+            crate::input::opened(&object);
+        }
+        Some(object)
     }
 
     /// Its status flags.
@@ -651,19 +656,9 @@ impl FileObject {
         self.special == Special::Kmsg
     }
 
-    /// Whether it is of `/devices/kbd`.
-    pub fn is_keyboard(&self) -> bool {
-        self.special == Special::Keyboard
-    }
-
-    /// Whether it is of `/devices/mouse`.
-    pub fn is_mouse(&self) -> bool {
-        self.special == Special::Mouse
-    }
-
-    /// Whether it is of `/devices/fb0`.
-    pub fn is_framebuffer(&self) -> bool {
-        self.special == Special::Framebuffer
+    /// Whether it is of an input file.
+    pub fn is_input(&self) -> bool {
+        self.special == Special::Input
     }
 
     /// The connection of `/devices/fuse` it is of, if it is of one.
@@ -689,6 +684,16 @@ impl FileObject {
     /// Whether it is of `/devices/crashes`.
     pub fn is_crashes(&self) -> bool {
         self.special == Special::Crashes
+    }
+
+    /// Whether it is a holder's file of `/devices/display`.
+    pub fn is_display(&self) -> bool {
+        self.special == Special::Display
+    }
+
+    /// Whether it is of `/kernel/device_changes`.
+    pub fn is_device_changes(&self) -> bool {
+        self.special == Special::DeviceChanges
     }
 
     /// Whether it is of `/devices/ipmi0`.
@@ -719,8 +724,6 @@ fn device_opened(special: Special) -> u64 {
             kmsg::opened();
             0
         }
-        Special::Keyboard => keyboard::opened(),
-        Special::Mouse => mouse::opened(),
         _ => 0,
     }
 }
@@ -729,8 +732,9 @@ impl Drop for FileObject {
     fn drop(&mut self) {
         match self.special {
             Special::Kmsg => kmsg::closed(),
-            Special::Framebuffer => framebuffer::closed(self.address()),
             Special::Audio => crate::audio::closed(self),
+            Special::Display => crate::display::closed(self),
+            Special::Input => crate::input::closed(self),
             Special::Ipmi => ipmi::closed(self),
             _ => {}
         }
@@ -760,13 +764,16 @@ static ANY_DROPPED: AtomicBool = AtomicBool::new(false);
 /// that can only free memory, or else queued until the locks have gone.
 /// Only its node can be the last reference that goes: no mount is ever
 /// unmounted while a handle holds a place on it. A terminal's side, whose
-/// last description going may hang the terminal up and send signals, is
-/// on `dev`, whose drops are light otherwise.
+/// last description going may hang the terminal up and send signals, and
+/// a display holder's file, whose going passes the front on and may draw
+/// a screen, and an input file, whose going takes the input hub's lock,
+/// are on `dev`, whose drops are light otherwise.
 pub fn release(file: FileRef) {
     // Its close is told to the watches of its file, which takes locks
     // and memory: later too.
     let tells = file.flags.load(Ordering::Relaxed) & OPEN_TOLD != 0 && notify::watched();
-    if file.at.mount.light_drops() && file.tty_handle().is_none() && !tells {
+    let light = file.tty_handle().is_none() && !file.is_display() && !file.is_input();
+    if file.at.mount.light_drops() && light && !tells {
         drop(file);
     } else {
         defer_drop(file);

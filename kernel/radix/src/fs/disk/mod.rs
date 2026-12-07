@@ -243,6 +243,8 @@ pub struct Place {
     pub first: u64,
     /// What kind its table says it is.
     pub kind: partition::Kind,
+    /// What tells it apart from every other, as Linux's PARTUUID.
+    pub unique: partition::Unique,
 }
 
 /// What a disk says it is, as its controller identifies it: text padded
@@ -388,6 +390,10 @@ pub fn init() {
                     crate::net::bind(&function);
                 } else if device_type(&function) == Some(radix_virtio::device_type::SOUND) {
                     crate::audio::virtio::bind(&function);
+                } else if device_type(&function) == Some(radix_virtio::device_type::GPU) {
+                    crate::display::virtio::bind(&function);
+                } else if device_type(&function) == Some(radix_virtio::device_type::INPUT) {
+                    crate::input::virtio::bind(&function);
                 } else if radix_hda::is_hda(&function) {
                     crate::audio::hda::bind(&function);
                 } else if vmd::is_vmd(&function) {
@@ -670,7 +676,8 @@ fn partition_entry(name: &Name, device: &DeviceRef, part: &partition::Partition)
         if part.truncated { ", cut to the disk's end (its table has it reach past)" } else { "" }
     );
     let device: DeviceRef = slice;
-    let place = Place { number: part.number, first: part.first, kind: part.kind };
+    let place =
+        Place { number: part.number, first: part.first, kind: part.kind, unique: part.unique };
     Some(Entry { name: part_name, device, place: Some(place), ident: None })
 }
 
@@ -852,7 +859,8 @@ fn replace(
             while !coming.is_empty() {
                 let _ = disks.push_within_capacity(coming.remove(0));
             }
-            drive.changed();
+            // Told of by `add_block` below, once the files are in place.
+            drive.count_change();
         }
     }
     for entry in &gone {

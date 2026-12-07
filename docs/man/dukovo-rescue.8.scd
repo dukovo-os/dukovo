@@ -90,7 +90,8 @@ and that the start with only the essentials, on the start menu's
 Troubleshooting, is the one to try; when none did, they stopped in the
 kernel or mounting the root, and the start with all of the kernel's
 messages shows where. When no menu shows at all, *Repair startup* on the
-install stick puts GRUB and the menu back (*dukovo-install*(8)).
+install stick puts the boot manager, or GRUB under a BIOS, and the menu back
+(*dukovo-install*(8)).
 
 # SSH
 
@@ -217,9 +218,15 @@ that died. The line it holds names the person, what they do and where.
 	signed by the root that Rescue trusts. It starts from a snapshot of the
 	slot, so that only what differs is written, and afresh when that
 	fails, reads every file back against the signed list, and seals the
-	slot read-only. The slot state then names the slot the default, with
-	no previous version and no update, and the count of starts not seen
-	through goes back to 0. The settings, the state, every user's files
+	slot read-only. It writes the slot's startup files (its startup image,
+	kernel and startup archive, *dukovo-start*(5)) into the slot's folder
+	on each EFI system partition, from which the boot manager starts it,
+	and reads each back. The slot state then names the slot the default,
+	with no previous version and no update, and the count of starts not
+	seen through goes back to 0. On a computer that enrolled the owner's
+	own Secure Boot keys without Dukovo's certificate (*secureboot*(8)),
+	the firmware refuses those files until the owner signs them: Rescue
+	says to start once with Secure Boot off and run *secureboot sign*. The settings, the state, every user's files
 	and apps, and shared files are not written. Rescue reinstalls its own
 	version, which is the newest the system proved (ADR 0543); the
 	system then updates as usual.
@@ -324,9 +331,12 @@ _/system/state/sshd/rescue/_
 	The five files *sshd*(8) reads of the installed system, copied from
 	the root as SSH comes up, mode 0600, in Rescue's memory.
 
-_boot/grub/rescue.cfg_, _boot/grub/rescue.env_ on each EFI system partition
-	Rescue's menu entry, and the count of starts in a row that were not
-	seen through, *rescue_starts*.
+_boot/grub/rescue.env_ on each EFI system partition
+	The count of starts in a row that were not seen through,
+	*rescue_starts*. Under UEFI the boot manager has Rescue's entry
+	itself and starts Rescue's startup image,
+	_boot/rescue/startup/live.efi_ (*dukovo-start*(5)); under a BIOS
+	GRUB's _boot/grub/rescue.cfg_ is its entry.
 
 # SEE ALSO
 

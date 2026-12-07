@@ -1,0 +1,745 @@
+windowd(1) "Dukovo" "Dukovo Manual"
+
+; SPDX-FileCopyrightText: 2026 The Dukovo contributors
+; SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# NAME
+
+windowd - the window server
+
+# SYNOPSIS
+
+*windowd* [_command_ [_argument_...]]
+
+*windowd* *--serve* _socket_,_runners_,_up_ [*--again*]
+
+# DESCRIPTION
+
+windowd is the desktop: it shows the windows of programs on the
+screens, and gives the keyboard and the pointer to the window the person
+works in (ADR 0712). People start it by its other name, *desktop*(1),
+which this page's first synopsis, keys, environment and exit status
+are those of. This page says what a program in the desktop is given,
+and how windowd knows which program it is (*PROGRAMS*).
+
+The program is two things (ADR 0847). Started as *desktop* is, it
+keeps a desktop's session: it makes the sockets, starts the window
+server and the person's command, and draws nothing. Started with
+*--serve*, as desktop starts it, it is the window server this page
+describes (*THE WINDOW SERVER'S START*).
+
+A program speaks Wayland to windowd, on a socket (*FILES*). windowd is
+a compositor built from Smithay, and draws with pixman on the
+processor, straight into the pictures the display layer shows
+(*radix-display*(2)): a frame is copied nowhere on its way to a screen.
+
+The window server is one process of one thread, which runs as the
+person and holds no right of its own. It has the screens by a loan of
+*consoled*(8), and the keyboards and pointers by descriptors *inputd*(8)
+hands it, which read only while the desktop is in front. It goes on
+without either, and without *notifyd*(8), and asks each again when it
+is away (*SERVICES THAT GO AWAY*).
+
+# PROTOCOLS
+
+windowd offers these Wayland globals:
+
+[[ *Global*
+:[ *What a program has of it*
+|  *wl_compositor*, *wl_subcompositor*
+:  Surfaces, their regions and their subsurfaces.
+|  *wl_shm*
+:  Pixels in memory the program shares, in the formats ARGB8888 and
+   XRGB8888.
+|  *xdg_wm_base*
+:  Windows (toplevels) and popups.
+|  *wl_seat*
+:  One seat, *seat0*, with every keyboard and every pointer of the
+   machine.
+|  *wl_output*, *zxdg_output_manager_v1*
+:  A global for each screen in use: its mode, its scale as the whole
+   number at or above it, its turn, its place on the desktop and its
+   name, which is the display layer's, as _virtio0/0_.
+|  *wp_fractional_scale_manager_v1*, *wp_viewporter*
+:  The exact scale of the screen a surface is on, and a surface of
+   one size drawn from a buffer of another (*SCREENS AND FRAMES*).
+|  *wp_presentation*
+:  When a frame of the program's showed (*SCREENS AND FRAMES*).
+|  *wp_tearing_control_manager_v1*
+:  A full-screen window's frames shown at once, not at the screen's
+   next beat (*FULL SCREEN*).
+|  *zwp_pointer_constraints_v1*, *zwp_relative_pointer_manager_v1*
+:  The pointer held to a window, and a mouse's own motion (*KEYBOARD
+   AND POINTER*).
+|  *wp_cursor_shape_manager_v1*
+:  A pointer by the name of its shape, drawn by windowd (*KEYBOARD AND
+   POINTER*).
+|  *dukovo_session_manager_v1*
+:  A name for a window, by which it is shown again where it was
+   (*WINDOWS' PLACES*).
+|  *zxdg_decoration_manager_v1*
+:  Who draws a window's frame: windowd always answers that it does.
+|  *dukovo_title_bar_manager_v1*
+:  A part of the window's title bar for the program to draw (*TITLE
+   BARS*).
+|  *zwp_input_timestamps_manager_v1*
+:  The time of each key and pointer event to the nanosecond (*KEYBOARD
+   AND POINTER*).
+|  *wl_data_device_manager*
+:  The clipboard, for the program whose window has the keyboard
+   (*CLIPBOARD*).
+|  *ext_data_control_manager_v1*
+:  The clipboard at any time, for a program that may watch it
+   (*CLIPBOARD*). It is the one global of these that not every
+   program is offered.
+|  *dukovo_accessibility_manager_v1*
+:  What a window holds, said for the screen reader (*SCREEN READER*,
+   *dukovo-accessibility*(7)).
+
+A window shows when its program has drawn it for the first time, at
+the size the program drew, in a frame windowd draws around it
+(*desktop*(1), *WINDOWS*). The window's own surface is what is inside
+the frame: a program draws no title bar and no shadow, and one that
+asks to (*zxdg_decoration_manager_v1*) is answered that the frame is
+windowd's.
+
+windowd asks a program for a size when the window is maximized,
+snapped, restored or resized, and the frame changes when the program
+has drawn what was asked. A snapped window is told which of its sides
+lie against others (the tiled states of *xdg_toplevel*). A size of 0
+by 0 leaves the size to the program: the one its window had before. While a window is resized, one size is asked for at a
+time: the next is the newest the pointer wants once the program has
+drawn the one before, so a slow program draws fewer sizes and is never
+behind. A window is never made smaller or larger than its program says
+it may be, nor narrower than the title bar's own parts.
+
+A program may ask for what the frame does: to be maximized, restored
+or minimized, and, with a button it was told of still held, to be moved
+or resized by the pointer or shown its menu, and to fill a whole
+screen (*FULL SCREEN*).
+
+A popup shows where its program asked. One that asks for the keys and
+the pointer, as a menu does, has them until a button is pressed
+outside its program's windows, another window is given the keyboard,
+or a key of the desktop's own is pressed; the press that ended it then
+does what it would have done.
+
+A program that breaks a protocol's rule is disconnected, as the
+protocol says. One that makes the memory of a picture it gave shorter
+than the picture is disconnected when windowd reads past its end, and
+the frame is drawn again without it (ADR 0717). At most 256 programs
+are connected; one more is turned away.
+
+# PROGRAMS
+
+When a program connects, windowd asks the kernel who is at the other
+end: the account the program runs as, and its process (ADR 0840).
+With the socket the program came through, that makes it one of three
+kinds for as long as it is connected:
+
+[[ *Kind*
+:[ *Which programs*
+|  the person's own
+:  A program of the account windowd runs as, through windowd's own
+   socket.
+|  an app
+:  A program of that account through the socket a bundle's runner
+   brought (*APPS' SOCKETS*): that bundle's, with the grants the
+   runner named.
+|  elevated
+:  Root's, in a desktop that is not root's, through whichever socket.
+
+A connection of any other account is closed at once. The folder the
+sockets are in keeps such a program out already; windowd does not rest
+on the folder's mode alone. Nothing a program says of itself changes
+its kind: an app's application, for the choice of title bar and for
+its named windows' places, is its bundle's ID, whatever application id
+it sets.
+
+An elevated program's windows are drawn in a frame of their own, in
+the theme's elevated tones with a shield and the word *Administrator*
+(*desktop*(1), *ELEVATED WINDOWS*, ADR 0843). A program that asks for
+the bar of such a window is answered that the bar is full, whatever
+the settings say, and the window's menu does not offer the choice.
+
+# APPS' SOCKETS
+
+A bundle's program runs in a sandbox that holds no path to windowd's
+socket. windowd listens at a second socket beside its own,
+_wayland-N.apps_, for the runners of bundles' programs (*bundle*(1),
+ADR 0841). A runner connects there and writes one line with a listening
+socket of its own as a descriptor (SCM_RIGHTS):
+
+```
+app org.example.notes
+app org.example.notes clipboard.read
+```
+
+The first word after *app* is the bundle's ID; *clipboard.read* says
+that the person gave the app that permission. windowd answers with a
+line, *ok* or *refused* and why, and from *ok* on takes in each program
+that connects to the runner's socket as that app. A line is at most
+512 bytes, and a runner says one.
+
+The runner keeps its connection for as long as its program runs. When
+the connection ends, windowd stops listening at that socket; the
+programs that came through it stay until they end. A runner is a
+program that could connect to windowd itself: the person's own, or
+root's. At most 64 runners are connected, and one more is refused.
+
+# CLIPBOARD
+
+windowd keeps what was last copied as the source its program made and
+the kind of that program (ADR 0844). It speaks *wl_data_device_manager*
+(version 3) and *ext_data_control_manager_v1* itself, over one
+clipboard:
+
+- A *wl_data_device.set_selection* is taken from the program whose
+  window has the keyboard; another program's source is canceled.
+- The data devices of the program with the keyboard are sent the
+  selection when it gets the keyboard, and at each change while it has
+  it.
+- Every *ext_data_control_device_v1* is sent each change, and its
+  program may set the selection at any time. The global shows to the
+  person's own programs, to elevated ones, and to an app whose runner
+  named *clipboard.read*.
+- A program is sent a selection only if it may read it: every program
+  may read what a program that is not elevated copied, and elevated
+  programs alone what an elevated one did. A device whose program may
+  not is sent an empty selection.
+- A paste (*receive*) hands the descriptor to the source that is the
+  clipboard's at that moment, if it offered that type. windowd reads
+  and keeps none of the data.
+
+When the source is destroyed or its program ends, the clipboard is
+empty and the devices are told. Of a source's types the first 128 are
+kept. A drag (*wl_data_device.start_drag*) is not carried out: its
+source is canceled at once. The primary selection is not served, and
+a control device is told that it is empty.
+
+# TITLE BARS
+
+A program that has something better to put in its title bar than its
+title, as tabs, asks for the bar (*dukovo_title_bar_v1*, ADR 0720). If
+the person's settings allow it (*windowd.json*(5)), windowd answers
+that the bar is shared, how high it is, and how many columns at its
+left and right ends stay windowd's: the icon's, and the buttons' with
+a strip to move the window by. The program then draws its window the
+bar's rows higher and names the rectangle of the bar it draws. That
+rectangle shows the program's pixels and hears the pointer as the rest
+of the window does; everywhere else the bar is windowd's, and holds the
+window's title no more. A program that is answered that the bar is
+full draws as any other.
+
+Under the rectangle windowd draws the bar itself, as it is beside the
+rectangle (ADR 0862). A pixel the program leaves see-through there, or
+covers in part, shows the bar and never what is behind the window: a
+program draws its tabs, and the bar around them is the window's own,
+of the window worked in or not. *terminal*(1) draws its tabs so.
+
+From version 2 of the protocol a program is also told the bar's tone
+(ADR 0876): the scheme of the desktop's look, dark, light or high
+contrast (*LOOKS*), and two colors, the bar's in the middle of its
+rows and the title's, of the window the person works in. windowd has
+seen to it that the second reads on the first. The tone comes before
+the first answer about the bar, and again whenever the person chooses
+another scheme, theme or window color; a program draws its own words
+and edges in the bar by it, from its next configure on. A program of
+version 1 hears nothing of it and draws as for the dark scheme.
+
+# LOOKS
+
+What windowd draws itself, the frames, the menus and lists, the
+banners and the tips, it draws from a theme: a file of sizes, colors
+and fonts (*windowd-theme*(5), ADR 0870). The theme *dukovo* is built
+in. A person's settings name a theme, one of its three schemes, a
+window color and an intensity (*windowd.json*(5), *LOOK*); a theme
+file of that name, the person's before the system's, is laid over the
+built-in one key by key.
+
+The schemes are dark, light and high contrast (ADR 0871). The window
+color turns the colors of every ordinary frame by one rule, which
+keeps the design's highlights and shades in the new color and the
+title readable on its bar (ADR 0872). The high contrast scheme takes no
+window color. The frame of an elevated program's window never takes
+it, and has other colors of its own while the window color is near
+its usual ones (ADR 0875); in the list of windows and in the list
+after a snap such a window has the shield in its icon's place and the
+word ADMINISTRATOR at its row's end.
+
+A person may have all of it larger (*look.size*, ADR 0888): windowd
+takes every length of the theme and the size of every text in it a
+third or two thirds larger, each to a whole point, and draws from that
+theme as from any other. A window's content keeps its size, and its
+frame takes more room around it.
+
+A person may have the frames of glass (*look.frame*, ADR 0879). The
+frame of an ordinary window is then a tint in the window color over
+what lies beneath it on its screen, the desktop and the windows
+behind, blurred until nothing of it can be read. The window a person
+works in has a warm ring and a warm light around it, and the deeper
+of two soft shadows; a button under the pointer glows. windowd looks
+at what lies beneath a frame only when something there changed, and
+draws that frame anew: a desktop at rest draws nothing, with glass as
+without. A window that lies over two screens has beneath its frame
+what the screen most of it is on has there. The menus, the lists, the
+banners and the tips stay solid and cast a soft shadow. An elevated
+program's frame lets nothing show through, and the high contrast
+scheme has no glass.
+
+The words are set in the theme's fonts, the files under
+_/system/resources/fonts_: Noto Sans for the built-in theme, with any
+other installed font for a letter it lacks (ADR 0873). A title too
+wide for its bar ends in an ellipsis. Without the theme's family
+windowd writes in the consoles' letters and says so once.
+
+A button of a frame under the pointer changes its fill over 96
+milliseconds, or at once if the settings ask for reduced motion. A
+pointer that rests on Minimize or Close for half a second is shown
+the button's name in a tip under it; under Maximize the picker of
+layouts shows, with the button's name at its head (ADR 0874). A tip
+takes nothing: the keys and the pointer go where they went. It goes
+when the pointer leaves the button, with a press or a key, and when
+the window moves; after a key none comes until the pointer has left
+the button and come back.
+
+The look is read when windowd starts and again with the settings at
+SIGUSR1. Everything that shows is then drawn anew, and each program
+that draws in its title bar is told the bar's new tone (*TITLE BARS*).
+Where the new look's frame is of other sizes, a taller bar or a wider
+edge, every window's frame is laid out again with its corner where it
+was, and the program of a window that is maximized or snapped is asked
+to draw it at the size that fits.
+What is wrong in the settings or in a theme's file is said on the
+standard error and never keeps windowd from starting.
+
+# SCREENS AND FRAMES
+
+The desktop is on every screen that has a monitor, each in the mode the
+monitor prefers, side by side from left to right in the display layer's
+order, unless the person's settings say otherwise: a screen's mode, its
+scale, its turn, whether it is used, and where the screens of a set lie
+(*windowd.json*(5), ADR 0725). When a monitor is plugged in or pulled
+out, or the settings are read again, the screens are laid out anew.
+Where no window is, the desktop is one dark color.
+
+A screen's area of the desktop is its mode's size, turned, divided by
+its scale. A program is told the scale of the screen its surface is
+mostly on, as a whole number (*wl_surface.preferred_buffer_scale*) and
+exactly (*wp_fractional_scale_v1*), and the turn. One that draws at
+that scale is sharp; what is drawn smaller is magnified by windowd:
+pixel for pixel at a whole scale, smoothed at any other.
+
+windowd's own drawings are made for the pixels of the screen they show
+on (ADR 0878): a frame, the window menu, the list of windows, the
+picker of layouts, a notice and a tip. Every size of the theme is taken
+times the screen's scale to the nearest pixel, so a line is whole
+pixels wide wherever it lies, at 1.25 as at 2, and the words are shaped
+at the size they show at. A window that lies over two screens of
+different scale has its frame drawn for the one most of it is on, and
+shows on the other as much larger or smaller. The letters of the
+consoles, which stand in where the desktop's font is not installed,
+have one size at every scale.
+
+A window is on the screen most of it is on. When its screen goes, it
+is carried to the nearest screen that is left, as far across and down
+it as it was, and goes back when its screen is there again, unless the
+person has moved it since. Each screen has desktops of its own
+(*desktop*(1), *DESKTOPS*), and a window shows when its desktop does.
+
+windowd draws a screen's frame only when what the screen shows changed,
+only the parts that changed, and at most once for each beat of the
+screen (ADR 0714). It draws as late as the beat allows, so that a
+program has nearly the whole time between two beats to draw its own
+frame and see it in windowd's next. A program is told that a frame
+showed (*wl_surface.frame*) when the display layer says it did. A
+desktop on which nothing changes draws nothing and is woken by nothing.
+
+A program that asks when a commit of its showed (*wp_presentation*) is
+told the time of the screen's beat it showed at, the time from one beat
+to the next, the beat's number, that it showed at a beat (*vsync*) and
+whether the screen showed the program's own memory (*zero_copy*). A
+commit that never showed, as one that the next took the place of, is
+told as discarded.
+
+# FULL SCREEN
+
+A program asks for its window to fill a screen
+(*xdg_toplevel.set_fullscreen*), the one it names or the one the window
+is on. The window is then told so and the size to draw, and shows with
+no frame in front of that screen's other windows, until the program
+asks for it as it was, the person presses Super+Down, or chooses
+Restore from the window's menu (Alt+Space). The desktop's keys work as
+always.
+
+When a full-screen window is all its screen shows, drawn as one opaque
+buffer with a pixel for each of the screen's, and the screen is not
+turned, windowd draws no frame: the display layer shows the buffer
+from the program's own memory (ADR 0728). The program is given a buffer
+back only once the screen shows another. Anything over the window, as
+a menu, has the screen drawn as always for as long as it shows.
+
+Such a window may say that its frames need not wait for the screen's
+beat (*wp_tearing_control_v1*, the hint *async*): each then shows at
+once, and the screen may show two frames in parts for one beat. For
+every other window the hint changes nothing.
+
+# KEYBOARD AND POINTER
+
+A program is given the layout of the consoles (_/system/settings/keyboard_,
+*keymap*(1)) as the XKB keymap of that name: *us-intl* is XKB's layout
+*us* in its variant *intl*. A layout of a person's own, which has no XKB
+name, gives the programs *us*. A held key repeats in the program, as
+often and after as long as the settings say (*windowd.json*(5)): 30
+times a second after 250 milliseconds as built. The lock lights of
+every keyboard show what the keymap says is locked.
+
+Two aids stand between the keyboards and everything that reads a key
+(ADR 0889), by the rules the consoles have (*accessibility.toml*(5)).
+With slow keys a key is none until it has been held for the delay,
+for the screen reader's key and windowd's own chords as for a program.
+With sticky keys a modifier pressed alone, Shift, Ctrl, Alt or Super,
+is held down for the programs: windowd keeps its release back until
+the next key has gone down, or until the modifier is pressed alone
+again once it is locked. A program is told of a key that is down and
+cannot tell sticky keys from a hand that holds two keys; windowd's
+chords read the same keyboard. The settings turn both on, and where
+they say nothing the consoles' settings do (*windowd.json*(5),
+*KEYBOARD*).
+
+With mouse keys the number pad's keys are the pointer's and reach no
+program (ADR 0893, *desktop*(1), *MOUSE KEYS*). The pointer goes as
+for a mouse that moved so far, after the speed's curve: a program that
+asked for a mouse's own motion is told it, a constraint holds it, and
+a window dragged by it snaps as by a mouse. While a direction key is
+held windowd moves the pointer every 8 milliseconds; with none held
+nothing wakes it.
+
+The pointer is the display layer's pointer plane, and moves when the
+mouse does without a frame being drawn (ADR 0715). A mouse moved slowly
+moves the pointer a pixel for each count, to point at a pixel; moved
+fast, up to two and a half times as far; the settings make every
+motion longer or shorter. A device that says where it
+points, as a tablet does, points at that place of the first screen. A
+wheel scrolls the window under the pointer. On a card with no pointer
+plane no pointer shows.
+
+The pointer's pictures are a set of drawings (*windowd-pointers*(5),
+ADR 0877): the set *dukovo* is built in, and a set of a person's own
+is laid over it shape by shape. The settings name the set, the
+pointer's size, from 24 to 64, and its color, white, black or yellow
+(*windowd.json*(5), *POINTER*). A picture is drawn for the very size
+it shows at, the size set times the scale of the screen the pointer is
+on, up to what that screen's pointer plane has room for: 128 pixels
+on most cards, 64 on some.
+
+Over windowd's own things the pointer is the arrow, the arrows of the
+edge it would drag, and the four arrows while a window follows it.
+Over a program's surface it is what the program asks for: a shape by
+its name (*wp_cursor_shape_device_v1.set_shape*), which windowd draws
+from the set, or a surface of the program's own
+(*wl_pointer.set_cursor*), of which 64 by 64 pixels show. A program
+that asks for nothing is shown the arrow. The shapes *wait* and
+*progress* turn, once in 1.1 seconds, with only the pointer's plane
+changed and no frame drawn; with *look.motion* reduced they stand
+still.
+
+Every motion of a mouse is also told to a program that asks
+(*zwp_relative_pointer_v1*), to the surface with the pointer: as far
+as the pointer went for it, and as the mouse's own counts. A program
+may ask for the pointer to stay where it is on a surface of its own,
+or to stay on the surface or a region of it
+(*zwp_pointer_constraints_v1*). windowd says when that holds: while the
+surface has the pointer, its window is the one the person works in,
+and the desktop itself has no hold of the pointer, as while a window
+is dragged or the list of windows shows. One asked for once is gone
+when it stops holding; one asked for to last holds again when the
+person comes back to the window. When a lock ends, the pointer is
+where the program last said it would have it, if that is on the
+surface.
+
+The time a key or pointer event carries is in milliseconds. A program
+that makes a timestamps object for its keyboard or its pointer
+(*zwp_input_timestamps_v1*) is sent the whole time just before each
+event: the time the kernel's driver read the event at, on the monotonic
+clock, in nanoseconds (ADR 0723). Only the program an event goes to is
+told its time.
+
+# WINDOWS' PLACES
+
+A program may give a window a name of its own that lasts longer than
+the window does, before the window first shows
+(*dukovo_session_manager_v1.name_window*, ADR 0729): *main*, or the
+name of a terminal's profile. With the window's application id the
+name is how windowd knows the window again. A name is one window's at
+a time.
+
+windowd keeps where each named window was: its screen, the place and
+the size of its frame, and whether it was maximized or snapped and to
+what. A window that shows with a name windowd knows is asked for that
+size in its first configure and shows there, on the desktop that
+shows, and never minimized. If its screen is not there it shows on the
+screen the pointer is on, and goes to its own when that is back.
+
+The places are in a file of the person's (*FILES*), written a second
+after the windows last changed and when the window server ends. It
+holds the last 256 windows that changed, and outlives the desktop.
+
+The file also holds what a window server needs that is started again
+in its desktop (ADR 0848): for each named window its desktop, whether
+it was minimized and whether it was open; for each screen how many
+desktops its row has and which showed; and for each desktop where its
+snapped windows' zones meet. Such a window server has the rows and
+the zones as they were, and for 30 seconds from its start it awaits
+the windows that were open. One of them that shows within that time
+is put back on its desktop, minimized if it was; it is given the
+keyboard only if it shows on the desktop the person is on. A window
+that was closed, and one that shows after the 30 seconds, shows where
+the person is, as in a desktop's first window server, which reads
+neither the rows nor which windows were open. The rows of at most 64
+screens are read.
+
+# NOTIFICATIONS AND THE NOTICE
+
+windowd follows *notifyd*(8) over one connection, asking for every
+notification from then on and none from before, and shows those of its
+own person and of the system as banners (*desktop*(1), *NOTIFICATIONS*,
+ADR 0845). Whose a notification is, is the *user* notifyd puts on its
+line from what the kernel says of the sender: the number of the
+account windowd runs as, or 0. A line without it is not shown. A line
+longer than 64 KiB is not read.
+
+The banners are windowd's own pixels over the windows, and belong to
+no program. A press of a button on a banner is the banner's, unless
+another button is held already, as during a drag. Where a banner is,
+the pointer is over no window. Super+Shift+N takes away every
+notification that shows, as a press on each would, and a screen reader
+is told how many went; Super+N is the reader's own key for the
+notifications (*reader*(1)) without its key held.
+
+consoled tells windowd, on the connection of the loan, when a password
+or a question waits at the prompt of the console the desktop stands in
+(*consoled*(8), *LENDING THE SCREENS*, ADR 0846). windowd shows its
+notice for as long as one waits. windowd reads Ctrl+Alt+Delete from no
+keyboard as a key for a program: the kernel keeps it for consoled, and
+where a keyboard's events reached windowd all the same, the press is
+given to no window.
+
+# SCREEN READER
+
+consoled tells windowd, on the connection of the loan, whether
+something reads the screens to the person: the screen reader's voice,
+a braille display, or both (*consoled*(8), *LENDING THE SCREENS*, ADR
+0882). While something does, windowd runs the desktop's screen reader,
+*desktop-reader*(8), and ends it when nothing does, and with the
+desktop (ADR 0881).
+
+The reader is started with one end of a pair of sockets. On that
+connection alone windowd offers *dukovo_reader_v1*, through which the
+reader is told of each window, which has the keyboard, what the
+windows' programs say they hold (*dukovo-accessibility*(7)), and the
+keys pressed with the reader key held, *Caps Lock* or *Insert*
+(*reader*(1), *KEYS*). No program on the desktop's socket is offered
+that global, and one that asks for it by a guessed number is
+disconnected. windowd reads none of what a program says its window
+holds: it counts the updates and passes them on, at most 64 that the
+reader has not read for each window, after which the program is told
+to stop until they are read.
+
+What the reader has said, and the text screen it writes for a braille
+display, windowd passes to consoled, which alone speaks to
+*readerd*(8) and to the display. What a braille display's keys type,
+consoled tells windowd, which gives each key to the window with the
+keyboard as if the keyboard had typed it; a character that no key of
+the layout types is dropped.
+
+windowd's own lists, the window menu and the notifications are read
+as a window's, and what it does to the window with the keyboard is
+said in a word. Around the thing the reader is on windowd draws the
+mark, in the theme's *reading-mark-color* (*windowd-theme*(5)), unless
+*reader.mark* is *false* (*windowd.json*(5)).
+
+A reader that ends by itself is started again, three times in a
+minute at the most. windowd logs *the screen reader ended*, and says
+*The screen reader started again* in words and as a notification. One that cannot be started is
+logged as *the screen reader could not be started*, with why.
+
+# COLOR FILTERS
+
+A color filter (*windowd.json*(5), *COLORS*) is one matrix of three
+rows and an offset, in whole numbers with 12 bits after the point (ADR
+0887). windowd draws a frame as it does without one, and then puts
+each pixel of the rectangles it just drew through the matrix, where
+the frame's picture lies in memory: nine multiplications a pixel, for
+the pixels that changed and no others. The pointer's picture is
+filtered when it is drawn; what is added to a pixel of it is added by
+as much as the pixel shows, so that the picture's clear part stays
+clear.
+
+A filtered screen shows no program's buffer from where it is (*FULL
+SCREEN*): a program's pixels are its own, and windowd changes none of
+them. When a filter goes on or off every screen is drawn whole once.
+
+The three corrections add, to channels the person sees well, the
+difference of two channels they tell apart poorly: how much greener
+than red a color is for the two red-green kinds, and how much greener
+than blue for the blue-yellow kind. A gray, whose channels are equal,
+stays the gray it was under each of them.
+
+# MAGNIFIER
+
+As the whole screen (*windowd.json*(5), *MAGNIFIER*), the magnifier
+has one screen, the one the pointer is on, show a part of itself, its
+view (ADR 0886). windowd draws that screen from the same scene at the
+screen's scale times the magnification, with everything moved up and
+to the left by the whole pixel nearest to the view's corner. Nothing
+of the layout changes, and no program is told. What is windowd's own
+on that screen, the frames, the menus and lists and the notifications,
+is drawn for the zoom nearest to how large it shows, up to four, and
+enlarged from there; a program's pixels are enlarged, by the nearest
+pixel at a whole factor when *magnifier.smooth* is *false*. A still
+view draws nothing, and a view that moved draws what changed place.
+
+The view follows the pointer, and goes to the thing with the keyboard,
+to the text cursor and to the reader's mark when one of them is
+somewhere else than it was, each if *magnifier.follow* names it. For
+windowd's own lists and menus it knows where those are. A program is
+asked for the two with *wanted*'s bit 2 while the view follows either,
+and answers with *spot* (*dukovo-accessibility*(7)). After it went to
+one of them the view stays until the pointer moves.
+
+As a lens (ADR 0894), the screen is drawn as it is, and then the scene
+is drawn a second time into the lens's box, enlarged about the
+pointer's tip, with the theme's *lens-border-color* around it
+(*windowd-theme*(5)). All of the box is drawn again whenever it moves
+or anything under it changes, and no more of the screen than without
+it.
+
+The pointer's picture is drawn as much larger, up to the 128 pixels of
+its plane. A screen the magnifier is on shows no program's buffer from
+where it is (*FULL SCREEN*). A color filter changes what the magnifier
+shows as it does all else, once.
+
+# THE WINDOW SERVER'S START
+
+*desktop*(1) starts the window server as
+
+```
+windowd --serve 5,6,9
+windowd --serve 5,6,9 --again
+```
+
+The three numbers are descriptors it hands down: the listening socket
+programs connect to, the listening socket of the bundles' runners
+(*APPS' SOCKETS*), and the writing end of a pipe. Once the window
+server has the screens and listens, it writes one line, *up*, on the
+pipe and closes it; desktop starts the person's command only then.
+*--again* says that it is not the desktop's first window server: it
+puts back what the one before kept (*WINDOWS' PLACES*), and draws its
+first frame over that one's last picture.
+
+A window server that is sent SIGUSR2 writes the places and ends with
+status 75, without giving the screens back, and desktop starts another
+(*desktop*(1), *THE SESSION*). Nobody else starts windowd with
+*--serve*: without the descriptors it says so and ends.
+
+# SERVICES THAT GO AWAY
+
+The window server waits for no service (ADR 0849):
+
+- When its connection to consoled ends, it keeps the screens and
+  the keys. It then asks consoled to stand in its console again, on
+  _/system/live/consoled/stands_, with a descriptor of its holder
+  that consoled may read and pass on. From consoled's *stands* on,
+  Ctrl+Alt+F1 to F12 work as before, and windowd logs *the desktop
+  stands in console N again*. At *refused* it asks no more.
+- When inputd's connection ends, it reads the devices it has until
+  inputd answers again, then lets those go and reads the ones inputd
+  hands it anew, and logs *inputd is back*. inputd is given a
+  descriptor that names the holder and can do nothing else.
+- When notifyd's connection ends, no notification shows until it is
+  there again.
+
+consoled and inputd are asked a second after they went, and after
+each try that fails twice as long after as the time before, up to a
+minute; notifyd from five seconds on, likewise. A desktop on which
+nothing changes is woken for nothing else.
+
+# SIGNALS
+
+Sent to *desktop*, which passes the first two on to its window server,
+or to the window server itself:
+
+*SIGUSR1*
+	windowd reads its settings again (*windowd.json*(5)), and the theme
+	they name (*LOOKS*).
+
+*SIGUSR2*
+	The window server ends so that another is started in its place
+	(*THE WINDOW SERVER'S START*).
+
+*SIGTERM*, *SIGHUP*, *SIGINT*
+	End the desktop (*desktop*(1), *EXIT STATUS*).
+
+# FILES
+
+_$XDG_RUNTIME_DIR/wayland-N_
+	The socket programs connect to, in a folder that is the person's
+	alone (*desktop*(1), *ENVIRONMENT*). Whoever can open the folder can
+	draw windows and read the keys typed into them.
+
+_$XDG_RUNTIME_DIR/wayland-N.apps_
+	The socket the runners of bundles' programs bring their apps'
+	sockets to (*APPS' SOCKETS*).
+
+_/system/live/consoled/display_
+	Where windowd asks for the screens (*consoled*(8)).
+
+_/system/live/consoled/stands_
+	Where windowd asks to stand in its console again, under a consoled
+	that was started again.
+
+_/system/live/inputd/devices_
+	Where windowd asks for the keyboards and pointers (*inputd*(8)).
+
+_/system/live/notify/socket_
+	Where windowd follows the notifications (*notifyd*(8)).
+
+_/system/commands/desktop-reader_
+	The desktop's screen reader, which windowd starts (*SCREEN
+	READER*).
+
+_/system/settings/keyboard_
+	The layout of the keyboard.
+
+_/system/settings/windowd.json_, _~/.config/windowd.json_
+	The desktop's settings, the system's and the person's own
+	(*windowd.json*(5)).
+
+_~/.config/windowd/themes/_, _/system/resources/themes/_
+	The person's themes and the system's (*windowd-theme*(5)). The
+	built-in theme's file is among the system's, to read.
+
+_~/.config/windowd/pointers/_, _/system/resources/pointers/_
+	The person's sets of pointers and the system's
+	(*windowd-pointers*(5)). The built-in set's folder is among the
+	system's, to look at.
+
+_/system/resources/fonts/_
+	The fonts of the desktop's words.
+
+_~/.config/windowd-session.json_
+	Where the named windows were, and what a window server that is
+	started again puts back (*WINDOWS' PLACES*). The file is windowd's
+	to write and the person's alone to read; taking it away has every
+	window placed as new.
+
+_/system/resources/xkb_
+	The XKB layouts, of xkeyboard-config.
+
+# SEE ALSO
+
+*desktop*(1), *windowd.json*(5), *windowd-theme*(5), *windowd-pointers*(5),
+*bundle*(1), *elevate*(8), *desktop-reader*(8), *dukovo-accessibility*(7),
+*consoled*(8), *inputd*(8), *notifyd*(8), *keymap*(1), *reader*(1),
+*radix-display*(2), *radix-input*(2)

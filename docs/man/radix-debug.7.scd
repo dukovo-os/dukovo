@@ -624,6 +624,17 @@ boots.
 	some, no CPU runs more than two more than another, and, on a machine
 	of more than one NUMA node, some moved to another node.
 
+*sched-hand-on*
+	Two threads allowed on the last two CPUs take turns, each waking the
+	other with *sched::maybe_handing_on* and then waiting, 100 times
+	each: at least half of the wake-ups must keep the woken thread on
+	its waker's CPU, and the two must share a CPU in at least half of
+	the rounds. Then one of them goes on for ten times the grace after
+	each wake-up, 100 times: a thread it kept must be given to the other
+	CPU, and it must keep and share its CPU with the other in no more
+	than a quarter of the rounds. Then both wait again, with the first
+	part's bounds. Needs three CPUs. See *radix-scheduling*(7).
+
 *lockdep*
 	Seeds three bugs, each in threads of its own: two spin locks taken
 	in opposite orders, two mutexes taken in opposite orders, and a
@@ -909,7 +920,7 @@ gdb -x out/qemu/radix.gdb
 addresses it was linked at and GDB's symbols match. The script loads the
 kernel's symbols from _out/sysroot/boot/radix_, connects to QEMU, sets a hardware breakpoint on *radix_arch_entry*, the
 first Rust function, and continues. A hardware breakpoint is used because
-the firmware and GRUB overwrite memory, which removes software
+the firmware and the boot loader overwrite memory, which removes software
 breakpoints set before the kernel is loaded. From there the usual GDB
 commands work: *bt*, *info registers*, *break* _function_, *next*,
 *print*. Add *--debug* to *ob run* for an unoptimised kernel that steps

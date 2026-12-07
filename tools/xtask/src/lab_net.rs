@@ -13,6 +13,9 @@
 //! file is the network GRUB ([`net_grub`]), which reads the boot script the driver wrote for that
 //! boot and loads the writer ([`writer_kit`]) from the driver's own HTTP
 //! server; the writer writes the image under test to the machine's disk.
+//! A machine whose file says `secure_boot = true` gets Ubuntu's signed
+//! chain instead of that GRUB ([`secure`]), and the writer's kernel as
+//! Ubuntu signs it.
 //! The contract between the two sides is dukovo-os/lab's
 //! docs/net-boot.md.
 //!
@@ -48,11 +51,27 @@ use crate::process::{self, step};
 use crate::{Context as _, Ctx, Error, Result, bail, baseline, bench, grub};
 
 mod check;
+mod secure;
 
 pub use check::check;
 
 /// The network GRUB in the TFTP folder, the boot file dnsmasq names.
 pub const GRUB_FILE: &str = "dukovo-lab/grubx64.efi";
+
+/// What a machine that starts with Secure Boot on gets as its boot file,
+/// in the TFTP folder: Ubuntu's shim, which the machine's firmware checks
+/// against Microsoft's certificate in db. The shim fetches Ubuntu's
+/// network GRUB beside itself under the name [`SECURE_GRUB_FILE`], which
+/// reads [`SECURE_GRUB_CONFIG`] of the server's root: its built-in script
+/// sources `grub.cfg` of its prefix `/grub`. Dukovo-lab's docs/net-boot.md
+/// has the reading of that package.
+const SECURE_SHIM_FILE: &str = "dukovo-lab/secure/shimx64.efi";
+const SECURE_GRUB_FILE: &str = "dukovo-lab/secure/grubx64.efi";
+const SECURE_GRUB_CONFIG: &str = "grub/grub.cfg";
+
+/// The writer's kernel as Ubuntu signs it, in the writer's kit beside
+/// `vmlinuz`, which `kit.toml` names as `signed_kernel`.
+const SIGNED_KERNEL: &str = "vmlinuz-signed";
 
 /// The boot scripts' folder in the TFTP folder, which the lab's user
 /// writes.
@@ -60,7 +79,8 @@ const BOOT_SCRIPTS: &str = "dukovo-lab/boot";
 
 /// The network GRUB's built-in script: the boot script dukovo-lab wrote
 /// for this machine's boot, by its MAC address, and otherwise back to the
-/// firmware, which goes on to the next boot entry: the disk.
+/// firmware, which goes on to the next boot entry: the disk. Ubuntu's
+/// signed network GRUB reads the same text from [`SECURE_GRUB_CONFIG`].
 pub const GRUB_SCRIPT: &str = "source (tftp)/dukovo-lab/boot/${net_default_mac}.cfg\nexit\n";
 
 /// The writer's kernel command line, which dukovo-lab adds the console,
@@ -166,8 +186,10 @@ fn writer_static(ctx: &Ctx) -> Result<PathBuf> {
 /// Builds the writer's kit and gives its folder, `out/lab-writer`: the
 /// pinned Linux of the benchmarks (ADR 0290), an initramfs whose init is
 /// the writer with the modules [`WRITER_MODULES`] names, and `kit.toml`
-/// naming them in the form dukovo-lab reads.
-pub fn writer_kit(ctx: &Ctx) -> Result<PathBuf> {
+/// naming them in the form dukovo-lab reads. With `secure_boot`, the kit
+/// also holds the kernel as Ubuntu signs it, for the machines whose files
+/// say `secure_boot = true`.
+pub fn writer_kit(ctx: &Ctx, secure_boot: bool) -> Result<PathBuf> {
     step("Building the lab's disk writer, which real lab machines boot from the lab network");
     let dir = ctx.out.join("lab-writer");
     process::create_dir(&dir)?;
@@ -185,17 +207,26 @@ pub fn writer_kit(ctx: &Ctx) -> Result<PathBuf> {
     std::fs::write(&initrd, initramfs(&init, &modules))
         .context(|| format!("writing {}", initrd.display()))?;
     process::copy(&linux.kernel, &dir.join("vmlinuz"))?;
-    std::fs::write(dir.join(KIT_FILE), kit_file())
+    let signed = dir.join(SIGNED_KERNEL);
+    if secure_boot {
+        process::copy(&baseline::fetch_signed(ctx)?, &signed)?;
+    } else if signed.exists() {
+        std::fs::remove_file(&signed).context(|| format!("removing {}", signed.display()))?;
+    }
+    std::fs::write(dir.join(KIT_FILE), kit_file(secure_boot))
         .context(|| format!("writing {}", dir.join(KIT_FILE).display()))?;
     Ok(dir)
 }
 
 /// The writer's `kit.toml`.
-fn kit_file() -> String {
+fn kit_file(secure_boot: bool) -> String {
+    let signed =
+        if secure_boot { format!("signed_kernel = \"{SIGNED_KERNEL}\"\n") } else { String::new() };
     format!(
         "# The Dukovo Lab's disk writer (ADR 0429), which real lab machines boot\n\
          # from the lab network: `ob lab` makes this folder.\n\
          kernel = \"vmlinuz\"\n\
+         {signed}\
          initrd = \"{WRITER_INITRD}\"\n\
          cmdline = \"{WRITER_CMDLINE}\"\n\
          done = \"{WRITER_DONE}\"\n"
@@ -247,6 +278,9 @@ pub fn net_grub(ctx: &Ctx) -> Result<PathBuf> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Host {
     name: String,
+    /// Whether the machine file says `secure_boot = true`: its firmware
+    /// starts only what is signed.
+    secure_boot: bool,
     mac: String,
     address: String,
     lab_address: String,
@@ -290,6 +324,7 @@ pub(crate) fn real_machines(json: &str) -> Result<Vec<Host>> {
             );
         }
         hosts.push(Host {
+            secure_boot: machine.get("secure_boot").and_then(Value::as_bool).unwrap_or(false),
             mac,
             address: text("machine_address")?,
             lab_address: text("lab_address")?,
@@ -411,8 +446,12 @@ fn dnsmasq_conf(card: &str, lab_address: &str, tftp: &Path, hosts: &[Host]) -> S
          dhcp-range={network},static,255.255.255.0,1h\n"
     );
     for host in hosts {
-        let tag = if host.canary { "set:canary," } else { "" };
-        conf.push_str(&format!("dhcp-host={},{tag}{},{}\n", host.mac, host.address, host.name));
+        let secure_boot = if host.secure_boot { "set:secureboot," } else { "" };
+        let canary = if host.canary { "set:canary," } else { "" };
+        conf.push_str(&format!(
+            "dhcp-host={},{secure_boot}{canary}{},{}\n",
+            host.mac, host.address, host.name
+        ));
     }
     conf.push_str("dhcp-option=3\ndhcp-option=6\n");
     if hosts.iter().any(|host| host.canary) {
@@ -429,13 +468,29 @@ fn dnsmasq_conf(card: &str, lab_address: &str, tftp: &Path, hosts: &[Host]) -> S
         "# x86-64 UEFI firmware boots the network GRUB.\n\
          dhcp-match=set:efi-x86_64,option:client-arch,7\n\
          dhcp-match=set:efi-x86_64,option:client-arch,9\n\
-         dhcp-boot=tag:efi-x86_64,{GRUB_FILE}\n\
+         {}\
          enable-tftp={card}\n\
          tftp-root={}\n\
          log-dhcp\n",
+        boot_files(hosts),
         tftp.display()
     ));
     conf
+}
+
+/// dnsmasq's boot file lines. A machine that starts with Secure Boot on is
+/// tagged `secureboot` and gets the signed shim, and every other machine
+/// the network GRUB `ob lab` builds; with no such machine there is the
+/// one line.
+fn boot_files(hosts: &[Host]) -> String {
+    if !hosts.iter().any(|host| host.secure_boot) {
+        return format!("dhcp-boot=tag:efi-x86_64,{GRUB_FILE}\n");
+    }
+    format!(
+        "# A machine whose firmware starts only what is signed gets Ubuntu's shim.\n\
+         dhcp-boot=tag:efi-x86_64,tag:!secureboot,{GRUB_FILE}\n\
+         dhcp-boot=tag:efi-x86_64,tag:secureboot,{SECURE_SHIM_FILE}\n"
+    )
 }
 
 /// The service that runs dnsmasq for the lab network.
@@ -621,8 +676,10 @@ pub fn set_up(ctx: &Ctx, tool: &Path, config: &Path) -> Result<()> {
         bail!("the lab card's name {card:?} is not one ob writes into a script");
     }
 
-    let kit = writer_kit(ctx)?;
+    let secure_boot = hosts.iter().any(|host| host.secure_boot);
+    let kit = writer_kit(ctx, secure_boot)?;
     let grub = net_grub(ctx)?;
+    let signed = if secure_boot { Some(secure::chain(ctx)?) } else { None };
     let staged = ctx.out.join("lab-net");
     let conf = staged.join("dnsmasq.conf");
     std::fs::write(&conf, dnsmasq_conf(&card, &first.lab_address, &first.tftp, &hosts))
@@ -637,6 +694,14 @@ pub fn set_up(ctx: &Ctx, tool: &Path, config: &Path) -> Result<()> {
     ];
     for name in [KIT_FILE, "vmlinuz", WRITER_INITRD] {
         files.push(Install { from: kit.join(name), to: first.writer.join(name) });
+    }
+    if let Some(chain) = signed {
+        let config = staged.join("signed-grub.cfg");
+        std::fs::write(&config, GRUB_SCRIPT).context(|| format!("writing {}", config.display()))?;
+        files.push(Install { from: kit.join(SIGNED_KERNEL), to: first.writer.join(SIGNED_KERNEL) });
+        files.push(Install { from: chain.shim, to: first.tftp.join(SECURE_SHIM_FILE) });
+        files.push(Install { from: chain.grub, to: first.tftp.join(SECURE_GRUB_FILE) });
+        files.push(Install { from: config, to: first.tftp.join(SECURE_GRUB_CONFIG) });
     }
     let canary_files = [
         (canaries_nft(&card, &canaries), CANARIES_NFT),
@@ -780,6 +845,7 @@ mod tests {
     fn host(name: &str, mac: &str, address: &str) -> Host {
         Host {
             name: name.into(),
+            secure_boot: false,
             mac: mac.into(),
             address: address.into(),
             lab_address: "10.77.0.1".into(),
@@ -857,6 +923,63 @@ mod tests {
         assert!(err.contains("default route"), "{err}");
         let wide = addresses("3: enp3s0    inet 10.77.0.1/16 scope global enp3s0\n");
         assert!(lab_card(&wide, &[], "10.77.0.1").unwrap_err().to_string().contains("/16"));
+    }
+
+    #[test]
+    fn the_kit_of_a_lab_with_secure_boot_machines_names_the_signed_kernel() {
+        let kit = kit_file(true);
+        assert!(
+            kit.contains("kernel = \"vmlinuz\"\nsigned_kernel = \"vmlinuz-signed\"\n"),
+            "{kit}"
+        );
+        assert!(kit.contains("initrd = \"lab-writer.cpio\"\n"));
+    }
+
+    #[test]
+    fn a_machine_file_that_says_secure_boot_marks_its_host() {
+        let json = r#"{"machines": [
+            {"name": "optiplex", "driver": "amt", "secure_boot": true, "amt": {
+                "address": "10.77.0.10", "mac": "AA:BB:CC:00:11:22", "machine_address": "10.77.0.2",
+                "lab_address": "10.77.0.1", "tftp": "/srv/dukovo-lab/tftp",
+                "writer": "/srv/dukovo-lab/writer", "password_file": "p"}},
+            {"name": "m75q", "driver": "plug", "plug": {
+                "shelly": "192.168.1.3", "mac": "04:7B:CB:45:B6:ED", "machine_address": "10.77.0.3",
+                "lab_address": "10.77.0.1", "tftp": "/srv/dukovo-lab/tftp",
+                "writer": "/srv/dukovo-lab/writer"}}]}"#;
+        let hosts = real_machines(json).unwrap();
+        let marked: Vec<(&str, bool)> =
+            hosts.iter().map(|host| (host.name.as_str(), host.secure_boot)).collect();
+        assert_eq!(marked, [("m75q", false), ("optiplex", true)]);
+    }
+
+    #[test]
+    fn dnsmasq_hands_a_secure_boot_machine_the_signed_shim_and_the_others_the_network_grub() {
+        let mut secure = host("optiplex", "aa:bb:cc:00:11:22", "10.77.0.2");
+        secure.secure_boot = true;
+        let hosts = [host("m75q", "04:7b:cb:45:b6:ed", "10.77.0.3"), secure];
+        let conf = dnsmasq_conf("enp3s0", "10.77.0.1", Path::new(DEFAULT_TFTP), &hosts);
+        for line in [
+            "dhcp-host=04:7b:cb:45:b6:ed,10.77.0.3,m75q\n",
+            "dhcp-host=aa:bb:cc:00:11:22,set:secureboot,10.77.0.2,optiplex\n",
+            "dhcp-boot=tag:efi-x86_64,tag:!secureboot,dukovo-lab/grubx64.efi\n",
+            "dhcp-boot=tag:efi-x86_64,tag:secureboot,dukovo-lab/secure/shimx64.efi\n",
+            "tftp-root=/srv/dukovo-lab/tftp\n",
+        ] {
+            assert!(conf.contains(line), "no {line:?} in:\n{conf}");
+        }
+        // Without such a machine the one boot file line is the only one.
+        let plain = dnsmasq_conf("enp3s0", "10.77.0.1", Path::new(DEFAULT_TFTP), &hosts[..1]);
+        assert_eq!(plain.matches("dhcp-boot=").count(), 1, "{plain}");
+        assert!(!plain.contains("secure"), "{plain}");
+    }
+
+    #[test]
+    fn the_signed_grub_reads_the_same_script_as_the_network_grub_and_beside_the_shim() {
+        let folder = |file: &str| Path::new(file).parent().unwrap().to_path_buf();
+        assert_eq!(folder(SECURE_SHIM_FILE), folder(SECURE_GRUB_FILE));
+        assert!(SECURE_GRUB_FILE.ends_with("/grubx64.efi") && SECURE_GRUB_FILE != GRUB_FILE);
+        assert_eq!(SECURE_GRUB_CONFIG, "grub/grub.cfg");
+        assert!(GRUB_SCRIPT.starts_with("source (tftp)/dukovo-lab/boot/${net_default_mac}.cfg"));
     }
 
     #[test]
@@ -957,8 +1080,9 @@ mod tests {
 
     #[test]
     fn the_writers_kit_is_one_dukovo_lab_reads() {
-        let kit = kit_file();
+        let kit = kit_file(false);
         assert!(kit.contains("kernel = \"vmlinuz\"\n"));
+        assert!(!kit.contains("signed_kernel"), "{kit}");
         assert!(kit.contains("initrd = \"lab-writer.cpio\"\n"));
         // dukovo-lab's kits name the first serial port.
         assert!(kit.contains("cmdline = \"console=ttyS0 "), "{kit}");

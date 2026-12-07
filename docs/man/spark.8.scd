@@ -179,7 +179,18 @@ Init: /system/commands/spark is process 1
   the slot the kernel's command line names, *slot=a* or *slot=b*, as an
   installed system's boot menu gives it, _@system.a_ or _@system.b_, and
   slot A without one (*sysupdate*(8), ADR 0451); Spark says which:
-  *spark: started slot a, @system.a*. With *fallback=*_slot_, the update
+  *spark: started slot a, @system.a*. When the kernel's command line names
+  the startup image the system started from, *image=*_version_, as the
+  boot manager's stub gives it (*dukovo-boot*(7)), and the slot's
+  _startup/slot.env_ names another version, the startup files on the EFI
+  system partition are not the slot's, as after a partition changed by
+  hand, and Spark stops the start before any service runs: *spark: slot*
+  _X_ *holds Dukovo* _a_*, but started from the startup image of Dukovo*
+  _b_*; the startup files on the EFI system partition do not match the
+  slot*. It restarts the machine 30 seconds later, and the start counts
+  as not seen through, so that three of them bring Rescue (ADR 0460).
+  A start with no *image=*, as GRUB's, or a slot that names no version,
+  is not judged. With *fallback=*_slot_, the update
   in _slot_ never proved itself, and before anything reads the settings
   Spark puts back those from before it (ADR 0454): it keeps the failed
   attempt's as _@snapshots/update/settings-failed_ and makes _@settings_
@@ -923,6 +934,24 @@ left none, as when the kernel drives them itself, is not started:
 spark: not starting e1000d: the kernel left it none of the cards it drives
 ```
 
+Under the kernel's lockdown (Secure Boot is on, *dukovo-boot*(7),
+*LOCKDOWN*) cards go only to the system's own drivers, since a driver
+reaches its card's registers and the card reaches the machine's memory
+where the IOMMU allows. Spark reads _/kernel/security/lockdown_
+(*radix-sysfs*(5)) when it starts. A service whose file names cards is
+given them only if it runs a program under _/system_ and names no
+*account* (*service.toml*(5)); any other is not started, however its cards are named, and
+Spark says so, and keeps the service off as it does one with no card
+to drive:
+
+```
+spark: not starting e1000d: Secure Boot is on: only the system's own drivers may drive a card
+```
+
+The same line is in the audit log (*logd*(8)), as the other refusals of
+Spark's are. A service that names no cards is not affected, and neither is
+a machine that started with Secure Boot off.
+
 # WHAT A SERVICE'S VIEW HOLDS
 
 Beyond the places its file names, a view holds what its file asks of
@@ -932,7 +961,9 @@ three kinds of thing that the tree keeps whole (ADR 0473):
 _/devices_, as they come and go, with the four devices every service
 has and nothing else of _/devices_; *files.efi-system*, the EFI system
 partitions alone, found by their partition type. Each is read-only or
-read-write. A view without them has only the four devices.
+read-write. A view without them has only the four devices, and the
+memory every service shares or makes (_/devices/shm_,
+_/devices/memory_).
 
 *Processes.* A service's _/processes_ lists its own processes and those
 of the domains below its own, and no other: not Spark, not another

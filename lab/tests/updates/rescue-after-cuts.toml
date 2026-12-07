@@ -41,9 +41,14 @@ serial = "spark: started slot a, @system.a"
 power = "cut"
 [[step]]
 power = "on"
-# The fourth start is Rescue's, with networking off.
+# The fourth start is Rescue's, with networking off: the boot manager's
+# start-trouble screen says the last 3 starts did not finish and counts
+# down to Rescue. It draws the screen before the system starts, so a
+# console that starts with the network (netlog) never carries it; the
+# step needs the console from the power-on.
 [[step]]
-serial = "did not finish starting three times in a row"
+serial = "did not finish starting the last 3 times"
+early = true
 [[step]]
 serial = "spark: this is Rescue"
 [[step]]

@@ -12,6 +12,7 @@ version = 1
 [[annotations]]
 path = [
     "Cargo.lock",
+    "boot/Cargo.lock",
     "kernel/Cargo.lock",
     "userspace/Cargo.lock",
     "userspace/programs/Cargo.lock",
@@ -26,6 +27,18 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # header would change what they hold.
 [[annotations]]
 path = "userspace/programs/fuzz/corpus/**"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The drawings of Meander's mazes, Rubble Rebound's levels and Zenith
+# Zappers' stages (ADRs 0950, 0951): text the games read whole, which has
+# no comments to hold a header.
+[[annotations]]
+path = [
+    "userspace/programs/meander/src/mazes/*.txt",
+    "userspace/programs/rubble/src/levels/*.txt",
+    "userspace/programs/zappers/src/stages/*.txt",
+]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
@@ -427,6 +440,18 @@ path = [
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The Secure Boot test keys and certificates OpenSSL made
+# (tools/test-keys/secure-boot/make.sh), which `ob` signs test builds with
+# and the authenticode crate's tests read (ADR 0966).
+[[annotations]]
+path = [
+    "tools/test-keys/secure-boot/*.der",
+    "tools/test-keys/secure-boot/*.pem",
+    "tools/test-keys/secure-boot/*.pk8",
+]
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The certificates and key OpenSSL made for netservices-test's servers
 # (testdata/make.sh), which it serves DNS over TLS, HTTPS and NTS with
 # (ADRs 0193 and 0194).
@@ -510,3 +535,23 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 path = "docs/images/dukovo-logo-*.svg"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "LicenseRef-Dukovo-Marks"
+
+# The logo's mark alone, which the boot menu and the kernel's startup
+# screen draw (ADR 0964), and the masks `ob` draws from it for the
+# kernel, byte for byte, so that a header would change what they hold.
+[[annotations]]
+path = ["image/boot/mark.svg", "kernel/lib/look/src/marks.bin"]
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "LicenseRef-Dukovo-Marks"
+
+# The boot menu's recorded voice (Phase 21, step 1c): what `ob boot speech`
+# makes with eSpeak NG, which is under the GPL version 3 or later and whose
+# voices mix sampled sounds from its data into what they say, so the
+# recordings and the list that names them are under it too. Their source is
+# their text (boot/manager/src/speech/vocabulary.rs), the eSpeak NG that
+# ports/espeak-ng pins and `ob boot speech`. The boot manager reads them as
+# data, joined into one file, and holds none of them.
+[[annotations]]
+path = ["boot/speech/clips/*.ima", "boot/speech/clips.toml"]
+SPDX-FileCopyrightText = "2026 The Dukovo contributors, with eSpeak NG's voice data"
+SPDX-License-Identifier = "GPL-3.0-or-later"

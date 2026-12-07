@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0008. Boot through GRUB 2 with the Multiboot2 protocol
 
-- Status: Accepted
+- Status: Accepted; under UEFI Dukovo's boot manager starts the kernel through a stub that speaks Multiboot2, and GRUB starts BIOS machines only, since [0960](0960-dukovo-s-boot-manager-replaces-grub-under-uefi.md) and [0961](0961-a-startup-image-is-a-stub-that-names-its-kernel-and-modules-by-sha-256.md)
 - Date: 2026-10-20
 
 ## Context

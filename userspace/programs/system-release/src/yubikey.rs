@@ -4,10 +4,11 @@
 //! Signing with a YubiKey's PIV key, through `tools/yubikey-piv.py`
 //! (ADRs 0381 and 0538): the catalog's keys are in each YubiKey's slot
 //! 9c, the system releases' in slot 95, so that a signature made for one
-//! repository is never one the other's keys made. The helper asks for the
-//! PIN and the touch itself; the secret half never leaves the YubiKey.
-//! Several messages are signed in one call of the helper, with one PIN
-//! and a touch each (ADR 0916).
+//! repository is never one the other's keys made. Secure Boot's CA and
+//! signing keys are in slots 93 and 94 ([`crate::secure_boot`]). The
+//! helper asks for the PIN and the touch itself; the secret half never
+//! leaves the YubiKey. Several messages are signed in one call of the
+//! helper, with one PIN and a touch each (ADR 0916).
 //! When signing fails, run the helper by hand: `tools/yubikey-piv.py list`
 //! names the YubiKeys it sees, and `public SERIAL SLOT` the key a slot
 //! holds.
@@ -58,8 +59,7 @@ impl Signer for YubiKey {
     }
 
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
-        let hex = run_helper(&self.helper, &helper_args("sign", self.serial, self.slot), message)?;
-        signature(self.serial, hex.trim())
+        sign_with(&self.helper, self.serial, self.slot, message)
     }
 
     /// Signs `messages` in one call of the helper, `sign SERIAL [SLOT]
@@ -108,10 +108,21 @@ fn signature(serial: u64, hex: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
+/// What the helper's `sign` prints for `message` on YubiKey `serial`'s
+/// `slot`, as the bytes of the signature.
+///
+/// # Errors
+///
+/// If the helper fails, or prints something other than hexadecimal.
+fn sign_with(helper: &Path, serial: u64, slot: &str, message: &[u8]) -> Result<Vec<u8>, String> {
+    let hex = run_helper(helper, &helper_args("sign", serial, slot), message)?;
+    signature(serial, hex.trim())
+}
+
 /// The helper's words for `command` on YubiKey `serial`'s `slot`. The
 /// catalog's slot is the helper's default and is left out, so that a
 /// helper of before slots were named still serves the catalog.
-fn helper_args(command: &str, serial: u64, slot: &str) -> Vec<String> {
+pub(crate) fn helper_args(command: &str, serial: u64, slot: &str) -> Vec<String> {
     let mut args = vec![command.to_string(), serial.to_string()];
     if slot != CATALOG_SLOT {
         args.push(slot.to_string());
@@ -121,7 +132,11 @@ fn helper_args(command: &str, serial: u64, slot: &str) -> Vec<String> {
 
 /// Runs the YubiKey helper with `args`, `input` on its standard input,
 /// and returns what it printed. Its prompts go to the terminal.
-fn run_helper<S: AsRef<str>>(path: &Path, args: &[S], input: &[u8]) -> Result<String, String> {
+pub(crate) fn run_helper<S: AsRef<str>>(
+    path: &Path,
+    args: &[S],
+    input: &[u8],
+) -> Result<String, String> {
     let words: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     let mut child = Command::new(path)
         .args(&words)

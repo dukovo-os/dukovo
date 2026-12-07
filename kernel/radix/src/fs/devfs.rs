@@ -8,8 +8,8 @@
 //! kernel's generator, which never blocks once seeded at boot), each with
 //! Linux's device number, a block device for each disk and
 //! partition `disk` finds, the terminals (Phase 8, `tty`): `ptmx`, `tty`
-//! and `pts/N`, since Phase 9 the kernel log (`kmsg`), the keyboards
-//! (`kbd`, from `keyboard`) and the screen (`fb0`, from `framebuffer`),
+//! and `pts/N`, since Phase 9 the kernel log (`kmsg`) and the keyboards
+//! (`kbd`, from `keyboard`),
 //! since Phase 11a the pointers (`mouse`, from `mouse`), since Phase 13f
 //! the connections of filesystems that programs serve (`fuse`, from
 //! `fuse`), and since Phase 14 `disk`, a link to `/system/live/disk`,
@@ -27,7 +27,12 @@
 //! where Spark mounts the memory filesystem of `shm_open` and System V
 //! IPC (ADR 0490), as Linux's `/dev/shm`, `crashdump` holds the crash
 //! dump the previous boot left (ADR 0483, from `crashdump`), and `crashes`
-//! the records of programs that crashed (ADR 0530, from `crashes`).
+//! the records of programs that crashed (ADR 0530, from `crashes`). Since
+//! Phase 20, `display` holds the display layer's files (ADR 0700, from
+//! `crate::display`), which took the place of Phase 9's `fb0`, and
+//! `memory` holds `new`, whose every open makes a memory file with no
+//! name (ADR 0851, from `shm`): in a folder of its own, so that a view is
+//! given the folder and each open through it is a new one.
 
 use radix_block::DeviceRef;
 use radix_klog::{error, warn};
@@ -68,12 +73,10 @@ pub fn init() {
         }
         let kmsg: NodeRef = mem::arc(super::kmsg::Kmsg(next_id()))?;
         root.add("kmsg", kmsg)?;
-        let kbd: NodeRef = mem::arc(super::keyboard::Keyboard(next_id()))?;
-        root.add("kbd", kbd)?;
-        let mouse: NodeRef = mem::arc(super::mouse::Mouse(next_id()))?;
-        root.add("mouse", mouse)?;
-        let fb0: NodeRef = mem::arc(super::framebuffer::Framebuffer(next_id()))?;
-        root.add("fb0", fb0)?;
+        root.add("kbd", crate::input::keyboard_node()?)?;
+        root.add("mouse", crate::input::mouse_node()?)?;
+        let input: NodeRef = crate::input::dir()?;
+        root.add("input", input)?;
         let fuse: NodeRef = mem::arc(super::fuse::Fuse(next_id()))?;
         root.add("fuse", fuse)?;
         let crashdump: NodeRef = mem::arc(super::crashdump::CrashDump(next_id()))?;
@@ -83,8 +86,13 @@ pub fn init() {
         root.add("disk", Link::make(next_id(), DISK_LINKS)?)?;
         let audio: NodeRef = crate::audio::dir()?;
         root.add("audio", audio)?;
+        let display: NodeRef = crate::display::dir()?;
+        root.add("display", display)?;
         // Where Spark mounts the memory filesystem (ADR 0490).
         root.add_dir("shm", next_id())?;
+        let memory = root.add_dir("memory", next_id())?;
+        let new: NodeRef = mem::arc(super::shm::New(next_id()))?;
+        memory.add("new", new)?;
         let ports = FixedDir::new(next_id())?;
         let node: NodeRef = ports.clone();
         root.add("virtio-ports", node)?;
@@ -102,7 +110,7 @@ pub fn init() {
 
 /// The character devices of the tree that a device node made elsewhere
 /// opens, by Linux's numbers for them (ADR 0135).
-const NUMBERS: [((u32, u32), &str); 10] = [
+const NUMBERS: [((u32, u32), &str); 9] = [
     ((1, 3), "null"),
     ((1, 5), "zero"),
     ((1, 7), "full"),
@@ -112,7 +120,6 @@ const NUMBERS: [((u32, u32), &str); 10] = [
     ((5, 0), "tty"),
     ((5, 2), "ptmx"),
     ((10, 229), "fuse"),
-    ((29, 0), "fb0"),
 ];
 
 /// The device a device node of `kind` that stands for device number
@@ -132,6 +139,9 @@ pub fn add_block(name: &str, device: DeviceRef) {
     if let Err(err) = BlockNode::make(next_id(), device).and_then(|node| root.add(name, node)) {
         warn!("Files: could not add /devices/{name}: {err}");
     }
+    // The disk is in the kernel's list by now, whose callers add it
+    // there first: whoever looks finds both.
+    super::device_changes::changed();
 }
 
 /// Takes the block device `name` away: its disk is gone.
@@ -139,11 +149,14 @@ pub fn remove_block(name: &str) {
     if let Some(root) = ROOT.get() {
         root.remove_entry(name);
     }
+    super::device_changes::changed();
 }
 
 /// Adds the device `node` as `name`: a serial line's terminal.
 pub fn add(name: &str, node: NodeRef) -> Result<()> {
-    ROOT.get().ok_or(radix_vfs::Error::NoMemory)?.add(name, node)
+    ROOT.get().ok_or(radix_vfs::Error::NoMemory)?.add(name, node)?;
+    super::device_changes::changed();
+    Ok(())
 }
 
 /// Links `virtio-ports/{name}` to `target`: a virtio console's port the
@@ -165,6 +178,7 @@ pub fn remove(name: &str) {
     if let Some(root) = ROOT.get() {
         root.remove_entry(name);
     }
+    super::device_changes::changed();
 }
 
 /// The tree as a filesystem, for a `dev` mount.

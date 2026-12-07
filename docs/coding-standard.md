@@ -59,8 +59,10 @@ Only the trusted computing base may use `unsafe` (ADR 0730). Today that is:
 - the memory manager `kernel/mm`, which is `#![deny(unsafe_code)]` and
   allows it only in the modules that touch the memory it manages (its raw
   accesses, the slab free-object pattern, the heap's `free`, its
-  `Platform` trait and the stress test); its allocators' logic is safe
-  code, checked on the host and by Kani;
+  `Platform` trait and the stress test) and in the counting allocator
+  that tests measure a structure's memory with, which passes every call
+  on; its allocators' logic is safe code, checked on the host and by
+  Kani;
 - `kernel/lib/uacpi`, which links uACPI's C, the interpreter of the
   firmware's AML (ADR 0200): it is `#![deny(unsafe_code)]` and allows it
   only in its `ffi` module, where the C is called and calls the kernel
@@ -78,7 +80,12 @@ Only the trusted computing base may use `unsafe` (ADR 0730). Today that is:
   `radix-rt` (its start-up and heap), for the programs without Rust's
   standard library; the user-mode tests `usertests`, which make raw calls
   on purpose; and **sysapi** (`userspace/programs/sysapi`), for the
-  programs on the standard library.
+  programs on the standard library;
+- the firmware crate `boot/efiapi` (ADR 0960), through which the boot
+  manager and the startup image's stub call UEFI: the firmware's calls
+  are function pointers and tables it lays out, and the hand-off to the
+  kernel is assembly. It wraps each in a safe function, as sysapi does
+  for the system, and no other crate of `boot/` uses `unsafe`.
 
 Every other crate starts each of its targets with
 `#![forbid(unsafe_code)]`: its library, its programs, its tests, benchmarks
@@ -97,10 +104,10 @@ A program on Rust's standard library makes every call that the standard
 library has none for through sysapi: descriptors, pipes and descriptors
 passed over a socket, files' extended attributes, nodes and times, forks,
 sessions and the environment, signals, `poll`, terminals and
-pseudo-terminals, accounts, the host's name, random bytes, and the kernel's
-own calls (`sysapi::kernel`). sysapi's functions are safe because of rules
-that hold for the whole program, which a function can check and a block in
-a program cannot:
+pseudo-terminals, accounts, the host's name, random bytes, memory shared
+with the kernel by a file, and the kernel's own calls (`sysapi::kernel`).
+sysapi's functions are safe because of rules that hold for the whole
+program, which a function can check and a block in a program cannot:
 
 - Descriptors are `OwnedFd`, taken as `impl AsFd`; what sysapi makes is
   closed on exec.
@@ -113,6 +120,20 @@ a program cannot:
   has more than one thread.
 - A signal is caught by sysapi's one handler, which sets a flag in a
   `static Caught` and may wake a pipe; the program never writes a handler.
+- A service waits for what it does next, and never sleeps a short time
+  to look at a flag again: its signals wake its `poll` through a pipe
+  (systools' `Wake`), whose timeout is the time of the next thing due,
+  and none when nothing is (ADR 0820). One that follows devices waits on
+  `/kernel/device_changes` with it (`DeviceChanges`, ADR 0821).
+- Memory shared with the kernel by a file is a `MemoryFile` sysapi makes,
+  with no name and no descriptor given out, which is mapped once and
+  keeps its length from then on: the one `SharedMapping` lends its pages
+  as slices. The program names the file's slot only in a kernel request
+  that reads the pages, as the display layer reads a picture's. A file
+  whose descriptor goes to a library that draws in its pages, as a
+  picture's goes to the renderer, has no `SharedMapping`: the program's
+  mapping of it is a `SharedCells`, which lends the pages as cells, and
+  the library draws on the thread that holds it.
 
 A program that needs a call sysapi lacks adds it to sysapi, with a test,
 and calls that.
@@ -182,7 +203,7 @@ open a file, see what it does and find where things go wrong without
 asking anyone.
 
 - A module's `//!` comment says what it does, how it fits with its
-  neighbours, and where to start when it misbehaves: the log lines it
+  neighbors, and where to start when it misbehaves: the log lines it
   writes, the `kdb` commands that show its state, the boot test that
   covers it.
 - Comments explain why: the reason for a choice, the hardware quirk or
@@ -198,6 +219,10 @@ asking anyone.
   to early returns, and long `match` arms move into named functions.
 - Error messages and log lines say what failed, on which object, and what
   the person can do about it, in plain words.
+- Spelling is American everywhere: `color`, `center`, `behavior`,
+  `gray`, `canceled`. That holds for names in the code, comments,
+  messages, settings keys, file formats and pages alike. A name another
+  project owns keeps the spelling its owner gave it.
 - No dead code, commented-out code, leftover debugging output or
   placeholder `TODO`s. A `TODO` names the follow-up issue or the phase that
   will do it.

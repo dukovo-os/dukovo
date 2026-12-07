@@ -238,6 +238,53 @@ pub fn propose(ctx: &Ctx) -> Result<()> {
         println!("{url}");
         return Ok(());
     }
+    let lines = since_main(ctx, main_targets.as_deref())?;
+    let message = message(signed, &lines, &identity);
+    let dir = ctx.out.join("catalog");
+    process::create_dir(&dir)?;
+    let commit = commit(ctx, &dir.join("pr.index"), &base, &files, &message)?;
+    let superseded = superseded(ctx, &branch)?;
+    let url = push_and_open(
+        ctx,
+        &dir,
+        &Proposal {
+            commit: &commit,
+            branch: &branch,
+            subject: &signed.subject(),
+            message: &message,
+            body: &description(signed, &lines, &verified, &superseded),
+            again: "./ob catalog pr",
+        },
+    )?;
+    stage(ctx, &files)?;
+    println!("{}", signed.live(false));
+    println!("{url}");
+    Ok(())
+}
+
+/// A commit to propose to main in a pull request.
+pub(crate) struct Proposal<'a> {
+    /// The commit, on main.
+    pub commit: &'a str,
+    /// The branch it is pushed as.
+    pub branch: &'a str,
+    /// The pull request's title, and the squashed commit's subject.
+    pub subject: &'a str,
+    /// The commit's message: the squashed commit keeps what follows its
+    /// subject, sign-off and all.
+    pub message: &'a str,
+    /// The pull request's description.
+    pub body: &'a str,
+    /// The command that proposes it again, for a branch left behind.
+    pub again: &'a str,
+}
+
+/// Pushes the proposal's commit as its branch, opens its pull request to
+/// main and turns auto-merge on. Gives the pull request's URL. `dir` holds
+/// the files `gh` reads. A branch on GitHub with no open pull request is
+/// one a person left: it is refused, not pushed over.
+pub(crate) fn push_and_open(ctx: &Ctx, dir: &Path, proposal: &Proposal<'_>) -> Result<String> {
+    let Proposal { commit, branch, subject, message, body, again } = *proposal;
     let remote = text(
         ctx,
         git(ctx).args(["ls-remote", "--heads", "origin", &format!("refs/heads/{branch}")]),
@@ -245,33 +292,25 @@ pub fn propose(ctx: &Ctx) -> Result<()> {
     if !remote.is_empty() {
         bail!(
             "the branch {branch} is on GitHub with no open pull request: open one for it, or \
-             delete it and run ./ob catalog pr again"
+             delete it and run {again} again"
         );
     }
-    let lines = since_main(ctx, main_targets.as_deref())?;
-    let message = message(signed, &lines, &identity);
-    let dir = ctx.out.join("catalog");
-    process::create_dir(&dir)?;
-    let commit = commit(ctx, &base, &files, &message)?;
     step(&format!("Pushing {branch}"));
     run(
         ctx,
         git(ctx).args(["push", "--quiet", "origin", &format!("{commit}:refs/heads/{branch}")]),
     )?;
-
-    let superseded = superseded(ctx, &branch)?;
-    let body = dir.join("pr.body");
-    std::fs::write(&body, description(signed, &lines, &verified, &superseded))
-        .context(|| format!("writing {}", body.display()))?;
+    let body_file = dir.join("pr.body");
+    std::fs::write(&body_file, body).context(|| format!("writing {}", body_file.display()))?;
     step("Opening the pull request");
     let mut create = Command::new("gh");
     create.current_dir(&ctx.root).args(["pr", "create", "--repo", GITHUB, "--base", "main"]);
-    create.args(["--head", &branch, "--title", &signed.subject(), "--body-file"]).arg(&body);
+    create.args(["--head", branch, "--title", subject, "--body-file"]).arg(&body_file);
     let url = text(ctx, &mut create)
         .map_err(|err| {
             err.hint(format!(
                 "{branch} is pushed: open its pull request on GitHub, or delete the branch and run \
-                 ./ob catalog pr again"
+                 {again} again"
             ))
         })?
         .lines()
@@ -285,14 +324,11 @@ pub fn propose(ctx: &Ctx) -> Result<()> {
         .context(|| format!("writing {}", squashed.display()))?;
     let mut merge = Command::new("gh");
     merge.current_dir(&ctx.root).args(["pr", "merge", &url, "--auto", "--squash"]);
-    merge.args(["--subject", &signed.subject(), "--body-file"]).arg(&squashed);
+    merge.args(["--subject", subject, "--body-file"]).arg(&squashed);
     if process::output(ctx, &mut merge).is_err() {
         eprintln!("ob: auto-merge is not on for {url}: merge it when its checks pass");
     }
-    stage(ctx, &files)?;
-    println!("{}", signed.live(false));
-    println!("{url}");
-    Ok(())
+    Ok(url)
 }
 
 /// The files under [`SIGNED`] that differ from `base`'s, tracked or not,
@@ -311,7 +347,7 @@ fn changed_files(ctx: &Ctx, base: &str) -> Result<Vec<String>> {
 }
 
 /// The bytes of `path` in the commit `base`, if it has that file.
-fn file_at(ctx: &Ctx, base: &str, path: &str) -> Result<Option<Vec<u8>>> {
+pub(crate) fn file_at(ctx: &Ctx, base: &str, path: &str) -> Result<Option<Vec<u8>>> {
     let listed = text(ctx, git(ctx).args(["ls-tree", "--name-only", base, "--", path]))?;
     if listed.is_empty() {
         return Ok(None);
@@ -336,7 +372,7 @@ fn since_main(ctx: &Ctx, main_targets: Option<&[u8]>) -> Result<Vec<String>> {
 }
 
 /// The sign-off's `NAME <EMAIL>`, from git's settings.
-fn identity(ctx: &Ctx) -> Result<String> {
+pub(crate) fn identity(ctx: &Ctx) -> Result<String> {
     let setting = |key: &str| {
         let output = git(ctx).args(["config", key]).output().ok()?;
         let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -369,7 +405,7 @@ pub(crate) fn gh_ready(ctx: &Ctx, what: &str) -> Result<()> {
 }
 
 /// The URL of the open pull request from `branch`, if there is one.
-fn open_pull(ctx: &Ctx, branch: &str) -> Result<Option<String>> {
+pub(crate) fn open_pull(ctx: &Ctx, branch: &str) -> Result<Option<String>> {
     let mut list = Command::new("gh");
     list.current_dir(&ctx.root).args(["pr", "list", "--repo", GITHUB, "--head", branch]);
     list.args(["--state", "open", "--json", "url", "--jq", ".[].url"]);
@@ -401,14 +437,20 @@ fn older_signings(listed: &str, branch: &str) -> Vec<String> {
 }
 
 /// Commits `files` from the working tree onto `base` with `message`, in
-/// an index of its own, and gives the commit's hash. HEAD, the branch,
-/// the index and the working tree are not touched. Each file must be in
-/// the working tree: a commit of a signing adds and changes files only.
-fn commit(ctx: &Ctx, base: &str, files: &[String], message: &str) -> Result<String> {
-    let index = ctx.out.join("catalog/pr.index");
-    let _ = std::fs::remove_file(&index);
-    let result = commit_in(ctx, &index, base, files, message);
-    let _ = std::fs::remove_file(&index);
+/// the index `index` of its own, and gives the commit's hash. HEAD, the
+/// branch, the index and the working tree are not touched. Each file must
+/// be in the working tree: a commit of a signing adds and changes files
+/// only.
+pub(crate) fn commit(
+    ctx: &Ctx,
+    index: &Path,
+    base: &str,
+    files: &[String],
+    message: &str,
+) -> Result<String> {
+    let _ = std::fs::remove_file(index);
+    let result = commit_in(ctx, index, base, files, message);
+    let _ = std::fs::remove_file(index);
     result
 }
 
@@ -441,7 +483,7 @@ fn commit_in(
 /// Stages `files` in the checkout's own index: main's identical copies
 /// then come in with `git pull --ff-only`, which stops on files changed
 /// but not staged.
-fn stage(ctx: &Ctx, files: &[String]) -> Result<()> {
+pub(crate) fn stage(ctx: &Ctx, files: &[String]) -> Result<()> {
     run(ctx, git(ctx).args(["add", "-A", "--"]).args(files))
 }
 
@@ -462,7 +504,7 @@ fn text(ctx: &Ctx, cmd: &mut Command) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn versions(root: u64, targets: u64) -> Versions {
@@ -542,7 +584,7 @@ mod tests {
     /// A checkout in `dir/tree` of a repository whose `origin` is a bare
     /// one in `dir/origin.git`, with main holding catalog/ at targets
     /// version 3, and the checkout on a branch of its own.
-    fn checkout(dir: &Path) -> Ctx {
+    pub(crate) fn checkout(dir: &Path) -> Ctx {
         let git_in = |cwd: &Path, args: &[&str]| {
             let output = Command::new("git")
                 .current_dir(cwd)
@@ -621,7 +663,8 @@ mod tests {
         let signed = Signed { targets: Some(4), root: None };
         let message = message(signed, &[], "Ann Example <ann@example.org>");
         process::create_dir(&ctx.out.join("catalog")).unwrap();
-        let commit = commit(&ctx, &base, &files, &message).unwrap();
+        let commit =
+            commit(&ctx, &ctx.out.join("catalog/pr.index"), &base, &files, &message).unwrap();
         assert_eq!(git_text(&["rev-parse", &format!("{commit}^")]), base);
         let changed = git_text(&["diff", "--name-only", &base, &commit]);
         assert_eq!(changed, "catalog/keys/online.json\ncatalog/metadata/targets.json");

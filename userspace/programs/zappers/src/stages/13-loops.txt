@@ -1,0 +1,10 @@
+Loops
+S.PP..PP.S
+KKKKKKKKKK
+.DDDSSDDD.
+D.DDDDDD.D
+
+fall mirror 00 02 03 06 07 09 10 11
+arch plain 12 13 14 15 16 17 18 19
+spiral mirror 21 22 23 24 25 26 27 28
+weave plain 30 32 33 34 35 36 37 39

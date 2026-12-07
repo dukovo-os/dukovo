@@ -7,6 +7,8 @@
 // process-shared semaphores in them; and System V shared memory and
 // semaphores, with Linux's keys, numbers, attachments, waits, undos and
 // removals. Huge pages are refused, as on a Linux that has none reserved.
+// And memory files with no name (ADR 0851), which each open of
+// /devices/memory/new makes.
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -111,6 +113,61 @@ static void objects(void) {
 	CHECK(statvfs("/dev/shm", &vfs) == 0 && vfs.f_blocks > 0);
 }
 
+// A read or a write moves its bytes straight between the program's
+// memory and the object's pages (ADR 0814): from any offset, across any
+// pages, to the byte; a page never written reads as zeros; and memory that
+// is not there gives EFAULT, or what was written before it began.
+static void copies(void) {
+	int fd = shm_open(NAME, O_CREAT | O_EXCL | O_RDWR, 0600);
+	CHECK(fd >= 0);
+	static unsigned char out[3 * PAGE + 123], in[3 * PAGE + 123];
+	for(size_t i = 0; i < sizeof out; i++)
+		out[i] = (unsigned char)(i * 7 + i / PAGE + 1);
+	const off_t at = 2 * PAGE + 1000;
+	CHECK(pwrite(fd, out, sizeof out, at) == (ssize_t)sizeof out);
+	struct stat st;
+	CHECK(fstat(fd, &st) == 0 && st.st_size == at + (off_t)sizeof out);
+	CHECK(pread(fd, in, sizeof in, at) == (ssize_t)sizeof in && !memcmp(in, out, sizeof out));
+	// From inside one page to inside the next but one.
+	memset(in, 0xff, sizeof in);
+	CHECK(pread(fd, in, PAGE + 9, at + PAGE - 5) == PAGE + 9);
+	CHECK(!memcmp(in, out + PAGE - 5, PAGE + 9) && in[PAGE + 9] == 0xff);
+	// Up to the end, and no further.
+	CHECK(pread(fd, in, 2 * PAGE, at + (off_t)sizeof out - 10) == 10);
+	CHECK(!memcmp(in, out + sizeof out - 10, 10));
+	// The pages before the write were never made: zeros, and the bytes
+	// of the first page written that come before it.
+	memset(in, 0xff, sizeof in);
+	CHECK(pread(fd, in, at, 0) == at);
+	int zeros = 1;
+	for(off_t i = 0; i < at; i++)
+		zeros &= in[i] == 0;
+	CHECK(zeros);
+	// One byte over a page's end changes that byte and its neighbour's
+	// page only.
+	CHECK(pwrite(fd, "ab", 2, at + PAGE - 1001) == 2);
+	CHECK(pread(fd, in, 4, at + PAGE - 1002) == 4);
+	CHECK(in[0] == out[PAGE - 1002] && in[1] == 'a' && in[2] == 'b' && in[3] == out[PAGE - 999]);
+	// Memory that ends after a page: the page before the end is written
+	// and read, and the call says so; memory that is not there at all is
+	// EFAULT, and the object keeps its size.
+	unsigned char *two
+	    = mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(two != MAP_FAILED && munmap(two + PAGE, PAGE) == 0);
+	if(two != MAP_FAILED) {
+		memset(two, 'e', PAGE);
+		CHECK(pwrite(fd, two, 2 * PAGE, 0) == PAGE);
+		CHECK(pread(fd, in, PAGE + 1, 0) == PAGE + 1 && in[0] == 'e' && in[PAGE - 1] == 'e');
+		CHECK(in[PAGE] == 0);
+		CHECK_ERROR(pwrite(fd, two + PAGE, 16, 0), EFAULT);
+		CHECK_ERROR(pread(fd, two + PAGE, 16, 0), EFAULT);
+		CHECK(fstat(fd, &st) == 0 && st.st_size == at + (off_t)sizeof out);
+		CHECK(munmap(two, PAGE) == 0);
+	}
+	close(fd);
+	CHECK(shm_unlink(NAME) == 0);
+}
+
 // A mapping past its object's end gets SIGBUS, on Linux's page rule: the
 // pages the object reaches into can be read, the rest cannot; shrinking
 // an object takes the pages past its new end away from every mapping, and
@@ -146,6 +203,88 @@ static void sizes(void) {
 	CHECK(munmap(map, 4 * PAGE) == 0);
 	close(fd);
 	CHECK(shm_unlink(NAME) == 0);
+}
+
+// Each open of /devices/memory/new makes a memory file with no name
+// (ADR 0851): its maker's alone, empty, and another file than the open
+// before made. It is sized, mapped and written as an object is, a child
+// that holds its descriptor shares its pages, and a page past its end is
+// SIGBUS. Its folder holds that one file and takes no other.
+static void nameless(void) {
+	const char *new = "/devices/memory/new";
+	int fd = open(new, O_RDWR | O_CLOEXEC);
+	CHECK(fd >= 0);
+	if(fd < 0)
+		return;
+	struct stat st;
+	CHECK(fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 0);
+	CHECK((st.st_mode & 0777) == 0600 && st.st_uid == geteuid() && st.st_nlink == 0);
+	CHECK(ftruncate(fd, 2 * PAGE + 100) == 0);
+	char *map = mmap(NULL, 3 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	CHECK(map != MAP_FAILED);
+	if(map == MAP_FAILED)
+		return;
+	CHECK(map[0] == 0 && map[2 * PAGE + 99] == 0);
+	strcpy(map, "parent");
+
+	int other = open(new, O_RDWR | O_CLOEXEC);
+	struct stat second;
+	CHECK(other >= 0 && fstat(other, &second) == 0);
+	CHECK(second.st_size == 0 && second.st_ino != st.st_ino);
+	char byte;
+	CHECK(pread(other, &byte, 1, 0) == 0);
+	close(other);
+
+	pid_t pid = check_fork();
+	if(pid == 0) {
+		// Its own mapping of the descriptor, not the one fork copied.
+		CHECK(munmap(map, 3 * PAGE) == 0);
+		char *mine = mmap(NULL, 3 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		CHECK(mine != MAP_FAILED);
+		if(mine != MAP_FAILED) {
+			CHECK(!strcmp(mine, "parent"));
+			strcpy(mine + PAGE, "child");
+		}
+		CHECK(pwrite(fd, "written", 8, 2 * PAGE) == 8);
+		check_exit_child();
+	}
+	CHECK_CHILD(pid);
+	CHECK(!strcmp(map + PAGE, "child") && !strcmp(map + 2 * PAGE, "written"));
+	char buf[8] = {0};
+	CHECK(pread(fd, buf, 7, 0) == 7 && !strcmp(buf, "parent"));
+
+	// Cut short by a child, it is short here too, and past its end is
+	// SIGBUS.
+	pid = check_fork();
+	if(pid == 0) {
+		signal(SIGBUS, SIG_DFL);
+		if(ftruncate(fd, 100) != 0)
+			_exit(1);
+		(void)*(volatile char *)(map + PAGE);
+		_exit(0);
+	}
+	CHECK(killed_by(check_wait(pid), SIGBUS));
+	CHECK(fstat(fd, &st) == 0 && st.st_size == 100);
+	CHECK(munmap(map, 3 * PAGE) == 0);
+	close(fd);
+
+	// It was never in /dev/shm, and its folder is the kernel's.
+	DIR *dir = opendir("/devices/memory");
+	CHECK(dir != NULL);
+	int names = 0;
+	struct dirent *entry;
+	while(dir && (entry = readdir(dir)))
+		names += strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..");
+	if(dir)
+		closedir(dir);
+	CHECK(names == 1);
+	CHECK(open("/devices/memory/mine", O_RDWR | O_CREAT, 0600) == -1);
+	// Opened to read alone, it maps to read alone.
+	int ro = open(new, O_RDONLY | O_CLOEXEC);
+	CHECK(ro >= 0);
+	CHECK(mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, ro, 0) == MAP_FAILED
+			&& errno == EACCES);
+	close(ro);
 }
 
 // A mapping writes only what the descriptor may: one opened for reading
@@ -545,7 +684,9 @@ static void fault_around(void) {
 int main(void) {
 	check_start("shm");
 	RUN(objects);
+	RUN(copies);
 	RUN(sizes);
+	RUN(nameless);
 	RUN(rights);
 	RUN(semaphores);
 	RUN(segments);

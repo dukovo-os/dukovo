@@ -3,8 +3,10 @@
 
 //! `ob test fuzz`: runs the cargo-fuzz targets of the update path's
 //! parsers and verifiers (ADR 0536), linuxd's netlink request parser
-//! (ADR 0621) and the kernel's classic BPF (radix-bpf, ADRs 0346 and
-//! 0623), which are in `userspace/programs/fuzz`.
+//! (ADR 0621), the kernel's classic BPF (radix-bpf, ADRs 0346 and 0623),
+//! the boot manager's readers of the EFI system partition and of a startup
+//! image (ADR 0960), and the readers of Secure Boot's signatures and key
+//! variables (ADR 0966), which are in `userspace/programs/fuzz`.
 //!
 //! Each target runs for `--seconds` (60 without it) on the corpus kept in
 //! `.cache/fuzz/<target>/`, which starts from the seeds in git under
@@ -24,7 +26,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 12] = [
+pub const TARGETS: [&str; 15] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -34,6 +36,9 @@ pub const TARGETS: [&str; 12] = [
     "advisories",
     "canary-report",
     "slot-state",
+    "fatmap-locate",
+    "startup-image",
+    "authenticode-parse",
     "linuxd-netlink",
     "bpf-filter",
     "seccomp-profile",

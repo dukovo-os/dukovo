@@ -21,7 +21,8 @@
 //!   nothing but the archive and the new folder.
 //! - `bundle install FILE.dkv`, `bundle list`, `bundle info ID` and
 //!   `bundle remove ID` ask bundled(8), which installs, seals and removes
-//!   bundles (ADR 0223).
+//!   bundles (ADR 0223); `bundle forget ID` has it forget the key a
+//!   removed bundle's ID is bound to (ADR 0925).
 //! - `bundle search WORD...`, `bundle install ID` and `bundle catalog`
 //!   find, fetch and set the catalogs bundled installs from (ADR 0383);
 //!   `bundle search --json` says what they list as one JSON document, and
@@ -40,6 +41,7 @@ pub(crate) use dkv::{base64, minisign, rollover, sbom, signed, sums, zip};
 pub(crate) mod as_service;
 pub(crate) mod catalogs;
 pub(crate) mod confine;
+pub(crate) mod desktop;
 pub(crate) mod documents;
 pub(crate) mod feeds;
 pub(crate) mod folder;
@@ -106,6 +108,7 @@ const USAGE: &str =
        bundle list [--json]
        bundle info ID [--json]
        bundle remove ID [--for-everyone] [--keep-data | --purge]
+       bundle forget ID [--for-everyone]
        bundle run [--command NAME] ID [ARGUMENT...]
        bundle grant ID PERMISSION [FOLDER=read|read-write | APP-ID]...
        bundle revoke ID PERMISSION";
@@ -244,7 +247,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     let everyone_ok = matches!(
         sub,
-        Some("install" | "remove" | "update" | "rollback" | "hold" | "unhold" | "default")
+        Some(
+            "install" | "remove" | "forget" | "update" | "rollback" | "hold" | "unhold" | "default"
+        )
     ) || !everyone;
     let yes_ok = matches!(sub, Some("install" | "update")) || !yes;
     let data_ok = sub == Some("remove") || data.is_none();
@@ -326,6 +331,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
         (Some("update"), ids) => update(ids, everyone, check_only, yes),
         (Some("rollback"), [id]) => simple(&Request::Rollback { id: checked(id)?, everyone }, id),
+        (Some("forget"), [id]) => simple(&Request::Forget { id: checked(id)?, everyone }, id),
         (Some("hold"), [id]) => simple(
             &Request::Hold { id: checked(id)?, everyone, on: true, by: util::asker(), why },
             id,
@@ -1275,6 +1281,7 @@ fn history_line(e: &Event, me: u32) -> String {
         What::Failed => format!("{to} did not update: {}", e.note),
         What::Flawed => format!("{from} has known flaws: {}", e.note),
         What::Withdrawn => format!("{from} was withdrawn: {}", e.note),
+        What::Forgotten => format!("forgot its {}", e.note),
     };
     let whose = if e.place == Place::Everyone { ", for everyone" } else { "" };
     let by = match e.by {

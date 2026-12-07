@@ -499,6 +499,18 @@ fn draw_progress(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let width = usize::from(area.width);
     match &progress.finished {
         Some(Ok(_)) => {
+            if let Some(outcome) = &progress.secure_boot {
+                let (text, look) = match outcome {
+                    Ok(text) => (text, Look::Good),
+                    Err(why) => (why, Look::Warning),
+                };
+                lines.extend(
+                    wrap(text, width)
+                        .into_iter()
+                        .map(|t| Line::from(Span::styled(t, look_style(look)))),
+                );
+                lines.push(Line::raw(""));
+            }
             for (id, look) in [("done-saved", Look::Plain), ("done-remove", Look::Bold)] {
                 lines.extend(
                     wrap(&app.say(id), width)

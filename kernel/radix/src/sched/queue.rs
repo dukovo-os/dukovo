@@ -48,7 +48,7 @@ use core::sync::atomic::Ordering;
 
 use radix_mm::Kmalloc;
 use radix_sched::{
-    CpuLoad, DOMAIN_WEIGHT_DEFAULT, Entity, FairQueue, Level, NICE_0_WEIGHT, Placement,
+    CpuLoad, CpuSet, DOMAIN_WEIGHT_DEFAULT, Entity, FairQueue, Level, NICE_0_WEIGHT, Placement,
     RR_QUANTUM_NS, RtEntry, RtQueue, is_cache_hot, mul_div, mul_div_unsigned,
 };
 
@@ -467,6 +467,26 @@ impl Rq {
         thread.queued.store(NOT_QUEUED, Ordering::Relaxed);
         self.reweigh();
         Some((thread, Class::Fair { lag_ns: to_real(lag, weight), new: false }))
+    }
+
+    /// Whether a thread waits here that may run on `cpu`: one
+    /// [`Rq::take_for`] gives it, at once or when its caches have gone
+    /// cold.
+    pub(super) fn waits_for(&self, cpu: usize) -> bool {
+        let usable = |thread: &ThreadRef| thread.allowed().contains(cpu);
+        let (rt, fair) = (self.rt.running(), self.fair.running());
+        (0..self.rt.len()).any(|i| Some(i) != rt && self.rt.key_of(i).is_some_and(usable))
+            || (0..self.fair.len())
+                .any(|i| Some(i) != fair && self.fair.key_of(i).is_some_and(usable))
+    }
+
+    /// The CPUs that the threads waiting here may run on, taken together.
+    pub(super) fn waiters_may_use(&self) -> CpuSet {
+        let (rt, fair) = (self.rt.running(), self.fair.running());
+        let rt = (0..self.rt.len()).filter(|&i| Some(i) != rt).filter_map(|i| self.rt.key_of(i));
+        let fair =
+            (0..self.fair.len()).filter(|&i| Some(i) != fair).filter_map(|i| self.fair.key_of(i));
+        rt.chain(fair).fold(CpuSet::EMPTY, |cpus, thread| cpus.or(&thread.allowed()))
     }
 
     /// Calls `f` with every queued thread, whether it is running, and its

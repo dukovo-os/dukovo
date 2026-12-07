@@ -149,8 +149,8 @@ program how far its image moved, for debuggers and crash reports.
 # THE BOOT ARCHIVE
 
 The programs the system starts with come in the boot archive, a POSIX
-ustar file that *ob build* writes to _/boot/bootfs_ and GRUB loads as a
-module with the word *bootfs* (see *dukovo-boot*(7)). It holds
+ustar file that *ob build* writes to _/boot/bootfs_ and the boot loader
+loads as a module with the word *bootfs* (see *dukovo-boot*(7)). It holds
 _/system/commands/spark_ and the programs Spark starts, owned by root, mode
 0755, dated from the commit, so the same programs make the same bytes.
 List it with *tar tvf out/sysroot/boot/bootfs*.

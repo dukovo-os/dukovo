@@ -1,0 +1,775 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# The desktop
+
+The desktop shows the windows of programs on the screens, in place of
+a console's text. Each window has a title bar and a frame, and you
+move, resize, maximize, minimize and close it with the mouse or the
+keys; the console is back when the desktop's program ends. You snap
+windows side by side, sort them into several desktops, say where your
+monitors stand, and choose how it all looks. The full references are
+desktop(1), windowd(1), windowd.json(5), windowd-theme(5),
+windowd-pointers(5), consoled(8),
+inputd(8), prompt.toml(5), ADRs 0712 to 0729, for apps, elevated
+windows and the clipboard ADRs 0840 to 0844, for notifications,
+passwords, restarts and the desktop at sign-in ADRs 0845 to 0850, and
+for looks, pointers and scale ADRs 0870 to 0879.
+
+## Starting it
+
+Sign in at a console of the machine, and type `desktop` and the program
+to run in it:
+
+```
+$ desktop /users/ada/apps/editor notes.txt
+```
+
+The console's text gives way to the desktop, a dark background with the
+pointer in the middle of the first screen, and the program's window
+shows when the program has drawn it. A program that opens more windows,
+or starts other programs, has them all on the same desktop. Each new
+window shows in the middle of the screen the pointer is on, a little
+down and to the right of the one before. Click a window to bring it to
+the front and type into it.
+
+When the program ends, so does the desktop. The console shows again,
+with whatever the program wrote to it, and `desktop` exits as the
+program did, so a script can tell how it went.
+
+`desktop` alone shows an empty desktop, which stays until you end it
+with its key.
+
+### When you sign in
+
+To have the desktop there whenever you sign in at a console, tell it
+once which program it starts with:
+
+```
+$ desktop --at-sign-in /users/ada/apps/editor
+When you sign in at a console, the desktop starts with: /users/ada/apps/editor
+```
+
+From your next sign-in on, your shell starts the desktop before its
+first prompt. When the desktop ends you are at that prompt, and `exit`
+signs you out. `desktop --at-sign-in` alone says what is set, and
+`desktop --at-sign-in off` turns it off again.
+
+A desktop that does not show cannot keep you from your prompt. If it
+is started three times at a sign-in and ends each time before it shows
+anything, you are back at the console, with a line that says so, and
+your next sign-in starts no desktop. Type `desktop` to start it by
+hand: once it shows, it starts at sign-in again. `log desktop windowd`
+shows what went wrong. And if the screen stays dark with the desktop,
+the start menu's **Troubleshooting** has **Start without the desktop
+(text consoles only)**, which starts the computer once with no desktop
+at any sign-in; see [Updates](updates.md#troubleshooting-at-start).
+
+The setting is yours alone, kept in your `~/.config/windowd.json`, and
+it is off until you turn it on: nobody else, and no setting of the
+system's, starts a desktop for you. It holds for the consoles of the
+machine. A sign-in over SSH or on a serial line starts none.
+
+## Windows
+
+Every window has the same frame, which the desktop draws: a title bar
+with the window's title and three buttons at its right end, and a thin
+border.
+
+| To | Do this |
+| --- | --- |
+| Move a window | Drag its title bar. Some of the bar always stays on a screen, so a window cannot be lost off the edge. |
+| Resize it | Drag an edge or a corner. You need not hit the thin border exactly: the edges reach a little way out. |
+| Maximize it, or have it back as it was | Click the middle button, or double click the title bar. Dragging a maximized window by its bar also has it back. |
+| Snap it to a half or a quarter of the screen | Drag it by its bar to an edge of the screen, or press Super with an arrow ([Side by side](#side-by-side)). |
+| Minimize it | Click the left button of the three. The window is out of sight and still in the list of windows. |
+| Close it | Click the right button, or press Alt+F4. The program is asked to close the window, and may ask you about unsaved work first. |
+| See the window's menu | Click the title bar with the right button, or press Alt+Space. |
+
+If you are not sure what a button does, rest the pointer on it: after
+half a second its name shows under it, Minimize, Maximize, Restore or
+Close.
+
+The menu's Move and Size hand the window to the arrow keys: each press
+moves the window, or its right and bottom edges, by 16 pixels, and by
+one with Ctrl held. Enter keeps the change, and Esc undoes it.
+
+Some programs have better use for a title bar than a title, as a
+browser has for its tabs, and ask the desktop for the part of the bar
+between the icon and the buttons. The buttons stay the desktop's and
+stay where they are in every window. If you would rather such a
+program had the ordinary bar, choose "Full title bar for this app" in
+its window's menu: it holds for all that program's windows, and is
+remembered.
+
+A program may show a window full screen, as a film or a game does: it
+fills its screen with no frame, in front of that screen's other
+windows. Super+Down, or Restore in the window's menu (Alt+Space), has
+it as it was, and every key of the desktop works meanwhile. A program
+that holds the pointer, as a game does to turn its view, gives it up
+when you go to another window by the keys.
+
+## Side by side
+
+A window snaps to the left or the right half of its screen, or to the
+upper or the lower quarter of a half. A snapped window keeps its frame,
+and has the place and the size it had before when you drag it away by
+its bar.
+
+| To | Do this |
+| --- | --- |
+| Snap the window you work in to a half | Press Super+Left or Super+Right. |
+| Make a half a quarter, and back | Press Super+Up or Super+Down. Up from an upper quarter maximizes the window; down from a lower one has it as it was. |
+| Snap with the mouse | Drag the window by its bar to the left or the right edge of the screen for that half, to an edge near a corner for that quarter, or to the top edge to maximize it. The desktop shades what the window will fill before you let go. |
+| Pick from the layouts | Rest the pointer on the maximize button for half a second. Three small layouts show under it: click the part the window is to fill. |
+
+When you have snapped a window and part of the screen is still free,
+the desktop lists your other windows in the free part. Choose one with
+the arrow keys and Enter, or click it, and it fills that part; Esc
+puts the list away. Two windows side by side are two keys and Enter.
+
+Drag the edge two snapped windows share and both follow: the one
+grows as the other shrinks. Each desktop of each screen keeps its own
+splits.
+
+## Several desktops
+
+Each screen has a row of desktops of its own, one of which shows. A
+window is on one desktop and shows when that one does, and switching
+on one monitor leaves the others as they are: the reference on the
+second monitor stays while you go through your work on the first.
+
+The keys act on the screen the pointer is on:
+
+| Keys | What they do |
+| --- | --- |
+| Super+Ctrl+D | Makes a desktop after the one that shows, and shows it. |
+| Super+Ctrl+Left, Super+Ctrl+Right | Show the desktop before or after it. With Shift held too, the window you work in goes along. |
+| Super+Ctrl+F4 | Closes the desktop that shows. Its windows go to the one before it. The last desktop of a screen does not close. |
+
+A row has at most 16 desktops. The list of windows, and Alt+Tab, have
+the windows of the desktops that show.
+
+## Its keys
+
+These keys belong to the desktop, and no program in it reads them:
+
+| Keys | What they do |
+| --- | --- |
+| Alt+Tab, Alt+Shift+Tab | Show the list of windows, the one you last worked in first, and step forwards or backwards through it while Alt is held. Let go of Alt for the window chosen; a minimized one comes back. |
+| Super | Tapped by itself, shows the list of windows to stay. Choose with the arrow keys and Enter; Esc puts it away. |
+| Alt+F4 | Asks the window you work in to close. |
+| Alt+Space | Shows that window's menu. |
+| Super with an arrow | Snaps the window to a half or a quarter of its screen ([Side by side](#side-by-side)). A window that is not snapped is maximized by Super+Up and minimized by Super+Down; a maximized or a full-screen one is as it was at Super+Down. |
+| Super+Shift+Left, Super+Shift+Right | Carry the window to the screen before or after its own. |
+| Super+Ctrl with D, Left, Right or F4 | Make, show and close desktops ([Several desktops](#several-desktops)). |
+| Ctrl+Alt+Plus, Ctrl+Alt+Minus | Make everything on the screen the pointer is on larger or smaller ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
+| Super+Plus, Super+Minus, Super+Esc | Turn the magnifier on or make it larger, make it smaller, and turn it off ([Colors and the magnifier](#colors-and-the-magnifier)). Super with the mouse's wheel does the first two. |
+| Super+Ctrl+M | Makes the magnifier a lens around the pointer, or the whole screen again. |
+| Super+Ctrl+C | Turns the color filter you chose on and off. |
+| Super+N, Super+Shift+N | Has the screen reader say the notifications that show; closes them ([Notifications](#notifications)). |
+| Shift five times | Turns sticky keys on and off ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
+| Alt+Left Shift+Num Lock | Turns mouse keys on and off: the number pad moves the pointer. |
+| Ctrl+Alt+F1 to Ctrl+Alt+F12 | Show the console of that number. The desktop stays in the console you started it at: that console's key shows it again, as it was, and its programs go on meanwhile. |
+| Ctrl+Alt+Backspace | Ends the desktop. Its program is asked to end. |
+| Ctrl+Alt+Delete | The secure key, as everywhere. When a password or a question waits ([Passwords and questions](#passwords-and-questions)), the system's prompt shows over the desktop. Otherwise consoled's menu does, and Esc there shows the desktop again. |
+
+At a console, Alt and a function key switch consoles; in the desktop
+Ctrl is held too, so that Alt+F4 closes a window as people expect.
+
+## The keyboard and the mouse
+
+The keys type in the layout of the consoles: change it with `keymap`,
+before you start the desktop. A layout you wrote yourself has no name
+the desktop's programs know, and they type in English (US) with it.
+The Caps Lock and Num Lock lights follow the desktop while it shows,
+and the console when it shows.
+
+Every keyboard and mouse of the machine works in the desktop, and one
+you plug in while it runs works at once. A mouse moved slowly moves the
+pointer pixel by pixel; moved fast, it carries the pointer up to two
+and a half times as far, so that a wide screen is crossed in one
+stroke.
+
+## Settings
+
+How fast the pointer moves, how quick a double click has to be, how a
+held key repeats, which programs may share their title bars and how
+notifications show are settings, in a file of your own,
+`~/.config/windowd.json`, laid over the system's
+`/system/settings/windowd.json`. A pointer half as fast as built, and
+keys that repeat more slowly:
+
+```
+{
+  "pointer": { "speed": -1 },
+  "keyboard": { "repeat_delay_ms": 400, "repeat_rate": 20 }
+}
+```
+
+A running desktop reads the files again when you tell it to, with
+`pkill -USR1 desktop`. A mistake in a file never keeps the desktop from
+starting: it says which key is wrong and goes on with the rest.
+windowd.json(5) lists every key.
+
+## Looks
+
+The desktop has three schemes, and you choose the color of your
+windows. Both are settings of the same file:
+
+```
+{
+  "look": { "theme": "light", "color": "fern", "intensity": 60 }
+}
+```
+
+| Key | What it chooses | As built |
+| --- | --- | --- |
+| `theme` | The scheme: `"dark"`, `"light"` or `"high-contrast"` | `"dark"` |
+| `color` | The color of the windows' frames: a name, or any color as `"#RRGGBB"` | `"twilight"` |
+| `intensity` | How strong that color is, from 15 to 85 | 42 |
+| `frame` | `"glass"` lets the desktop and the windows behind show through a window's frame, blurred | `"basic"` |
+| `motion` | `"reduced"` has a button change at once under the pointer where it otherwise fades | `"full"` |
+| `name` | A theme of your own or of someone else's making, by its name | `"dukovo"` |
+
+The colors with names are `sky`, `twilight`, `steel`, `lagoon`,
+`fern`, `duke`, `orchid` and `graphite`. Whatever color you write,
+the desktop keeps a window's title readable on its bar: a frame in a
+very pale or a very dark color comes out a little darker or lighter
+than you wrote it.
+
+With `"frame": "glass"` the frames are of glass, in the dark scheme
+and the light one: each is a tint in your window color over a blurred
+view of whatever is behind it, the window you work in has a warm
+light around it, and a button glows under the pointer. Menus,
+notifications and tips stay solid, so that their words are as easy to
+read as before. Glass asks more of the processor than Basic while
+things move behind a frame, and nothing while the desktop is still.
+
+The high contrast scheme is black and white with one yellow accent,
+for when low contrast is hard to read. It takes no window color and
+has no glass; your color and your frames are kept for when you go
+back.
+
+The desktop's own words, the titles, the menus and the notifications,
+are set in Noto Sans. Programs choose their own fonts.
+
+A theme is a text file of sizes and colors, and you can make one.
+The built-in theme is there to read, with a line about every key:
+`/system/resources/themes/dukovo.toml`. A theme of your own holds only
+what it changes. This one, saved as
+`~/.config/windowd/themes/plum.toml`, adds a window color and
+changes the desktop behind the windows of the light scheme:
+
+```
+[colors]
+plum = "#8E4585"
+
+[light]
+ground = "#E6DCE6"
+```
+
+```
+{
+  "look": { "name": "plum", "theme": "light", "color": "plum" }
+}
+```
+
+Tell the desktop to read the files again (`pkill -USR1 desktop`) and
+every window is drawn the new way at once. A mistake in a theme is
+said by the file and the key, and that key stays as the built-in theme
+has it. windowd-theme(5) lists every key.
+
+## Colors and the magnifier
+
+A color filter changes the colors of everything the desktop shows, on
+every screen, the pointer too. Choose one in `~/.config/windowd.json`:
+
+```
+{
+  "colors": { "filter": "grayscale" }
+}
+```
+
+| Filter | What it does |
+| --- | --- |
+| `inverted` | Light is dark and dark is light. |
+| `grayscale` | No colors, only how light each is. |
+| `inverted-grayscale` | Both. |
+| `red-green` | Moves apart the reds and greens a person with weak green tells apart poorly. |
+| `red-green-weak-red` | The same for a person with weak red. |
+| `blue-yellow` | The same for the blues and yellows of a person with weak blue. |
+
+Super+Ctrl+C turns your filter off and on again, and the desktop
+remembers which. `colors.strength`, from 0 to 100, has less of a filter
+show: grayscale at 50 keeps half of each color.
+
+The magnifier shows a part of the screen larger. Super+Plus turns it
+on at twice the size, and each press after makes it larger, up to
+sixteen times; Super+Minus makes it smaller, Super with the mouse's
+wheel does both, and Super+Esc turns it off. The part that shows moves
+when the pointer nears its edge, and goes to where you type and to
+what the screen reader reads. The desktop's own title bars, menus and
+notifications stay sharp up to four times their size.
+
+Super+Ctrl+M makes the magnifier a lens: a box around the pointer that
+shows what is under it larger, while the rest of the screen stays as it
+is. What is under the pointer's tip in the lens is what a click
+reaches.
+
+The consoles are neither filtered nor magnified; there
+Ctrl+Alt+Plus gives [bigger text](text-size-and-keys.md#bigger-text).
+windowd.json(5) lists every key of both, the magnifier's step and the
+lens's size among them.
+
+## The pointer
+
+The pointer can be larger, and another color. Its size is from 24 to
+64, 32 as built, and its color white, black or yellow, each with an
+edge that shows on any ground. Yellow at 48 is hard to lose:
+
+```
+{
+  "pointer": { "size": 48, "color": "yellow" }
+}
+```
+
+The pointer is drawn for the size you ask for, so a large one is as
+sharp as a small one, and on a screen that shows everything larger
+(`scale`, under [Screens](#screens)) it is larger by as much.
+
+The pointer's shape says what a click would do: the arrow, a beam over
+text you can select, a hand over what can be followed, arrows over an
+edge that can be dragged, a ring that turns while a program is busy.
+With `"motion": "reduced"` the ring stands still.
+
+The shapes are a set of drawings, and you can change any of them. The
+built-in set is there to copy from: `/system/resources/pointers/dukovo`
+holds an SVG file for each shape and a table, `pointers.toml`, that
+names them. A set of your own is a folder with the drawings it changes
+and a table for those, here
+`~/.config/windowd/pointers/mine/pointers.toml` beside `arrow.svg`:
+
+```
+[default]
+file = "arrow.svg"
+hot = [3, 3]
+```
+
+```
+{
+  "pointer": { "set": "mine" }
+}
+```
+
+Every other shape stays the built-in set's. `hot` is the point of the
+drawing that points. windowd-pointers(5) says how a drawing takes the
+pointer's color and lists every shape.
+
+## Screens
+
+The desktop is on every screen that has a monitor. Until you say
+otherwise each is in the mode its monitor prefers, side by side from
+left to right in the order `hardware screens` lists them
+([Screens](screens.md)). Move the pointer off the right edge of one
+screen and it is on the next. Plug a monitor in and the desktop is on
+it. Pull one out and its windows come to a screen that is left, as far
+across and down as they were; plug it in again and they go back.
+Super+Shift+Left and Right carry the window you work in from screen to
+screen.
+
+Where your monitors stand, and how each shows, are settings. A second
+monitor that stands to the left of the first, and a dense panel drawn
+half as large again:
+
+```
+{
+  "screens": {
+    "DEL U2720Q": { "scale": 1.5 },
+    "virtio0/2": { "mode": "1920x1080@60", "turn": 90 }
+  },
+  "layouts": [
+    { "screens": { "virtio0/2": [0, 0], "DEL U2720Q": [1080, 0] } }
+  ]
+}
+```
+
+A screen is named by its plug, as programs are told it, or by its
+monitor's maker and model, which follows the monitor to any plug. Each
+may have a `mode`, a `scale` from 1 to 4 in quarters, a `turn` of 90,
+180 or 270 degrees for a monitor on its side or hung upside down, and
+`"use": false` to leave it dark. At any scale the frames, the lists,
+the notices and the pointer are drawn for the screen's own pixels:
+lines stay crisp and words sharp at 1.25 and 1.5 as at 2. A layout
+gives each screen of one set
+its corner on the desktop, and is used when exactly those screens are
+in use: your desk and a meeting room each keep their own. The screens
+of a layout must touch and must not overlap. The desktop takes the
+settings up when you tell it to read them again, with no window lost.
+
+A program that names its windows to the desktop has them shown where
+you left them the next time: on the same screen, at the same place and
+size, maximized or snapped as they were.
+
+A desktop on which nothing moves draws nothing and uses no processor
+time. When something changes, only the changed part of a screen is
+drawn.
+
+## Who can start it
+
+The screens belong to the person in front of them. `desktop` asks
+consoled for them, and consoled lends them to a program started from
+the console that shows, and to root. Typed at a console that is not
+showing, or over SSH as yourself, `desktop` says so and ends:
+
+```
+desktop: the desktop is started by root, or from the console that shows on the screens
+```
+
+Only one program has the screens at a time. While a desktop runs, a
+second `desktop` is told:
+
+```
+desktop: another program has the screens, or no screen shows the consoles
+```
+
+The desktop runs as you, with your rights and no more. It is handed
+the screens by consoled and the keyboards and mice by inputd, and both
+are silent for it whenever it is not the one showing.
+
+## Programs for the desktop
+
+A program draws its windows as a Wayland client. `desktop` starts its
+program with two variables set, which every Wayland library reads:
+`WAYLAND_DISPLAY`, the name of the desktop's socket, and
+`XDG_RUNTIME_DIR`, the folder it is in, which is yours alone
+(`/tmp/runtime-N` for the account of number N, unless your environment
+names another). A program you start later from another console finds
+the desktop with the same two variables.
+
+windowd(1) lists the protocols a program can use. A program that breaks
+a rule of the protocol loses its connection and its windows, and the
+desktop and the other programs go on.
+
+<!-- guide: org.dukovo.terminal -->
+
+## The terminal
+
+`terminal` is the desktop's terminal: your shell in a window, with a
+tab for each shell. It is a bundle of the catalog, not a part of the
+system, so it is installed once and then kept up to date like any
+other bundle ([Bundles and permissions](bundles.md)):
+
+```
+$ bundle install terminal
+$ desktop terminal
+```
+
+Its command runs with your access, as a shell has to, so its first run
+asks you once, with a warning, whether it may. At a console the
+question is in the pane you typed in. In the desktop a notice says
+that an answer is asked for; press Ctrl+Alt+Delete and give it at the
+system's own prompt.
+
+The tabs lie in the window's title bar, beside its buttons. Each is
+named by what runs in it, or by its folder at a prompt.
+
+| Key | What it does |
+|---|---|
+| Ctrl+Shift+T | Opens a tab, in the folder of the tab in front |
+| Ctrl+Shift+W | Closes the tab in front |
+| Ctrl+Tab, Ctrl+Shift+Tab | Goes to the next tab, or the one before |
+| Ctrl+Alt+1 to 9 | Goes to the tab at that place; 9 is the last |
+| Ctrl+Shift+N | Opens another window |
+| Ctrl+C | Copies what is selected; with nothing selected it interrupts, as always |
+| Ctrl+V | Pastes |
+| Shift+PageUp, Shift+PageDown | Shows a page further back, or further on |
+| Ctrl++, Ctrl+-, Ctrl+0 | Makes the text larger, smaller, or as it started |
+
+With the mouse: drag to select, double-click for a word, triple-click
+for a line, and the right button copies what is selected or pastes
+when nothing is. The wheel scrolls back through the last 10,000 lines
+of a tab. A tab can be dragged along the row to another place, and
+its cross or the middle button closes it.
+
+If you chose a full title bar, for every window (*Settings*, below)
+or with *Full title bar for this app* in the terminal's window menu,
+the tabs lie in a row of the window's own beneath the bar. In the bar
+the tabs go with the look you chose ([Looks](#looks)): pale with dark
+names on the light scheme's bar, black with white lines in high
+contrast. The tab in front is always the color of the page it belongs
+to.
+
+If the window server is started again, the terminal keeps every tab
+and what runs in it, and its window comes back where it was (*If
+something is restarted*, below). terminal(1) has every key and what
+the terminal answers a program.
+
+## Games
+
+The catalog has five games for the desktop, each a bundle of its own
+([Bundles and permissions](bundles.md)). Each asks to show windows and
+for nothing else: it has no network and no files but its own folder.
+
+```
+$ bundle install meander
+$ desktop meander
+```
+
+Each follows the desktop's look, light, dark or high contrast. A game
+pauses by itself when its window loses the keyboard, is minimized, or the
+window server is started again, and goes on from its card. Each keeps its
+best scores and the choices of its menu in its own folder, `~/app-data/`
+and the bundle's ID, such as `~/app-data/org.dukovo.meander`. Each tells
+the screen reader ([The screen reader and
+braille](#the-screen-reader-and-braille)) what happens, and reads its
+menu as groups of choices.
+
+<!-- guide: org.dukovo.meander -->
+
+### Meander
+
+*Meander* is a snake game: the snake grows with each piece of food and
+the game ends when it hits a wall or itself. Classic has a speed, walls
+or edges that wrap around, and three sizes of board; Mazes is a run
+through ten mazes. The arrow keys, W A S D and the number pad turn the
+snake. meander(6) has every key, the rules and the files.
+
+<!-- guide: org.dukovo.rubble -->
+
+### Rubble Rebound
+
+*Rubble Rebound* is a brick-breaker: a paddle, a ball and twenty levels
+of bricks, played with the mouse, the arrow keys or A and D, with Space
+to launch the ball. rubble(6) has every key, the rules and the files.
+
+<!-- guide: org.dukovo.zappers -->
+
+### Zenith Zappers
+
+*Zenith Zappers* is a shooter: a ship at the bottom, twenty stages of
+drones that dive at it and four bosses, played with the mouse, the arrow
+keys or A and D, with Space to fire. zappers(6) has every key, the rules
+and the files.
+
+<!-- guide: org.dukovo.mosaic -->
+
+### Mine Mosaic
+
+*Mine Mosaic* finds the mines on a board of tiles by the numbers the open
+tiles show; its No-guess boards, the default, can always be cleared by
+reasoning alone. mosaic(6) has every key, the rules and the files.
+
+<!-- guide: org.dukovo.suits -->
+
+### Suit Yourself
+
+*Suit Yourself* is five games of solitaire, Klondike, Spider, FreeCell,
+TriPeaks and Pyramid, with undo, hints and statistics, and Klondike deals
+that can always be won unless that is turned off. It keeps the game under
+way in its folder too. suits(6) has every key, the rules and the files.
+
+## Apps
+
+The desktop knows three kinds of program, and learns which one a
+program is from the kernel, never from the program:
+
+- **Yours.** The program `desktop` started and what it starts run with
+  all you can reach, as a command typed in a shell does.
+- **An app.** A bundle's program runs in its sandbox
+  ([Bundles and permissions](bundles.md)), which holds nothing of the
+  desktop. A bundle that asks to show
+  windows says so on its install sheet, *Show windows*, and is given
+  the permission `display` with the install. Started from the desktop,
+  by its command's name or with `bundle run`, its windows show like
+  any other. The desktop knows them as that bundle's whatever the
+  program calls itself. A bundle without the permission runs and finds
+  no desktop.
+- **Root's.** A command run through `elevate` (next section).
+
+To take a bundle's windows away, `bundle revoke ID display`; a run of
+it that shows windows stops at once.
+
+## Windows that run as root
+
+`elevate` in the desktop works as at a console, and the command's
+windows show on your desktop. So that you can tell them from every
+other window, the desktop draws their frame itself, in amber on every
+side, with a shield in place of the icon and the word *Administrator*
+before the title. No program can draw that frame or any part of it: a
+window that paints an amber bar of its own has it inside an ordinary
+frame. The list of windows (Alt+Tab) shows the shield and the word on
+such a window's row.
+
+The amber is the desktop's own and does not follow the window color
+you chose ([Looks](#looks)). If you choose a window color that is
+itself near amber, these frames are violet instead, so that the two
+can never be taken for one another.
+
+The desktop also keeps such a window apart. What you copy in it can be
+pasted only into another window that runs as root, and no program can
+send it keys or clicks or read what it shows.
+
+Two things to know:
+
+- `elevate` asks for your password at the system's own prompt, never
+  in a window ([Passwords and questions](#passwords-and-questions)).
+- The desktop runs as you. An app in its sandbox cannot get at it, so
+  against apps the separation holds. A program that runs with your own
+  rights could interfere with the desktop itself, as it could with any
+  program of yours, so run as root only what you would trust at a
+  console. Your password is safe either way: it is never typed into a
+  window.
+
+## Passwords and questions
+
+No window ever asks for your password, and none asks whether an app
+may have a permission. Both are asked by the system itself, on the
+bottom line of the console the desktop stands in, where no program can
+draw or read a key.
+
+When `elevate` needs your password, or an app's permission is asked
+about, the desktop shows a notice in the corner where notifications
+show, in colors no notification has:
+
+> **A password is asked for**
+> Press Ctrl Alt Delete to type it at the system's own prompt.
+
+Press Ctrl+Alt+Delete. The console shows, with the prompt on its
+bottom line. Type the password and press Enter, or press Esc to close
+the prompt, and the desktop is back as it was. For a permission's
+question the notice says *An answer is asked for*, and you answer with
+the letter the prompt names.
+
+The notice is the desktop's own. No program can show it, and a click
+on it does nothing: it only tells you that the system is waiting. The
+key is what makes the prompt trustworthy. No program is ever given
+Ctrl+Alt+Delete and none can stop it, so whatever a window shows, what
+you type after pressing it goes to the system alone. If a window asks
+for your password, do not type it there.
+
+An administrator can make that a rule for the whole machine. With
+
+```
+secure-key = "required"
+```
+
+in `/system/settings/console/prompt.toml`, and `elevate service
+consoled reload`, a password prompt takes nothing typed until the key
+was pressed, at a console as well: its line says `Ctrl+Alt+Delete:
+type it` until then (prompt.toml(5)).
+
+## Notifications
+
+A notification a program sends, as with `notify-send`, shows as a
+banner in the top right corner of the screen the pointer is on: an
+icon, the program's name, the title and a few lines of the text.
+
+- A banner goes by itself after five seconds, or after the time its
+  program asked for. Click it to dismiss it sooner, or press
+  Super+Shift+N, which closes all that show.
+- A critical one, with a red ring around it, stays until you click
+  it.
+- At most four show at a time, the newest nearest the corner. The rest
+  wait their turn, critical ones first.
+- A banner never takes the keyboard from the window you type in.
+
+You see your own programs' notifications and the system's. Another
+person's programs cannot put words on your screens. `notifications`
+lists everything that was sent, whoever it was for.
+
+Where and for how long they show is yours to set:
+
+```
+{
+  "notifications": {
+    "position": "bottom-right",
+    "timeout_seconds": 10,
+    "do_not_disturb": false
+  }
+}
+```
+
+With `do_not_disturb` set to `true`, only critical notifications
+show.
+
+## The screen reader and braille
+
+With the screen reader on, or a braille display plugged in, the
+desktop is read to you: the window that has the keyboard, the thing in
+it the keyboard is on, what a terminal's programs write, and each
+notification. Nothing is set in the desktop for it; `reader on` is
+enough ([The screen reader](screen-reader.md),
+[Braille displays](braille-displays.md)). Super+N has the reader
+say the notifications that show.
+
+## Copy and paste
+
+Programs copy and paste between their windows with the keys their
+toolkit uses, Ctrl+C and Ctrl+V in most. The desktop has one
+clipboard:
+
+- A program copies while its window has the keyboard, and the window
+  that has the keyboard pastes.
+- A program in the background is told nothing of what you copy. A
+  clipboard manager, which has to see every copy, is one of your own
+  programs, or an app with the permission `clipboard.read`, *Read the
+  clipboard while not in front*, which you are asked about the first
+  time the app runs.
+- What a window that runs as root copies stays among such windows.
+- The copy lives in the program that made it. When that program ends,
+  the clipboard is empty.
+
+There is no second clipboard for selected text and the middle mouse
+button, and dragging something from one window into another does
+nothing yet.
+
+## If something is restarted
+
+The desktop is made to outlast the parts it is built from.
+
+**The window server.** `desktop` is a small program that keeps your
+desktop and starts the window server, windowd, which draws it. If the
+window server ends without you having ended the desktop, as after an
+update of it or a fault, `desktop` starts another in its place. The
+screens keep the old picture until the new one draws, and no console
+shows between. A program has to connect again to show its windows; a
+window with a name of its own (windowd(1), *WINDOWS' PLACES*) that
+shows again within 30 seconds is put back on its desktop, at its place
+and size, maximized, snapped or minimized as it was. The desktops of
+each screen are as they were.
+
+The terminal does so: its tabs and what runs in them go on while there
+is no window server, and its window is back with all of them when the
+new one draws. An app's windows can come back too, since `bundle`
+brings the app's socket to the new window server with the same
+permissions.
+
+To start the window server again yourself, as after installing a new
+one:
+
+```
+$ pkill -USR2 -x desktop
+```
+
+A window server that keeps failing is not started for ever: after
+three starts within a minute the desktop ends, and `desktop` says why
+at the console.
+
+**consoled.** The desktop does not depend on consoled once it has the
+screens. If consoled ends, or an administrator restarts it, the
+desktop and its windows stay, and the keys keep reaching them. About a
+second later the desktop asks the new consoled for its console again,
+and from then on Ctrl+Alt+F1 to F12 switch between the consoles and
+the desktop as before. That holds for a desktop root started. Your
+own desktop belongs to your sign-in at the console, which ends when
+consoled does, and the desktop ends with it.
+
+**inputd.** If inputd is restarted, the keyboards and mice you were
+using go on working, and the desktop asks the new inputd for them
+again. Devices you plug in afterwards work too.
+
+**notifyd.** While notifyd is away no notification shows. The desktop
+looks for it again by itself.

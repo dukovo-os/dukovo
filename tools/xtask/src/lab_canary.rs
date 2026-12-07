@@ -81,11 +81,12 @@ const SIGN_IN_SECONDS: u64 = 240;
 const ANSWER_SECONDS: u64 = 60;
 
 /// The line the kernel prints once the first serial port is a terminal,
-/// before any program opens it: GRUB and the firmware are done with the
-/// port then, and a terminal at its far end may answer the system.
+/// before any program opens it: the boot manager and the firmware are done
+/// with the port then, and a terminal at its far end may answer the system.
 const LINE_MADE: &str = "is the terminal /devices/ttyS0, at 115200 baud";
 
-/// The keys a terminal sends, as GRUB's menu and the installer read them.
+/// The keys a terminal sends, as the boot manager's menu and the installer
+/// read them.
 const ENTER: &str = "\r";
 const UP: &str = "\x1b[A";
 const DOWN: &str = "\x1b[B";
@@ -439,7 +440,11 @@ fn start_vm(ctx: &Ctx, vms: &Vms<'_>, boot: &Path, phase: &str, seconds: u64) ->
         firmware: Firmware::Uefi,
         media: Media::Usb,
         image: boot.to_path_buf(),
-        ovmf: Some(qemu::prepare_ovmf(ctx, &format!("canary-{}-{phase}", vms.name))?),
+        ovmf: Some(qemu::prepare_ovmf(
+            ctx,
+            Firmware::Uefi,
+            &format!("canary-{}-{phase}", vms.name),
+        )?),
         memory: "2G".into(),
         cpus: 2,
         kvm: true,
@@ -514,14 +519,14 @@ fn install(ctx: &Ctx, vms: &Vms<'_>, version: &str, answers: &str) -> Result<()>
     vm.expect_exit(QEMU_EXIT_POWER_OFF).map_err(Error::new)
 }
 
-/// Moves GRUB's menu on the serial port, which shows it with `*` before
-/// the chosen entry, to the entry *Install Dukovo VERSION (serial
-/// console)* and starts it. The menu counts down from its first entry, so
-/// any key stops that.
+/// Moves the boot manager's menu on the serial port, which marks the
+/// chosen entry with `>` (`boot_manager::text`), to the entry *Install
+/// Dukovo VERSION (serial console)* and starts it. The menu counts down
+/// from its first entry, so any key stops that.
 fn choose_serial_entry(vm: &mut Vm, version: &str) -> Result<()> {
     let entry = format!("Install Dukovo {version} (serial console)");
-    wait_log(vm, &entry, 0, MENU_SECONDS, &format!("GRUB's menu entry \"{entry}\""))?;
-    let chosen = format!("*{entry}");
+    wait_log(vm, &entry, 0, MENU_SECONDS, &format!("the boot menu's entry \"{entry}\""))?;
+    let chosen = format!("> {entry}");
     for _ in 0..MENU_ENTRIES {
         let printed = vm.log().len();
         vm.send(DOWN).map_err(Error::new)?;
@@ -529,7 +534,7 @@ fn choose_serial_entry(vm: &mut Vm, version: &str) -> Result<()> {
             return vm.send(ENTER).map_err(Error::new);
         }
     }
-    bail!("GRUB's menu never chose \"{entry}\" in {MENU_ENTRIES} keys down; see boot-install.log")
+    bail!("the boot menu never chose \"{entry}\" in {MENU_ENTRIES} keys down; see boot-install.log")
 }
 
 /// Waits up to `seconds` for `needle` in the serial log after its byte

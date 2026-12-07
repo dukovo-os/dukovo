@@ -309,7 +309,8 @@ jobs:
             qemu-system-x86 ovmf gcc flex gawk musl-tools
             xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils openssh-server samba smbclient scdoc mandoc
             udftools udfclient genisoimage
-            clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf libsqlite3-dev
+            sbsigntool osslsigncode efitools python3-cryptography
+            clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf libsqlite3-dev libpixman-1-dev libxkbcommon-dev xkb-data
 
       # The tests of the web console's scripts run on Node.
       - uses: actions/setup-node@v4
@@ -1418,6 +1419,11 @@ jobs:
       - name: cargo deny (user programs)
         if: ${{ !cancelled() }}
         run: cargo deny --manifest-path userspace/Cargo.toml --config kernel/deny.toml check
+      # The boot programs start the kernel from every image, so they get
+      # the kernel's policy too.
+      - name: cargo deny (boot programs)
+        if: ${{ !cancelled() }}
+        run: cargo deny --manifest-path boot/Cargo.toml --config kernel/deny.toml check
 
       # Every file needs copyright and license information (ADR 0026). The
       # REUSE tool is GPL-3.0-or-later and only checks the repository.

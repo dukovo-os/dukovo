@@ -44,8 +44,8 @@ are under way. Five releases lead to 1.0.0: 1.0.0-alpha.1, 1.0.0-alpha.2,
 1.0.0-beta.1, the release candidates and 1.0.0 itself, as the roadmap's
 "Releases to 1.0" sets out.
 
-- **Boot and hardware.** The Radix kernel boots through GRUB under UEFI
-  and legacy BIOS at a random address, starts every CPU and reads the
+- **Boot and hardware.** The Radix kernel boots through Dukovo's own boot
+  manager under UEFI and through GRUB under legacy BIOS, at a random address, starts every CPU and reads the
   firmware's ACPI tables.
 - **Memory and protection.** It manages memory with a frame allocator per
   NUMA node and a kernel heap, and protects itself with W^X page tables,

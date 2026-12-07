@@ -28,7 +28,7 @@ pub mod trace;
 pub use text::TextBuf;
 
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use radix_sync::{Once, SpinLock};
 
@@ -217,6 +217,10 @@ static STATE: SpinLock<State> = SpinLock::new(State {
 static PLATFORM: Once<&'static dyn Platform> = Once::new();
 static CONSOLE_LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
 
+/// The sequence number the next record will have, as the locked state
+/// has it, for [`next_seq`].
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// Registers the architecture's services. Only the first call counts.
 pub fn set_platform(platform: &'static dyn Platform) {
     let _ = PLATFORM.set(platform);
@@ -264,20 +268,39 @@ pub fn add_sink(sink: &'static dyn Sink, replay: bool) -> bool {
         };
         *slot = Some(sink);
         if replay {
-            let level = console_level();
-            let first = state.next_seq.saturating_sub(RECORDS as u64);
-            for seq in first..state.next_seq {
-                let record = &state.records[(seq % RECORDS as u64) as usize];
-                if record.level <= level || sink.wants_all_levels() {
-                    let mut line = TextBuf::<{ RECORD_TEXT + 40 }>::new();
-                    let _ = record.format(&mut line);
-                    line.push_str("\n");
-                    sink.write(line.as_str(), record.level.into());
-                }
-            }
+            write_ring(state, sink);
         }
         true
     })
+}
+
+/// Writes the messages in the ring to `sink`, oldest first, those it
+/// takes at the console level.
+fn write_ring(state: &State, sink: &dyn Sink) {
+    let level = console_level();
+    let first = state.next_seq.saturating_sub(RECORDS as u64);
+    for seq in first..state.next_seq {
+        let record = &state.records[(seq % RECORDS as u64) as usize];
+        if record.level <= level || sink.wants_all_levels() {
+            let mut line = TextBuf::<{ RECORD_TEXT + 40 }>::new();
+            let _ = record.format(&mut line);
+            line.push_str("\n");
+            sink.write(line.as_str(), record.level.into());
+        }
+    }
+}
+
+/// Runs `before`, and then writes the messages in the ring to `sink` as
+/// [`add_sink`] does for a console that comes up late: for a console
+/// that starts again with nothing on it, such as a screen whose size
+/// changed. The log is locked from before `before` runs until the last
+/// message is written, so nothing is logged in between, and `before`
+/// logs nothing itself.
+pub fn replay(sink: &dyn Sink, before: impl FnOnce()) {
+    with_state(|state| {
+        before();
+        write_ring(state, sink);
+    });
 }
 
 /// The kernel's facility, of its own records.
@@ -333,6 +356,7 @@ pub fn log_from(level: Level, origin: Origin, args: fmt::Arguments<'_>) {
         for line in message.as_str().trim_end_matches('\n').split('\n') {
             let seq = state.next_seq;
             state.next_seq += 1;
+            NEXT_SEQ.store(state.next_seq, Ordering::Release);
             let record = &mut state.records[(seq % RECORDS as u64) as usize];
             record.seq = seq;
             record.time_ns = time_ns;
@@ -378,6 +402,14 @@ pub fn print(style: Style, args: fmt::Arguments<'_>) {
 /// Sequence numbers of the records still in the ring: `first..next`.
 pub fn record_range() -> core::ops::Range<u64> {
     with_state(|state| state.next_seq.saturating_sub(RECORDS as u64)..state.next_seq)
+}
+
+/// The sequence number the next record will have, read without the
+/// log's lock: a timer interrupt may ask, which must not wait for a CPU
+/// that is writing a record to the consoles. A record numbered below it
+/// may still be on its way into the ring; [`record`] waits for it.
+pub fn next_seq() -> u64 {
+    NEXT_SEQ.load(Ordering::Acquire)
 }
 
 /// A copy of record `seq`, if it is still in the ring.
@@ -463,6 +495,16 @@ mod tests {
         assert!(!replayed.contains("hidden detail"), "debug is below the console level");
         info!("after");
         assert!(sink.0.lock().unwrap().ends_with("after\n"));
+
+        // A console that starts again gets the same messages once more,
+        // after what it does to start.
+        replay(sink, || sink.0.lock().unwrap().clear());
+        let again = sink.0.lock().unwrap().clone();
+        assert!(again.starts_with('['), "nothing from before is left");
+        assert!(again.contains("[    0.000000] first 1\n"));
+        assert!(again.ends_with("after\n"));
+        assert_eq!(again.matches("after\n").count(), 1);
+        assert!(!again.contains("hidden detail"));
     }
 
     #[test]
@@ -473,6 +515,17 @@ mod tests {
         let last = record(record_range().end - 1).unwrap();
         assert!(last.text().len() <= RECORD_TEXT);
         assert!(last.text().chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn the_next_sequence_number_is_read_without_the_lock() {
+        let _serial = SERIAL.lock().unwrap();
+        let before = next_seq();
+        assert_eq!(before, record_range().end);
+        // A record for each line of a message.
+        info!("one\ntwo");
+        assert_eq!(next_seq(), before + 2);
+        assert_eq!(next_seq(), record_range().end);
     }
 
     #[test]

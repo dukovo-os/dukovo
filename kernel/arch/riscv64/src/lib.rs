@@ -629,6 +629,14 @@ impl UserMode for Arch {
         false
     }
 
+    fn copy_user_to_frames(_: u64, _: u64, _: usize) -> bool {
+        false
+    }
+
+    fn copy_frames_to_user(_: u64, _: u64, _: usize) -> bool {
+        false
+    }
+
     fn user_compare_exchange(_: u64, _: u32, _: u32) -> Option<u32> {
         None
     }

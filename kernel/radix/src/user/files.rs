@@ -251,6 +251,15 @@ impl Out for UserOut {
         Ok(())
     }
 
+    fn put_frames(&mut self, at: usize, phys: u64, len: usize) -> Option<radix_vfs::Result<()>> {
+        if at.checked_add(len).is_none_or(|end| end > self.len)
+            || !Arch::copy_frames_to_user(self.address + at as u64, phys, len)
+        {
+            return Some(Err(radix_vfs::Error::BadAddress));
+        }
+        Some(Ok(()))
+    }
+
     fn lend(
         &mut self,
         at: usize,
@@ -296,6 +305,15 @@ impl In for UserIn {
             return Err(radix_vfs::Error::BadAddress);
         }
         Ok(())
+    }
+
+    fn get_frames(&self, at: usize, phys: u64, len: usize) -> Option<radix_vfs::Result<()>> {
+        if at.checked_add(len).is_none_or(|end| end > self.len)
+            || !Arch::copy_user_to_frames(phys, self.address + at as u64, len)
+        {
+            return Some(Err(radix_vfs::Error::BadAddress));
+        }
+        Some(Ok(()))
     }
 
     fn lend(
@@ -695,6 +713,85 @@ fn clone_range(user: &UserRef, file: &FileRef, range: [u64; 4]) -> Result<()> {
         radix_vfs::Error::NotSupported => Kernel::NotSupported.status(0),
         err => fs::status(err),
     })
+}
+
+/// A request of an input file (radix-input(2)): the hub's own, which
+/// writes the caller's buffer and looks in its slots through these.
+#[inline(never)]
+fn input_control(
+    user: &UserRef,
+    found: &Found,
+    file: &FileRef,
+    a: &file::ControlArgs,
+) -> Result<u64> {
+    let copy_out = |bytes: &[u8]| {
+        if a.size < bytes.len() as u64 || !Arch::copy_to_user(a.buffer, bytes) {
+            return Err(error(Kernel::BadAddress));
+        }
+        Ok(())
+    };
+    // The file of a screen's holder names the holder, whatever its
+    // rights: a copy with none is the proof inputd(8) is shown.
+    let file_in = |slot: u32| objects::file(user.cspace, slot, Rights::NONE).map(|(_, file)| file);
+    let call = crate::input::Call {
+        request: a.request,
+        argument: a.argument,
+        size: a.size,
+        may_write: found.cap.check(ObjectKind::File, Rights::WRITE).is_ok(),
+        copy_out: &copy_out,
+        file_in: &file_in,
+    };
+    crate::input::control(file, &call)
+}
+
+/// A request of a display holder's file (radix-display(2)): the layer's
+/// own, which reads and writes the caller's buffer and looks in its
+/// slots through these.
+#[inline(never)]
+fn display_control(
+    user: &UserRef,
+    found: &Found,
+    file: &FileRef,
+    a: &file::ControlArgs,
+) -> Result<u64> {
+    let within = |at: u64, len: usize| {
+        let end = at.checked_add(len as u64).filter(|&end| end <= a.size)?;
+        a.buffer.checked_add(end)?;
+        Some(a.buffer + at)
+    };
+    let bad_address = || error(Kernel::BadAddress);
+    let copy_in = |at: u64, bytes: &mut [u8]| {
+        let from = within(at, bytes.len()).ok_or_else(bad_address)?;
+        if Arch::copy_from_user(bytes, from) { Ok(()) } else { Err(bad_address()) }
+    };
+    let copy_out = |at: u64, bytes: &[u8]| {
+        let to = within(at, bytes.len()).ok_or_else(bad_address)?;
+        if Arch::copy_to_user(to, bytes) { Ok(()) } else { Err(bad_address()) }
+    };
+    let file_in = |slot: u32, write: bool| {
+        let needs = if write { Rights::WRITE } else { Rights::READ };
+        objects::file(user.cspace, slot, needs).map(|(_, file)| file)
+    };
+    let grow = |file: &FileRef, size: u64| {
+        if file.at.node.stat().size >= size {
+            return Ok(());
+        }
+        file.at.writable().map_err(fs::status)?;
+        grows_within_file_size(user, &file.at.node, size)?;
+        file.at.node.set_size(size).map_err(fs::status)
+    };
+    let call = crate::display::Call {
+        request: a.request,
+        argument: a.argument,
+        size: a.size,
+        who: user.process.number(),
+        may_write: found.cap.check(ObjectKind::File, Rights::WRITE).is_ok(),
+        copy_in: &copy_in,
+        copy_out: &copy_out,
+        file_in: &file_in,
+        grow: &grow,
+    };
+    crate::display::control(file, &call)
 }
 
 /// The most [`send_file_of`] reads at once, into the kernel's memory.
@@ -1454,8 +1551,18 @@ pub(super) fn directory_call(
             let results = directory::EnterResults { len: found as u64 };
             answer(label, directory::EnterResults::WORDS, results.encode())
         }
-        directory::MOUNT => mount_method(user, found, label, args),
-        directory::MOUNT_FUSE => mount_fuse_method(user, found, label, args),
+        // Whoever keeps up with the devices keeps up with what is mounted
+        // from them too, as volumed(8) does: a mount is a change of theirs.
+        directory::MOUNT => {
+            let answered = mount_method(user, found, label, args)?;
+            fs::device_changes::changed();
+            Ok(answered)
+        }
+        directory::MOUNT_FUSE => {
+            let answered = mount_fuse_method(user, found, label, args)?;
+            fs::device_changes::changed();
+            Ok(answered)
+        }
         directory::SERVE_FUSE => serve_fuse_method(user, found, label, args),
         directory::MEMORY_FILESYSTEM => memory_filesystem_method(user, found, label, args),
         directory::MAP_OWNERS => map_owners_method(user, found, label, args),
@@ -1469,6 +1576,7 @@ pub(super) fn directory_call(
             let path = path.copy(a.path)?;
             let who = who(&me, found.cap.rights(), dir)?;
             vfs()?.unmount(&who, &dir.at, path.as_str()?).map_err(fs::status)?;
+            fs::device_changes::changed();
             answer(label, 0, [0; 8])
         }
         directory::SYNC => {
@@ -2972,23 +3080,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
                     fs::kmsg::clear();
                     0
                 }
-                Target::Keyboard if a.request == radix_abi::input::SET_LEDS => {
-                    found.cap.check(ObjectKind::File, Rights::WRITE).map_err(cap_error)?;
-                    fs::keyboard::set_lights(a.argument as u32);
-                    0
-                }
-                Target::Framebuffer if a.request == radix_abi::framebuffer::GET_INFO => {
-                    let bytes = fs::framebuffer::info_bytes()?;
-                    if a.size < bytes.len() as u64 || !Arch::copy_to_user(a.buffer, &bytes) {
-                        return Err(error(Kernel::BadAddress));
-                    }
-                    0
-                }
-                Target::Framebuffer => {
-                    let may_write = found.cap.check(ObjectKind::File, Rights::WRITE).is_ok();
-                    fs::framebuffer::control(file, a.request, may_write)?;
-                    0
-                }
+                Target::Input => input_control(user, found, file, &a)?,
                 Target::Capture => {
                     let size = a.size;
                     let copy_in = |bytes: &mut [u8]| {
@@ -3024,6 +3116,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
                     crate::audio::control(file, a.request, may_write, &mut copy_in, &mut copy_out)?;
                     0
                 }
+                Target::Display => display_control(user, found, file, &a)?,
                 Target::Ipmi => {
                     // The BMC can restart the machine: a description
                     // opened to read only may not send to it.
@@ -4149,12 +4242,8 @@ enum Target<'a> {
     Watch,
     /// `/devices/kmsg`.
     Kmsg,
-    /// `/devices/kbd`.
-    Keyboard,
-    /// `/devices/mouse`.
-    Mouse,
-    /// `/devices/fb0`.
-    Framebuffer,
+    /// An input file (ADR 0706).
+    Input,
     /// A connection of `/devices/fuse`.
     Fuse,
     /// The program's end of a tunnel.
@@ -4165,6 +4254,10 @@ enum Target<'a> {
     Audio,
     /// `/devices/crashes` (ADR 0530).
     Crashes,
+    /// A holder's file of `/devices/display` (ADR 0700).
+    Display,
+    /// `/kernel/device_changes` (ADR 0821).
+    DeviceChanges,
     /// `/devices/ipmi0` (ADR 0661).
     Ipmi,
     /// An event counter (ADR 0613).
@@ -4192,12 +4285,8 @@ fn target(file: &FileObject) -> Target<'_> {
         Target::Watch
     } else if file.is_kmsg() {
         Target::Kmsg
-    } else if file.is_keyboard() {
-        Target::Keyboard
-    } else if file.is_mouse() {
-        Target::Mouse
-    } else if file.is_framebuffer() {
-        Target::Framebuffer
+    } else if file.is_input() {
+        Target::Input
     } else if file.fuse_channel().is_some() {
         Target::Fuse
     } else if file.is_tunnel() {
@@ -4208,6 +4297,10 @@ fn target(file: &FileObject) -> Target<'_> {
         Target::Audio
     } else if file.is_crashes() {
         Target::Crashes
+    } else if file.is_display() {
+        Target::Display
+    } else if file.is_device_changes() {
+        Target::DeviceChanges
     } else if file.is_ipmi() {
         Target::Ipmi
     } else if let Some(counter) = file.counter() {
@@ -4308,18 +4401,18 @@ fn read_special(
         Target::Tty(handle) => handle.read(user, out, non_blocking).map(|n| n as u64),
         Target::Watch => fs::watch_file::read(file, out, non_blocking).map(|n| n as u64),
         Target::Kmsg => fs::kmsg::read(file, out, non_blocking).map(|n| n as u64),
-        Target::Keyboard => fs::keyboard::read(file, out, non_blocking).map(|n| n as u64),
-        Target::Mouse => fs::mouse::read(file, out, non_blocking).map(|n| n as u64),
+        Target::Input => crate::input::read(file, out, non_blocking).map(|n| n as u64),
         Target::Fuse => fs::fuse::read(file, out, non_blocking).map(|n| n as u64),
         Target::Tunnel => fs::tunnel::read(file, out, non_blocking).map(|n| n as u64),
         Target::Capture => fs::capture::read(file, out, non_blocking).map(|n| n as u64),
         Target::Crashes => fs::crashes::read(file, out, non_blocking).map(|n| n as u64),
+        Target::Display => crate::display::read(file, out, non_blocking).map(|n| n as u64),
+        Target::DeviceChanges => fs::device_changes::read(file, out).map(|n| n as u64),
         Target::Counter(counter) => counter.read(out, non_blocking).map(|n| n as u64),
         Target::TimerFile(timer) => timer.read(out, non_blocking).map(|n| n as u64),
         Target::SignalFile(signals) => signals.read(user, out, non_blocking).map(|n| n as u64),
-        Target::ProcessFile => Err(error(Kernel::InvalidArgument)),
-        Target::Framebuffer | Target::Audio | Target::Node => Ok(0),
-        Target::Ipmi => Err(error(Kernel::InvalidArgument)),
+        Target::ProcessFile | Target::Ipmi => Err(error(Kernel::InvalidArgument)),
+        Target::Audio | Target::Node => Ok(0),
     }
 }
 
@@ -4354,7 +4447,7 @@ fn write_from(
     appends: bool,
 ) -> Result<u64> {
     if file.is_special() {
-        let written = write_special(user, file, offset, data, never_wait)?;
+        let written = write_special(user, file, data, never_wait)?;
         user.process.note_written(written);
         return Ok(written);
     }
@@ -4455,7 +4548,6 @@ fn over_file_size() -> radix_abi::Status {
 fn write_special(
     user: &UserThread,
     file: &FileObject,
-    offset: u64,
     data: &dyn In,
     never_wait: bool,
 ) -> Result<u64> {
@@ -4473,16 +4565,12 @@ fn write_special(
         Target::Tunnel => fs::tunnel::write(file, data).map(|n| n as u64),
         Target::Capture => Err(error(Kernel::NotSupported)),
         Target::Audio => crate::audio::write(file, data, non_blocking).map(|n| n as u64),
-        Target::Framebuffer if offset == file::CURRENT => {
-            let mut at = file.offset.lock();
-            let written = fs::framebuffer::write(file, *at, data)? as u64;
-            *at += written;
-            Ok(written)
-        }
-        Target::Framebuffer => fs::framebuffer::write(file, offset, data).map(|n| n as u64),
-        Target::Keyboard | Target::Mouse | Target::Crashes | Target::Watch | Target::Ipmi => {
-            Err(error(Kernel::InvalidArgument))
-        }
+        Target::Input
+        | Target::Crashes
+        | Target::Display
+        | Target::DeviceChanges
+        | Target::Watch
+        | Target::Ipmi => Err(error(Kernel::InvalidArgument)),
         Target::Counter(counter) => counter.write(data, non_blocking).map(|n| n as u64),
         Target::TimerFile(_) | Target::SignalFile(_) | Target::ProcessFile => {
             Err(error(Kernel::InvalidArgument))
@@ -4494,7 +4582,7 @@ fn write_special(
 /// `seek`: moves `file`'s offset `offset` bytes from where `whence` says.
 fn seek(file: &FileObject, offset: i64, whence: Whence) -> Result<u64> {
     match target(file) {
-        Target::Node | Target::Framebuffer => {}
+        Target::Node => {}
         Target::Kmsg => return fs::kmsg::seek(file, offset, whence),
         _ => return Err(error(Kernel::NotSeekable)),
     }
@@ -4536,8 +4624,10 @@ fn stands_for(
     rights: Rights,
     non_blocking: bool,
 ) -> Result<Option<NodeRef>> {
+    // The kernel's own trees hold their devices themselves: a node of
+    // `/devices`, and `/kernel/device_changes`, is what an open of it gets.
     if !matches!(kind, Kind::Pipe | Kind::CharDevice | Kind::BlockDevice | Kind::Socket)
-        || matches!(at.mount.fs.kind(), FsKind::Dev | FsKind::Pipe)
+        || matches!(at.mount.fs.kind(), FsKind::Dev | FsKind::Sys | FsKind::Pipe)
         || pipe::end_of(&at.node).is_some()
         || socket::socket_of(&at.node).is_some()
     {

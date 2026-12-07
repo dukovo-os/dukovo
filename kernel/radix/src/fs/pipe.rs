@@ -378,24 +378,49 @@ impl Pipe {
     }
 
     /// Something changed: the waits look again, and so do its pollers.
-    /// Each read and write calls it, and nobody waits on most: it takes
-    /// the wait table's lock only when someone does.
+    /// Each write calls it, and nobody waits on most: it takes the wait
+    /// table's lock only when someone does.
     fn changed(&self) {
         self.waits.wake_all(self.key());
         // `wake_all` took the full barrier that `Polled::changed` would.
         self.polled.changed_by_rmw();
     }
 
-    /// A read left it empty while some end still writes it: the waits
-    /// look again, and so do its pollers and the watches for writing, for
-    /// the room the read made. No watch for reading can be ready until
-    /// something else changes it: a write, or the last writer's going
-    /// (ADR 0777).
+    /// A read took bytes from it: the waits look again, and so do the
+    /// watches and those of its pollers that ask for writing, for the
+    /// room the read made. A poller that waits to read has nothing to
+    /// find: a read makes no pipe readable, and ends neither side of a
+    /// socket (ADR 0830).
+    fn made_room(&self) {
+        self.waits.wake_all(self.key());
+        // `wake_all` took the full barrier that `Polled::changed` would.
+        self.polled.made_room_by_rmw();
+    }
+
+    /// A read left it empty while some end still writes it: as
+    /// [`Pipe::made_room`], but of the watches only those for writing
+    /// look again. No watch for reading can be ready until something
+    /// else changes it: a write, or the last writer's going (ADR 0777).
     fn emptied(&self) {
         self.waits.wake_all(self.key());
         // `wake_all` took the full barrier that `Polled::emptied_by_rmw`
         // would.
         self.polled.emptied_by_rmw();
+    }
+
+    /// A write put bytes in it: as [`Pipe::changed`]. A socket's writer
+    /// has most often said what it had to and waits for the other end's
+    /// answer, so the thread that this wakes to read may stay on the
+    /// writer's CPU, where it runs as soon as the writer waits
+    /// (`sched::maybe_handing_on`, ADR 0831). A pipe of its own is more
+    /// often one stage of a pipeline feeding the next, which go on side
+    /// by side: its reader is placed as any thread.
+    fn wrote(&self) {
+        if self.own {
+            self.changed();
+        } else {
+            sched::maybe_handing_on(|| self.changed());
+        }
     }
 
     /// What its pollers count themselves in.
@@ -634,7 +659,7 @@ impl Pipe {
                     if emptied {
                         self.emptied();
                     } else {
-                        self.changed();
+                        self.made_room();
                     }
                     return read.map(|read| (read, files)).map_err(super::status);
                 }
@@ -863,7 +888,7 @@ impl Pipe {
                     }
                     self.len.store(buffer.ring.len(), Ordering::Release);
                     drop(buffer);
-                    self.changed();
+                    self.wrote();
                     match wrote {
                         Ok(n) => done += n,
                         Err(err) if done == 0 => return Err(super::status(err)),

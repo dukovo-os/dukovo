@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use crate::process::{self, step};
-use crate::{Ctx, Error, Result, btrfs, kernel, patched, ports, qemu, tla};
+use crate::{Ctx, Error, Result, boot, btrfs, kernel, patched, ports, qemu, tla};
 
 /// mdBook release the handbook is built and tested with.
 pub const MDBOOK_VERSION: &str = "0.4.52";
@@ -164,6 +164,38 @@ fn distro_from_os_release(text: &str) -> Option<Distro> {
     })
 }
 
+/// The version pkg-config gives for the library or the data `module`,
+/// if this machine has its development files.
+fn library_version(module: &str) -> Option<String> {
+    let output = Command::new("pkg-config").args(["--modversion", module]).output().ok()?;
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !version.is_empty()).then_some(version)
+}
+
+/// What windowd's unit tests link and read on this machine, as
+/// pkg-config names each, with its Debian package: the library windowd
+/// draws with, the one it reads keyboard layouts with, and the layouts.
+const WINDOW_TEST_LIBRARIES: &[(&str, &str)] = &[
+    ("pixman-1", "libpixman-1-dev"),
+    ("xkbcommon", "libxkbcommon-dev"),
+    ("xkeyboard-config", "xkb-data"),
+];
+
+/// Those of [`WINDOW_TEST_LIBRARIES`] this machine lacks. Only `ob test
+/// unit` needs them, so a host that builds and boots the image may go
+/// without.
+pub fn window_test_libraries_absent() -> Vec<&'static str> {
+    let absent =
+        WINDOW_TEST_LIBRARIES.iter().filter(|(module, _)| library_version(module).is_none());
+    absent.map(|(module, _)| *module).collect()
+}
+
+/// How to install [`WINDOW_TEST_LIBRARIES`].
+pub fn window_test_libraries_install() -> String {
+    let packages: Vec<&str> = WINDOW_TEST_LIBRARIES.iter().map(|(_, package)| *package).collect();
+    format!("packages {}", packages.join(", "))
+}
+
 fn program_version(program: &str, flag: &str) -> Option<String> {
     let path = process::find_program(program)?;
     let version = Command::new(&path)
@@ -223,6 +255,11 @@ fn aarch64_target(ctx: &Ctx) -> Option<String> {
     dir.is_dir().then(|| kernel::AARCH64_TARGET.to_string())
 }
 
+fn uefi_target(ctx: &Ctx) -> Option<String> {
+    let dir = sysroot(ctx)?.join("lib/rustlib").join(boot::TARGET);
+    dir.is_dir().then(|| boot::TARGET.to_string())
+}
+
 fn requirements() -> Vec<Requirement> {
     vec![
         Requirement {
@@ -250,6 +287,13 @@ fn requirements() -> Vec<Requirement> {
             name: "AArch64 target",
             purpose: "Rust's aarch64-unknown-none library, for checking the HAL stubs",
             found: aarch64_target,
+            packages: Packages { apt: None, dnf: None, pacman: None },
+            fallback: Some("./ob setup".into()),
+        },
+        Requirement {
+            name: "UEFI target",
+            purpose: "Rust's x86_64-unknown-uefi library, for the boot manager and its stub",
+            found: uefi_target,
             packages: Packages { apt: None, dnf: None, pacman: None },
             fallback: Some("./ob setup".into()),
         },
@@ -776,6 +820,17 @@ pub fn doctor(ctx: &Ctx) -> Result<()> {
             absent.join(", ")
         );
     }
+    let absent = window_test_libraries_absent();
+    if absent.is_empty() {
+        println!("  ok       {:<15} pixman, libxkbcommon and xkeyboard-config", "Window tests");
+    } else {
+        println!(
+            "  note     {:<15} {} not installed; only `./ob test unit` needs them ({})",
+            "Window tests",
+            absent.join(", "),
+            window_test_libraries_install()
+        );
+    }
     match program_version(crate::riscv::QEMU, "--version") {
         Some(version) => println!("  ok       {:<15} {version}", "RISC-V QEMU"),
         None => println!(
@@ -804,6 +859,30 @@ pub fn doctor(ctx: &Ctx) -> Result<()> {
     // Linux's restic, and leaves that part out without it; CI's boot jobs
     // install it.
     note_programs("restic", &["restic"], "the restic-backup boot test's last steps", "restic");
+    // The authenticode crate's tests compare its signatures with what these
+    // read and write; off CI they leave the comparison out without them.
+    let secure_boot = ["sbverify", "osslsigncode", "sign-efi-sig-list", "cert-to-efi-sig-list"];
+    note_programs(
+        "Secure Boot tools",
+        &secure_boot,
+        "the authenticode tests' comparisons",
+        "sbsigntool, osslsigncode and efitools",
+    );
+    // The YubiKey helper's tests of Secure Boot's keys make and read real
+    // certificates with it; off CI they leave those out without it.
+    let cryptography = Command::new("python3")
+        .args(["-I", "-c", "import cryptography"])
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if cryptography {
+        println!("  ok       {:<15} cryptography", "Python");
+    } else {
+        println!(
+            "  note     {:<15} cryptography not installed; only the YubiKey helper's tests of \
+             Secure Boot's keys need it (package python3-cryptography)",
+            "Python"
+        );
+    }
     // Only the linux-node boot test runs Node.js on the build machine
     // under strace, to list the Linux calls it makes; CI's boot jobs
     // install it.
@@ -908,7 +987,7 @@ pub fn setup(ctx: &Ctx) -> Result<()> {
     let mut cmd = Command::new("rustup");
     cmd.args(["toolchain", "install", &channel, "--profile", "minimal"])
         .args(["--component", "rustfmt,clippy,rust-src,llvm-tools"])
-        .args(["--target", kernel::AARCH64_TARGET])
+        .args(["--target", &format!("{},{}", kernel::AARCH64_TARGET, boot::TARGET)])
         .current_dir(&ctx.root);
     process::run(ctx, &mut cmd)?;
     step("Checking host tools");

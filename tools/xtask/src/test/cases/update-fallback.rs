@@ -6,9 +6,9 @@
 //! system log service's program a link to nothing, so Spark cannot start
 //! it. A setting is changed after the stage. On the try, the health
 //! check finds the service restarted three times, takes the update's
-//! tries away and restarts the machine; GRUB, told the last start was not
-//! seen through, shows its menu and starts slot A, saying the update
-//! failed. Spark keeps the failed attempt's settings and puts back those
+//! tries away and restarts the machine; the boot manager, told the last
+//! start was not seen through, shows its start-trouble screen and starts
+//! slot A. Spark keeps the failed attempt's settings and puts back those
 //! snapshotted at the stage, before any service starts: the changed
 //! setting is gone from */system/settings*, and kept in
 //! *@snapshots/update/settings-failed*. The health check of the start
@@ -16,7 +16,7 @@
 //! record of why in */system/state/sysupdate/held.json* (UPD-105).
 
 use super::super::*;
-use super::update_stage::{UPDATE_DISKS, power_off, restart, run, stage, started};
+use super::update_stage::{UPDATE_DISKS, power_off, restart, run, stage, start_trouble, started};
 
 pub const CASE: Case = Case {
     name: "update-fallback",
@@ -60,8 +60,9 @@ fn update_fallback(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     ))?;
     vm.expect("spark: asked to restart the machine")?;
 
-    // The menu shows, as the try was not seen through, and starts slot A.
-    vm.expect_grub(&format!("Booting `Dukovo Server {VERSION} (the update to {version} failed)'"))?;
+    // The start-trouble screen shows, as the try was not seen through, and
+    // slot A starts.
+    start_trouble(vm)?;
     vm.expect("spark: the update in slot b fell back: putting the settings from before it back")?;
     vm.expect("spark: the settings from before the update are back")?;
     started(vm, 'a')?;

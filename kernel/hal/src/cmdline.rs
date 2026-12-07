@@ -10,6 +10,15 @@
 //! the first program's arguments ([`CommandLine::init_args`]), as on
 //! Linux. Every flag in [`FLAGS`] is documented in dukovo-boot(7); `ob
 //! docs --check` enforces that.
+//!
+//! Under lockdown ([`crate::lockdown`], ADR 0968) the flags that would
+//! weaken the kernel are ignored, each as its [`Locked`] says: every
+//! accessor passes over them, and `/kernel/cmdline` leaves them out
+//! ([`CommandLine::taken`]), so the programs that read their flags there
+//! do not see them either. The kernel logs each one
+//! ([`CommandLine::refused`]).
+
+use crate::lockdown::{self, Lockdown};
 
 /// One flag the kernel understands.
 #[derive(Clone, Copy, Debug)]
@@ -20,6 +29,24 @@ pub struct Flag {
     pub value: Option<&'static str>,
     /// One-line description.
     pub summary: &'static str,
+    /// Whether lockdown ignores it.
+    pub locked: Locked,
+}
+
+/// What lockdown does with a flag. Every flag says, so a flag cannot be
+/// added without a choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Locked {
+    /// It is taken under lockdown as at any time.
+    Allowed,
+    /// It is ignored under lockdown, in any form: it reads or changes the
+    /// kernel's memory (`kdb`), turns off a protection (`nokaslr`), or is
+    /// for tests and development (`selftest`, `init`).
+    Refused,
+    /// It is ignored under lockdown with one of these values, which turn a
+    /// protection off; a value that leaves the kernel as strong or
+    /// stronger is taken (`mitigations=auto,nosmt`).
+    RefusedValues(&'static [&'static str]),
 }
 
 /// Every flag the kernel understands.
@@ -28,218 +55,291 @@ pub const FLAGS: &[Flag] = &[
         name: "loglevel",
         value: Some("level"),
         summary: "lowest message level shown on the consoles: error, warn, info or debug",
+        locked: Locked::Allowed,
     },
-    Flag { name: "kdb", value: None, summary: "start the kernel debugger on the debug console" },
+    Flag {
+        name: "kdb",
+        value: None,
+        summary: "start the kernel debugger on the debug console",
+        locked: Locked::Refused,
+    },
     Flag {
         name: "dbc",
         value: None,
         summary: "put the console on the first USB controller's Debug Capability, for a debug host",
+        locked: Locked::Allowed,
     },
-    Flag { name: "trace", value: None, summary: "record trace points from the start of boot" },
+    Flag {
+        name: "trace",
+        value: None,
+        summary: "record trace points from the start of boot",
+        locked: Locked::Allowed,
+    },
     Flag {
         name: "panic",
         value: Some("seconds"),
         summary: "restart this many seconds after a panic instead of waiting for a key",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "quiet",
         value: None,
         summary: "show the startup screen in place of the log until the console starts; Esc shows the log",
+        locked: Locked::Allowed,
     },
-    Flag { name: "nosmp", value: None, summary: "start only the boot CPU" },
+    Flag {
+        name: "nosmp",
+        value: None,
+        summary: "start only the boot CPU",
+        locked: Locked::Allowed,
+    },
     Flag {
         name: "mitigations",
         value: Some("mode"),
         summary: "how the kernel closes the processor's speculative-execution flaws: auto, off (only what another flag asks for with on, ibrs or ibpb) or auto,nosmt",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "nosmt",
         value: None,
         summary: "keep the second hardware thread of each core off",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "nospectre_v1",
         value: None,
         summary: "leave out the interrupt entry's fence after its SWAPGS choice",
+        locked: Locked::Refused,
     },
     Flag {
         name: "spectre_v2",
         value: Some("mode"),
         summary: "how programs are kept from steering the kernel's indirect branches: auto, off, on, ibrs or retpoline",
+        locked: Locked::RefusedValues(&["off"]),
     },
-    Flag { name: "nospectre_v2", value: None, summary: "same as spectre_v2=off" },
+    Flag {
+        name: "nospectre_v2",
+        value: None,
+        summary: "same as spectre_v2=off",
+        locked: Locked::Refused,
+    },
     Flag {
         name: "spectre_v2_user",
         value: Some("mode"),
         summary: "whether programs are kept from steering each other's indirect branches: auto, off or on",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "spec_store_bypass_disable",
         value: Some("mode"),
         summary: "whether every load waits for older stores' addresses (SSBD): auto (off), off or on",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "nospec_store_bypass_disable",
         value: None,
         summary: "same as spec_store_bypass_disable=off",
+        locked: Locked::Refused,
     },
     Flag {
         name: "retbleed",
         value: Some("mode"),
         summary: "how returns are kept from being predicted from the branch target buffer: auto, off, ibpb or unret",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "spec_rstack_overflow",
         value: Some("mode"),
         summary: "how AMD's return stack overflow is closed: auto, off, ibpb or safe-ret",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "indirect_target_selection",
         value: Some("mode"),
         summary: "keep Intel's indirect branches and returns out of the lower half of a cache line: on or off",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "pti",
         value: Some("mode"),
         summary: "unmap the kernel from programs' page tables while they run, against Meltdown: auto, off or on",
+        locked: Locked::RefusedValues(&["off"]),
     },
-    Flag { name: "nopti", value: None, summary: "same as pti=off" },
+    Flag { name: "nopti", value: None, summary: "same as pti=off", locked: Locked::Refused },
     Flag {
         name: "tsx",
         value: Some("mode"),
         summary: "whether Intel's transactional memory is on: auto (off where the CPU can turn it off), off or on",
+        locked: Locked::RefusedValues(&["on"]),
     },
     Flag {
         name: "mds",
         value: Some("mode"),
         summary: "clear the CPU's buffers on return to a program, against microarchitectural data sampling: auto or off",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "tsx_async_abort",
         value: Some("mode"),
         summary: "clear the CPU's buffers against TSX asynchronous abort: auto or off",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "mmio_stale_data",
         value: Some("mode"),
         summary: "clear the CPU's buffers against stale data from device memory: auto or off",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "reg_file_data_sampling",
         value: Some("mode"),
         summary: "clear the CPU's register file against register file data sampling: auto or off",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "tsa",
         value: Some("mode"),
         summary: "clear the CPU's buffers against AMD's transient scheduler attacks: auto or off",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "srbds",
         value: Some("mode"),
         summary: "protect the random number instructions against special register buffer data sampling: auto or off",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "gather_data_sampling",
         value: Some("mode"),
         summary: "protect vector gathers against gather data sampling: auto or off",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "nokaslr",
         value: None,
         summary: "keep the kernel, the direct map and the mapping window at fixed addresses",
+        locked: Locked::Refused,
     },
     Flag {
         name: "norandmaps",
         value: None,
         summary: "put programs' stacks, images and anonymous memory in the same places every boot",
+        locked: Locked::Refused,
     },
     Flag {
         name: "nopcid",
         value: None,
         summary: "do not tag TLB entries with process-context identifiers (PCIDs)",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "noinvpcid",
         value: None,
         summary: "do not flush a PCID's TLB entries with INVPCID, even if the CPU has it",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "nox2apic",
         value: None,
         summary: "drive the local APIC in xAPIC mode even if x2APIC is available",
+        locked: Locked::Allowed,
     },
-    Flag { name: "mce", value: Some("off"), summary: "do not turn machine-check reporting on" },
+    Flag {
+        name: "mce",
+        value: Some("off"),
+        summary: "do not turn machine-check reporting on",
+        locked: Locked::Allowed,
+    },
     Flag {
         name: "usb",
         value: Some("off"),
         summary: "leave the USB controllers as the firmware left them",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "ups",
         value: Some("show"),
         summary: "show the UPSes plugged in by USB, but do not shut the machine down when one's \
                   battery is low",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "aml",
         value: Some("off"),
         summary: "run none of the firmware's AML: no uACPI, and the kernel hears the ACPI power \
                   button itself",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "idle",
         value: Some("mode"),
         summary: "how idle CPUs wait: halt keeps them in C1, with HLT; nomwait uses no MWAIT, \
                   so C1 is HLT and deeper states are the firmware's I/O-port ones",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "max_cstate",
         value: Some("count"),
         summary: "the most idle states a CPU uses, C1 first: 1 keeps it in C1",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "pstate",
         value: Some("off"),
         summary: "leave the CPUs' speed to the firmware, though they have Intel's HWP or AMD's CPPC",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "hybrid",
         value: Some("off"),
         summary: "place threads on performance and efficient cores alike, as on a processor whose \
                   cores are all of one kind",
+        locked: Locked::Allowed,
+    },
+    Flag {
+        name: "tick",
+        value: Some("always"),
+        summary: "keep the timer's tick on idle CPUs, which otherwise pause it until they have \
+                  a thread to run",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "epp",
         value: Some("preference"),
         summary: "the energy preference the CPUs are asked for: performance, balance_performance, \
                   balance_power or power",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "iommu",
         value: Some("off"),
         summary: "leave the IOMMU's DMA remapping off, so that every device reaches all memory",
+        locked: Locked::RefusedValues(&["off"]),
     },
     Flag {
         name: "mce-poll",
         value: Some("seconds"),
         summary: "read the CPUs' machine-check banks this often (300 by default)",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "memreserve",
         value: Some("start,length"),
         summary: "keep the kernel off this range of physical memory, such as 0x20000000,4M; \
                   several ranges are separated by ; or given by repeating the flag",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "ip",
         value: Some("address/prefix"),
         summary: "give the first network card this IPv4 address, such as 10.0.2.15/24",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "gateway",
         value: Some("address"),
         summary: "send IPv4 packets for other networks through this router",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "e1000",
@@ -247,27 +347,40 @@ pub const FLAGS: &[Flag] = &[
         summary: "program leaves the Intel e1000 and e1000e network cards that an IOMMU \
                   isolates to a driver program, e1000d; kernel, the default, drives them in \
                   the kernel",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "font",
         value: Some("size"),
-        summary: "framebuffer console font: 8x16, 12x24 or 16x32",
+        summary: "the kernel console's font: 8x16, 12x24 or 16x32",
+        locked: Locked::Allowed,
+    },
+    Flag {
+        name: "virtio-gpu",
+        value: Some("store|shared"),
+        summary: "store gives each picture a virtio graphics card keeps a store of its own, \
+                  in place of the card's text band; shared has the host show the guest's \
+                  own pages where it offers to, for the lab; both with a comma between",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "memtest",
         value: Some("once|fault"),
         summary: "test the free memory once before the first program, and take the pages \
                   with errors out of use; fault plants one error, for the boot tests",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "crashlog",
         value: Some("off"),
         summary: "do not keep the log in memory for the next boot",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "crashdump",
         value: Some("off"),
         summary: "write no crash dump when the kernel panics (ADR 0483)",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "selftest",
@@ -276,39 +389,46 @@ pub const FLAGS: &[Flag] = &[
                   mm-stress, stack-overflow, smep, smap, tlb, msr, copy, caps, fpu, sched-fair, \
                   sched-rt, sched-pi, sched-balance, lockdep, rcu, oom, user, ipc, fuzz, bench, \
                   iommu, net, gpio or i2c",
+        locked: Locked::Refused,
     },
     Flag {
         name: "init-after-selftest",
         value: None,
         summary: "start the first program after the self-test of selftest=, as after a boot without one",
+        locked: Locked::Refused,
     },
     Flag {
         name: "fuzz-seed",
         value: Some("number"),
         summary: "the first seed selftest=fuzz gives its programs, to repeat a run; random by \
                   default",
+        locked: Locked::Refused,
     },
     Flag {
         name: "lockdep",
         value: Some("on|off"),
         summary: "turn the lock-order checker on or off; it is on by default in debug builds only",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "init",
         value: Some("path"),
         summary: "the first program, from the boot archive (/system/commands/spark if not given); \
                   the words after a lone -- are its arguments",
+        locked: Locked::Refused,
     },
     Flag {
         name: "qemu-exit",
         value: None,
         summary: "leave QEMU through isa-debug-exit when boot finishes or the kernel panics",
+        locked: Locked::Refused,
     },
     Flag {
         name: "console-sign-in",
         value: Some("off"),
         summary: "for consoled, not the kernel: root's shell on each console with no sign-in, \
                   as the boot tests run it",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "console",
@@ -316,18 +436,21 @@ pub const FLAGS: &[Flag] = &[
         summary: "run serial port ttySn at Linux's console options, such as 57600n8 (115200n8 when \
                   none are given), from boot, and give it a sign-in through serial-console; the \
                   last is the primary console. May be given for several ports",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "serial-log",
         value: Some("ports"),
         summary: "the serial ports that carry the kernel log, kdb and a panic report: all (the \
                   default), none, or names such as ttyS0,ttyS4",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "spcr",
         value: Some("off"),
         summary: "do not make the serial port the firmware's console redirection names (ACPI \
                   SPCR) a console, as the kernel does when no console= is given",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "serial-console",
@@ -335,12 +458,14 @@ pub const FLAGS: &[Flag] = &[
         summary: "for serial-console, not the kernel: every serial port offers the installer, \
                   which runs on the first where Enter is pressed, as the install stick's serial \
                   console entry starts it",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "netlog",
         value: Some("host:port"),
         summary: "for netlog, not the kernel: send the log over UDP to this host as it is \
                   written, to port 6666 if no port is given",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "startup-trouble",
@@ -348,18 +473,29 @@ pub const FLAGS: &[Flag] = &[
         summary: "for login and authd, not the kernel: the consoles' sign-in offers the \
                   startup-trouble menu, which resets an administrator's password; the boot \
                   menu's startup-trouble entry sets it",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "essentials",
         value: None,
         summary: "for Spark, not the kernel: only the system's own services start, none an app \
                   or an administrator added; the boot menu's Troubleshooting sets it",
+        locked: Locked::Allowed,
+    },
+    Flag {
+        name: "no-desktop",
+        value: None,
+        summary: "for desktop, not the kernel: no desktop starts at a sign-in, which leaves a \
+                  person at their console's prompt, where `desktop` starts it by hand; the boot \
+                  menu's Troubleshooting sets it",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "firmware-from",
         value: Some("slot"),
         summary: "for the health check, not the kernel: the boot menu's Troubleshooting started \
                   this slot with the CPU microcode of the other slot's firmware set",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "root",
@@ -367,18 +503,35 @@ pub const FLAGS: &[Flag] = &[
         summary: "for Spark, not the kernel: the Btrfs UUID of the Dukovo root to run the system \
                   from, which an installed system's boot menu gives; Spark mounts no other \
                   disk's root",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "slot",
         value: Some("a|b"),
         summary: "for Spark, not the kernel: the system slot GRUB started, which Spark mounts on \
                   /system; slot A without it",
+        locked: Locked::Allowed,
+    },
+    Flag {
+        name: "loader",
+        value: Some("name"),
+        summary: "for Spark, not the kernel: the boot loader that started the system: `dukovo` for \
+                  Dukovo's boot manager",
+        locked: Locked::Allowed,
+    },
+    Flag {
+        name: "image",
+        value: Some("version"),
+        summary: "for Spark, not the kernel: the version of the startup image the system started \
+                  from",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "fallback",
         value: Some("slot"),
         summary: "for Spark, not the kernel: the update in this slot failed, so the version \
                   before started; Spark puts the settings from before the update back",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "trial",
@@ -386,12 +539,14 @@ pub const FLAGS: &[Flag] = &[
         summary: "for Spark and the health check, not the kernel: the boot menu started this try \
                   of changes bisect, once, in place of the usual start; Spark leaves out the \
                   services the try lists",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "test-hang",
         value: None,
         summary: "for Spark, not the kernel: Spark stops responding at every start, as an update \
                   that hangs does, for the update-hang boot test",
+        locked: Locked::Refused,
     },
     Flag {
         name: "live",
@@ -399,12 +554,14 @@ pub const FLAGS: &[Flag] = &[
         summary: "for Spark, not the kernel: the live system, as the install stick's boot menu \
                   starts it: /system stays the boot archive, no disk is the root, and no disk is \
                   mounted but the stick's DUKOVO_LIVE, read-only",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "install",
         value: None,
         summary: "for consoled, not the kernel: tty1 runs the installer's screens, as the install \
                   stick's Install Dukovo entry starts them, and root's shell once they end",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "rescue",
@@ -412,6 +569,7 @@ pub const FLAGS: &[Flag] = &[
         summary: "for Spark, consoled and dukovo-rescue, not the kernel: with live, this is \
                   Rescue, for the Dukovo root of this Btrfs UUID: only the consoles, the log and \
                   the reader start, and the consoles run dukovo-rescue",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "speech",
@@ -419,11 +577,13 @@ pub const FLAGS: &[Flag] = &[
         summary: "for readerd, not the kernel: the screen reader speaks from the first screen, \
                   whatever reader.toml says, as the install stick's Install with speech entry \
                   starts it",
+        locked: Locked::Allowed,
     },
     Flag {
         name: "reader-log",
         value: None,
         summary: "for readerd, not the kernel: log what the screen reader says, for the boot tests",
+        locked: Locked::Allowed,
     },
 ];
 
@@ -521,16 +681,23 @@ pub fn parse_memreserve(
     Ok(value.split(';').filter_map(|item| memreserve_range(item).ok()))
 }
 
-/// A parsed view of the command line.
+/// A parsed view of the command line, under the kernel's lockdown as it
+/// was when the view was made.
 #[derive(Clone, Copy, Debug)]
 pub struct CommandLine<'a> {
     text: &'a str,
+    lockdown: Lockdown,
 }
 
 impl<'a> CommandLine<'a> {
-    /// Wraps the raw command line.
+    /// Wraps the raw command line, under the kernel's lockdown now.
     pub fn new(text: &'a str) -> Self {
-        Self { text }
+        Self::under(text, lockdown::lockdown())
+    }
+
+    /// Wraps the raw command line, under `lockdown`.
+    pub fn under(text: &'a str, lockdown: Lockdown) -> Self {
+        Self { text, lockdown }
     }
 
     /// The raw text.
@@ -538,13 +705,28 @@ impl<'a> CommandLine<'a> {
         self.text
     }
 
-    /// Every flag as (name, value): the words up to a lone `--`.
+    /// Every flag as (name, value): the words up to a lone `--`, but for
+    /// those lockdown refuses.
     pub fn flags(&self) -> impl Iterator<Item = (&'a str, Option<&'a str>)> + 'a {
-        self.text.split_ascii_whitespace().take_while(|&word| word != "--").map(|flag| {
-            match flag.split_once('=') {
-                Some((name, value)) => (name, Some(value)),
-                None => (flag, None),
-            }
+        let lockdown = self.lockdown;
+        words(self.text).filter(move |&word| !refuses(lockdown, word)).map(split)
+    }
+
+    /// The flags lockdown refused, as they were written, for the log.
+    pub fn refused(&self) -> impl Iterator<Item = &'a str> + 'a {
+        let lockdown = self.lockdown;
+        words(self.text).filter(move |&word| refuses(lockdown, word))
+    }
+
+    /// The words the kernel took, for `/kernel/cmdline`: every word but the
+    /// flags lockdown refused, and a lone `--` and the words after it as
+    /// they are.
+    pub fn taken(&self) -> impl Iterator<Item = &'a str> + 'a {
+        let lockdown = self.lockdown;
+        let mut arguments = false;
+        self.text.split_ascii_whitespace().filter(move |&word| {
+            arguments |= word == "--";
+            arguments || !refuses(lockdown, word)
         })
     }
 
@@ -619,6 +801,33 @@ impl<'a> CommandLine<'a> {
     }
 }
 
+/// The words before a lone `--`.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split_ascii_whitespace().take_while(|&word| word != "--")
+}
+
+/// A flag's name and its value, if it has one.
+fn split(flag: &str) -> (&str, Option<&str>) {
+    match flag.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (flag, None),
+    }
+}
+
+/// Whether `lockdown` refuses the flag `word`. A flag the kernel does not
+/// know is not refused: it is reported as unknown.
+fn refuses(lockdown: Lockdown, word: &str) -> bool {
+    if lockdown == Lockdown::Off {
+        return false;
+    }
+    let (name, value) = split(word);
+    FLAGS.iter().find(|flag| flag.name == name).is_some_and(|flag| match flag.locked {
+        Locked::Allowed => false,
+        Locked::Refused => true,
+        Locked::RefusedValues(values) => value.is_some_and(|value| values.contains(&value)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,6 +870,113 @@ mod tests {
             let known = radix_cpuflaws::FLAGS.iter().any(|&(name, _)| name == flag.name);
             assert!(known, "{} is not in the cpuflaws list", flag.name);
         }
+    }
+
+    /// The flags lockdown refuses, and with which values: dukovo-boot(7)
+    /// and ADR 0968 give the reasons.
+    const REFUSED: [(&str, Option<&str>); 30] = [
+        ("kdb", None),
+        ("nokaslr", None),
+        ("norandmaps", None),
+        ("iommu", Some("off")),
+        ("mitigations", Some("off")),
+        ("nospectre_v1", None),
+        ("spectre_v2", Some("off")),
+        ("nospectre_v2", None),
+        ("spectre_v2_user", Some("off")),
+        ("spec_store_bypass_disable", Some("off")),
+        ("nospec_store_bypass_disable", None),
+        ("retbleed", Some("off")),
+        ("spec_rstack_overflow", Some("off")),
+        ("indirect_target_selection", Some("off")),
+        ("pti", Some("off")),
+        ("nopti", None),
+        ("tsx", Some("on")),
+        ("mds", Some("off")),
+        ("tsx_async_abort", Some("off")),
+        ("mmio_stale_data", Some("off")),
+        ("reg_file_data_sampling", Some("off")),
+        ("tsa", Some("off")),
+        ("srbds", Some("off")),
+        ("gather_data_sampling", Some("off")),
+        ("selftest", None),
+        ("init-after-selftest", None),
+        ("fuzz-seed", None),
+        ("qemu-exit", None),
+        ("test-hang", None),
+        ("init", None),
+    ];
+
+    #[test]
+    fn every_flag_is_refused_under_lockdown_as_the_table_says() {
+        for flag in FLAGS {
+            let table =
+                REFUSED.iter().find(|&&(name, _)| name == flag.name).map(|&(_, value)| value);
+            match (flag.locked, table) {
+                (Locked::Allowed, None) | (Locked::Refused, Some(None)) => {}
+                (Locked::RefusedValues(values), Some(Some(value))) if values == [value] => {}
+                (locked, table) => panic!("{}: {locked:?}, the table says {table:?}", flag.name),
+            }
+        }
+        for (name, _) in REFUSED {
+            assert!(FLAGS.iter().any(|flag| flag.name == name), "{name} is not in FLAGS");
+        }
+    }
+
+    #[test]
+    fn lockdown_refuses_every_cpu_flaw_flag_that_turns_a_protection_off() {
+        for &(name, values) in radix_cpuflaws::FLAGS {
+            let flag = FLAGS.iter().find(|flag| flag.name == name).unwrap();
+            let weakening: &[&str] = match name {
+                // Both keep the kernel as strong or stronger.
+                "nosmt" => &[],
+                "tsx" => &["on"],
+                _ if values.is_empty() => {
+                    assert_eq!(flag.locked, Locked::Refused, "{name}");
+                    continue;
+                }
+                _ => &["off"],
+            };
+            for value in values {
+                let word = format!("{name}={value}");
+                let line = CommandLine::under(&word, Lockdown::Integrity);
+                assert_eq!(line.refused().count() == 1, weakening.contains(value), "{word}");
+            }
+            if weakening.is_empty() {
+                assert_eq!(flag.locked, Locked::Allowed, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn lockdown_ignores_the_flags_that_weaken_the_kernel() {
+        let text = "kdb nokaslr iommu=off mitigations=auto,nosmt tsx=off tsx=on loglevel=debug \
+                    selftest=mm-stress dbc -- kdb init=/x";
+        let line = CommandLine::under(text, Lockdown::Integrity);
+        assert!(!line.has("kdb") && !line.has("nokaslr") && line.has("dbc"));
+        assert_eq!(line.value("iommu"), None);
+        assert_eq!(line.value("selftest"), None);
+        assert_eq!(line.value("mitigations"), Some("auto,nosmt"));
+        // The stronger value given first is taken, the weaker one after it
+        // is not.
+        assert_eq!(line.value("tsx"), Some("off"));
+        assert_eq!(
+            line.refused().collect::<Vec<_>>(),
+            ["kdb", "nokaslr", "iommu=off", "tsx=on", "selftest=mm-stress"]
+        );
+        assert_eq!(line.unknown().count(), 0);
+        // The first program's words are its own.
+        assert_eq!(line.init_args().collect::<Vec<_>>(), ["kdb", "init=/x"]);
+        assert_eq!(
+            line.taken().collect::<Vec<_>>(),
+            ["mitigations=auto,nosmt", "tsx=off", "loglevel=debug", "dbc", "--", "kdb", "init=/x"]
+        );
+
+        let open = CommandLine::under(text, Lockdown::Off);
+        assert!(open.has("kdb") && open.has("nokaslr"));
+        assert_eq!(open.value("tsx"), Some("on"));
+        assert_eq!(open.refused().count(), 0);
+        assert!(open.taken().eq(text.split_ascii_whitespace()));
     }
 
     #[test]
@@ -804,6 +1120,14 @@ mod tests {
     fn the_flags_ob_test_gives_are_known() {
         let line = CommandLine::new("selftest=crash-reboot init-after-selftest panic=0 qemu-exit");
         assert_eq!(line.unknown().count(), 0, "{:?}", line.unknown().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_boot_managers_words_are_known() {
+        let line = CommandLine::new("root=UUID=x slot=a loader=dukovo image=1.2.0 panic=10 quiet");
+        assert_eq!(line.unknown().collect::<Vec<_>>(), Vec::<&str>::new());
+        assert_eq!(line.value("loader"), Some("dukovo"));
+        assert_eq!(line.value("image"), Some("1.2.0"));
     }
 
     #[test]

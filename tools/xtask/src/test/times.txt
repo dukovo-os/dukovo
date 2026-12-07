@@ -32,6 +32,7 @@ admin-commands 145
 admin-hardware 143
 admin-journal 134
 admin-logs 77
+admin-mcp 100
 admin-move 190
 admin-reports 89
 admin-security 392
@@ -42,8 +43,8 @@ admin-trials 266
 admin-updates 325
 admin-websites 430
 aer 112
-ansible 121
 aml-off 30
+ansible 121
 audio-cd 60
 audio-usb 66
 audio-virtio 64
@@ -248,6 +249,7 @@ serial-firmware 75
 service-bundle 96
 service-update 147
 services 23
+services-at-rest 80
 signin 115
 smap 11
 smb 21

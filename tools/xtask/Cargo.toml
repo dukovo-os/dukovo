@@ -22,6 +22,10 @@ radix-bootfs = { path = "../../kernel/lib/bootfs", features = ["write"] }
 radix-cpuflaws = { path = "../../kernel/lib/cpuflaws" }
 radix-elf = { path = "../../kernel/lib/elf" }
 radix-fbcon = { path = "../../kernel/lib/fbcon" }
+# The boot screens' look (ADR 0964): `ob` draws the kernel's marks into its
+# masks, the boot menu's letters into the boot manager's, and the boot
+# tests' reference pictures with it.
+radix-look = { path = "../../kernel/lib/look", features = ["make"] }
 radix-hal = { path = "../../kernel/hal" }
 radix-kdb = { path = "../../kernel/lib/kdb" }
 radix-ksyms = { path = "../../kernel/lib/ksyms" }
@@ -51,15 +55,38 @@ dkv = { path = "../../userspace/programs/dkv" }
 # WAV files and the tones' detection, for the audio boot tests' check of
 # what the guest played (ADR 0320).
 audio = { path = "../../userspace/programs/audio" }
+# The pictures the display boot tests' program draws and the lines it
+# says, so that the host makes the same pictures and reads the lines
+# (ADR 0700).
+display-pattern = { path = "../../userspace/programs/display-pattern" }
+# The frame windowd draws around a window, so that the desktop's boot
+# tests compare the screen with it pixel for pixel (ADR 0719).
+window-frame = { path = "../../userspace/programs/window-frame" }
+# The boot programs signed with the test key for Secure Boot (ADR 0966).
+authenticode = { path = "../../userspace/programs/authenticode" }
+# The boot menu's look and plan, so that the boot test draws the screen it
+# expects with the program's own code, and the menu's letters' file.
+boot-manager = { path = "../../boot/manager", features = ["make"] }
 # The slot state on an installed system's EFI system partition and what
 # a slot says of itself, written as dukovo-install(8) and sysupdate(8)
 # write them (ADRs 0451 and 0452).
 slots = { path = "../../userspace/programs/slots" }
+# The startup images' sections and the SHA-256 that names each file in
+# them (ADR 0961), and the assembler of Rescue's boot archive, whose hash
+# the release's `startup/live.efi` names (ADR 0961).
+startup-image = { path = "../../boot/startup-image" }
+system-release = { path = "../../userspace/programs/system-release" }
 # The interface compiler, for the man(2) pages and C headers of abi/*.ridl.
 ridlc = { path = "../ridlc" }
 # Markdown for the support center's pages, from the handbook, the design
 # notes and the decision records (ADR 0419).
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+# The boot screens' mark, drawn from image/boot/mark.svg as
+# window-pointers draws its drawings (ADR 0964); and the boot menu's
+# letters, drawn from the noto-sans port's fonts as window-frame draws
+# them.
+resvg = { version = "0.50.0", default-features = false }
+swash = "0.2.10"
 rustc-demangle = "0.1"
 # SHA-256, for the restic-backup boot test's S3 server, which checks AWS's
 # signatures (ADR 0465).
@@ -67,6 +94,10 @@ sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
+
+[dev-dependencies]
+# The tiny stub the tests sign.
+startup-image = { path = "../../boot/startup-image", features = ["test-stub"] }
 
 [lints]
 workspace = true

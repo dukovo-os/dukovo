@@ -80,12 +80,14 @@ const NOTHING: &[&str] = &[
     "tools/xtask/src/test/covers.txt",
 ];
 
-/// What every boot stands on: the kernel, the system call interface, the
-/// C library and the Rust runtime, Spark and the system's defaults, the
-/// test harness and the image it boots, the toolchain, and CI. A change
-/// here runs the [`SAMPLE`] as well as the tests that name the path.
+/// What every boot stands on: the kernel and the boot programs that
+/// start it, the system call interface, the C library and the Rust
+/// runtime, Spark and the system's defaults, the test harness and the
+/// image it boots, the toolchain, and CI. A change here runs the
+/// [`SAMPLE`] as well as the tests that name the path.
 const CORE: &[&str] = &[
     "kernel/",
+    "boot/",
     "abi/",
     "tools/ridlc/",
     "ports/mlibc/",

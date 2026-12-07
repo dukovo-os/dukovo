@@ -48,10 +48,14 @@ two parts:
 
 | Part | Virtual address | Physical address | Contents |
 | --- | --- | --- | --- |
-| Boot | 1 MiB, identity | 1 MiB | Multiboot2 header, 32-bit trampoline, boot page tables |
+| Boot | 16 MiB, identity | 16 MiB | Multiboot2 header, 32-bit trampoline, boot page tables |
 | Kernel | `0xFFFFFFFF80000000` + physical | after the boot part | text, rodata, `.ksyms`, `.krelocs`, data, bss, boot stack |
 
-GRUB loads each segment at its physical address. The kernel part is linked
+The boot loader (GRUB under a BIOS, the startup image's stub under UEFI)
+loads each segment at its physical address. The image starts at 16 MiB,
+not 1 MiB: firmware keeps memory of its own lower down (OVMF's ACPI NVS at
+8 MiB, the ISA hole some BIOSes leave at 15 MiB), which the stub will not
+load over, and 16 MiB is where Linux loads on x86-64 for the same reason. The kernel part is linked
 in the top 2 GiB so it can use the `kernel` code model (32-bit signed
 absolute addresses). Sections are page-aligned so the kernel can map them
 with different permissions; `__kernel_*` symbols mark their bounds.
@@ -61,7 +65,7 @@ until Phase 4, when the debug kernel's table grew past it). After
 linking, `ob build` writes the symbol table into it in place (format in
 `radix-debug(7)`), so backtraces need no debug information and no address
 in the image moves. Only symbols within 4 GiB of the section are kept,
-which leaves out the boot code at 1 MiB.
+which leaves out the boot code at 16 MiB.
 
 `.krelocs` is a 128 KiB read-only section of zeros that `ob build` fills
 the same way with the kernel's relocation table: every location that
@@ -77,7 +81,10 @@ through it. `compiler_builtins` gives the kernel `memcpy` with the rest
 of its memory functions, but on x86-64 the kernel's own takes its place:
 a copy of fewer than 512 bytes goes by general-purpose registers rather
 than by `rep movs`, which takes some 30 cycles to start on CPUs without
-fast short REP MOVSB (`copy.rs`, ADR 0775).
+fast short REP MOVSB (`copy.rs`, ADR 0775). Beside it is a copy for
+memory mapped write-combining, such as the firmware's framebuffer,
+which stores every byte once and in order: such memory takes a store
+that goes back, and the end of a `rep movs`, with a wait (ADR 0718).
 
 ## The trampoline
 

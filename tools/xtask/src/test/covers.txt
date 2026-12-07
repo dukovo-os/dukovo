@@ -89,6 +89,13 @@ admin-logs userspace/programs/systools/src/authd/ userspace/programs/accounts/ u
 admin-logs userspace/programs/systools/src/log.rs userspace/programs/systools/src/logd.rs userspace/programs/systools/src/logger.rs
 admin-logs userspace/defaults/admin.toml userspace/defaults/log userspace/defaults/spark/services/admind.toml
 admin-logs userspace/programs/nukesh/ tools/xtask/src/test/console_client.rs tools/xtask/src/test/websocket_client.py ports/netcat/
+admin-mcp userspace/programs/systools/src/admind.rs userspace/programs/systools/src/admind/ userspace/programs/systools/src/authd.rs
+admin-mcp userspace/programs/systools/src/authd/ userspace/programs/accounts/ userspace/programs/systools/src/admin.rs
+admin-mcp userspace/programs/systools/src/admin_mcp.rs userspace/programs/systools/src/admin_mcp/ userspace/programs/systools/src/elevate.rs
+admin-mcp userspace/programs/systools/src/service.rs userspace/programs/systools/src/log.rs userspace/programs/systools/src/logd.rs
+admin-mcp userspace/programs/spark-api/ userspace/spark/src/supervisor/ userspace/defaults/admin.toml
+admin-mcp userspace/defaults/spark/services/admind.toml userspace/defaults/spark/services/authd.toml userspace/defaults/spark/services/diskhealth.toml
+admin-mcp tools/xtask/src/test/console_client.rs tools/xtask/src/test/cases/admin-backups.rs ports/netcat/
 admin-move userspace/programs/systools/src/admind.rs userspace/programs/systools/src/admind/ userspace/programs/systools/src/authd.rs
 admin-move userspace/programs/systools/src/authd/ userspace/programs/accounts/ userspace/admin/
 admin-move userspace/programs/systools/src/backup.rs userspace/programs/systools/src/backup/ userspace/programs/systools/src/backup_errors.rs
@@ -122,6 +129,8 @@ admin-hardware userspace/programs/systools/src/lsusb.rs userspace/programs/systo
 admin-hardware kernel/radix/src/fs/sysfs/net.rs userspace/defaults/spark/services/metricsd.toml userspace/defaults/spark/services/diskhealth.toml
 admin-hardware userspace/defaults/admin.toml userspace/defaults/spark/services/admind.toml userspace/defaults/spark/services/authd.toml
 admin-hardware tools/xtask/src/test/console_client.rs ports/netcat/
+admin-hardware kernel/radix/src/display/report.rs kernel/lib/display/src/layer/report.rs
+admin-hardware kernel/lib/input/src/report.rs
 admin-server userspace/programs/systools/src/admind.rs userspace/programs/systools/src/admind/ userspace/programs/systools/src/authd.rs
 admin-server userspace/programs/systools/src/authd/ userspace/programs/accounts/ userspace/admin/
 admin-server userspace/programs/systools/src/hardware.rs userspace/programs/systools/src/hardware/ userspace/programs/systools/src/admin_about.rs
@@ -207,6 +216,7 @@ audio-hda-ich9 userspace/programs/audio/ userspace/programs/systools/src/sound.r
 audio-usb kernel/drivers/usb/src/audio/ kernel/drivers/xhci/ kernel/lib/audio/ kernel/radix/src/audio/
 audio-usb kernel/radix/src/usb/ userspace/programs/audio/ userspace/programs/systools/src/sound.rs
 audio-usb tools/xtask/src/test/cases/audio-virtio.rs
+audio-usb kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs
 audio-virtio kernel/drivers/virtio/ kernel/lib/audio/ kernel/radix/src/audio/
 audio-virtio userspace/programs/audio/ userspace/programs/systools/src/sound.rs
 backup kernel/fs/btrfs/ kernel/fs/exfat/ ports/openssh/ ports/uutils-coreutils/
@@ -236,8 +246,31 @@ blocking userspace/posix/blockingtest.c userspace/programs/accounts/ userspace/p
 blocking userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 blocking userspace/programs/systools/src/firewall.rs userspace/programs/systools/src/netd.rs
 blocking userspace/spark/tests/services/blocking/
+boot-manager-fallback boot/manager/ boot/stub/ boot/startup-image/
+boot-manager-fallback userspace/programs/systools/src/sysupdate/esp_slot.rs
+boot-manager-memory boot/manager/ boot/stub/ boot/startup-image/
+boot-manager-menu boot/manager/ boot/stub/ boot/startup-image/
+boot-manager-menu tools/xtask/src/boot.rs tools/xtask/src/image/uefi.rs boot/efiapi/
+boot-manager-move boot/manager/ boot/stub/ boot/startup-image/
+boot-manager-move userspace/programs/systools/src/boot_setup.rs userspace/programs/systools/src/sysupdate/keep_boot.rs
+boot-manager-move userspace/programs/systools/src/rgrub.rs
+boot-manager-move-refused boot/manager/ boot/stub/ boot/startup-image/
+boot-manager-move-refused userspace/programs/systools/src/boot_setup.rs userspace/programs/systools/src/sysupdate/keep_boot.rs
+boot-manager-serial-amt boot/manager/ boot/stub/ boot/startup-image/
+boot-manager-speech boot/manager/ boot/stub/ boot/startup-image/ boot/efiapi/ boot/speech/
+boot-manager-speech kernel/drivers/hda/ tools/xtask/src/boot.rs tools/xtask/src/speech.rs
+boot-manager-speech tools/xtask/src/image/uefi.rs
+boot-manager-speech-kept boot/manager/ boot/stub/ boot/startup-image/ boot/efiapi/ boot/speech/
+boot-manager-speech-kept kernel/drivers/hda/ tools/xtask/src/boot.rs tools/xtask/src/speech.rs
+boot-manager-speech-kept tools/xtask/src/image/uefi.rs userspace/programs/systools/src/boot_setup.rs
+boot-manager-speech-stick boot/manager/ boot/stub/ boot/startup-image/ boot/efiapi/ boot/speech/
+boot-manager-speech-stick kernel/drivers/hda/ tools/xtask/src/boot.rs tools/xtask/src/speech.rs
+boot-manager-speech-stick tools/xtask/src/image/uefi.rs userspace/programs/installer/
+boot-manager-speech-stick userspace/programs/consoled/ userspace/programs/systools/src/reader.rs
+boot-manager-speech-stick ports/espeak-ng/
 braille kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ kernel/radix/src/fs/sysfs/usb.rs ports/brltty/
-braille userspace/defaults/spark/services/brailled.toml userspace/programs/consoled/ userspace/programs/systools/src/braille.rs
+braille userspace/defaults/spark/services/brailled.toml userspace/programs/consoled/ userspace/programs/systools/src/braille.rs userspace/programs/reading/
+braille kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs
 btrfs kernel/fs/block/ kernel/fs/btrfs/ userspace/programs/systools/src/btrfs.rs
 btrfs userspace/programs/systools/src/nvme.rs userspace/programs/systools/src/subvolume.rs
 btrfs userspace/storage/
@@ -306,6 +339,7 @@ caps kernel/cap/
 card-reader kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/
 card-reader userspace/programs/systools/src/eject.rs userspace/programs/systools/src/mkfs.rs
 card-reader userspace/programs/systools/src/volumed.rs
+card-reader kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs
 catalog-bundles ports/bat/ ports/ripgrep/ tools/xtask/src/bundles.rs tools/xtask/src/catalog.rs
 catalog-bundles userspace/programs/catalog-repo/ userspace/programs/dkv/
 catalog-bundles userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
@@ -340,7 +374,9 @@ cloud-metadata userspace/programs/systools/src/cloud.rs userspace/programs/systo
 cloud-metadata userspace/defaults/spark/services/cloud-setup.toml
 console-access kernel/lib/fbcon/ tools/xtask/src/screen.rs userspace/defaults/console/
 console-access userspace/programs/consoled/ userspace/programs/systools/src/reader.rs
-consoles kernel/lib/fbcon/ kernel/lib/hid/ kernel/lib/input/ kernel/lib/tty/
+console-screens kernel/lib/display/ kernel/radix/src/display/ kernel/drivers/virtio/ userspace/programs/display/
+console-screens userspace/programs/consoled/ kernel/lib/fbcon/ tools/xtask/src/test/screens.rs tools/xtask/src/test/viewer.rs tools/xtask/src/screen.rs
+consoles kernel/lib/fbcon/ kernel/lib/hid/ kernel/lib/input/ kernel/radix/src/input/ kernel/lib/tty/
 consoles tools/xtask/src/screen.rs tools/xtask/src/vt.rs userspace/defaults/console/
 consoles userspace/defaults/keyboard/ userspace/defaults/nukesh/ userspace/defaults/spark/services/
 consoles userspace/programs/consoled/ userspace/programs/keymap/ userspace/programs/nukesh/
@@ -439,6 +475,109 @@ crontab userspace/programs/systools/src/at/ userspace/programs/systools/src/time
 crontab userspace/programs/systools/src/timerd/ userspace/programs/systools/src/jobs.rs
 crontab userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 crontab userspace/defaults/spark/services/timerd.toml
+desktop-apps userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-apps userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-apps kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+desktop-apps kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
+desktop-apps tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-apps userspace/programs/manifest/ userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
+desktop-apps userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
+desktop-apps userspace/programs/accounts/ userspace/programs/systools/src/signin.rs
+desktop-braille userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/terminal/ ports/jetbrains-mono/
+desktop-braille userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/consoled/ userspace/programs/window-protocols/
+desktop-braille userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-braille kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+desktop-braille kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ userspace/programs/window-frame/
+desktop-braille tools/xtask/src/test/cases/desktop-terminal.rs tools/xtask/src/test/cases/desktop-windows.rs tools/xtask/src/screen.rs
+desktop-braille tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/nukesh/ userspace/programs/systools/src/logger.rs
+desktop-braille kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ ports/brltty/ userspace/defaults/spark/services/brailled.toml
+desktop-braille userspace/programs/systools/src/braille.rs tools/xtask/src/test/cases/braille.rs
+desktop-firmware userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-firmware userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-firmware kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
+desktop-firmware ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-games userspace/programs/game-kit/ userspace/programs/meander/ userspace/programs/rubble/ ports/meander/ ports/rubble/
+desktop-games userspace/programs/windowd/ userspace/programs/consoled/ userspace/programs/window-protocols/ userspace/programs/window-frame/
+desktop-games userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/ userspace/programs/sysapi/
+desktop-games kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+desktop-games kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
+desktop-games tools/xtask/src/test/cases/desktop-terminal.rs tools/xtask/src/test/cases/desktop-windows.rs tools/xtask/src/screen.rs
+desktop-games tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/nukesh/
+desktop-games userspace/programs/desktop-reader/ userspace/programs/reading/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
+desktop-games userspace/programs/audio/ userspace/programs/systools/src/reader.rs userspace/programs/systools/src/signals.rs
+desktop-games userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
+desktop-keys userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-keys userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-keys kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
+desktop-keys kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
+desktop-keys tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-keys userspace/programs/systools/src/signals.rs
+desktop-keys userspace/programs/aids/ userspace/programs/systools/src/notifyd.rs
+desktop-looks userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-looks userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-looks kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
+desktop-looks kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
+desktop-looks tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-looks userspace/programs/systools/src/signals.rs
+desktop-more-games userspace/programs/game-kit/ userspace/programs/zappers/ userspace/programs/mosaic/ userspace/programs/suits/ ports/zappers/ ports/mosaic/ ports/suits/
+desktop-more-games userspace/programs/windowd/ userspace/programs/consoled/ userspace/programs/window-protocols/ userspace/programs/window-frame/
+desktop-more-games userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-more-games kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+desktop-more-games kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
+desktop-more-games tools/xtask/src/test/cases/desktop-games.rs tools/xtask/src/screen.rs
+desktop-more-games tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/nukesh/
+desktop-more-games userspace/programs/desktop-reader/ userspace/programs/reading/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
+desktop-more-games userspace/programs/audio/ userspace/programs/systools/src/reader.rs userspace/programs/systools/src/signals.rs
+desktop-more-games userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
+desktop-reader userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/terminal/ ports/jetbrains-mono/
+desktop-reader userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/consoled/ userspace/programs/window-protocols/
+desktop-reader userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-reader kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+desktop-reader kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ userspace/programs/window-frame/
+desktop-reader tools/xtask/src/test/cases/desktop-terminal.rs tools/xtask/src/test/cases/desktop-windows.rs tools/xtask/src/screen.rs
+desktop-reader tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/nukesh/ userspace/programs/systools/src/logger.rs
+desktop-reader kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml userspace/programs/audio/
+desktop-reader userspace/programs/systools/src/reader.rs userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/notifyd.rs
+desktop-screens userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-screens userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-screens kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
+desktop-screens kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
+desktop-screens tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-screens userspace/programs/systools/src/signals.rs
+desktop-seeing userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-seeing userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-seeing kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
+desktop-seeing kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
+desktop-seeing tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-seeing userspace/programs/systools/src/signals.rs
+desktop-session userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-session userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-session kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+desktop-session kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
+desktop-session tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-session userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
+desktop-session userspace/programs/accounts/ userspace/programs/systools/src/signin.rs userspace/programs/systools/src/notifyd.rs
+desktop-session userspace/programs/systools/src/signals.rs userspace/programs/nukesh/
+desktop-terminal userspace/programs/terminal/ ports/terminal/ ports/jetbrains-mono/ userspace/programs/windowd/ userspace/programs/consoled/
+desktop-terminal userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-terminal kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
+desktop-terminal kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
+desktop-terminal tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/ userspace/programs/sysapi/
+desktop-terminal kernel/lib/tty/ kernel/radix/src/fs/tty.rs userspace/programs/nukesh/ userspace/programs/systools/src/logger.rs
+desktop-terminal tools/xtask/src/bundles.rs tools/xtask/src/ports.rs tools/xtask/src/licenses.rs userspace/programs/dkv/ userspace/programs/manifest/
+desktop-terminal userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
+desktop-terminal userspace/programs/systools/src/signals.rs
+desktop-window userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-window userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-window kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
+desktop-window kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
+desktop-window tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-windows userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-windows userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-windows kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
+desktop-windows kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
+desktop-windows tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-windows userspace/programs/systools/src/signals.rs
 dhcp kernel/net/ userspace/posix/dhcp.c userspace/programs/systools/src/dhcp.rs
 dhcp userspace/programs/systools/src/dhcp6.rs userspace/programs/systools/src/ip.rs
 dhcp userspace/programs/systools/src/netd.rs userspace/spark/tests/services/dhcp/
@@ -466,6 +605,21 @@ disk-raw-4k kernel/drivers/nvme/ kernel/fs/block/ userspace/programs/systools/sr
 disk-raw-4k userspace/storage/
 disk-readers kernel/drivers/ahci/ kernel/drivers/nvme/ kernel/drivers/virtio/ kernel/fs/block/
 disk-readers kernel/radix/src/fs/disk/queue.rs userspace/posix/diskread.c
+display-beat kernel/lib/display/ kernel/radix/src/display/ kernel/drivers/virtio/ userspace/programs/display/
+display-beat userspace/programs/display-test/ userspace/programs/display-pattern/ tools/xtask/src/test/screens.rs tools/xtask/src/test/viewer.rs tools/xtask/src/screen.rs
+display-handover kernel/lib/display/ kernel/radix/src/display/ kernel/drivers/virtio/ userspace/programs/display/
+display-handover userspace/programs/display-test/ userspace/programs/display-pattern/ userspace/programs/consoled/ tools/xtask/src/test/screens.rs tools/xtask/src/test/viewer.rs tools/xtask/src/screen.rs
+display-panic kernel/lib/display/ kernel/radix/src/display/ kernel/drivers/virtio/ userspace/programs/display/
+display-panic userspace/programs/display-test/ userspace/programs/display-pattern/ kernel/radix/src/panic.rs kernel/radix/src/console.rs kernel/lib/fbcon/
+display-panic kernel/radix/src/fs/crashdump.rs tools/xtask/src/test/screens.rs tools/xtask/src/test/viewer.rs tools/xtask/src/screen.rs
+display-panic-vga kernel/lib/display/ kernel/radix/src/display/ kernel/drivers/virtio/ userspace/programs/display/
+display-panic-vga userspace/programs/display-test/ userspace/programs/display-pattern/ kernel/radix/src/panic.rs kernel/radix/src/console.rs kernel/lib/fbcon/
+display-panic-vga kernel/radix/src/fs/crashdump.rs tools/xtask/src/test/screens.rs tools/xtask/src/test/viewer.rs tools/xtask/src/screen.rs
+display-vga-virtio kernel/lib/display/ kernel/radix/src/display/ kernel/drivers/virtio/ userspace/programs/display/
+display-vga-virtio userspace/programs/consoled/ userspace/programs/systools/src/hardware/screens.rs kernel/radix/src/console.rs
+display-vga-virtio tools/xtask/src/test/screens.rs tools/xtask/src/test/viewer.rs tools/xtask/src/screen.rs
+display-virtio kernel/lib/display/ kernel/radix/src/display/ kernel/drivers/virtio/ userspace/programs/display/
+display-virtio userspace/programs/display-test/ userspace/programs/display-pattern/ kernel/radix/src/fs/shm/ tools/xtask/src/test/screens.rs tools/xtask/src/test/viewer.rs tools/xtask/src/screen.rs
 dukovo-check userspace/defaults/spark/services/dukovo-check.toml userspace/programs/accounts/
 dukovo-check userspace/programs/systools/src/check.rs userspace/programs/systools/src/check/
 dukovo-check userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/firewall.rs
@@ -527,6 +681,12 @@ hardware-check userspace/programs/systools/src/priority.rs userspace/programs/sy
 hardware-check userspace/programs/systools/src/sensors.rs userspace/programs/systools/src/elevate.rs
 hardware-check userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 hardware-check abi/block.ridl kernel/fs/block/ kernel/radix/src/fs/disk/ahci.rs kernel/radix/src/fs/disk/mod.rs
+hardware-screens userspace/programs/screen-check/ userspace/programs/systools/src/hardware.rs userspace/programs/systools/src/hardware/
+hardware-screens userspace/programs/windowd/ userspace/programs/consoled/ userspace/programs/inputd/ userspace/programs/display/
+hardware-screens userspace/programs/input/ userspace/programs/keymap/ userspace/programs/systools/src/elevate.rs
+hardware-screens kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
+hardware-screens kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
+hardware-screens tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-protocols/ userspace/programs/reading/
 help-session userspace/programs/systools/src/help_session.rs userspace/programs/systools/src/authd.rs
 help-session userspace/programs/systools/src/authd/ userspace/programs/sshd/ userspace/programs/accounts/
 help-session userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/signin.rs
@@ -547,6 +707,12 @@ hyperv kernel/drivers/mana/ kernel/radix/src/vpci.rs
 i2c kernel/drivers/i2c/ tools/xtask/src/acpi/
 idle-reader-lock kernel/fs/btrfs/ kernel/radix/src/fs/disk/queue.rs kernel/radix/src/sched/wait.rs
 idle-reader-lock userspace/spark/tests/services/io-weight/
+input-devices kernel/lib/input/ kernel/radix/src/input/ kernel/drivers/virtio/ userspace/programs/input/
+input-devices userspace/programs/display-test/ userspace/programs/systools/src/hardware/
+input-follow kernel/lib/input/ kernel/radix/src/input/ kernel/lib/display/ kernel/radix/src/display/ kernel/lib/hid/
+input-follow userspace/programs/input/ userspace/programs/display/ userspace/programs/display-test/ userspace/programs/consoled/
+inputd kernel/lib/input/ kernel/radix/src/input/ userspace/programs/input/ userspace/programs/display-test/
+inputd userspace/programs/inputd/ userspace/defaults/spark/services/inputd.toml
 install-beside image/grub/installed.cfg.in kernel/fs/ntfs/ tools/xtask/src/grub.rs
 install-beside tools/xtask/src/grub_theme.rs userspace/programs/consoled/ userspace/programs/disk/
 install-beside userspace/programs/installer/ userspace/programs/systools/src/efiboot.rs
@@ -645,6 +811,7 @@ keyring userspace/programs/systools/src/authd.rs userspace/programs/systools/src
 keyring userspace/programs/systools/src/keyring.rs userspace/programs/systools/src/unlock.rs
 limits kernel/mm/ kernel/radix/src/domains.rs kernel/radix/src/user/posix/limits.rs
 limits userspace/posix/forkbomb.c userspace/posix/hog.c userspace/programs/manifest/src/service.rs
+limits userspace/posix/memoryfile.c kernel/radix/src/fs/shm/ kernel/radix/src/user/memory/anon.rs
 limits userspace/programs/systools/src/service.rs userspace/spark/src/supervisor.rs
 limits userspace/spark/tests/services/limits/
 linux-node kernel/lib/linux/ kernel/radix/src/user/linux/ ports/linux-base/ ports/node-24/ ports/node-26/
@@ -947,11 +1114,13 @@ problem-report-access userspace/defaults/spark/services/reportd.toml userspace/p
 problem-report-access userspace/programs/systools/src/authd.rs userspace/programs/systools/src/login.rs
 problem-report-access userspace/programs/systools/src/reportd.rs userspace/programs/systools/src/reportd/
 problem-report-access userspace/programs/systools/src/reports.rs userspace/programs/systools/src/reports/
-quiet-boot kernel/lib/fbcon/ kernel/radix/src/console.rs kernel/radix/src/fs/keyboard.rs
+quiet-boot kernel/lib/fbcon/ kernel/radix/src/console.rs kernel/radix/src/input/
 rcu kernel/lib/sync/
 rdisk userspace/programs/disk/ userspace/programs/systools/src/mkfs.rs
 rdisk userspace/programs/systools/src/rdisk.rs userspace/programs/systools/src/swap.rs
 rdisk userspace/programs/systools/src/volumed.rs
+reboot-into boot/manager/ userspace/programs/slots/src/once.rs userspace/programs/systools/src/power.rs
+reboot-into-bios userspace/programs/systools/src/power.rs
 repair-startup image/grub/installed.cfg.in image/grub/menu.cfg image/grub/rescue.cfg kernel/fs/btrfs/
 repair-startup kernel/fs/fat/ userspace/programs/disk/ userspace/programs/installer/
 repair-startup userspace/programs/slots/ userspace/programs/system-release/
@@ -993,14 +1162,35 @@ runbook-update-server-move userspace/defaults/spark/services/certd.toml userspac
 runbook-update-server-move userspace/programs/systools/src/cert/ userspace/programs/systools/src/certd.rs
 sched-balance kernel/sched/
 sched-fair kernel/sched/
+sched-hand-on kernel/sched/ kernel/radix/src/sched/
 sched-mutex kernel/lib/sync/ kernel/sched/
 sched-pi kernel/sched/
 sched-rt kernel/sched/
 screen kernel/lib/fbcon/ tools/xtask/src/screen.rs userspace/hello/
 screen-reader kernel/drivers/virtio/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
-screen-reader userspace/programs/audio/ userspace/programs/consoled/ userspace/programs/systools/src/reader.rs
+screen-reader userspace/programs/audio/ userspace/programs/consoled/ userspace/programs/systools/src/reader.rs userspace/programs/reading/
 sd-card-change kernel/drivers/sdhci/ kernel/radix/src/fs/disk/sdhci.rs kernel/radix/src/fs/disk/removable.rs
 sd-card-change kernel/fs/fat/ userspace/programs/systools/src/eject.rs userspace/programs/systools/src/volumed.rs
+secure-boot boot/efiapi/ boot/manager/ boot/stub/ boot/startup-image/ tools/xtask/src/secure_boot.rs
+secure-boot kernel/hal/src/cmdline.rs kernel/hal/src/lockdown.rs kernel/radix/src/user/platform.rs
+secure-boot userspace/programs/authenticode/ userspace/programs/systools/src/boot_setup.rs
+secure-boot userspace/programs/systools/src/secureboot.rs userspace/programs/systools/src/secureboot/
+secure-boot userspace/programs/systools/src/sysupdate/
+secure-boot-own-keys boot/manager/ boot/startup-image/ tools/xtask/src/secure_boot.rs
+secure-boot-own-keys kernel/hal/src/lockdown.rs kernel/radix/src/user/platform.rs
+secure-boot-own-keys userspace/programs/authenticode/ userspace/programs/systools/src/secureboot.rs
+secure-boot-own-keys userspace/programs/systools/src/secureboot/ userspace/programs/systools/src/sysupdate/
+secure-boot-rescue boot/manager/ boot/startup-image/ tools/xtask/src/secure_boot.rs
+secure-boot-rescue userspace/programs/system-release/ userspace/programs/systools/src/secureboot.rs
+secure-boot-rescue userspace/programs/systools/src/secureboot/ userspace/programs/systools/src/sysupdate/
+secure-boot-revoked-stub boot/manager/ boot/startup-image/ tools/xtask/src/boot.rs
+secure-boot-revoked-stub userspace/programs/systools/src/secureboot.rs
+secure-boot-revoked-stub userspace/programs/systools/src/secureboot/ userspace/programs/systools/src/sysupdate/
+secure-boot-stick boot/manager/ boot/startup-image/ tools/xtask/src/secure_boot.rs
+secure-boot-stick userspace/programs/installer/ userspace/programs/systools/src/secureboot.rs
+secure-boot-stick userspace/programs/systools/src/secureboot/
+secure-key kernel/lib/input/ kernel/radix/src/input/ kernel/lib/display/ kernel/radix/src/display/
+secure-key userspace/programs/consoled/ userspace/programs/display/ userspace/programs/display-test/ userspace/programs/input/
 send-receive kernel/fs/btrfs/ kernel/radix/src/user/files.rs ports/diffutils/ ports/uutils-coreutils/
 send-receive userspace/programs/systools/src/subvolume.rs userspace/programs/systools/src/subvolume/
 send-receive userspace/programs/systools/src/snap.rs userspace/programs/systools/src/facl.rs
@@ -1027,6 +1217,12 @@ service-update userspace/programs/systools/src/releases.rs userspace/programs/tu
 service-views kernel/fs/vfs/ userspace/posix/programs.h userspace/posix/viewtest.c
 service-views userspace/programs/manifest/ userspace/programs/spark-api/
 service-views userspace/programs/systools/src/service.rs userspace/programs/systools/src/subvolume.rs
+services-at-rest kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs
+services-at-rest userspace/programs/systools/src/certd.rs userspace/programs/systools/src/timed.rs userspace/programs/systools/src/timed/ userspace/programs/systools/src/logforward.rs userspace/programs/systools/src/logforward/
+services-at-rest userspace/programs/systools/src/metricsd.rs userspace/programs/systools/src/metricsd/ userspace/programs/systools/src/alertd.rs userspace/programs/systools/src/alertd/
+services-at-rest userspace/programs/systools/src/reportd.rs userspace/programs/systools/src/reportd/ userspace/programs/systools/src/logd.rs userspace/programs/systools/src/wgd.rs
+services-at-rest userspace/programs/systools/src/admind.rs userspace/programs/systools/src/admind/ userspace/programs/systools/src/volumed.rs userspace/programs/systools/src/sound.rs userspace/programs/systools/src/braille.rs
+services-at-rest userspace/defaults/spark/services/
 services userspace/defaults/spark/ userspace/posix/servicetest.c userspace/programs/manifest/
 services userspace/programs/systools/src/servicefiles.rs
 signin ports/tmux/ userspace/defaults/group userspace/defaults/passwd userspace/posix/authd.h
@@ -1068,7 +1264,7 @@ sshd userspace/posix/sshtest.c userspace/programs/accounts/ userspace/programs/s
 sshd userspace/programs/systools/src/dig.rs userspace/programs/systools/src/last.rs
 sshd userspace/programs/systools/src/netd.rs userspace/programs/systools/src/signals.rs
 stack-overflow kernel/arch/
-start-menu image/grub/installed.cfg.in image/grub/menu.cfg tools/xtask/src/grub_theme.rs
+start-menu boot/manager/ tools/xtask/src/boot.rs tools/xtask/src/image/uefi.rs
 startup userspace/defaults/spark/services/sysupdate.toml userspace/programs/spark-api/
 startup userspace/programs/systools/src/startup.rs userspace/programs/systools/src/sysupdate/
 startup-trouble userspace/programs/consoled/
@@ -1210,7 +1406,7 @@ usb-ethernet kernel/net/ userspace/posix/nics.c userspace/programs/systools/src/
 usb-ethernet userspace/programs/systools/src/dhcp6.rs userspace/programs/systools/src/netd.rs
 usb-ethernet userspace/spark/tests/services/dhcp/
 usb-input kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/ kernel/lib/hid/
-usb-input kernel/lib/input/ userspace/programs/systools/src/hexdump.rs
+usb-input kernel/lib/input/ kernel/radix/src/input/ userspace/programs/systools/src/hexdump.rs
 usb-ohci kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/ ports/usbids/
 usb-ohci userspace/programs/systools/src/lsusb.rs
 usb-serial kernel/drivers/uart/ kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/

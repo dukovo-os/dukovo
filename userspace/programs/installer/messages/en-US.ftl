@@ -223,6 +223,10 @@ disk-free = Use the free space and keep what is there
 disk-free-note = { $size } free in one piece
 disk-manual = Manual: choose the partitions yourself
 disk-manual-note = opens the rdisk screen
+disk-secure-boot-on = Secure Boot is on in the firmware.
+disk-secure-boot-off = Secure Boot is off in the firmware.
+disk-secure-boot = Turn on Secure Boot with Dukovo's certificate
+disk-secure-boot-note = the firmware then starts only programs signed by Dukovo or Microsoft; secureboot changes it later
 disk-swap = Swap size (GiB)
 disk-swap-note = Swap the size of memory, at most 8 GiB, is suggested; 0 makes none.
 disk-erase-windows = Erasing { $disk } deletes Windows and everything on it.
@@ -353,11 +357,11 @@ review-release = { $medium ->
     [disc] Dukovo { $version }, the disc's signed system release
    *[stick] Dukovo { $version }, the stick's signed system release
 }
-review-grub = GRUB for UEFI and BIOS
-review-grub-uefi = GRUB for UEFI (the disk has no BIOS boot partition)
-review-grub-mirror = GRUB for UEFI and BIOS on both disks, so that either starts the computer
+review-boot = Dukovo's boot manager for UEFI, and GRUB for a BIOS
+review-boot-uefi = Dukovo's boot manager for UEFI (the disk has no BIOS boot partition)
+review-boot-mirror = Dukovo's boot manager for UEFI, and GRUB for a BIOS, on both disks, so that either starts the computer
 review-mirror-note = Btrfs RAID1, at /
-review-grub-beside = GRUB for UEFI on Dukovo boot and a UEFI boot entry "Dukovo"; Windows' boot files are not touched
+review-boot-beside = Dukovo's boot manager for UEFI on Dukovo boot, and a UEFI boot entry "Dukovo"; Windows' boot files are not touched
 review-shrink = Shrink
 review-shrink-windows = Windows (C:) on { $disk } from { $from } to { $to } ({ $used } in use; its files are kept)
 review-keep = Keep
@@ -370,6 +374,7 @@ review-software = Software
 review-web-console-on = web console on (from release 0.16)
 review-web-console-off = web console off
 review-serial-console = serial console ttyS0
+review-secure-boot = Secure Boot on with Dukovo's certificate
 review-reader = screen reader
 review-text-size = { $size } text
 review-sticky = sticky keys
@@ -391,9 +396,12 @@ step-mirror = Mirroring the root on both disks (Btrfs RAID1)
 step-subvolumes = Making the subvolumes
 step-copy = Copying Dukovo { $version } into its slot, checking every file
 step-settings = Writing the settings and accounts
-step-grub = Installing GRUB
+step-startup = Installing the boot loaders
 step-rescue = Putting Rescue on the EFI system partition, checking every file
 step-save = Saving the answers and the install log
+secure-boot-enrolling = Turning on Secure Boot with Dukovo's certificate
+secure-boot-done = Secure Boot is on, with Dukovo's certificate and Microsoft's.
+secure-boot-failed = Secure Boot was not turned on, so the system starts with it off. The command said: { $why }
 installed-line = { $medium ->
     [disc] Dukovo { $version } is installed on { $disk }. Remove the install disc, then restart.
    *[stick] Dukovo { $version } is installed on { $disk }. Remove the install stick, then restart.

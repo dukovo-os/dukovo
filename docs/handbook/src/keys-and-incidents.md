@@ -25,6 +25,8 @@ The pages that follow are the runbooks:
 | --- | --- | --- | --- |
 | The release key, slot 95 of each YubiKey | Two YubiKeys, either signing alone: one at hand, one kept apart | The system releases' roots and targets: every release, channel move, withdrawal and advisory | With the PIN, and a way to serve machines, sign anything a machine installs. Without the PIN, nothing: three wrong PINs lock it |
 | The catalog's key, slot 9c of the same YubiKeys | The same two | The catalog's roots and targets: every bundle | With the PIN, as for the release key, for apps |
+| The Secure Boot CA, slot 93 of each YubiKey | The same two, the same key in both | The certificates of the YubiKeys' signing keys, and Dukovo's own updates of Secure Boot's db and dbx | With the PIN, certify a signing key that machines then start boot programs of, once they have enrolled the CA |
+| The Secure Boot signing key, slot 94 of each YubiKey | One in each, made there | The boot programs of each release: the boot manager, the startup images and the memory test | With the PIN, sign a boot program that machines which enrolled Dukovo's certificate start |
 | An age key on each YubiKey | The same two | Opens the security team's key, which security reports are sealed to (ADR 0531) | With the PIN and the team key's wrapped file, read security reports |
 | The system releases' online key | The update server, a file only its jobs read (ADR 0782) | Snapshots, timestamps and rollouts | Keep old releases current, or hold and open the waves. Never add a release or a file |
 | The catalog's online key | The update server, the same way | The catalog's snapshots, timestamps, rollouts and list of known flaws | As for the system's, for the catalog |
@@ -34,6 +36,82 @@ The public halves are in the source tree: `releases/keys/` and
 `catalog/metadata/` for the catalog. The first root's SHA-256 is in
 `releases/README.md`; it is how anyone checks the root an install
 trusts.
+
+## A Secure Boot signing key is lost
+
+The signing key of a YubiKey, slot 94, is gone with the YubiKey, or is
+known to be misused. Machines that enrolled Dukovo's Secure Boot
+certificate start what the CA's certificates vouch for, so a lost key is
+revoked on them through their dbx, the list of what they refuse. `LOST`
+is the YubiKey's serial number, `KEPT` that of the one left, and `NEW`
+that of a new one.
+
+1. Take its certificate out of the checkout and keep it for step 3:
+   `cp releases/keys/secure-boot/yubikey-LOST.pem /tmp/` and
+   `git rm releases/keys/secure-boot/yubikey-LOST.pem`.
+2. With a new YubiKey set up (the last step of [A lost or stolen
+   YubiKey](incident-yubikey.md)), make its signing key and have the
+   YubiKey that is left certify it. The new YubiKey holds no CA, and
+   needs none:
+
+   ```
+   tools/yubikey-piv.py secure-boot-key NEW > /tmp/new-public.pem
+   tools/yubikey-piv.py certify KEPT \
+       --subject "Dukovo Secure Boot signing (YubiKey NEW)" \
+       < /tmp/new-public.pem > releases/keys/secure-boot/yubikey-NEW.pem
+   ```
+
+   Then check the certificates: `target/programs-host/debug/system-release
+   secure-boot check-keys --yubikey-helper tools/yubikey-piv.py --dir
+   releases/keys/secure-boot`. Without a new YubiKey, skip this step:
+   the one left signs alone.
+3. Make the dbx update that revokes the lost key, signed by the CA in
+   the YubiKey that is left:
+
+   ```
+   target/programs-host/debug/system-release secure-boot update \
+       --var dbx --add-cert /tmp/yubikey-LOST.pem --out dbx-LOST.auth \
+       --yubikey-helper tools/yubikey-piv.py --serial KEPT \
+       --keys releases/keys/secure-boot
+   ```
+
+   The update goes out with the next release, under
+   `/system/boot/secure-boot/updates/`, where machines that enrolled
+   Dukovo's certificate apply it.
+4. Sign a new release as [releases/README.md](https://github.com/dukovo-os/dukovo/blob/main/releases/README.md)
+   says, with the YubiKey that is left, so that the newest release's
+   boot programs are not signed by the lost key, and say in its release
+   notes that a signing key was replaced. Boot programs of older
+   releases the lost key signed start on machines until they apply the
+   update.
+5. Commit `releases/keys/secure-boot/` in a pull request.
+
+## The Secure Boot CA is lost
+
+Both YubiKeys are lost, or their slot 93 was reset: nothing is left that
+can certify a signing key or sign a db or dbx update. The signing keys in
+slot 94 may still sign, but a CA that cannot certify cannot replace one.
+Treat it as a new start for Secure Boot:
+
+1. With two YubiKeys at hand, and the old certificates taken out of the
+   tree, run the ceremony again, writing over slots 93 and 94:
+
+   ```
+   git rm -r releases/keys/secure-boot
+   ./ob release key secure-boot --replace
+   ```
+
+   and keep the SHA-256 of the new CA certificate it prints.
+2. Sign a new release, whose boot programs the new signing keys sign.
+3. Machines that enrolled the old CA's certificate do not start it.
+   They enroll the new certificate again, in firmware setup mode. Say so in
+   the release notes of the release before the one that changes the
+   keys, and in the one that does.
+4. Machines that never enrolled Dukovo's certificate, with Secure Boot
+   off or with Microsoft's keys only, start every release as before.
+
+Keep the old CA's certificate out of any db of a machine you manage once
+the new one is enrolled: remove it in firmware setup.
 
 ## The accounts
 

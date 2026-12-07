@@ -144,6 +144,9 @@ fn the_updater_holds_the_roots_system_names_and_no_owner_s_files() {
         }
         // The lock's holder may be the other one, in another domain.
         assert!(permissions.files.read.iter().any(|place| place == service::PROCESSES));
+        // Under the owner's own Secure Boot keys a boot program signed by
+        // Dukovo alone is held, which each reads there (ADR 0967).
+        assert!(permissions.files.read.iter().any(|place| place == "/system/state/secureboot"));
     }
     // Only the stage reaches the network and the snapshots it takes for a
     // fallback; the health check removes a half-built slot and no more.
@@ -152,6 +155,12 @@ fn the_updater_holds_the_roots_system_names_and_no_owner_s_files() {
     // A memory test asked for at a start is kept once the start is seen
     // through, and what was asked is cleared.
     assert!(health.files.read_write.iter().any(|place| place == "/system/state/hardware"));
+    // The move from GRUB keeps its state, writes the firmware's variables
+    // and copies the release's boot manager, which is not among what every
+    // service reads (ADR 0963).
+    assert!(health.files.read_write.iter().any(|place| place == "/system/state/boot"));
+    assert!(health.files.read.iter().any(|place| place == "/system/boot/dukovo"));
+    assert!(health.admin.hardware);
     for name in ["@settings", "@state", "@snapshots"] {
         assert!(stage.files.root_subvolumes.iter().any(|held| held == name), "{name}");
     }

@@ -66,6 +66,15 @@ pub const ARCHIVE: &[(&str, &str)] = &[
     ("system/tests/storage", "storage"),
 ];
 
+/// Where each release keeps the boot manager, in the boot archive and so in
+/// the release's `system` (design 3.2.5).
+pub const BOOT_MANAGER_PATH: &str = "system/boot/dukovo/boot.efi";
+
+/// The folder of [`BOOT_MANAGER_PATH`], which also holds the boot menu's
+/// speech file, `speech-<hash>.dat`, that the manager of the same release
+/// reads.
+pub const BOOT_MANAGER_DIR: &str = "system/boot/dukovo";
+
 /// Empty directories of the boot archive: mount points under `/system`
 /// for what Spark mounts there (spark(8)).
 pub const ARCHIVE_DIRS: &[&str] =
@@ -139,15 +148,20 @@ pub const ARCHIVE_HIDDEN: (&str, &str) = ("system/.hidden", "bin\nlib\nshare\n")
 /// each one's path in it, and its package in userspace/programs.
 pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/consoled", "consoled"),
+    ("system/commands/desktop-reader", "desktop-reader"),
     ("system/commands/dukovo-install", "dukovo-install"),
+    ("system/commands/inputd", "inputd"),
     ("system/commands/linuxd", "linuxd"),
     ("system/commands/nfs", "nfs"),
     ("system/commands/nfsd", "nfsd"),
     ("system/commands/nukesh", "nukesh"),
+    ("system/commands/screen-check", "screen-check"),
     ("system/commands/smb", "smb"),
     ("system/commands/smbd", "smbd"),
     ("system/commands/sshd", "sshd"),
     ("system/commands/systools", "systools"),
+    ("system/commands/windowd", "windowd"),
+    ("system/tests/posix/display-test", "display-test"),
     ("system/tests/posix/fuse-test", "fuse-test"),
     ("system/tests/posix/git-https-test", "git-https-test"),
     ("system/tests/posix/monitoring-test", "monitoring-test"),
@@ -155,6 +169,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/tests/posix/sqlite-test", "sqlite-test"),
     ("system/tests/posix/std-test", "std-test"),
     ("system/tests/posix/tls-test", "tls-test"),
+    ("system/tests/posix/window-test", "window-test"),
     ("system/tests/report/crash-test", "report-test"),
 ];
 
@@ -162,11 +177,13 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
 /// and its target. Nukesh is the POSIX shell when it is started as `sh`,
 /// a restricted shell as `rnukesh`, and runs bash's scripts as `bash`
 /// (nukesh(1), ADR 0103); the native tools are one program, which each
-/// tool's name runs (ADR 0096).
+/// tool's name runs (ADR 0096); windowd is the command people type,
+/// `desktop` (desktop(1), ADR 0712).
 pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/bash", "nukesh"),
     ("system/commands/sh", "nukesh"),
     ("system/commands/rnukesh", "nukesh"),
+    ("system/commands/desktop", "windowd"),
     ("system/commands/admin", "systools"),
     ("system/commands/admind", "systools"),
     ("system/commands/alertd", "systools"),
@@ -183,6 +200,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/batch", "systools"),
     ("system/commands/blkid", "systools"),
     ("system/commands/bmc", "systools"),
+    ("system/commands/boot-setup", "systools"),
     ("system/commands/braille", "systools"),
     ("system/commands/brailled", "systools"),
     ("system/commands/btrfsck", "systools"),
@@ -317,6 +335,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/rtrace", "systools"),
     ("system/commands/script", "systools"),
     ("system/commands/scrub", "systools"),
+    ("system/commands/secureboot", "systools"),
     ("system/commands/sensors", "systools"),
     ("system/commands/sendmail", "systools"),
     ("system/commands/serial", "systools"),
@@ -394,6 +413,20 @@ pub const TROUBLESHOOT_DIR: &str = "system/resources/troubleshoot";
 /// boot archive they go, beside the rest of the signed system.
 pub const TUNE: &str = "userspace/tune";
 pub const TUNE_DIR: &str = "system/resources/tune";
+
+/// The desktop's themes (windowd-theme(5), ADR 0870), and where in the
+/// boot archive they go: where windowd looks for a theme the person
+/// has no file of. The one built into windowd is there to be read, and
+/// copied to begin a theme of one's own from.
+pub const THEMES: &str = "userspace/programs/window-frame/themes";
+pub const THEMES_DIR: &str = "system/resources/themes";
+
+/// The desktop's sets of pointers (windowd-pointers(5), ADR 0877), and
+/// where in the boot archive they go: where windowd looks for a set a
+/// person has no folder of. The one built into windowd is there to be
+/// looked at, and copied to begin a set of one's own from.
+pub const POINTERS: &str = "userspace/programs/window-pointers/pointers";
+pub const POINTERS_DIR: &str = "system/resources/pointers";
 
 /// The security team's key that `report --security` seals reports to
 /// (reportd(8), ADR 0531), and where in the boot archive it goes: where
@@ -579,29 +612,50 @@ pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 /// host: what they test does not need Radix.
 pub const HOST_TESTED: &[&str] = &[
     "accounts",
+    "aids",
     "audio",
+    "authenticode",
     "catalog-repo",
     "consoled",
+    "desktop-reader",
     "disk",
+    "display",
+    "display-pattern",
+    "display-test",
     "dkv",
     "dukovo-install",
+    "game-kit",
     "git-https-test",
+    "input",
+    "inputd",
     "kerberos",
     "keymap",
     "linuxd",
     "manifest",
+    "meander",
+    "mosaic",
     "netproto",
     "nfs",
     "nfsd",
     "nukesh",
+    "reading",
+    "rubble",
+    "screen-check",
     "slots",
     "smb",
     "smbd",
     "spark-api",
+    "suits",
     "sysapi",
     "system-release",
     "systools",
+    "terminal",
     "tuf",
+    "window-frame",
+    "window-protocols",
+    "window-test",
+    "windowd",
+    "zappers",
 ];
 
 /// The Cargo.lock of the host builds of the programs on Rust's standard
@@ -780,6 +834,8 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_tree(ctx, TROUBLESHOOT, TROUBLESHOOT_DIR, &[], &mut files)?;
     install_tree(ctx, TUNE, TUNE_DIR, &[], &mut files)?;
     install_tree(ctx, REPORT, REPORT_DIR, &[], &mut files)?;
+    install_tree(ctx, THEMES, THEMES_DIR, &[], &mut files)?;
+    install_tree(ctx, POINTERS, POINTERS_DIR, &[], &mut files)?;
     install_admin(ctx, &mut files)?;
     files.extend(dukovo_catalog(ctx)?);
     files.push(os_release(ctx)?);
@@ -834,6 +890,20 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
         files.push((path.to_string(), file));
     }
     crate::manuals::install(ctx, &mut files)?;
+    // Dukovo's boot manager, which the system puts on the EFI system
+    // partitions (ADR 0960), and which each release proves before it
+    // replaces the one there, and the voice it speaks with, put there
+    // before it.
+    let boot = crate::boot::build(ctx)?;
+    files.push((format!("{BOOT_MANAGER_DIR}/{}", boot.speech_name), boot.speech));
+    files.push((BOOT_MANAGER_PATH.to_string(), boot.manager));
+    // Microsoft's certificates and signed updates, which secureboot(8)
+    // writes to a machine's firmware (ADR 0967).
+    files.extend(crate::secure_boot_objects::carried(ctx)?);
+    // Dukovo's certificate authority, which `secureboot enroll dukovo`
+    // enrolls: the project's once the key ceremony made it, the test
+    // authority for every build that signs with the test key.
+    files.extend(crate::secure_boot::carried_ca(ctx));
     // GRUB's images, which rgrub-setup(8) puts on disks (ADR 0306).
     let grub = crate::grub::build(ctx)?;
     let images = grub.disk_images(ctx, &ctx.out.join("sysroot").join(crate::grub::SYSTEM_DIR))?;
@@ -1134,6 +1204,13 @@ fn build_std(
     let mut files = Vec::new();
     for (path, package) in STD_ARCHIVE {
         let installed = ctx.out.join("sysroot").join(path);
+        // A program that an older build left as a link to another is
+        // written as its own file, and not through the link into the
+        // other program's.
+        if installed.is_symlink() {
+            std::fs::remove_file(&installed)
+                .context(|| format!("removing {}", installed.display()))?;
+        }
         process::copy(&built.join(package), &installed)?;
         files.push((path.to_string(), installed));
     }

@@ -20,7 +20,7 @@ about = "A canary written by ob lab canary starts, as far as its sign-in on the 
 time = "10m"
 fresh = true
 only_by_name = true
-# The firmware may print nothing on the serial port before GRUB does.
+# The firmware may print nothing on the serial port before the boot menu does.
 stall = "5m"
 
 [[step]]

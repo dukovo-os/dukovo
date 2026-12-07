@@ -19,9 +19,17 @@ says (ADR 0320). Spark runs it as the *audiod* service.
 It gives every output the volume, or none while muted, and points
 _/devices/audio/default_ at the output the settings name. With none
 named, or the one named not there, it is the output plugged in last
-while audiod ran (a USB headset), or else the first. Every two seconds
-it looks again for outputs that came or went and for a changed file, and
-does the same.
+while audiod ran (a USB headset), or else the first. It does the same
+when an output comes or goes, which the kernel tells it
+(_/kernel/device_changes_, *radix-sysfs*(5), ADR 0821), and does nothing
+between.
+
+audiod reads the file each time it uses it, so what *audio*(1) changed
+is what the volume keys change next. After changing the file by hand,
+have audiod give the outputs what it says:
+```
+# service audiod reload
+```
 
 audiod reads the keyboard, _/devices/kbd_, beside the consoles: the
 volume keys change the volume by 5 and unmute, and the mute key mutes or

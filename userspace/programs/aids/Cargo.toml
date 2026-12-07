@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "aids"
+description = "The keyboard's aids, which the consoles and the desktop share: sticky keys, slow keys, and the consoles' accessibility.toml(5) that turns them on"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The keys' codes (input(2)).
+radix-abi = { path = "../../../kernel/abi" }
+# accessibility.toml(5) (Apache-2.0 OR MIT).
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+
+[lints]
+workspace = true

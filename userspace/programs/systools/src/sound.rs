@@ -10,9 +10,12 @@
 //! plays WAV files, converted to what the output takes. audiod(8) keeps
 //! the outputs as audio.toml(5) says: it gives each the volume (none
 //! while muted), points `default` at the output named, or else at the
-//! one plugged in last, or the first, looks again every two seconds for
-//! outputs that came or went and for a changed file, and turns the
-//! keyboard's volume keys into changes of the settings.
+//! one plugged in last, or the first, does so again when an output comes
+//! or goes, which the kernel tells it (`/kernel/device_changes`, ADR
+//! 0821), and turns the keyboard's volume keys into changes of the
+//! settings. It reads the file before each use, as audio(1) changes it
+//! too; SIGHUP (`service audiod reload`) has it give the outputs a file
+//! changed by hand.
 
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
@@ -20,24 +23,25 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use audio::settings::{self, Settings};
 use audio::{convert, resample, tone, wav};
 use radix_abi::audio::{self as abi, OutputInfo};
 use radix_abi::{Status, file, input};
+use sysapi::signal::{self, Caught};
 
 use crate::args::Args;
+use crate::device_changes::DeviceChanges;
 use crate::sys::{self, SYS};
 use crate::util::{self, Fail, fail, usage};
+use crate::wake::Wake;
 
 /// Where the outputs are.
 const DIR: &str = "/devices/audio";
 /// The link to the output in use.
 const DEFAULT: &str = "/devices/audio/default";
 
-/// How often audiod looks for outputs and a changed file.
-const LOOK: Duration = Duration::from_secs(2);
 /// How much a volume key changes the volume.
 const VOLUME_STEP: u8 = 5;
 /// How loud the test tone is, of full scale.
@@ -52,6 +56,10 @@ const USAGE: &str = "usage: audio [list]
        audio output [NAME]
        audio test [OUTPUT]
        audio play [--output NAME] FILE...";
+
+/// Set by SIGHUP: audiod reads audio.toml again and gives the outputs
+/// what it says, for a file changed by hand.
+static RELOAD: Caught = Caught::new();
 
 /// A request with `value` as its buffer, which the kernel reads and
 /// writes.
@@ -486,18 +494,14 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
 
 /// What audiod keeps between looks.
 struct Daemon {
+    /// The settings as audiod last read them. audio(1) changes the file
+    /// too, so they are read again before each use.
     settings: Settings,
-    /// When the settings file last changed, as it was last read.
-    modified: Option<SystemTime>,
     /// The outputs at the last look, and the order they came in.
     known: BTreeSet<String>,
     arrived: Vec<String>,
     /// The output `default` was last pointed at.
     current: Option<String>,
-}
-
-fn modified() -> Option<SystemTime> {
-    std::fs::metadata(settings::PATH).and_then(|m| m.modified()).ok()
 }
 
 impl Daemon {
@@ -513,8 +517,11 @@ impl Daemon {
         self.arrived.last().cloned().or_else(|| self.known.iter().next().cloned())
     }
 
-    /// One look: new or gone outputs, a changed file.
-    fn look(&mut self) {
+    /// One look, after the kernel said its devices changed: new or gone
+    /// outputs. With `told`, at audiod's start and when it was told to
+    /// read its settings again (SIGHUP), it gives the outputs the
+    /// settings though none came or went.
+    fn look(&mut self, told: bool) {
         let now: BTreeSet<String> = outputs().into_iter().collect();
         let came: Vec<String> = now.difference(&self.known).cloned().collect();
         let went = self.known.difference(&now).count();
@@ -525,14 +532,10 @@ impl Daemon {
             self.arrived.extend(came.iter().cloned());
         }
         self.known = now;
-        let changed = modified() != self.modified;
-        if changed {
-            self.modified = modified();
-            self.settings = load();
-        }
-        if came.is_empty() && went == 0 && !changed {
+        if came.is_empty() && went == 0 && !told {
             return;
         }
+        self.settings = load();
         for name in apply_volume(&self.settings) {
             println!("could not set the volume of {name}");
         }
@@ -551,7 +554,7 @@ impl Daemon {
                 }
             }
             self.current = chosen;
-        } else if changed {
+        } else if told {
             println!(
                 "volume {}%{}",
                 self.settings.volume,
@@ -588,6 +591,10 @@ fn keys(daemon: &Mutex<Daemon>) {
                 continue;
             }
             let Ok(mut daemon) = daemon.lock() else { return };
+            if matches!(code, input::KEY_VOLUMEUP | input::KEY_VOLUMEDOWN | input::KEY_MUTE) {
+                // audio(1) may have changed the file since audiod read it.
+                daemon.settings = load();
+            }
             let s = &mut daemon.settings;
             match code {
                 input::KEY_VOLUMEUP => {
@@ -605,7 +612,6 @@ fn keys(daemon: &Mutex<Daemon>) {
             if let Err(err) = save(&settings) {
                 println!("cannot save {}: {}", settings::PATH, util::strip_os_error(&err));
             }
-            daemon.modified = modified();
             for name in apply_volume(&settings) {
                 println!("could not set the volume of {name}");
             }
@@ -619,21 +625,21 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
     if let Some(arg) = args.next()? {
         return Err(args.unknown(&arg));
     }
-    let daemon = Daemon {
-        settings: load(),
-        modified: modified(),
-        known: BTreeSet::new(),
-        arrived: Vec::new(),
-        current: None,
-    };
+    let wake = Wake::on_each(&[&RELOAD]).map_err(|e| util::failed(&"a pipe", e))?;
+    let _ = signal::catch(libc::SIGHUP, &RELOAD, 0);
+    let mut changes = DeviceChanges::open(|line| println!("{line}"));
+    let daemon =
+        Daemon { settings: load(), known: BTreeSet::new(), arrived: Vec::new(), current: None };
     let daemon = Arc::new(Mutex::new(daemon));
     {
+        // Before the look, so that an output that comes during it ends
+        // the first wait.
+        changes.note();
         let mut d = daemon.lock().map_err(|_| fail("poisoned".to_string()))?;
         // The first look applies everything.
-        d.modified = None;
-        d.look();
+        d.look(true);
         if d.known.is_empty() {
-            println!("no sound output yet; looking every {} seconds", LOOK.as_secs());
+            println!("no sound output yet; waiting for one");
         }
     }
     let for_keys = daemon.clone();
@@ -642,8 +648,11 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
         .spawn(move || keys(&for_keys))
         .map_err(|e| util::failed(&"thread", e))?;
     loop {
-        std::thread::sleep(LOOK);
+        // For an output to come or go, or for SIGHUP: nothing else is
+        // audiod's to do.
+        changes.wait(Some(&wake), None);
+        changes.note();
         let Ok(mut d) = daemon.lock() else { return Err(fail("poisoned".to_string())) };
-        d.look();
+        d.look(RELOAD.take());
     }
 }

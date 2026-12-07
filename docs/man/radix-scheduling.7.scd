@@ -117,6 +117,21 @@ A woken thread goes to an idle CPU as close as possible to where it last
 ran, else back there, else to the least busy CPU it may use. A real-time
 thread goes to an idle CPU, else one running something less urgent.
 
+A thread that hands its work on and then waits keeps the thread it wakes
+on its own CPU instead, if that thread may run there and nothing else
+does: the woken thread has the CPU as soon as its waker waits, and no
+idle CPU is interrupted and brought out of its sleep for it. A program
+that writes to a socket and waits for the answer is such a thread, and so
+is a driver's thread that passes on what an interrupt brought. Nothing
+tells the kernel whether a socket's writer waits next, so each CPU
+guesses from what the thread did after its last such wake-ups: one that
+waited within 100 µs of two of them keeps the threads it wakes from then
+on. If it then goes on working after all, the thread it kept goes to an
+idle CPU when those 100 µs are over, and after two such wake-ups it
+keeps nothing until it waits again. A pipe's writer keeps nothing: the
+stages of a pipeline go on side by side. */processes/stat* counts the
+threads kept and those let go (*radix-proc*(5)).
+
 Each CPU balances its load against the others level by level: every tick
 for its core, less often for farther levels, and at every level whenever
 it is about to go idle. It pulls a waiting thread from the busiest group

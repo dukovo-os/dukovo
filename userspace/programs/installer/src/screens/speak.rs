@@ -124,7 +124,12 @@ impl Heard {
         self.steps =
             app.progress.started.iter().map(|step| step.title(&disk, &app.version)).collect();
         match &app.progress.finished {
-            Some(Ok(_)) => self.intro.extend([app.say("done-saved"), app.say("done-remove")]),
+            Some(Ok(_)) => {
+                self.intro.extend(app.progress.secure_boot.clone().map(|outcome| match outcome {
+                    Ok(text) | Err(text) => text,
+                }));
+                self.intro.extend([app.say("done-saved"), app.say("done-remove")]);
+            }
             Some(Err(why)) => self.intro.extend([
                 why.clone(),
                 messages::with("failed-log", &[("log", Arg::Text(log::LIVE_PATH))]),

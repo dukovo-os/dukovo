@@ -1,0 +1,94 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The terminal on a machine in the lab (ADR 0860): the catalog's bundle
+# org.dukovo.terminal, installed for everyone, and run by its path, as a
+# script runs it, so that no question is asked. A person signed in at
+# the console starts `desktop` with the terminal in it, on the machine's
+# own card, keyboard and screen. What is typed reaches the shell of its
+# first tab, which says so in the system's log with the terminal it is
+# on; Ctrl+Shift+T opens a second tab, whose shell is typed to next.
+# The window server, windowd, is started again as after an update
+# (SIGUSR2 to `desktop`), and the terminal's window is back with its
+# tabs: the next line is typed to the same second tab. Its shell's end
+# closes the tab, the first shell's the terminal, and the desktop ends
+# with it. What needs someone to look at the picture and press with the
+# mouse, the tabs' places, colours, the lines kept, copy and paste, is
+# the boot test's: desktop-terminal.
+about = "the terminal, installed from the catalog's bundle, runs in the desktop on the machine's card and keyboard: what is typed reaches the shell of a tab, Ctrl+Shift+T opens a second tab with a shell of its own, both are kept while the window server is started again as after an update, and the shells' ends close the tabs, the terminal and the desktop (ADRs 0860, 0865)"
+time = "6m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh org.dukovo.terminal {machine} {machine-port:22}"
+expect = "copied: org.dukovo.terminal"
+# From nothing: a run before may have left it installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.terminal > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.terminal.dkv | tail -1'"
+root = true
+expect = "installed org.dukovo.terminal"
+[[step]]
+run = "/applications/org.dukovo.terminal/bin/terminal --version"
+expect = "terminal 1.1.0"
+
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+# The words after the command are written so that the typed line does not
+# hold what the screen is read for.
+[[step]]
+type = "desktop /applications/org.dukovo.terminal/bin/terminal; echo \"desktop ended\"\": $?\"\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+# The terminal's window shows and has the keyboard a moment after the
+# desktop has the screens.
+[[step]]
+wait = "10s"
+[[step]]
+type = "logger terminal-lab first $(tty)\n"
+[[step]]
+serial = "terminal-lab first /devices/pts/"
+
+# A second tab, in front, with a shell of its own.
+[[step]]
+keys = ["ctrl-shift-t"]
+[[step]]
+wait = "3s"
+[[step]]
+type = "logger terminal-lab second $(tty)\n"
+[[step]]
+serial = "terminal-lab second /devices/pts/"
+
+# The window server is started again. The terminal finds the new one,
+# and its window is back with the second tab in front.
+[[step]]
+type = "pkill -USR2 -x desktop\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+[[step]]
+wait = "10s"
+[[step]]
+type = "logger terminal-lab kept $(tty)\n"
+[[step]]
+serial = "terminal-lab kept /devices/pts/"
+
+# Each shell's end closes its tab, and the last the terminal.
+[[step]]
+type = "exit\n"
+[[step]]
+wait = "3s"
+[[step]]
+type = "exit\n"
+[[step]]
+screen = "desktop ended: 0"
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"

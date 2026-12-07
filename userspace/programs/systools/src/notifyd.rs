@@ -5,12 +5,14 @@
 //!
 //! A program sends a notification to notifyd's socket as a line of JSON:
 //! a title, a body, an urgency and how long to show it. notifyd puts on
-//! it the number and name of the process that sent it, as the kernel
-//! gives them (`socket_state`), keeps the last 64 in memory and sends
-//! each to the programs that follow them: consoled(8) shows it on the
-//! console's bottom line. `notify-send` sends one, and `notifications`
-//! lists or follows them. Nothing of a notification is written to the
-//! disk or to the log.
+//! it the number and name of the process that sent it and the account
+//! that process acts for, as the kernel gives them (`socket_state`),
+//! keeps the last 64 in memory and sends each to the programs that
+//! follow them: consoled(8) shows it on the console's bottom line, and a
+//! desktop shows those of its person and of the system as banners
+//! (ADR 0845). `notify-send` sends one, and `notifications` lists or
+//! follows them. Nothing of a notification is written to the disk or to
+//! the log.
 //!
 //! notifyd answers on one thread: each connection sends one request and
 //! has until [`REQUEST_TIME`] to send it, and an answer that the other end
@@ -138,6 +140,11 @@ pub struct Notification {
     /// gives them.
     pub process: u64,
     pub name: String,
+    /// The account the sender acted for when it connected, as the
+    /// kernel gives it; none if the kernel did not say. A desktop shows
+    /// its own person's and the system's (account 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<u32>,
     /// The name the program said it goes by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
@@ -147,6 +154,11 @@ pub struct Notification {
     pub body: String,
     /// How long to show it in seconds; 0 for until a key is pressed.
     pub seconds: u32,
+    /// The sender said how long. Where it did not, `seconds` is
+    /// notifyd's own time, and a program that shows notifications may
+    /// use its own instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed: bool,
     /// The terminal the sender said it runs on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
@@ -192,14 +204,24 @@ pub fn clean(text: &str, max: usize, newlines: bool) -> String {
     out.into_iter().collect()
 }
 
+/// Who sent a notification, as the kernel says of its connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sender {
+    /// The process's number, 0 if the kernel did not say.
+    pub process: u64,
+    /// The process's name.
+    pub name: String,
+    /// The account it acted for when it connected.
+    pub user: Option<u32>,
+}
+
 /// The notification `request` asks to send, numbered `id` and taken at
-/// `time`, from process `process` named `name`; or why it is refused.
+/// `time`, from `sender`; or why it is refused.
 pub fn notification(
     request: &Request,
     id: u64,
     time: String,
-    process: u64,
-    name: &str,
+    sender: &Sender,
 ) -> Result<Notification, String> {
     let title = clean(&request.title, TITLE_MAX, false);
     if title.is_empty() {
@@ -215,13 +237,15 @@ pub fn notification(
     Ok(Notification {
         id,
         time,
-        process,
-        name: clean(name, 64, false),
+        process: sender.process,
+        name: clean(&sender.name, 64, false),
+        user: sender.user,
         app,
         urgency,
         title,
         body: clean(&request.body, BODY_MAX, true),
         seconds,
+        timed: urgency != Urgency::Critical && request.seconds.is_some(),
         terminal: request
             .terminal
             .as_deref()
@@ -257,9 +281,9 @@ impl Limiter {
 /// One connection.
 struct Client {
     stream: UnixStream,
-    /// The process at the other end, and its name, when it connected.
-    process: u64,
-    name: String,
+    /// The process at the other end, its name and the account it acted
+    /// for, when it connected.
+    sender: Sender,
     /// The request read so far.
     request: Vec<u8>,
     /// When it must have sent its request, or read its answer.
@@ -344,13 +368,17 @@ impl Notifyd {
                 continue;
             }
             let slot = sys::slot_of(stream.as_raw_fd());
-            let process = radix_abi::file::socket_state(&sys::SYS, slot).map_or(0, |s| s.peer);
+            let state = radix_abi::file::socket_state(&sys::SYS, slot).ok();
+            let process = state.as_ref().map_or(0, |state| state.peer);
             let name = proc::process(process).map_or_else(|_| "unknown".into(), |p| p.name);
-            let held = self.clients.iter().filter(|c| c.process == process).count();
+            let held = self.clients.iter().filter(|c| c.sender.process == process).count();
             self.clients.push(Client {
                 stream,
-                process,
-                name: clean(&name, 64, false),
+                sender: Sender {
+                    process,
+                    name: clean(&name, 64, false),
+                    user: state.map(|state| state.user),
+                },
                 request: Vec::new(),
                 deadline: now + REQUEST_TIME,
                 out: Vec::new(),
@@ -431,7 +459,8 @@ impl Notifyd {
     }
 
     fn send(&mut self, i: usize, request: &Request, now: Instant) {
-        let (process, name) = (self.clients[i].process, self.clients[i].name.clone());
+        let sender = self.clients[i].sender.clone();
+        let (process, name) = (sender.process, &sender.name);
         if !self.limiter.allow(process, now) {
             let said = self.refused.get(&process).is_some_and(|at| now - *at < WINDOW);
             if !said {
@@ -446,7 +475,7 @@ impl Notifyd {
             let error = "too many notifications; try again in a few seconds";
             return self.refuse(i, error.into(), now);
         }
-        let notification = match notification(request, self.next, now_rfc3339(), process, &name) {
+        let notification = match notification(request, self.next, now_rfc3339(), &sender) {
             Ok(notification) => notification,
             Err(error) => return self.refuse(i, error, now),
         };
@@ -740,6 +769,11 @@ mod tests {
         assert_eq!(clean("é".repeat(10).as_str(), 10, false), "é".repeat(10));
     }
 
+    /// A sender the kernel named: the person of number 1000's.
+    fn sender(process: u64, name: &str) -> Sender {
+        Sender { process, name: name.into(), user: Some(1000) }
+    }
+
     #[test]
     fn makes_notifications() {
         let request = Request {
@@ -749,7 +783,7 @@ mod tests {
             app: Some("backup".into()),
             ..Request::default()
         };
-        let made = notification(&request, 4, "t".into(), 57, "notify-send").unwrap();
+        let made = notification(&request, 4, "t".into(), &sender(57, "notify-send")).unwrap();
         assert_eq!(made.seconds, SECONDS_DEFAULT);
         assert_eq!(made.urgency, Urgency::Normal);
         assert_eq!(made.body, "3 disks");
@@ -760,15 +794,50 @@ mod tests {
             title: "Battery low".into(),
             ..Request::default()
         };
-        let made = notification(&critical, 5, "t".into(), 9, "powerd").unwrap();
+        let made = notification(&critical, 5, "t".into(), &sender(9, "powerd")).unwrap();
         assert_eq!((made.seconds, made.from().as_str()), (0, "powerd"));
         let long = Request { seconds: Some(3600), title: "x".into(), ..Request::default() };
-        assert_eq!(notification(&long, 6, "t".into(), 9, "x").unwrap().seconds, SECONDS_MAX);
+        let made = notification(&long, 6, "t".into(), &sender(9, "x")).unwrap();
+        assert_eq!(made.seconds, SECONDS_MAX);
         let blank = Request { title: " \n ".into(), ..Request::default() };
-        assert!(notification(&blank, 7, "t".into(), 9, "x").is_err());
+        assert!(notification(&blank, 7, "t".into(), &sender(9, "x")).is_err());
         // A program's claimed name is shown after its own, never alone.
         let same = Request { app: Some("x".into()), title: "y".into(), ..Request::default() };
-        assert_eq!(notification(&same, 8, "t".into(), 9, "x").unwrap().from(), "x");
+        assert_eq!(notification(&same, 8, "t".into(), &sender(9, "x")).unwrap().from(), "x");
+    }
+
+    #[test]
+    fn a_notification_says_whose_it_is_and_whether_its_sender_said_how_long() {
+        let plain = Request { title: "Backup done".into(), ..Request::default() };
+        let made = notification(&plain, 1, "t".into(), &sender(57, "backup")).unwrap();
+        assert_eq!((made.user, made.timed, made.seconds), (Some(1000), false, SECONDS_DEFAULT));
+        let line = serde_json::to_string(&made).unwrap();
+        assert!(line.contains(r#""name":"backup","user":1000,"#), "{line}");
+        assert!(!line.contains("timed"), "{line}");
+        assert_eq!(serde_json::from_str::<Notification>(&line).unwrap(), made);
+
+        let asked = Request { seconds: Some(20), ..plain };
+        let made = notification(&asked, 2, "t".into(), &sender(57, "backup")).unwrap();
+        assert_eq!((made.timed, made.seconds), (true, 20));
+        assert!(serde_json::to_string(&made).unwrap().contains(r#""seconds":20,"timed":true"#));
+
+        // A critical one stays whatever its sender said, so it is not
+        // one whose sender said how long.
+        let critical = Request { urgency: Some(Urgency::Critical), ..asked };
+        let made = notification(&critical, 3, "t".into(), &sender(57, "backup")).unwrap();
+        assert_eq!((made.timed, made.seconds), (false, 0));
+
+        // The system's own, and one the kernel did not say the account
+        // of: the line has no `user` then, and a line without one reads
+        // as none, as a line kept by an older notifyd does.
+        let root = Sender { process: 3, name: "powerd".into(), user: Some(0) };
+        let plain = Request { title: "Battery low".into(), ..Request::default() };
+        assert_eq!(notification(&plain, 4, "t".into(), &root).unwrap().user, Some(0));
+        let unknown = Sender { process: 0, name: "unknown".into(), user: None };
+        let made = notification(&plain, 5, "t".into(), &unknown).unwrap();
+        let line = serde_json::to_string(&made).unwrap();
+        assert!(!line.contains("user"), "{line}");
+        assert_eq!(serde_json::from_str::<Notification>(&line).unwrap().user, None);
     }
 
     #[test]
@@ -805,11 +874,13 @@ mod tests {
             time: "2026-10-30T23:40:01.123456Z".into(),
             process: 57,
             name: "notify-send".into(),
+            user: Some(1000),
             app: None,
             urgency: Urgency::Critical,
             title: "Disk full".into(),
             body: "/volumes/usb\nis full".into(),
             seconds: 0,
+            timed: false,
             terminal: None,
         };
         assert_eq!(

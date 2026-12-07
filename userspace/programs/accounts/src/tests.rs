@@ -333,12 +333,28 @@ fn requests_go_and_come_back() {
             password: b"s3cret".to_vec(),
             term: "linux".into(),
             command: None,
+            console: None,
         },
         Request::Session {
             name: "alice".into(),
             password: b"s3cret".to_vec(),
             term: "linux".into(),
             command: Some("report failure".into()),
+            console: None,
+        },
+        Request::Session {
+            name: "alice".into(),
+            password: b"s3cret".to_vec(),
+            term: "linux".into(),
+            command: None,
+            console: Some(2),
+        },
+        Request::Session {
+            name: "alice".into(),
+            password: b"s3cret".to_vec(),
+            term: "linux".into(),
+            command: Some("report failure".into()),
+            console: Some(12),
         },
         Request::Elevate {
             mode: Mode::Command,
@@ -346,6 +362,7 @@ fn requests_go_and_come_back() {
             ask: false,
             term: "linux".into(),
             directory: b"/users/alice".to_vec(),
+            display: b"/tmp/runtime-1000/wayland-0".to_vec(),
             language: vec!["LANG=C.UTF-8".into()],
             command: vec![b"dmesg".to_vec(), b"--".to_vec(), b"\xff".to_vec()],
         },
@@ -355,6 +372,7 @@ fn requests_go_and_come_back() {
             ask: false,
             term: String::new(),
             directory: b"/".to_vec(),
+            display: Vec::new(),
             language: Vec::new(),
             command: Vec::new(),
         },
@@ -364,6 +382,7 @@ fn requests_go_and_come_back() {
             ask: true,
             term: "linux".into(),
             directory: b"/".to_vec(),
+            display: Vec::new(),
             language: Vec::new(),
             command: Vec::new(),
         },
@@ -592,25 +611,33 @@ fn requests_go_and_come_back() {
     assert_eq!(Request::NeedsOwner.encode(), b"needs-owner\0");
     // A session's command is one more field; a request without it, as
     // older sign-in programs send, still starts a shell.
-    let plain = Request::Session {
+    let session = |command: Option<&str>, console| Request::Session {
         name: "alice".into(),
         password: b"pw".to_vec(),
         term: "linux".into(),
-        command: None,
+        command: command.map(String::from),
+        console,
     };
+    let plain = session(None, None);
     assert_eq!(plain.encode(), b"session\0alice\0pw\0linux\0");
     assert_eq!(Request::decode(b"session\0alice\0pw\0linux\0"), Ok(plain));
-    let reporting = Request::Session {
-        name: "alice".into(),
-        password: b"pw".to_vec(),
-        term: "linux".into(),
-        command: Some("report failure".into()),
-    };
+    let reporting = session(Some("report failure"), None);
     assert_eq!(reporting.encode(), b"session\0alice\0pw\0linux\0report failure\0");
     assert_eq!(Request::decode(b"session\0alice\0pw\0linux\0report failure\0"), Ok(reporting));
-    // An empty command, or two, is no request.
+    // A console's number is one field more, after the command's, which
+    // is there and empty when the session runs the shell.
+    let at_console = session(None, Some(2));
+    assert_eq!(at_console.encode(), b"session\0alice\0pw\0linux\0\x002\0");
+    assert_eq!(Request::decode(b"session\0alice\0pw\0linux\0\x002\0"), Ok(at_console));
+    let reporting_there = session(Some("report failure"), Some(12));
+    assert_eq!(reporting_there.encode(), b"session\0alice\0pw\0linux\0report failure\x0012\0");
+    // An empty command alone, a console's number that is none, and a
+    // field after it are no request.
     assert!(Request::decode(b"session\0alice\0pw\0linux\0\0").is_err());
     assert!(Request::decode(b"session\0alice\0pw\0linux\0a\0b\0").is_err());
+    assert!(Request::decode(b"session\0alice\0pw\0linux\0\0\0").is_err());
+    assert!(Request::decode(b"session\0alice\0pw\0linux\0\0-1\0").is_err());
+    assert!(Request::decode(b"session\0alice\0pw\0linux\0\x002\x003\0").is_err());
     assert_eq!(
         Request::Reset { name: "alice".into(), password: b"pw".to_vec() }.encode(),
         b"reset\0alice\0pw\0"
@@ -621,11 +648,15 @@ fn requests_go_and_come_back() {
         ask: true,
         term: "linux".into(),
         directory: b"/x".to_vec(),
+        display: b"/d/wayland-0".to_vec(),
         language: vec!["LANG=C".into()],
         command: vec![b"id".to_vec()],
     };
     // A password typed is sent whatever `ask` says.
-    assert_eq!(elevate.encode(), b"elevate\0shell\0password\0pw\0linux\0/x\0LANG=C\0--\0id\0");
+    assert_eq!(
+        elevate.encode(),
+        b"elevate\0shell\0password\0pw\0linux\0/x\0/d/wayland-0\0LANG=C\0--\0id\0"
+    );
     assert_eq!(Request::Unlock { password: None, ask: true }.encode(), b"unlock\0ask\0\0");
     assert_eq!(Request::Disable { name: "bob".into() }.encode(), b"disable\0bob\0");
     assert_eq!(Request::StepsOf { name: "bob".into() }.encode(), b"steps-of\0bob\0");
@@ -812,12 +843,12 @@ fn requests_go_and_come_back() {
         // A command, with nothing to run; no `--`; an unknown kind of
         // password; a password with `none`; a language setting that is
         // not one.
-        b"elevate\0command\0none\0\0linux\0/\0--\0",
-        b"elevate\0command\0none\0\0linux\0/\0id\0",
-        b"elevate\0command\0maybe\0\0linux\0/\0--\0id\0",
-        b"elevate\0command\0none\0x\0linux\0/\0--\0id\0",
-        b"elevate\0command\0none\0\0linux\0/\0LANG\0--\0id\0",
-        b"elevate\0root\0none\0\0linux\0/\0--\0id\0",
+        b"elevate\0command\0none\0\0linux\0/\0\0--\0",
+        b"elevate\0command\0none\0\0linux\0/\0\0id\0",
+        b"elevate\0command\0maybe\0\0linux\0/\0\0--\0id\0",
+        b"elevate\0command\0none\0x\0linux\0/\0\0--\0id\0",
+        b"elevate\0command\0none\0\0linux\0/\0\0LANG\0--\0id\0",
+        b"elevate\0root\0none\0\0linux\0/\0\0--\0id\0",
         b"unlock\0none\0",
         b"unlock\0ask\0x\0",
         b"forget\0now\0",
@@ -1030,6 +1061,7 @@ fn debug_leaves_out_passwords() {
         password: b"hunter2".to_vec(),
         term: "linux".into(),
         command: None,
+        console: None,
     };
     assert!(!format!("{session:?}").contains("hunter2"));
     let elevate = Request::Elevate {
@@ -1038,6 +1070,7 @@ fn debug_leaves_out_passwords() {
         ask: false,
         term: "linux".into(),
         directory: b"/".to_vec(),
+        display: Vec::new(),
         language: Vec::new(),
         command: vec![b"id".to_vec()],
     };

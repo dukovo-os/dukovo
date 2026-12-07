@@ -9,7 +9,7 @@ shutdown - stop the system, now or later
 
 # SYNOPSIS
 
-*shutdown* [*-H* | *-P* | *-r* | *-h*] [*-k*] [*--no-wall*] [_time_] [_message_ ...]
+*shutdown* [*-H* | *-P* | *-r* | *-h*] [*--into* _where_] [*-k*] [*--no-wall*] [_time_] [_message_ ...]
 
 *shutdown -c* [*--no-wall*]
 
@@ -42,6 +42,13 @@ _message_ is printed on standard error.
 
 *-r*, *--reboot*
 	Restart the machine.
+
+*--into* _where_
+	With *-r*: start once in the firmware's settings (*firmware*), the
+	previous version (*previous*), Rescue (*rescue*) or Windows
+	(*windows*), and as usual after that. It is written just before the
+	request to Spark, with the same refusals as *reboot --into*
+	(*reboot*(8)), and *shutdown -c* takes it back.
 
 *-H*, *--halt*
 	Halt the machine: the processors stop, and it is safe to turn it
@@ -87,6 +94,10 @@ Power off in ten minutes, and change your mind:
 Restart at once:
 
 	shutdown -r now
+
+Restart in five minutes into the firmware's settings:
+
+	shutdown -r --into firmware +5
 
 # FILES
 

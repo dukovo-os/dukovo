@@ -7,7 +7,14 @@
 //! The layout follows Linux's where both have a thing, so that ported
 //! tools find it where they look (lspci reads `/sys/bus/pci/devices`):
 //!
-//! - `/kernel/version`, `/kernel/cmdline`, `/kernel/cpus`;
+//! - `/kernel/version`, `/kernel/cmdline` (without the flags lockdown
+//!   refused, ADR 0968), `/kernel/cpus`;
+//! - `/kernel/security/lockdown`: whether the kernel is locked down under
+//!   Secure Boot, as Linux's file says it (ADR 0968);
+//! - `/kernel/device_changes`: how many times the devices the kernel
+//!   shows, or what is mounted, have changed, which a service polls to
+//!   wait for the next change (Radix's own, ADR 0821,
+//!   [`super::device_changes`]);
 //! - `/kernel/settings/<name>`: each of the kernel's settings' value
 //!   ([`crate::settings`], ADR 0476);
 //! - `/kernel/block/<name>/size` (in 512-byte sectors) and `ro` (0 or 1),
@@ -175,6 +182,8 @@
 use core::fmt::{self, Write};
 
 use radix_block::DeviceRef;
+use radix_hal::cmdline::CommandLine;
+use radix_hal::lockdown::{self, Lockdown};
 use radix_hal::{Cpu, Devices, MemoryKind, MemoryRegion, Smp, Watchdog};
 use radix_klog::TextBuf;
 use radix_sync::Once;
@@ -214,6 +223,10 @@ pub fn make() -> Result<FsRef> {
     root.add("version", Generated::from_fn(next_id(), version)?)?;
     root.add("cmdline", Generated::from_fn(next_id(), cmdline)?)?;
     root.add("cpus", Generated::from_fn(next_id(), cpus)?)?;
+    let security = root.add_dir("security", next_id())?;
+    security.add("lockdown", Generated::from_fn(next_id(), lockdown_levels)?)?;
+    let device_changes: NodeRef = mem::arc(super::device_changes::DeviceChanges(next_id()))?;
+    root.add("device_changes", device_changes)?;
     let boot = root.add_dir("boot", next_id())?;
     boot.add("times", Generated::from_fn(next_id(), boot_times)?)?;
     // The memory test's result, there only when `memtest=` ran it.
@@ -264,6 +277,11 @@ pub fn make() -> Result<FsRef> {
     // Every machine has `lo`, so `class` has `net` at least.
     let class = root.add_dir("class", next_id())?;
     net::add(&class)?;
+    // The screens, as one file: a card comes and goes while the system
+    // runs, and the file is there on a machine with none.
+    class.add_dir("display", next_id())?.add("state", value(crate::display::report)?)?;
+    // The input devices, likewise.
+    class.add_dir("input", next_id())?.add("state", value(crate::input::report)?)?;
     if let Some(found) = crate::watchdog::found() {
         let dir = class.add_dir("watchdog", next_id())?.add_dir("watchdog0", next_id())?;
         let Watchdog { name, min_seconds, max_seconds, restarted } = *found;
@@ -378,8 +396,31 @@ fn version(text: &mut Text) -> fmt::Result {
     writeln!(text, "{}", crate::BANNER)
 }
 
+/// The command line without the flags lockdown refused (ADR 0968), so that
+/// the programs that read their flags here (Spark's `test-hang`) do not
+/// take them either; the log has it whole.
 fn cmdline(text: &mut Text) -> fmt::Result {
-    writeln!(text, "{}", COMMAND_LINE.get().copied().unwrap_or(""))
+    let line = CommandLine::new(COMMAND_LINE.get().copied().unwrap_or(""));
+    if lockdown::lockdown() == Lockdown::Off {
+        return writeln!(text, "{}", line.as_str());
+    }
+    for (index, word) in line.taken().enumerate() {
+        if index > 0 {
+            text.write_char(' ')?;
+        }
+        text.write_str(word)?;
+    }
+    text.write_char('\n')
+}
+
+/// `/kernel/security/lockdown`: the levels, with the kernel's in brackets,
+/// as Linux's file has them (`[none] integrity confidentiality`), but for
+/// confidentiality, which Radix does not have.
+fn lockdown_levels(text: &mut Text) -> fmt::Result {
+    match lockdown::lockdown() {
+        Lockdown::Off => writeln!(text, "[none] integrity"),
+        Lockdown::Integrity => writeln!(text, "none [integrity]"),
+    }
 }
 
 /// `/kernel/boot/times` (ADR 0474): how long the firmware took to start
@@ -898,11 +939,13 @@ impl Listing for Blocks {
         dir.add("size", value(move |text| writeln!(text, "{}", info.sectors))?)?;
         dir.add("ro", value(move |text| writeln!(text, "{}", u8::from(info.read_only)))?)?;
         // A partition has its number and first sector, and its disk the
-        // queue, as on Linux.
+        // queue, as on Linux; its type and PARTUUID, which Linux has only
+        // through udev, are here too.
         if let Some(place) = place {
             dir.add("partition", value(move |text| writeln!(text, "{}", place.number))?)?;
             dir.add("start", value(move |text| writeln!(text, "{}", place.first))?)?;
             dir.add("parttype", value(move |text| writeln!(text, "{}", place.kind))?)?;
+            dir.add("partuuid", value(move |text| writeln!(text, "{}", place.unique))?)?;
             return Ok(dir);
         }
         // Whether its medium comes and goes, as Linux has it; for a drive

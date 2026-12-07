@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "window-pointers"
+description = "The pictures of the desktop's pointer: a set of drawings by the names programs ask for them by, drawn at any size in the pointer's color (windowd-pointers(5))"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Reads a drawing and draws it, with tiny-skia, at the size asked for.
+# No text, no pictures inside a drawing and no fonts: a pointer is
+# paths.
+resvg = { version = "0.50.0", default-features = false }
+# A set's table of shapes.
+serde = { version = "1.0.229", features = ["derive"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+
+[lints]
+workspace = true

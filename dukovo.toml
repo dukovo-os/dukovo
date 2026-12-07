@@ -10,7 +10,7 @@ arch = "x86_64"        # the only architecture until AArch64 (Phase 34)
 profile = "release"    # "release" or "debug"
 
 [boot]
-timeout = 3            # seconds the GRUB menu waits
+timeout = 3            # seconds the boot menu waits
 cmdline = ""           # extra kernel command-line flags, see dukovo-boot(7)
 
 [image]

@@ -123,7 +123,7 @@ fn status(root: &Root) -> Result<i32, Fail> {
 }
 
 /// The set `version`'s list as the store keeps it, and its bytes.
-fn read_set(store: &Path, version: &str) -> Result<(Set, Vec<u8>), String> {
+pub(crate) fn read_set(store: &Path, version: &str) -> Result<(Set, Vec<u8>), String> {
     let path = store.join("sets").join(format!("{version}.json"));
     let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
     let set = Set::parse(&bytes)?;
@@ -252,11 +252,15 @@ fn build(
     subvolume::snapshot_to(&root.slot(root.running), &building, false)?;
     name(&building, set)?;
     stage::seal(root, copies, state)?;
+    // The spare's folder on the partitions holds the set's name and
+    // microcode before the state offers the slot.
+    super::esp_slot::put_held(root, spare)?;
     say("snapshotting the settings and the state, for a fallback");
     stage::snapshot_for_fallback(root, from, to)?;
-    let (copies, _) = place::state(root)?;
-    place::write(&copies, next)?;
-    collect(root);
+    if let Some(held) = stage::finish(root, next)? {
+        stage::say_held(&held);
+        return Ok(());
+    }
     say(&format!(
         "staged {to} in slot {}: it starts at the next restart, with {} tries to prove itself, \
          and slot {}, with {from}, starts again if it does not",

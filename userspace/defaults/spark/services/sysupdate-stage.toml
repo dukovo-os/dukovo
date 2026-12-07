@@ -34,8 +34,11 @@ memory = "256M"
 # reach the update server; and the troubleshoot signatures, which an
 # update file may carry (ADR 0474); and a place to mount the EFI system
 # partitions beneath, to write Rescue again from a release that proved
-# itself (ADR 0543). It holds no home folder, so nothing that stages a
-# system update can reach one.
+# itself (ADR 0543). It reads /system/state/secureboot, where a machine
+# under its owner's own Secure Boot keys says so, since a boot program
+# signed by Dukovo alone is then held for the owner's signature instead
+# of being written (ADR 0967). It holds no home folder, so nothing that
+# stages a system update can reach one.
 [permissions]
 files.root-subvolumes = [
     "@system.a",
@@ -52,6 +55,6 @@ files.read-write = [
     "/system/state/troubleshoot",
     "/system/live/sysupdate",
 ]
-files.read = ["/system/live/spark/root", "/processes"]
+files.read = ["/system/live/spark/root", "/system/state/secureboot", "/processes"]
 files.mount = ["/system/live/sysupdate-esp"]
 network.outbound = true

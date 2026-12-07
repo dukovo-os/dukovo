@@ -680,6 +680,23 @@ impl Registry {
         before
     }
 
+    /// Forgets the key and the catalog the ID `id`, or the ID of its
+    /// line, is bound to in `place` alone, and what that place's feed
+    /// withdrew of it (ADR 0925): an administrator lost the publisher's
+    /// key, and no bundle of the ID is installed there. The bindings that
+    /// were, if any.
+    pub fn unbind(&mut self, place: Place, id: &str) -> (Option<Bound>, Option<CatalogBound>) {
+        let id = base_id(id);
+        let key = self.bound.iter().position(|b| b.place == place && b.id == id);
+        let catalog = self.catalog_bound.iter().position(|b| b.place == place && b.id == id);
+        let key = key.map(|at| self.bound.remove(at));
+        let catalog = catalog.map(|at| self.catalog_bound.remove(at));
+        if key.is_some() || catalog.is_some() {
+            self.forget_feed_withdrawals(place, id);
+        }
+        (key, catalog)
+    }
+
     /// Forgets the bundle `id` installed in `place`, and the version it
     /// replaced; its binding stays.
     pub fn forget(&mut self, place: Place, id: &str) -> Option<Installed> {
@@ -1185,6 +1202,31 @@ mod tests {
         let again = Registry::read(&registry.texts()).unwrap();
         assert_eq!(again, registry);
         assert!(registry.texts()[3].starts_with("1000\tio.github.burntsushi.ripgrep\tdukovo\t"));
+    }
+
+    #[test]
+    fn unbinding_forgets_one_places_key_and_catalog_and_then_any_key_installs() {
+        let mut registry = Registry::default();
+        let alice = Place::User(1000);
+        let id = "org.example.notes";
+        let dukovo = vec!["dukovo".to_string()];
+        registry.record(installed(Place::Everyone, id, 1), Some("dukovo"));
+        registry.record(installed(alice, id, 1), None);
+        registry.forget(Place::Everyone, id);
+        let refused = registry.trust(Place::Everyone, 0, &claim(id, &key(2), &[]));
+        assert!(refused.unwrap_err().contains("catalog dukovo"));
+        let (key_was, catalog_was) = registry.unbind(Place::Everyone, &format!("{id}@2"));
+        assert_eq!((key_was.unwrap().key, catalog_was.unwrap().catalog), (key(1), "dukovo".into()));
+        assert_eq!(registry.unbind(Place::Everyone, id), (None, None), "nothing is left");
+        // Everyone's binding is gone; Alice's own stays hers.
+        assert_eq!(
+            registry.trust(Place::Everyone, 0, &claim(id, &key(2), &[])),
+            Ok(Trust::Unknown)
+        );
+        assert!(registry.trust(alice, 1000, &claim(id, &key(2), &dukovo)).is_err());
+        assert!(registry.bound(alice, id).is_some());
+        let again = Registry::read(&registry.texts()).unwrap();
+        assert_eq!(again, registry);
     }
 
     #[test]

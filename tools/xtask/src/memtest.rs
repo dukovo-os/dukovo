@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::process::{self, step};
-use crate::{Context, Ctx, Error, Result};
+use crate::{Context, Ctx, Error, Result, secure_boot};
 
 /// The release built.
 pub const VERSION: &str = "8.10";
@@ -46,7 +46,8 @@ const RECIPE: &str = "memtest86+ 8.10, 5a823ed5, make -C build/x86_64 GIT=none m
 
 /// memtest86+, built.
 pub struct Memtest {
-    /// The program, `mt86plus`.
+    /// The program, `mt86plus`, signed with the test key for Secure Boot:
+    /// a copy beside the build's own, which stays as it was built.
     pub program: PathBuf,
     /// Its license, the source's `LICENSE`, the GNU GPL version 2.
     pub license: PathBuf,
@@ -63,8 +64,17 @@ fn cache(ctx: &Ctx) -> PathBuf {
 /// # Errors
 ///
 /// If it cannot be fetched or built: the tools its build needs (GCC,
-/// make, GNU ld and objcopy) are missing, say.
+/// make, GNU ld and objcopy) are missing, say, or the program cannot be
+/// signed.
 pub fn build(ctx: &Ctx) -> Result<Memtest> {
+    let built = unsigned(ctx)?;
+    let signed = built.program.with_file_name("mt86plus.signed");
+    secure_boot::sign_copy(&secure_boot::test_key(ctx)?, &built.program, &signed)?;
+    Ok(Memtest { program: signed, license: built.license })
+}
+
+/// memtest86+ as its build leaves it, unsigned.
+fn unsigned(ctx: &Ctx) -> Result<Memtest> {
     let dir = cache(ctx);
     let built = Memtest { program: dir.join("mt86plus"), license: dir.join("LICENSE") };
     let stamp = dir.join("recipe");

@@ -3,13 +3,14 @@
 
 //! A copy of the test image without its GRUB, on a virtio disk: the host
 //! clears its first sector's boot code and its BIOS boot partition, takes
-//! the file *EFI/BOOT/BOOTX64.EFI* out of its EFI system partition, and
+//! the file *EFI/BOOT/BOOTX64.EFI*, which under UEFI is Dukovo's boot
+//! manager, out of its EFI system partition, and
 //! gives the copy GUIDs and a FAT serial number of its own. Under a BIOS,
 //! from the test image, *rgrub-setup* must refuse a partition for GRUB
 //! for a BIOS, put GRUB for a BIOS on the disk, and put UEFI's GRUB in
 //! its EFI system partition's FAT, unmounted. On the host, the FAT must
-//! hold the same *BOOTX64.EFI* the test image does, and dosfstools'
-//! *fsck.fat* must find it sound. The second boot is from the disk
+//! hold a *BOOTX64.EFI* that is GRUB's and not the boot manager the test
+//! image has, and dosfstools' *fsck.fat* must find it sound. The second boot is from the disk
 //! alone, under the BIOS: the GRUB rgrub-setup put there must boot the
 //! system (ADR 0306).
 
@@ -21,7 +22,7 @@ use super::super::*;
 
 pub const CASE: Case = Case {
     name: "rgrub-setup",
-    about: "A copy of the test image without its GRUB: rgrub-setup refuses a partition, puts GRUB for a BIOS on the disk and UEFI's GRUB in its EFI system partition's FAT, which the host's fsck.fat finds sound with the test image's BOOTX64.EFI; the BIOS then boots the system from that disk alone",
+    about: "A copy of the test image without its GRUB: rgrub-setup refuses a partition, puts GRUB for a BIOS on the disk and UEFI's GRUB in its EFI system partition's FAT, which the host's fsck.fat finds sound, with a BOOTX64.EFI that is GRUB's and not the boot manager the test image holds; the BIOS then boots the system from that disk alone",
     firmware: Firmware::Bios,
     media: Media::Usb,
     cmdline: "console-sign-in=off",
@@ -117,18 +118,21 @@ pub fn make(base: &[u8], cmdline: &str, image: DiskImage) -> Result<DiskImage, S
     Ok(esp)
 }
 
-/// The host's side, after each boot: the EFI system partition holds the
-/// test image's `BOOTX64.EFI` again, `fsck.fat` finds it sound, and the
-/// disk's first sector holds GRUB's `boot.img`.
+/// The host's side, after each boot: the EFI system partition holds
+/// GRUB's `BOOTX64.EFI`, which is not the boot manager the test image
+/// had there, `fsck.fat` finds it sound, and the disk's first sector
+/// holds GRUB's `boot.img`.
 fn grub_put_back(disk: &DiskImage, _log: &str) -> Result<(), String> {
     let back = disk.path.with_extension("back");
     let _ = std::fs::remove_file(&back);
     host_tool(Command::new("mcopy").args(["-n", "-i", &mtools_image(disk), EFI_PATH]).arg(&back))?;
     let read = |path: &Path| std::fs::read(path).map_err(|e| format!("reading {}: {e}", path.display()));
-    let same = read(&back)? == read(&kept_efi(disk))?;
+    let (put, manager) = (read(&back)?, read(&kept_efi(disk))?);
     let _ = std::fs::remove_file(&back);
-    if !same {
-        return Err("the EFI system partition's BOOTX64.EFI is not the test image's".into());
+    // GRUB's image names itself in its kernel's strings; the boot manager's
+    // does not.
+    if put == manager || !put.windows(4).any(|window| window == b"GRUB") {
+        return Err("the EFI system partition's BOOTX64.EFI is not GRUB's for UEFI".into());
     }
 
     let mut file =

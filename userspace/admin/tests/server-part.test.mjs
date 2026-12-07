@@ -45,7 +45,7 @@ const FRU = '/api/1/hardware/bmc/fru';
 
 test('the entry sits after Hardware and before Updates, and is hidden until its badge part says it is shown', () => {
   assert.equal(ENTRY.path, '/server');
-  assert.equal(ENTRY.nav.order, 135);
+  assert.equal(ENTRY.nav.order, 145);
   assert.equal(ENTRY.nav.hidden, true);
   assert.deepEqual(Object.keys(ENTRY.parts).sort(), ['badge', 'overview', 'palette']);
   assert.ok(ENTRY.css.includes('pages/server/server.css'));

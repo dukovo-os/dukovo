@@ -172,6 +172,11 @@ impl fmt::Display for Profile {
 pub enum Firmware {
     /// OVMF.
     Uefi,
+    /// OVMF's Secure Boot build, with an empty variable store: a machine
+    /// in the firmware's setup mode, as the Secure Boot boot tests start
+    /// it. The boot tests name it; no configuration file does.
+    #[serde(skip_deserializing)]
+    UefiSecure,
     /// SeaBIOS.
     Bios,
 }
@@ -179,7 +184,9 @@ pub enum Firmware {
 impl fmt::Display for Firmware {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Firmware::Uefi => "UEFI",
+            // The kernel's boot report says UEFI whether or not the firmware
+            // checks signatures.
+            Firmware::Uefi | Firmware::UefiSecure => "UEFI",
             Firmware::Bios => "BIOS",
         })
     }

@@ -4,10 +4,14 @@
 /*
  * Radix kernel linker script (x86-64).
  *
- * GRUB loads the kernel through Multiboot2 at the physical addresses in the
+ * The boot loader (GRUB under a BIOS, the startup image's stub under UEFI)
+ * loads the kernel through Multiboot2 at the physical addresses in the
  * program headers (the LMAs below) and jumps to _start in 32-bit protected
  * mode with paging off. The boot code and its page tables therefore sit at
- * 1 MiB with equal virtual and physical addresses. Everything else is
+ * 16 MiB with equal virtual and physical addresses. Not lower: firmware
+ * keeps memory of its own below it (OVMF's ACPI NVS at 8 MiB, old BIOSes'
+ * ISA hole at 15 MiB), which the stub refuses to load over, and 16 MiB is
+ * where Linux loads on x86-64 for the same reason. Everything else is
  * linked in the top 2 GiB of the address space (the higher half, at
  * KERNEL_OFFSET + physical address), where the boot trampoline maps it
  * before calling into Rust. With KASLR the trampoline then moves it up by
@@ -27,7 +31,7 @@ KERNEL_OFFSET = 0xFFFFFFFF80000000;
 
 SECTIONS
 {
-    . = 1M;
+    . = 16M;
     __kernel_phys_start = .;
 
     .boot : ALIGN(8)

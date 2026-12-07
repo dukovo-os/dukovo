@@ -256,12 +256,14 @@ _target/userspace/_).
 	*DUKOVO_LIVE* (ADR 0433). *dukovo-boot*(7) lists what the image
 	contains.
 
-	Both boot with GRUB 2.12, which *ob* builds from the GNU project's
-	tarball the first time, checked against its pinned SHA-256, into
+	Both start Dukovo's boot manager under UEFI, which *ob* builds from
+	_boot/_ (ADR 0960), and GRUB 2.12 under a BIOS, which *ob* builds
+	from the GNU project's tarball the first time, checked against its pinned SHA-256, into
 	_.cache/grub_, with GCC, flex, gawk and Bison (some two minutes).
 	The disk image is a GPT that Dukovo's own code makes: a BIOS boot
 	partition holding GRUB's _core.img_, the EFI system partition,
-	FAT32, which the kernel's FAT crate fills, and DUKOVO_LIVE, the
+	FAT32, which the kernel's FAT crate fills with the boot manager, the
+	startup image and GRUB's files, and DUKOVO_LIVE, the
 	third: Btrfs made and filled by the kernel's Btrfs crate, as
 	*mkfs-btrfs*(8) makes one, whose read-only subvolume _release_ holds
 	the release, signed with this machine's keys, which *ob* makes in
@@ -295,12 +297,12 @@ _target/userspace/_).
 	*--installed*
 		Make the disk of an installed system,
 		_out/dukovo-VERSION-x86_64-installed.img_, instead: the same three
-		partitions, but GRUB finds the root by its Btrfs UUID and starts
-		the kernel and the startup archive, Spark alone, from its system
-		slot, _@system.a/startup_, and the system runs from the disk, not
-		from memory (ADR 0307). Its EFI system partition holds only GRUB,
-		its menu and the microcode, if any. See *Installed systems* in
-		*dukovo-boot*(7).
+		partitions, but the boot manager starts the kernel and the startup
+		archive, Spark alone, from slot A's folder on the EFI system
+		partition, _EFI/Dukovo/a_ (ADR 0962), and GRUB under a BIOS from
+		the system slot, _@system.a/startup_, which it finds by the
+		root's Btrfs UUID; the system runs from the disk, not from memory
+		(ADR 0307). See *Installed systems* in *dukovo-boot*(7).
 
 	*--cloud*
 		Make a cloud machine's disk,
@@ -314,6 +316,23 @@ _target/userspace/_).
 		OpenStack, DigitalOcean), _.vmdk_ (VMware, VirtualBox), _.vhdx_
 		(Hyper-V) and a fixed _.vhd_ (Azure). The root grows over the
 		cloud's larger disk at boot.
+
+		It also writes the folder _out/secure-boot/_, the keys a cloud
+		needs to start the image with Secure Boot on, made from the
+		system the image was made from. For Google Cloud: _pk.der_ (Dukovo's
+		certificate, as the platform key), _kek-dukovo.der_,
+		_kek-microsoft-2011.der_ and _kek-microsoft-2023.der_ (the key
+		exchange keys: Microsoft's two let its signed updates of db and
+		dbx apply), _db-dukovo.der_ (the signature database),
+		_dbx.bin_ (Microsoft's revocation list as signature lists, for the
+		forbidden database) and _gcloud.txt_ (the *gcloud compute images
+		create* command that names them). For AWS: _pk.esl_, _kek.esl_ and
+		_db.esl_ (the same keys as signature lists) and _aws.txt_ (the
+		*uefivars.py* command of AWS's python-uefivars that makes the blob
+		the *--uefi-data* option of *aws ec2 register-image* takes, from
+		those files and _dbx.bin_, and that command). Nothing is
+		uploaded. A system that carries no certificate of Dukovo's (a
+		release before its key ceremony) gets no folder, and *ob* says so.
 
 	*--lab*
 		Make the Dukovo Lab's test image,
@@ -437,7 +456,9 @@ _target/userspace/_).
 	text from QEMU screenshots by matching the kernel's own font. A case
 	passes when every expected line appears in order and QEMU exits as
 	expected, usually through the *qemu-exit* flag (see
-	*dukovo-boot*(7)). Serial logs and screenshots go to _out/test/_.
+	*dukovo-boot*(7)). Serial logs and screenshots go to _out/test/_; a
+	case that fails while its machine runs leaves what the screen showed
+	then in _out/test/NAME-failed.ppm_.
 	Give *unit* or *boot* to run only that part. Without KVM the boot
 	tests take a few minutes. *boot --case* _name_ *--image-only* boots
 	nothing: it writes each case's image, its command line in place, to
@@ -641,19 +662,27 @@ _target/userspace/_).
 	chose. *--point* needs *--log*, and leaves out *--points* and *--part*.
 
 	*fuzz* runs the cargo-fuzz targets of the update path's parsers and
-	verifiers (ADR 0536), in _userspace/programs/fuzz_: *release-list*,
-	*tuf-root*, *tuf-targets*, *tuf-snapshot*, *tuf-timestamp*, *rollout*,
-	*advisories*, *canary-report* and *slot-state*, and linuxd's netlink
-	request parser, *linuxd-netlink* (ADR 0621), and Hull's seccomp profile
-	compiler, *seccomp-profile* (ADR 0637). The TUF targets feed
-	mutated metadata through the trusted-metadata update with a fixed root,
-	so that its signature checks run; a target with an encoder checks that
-	what it reads, it writes back and reads again as it was. Each target
-	runs for *--seconds* seconds (60 without it), or only the one *--target*
-	names, on a corpus in a folder of its own under _.cache/fuzz/_, which
-	starts from the seeds kept in git under
-	_userspace/programs/fuzz/corpus/_ and which the run adds to. A crash
-	fails the run, and its input is left in a folder of the target's under
+	verifiers (ADR 0536), of the boot manager's readers (ADR 0960), of
+	Secure Boot's signatures (ADR 0966), of linuxd's netlink requests
+	(ADR 0621) and of Hull's seccomp profiles (ADR 0637), in
+	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
+	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
+	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
+	sectors, searched for the three files of the slot state),
+	*startup-image* (a startup image's sections and the start request),
+	*authenticode-parse* (a signed PE file's hash and signatures, a
+	certificate, and the signature lists of Secure Boot's key variables),
+	*linuxd-netlink* (linuxd's netlink request parser) and
+	*seccomp-profile* (Hull's seccomp profile compiler).
+	The TUF targets feed mutated metadata through the trusted-metadata
+	update with a fixed root, so that its signature checks run; a target
+	with an encoder checks that what it reads, it writes back and reads
+	again as it was. Each target runs for *--seconds* seconds (60 without
+	it), or only the one *--target* names, on a corpus in a folder of its
+	own under _.cache/fuzz/_, which starts from the seeds kept in git
+	under _userspace/programs/fuzz/corpus/_ and which the run adds
+	to. A crash fails the run, and its input is left in a folder of the
+	target's under
 	_out/fuzz/_: *cargo fuzz run --fuzz-dir userspace/programs/fuzz*
 	_name_ _input_ runs it again. It needs the cargo-fuzz release that
 	*ob doctor* names, installed with *cargo install --locked
@@ -1930,10 +1959,11 @@ _target/userspace/_).
 	*--lab-password* _file_
 		The lab's password, as *image --lab* takes it.
 
-*bench* [*--gate* [*--defer-close*]] [*--public* _file_] [*--linux-kernel* _file_] [*--runs* _n_] [*--no-linux*] [*--instructions*] [*--shell*] [*--scaling*] [*--from* _file_] [*--summary* _file_] [*--debug* | *--release*] | *--affected* _commit_
+*bench* [*--gate* [*--defer-close*]] [*--public* _file_] [*--linux-kernel* _file_] [*--runs* _n_] [*--no-linux*] [*--instructions*] [*--display*] [*--desktop*] [*--shell*] [*--scaling*] [*--from* _file_] [*--summary* _file_] [*--debug* | *--release*]
 	Measure what system calls, IPC round trips, context switches, fresh
-	pages, TLB shootdowns, memory copies, files and POSIX calls cost on
-	Radix, next to Linux.
+	pages, TLB shootdowns, memory copies, files, POSIX calls, changes of
+	a screen's picture and a mouse's motions cost on Radix, next to
+	Linux.
 	Build a test image and boot it in QEMU on 2 CPUs with
 	*selftest=bench*, where the benchmark programs of the test image time
 	the cheapest system calls (an unknown number, which only enters and
@@ -1955,7 +1985,22 @@ _target/userspace/_).
 	disk, _vda_ on both systems, a file on this machine, and of an SD
 	card, a file too, in QEMU's _sdhci-pci_ reader, _mmcblk0_ on both,
 	and reads of 64 KiB and 1 MiB of a disc, a file too, in a DVD drive
-	on the AHCI controller, _cd0_ on Radix and _sr0_ on Linux.
+	on the AHCI controller, _cd0_ on Radix and _sr0_ on Linux. A third
+	boot, on the same machine with a virtio graphics card of 1024 by 768
+	beside its VGA card and a virtio mouse, runs *display-test cost*: a
+	change of a screen's picture checked, left to wait for the beat and
+	shown at once, 64 by 64 pixels of it shown, and the pointer moved,
+	on the firmware's framebuffer and on the virtio card; then 400
+	motions of the mouse, which *ob* sends through QEMU 5 ms apart, each
+	from the time its interrupt stamped it with to the program that
+	waited for it having read it. The kernel counts what it does for
+	each of these rows too. Under KVM, *ob* also asks QEMU what the
+	host counted for each system's virtual machine while the motions
+	were sent (QMP's *query-stats*: exits from the virtual machine and
+	why, halts, interrupts given), and the report says it for each
+	motion on both systems: an exit costs far more than the
+	instructions around it, and the kernel's own counts show only the
+	exits it knows it asks for.
 
 	Then boot Linux in a virtual machine set up the same way, with
 	_tools/linux-bench_ built as a static program and run as its only
@@ -1966,7 +2011,16 @@ _target/userspace/_).
 	round trips with a pair of threads on each CPU at once, the same file
 	calls on a tmpfs, and last the same POSIX benchmarks, built from the
 	same file with this machine's C library, with the same disk, card
-	and disc opened with *O_DIRECT*). This
+	and disc opened with *O_DIRECT*). It boots once more on the machine
+	with the virtio card and the mouse, with a VESA mode of 1280 by 800
+	so that its _simpledrm_ driver has the firmware's framebuffer, for
+	*linux-bench --only display*: an atomic commit checked and made,
+	*DIRTYFB* of 64 by 64 pixels and a pointer move on its DRM cards, by
+	the time that passed, or for a commit and a *DIRTYFB* on the virtio
+	card, which its driver holds for a frame, by the calling thread's
+	processor time, and the same motions read from the mouse's event
+	device (ADR 0709). A boot of either system that
+	does not say those sizes for its two screens fails. This
 	Linux boots with its default protections against CPU vulnerabilities,
 	as Radix does. Under KVM, Radix and this Linux are measured
 	three times in turn, and each operation counts its fastest run on
@@ -2102,10 +2156,44 @@ _target/userspace/_).
 		_out/bench/instructions.md_; no Linux runs. With *--gate*, fail
 		if an operation on one CPU takes more instructions than its
 		budget (*BUDGETS* in _tools/xtask/src/bench.rs_: what it took
-		when the budget was set, plus a tenth). CI runs
+		when the budget was set, plus a tenth), or if a motion of the
+		mouse sends more than 0.1 interrupts to another CPU
+		(*EVENT_LIMITS*, ADR 0710): the kernel counts them, and a
+		reader woken on a CPU that slept counts few instructions more
+		and takes several times as long. CI runs
 		*ob bench --instructions --gate* on every pull request and every
 		merge, so a longer hot path fails there even when the timings are
 		noisy.
+
+	*--display*
+		Measure the display and input rows alone: Radix's boot with the
+		virtio graphics card and mouse, and Linux's, _n_ times each as
+		*--runs* says, for work on those rows. Nothing else is built or
+		booted, nothing is gated, and the report, with the kernel's
+		counts and the host's, goes to _out/bench/display.md_ and
+		*--summary*'s file. It takes *--runs*, *--no-linux*,
+		*--linux-kernel* and *--summary*.
+
+	*--desktop*
+		Measure the desktop's everyday work alone (ADR 0724): a second
+		with nothing moving, a frame of a window drawn anew, a key on
+		its way from the driver to a program, and a window moved and
+		resized with the mouse. Dukovo runs *desktop*(1), and Linux runs
+		labwc drawing with pixman, each with the same program in it
+		(*window-test cost*) on a machine with a virtio graphics card,
+		keyboard and mouse. The key's rows are timed by the program; the
+		others are the time the host's processors ran the machine's CPUs
+		for the step, less what they run with nothing moving. Dukovo's
+		desktop then moves the window once more with its frame of glass
+		(ADR 0879), a row Linux has no number beside. The Linux
+		desktop is 83 of Ubuntu's packages, pinned in
+		_tools/xtask/src/linux_desktop.pins_ and fetched once into
+		_.cache/linux-desktop_, which takes *dpkg-deb*; *--no-linux*
+		measures Dukovo alone and fetches nothing. Nothing is gated, and
+		the report goes to _out/bench/desktop.md_ and *--summary*'s file.
+		It takes *--runs*, *--no-linux*, *--linux-kernel* and
+		*--summary*. Without KVM both systems are measured once and the
+		numbers are QEMU's emulation.
 
 	*--shell*
 		Boot nothing: time *nukesh*(1) next to bash on this machine
@@ -2467,7 +2555,7 @@ _target/userspace/_).
 	are changed with *release canary* (ADR 0533), and *rollout canary*
 	is refused. *bundle*(1) says what a computer does with one.
 
-*release* *status* [*--json*] | *start* _version_ | *rerun* _version_ | *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] [*--preview* | *--expect* _digest_] | *record* _version_ | *images* _version_ [*--serial* _n_] [*--expect* _sha256_] | *publish* _version_ [*--notes-from* *main*] | *notes* _version_ | *key* *yubikey* [*--serial* _n_] | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
+*release* *status* [*--json*] | *start* _version_ | *rerun* _version_ | *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] [*--preview* | *--expect* _digest_] | *record* _version_ | *images* _version_ [*--serial* _n_] [*--expect* _sha256_] | *publish* _version_ [*--notes-from* *main*] | *notes* _version_ | *verify-build* _version_ | *key* (*yubikey* [*--serial* _n_] | *secure-boot* [*--replace*]) | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
 	Build the system's release, and deploy the system's releases to the
 	update server and check what it serves (ADR 0467), over the same SSH
 	login as *catalog*.
@@ -2521,7 +2609,13 @@ _target/userspace/_).
 	matrix and a run of the reproducible workflow green on it. It
 	downloads that run's two builds into _out/release-sign/ci-COMMIT_,
 	runs *build*, and refuses unless all three have the same
-	_system.json.sha256_ and _files.txt_. Then *system-release*(8)
+	_system.json.sha256_ and _files.txt_. Then it signs the tree's boot
+	programs for Secure Boot, as *system-release*(8) *secure-boot sign*
+	does, on the YubiKey, or the one *--serial* names, with one PIN and
+	a touch or two: it stops unless each program is the file the three
+	builds' _system.json_ names, and checks each new signature against
+	_releases/keys/secure-boot/ca.pem_. The tree is listed again, as
+	_out/release-build/system-signed.json_, which *offer* signs.
 	*fetch* reads what the update server serves into
 	_out/release-sign/version_, and *offer* adds the release there and
 	points _channel_, *beta* by default, at it, with the security
@@ -2538,18 +2632,28 @@ _target/userspace/_).
 	*--preview* does everything *sign* does but sign: it writes what
 	would be signed, the files the release's GitHub page will get, the
 	notes as the page will show them, and a digest of what the YubiKey
-	would sign, to _out/release-sign/plan.json_, and prints *Plan:*
-	_path_ last. *--expect* _digest_ signs that without the version typed,
-	from the build the preview made, and signs nothing when what the
-	update server serves has changed since, as the digest then differs.
+	would sign, to _out/release-sign/plan.json_, and prints the line the
+	signing of the boot programs starts with, then *Plan:* _path_ last.
+	What it reviews is the build the three builds agreed on, before its
+	boot programs are signed. *--expect* _digest_ signs the boot
+	programs, then the release without the version typed, from the build
+	the preview made: *offer* signs only when the release, with the
+	build's list in place of the signed one, has that digest, and the
+	two lists differ in nothing but the boot programs' hashes and sizes,
+	so it signs nothing when what the update server serves has changed
+	since. A signing that stopped after the boot programs were signed
+	needs a new preview.
 
 	*images* makes the project's install stick and ISO of _version_ once
 	it is signed and deployed (ADR 0779), as _releases/README.md_ walks
 	through. It refuses unless the checkout has nothing changed and
-	builds _version_. It runs *build*, and *system-release*(8) *medium*
-	reads the release as the update server serves it, from
-	_releases/metadata/1.root.json_, and refuses unless it is the one
-	just built, byte for byte. The stick and the ISO trust that root and
+	builds _version_. It runs *build*, and *system-release*(8)
+	*secure-boot fetch* puts the boot programs the server serves into the
+	tree, which must be the build's but for their signatures, signed by
+	the Secure Boot CA. *medium* reads the release as the update server
+	serves it, from _releases/metadata/1.root.json_, and refuses unless
+	it is the one just built, byte for byte, and each boot program
+	verifies against the CA. The stick and the ISO trust that root and
 	carry the release as served, so a system installed from one takes
 	its updates from the server. Then *system-release sums* writes their
 	_SHA256SUMS_, shows it, asks for the version to be typed, and signs
@@ -2575,6 +2679,25 @@ _target/userspace/_).
 	main*, main's file, for a fix that merged after the tag. It prints
 	the release's address last. *notes* prints the notes as *publish*
 	puts them.
+
+	*verify-build* _version_ builds this checkout, which must be the
+	commit _version_ was signed from, and *system-release*(8)
+	*secure-boot verify-build* reads the release as the update server
+	serves it and refuses unless the two are the same in everything but
+	the signatures on the boot programs, which it checks against
+	_releases/keys/secure-boot/ca.pem_. It needs no YubiKey, and writes
+	_out/release-verify_ and the tree _out/release-build-tree_.
+
+	*key secure-boot* is the Secure Boot key ceremony (ADR 0966), which
+	_releases/README.md_ walks through, with both YubiKeys plugged in. It
+	refuses when _releases/keys/secure-boot/ca.pem_ is there. It prints
+	each step before it runs it: the Secure Boot CA, made and put into
+	slot 93 of both YubiKeys, into _ca.pem_ and _ca.der_; for each YubiKey
+	its signing key in slot 94, and its certificate, signed by the other
+	YubiKey's slot 93, into _yubikey-SERIAL.pem_; and *system-release*(8)
+	*secure-boot check-keys*, which prints the CA certificate's SHA-256.
+	With *--replace*, the slots are written over, for a lost CA (the
+	handbook's *Keys and incidents*). *openssl* makes _ca.der_.
 
 	*key yubikey* and *root* are the key ceremony (ADRs 0457 and 0538),
 	which _releases/README.md_ walks through. *key yubikey* adds
@@ -2820,6 +2943,27 @@ _target/userspace/_).
 	machine to let it go; *locked* prints *locked yes* or *locked no*;
 	and *unplug*, or the end of the input, unplugs the drive and ends.
 
+*boot* *speech* [*--check*]
+	Record the boot menu's voice. The boot manager says what it shows from
+	recordings, one for each entry of its vocabulary
+	(_boot/manager/src/speech/vocabulary.rs_). *speech* speaks every entry
+	with the host build of the eSpeak NG port, in readerd's voice and rate (*en*,
+	175 words a minute, the pitch 50), at 22,050 Hz, cuts the silence eSpeak
+	NG leaves at each end of a clip (samples no louder than 32, which is 60
+	dB below full scale), gives all clips one gain so that the loudest
+	sample of all is 6 dB below full scale, packs each as IMA ADPCM, and
+	writes _boot/speech/clips/NNNN.ima_, one for each entry, and
+	_boot/speech/clips.toml_, which names each clip's text, file, samples,
+	start and SHA-256 and the eSpeak NG it was made with. It writes only the
+	files that changed and removes clips no entry names. The recordings are
+	GPL-3.0-or-later, as eSpeak NG is. eSpeak NG is found in the port's
+	work folder, as built by *ports*, or in the folder
+	*OB_ESPEAK_HOST* names. With *--check* it records nothing and fails,
+	naming the entry, when a text of the vocabulary was added, removed,
+	changed or moved or a clip is not the file _clips.toml_ hashes; the
+	build of the boot manager makes the same check before it joins the
+	clips into _speech.dat_.
+
 *docs* [*--check*]
 	Build the man pages from _docs/man/\*.scd_ into _out/docs/man/_ and the
 	handbook from _docs/handbook/_ into _out/docs/handbook/_. The pages of
@@ -2996,7 +3140,10 @@ _target/userspace/_).
 
 *clean* [*--all*]
 	Remove _out/_ and the kernel's and the user programs' build
-	directories.
+	directories. The build's bundle key, _out/bundles/build.key_ and
+	_build.pub_, stays: a computer binds an app to the key it was first
+	installed with, so the bundles built after a clean must be signed
+	by the same key to install over those built before (ADR 0925).
 
 	*--all*
 		Also remove _target/_, _.cache/_ and _kernel/patched/_, which hold
@@ -3018,10 +3165,16 @@ _recipe.toml_
 	release archive (*url*, *sha256* and *mirrors* that serve the same
 	file, ADR 0086), an image of a container registry (*registry*,
 	*repository*, the *tag* that names the image, and its *layers*, the
-	SHA-256 *digest* and the *size* in bytes of each, ADR 0622), or
+	SHA-256 *digest* and the *size* in bytes of each, ADR 0622),
 	*rust-src = true* for the _library_ directory of
 	the pinned Rust
-	toolchain's *rust-src* component, with the crates it vendors; for a
+	toolchain's *rust-src* component, with the crates it vendors, or,
+	for a bundle's port that is built from this repository, *tree*, the
+	folders and files of the repository the build reads, as paths from
+	its root (ADR 0860): nothing is fetched or copied, the build reads
+	them where they are, a change beneath any of them builds the port
+	anew, and a build that links a crate of the repository the tree does
+	not name fails, saying which; for a
 	release archive, an *[upstream]* table, which names the project's own
 	git repository (*git*, an https:// URL) and the *tag* of the release
 	the archive is, a tag that names the recipe's version, or says
@@ -3106,9 +3259,12 @@ _recipe.toml_
 	go into its SBOM), and its *services*, *permissions* and *data*, as
 	*manifest.json*(5) has them, written in TOML; its *aliases*,
 	commands that run another of its programs by their own name, as
-	_valkey-check-rdb = "valkey-server"_ (ADR 0492); and its
-	*test-data*, the bundle's folders of files its tests read and never
-	run, which packing does not check for their libraries (ADR 0900).
+	_valkey-check-rdb = "valkey-server"_ (ADR 0492); its *test-data*,
+	the bundle's folders of files its tests read and never run, which
+	packing does not check for their libraries (ADR 0900); and
+	*runs_with*, _your-access_ (the default, as command-line tools run)
+	or _sandbox_, for commands that run in the bundle's sandbox with what
+	its permissions give, as the desktop's games do (ADR 0950).
 
 _patches/\*.patch_
 	Changes to the source, applied in name order with *patch -p1*. Each
@@ -3238,8 +3394,11 @@ components too, with the compiler-rt builtins, as for a bundle's
 *links*. It then signs the folder and packs it into
 _out/bundles/ID-VERSION.dkv_ with the code *bundle*(1) packs with. The
 key is the file *OB_BUNDLE_KEY* names, or the build's own,
-_out/bundles/build.key_, made the first time; Dukovo trusts neither, and
-the catalog signs what it publishes with its own keys (ADR 0370).
+_out/bundles/build.key_, made the first time, which *clean* keeps;
+Dukovo trusts neither, and the catalog signs what it publishes with its
+own keys (ADR 0370). Each checkout has a key of its own: to install the
+bundles of two checkouts on one computer, give both the same
+*OB_BUNDLE_KEY*.
 *ports* packs the bundles, as does a boot test that installs them; *build*
 and *image* do not. The folder a bundle's port installs into is
 _out/ports/NAME/bundle/_, beside its stamp. When it is gone, or Cargo's
@@ -3587,6 +3746,11 @@ check change.
 *OB_CONTAINER_ENGINE*
 	Program to use for *--container*, such as *podman* or *docker*.
 
+*OB_ESPEAK_HOST*
+	The folder of a host build of eSpeak NG, holding _src/espeak-ng_ and
+	_espeak-ng-data_, for *boot speech*, where the port's own work folder
+	under _target/_ has none.
+
 *OB_LAB*
 	The *dukovo-lab* program *lab* runs, when it is not the first on
 	*PATH*.
@@ -3603,6 +3767,11 @@ check change.
 *OB_OVMF_CODE*, *OB_OVMF_VARS*
 	Paths to OVMF's code and variable-store images, when they are installed
 	somewhere *ob* does not look.
+
+*OB_OVMF_SECURE_CODE*, *OB_OVMF_SECURE_VARS*
+	The same for OVMF's Secure Boot build and its empty variable store,
+	which the Secure Boot boot tests start in setup mode. Both are given,
+	or neither.
 
 *OB_TARGET_DIR*
 	Directory for Cargo output instead of _target/_.
@@ -3650,7 +3819,7 @@ _rust-toolchain.toml_
 	The pinned Rust toolchain.
 
 _image/grub/grub.cfg.in_
-	Template for the GRUB menu in every image.
+	Template for the GRUB menu in every image, which a BIOS shows.
 
 _kernel/targets/x86_64-radix-kernel.json_
 	The kernel's Rust target specification.

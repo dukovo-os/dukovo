@@ -53,6 +53,10 @@ Caps Lock and press H for the reader's keys ([The screen
 reader](screen-reader.md)). A computer with no PC speaker plays no tune;
 press S a few seconds after starting from the stick.
 
+On a computer that starts with UEFI, press Ctrl+Alt+S at the menu
+instead: the menu itself speaks, and what you start follows with speech
+on ([From power-on](screen-reader.md#from-power-on)).
+
 The first page's *Accessibility* fields take effect at once and are
 kept on the installed system: *Screen reader* turns speech on or off,
 *Text size* makes the text larger (Ctrl+Alt+Plus and Ctrl+Alt+Minus do
@@ -75,8 +79,8 @@ The Disk step offers five layouts:
 
 - **The guided layout** erases the disk and gives it a BIOS boot
   partition, an EFI system partition, the swap asked for and the Dukovo
-  root, and puts GRUB on it for both UEFI and legacy BIOS, so the disk
-  starts either way.
+  root, and puts Dukovo's boot manager on it for UEFI and GRUB for legacy
+  BIOS, so the disk starts either way.
 - **Install next to Windows** shrinks Windows' C: and puts Dukovo in
   the space it gives: an EFI system partition of Dukovo's own, the swap
   and the root. Type the space for Dukovo, at least 20 GiB; Windows
@@ -90,13 +94,14 @@ The Disk step offers five layouts:
   its first start after the install.
 - **Mirror two disks** erases the disk chosen and a second one, which
   *Mirror onto* picks with Left and Right, and gives each the guided
-  layout and GRUB. The two roots are one Btrfs RAID1, with a copy of
+  layout and the boot loaders. The two roots are one Btrfs RAID1, with a copy of
   everything on each disk, as big as the smaller disk; the larger one's
   extra space stays free. If a disk fails, the computer starts from the
   other, Dukovo runs as before and the kernel log warns that a disk is
   missing. Rebuilding the mirror onto a new disk is done by hand for
   now: rdisk(8) gives it the same partitions, replace(8) rebuilds the
-  root onto it, and rgrub-setup(8) puts GRUB on it. Each disk has its
+  root onto it, and boot-setup(8) and rgrub-setup(8) put the boot manager
+  and GRUB on it. Each disk has its
   own swap.
 - **Use the free space** keeps every partition on the disk and makes the
   same four in its largest free space. It is for a disk of data: one
@@ -233,8 +238,8 @@ The installer checks the whole answers file first, and names each
 problem by its key, before it touches the disk. It then checks the
 signatures of the release on the stick, partitions the disk, makes the
 filesystems, copies the system, checking every file against the signed
-list as it writes it, writes the settings and accounts, and puts GRUB
-on the disk. It ends with:
+list as it writes it, writes the settings and accounts, and puts the
+boot manager (and, for a BIOS, GRUB) on the disk. It ends with:
 
 ```text
 dukovo-install: Dukovo 1.0.0-alpha.1 is installed on nvme0n1. Remove the install stick, then restart.

@@ -14,6 +14,7 @@ mod ansible;
 mod baseline;
 mod bench;
 mod bench_containers;
+mod boot;
 mod btrfs;
 mod build_cache;
 mod bundles;
@@ -22,6 +23,7 @@ mod catalog_pr;
 mod config;
 mod corpus;
 mod deploy;
+mod desktop_bench;
 mod disc_drive;
 mod docs;
 mod doctor;
@@ -43,6 +45,8 @@ mod lab_net;
 mod libc_check;
 mod licenses;
 mod lint;
+mod linux_desktop;
+mod look;
 mod manuals;
 mod memtest;
 mod npm;
@@ -62,6 +66,7 @@ mod release_gates;
 mod release_images;
 mod release_notes;
 mod release_publish;
+mod release_secure_boot;
 mod release_sign;
 mod release_status;
 mod repro;
@@ -70,10 +75,14 @@ mod rootfs;
 mod rustc_wrapper;
 mod scaling;
 mod screen;
+mod secure_boot;
+mod secure_boot_cloud;
+mod secure_boot_objects;
 mod security;
 mod shellbench;
 mod signoff;
 mod site;
+mod speech;
 mod test;
 mod tla;
 mod tuf;
@@ -110,6 +119,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Build Python packages for Dukovo as wheels, from their sources, and check what they link",
     ),
     ("image", "Build the bootable USB image, an ISO or an installed system's disk"),
+    ("boot", "Record the boot menu's voice with eSpeak NG, or check the recordings"),
     ("run", "Boot the image in QEMU with the serial console on this terminal"),
     ("test", "Run unit tests, then boot the image in QEMU under UEFI and BIOS"),
     ("catalog", "Make and sign the catalog's TUF repository, with YubiKeys"),
@@ -162,8 +172,9 @@ fn command_usage(name: &str) -> Option<&'static str> {
             "Usage: ./ob setup
 
 Installs the Rust toolchain pinned in rust-toolchain.toml with rustup,
-including its rust-src component (the kernel builds `core` itself) and the
-aarch64-unknown-none target (CI checks the AArch64 HAL stubs), then runs
+including its rust-src component (the kernel builds `core` itself), the
+aarch64-unknown-none target (CI checks the AArch64 HAL stubs) and the
+x86_64-unknown-uefi target (the boot manager and the stub), then runs
 `./ob doctor` and `./ob crates`, so that editors find the crates the kernel
 patches."
         }
@@ -340,6 +351,29 @@ DUKOVO_LIVE partition holds the signed release the installer installs
                        Take the password from the first line of this file
   --test-cost          Hash the password at the boot tests' Argon2id cost, which
                        is quick to check under emulation, and to guess"
+        }
+        "boot" => {
+            "Usage: ./ob boot speech [--check]
+
+Records the boot menu's voice (Phase 21, step 1c): every text of the boot
+manager's vocabulary (boot/manager/src/speech/vocabulary.rs), spoken by the
+eSpeak NG that the espeak-ng port builds for this machine, in the screen
+reader's voice and rate (readerd's defaults: en, 175 words a minute), 22,050
+Hz mono, with the silence at each end cut, one gain so that the loudest
+sample is at -6 dBFS, and IMA ADPCM. It writes boot/speech/clips/NNNN.ima,
+one for each entry, and boot/speech/clips.toml, which names each clip's text,
+sample count, start and SHA-256 and the engine, voice and rate; only the files
+that change are written, and a clip no entry names is removed. The recordings
+are kept in the tree and `./ob build` and `./ob image` join them into
+speech.dat, so that every build of a release has the same voice.
+
+eSpeak NG is the port's build for this machine, target/ports/work/espeak-ng/
+build/host, which `./ob ports` makes; OB_ESPEAK_HOST names the folder of
+another checkout's.
+
+  --check      Record nothing: fail, naming the entry, when a text was added,
+               removed, changed or moved, or a clip is not the file
+               clips.toml hashes; the builds make the same check"
         }
         "run" => {
             "Usage: ./ob run [--bios | --uefi] [--media usb|cdrom|ide-cdrom|disk] [--installed] [--headless]
@@ -600,8 +634,8 @@ The boot tests are:
         }
         "bench" => {
             "Usage: ./ob bench [--no-linux] [--gate [--defer-close]] [--linux-kernel <file>]
-                [--runs <n>] [--instructions] [--shell] [--scaling] [--from <file>] [--summary <file>]
-                [--debug | --release]
+                [--runs <n>] [--instructions] [--shell] [--scaling] [--desktop] [--from <file>]
+                [--summary <file>] [--debug | --release]
        ./ob bench --affected <commit>
 
 Boots Radix in QEMU on 2 CPUs with selftest=bench, where user programs time
@@ -620,6 +654,11 @@ and take minutes.
                       processes at once, on 4 CPUs, Radix next to Linux
                       (out/bench-scaling/report.md); with --gate, every
                       row is held to Linux's time
+  --desktop           Only measure the desktop's everyday work (a frame, a
+                      key, a window moved and resized), Dukovo's desktop
+                      next to labwc on Linux, whose packages are fetched
+                      once into .cache/linux-desktop
+                      (out/bench/desktop.md); a look, with no gate
   --gate              Fail if Radix takes longer than Linux in the same
                       virtual machine at any operation, measuring its
                       machine and Linux again (up to 4 more runs) while
@@ -950,6 +989,8 @@ resolve)."
        ./ob release publish <version> [--notes-from main]
        ./ob release notes <version>
        ./ob release key yubikey [--serial <number>]
+       ./ob release key secure-boot [--replace | pr]
+       ./ob release verify-build <version>
        ./ob release root [--repo <repository>]
        ./ob release server setup [--dukovo]
        ./ob release channel <repository> (<channel> <version>
@@ -1035,6 +1076,14 @@ at the tag, with the download section put in place of its line `<!-- dukovo:
 download -->`; with --notes-from main, main's file, for a fix that merged
 after the tag. It prints the release's address last. `notes` prints the notes
 as `publish` puts them.
+
+`key secure-boot` is the Secure Boot key ceremony (ADR 0965), with both
+release YubiKeys plugged in: the CA in slot 93 of both, each one's signing key
+in slot 94, certified by the other's CA, the certificates in
+releases/keys/secure-boot/, checked by system-release and proposed to main in a
+pull request with auto-merge on, whose address it prints last. `pr` proposes
+them again, when the ceremony could not. --replace writes over slots that
+hold keys.
 
 `key yubikey` and `root` are the key ceremony (ADRs 0457 and 0538), as
 releases/README.md says. `key yubikey` adds releases/keys/yubikey-SERIAL.json,
@@ -1421,6 +1470,7 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
             userspace::install_headers(&ctx)?;
             ports::build_and_pack(&ctx, &rebuild, apps).map(|_| ())
         }
+        "boot" => speech::command(&ctx, &mut args),
         "wheels" => wheels::run(&ctx, &mut args),
         "image" => {
             let kinds = [
@@ -1540,8 +1590,11 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
 }
 
 fn clean(ctx: &Ctx, all: bool) -> Result<()> {
+    if ctx.out.exists() {
+        process::step(&format!("Removing {}", ctx.display(&ctx.out)));
+        bundles::clean_out(ctx)?;
+    }
     let mut paths = vec![
-        ctx.out.clone(),
         ctx.target.join("kernel"),
         ctx.target.join("userspace"),
         ctx.root.join("kernel/target"),
@@ -1633,6 +1686,7 @@ mod tests {
     fn workspace_versions_match() {
         for (path, manifest) in [
             ("kernel/Cargo.toml", include_str!("../../../kernel/Cargo.toml")),
+            ("boot/Cargo.toml", include_str!("../../../boot/Cargo.toml")),
             ("userspace/Cargo.toml", include_str!("../../../userspace/Cargo.toml")),
             (
                 "userspace/programs/Cargo.toml",

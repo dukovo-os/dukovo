@@ -41,10 +41,31 @@ pub mod tag_type {
     pub const ACPI_NEW_RSDP: u32 = 15;
     /// EFI memory map.
     pub const EFI_MEMORY_MAP: u32 = 17;
+    /// Dukovo's own, from its startup stub: what the stub found of Secure
+    /// Boot ([`super::SecureBoot`], ADR 0968). Its number, `DUK` and a
+    /// zero byte, is far from any Multiboot2 gives; GRUB writes none.
+    pub const DUKOVO: u32 = 0x4b55_4400;
+}
+
+/// The bits of the [`tag_type::DUKOVO`] tag's flags word.
+pub mod secure_boot {
+    /// The firmware's `SecureBoot` variable is 1: it checks what it starts.
+    pub const ON: u32 = 1 << 0;
+    /// `SetupMode` is 1: no platform key is enrolled.
+    pub const SETUP_MODE: u32 = 1 << 1;
+    /// `DeployedMode` is 1: the keys cannot be cleared from the firmware's
+    /// own menus.
+    pub const DEPLOYED_MODE: u32 = 1 << 2;
+    /// The stub could not read `SecureBoot`, which the kernel takes as on.
+    pub const READ_FAILED: u32 = 1 << 3;
 }
 
 /// Memory map entry type for RAM the kernel may use.
 pub const MEMORY_AVAILABLE: u32 = 1;
+
+/// Memory map entry type for memory that is kept from every system: the
+/// firmware's own, and devices' where the map names theirs at all.
+pub const MEMORY_RESERVED: u32 = 2;
 
 /// Why the boot information could not be parsed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +229,18 @@ impl<'a> BootInfo<'a> {
         Some(EfiMemoryMap { descriptors: data.get(8..)?, size })
     }
 
+    /// What Dukovo's startup stub found of Secure Boot, from its own tag;
+    /// `None` from any other boot loader, or a tag shorter than its flags.
+    pub fn secure_boot(&self) -> Option<SecureBoot> {
+        let flags = read_u32(self.tag(tag_type::DUKOVO)?.data, 0)?;
+        Some(SecureBoot {
+            on: flags & secure_boot::ON != 0,
+            setup_mode: flags & secure_boot::SETUP_MODE != 0,
+            deployed_mode: flags & secure_boot::DEPLOYED_MODE != 0,
+            read_failed: flags & secure_boot::READ_FAILED != 0,
+        })
+    }
+
     /// The modules the boot loader loaded.
     pub fn modules(&self) -> impl Iterator<Item = Module<'a>> + 'a {
         self.tags().filter(|tag| tag.typ == tag_type::MODULE).filter_map(|tag| {
@@ -248,6 +281,30 @@ pub struct FramebufferInfo {
     /// For RGB framebuffers, (position, size) in bits of red, green and
     /// blue.
     pub rgb: Option<[(u8, u8); 3]>,
+}
+
+impl FramebufferInfo {
+    /// The physical memory the picture takes: `pitch * height` bytes
+    /// from `address`.
+    pub fn range(&self) -> core::ops::Range<u64> {
+        let len = u64::from(self.pitch) * u64::from(self.height);
+        self.address..self.address.saturating_add(len)
+    }
+}
+
+/// What Dukovo's startup stub read of the firmware's Secure Boot
+/// variables before boot services ended, from code the firmware checked
+/// and in memory no disk reaches: the kernel locks down by it (ADR 0968).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SecureBoot {
+    /// The firmware checks what it starts.
+    pub on: bool,
+    /// No platform key is enrolled, so anyone may enroll keys.
+    pub setup_mode: bool,
+    /// The keys cannot be cleared from the firmware's own menus.
+    pub deployed_mode: bool,
+    /// The stub could not read whether Secure Boot is on.
+    pub read_failed: bool,
 }
 
 /// A module loaded by the boot loader.
@@ -309,6 +366,20 @@ impl<'a> MemoryMap<'a> {
                 length: read_u64(entry, 8)?,
                 kind: read_u32(entry, 16)?,
             })
+        })
+    }
+
+    /// Whether any byte of `range` lies in memory the map names as other
+    /// than reserved: RAM, in use or not, and ACPI's tables. A card's
+    /// memory is left out of the map or reserved in it, so a framebuffer
+    /// of which this is true is on no card: a firmware that draws its
+    /// screen only through its own calls has none to give, and a boot
+    /// loader then names whatever address the firmware left, often zero.
+    pub fn names_memory_in(&self, range: &core::ops::Range<u64>) -> bool {
+        self.regions().any(|region| {
+            region.kind != MEMORY_RESERVED
+                && region.base < range.end
+                && range.start < region.base.saturating_add(region.length)
         })
     }
 
@@ -495,6 +566,31 @@ mod tests {
     }
 
     #[test]
+    fn the_stubs_tag_says_what_it_found_of_secure_boot() {
+        let tag = |flags: u32| {
+            let mut payload = flags.to_le_bytes().to_vec();
+            payload.extend_from_slice(&[0; 4]);
+            build(&[(tag_type::COMMAND_LINE, c_string("")), (tag_type::DUKOVO, payload)])
+        };
+        let bytes = tag(secure_boot::ON | secure_boot::DEPLOYED_MODE);
+        let found = BootInfo::parse(&bytes).unwrap().secure_boot();
+        let on = SecureBoot { on: true, deployed_mode: true, ..SecureBoot::default() };
+        assert_eq!(found, Some(on));
+        let bytes = tag(secure_boot::SETUP_MODE);
+        let found = BootInfo::parse(&bytes).unwrap().secure_boot();
+        assert_eq!(found, Some(SecureBoot { setup_mode: true, ..SecureBoot::default() }));
+        let bytes = tag(secure_boot::READ_FAILED);
+        let found = BootInfo::parse(&bytes).unwrap().secure_boot();
+        assert_eq!(found, Some(SecureBoot { read_failed: true, ..SecureBoot::default() }));
+        // GRUB's information has no such tag, and a tag too short for its
+        // flags says nothing.
+        let grub = build(&[(tag_type::BOOT_LOADER_NAME, c_string("GRUB 2.12"))]);
+        assert_eq!(BootInfo::parse(&grub).unwrap().secure_boot(), None);
+        let short = build(&[(tag_type::DUKOVO, vec![1, 0])]);
+        assert_eq!(BootInfo::parse(&short).unwrap().secure_boot(), None);
+    }
+
+    #[test]
     fn no_efi_tags_means_bios() {
         let bytes = build(&[(tag_type::COMMAND_LINE, c_string(""))]);
         let info = BootInfo::parse(&bytes).unwrap();
@@ -513,6 +609,48 @@ mod tests {
         let map = info.memory_map().unwrap();
         assert_eq!(map.regions().count(), 3);
         assert_eq!(map.usable_summary(), (0x9f000 + 0x7ef0000, 2));
+    }
+
+    #[test]
+    fn a_framebuffer_in_memory_is_told_from_a_cards() {
+        let bytes = build(&[(
+            tag_type::MEMORY_MAP,
+            memory_map(&[
+                (0, 0x9f000, MEMORY_AVAILABLE),
+                (0x9f000, 0x1000, MEMORY_RESERVED),
+                (0x10_0000, 0x3fe0_0000, MEMORY_AVAILABLE),
+                (0x3ff0_0000, 0x10_0000, 3),
+                (0x8000_0000, 0x1000_0000, MEMORY_RESERVED),
+            ]),
+        )]);
+        let map = BootInfo::parse(&bytes).unwrap().memory_map().unwrap();
+        let picture = |address| {
+            FramebufferInfo {
+                address,
+                pitch: 4096,
+                width: 1024,
+                height: 768,
+                bpp: 32,
+                kind: 1,
+                rgb: None,
+            }
+            .range()
+        };
+        assert_eq!(picture(0x1000), 0x1000..0x30_1000);
+        // What a boot loader passes on from a firmware with no
+        // framebuffer: the first three megabytes of RAM, the kernel in
+        // them.
+        assert!(map.names_memory_in(&picture(0)));
+        assert!(map.names_memory_in(&picture(0x9_0000)));
+        // The end of the picture is in ACPI's tables.
+        assert!(map.names_memory_in(&picture(0x3fd0_0000 + 0x1f_f000)));
+        // A card's memory: outside the map, or reserved in it.
+        assert!(!map.names_memory_in(&picture(0xfd00_0000)));
+        assert!(!map.names_memory_in(&picture(0x8000_0000)));
+        assert!(!map.names_memory_in(&picture(0x4000_0000)));
+        // The text screen, between the low memory and the firmware's.
+        assert!(!map.names_memory_in(&(0xb_8000..0xb_8fa0)));
+        assert!(!map.names_memory_in(&(0..0)));
     }
 
     #[test]

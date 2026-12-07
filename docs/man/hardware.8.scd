@@ -27,6 +27,10 @@ for faults, and say what the machine is and has
 
 *hardware power* [*--json*]
 
+*hardware screens* [*--json*]
+
+*hardware inputs* [*--json*]
+
 *hardware server* [*--json*]
 
 *hardware server set rack* _text_ | *--none*
@@ -151,6 +155,23 @@ and for a UPS the load and the charge and run time at which the machine
 shuts down cleanly. A UPS that says its battery should be replaced is
 said so. It needs no rights. See *POWER*.
 
+*hardware screens* lists every graphics card the system draws through and
+every screen of it, as the Hardware page shows them: the monitor that is
+plugged into each, by its name, maker and size, the mode it shows, the
+modes it offers, and what its colours can do. Its first line says which
+program has the screens. It reads the kernel's own account and asks no
+driver and no service, so it works with no console and no desktop
+running. No serial number of a monitor is read. It needs no rights. See
+*SCREENS*.
+
+*hardware inputs* lists every input device the kernel reads, as the
+Hardware page shows them: the keyboards, mice, tablets, touch devices
+and switches, each with what it is, how and where it is connected, how
+often it is read, and the keys, buttons, wheels and lights it has. It
+reads the kernel's own account and opens no device, so it reads no key,
+and works with no console and no desktop running. No serial number of a
+device is read. It needs no rights. See *INPUT DEVICES*.
+
 *hardware server* says what the console's Server page draws of a server:
 the machine and how long it has been up, the BMC and what it last said,
 the power supplies and whether they are redundant, the power now, the air
@@ -180,9 +201,10 @@ start after it is the usual one. See *THE MEMORY TEST AT THE START*.
 
 # AREAS
 
-With no _area_, every one is checked. Name one or more to check only
-those: *memory*, *disks*, *cpu*, *sensors*, *battery*, *network*,
-*errors*, *raid*.
+With no _area_, every one is checked but the screens, which need a
+person to look at them. Name one or more to check only those: *memory*,
+*disks*, *cpu*, *sensors*, *battery*, *network*, *errors*, *raid*,
+*screens*.
 
 *memory*
 	The memory controller's counts of the errors it found since the
@@ -287,6 +309,22 @@ those: *memory*, *disks*, *cpu*, *sensors*, *battery*, *network*,
 	*disks* area checks the health of the disks behind a controller as
 	well, named as *raid0:bay4* (*diskhealth*(8)); a disk behind a
 	controller has no self-test and no read scan of its own.
+
+*screens*
+	Each screen, as a person sees it: checked only when it is named.
+	The check starts *screen-check*(8) in the desktop, which fills each
+	screen in turn with plain pictures (red, green, blue, white, black,
+	a gray ramp, a grid and color bars) and asks whether every one was
+	whole and even. A screen that was passes. Each thing that was wrong
+	is a finding of its own: dots that stay dark or lit, uneven color
+	or brightness, and a picture cut off at an edge are warnings, and
+	lines or bands a failure. A screen that was skipped at the question,
+	or not come to because *Esc* ended the check, is skipped. Named with
+	other areas, the screens are checked first, while the person who
+	started the check is there. The check is run in a desktop's
+	terminal (*desktop*(1)); anywhere else it is skipped, and says to
+	start a desktop. With the screen reader on, each picture is said by
+	its name.
 
 # OPTIONS
 
@@ -412,7 +450,9 @@ does not say is _null_.
     "vendor": "Example BIOS Ltd.",
     "version": "1.20",
     "date": "07/12/2023"
-  }
+  },
+  "screens": 1,
+  "inputs": 2
 }
 ```
 
@@ -429,8 +469,12 @@ has no name for), _firmware_ its firmware revision, _ipmi_version_ the IPMI
 version it speaks, and _lan_address_ the address of its network port, or
 _null_ when it has none set.
 
-_format_ is the version of the document, 1. _memory.bytes_ is what the
-kernel counts. For a program that holds the platform capability, _ecc_ is
+_format_ is the version of the document, 1. _screens_ is how many
+screens have a monitor plugged in, or _null_ on a machine with no
+graphics card; *hardware screens* says what each is. _inputs_ is how
+many input devices the kernel reads, the keyboards and mice among them;
+*hardware inputs* says what each is. _memory.bytes_ is
+what the kernel counts. For a program that holds the platform capability, _ecc_ is
 whether the memory corrects errors, _slots_ how many slots the board has,
 empty ones too, and _modules_ the modules that are in them, each with its
 _slot_ as the board names it, its size in _bytes_, its _kind_, the _speed_
@@ -693,6 +737,120 @@ ups0: UPS, CP1500PFCLCD by CPS
 AC: AC adapter
   powering the machine
 ```
+
+# SCREENS
+
+*hardware screens --json* prints one line of JSON, with the version of
+the document, _format_ 1, who has the screens, _front_, and the graphics
+cards, _cards_, each with its _screens_ in the card's own order. What a
+monitor does not say is _null_.
+
+```
+{"format":1,"front":{"holder":"program","process":41,"name":"consoled"},"cards":[{"name":"virtio0","kind":"virtio","model":"Virtio graphics card","hot_plug":true,"sets_modes":true,"shared_pages":false,"wakes":977,"screens":[{"number":1,"plugged":true,"failed":false,"monitor":"Example 24","maker":"EXM","product":4660,"width_mm":527,"height_mm":296,"depth":8,"hdr":false,"variable_refresh":false,"mode":{"width":1920,"height":1080,"refresh_mhz":60000,"preferred":true},"modes":[{"width":1920,"height":1080,"refresh_mhz":60000,"preferred":true},{"width":1280,"height":720,"refresh_mhz":60000,"preferred":false}]}]}]}
+```
+
+*front*
+	Who has the screens. _holder_ is *log* while the kernel's log has
+	them, *program* while a program does, and *last-picture* while the
+	last picture of a program that ended stays (*consoled*(8)). For a
+	program, _process_ is the number of the process that made the last
+	change and _name_ its name; both are _null_ for one that has opened
+	the screens and has not drawn yet, and _name_ is for a process that
+	has ended since.
+
+*name*, *kind*, *model*
+	A card's name in the system, as _firmware0_ or _virtio0_, what kind
+	it is, *firmware* for the framebuffer the firmware set up, *virtio*
+	or *other*, and what it calls itself.
+
+*hot_plug*, *sets_modes*, *shared_pages*
+	Whether the card tells when a monitor is plugged in or pulled,
+	whether it can change a screen's mode (the firmware's framebuffer
+	stays in the mode the firmware set), and whether it shows a
+	program's own pages without a copy.
+
+*wakes*
+	How many times the card's thread in the kernel has woken since the
+	start. A screen that stands still adds none.
+
+*number*, *plugged*, *failed*
+	A screen's number on its card, from 1, whether a monitor is plugged
+	into it, and whether the card did not confirm a change in time and
+	stopped drawing on it.
+
+*monitor*, *maker*, *product*, *width_mm*, *height_mm*
+	What the monitor says of itself: its name, its maker's three
+	letters, its model number, and the size of its picture in
+	millimetres.
+
+*depth*, *hdr*, *variable_refresh*
+	The bits a colour the monitor takes at most, and whether it says it
+	shows high dynamic range and a refresh rate that follows the
+	picture.
+
+*mode*, *modes*
+	The mode the screen shows, or _null_ when it shows nothing, and the
+	modes it offers, the one it prefers first. A mode is its _width_ and
+	_height_ in pixels, its refresh rate in frames in 1000 seconds
+	(_refresh_mhz_), and whether the monitor prefers it.
+
+The text says who has the screens, then each card with what it is, and
+under it each screen: the monitor, the mode it shows, the modes it
+offers, and its colours. A machine with no graphics card says so.
+
+# INPUT DEVICES
+
+*hardware inputs --json* prints one line of JSON, with the version of
+the document, _format_ 1, and the input devices, _devices_, the one with
+the lowest number first. What a device does not say is _null_.
+
+```
+{"format":1,"held":false,"readers":3,"devices":[{"number":0,"name":"PS/2 keyboard","kinds":["keyboard"],"bus":"ps2","ids":null,"where":"ps2","rate_hz":null,"readers":1,"keys":104,"buttons":0,"wheel":false,"sideways_wheel":false,"lights":["num-lock","caps-lock","scroll-lock"]},{"number":2,"name":"Example Optical Mouse","kinds":["pointer"],"bus":"usb","ids":"1234:abcd","where":"usb-1-2/0","rate_hz":125,"readers":0,"keys":0,"buttons":3,"wheel":true,"sideways_wheel":false,"lights":[]}]}
+```
+
+*held*
+	Whether Ctrl+Alt+Delete has the consoles in front of a program that
+	has the screens: until the consoles' menu is closed, no program but
+	them reads a key (*consoled*(8)).
+
+*readers*
+	How many times an input file is open: every device's own file, and
+	_/devices/kbd_ and _/devices/mouse_, which read all of them. A
+	device's own _readers_ is how many times its own file is open, which
+	*inputd*(8) opens for the program that has the screens.
+
+*number*, *name*
+	The N of the device's file, _/devices/input/N_, and what the device
+	calls itself.
+
+*kinds*
+	What the device is, from the keys and axes it has: any of
+	*keyboard*, which has the keys of the 26 letters; *keys*, which has
+	keys without them, as a power button or a row of media keys;
+	*pointer*, which moves both ways and has a left button; *tablet*,
+	which says where it points; *touch*, which says where a finger is;
+	and *switch*, as a laptop's lid. A device that is none of them is
+	*other* alone. *inputd*(8) calls each device the same.
+
+*bus*, *ids*, *where*
+	How the device is connected, *usb*, *ps2*, *i2c* or, for a virtual
+	machine's own, *virtual*; its maker's number and its own, four
+	hexadecimal digits each, or _null_ for one that has none, as a PS/2
+	keyboard; and where it is plugged in, as _usb-1-2/0_ for interface 0
+	of the device at port 2 of USB bus 1.
+
+*rate_hz*
+	How many times a second the device asks to be read, or _null_ for
+	one that sends when it likes.
+
+*keys*, *buttons*, *wheel*, *sideways_wheel*, *lights*
+	How many keys and how many buttons the device has, whether it has a
+	wheel and one that turns sideways, and its lights: any of
+	*num-lock*, *caps-lock* and *scroll-lock*.
+
+The text says the same of each device under its name: what it is, how
+it is connected, what it has, and its file. A machine with no input
+device says so.
 
 # SERVER
 
@@ -1050,6 +1208,22 @@ support center says what it means and what to do.
 :  raid
 :  failure
 :  The controller reports a fault
+|  HW-181
+:  screens
+:  warning
+:  A person saw dots that stay dark or lit
+|  HW-182
+:  screens
+:  failure
+:  A person saw lines or bands
+|  HW-183
+:  screens
+:  warning
+:  A person saw color or brightness that is not even
+|  HW-184
+:  screens
+:  warning
+:  A person saw a picture cut off at an edge
 
 # EXIT STATUS
 
@@ -1072,11 +1246,12 @@ support center says what it means and what to do.
 
 *hardware last* gives the status the saved check ended with, or 3 when
 none is saved. *hardware history*, *hardware show*, *hardware sensors*,
-*hardware devices*, *hardware errors*, *hardware power*, *hardware server*
-and *hardware firmware* give 0, or 3 when the command line is wrong or
-what they read cannot be read. *hardware server set* gives 0 when it wrote
-the file; 3 for a mistake in the command line, for a person who is not an
-administrator, and for a file it cannot read or write.
+*hardware devices*, *hardware errors*, *hardware power*, *hardware screens*,
+*hardware inputs*, *hardware server* and *hardware firmware* give 0, or 3
+when the command line is wrong or what they read cannot be read.
+*hardware server set* gives 0 when it wrote the file; 3 for a mistake in
+the command line, for a person who is not an administrator, and for a
+file it cannot read or write.
 
 *hardware memtest*: 0 when it did what was asked, or when there was
 nothing to take back; 1 when it was refused, because the person is not an
@@ -1140,6 +1315,14 @@ _/devices/ipmi0_
 _/kernel/ras/errors_, _/kernel/ras/counts_
 	What *hardware errors* and the errors area read (*radix-sysfs*(5)).
 
+_/kernel/class/display/state_
+	What *hardware screens* reads, and *hardware show* counts the
+	screens from (*radix-sysfs*(5)).
+
+_/kernel/class/input/state_
+	What *hardware inputs* reads, and *hardware show* counts the input
+	devices from (*radix-sysfs*(5)).
+
 _/kernel/devices/system/edac_, _/kernel/class/hwmon_,
 _/kernel/class/power_supply_, _/kernel/class/net_, _/kernel/block_
 	What the checks and *hardware power* read (*radix-sysfs*(5)).
@@ -1182,6 +1365,12 @@ on standard output:
 elevate hardware check memory cpu --json --progress > result.json
 ```
 
+The screens by eye, from a terminal in the desktop:
+
+```
+elevate hardware check screens
+```
+
 The checks that were kept, and what the machine is:
 
 ```
@@ -1194,6 +1383,18 @@ The temperatures, and what the machine's cards and disks are:
 ```
 hardware sensors
 hardware devices
+```
+
+The screens, and the modes each monitor offers:
+
+```
+hardware screens
+```
+
+The keyboards, mice and other input devices:
+
+```
+hardware inputs
 ```
 
 The hardware errors of the last hour:
@@ -1230,8 +1431,9 @@ hardware memtest --status
 
 # SEE ALSO
 
-*diskhealth*(8), *sensors*(1), *nic*(8), *netcheck*(8), *dmesg*(1),
-*elevate*(8), *hwinfo*(8), *lscpu*(1), *lspci*(8), *lsusb*(8),
-*radix-block*(2), *radix-sysfs*(5), *log*(1), *metrics*(1), *metricsd*(8),
-*changes*(1), *alertd*(8), *shutdown*(8), *systools*(1), *bmc*(8),
+*consoled*(8), *diskhealth*(8), *sensors*(1), *nic*(8), *netcheck*(8), *dmesg*(1),
+*elevate*(8), *hwinfo*(8), *inputd*(8), *lscpu*(1), *lspci*(8), *lsusb*(8),
+*radix-block*(2), *radix-display*(2), *radix-input*(2), *radix-sysfs*(5), *log*(1), *metrics*(1),
+*metricsd*(8),
+*changes*(1), *alertd*(8), *shutdown*(8), *screen-check*(8), *desktop*(1), *systools*(1), *bmc*(8),
 *radix-ipmi*(4), *server.toml*(5), *storage*(8)

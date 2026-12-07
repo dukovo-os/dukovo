@@ -1,0 +1,467 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The keyboard's layout for the programs, and the keys windowd keeps
+//! for itself.
+//!
+//! The programs are given the layout the consoles use
+//! (_/system/settings/keyboard_, keymap(1)), as the layout of that name
+//! in the XKB data: `us-intl` is XKB's layout `us` in its variant
+//! `intl`. A layout of a person's own (_/system/settings/keymaps_) has
+//! no XKB twin, and the programs get `us`.
+//!
+//! Some chords never reach a program. Ctrl+Alt+F1 to F12 shows the
+//! console of that number, as it does at a console (consoled(8)).
+//! Ctrl+Alt+Backspace ends the desktop. Ctrl+Alt+Delete is the secure
+//! key (ADR 0708): the kernel keeps it from every program and puts
+//! consoled in front, so windowd seldom reads it at all. Where it does,
+//! as while no consoled runs, it asks nothing and still reaches no
+//! program: one that never reads the key cannot tell when to draw what
+//! the key brings up. The window manager's own are
+//! Alt+Tab and Alt+Shift+Tab for the list of windows, Alt+F4 to close
+//! a window, Alt+Space for its menu, and the Super key: with an arrow
+//! to snap a window to a side of its screen or a part of one, to
+//! maximize, restore or minimize it; with Shift and the left or the
+//! right arrow to carry it to the next screen; with Ctrl and D, F4 or
+//! an arrow for the screen's desktops. Super pressed and let go alone
+//! shows the list.
+//!
+//! The desktop's aids have keys too, which work whatever else shows:
+//! Super+Ctrl+C turns the chosen color filter on and off. Super+Plus
+//! turns the magnifier on and enlarges more, Super+Minus less, and
+//! Super+Esc turns it off; Super+Ctrl+M makes it a lens or the whole
+//! screen. Plus and Minus are the keys that type them unshifted in the
+//! layout *us*, and those of the number pad. Ctrl+Alt+Plus and
+//! Ctrl+Alt+Minus make everything on a screen larger and smaller, and
+//! Alt+Left Shift+Num Lock gives the number pad to the pointer, or
+//! back. Super+N has the screen reader say the notifications that
+//! show, and Super+Shift+N closes them.
+
+use input::abi::{
+    KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_EQUAL, KEY_ESC, KEY_F1,
+    KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_LEFT, KEY_LEFTALT,
+    KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_RIGHT,
+    KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_SCROLLLOCK, KEY_SPACE, KEY_TAB,
+    KEY_UP,
+};
+use keymap::{Keymap, Sym};
+use smithay::input::keyboard::{LedState, ModifiersState};
+
+use crate::windows::zones::Arrow;
+
+/// The XKB layout and variant of the consoles' layout `name`.
+pub fn xkb_names(name: &str) -> (&str, &str) {
+    if !keymap::LAYOUTS.iter().any(|(built_in, _)| *built_in == name) {
+        return (keymap::DEFAULT, "");
+    }
+    name.split_once('-').unwrap_or((name, ""))
+}
+
+/// The typing layout of the consoles' layout `name`, as
+/// [`xkb_names`] has the keyboard laid out: a layout the person made
+/// themselves types as the default does in the desktop.
+pub fn typing(name: &str) -> Keymap {
+    Keymap::builtin(name).unwrap_or_else(|| Keymap::builtin(keymap::DEFAULT).unwrap_or_default())
+}
+
+/// The key of `layout` that types `c`, and whether with Shift and with
+/// AltGr: for a character that comes from no keyboard, as from a
+/// braille display, typed into a program that hears keys. With Caps
+/// Lock on (`caps`), a letter takes Shift the other way round. `None`
+/// for a character no key of the layout types.
+pub fn key_typing(layout: &Keymap, c: char, caps: bool) -> Option<(u16, bool, bool)> {
+    let levels = [(false, false), (true, false), (false, true), (true, true)];
+    let levels = levels.into_iter().filter(|(_, altgr)| layout.altgr || !altgr);
+    let (code, shift, altgr) = levels
+        .flat_map(|(shift, altgr)| keymap::KEYS.iter().map(move |(_, code)| (*code, shift, altgr)))
+        .find(|&(code, shift, altgr)| layout.sym(code, shift, altgr, false) == Sym::Char(c))?;
+    // Caps Lock turns the levels of a letter round, and of nothing
+    // else.
+    let turned = caps && layout.sym(code, shift, altgr, true) != Sym::Char(c);
+    Some((code, shift != turned, altgr))
+}
+
+/// What a chord asks of windowd.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chord {
+    /// The console of this number is to show.
+    Console(u32),
+    /// The desktop is to end.
+    End,
+}
+
+/// What pressing the key of Linux code `code` asks of windowd while the
+/// modifiers are `held`, if it is a chord.
+pub fn chord(held: &ModifiersState, code: u16) -> Option<Chord> {
+    if !held.ctrl || !held.alt || held.shift || held.logo {
+        return None;
+    }
+    match code {
+        KEY_F1..=KEY_F10 => Some(Chord::Console(u32::from(code - KEY_F1) + 1)),
+        KEY_F11 => Some(Chord::Console(11)),
+        KEY_F12 => Some(Chord::Console(12)),
+        KEY_BACKSPACE => Some(Chord::End),
+        _ => None,
+    }
+}
+
+/// What a key asks of the desktop's aids for seeing and for typing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aid {
+    /// The chosen color filter is to go on, or off if it is on.
+    Colors,
+    /// The magnifier is to go on, or to enlarge more; or less for
+    /// `out`.
+    Magnify {
+        /// Whether less.
+        out: bool,
+    },
+    /// The magnifier is to go off.
+    MagnifyOff,
+    /// The magnifier is to be a lens, or the whole screen if it is a
+    /// lens.
+    Lens,
+    /// Everything on the screen the pointer is on is to be a step
+    /// larger; or smaller for `down`.
+    Scale {
+        /// Whether smaller.
+        down: bool,
+    },
+    /// Mouse keys are to go on, or off if they are on.
+    MouseKeys,
+    /// The notifications that show are to be said by the screen
+    /// reader; or to go, for `close`.
+    Notices {
+        /// Whether they are to go.
+        close: bool,
+    },
+}
+
+/// What pressing the key of Linux code `code` asks of the desktop's
+/// aids while the modifiers are `held`, if anything.
+pub fn aid(held: &ModifiersState, code: u16) -> Option<Aid> {
+    let super_ctrl = held.logo && held.ctrl && !held.alt && !held.shift;
+    // Plus is typed with Shift in many layouts.
+    let super_only = held.logo && !held.ctrl && !held.alt;
+    // The consoles' keys for their text's size (consoled(8)).
+    let ctrl_alt = held.ctrl && held.alt && !held.logo;
+    match code {
+        KEY_EQUAL | KEY_KPPLUS if ctrl_alt => Some(Aid::Scale { down: false }),
+        KEY_MINUS | KEY_KPMINUS if ctrl_alt && !held.shift => Some(Aid::Scale { down: true }),
+        KEY_C if super_ctrl => Some(Aid::Colors),
+        KEY_M if super_ctrl => Some(Aid::Lens),
+        KEY_EQUAL | KEY_KPPLUS if super_only => Some(Aid::Magnify { out: false }),
+        KEY_MINUS | KEY_KPMINUS if super_only && !held.shift => Some(Aid::Magnify { out: true }),
+        KEY_ESC if super_only && !held.shift => Some(Aid::MagnifyOff),
+        KEY_N if super_only => Some(Aid::Notices { close: held.shift }),
+        _ => None,
+    }
+}
+
+/// Whether pressing the key of Linux code `code` turns mouse keys on
+/// or off while the modifiers are `held` (ADR 0893): Num Lock with Alt
+/// and the left Shift, the chord other systems have for it.
+/// `left_shift` is whether that key is down.
+pub fn turns_mouse_keys(held: &ModifiersState, code: u16, left_shift: bool) -> bool {
+    code == KEY_NUMLOCK && left_shift && held.alt && held.shift && !held.ctrl && !held.logo
+}
+
+/// Whether pressing the key of Linux code `code` is the secure key
+/// while the keys `down` says are down: Delete, of the keys or the
+/// keypad, with a Ctrl and an Alt, whatever else is held. The rule is
+/// the kernel's (radix-input(2)), which goes by the keys and not by
+/// what a layout makes of them.
+pub fn secure(code: u16, down: impl Fn(u16) -> bool) -> bool {
+    matches!(code, KEY_DELETE | KEY_KPDOT)
+        && (down(KEY_LEFTCTRL) || down(KEY_RIGHTCTRL))
+        && (down(KEY_LEFTALT) || down(KEY_RIGHTALT))
+}
+
+/// What a key asks of the window manager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// The list of windows, at the window used before this one, and
+    /// from there the next.
+    Next,
+    /// The list of windows, at the one used longest ago, and from there
+    /// the one before.
+    Previous,
+    /// The list of windows, to stay until a window is chosen.
+    List,
+    /// The window the person works in is to close.
+    Close,
+    /// That window's menu.
+    Menu,
+    /// That window is to do what Super with this arrow has it do
+    /// ([`crate::windows::zones::after`]): fill a side of its screen
+    /// or a part of one, be maximized, restored or minimized.
+    Arrow(Arrow),
+    /// That window is to go to the next screen from left to right, or
+    /// to the one before for `back`.
+    ToScreen {
+        /// Whether to the screen before.
+        back: bool,
+    },
+    /// The screen the pointer is on is to have a new desktop, after
+    /// the one that shows.
+    DeskNew,
+    /// The desktop that shows there is to close.
+    DeskClose,
+    /// The desktop after it is to show, or the one before for `back`;
+    /// that window goes along for `along`.
+    DeskStep {
+        /// Whether the desktop before.
+        back: bool,
+        /// Whether the window the person works in goes along.
+        along: bool,
+    },
+}
+
+/// What pressing the key of Linux code `code` asks of the window
+/// manager while the modifiers are `held`, if anything.
+pub fn ask(held: &ModifiersState, code: u16) -> Option<Ask> {
+    let alt_alone = held.alt && !held.ctrl && !held.logo;
+    let super_alone = held.logo && !held.ctrl && !held.alt && !held.shift;
+    let super_shift = held.logo && held.shift && !held.ctrl && !held.alt;
+    let super_ctrl = held.logo && held.ctrl && !held.alt;
+    match code {
+        KEY_TAB if alt_alone && held.shift => Some(Ask::Previous),
+        KEY_TAB if alt_alone => Some(Ask::Next),
+        KEY_F4 if alt_alone && !held.shift => Some(Ask::Close),
+        KEY_SPACE if alt_alone && !held.shift => Some(Ask::Menu),
+        KEY_UP if super_alone => Some(Ask::Arrow(Arrow::Up)),
+        KEY_DOWN if super_alone => Some(Ask::Arrow(Arrow::Down)),
+        KEY_LEFT if super_alone => Some(Ask::Arrow(Arrow::Left)),
+        KEY_RIGHT if super_alone => Some(Ask::Arrow(Arrow::Right)),
+        KEY_D if super_ctrl && !held.shift => Some(Ask::DeskNew),
+        KEY_F4 if super_ctrl && !held.shift => Some(Ask::DeskClose),
+        KEY_LEFT if super_ctrl => Some(Ask::DeskStep { back: true, along: held.shift }),
+        KEY_RIGHT if super_ctrl => Some(Ask::DeskStep { back: false, along: held.shift }),
+        KEY_LEFT if super_shift => Some(Ask::ToScreen { back: true }),
+        KEY_RIGHT if super_shift => Some(Ask::ToScreen { back: false }),
+        _ => None,
+    }
+}
+
+/// Whether the key of Linux code `code` is one that changes what other
+/// keys mean. Such a key always reaches the program that has the
+/// keyboard, so that the program never holds one down that the person
+/// has let go.
+pub fn modifier(code: u16) -> bool {
+    matches!(
+        code,
+        KEY_LEFTSHIFT
+            | KEY_RIGHTSHIFT
+            | KEY_LEFTCTRL
+            | KEY_RIGHTCTRL
+            | KEY_LEFTALT
+            | KEY_RIGHTALT
+            | KEY_CAPSLOCK
+            | KEY_NUMLOCK
+            | KEY_SCROLLLOCK
+    ) || is_super(code)
+}
+
+/// Whether the key of Linux code `code` is a Super key.
+pub fn is_super(code: u16) -> bool {
+    matches!(code, KEY_LEFTMETA | KEY_RIGHTMETA)
+}
+
+/// The lock lights `lights` asks for, as INPUT_LIGHTS takes them
+/// (radix-input(2)).
+pub fn light_bits(lights: LedState) -> u32 {
+    use input::abi::{LED_CAPS_LOCK, LED_NUM_LOCK, LED_SCROLL_LOCK};
+    let lit = |on: Option<bool>, bit: u32| if on == Some(true) { bit } else { 0 };
+    lit(lights.num, LED_NUM_LOCK)
+        | lit(lights.caps, LED_CAPS_LOCK)
+        | lit(lights.scroll, LED_SCROLL_LOCK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_secure_key_is_delete_with_a_ctrl_and_an_alt_whatever_else_is_held() {
+        let with = |held: &'static [u16]| move |code: u16| held.contains(&code);
+        assert!(secure(KEY_DELETE, with(&[KEY_LEFTCTRL, KEY_LEFTALT])));
+        assert!(secure(KEY_KPDOT, with(&[KEY_RIGHTCTRL, KEY_RIGHTALT])));
+        assert!(secure(
+            KEY_DELETE,
+            with(&[KEY_RIGHTCTRL, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_LEFTMETA])
+        ));
+        assert!(!secure(KEY_DELETE, with(&[KEY_LEFTCTRL])));
+        assert!(!secure(KEY_DELETE, with(&[KEY_LEFTALT, KEY_RIGHTALT])));
+        assert!(!secure(KEY_DELETE, with(&[])));
+        assert!(!secure(KEY_BACKSPACE, with(&[KEY_LEFTCTRL, KEY_LEFTALT])));
+    }
+
+    #[test]
+    fn a_built_in_layout_is_its_xkb_layout_and_variant() {
+        assert_eq!(xkb_names("us"), ("us", ""));
+        assert_eq!(xkb_names("us-intl"), ("us", "intl"));
+        assert_eq!(xkb_names("us-altgr-intl"), ("us", "altgr-intl"));
+        assert_eq!(xkb_names("ch-fr"), ("ch", "fr"));
+        assert_eq!(xkb_names("latam"), ("latam", ""));
+        // A person's own layout.
+        assert_eq!(xkb_names("mine"), ("us", ""));
+    }
+
+    #[test]
+    fn a_character_is_typed_by_the_key_and_the_level_that_has_it() {
+        use input::abi::{KEY_1, KEY_A, KEY_E, KEY_Q};
+        let us = typing("us");
+        assert_eq!(key_typing(&us, 'a', false), Some((KEY_A, false, false)));
+        assert_eq!(key_typing(&us, 'A', false), Some((KEY_A, true, false)));
+        assert_eq!(key_typing(&us, '!', false), Some((KEY_1, true, false)));
+        assert_eq!(key_typing(&us, ' ', false), Some((KEY_SPACE, false, false)));
+        // With Caps Lock on a letter takes Shift the other way round.
+        assert_eq!(key_typing(&us, 'a', true), Some((KEY_A, true, false)));
+        assert_eq!(key_typing(&us, 'A', true), Some((KEY_A, false, false)));
+        assert_eq!(key_typing(&us, '1', true), Some((KEY_1, false, false)));
+        // A character the layout has on no key is typed by none.
+        assert_eq!(key_typing(&us, 'é', false), None);
+        // Another layout has it elsewhere, and a third level by AltGr.
+        let french = typing("fr");
+        assert_eq!(key_typing(&french, 'a', false), Some((KEY_Q, false, false)));
+        assert_eq!(key_typing(&french, '€', false), Some((KEY_E, false, true)));
+        // A layout of the person's own types as the default.
+        assert_eq!(typing("mine"), us);
+    }
+
+    #[test]
+    fn only_ctrl_and_alt_alone_make_a_chord() {
+        let held =
+            |ctrl, alt, shift| ModifiersState { ctrl, alt, shift, ..ModifiersState::default() };
+        assert_eq!(chord(&held(true, true, false), KEY_F1), Some(Chord::Console(1)));
+        assert_eq!(chord(&held(true, true, false), KEY_F10), Some(Chord::Console(10)));
+        assert_eq!(chord(&held(true, true, false), KEY_F11), Some(Chord::Console(11)));
+        assert_eq!(chord(&held(true, true, false), KEY_F12), Some(Chord::Console(12)));
+        assert_eq!(chord(&held(true, true, false), KEY_BACKSPACE), Some(Chord::End));
+        assert_eq!(chord(&held(true, true, false), input::abi::KEY_A), None);
+        assert_eq!(chord(&held(true, false, false), KEY_F1), None);
+        assert_eq!(chord(&held(false, true, false), KEY_F1), None);
+        assert_eq!(chord(&held(true, true, true), KEY_F1), None);
+    }
+
+    #[test]
+    fn the_aids_keys_are_super_with_ctrl() {
+        let held = |logo, ctrl, more| ModifiersState {
+            logo,
+            ctrl,
+            alt: more,
+            shift: more,
+            ..ModifiersState::default()
+        };
+        assert_eq!(aid(&held(true, true, false), KEY_C), Some(Aid::Colors));
+        assert_eq!(aid(&held(true, false, false), KEY_C), None);
+        assert_eq!(aid(&held(false, true, false), KEY_C), None);
+        assert_eq!(aid(&held(true, true, true), KEY_C), None);
+        assert_eq!(aid(&held(true, true, false), KEY_D), None);
+        // It is none of the window manager's.
+        assert_eq!(ask(&held(true, true, false), KEY_C), None);
+        assert_eq!(aid(&held(true, true, false), KEY_M), Some(Aid::Lens));
+    }
+
+    #[test]
+    fn the_magnifier_s_keys_are_super_with_plus_minus_and_esc() {
+        let held = |logo, shift, ctrl| ModifiersState { logo, shift, ctrl, ..Default::default() };
+        let more = Some(Aid::Magnify { out: false });
+        let less = Some(Aid::Magnify { out: true });
+        assert_eq!(aid(&held(true, false, false), KEY_EQUAL), more);
+        assert_eq!(aid(&held(true, true, false), KEY_EQUAL), more);
+        assert_eq!(aid(&held(true, false, false), KEY_KPPLUS), more);
+        assert_eq!(aid(&held(true, false, false), KEY_MINUS), less);
+        assert_eq!(aid(&held(true, false, false), KEY_KPMINUS), less);
+        assert_eq!(aid(&held(true, false, false), KEY_ESC), Some(Aid::MagnifyOff));
+        for code in [KEY_EQUAL, KEY_MINUS, KEY_ESC] {
+            assert_eq!(aid(&held(false, false, false), code), None);
+            assert_eq!(aid(&held(true, false, true), code), None);
+        }
+    }
+
+    #[test]
+    fn the_scale_s_keys_are_the_consoles_ctrl_and_alt_with_plus_and_minus() {
+        let held = |ctrl, alt, shift| ModifiersState { ctrl, alt, shift, ..Default::default() };
+        let (up, down) = (Some(Aid::Scale { down: false }), Some(Aid::Scale { down: true }));
+        assert_eq!(aid(&held(true, true, false), KEY_EQUAL), up);
+        assert_eq!(aid(&held(true, true, true), KEY_EQUAL), up);
+        assert_eq!(aid(&held(true, true, false), KEY_KPPLUS), up);
+        assert_eq!(aid(&held(true, true, false), KEY_MINUS), down);
+        assert_eq!(aid(&held(true, true, false), KEY_KPMINUS), down);
+        for code in [KEY_EQUAL, KEY_MINUS] {
+            assert_eq!(aid(&held(true, false, false), code), None);
+            assert_eq!(aid(&held(false, true, false), code), None);
+            let with_super = ModifiersState { logo: true, ..held(true, true, false) };
+            assert_eq!(aid(&with_super, code), None);
+        }
+    }
+
+    #[test]
+    fn super_and_n_is_the_notifications_and_with_shift_closes_them() {
+        let held = |logo, shift| ModifiersState { logo, shift, ..Default::default() };
+        assert_eq!(aid(&held(true, false), KEY_N), Some(Aid::Notices { close: false }));
+        assert_eq!(aid(&held(true, true), KEY_N), Some(Aid::Notices { close: true }));
+        assert_eq!(aid(&held(false, false), KEY_N), None);
+        assert_eq!(aid(&held(false, true), KEY_N), None);
+        let more = ModifiersState { ctrl: true, ..held(true, false) };
+        assert_eq!(aid(&more, KEY_N), None);
+    }
+
+    #[test]
+    fn mouse_keys_are_turned_by_num_lock_with_alt_and_the_left_shift() {
+        let held = |alt, shift| ModifiersState { alt, shift, ..Default::default() };
+        assert!(turns_mouse_keys(&held(true, true), KEY_NUMLOCK, true));
+        // The right Shift is another chord's on other systems.
+        assert!(!turns_mouse_keys(&held(true, true), KEY_NUMLOCK, false));
+        assert!(!turns_mouse_keys(&held(false, true), KEY_NUMLOCK, true));
+        assert!(!turns_mouse_keys(&held(true, true), KEY_CAPSLOCK, true));
+        let more = ModifiersState { ctrl: true, ..held(true, true) };
+        assert!(!turns_mouse_keys(&more, KEY_NUMLOCK, true));
+        // Num Lock alone is the keyboard's.
+        assert!(!turns_mouse_keys(&ModifiersState::default(), KEY_NUMLOCK, false));
+    }
+
+    #[test]
+    fn the_window_managers_keys_are_alt_and_super_alone() {
+        let held = |alt, logo, shift| ModifiersState { alt, logo, shift, ..Default::default() };
+        assert_eq!(ask(&held(true, false, false), KEY_TAB), Some(Ask::Next));
+        assert_eq!(ask(&held(true, false, true), KEY_TAB), Some(Ask::Previous));
+        assert_eq!(ask(&held(true, false, false), KEY_F4), Some(Ask::Close));
+        assert_eq!(ask(&held(true, false, false), KEY_SPACE), Some(Ask::Menu));
+        let arrow = |arrow| Some(Ask::Arrow(arrow));
+        assert_eq!(ask(&held(false, true, false), KEY_UP), arrow(Arrow::Up));
+        assert_eq!(ask(&held(false, true, false), KEY_DOWN), arrow(Arrow::Down));
+        assert_eq!(ask(&held(false, true, false), KEY_LEFT), arrow(Arrow::Left));
+        assert_eq!(ask(&held(false, true, false), KEY_RIGHT), arrow(Arrow::Right));
+        let to_screen = |back| Some(Ask::ToScreen { back });
+        assert_eq!(ask(&held(false, true, true), KEY_LEFT), to_screen(true));
+        assert_eq!(ask(&held(false, true, true), KEY_RIGHT), to_screen(false));
+        assert_eq!(ask(&held(true, true, false), KEY_LEFT), None);
+        // Not with another modifier, and not the key alone.
+        assert_eq!(ask(&held(false, false, false), KEY_TAB), None);
+        assert_eq!(ask(&held(true, true, false), KEY_TAB), None);
+        assert_eq!(ask(&held(true, false, true), KEY_F4), None);
+        assert_eq!(ask(&held(false, true, true), KEY_UP), None);
+        assert_eq!(ask(&held(true, false, false), KEY_UP), None);
+        let ctrl = ModifiersState { ctrl: true, alt: true, ..Default::default() };
+        assert_eq!(ask(&ctrl, KEY_TAB), None);
+    }
+
+    #[test]
+    fn the_keys_that_change_others_are_modifiers() {
+        for code in [KEY_LEFTSHIFT, KEY_RIGHTCTRL, KEY_LEFTALT, KEY_RIGHTMETA, KEY_CAPSLOCK] {
+            assert!(modifier(code), "{code}");
+        }
+        assert!(!modifier(KEY_TAB) && !modifier(input::abi::KEY_A));
+        assert!(is_super(KEY_LEFTMETA) && !is_super(KEY_LEFTALT));
+    }
+
+    #[test]
+    fn the_lights_are_the_bits_the_devices_take() {
+        let lights = LedState { num: Some(true), caps: Some(false), scroll: None };
+        assert_eq!(light_bits(lights), input::abi::LED_NUM_LOCK);
+        let all = LedState { num: Some(true), caps: Some(true), scroll: Some(true) };
+        assert_eq!(light_bits(all), 7);
+    }
+}

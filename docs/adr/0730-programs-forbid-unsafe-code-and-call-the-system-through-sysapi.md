@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0730. Programs forbid unsafe code and call the system through sysapi
 
-- Status: Accepted
+- Status: Accepted; the firmware crate `boot/efiapi` joins the trusted computing base since [0960](0960-dukovo-s-boot-manager-replaces-grub-under-uefi.md)
 - Date: 2026-11-25
 
 ## Context

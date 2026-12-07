@@ -52,7 +52,9 @@ use crate::args::{Arg, Args};
 use crate::changes;
 use crate::ip;
 use crate::prompt::{self, Answer};
+use crate::secureboot::own;
 use crate::sysupdate::bisect;
+use crate::sysupdate::esp_slot;
 use crate::sysupdate::online::{self, Plan};
 use crate::sysupdate::place::{self, BUILDING, Root};
 use crate::sysupdate::stage::{self, Files, TRUSTED_ROOT};
@@ -805,6 +807,12 @@ fn reinstall(root: &Root) -> Result<String, String> {
     let esps = place::partitions(root).map_err(|why| why.message)?;
     let release =
         if from == FROM_SERVER { from_server(root, &esps)? } else { from_disk(root, from, &esps)? };
+    // The boot manager starts the slot from its folder on the EFI system
+    // partitions, not from the subvolume: the folder holds the release's
+    // startup files before the state names the slot, as after a stage.
+    let slot = root.running.letter().to_ascii_uppercase();
+    println!("Rescue: writing slot {slot}'s startup files on the EFI system partitions");
+    esp_slot::put(root, root.running, &release).map_err(|why| why.message)?;
     let state = State {
         generation: 0,
         default: root.running,
@@ -817,12 +825,28 @@ fn reinstall(root: &Root) -> Result<String, String> {
     for why in place::reset_rescue(esps.iter().map(String::as_str)) {
         println!("Rescue: {why}");
     }
-    Ok(format!(
-        "Dukovo {} is back in slot {}, every file checked against its signed list; settings, \
+    let mut done = format!(
+        "Dukovo {} is back in slot {slot}, every file checked against its signed list; settings, \
          apps and files are as they were. Restart to start it.",
-        release.version,
-        root.running.letter().to_ascii_uppercase()
-    ))
+        release.version
+    );
+    if owner_signs(&root.path("")) {
+        done.push_str(
+            " This computer starts only what your own Secure Boot key signed, and the startup \
+             files carry Dukovo's signature: turn Secure Boot off in the firmware's settings for \
+             the next start, run `secureboot sign`, then turn it on again.",
+        );
+    }
+    Ok(done)
+}
+
+/// Whether the installed system whose root is mounted at `top` enrolled the
+/// owner's own keys without Dukovo's certificate (ADR 0967), so that its
+/// firmware refuses a startup file until `secureboot sign` adds the
+/// owner's signature.
+fn owner_signs(top: &Path) -> bool {
+    accounts::rescue::place(top, own::STATE)
+        .is_some_and(|state| own::enrolled(&state) == Some(own::Enrolled::Alone))
 }
 
 /// Asks before a reinstall of Dukovo `version` into the default slot,
@@ -1381,6 +1405,20 @@ mod tests {
         let why = root_version(&root, &[]).unwrap_err();
         assert!(why.starts_with("the slot does not say which release it held"), "{why}");
         assert!(why.ends_with("reinstall from an update folder or file"), "{why}");
+    }
+
+    #[test]
+    fn a_root_with_the_owner_s_keys_alone_needs_its_startup_files_signed() {
+        let top = std::env::temp_dir().join(format!("rescue-owner-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&top);
+        let state = top.join("@state/secureboot");
+        fs::create_dir_all(&state).unwrap();
+        assert!(!owner_signs(&top), "no note: no owner's keys");
+        fs::write(state.join(own::NOTE), "keep-dukovo\n").unwrap();
+        assert!(!owner_signs(&top), "Dukovo's certificate is still in db");
+        fs::write(state.join(own::NOTE), "alone\n").unwrap();
+        assert!(owner_signs(&top));
+        fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]

@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "terminal"
+description = "Dukovo's terminal: shells in the tabs of a window, with the tabs in the window's title bar"
+# The bundle's version, which ports/terminal/recipe.toml names too (a
+# unit test of ob holds them together): a bundle of the catalog has a
+# version of its own, not the system's.
+version = "1.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+alacritty_terminal = { version = "0.25.1", default-features = false }
+cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
+keymap = { path = "../keymap" }
+libc = "0.2.191"
+reading = { path = "../reading" }
+sysapi = { path = "../sysapi" }
+wayland-client = "0.31.14"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
+window-frame = { path = "../window-frame" }
+window-protocols = { path = "../window-protocols" }
+xkbcommon = { version = "0.8.0", default-features = false }
+
+[lints]
+workspace = true

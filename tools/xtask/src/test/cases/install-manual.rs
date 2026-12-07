@@ -11,9 +11,9 @@
 //! size typed, and the Dukovo root in the rest. The review lists each
 //! change, and the install makes them. The host finds the disk sound. The
 //! second boot is from the install stick, still there, by its menu's
-//! *Boot from first disk*, which starts the disk's UEFI GRUB: alice signs
-//! in with the password typed in the screens, the swap is on, and the
-//! first partition still holds its file.
+//! *Boot from first disk*, which starts the boot manager on the disk's EFI
+//! system partition: alice signs in with the password typed in the
+//! screens, the swap is on, and the first partition still holds its file.
 
 use super::super::*;
 use super::install_free::{kept, make_data};
@@ -138,8 +138,8 @@ fn screens(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.type_text(PASSWORD)?;
     vm.press(&["ret"])?;
 
-    // Review: each change, and UEFI's GRUB alone, as the disk has no
-    // BIOS boot partition.
+    // Review: each change, and the boot manager for UEFI alone, as the
+    // disk has no BIOS boot partition.
     vm.expect_screen(&[
         "Step 6 of 6",
         "Change    vda",
@@ -148,7 +148,7 @@ fn screens(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         "format  3  Scratch",
         "make    4  Swap",
         "make    5  Dukovo root",
-        "GRUB for UEFI (the disk has no BIOS boot partition)",
+        "boot manager for UEFI (the disk has no BIOS boot partition)",
         "Type vda to confirm",
     ])?;
     vm.type_text("vda")?;
@@ -169,12 +169,19 @@ fn screens(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
 }
 
-/// The second boot, from the stick, by Boot from first disk: the disk's
-/// UEFI GRUB starts the installed system, alice signs in with the
-/// password typed in the screens, the swap partition made on the rdisk
-/// screen is on, and the kept partition holds its file.
+/// The second boot, from the stick, by Boot from first disk: the stick's
+/// menu, which waits in this copy of the image and is drawn on the serial
+/// port too, is chosen by keys, and the disk's boot manager starts the
+/// installed system; alice signs in with the password typed in the
+/// screens, the swap partition made on the rdisk screen is on, and the
+/// kept partition holds its file.
 fn installed(vm: &mut Vm, _case: &Case) -> Result<(), String> {
-    vm.expect("Booting `Boot from first disk'")?;
+    vm.expect("Boot from first disk")?;
+    vm.press(&["home"])?;
+    for _ in 0..FIRST_DISK_ENTRY {
+        vm.press(&["down"])?;
+    }
+    vm.press(&["ret"])?;
     vm.expect("spark: /system is Dukovo's root on vda5")?;
     vm.expect("spark: turned on swap on vda4, a swap partition of vda")?;
     vm.expect_anywhere("consoled: started /system/commands/login on tty1 as process ")?;

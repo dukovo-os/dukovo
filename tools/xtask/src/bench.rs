@@ -37,6 +37,16 @@
 //! the same on every machine, unlike the timings. With `--gate` it fails
 //! if an operation on one CPU takes more than its [`BUDGETS`].
 //!
+//! The display layer's short paths and the way of an input event to its
+//! reader ([`DISPLAY_ROWS`], ADRs 0700 and 0706) are measured in boots
+//! of their own, of Radix and of Linux, on a machine with a virtio
+//! graphics card beside its VGA one and a virtio mouse, which the other
+//! boots are spared: the kernel draws its log on a screen, and a second
+//! card would move every row. Radix runs `display-test cost` there and
+//! Linux `linux-bench --only display`, and `ob bench` moves the mouse
+//! through QEMU when each says it is ready. With `--instructions` the
+//! same boot of Radix counts those rows.
+//!
 //! The container rows, `ct_start`, `ct_exec`, `ct_freeze`,
 //! `sched_switch_limited`, `ct_tcp_segment`,
 //! `ct_tcp_carried`, `ct_podman_run` and `ct_nginx`, compare Dukovo with the
@@ -82,6 +92,44 @@ const POSIX_CMDLINE: &str = "-- --compress vdb --posix --network /system/tests/p
 /// and disc benchmarks, which it waits for, as the SD host's module sets
 /// its card up, and the AHCI module probes its ports, in the background.
 const LINUX_INIT_ARGS: &str = "-- --sd /dev/mmcblk0 --disc /dev/sr0";
+
+/// The kernel command line of the display rows' boot: Spark runs
+/// `display-test cost` ([`DISPLAY_SOURCE`]) and nothing else.
+const DISPLAY_CMDLINE: &str = "-- --posix /system/tests/posix/display-test cost";
+
+/// What Linux's kernel and its init, `linux-bench`, are given for the
+/// display rows' boot, after [`LINUX_CMDLINE`]. `vga=` has the firmware
+/// set the mode that Radix's boot loader sets for Radix: mode 0x17a of
+/// QEMU's VGA BIOS, 1280 by 800 at 32 bits a pixel, which Linux's
+/// `simpledrm` then drives as Radix drives its firmware framebuffer.
+const LINUX_DISPLAY_ARGS: &str = "vga=0x37a -- --only display";
+
+/// What each system says of each card's screen before that card's rows:
+/// a row is compared only between screens of one size.
+const DISPLAY_SIZES: [&str; 2] = ["firmware shows 1280 by 800", "virtio shows 1024 by 768"];
+
+/// How many motions of the mouse the input rows time, which each
+/// program asks for by saying [`motions_wanted`], and the pause after
+/// each: long enough for its reader to have gone back to waiting.
+const MOTIONS: usize = 400;
+const MOTION_PAUSE: Duration = Duration::from_millis(5);
+
+/// The graphics card those boots have beside the VGA card whose
+/// framebuffer the firmware sets up: a virtio one with one screen. Its
+/// mouse is a virtio one too, bound to that screen ([`DISPLAY_SCREEN`]),
+/// so that the motions sent to the screen reach it and no other pointer.
+const DISPLAY_CARD: &str = "virtio-gpu-pci,id=video1,xres=1024,yres=768";
+const DISPLAY_MOUSE: &str = "virtio-mouse-pci,display=video1";
+const DISPLAY_SCREEN: &str = "video1";
+
+/// The program that prints the display rows.
+#[cfg(test)]
+const DISPLAY_SOURCE: &str = include_str!("../../../userspace/programs/display-test/src/cost.rs");
+
+/// `linux-bench --only display`'s source, to check Linux's side of the
+/// display rows against what it prints.
+#[cfg(test)]
+const LINUX_DISPLAY_SOURCE: &str = include_str!("../../linux-bench/src/display.rs");
 
 /// The size of each disk both systems' POSIX benchmarks read and write:
 /// the 32 MiB they go through, with room.
@@ -171,7 +219,10 @@ const ICOUNT: &str = "shift=0,align=off";
 /// container rows have none either: each takes minutes under counting, and
 /// their machine ([`test::container_bench`]) does not run with
 /// `--instructions`. A change that makes an operation longer raises its
-/// budget in the same pull request, and says why.
+/// budget in the same pull request, and says why. A mouse's motion has a
+/// budget for the middle one of the 400, which counts alike from run to
+/// run; the one that 99 in 100 were faster than has none, as it is the
+/// motions that met a timer or another interrupt on their way.
 pub const BUDGETS: &[(&str, u64)] = &[
     ("syscall_null", 220),                     // 192, with the thunks (ADR 0793)
     ("syscall_yield", 740),                    // 669, with the thunks (ADR 0793)
@@ -201,7 +252,26 @@ pub const BUDGETS: &[(&str, u64)] = &[
     ("posix_tcp_roundtrip_same_cpu", 13_000),  // 10,930, with the thunks (ADR 0793)
     ("posix_udp_roundtrip_same_cpu", 15_000),  // 13,189, straight across (ADR 0553)
     ("posix_tcp_mib", 2_500_000),              // 2,227,604, both copies by `rep movsb`
+    ("display_check", 7_700),                  // 6,953
+    ("display_change_queued", 11_000),         // 9,405
+    ("display_change_firmware", 2_000_000),    // 1,809,533, 1280 by 800, in order (ADR 0718)
+    ("display_small_firmware", 29_000),        // 26,051, rows of 256 bytes by registers (ADR 0775)
+    ("display_pointer_firmware", 46_000),      // 41,165, a solid pointer of 32 by 32, likewise
+    ("display_change_virtio", 14_000),         // 12,586
+    ("display_small_virtio", 13_000),          // 11,827
+    ("display_pointer_virtio", 2_900),         // 2,606
+    ("input_to_reader", 7_700),                // 6,974, from the interrupt's stamp to the reader
 ];
+
+/// The most of one kernel event an operation may take, on average,
+/// under `--instructions` before `--gate` fails: what no budget of
+/// instructions holds. A mouse's motion whose reader is woken on another
+/// CPU counts a few hundred instructions more, inside its budget, and
+/// under a hypervisor takes several times as long. Its interrupt, the
+/// driver's thread and the reader share a CPU (ADR 0710), so a motion
+/// sends no interrupt to another: 2 or 3 of the 400 met one on their
+/// way.
+const EVENT_LIMITS: &[(&str, &str, f64)] = &[("input_to_reader", "ipis", 0.1)];
 
 /// One measurement: a `BENCH name=... ns=... iterations=...` line.
 #[derive(Clone, Debug, PartialEq)]
@@ -662,6 +732,103 @@ const ROWS: &[Row] = &[
     ),
 ];
 
+/// A row of the display boots that Linux has a like of: reported only
+/// until Radix first reaches parity on it, as every new row is.
+const fn display(
+    radix: &'static str,
+    what: &'static str,
+    linux: &'static str,
+    how: &'static str,
+) -> Row {
+    Row { radix, what, linux: Some((linux, how)), gate: Gate::Yet, host: false }
+}
+
+/// A row of the display boots that Linux has no like of.
+const fn display_alone(radix: &'static str, what: &'static str) -> Row {
+    Row { radix, what, linux: None, gate: Gate::Yet, host: false }
+}
+
+/// The rows of the display boots, after [`ROWS`] in each report: the
+/// display layer's (`display-test cost`, ADR 0700) on the firmware's
+/// framebuffer, which is a copy the kernel makes, and on a virtio card,
+/// which is commands queued for the host; then an input event's way
+/// from its time stamp to its reader (ADR 0706).
+///
+/// Radix's rows are the time that passed, and so are Linux's (`linux-bench`
+/// prints them as `<row>_passed`), but for the two that its virtio
+/// driver holds until the next of the 60 frames a second it counts: a
+/// whole picture and a small change on that card are the calling
+/// thread's processor time, since that wait is no cost of the change.
+/// Processor time is never more than the time that passed, so those two
+/// lean Linux's way. Two rows have no
+/// like on Linux. A change left to wait in the place of the one before
+/// is refused there while the one before has not shown (EBUSY). And
+/// `simpledrm` has no pointer plane: a desktop draws the pointer into
+/// its own picture.
+const DISPLAY_ROWS: &[Row] = &[
+    display(
+        "display_check",
+        "Display: a change of a main plane's picture, checked only",
+        "drm_check_passed",
+        "DRM atomic commit of another framebuffer, with TEST_ONLY",
+    ),
+    display_alone(
+        "display_change_queued",
+        "Display: that change checked and left to wait for the beat, in the place of the one before",
+    ),
+    display(
+        "display_change_firmware",
+        "Display: a new 1280x800 picture shown at once, firmware framebuffer",
+        "drm_flip_firmware_passed",
+        "that commit made, `simpledrm`",
+    ),
+    display(
+        "display_small_firmware",
+        "Display: 64x64 pixels shown at once, firmware framebuffer",
+        "drm_dirty_firmware_passed",
+        "DIRTYFB of 64x64 pixels, `simpledrm`",
+    ),
+    display_alone(
+        "display_pointer_firmware",
+        "Display: a solid 32x32 pointer moved, firmware framebuffer",
+    ),
+    display(
+        "display_change_virtio",
+        "Display: a new 1024x768 picture shown at once, virtio",
+        "drm_flip_virtio",
+        "that commit made, `virtio_gpu`: the thread's processor time",
+    ),
+    display(
+        "display_small_virtio",
+        "Display: 64x64 pixels shown at once, virtio",
+        "drm_dirty_virtio",
+        "DIRTYFB of 64x64 pixels, `virtio_gpu`: the thread's processor time",
+    ),
+    display(
+        "display_pointer_virtio",
+        "Display: the pointer moved, virtio",
+        "drm_cursor_virtio_passed",
+        "MODE_CURSOR move, `virtio_gpu`",
+    ),
+    display(
+        "input_to_reader",
+        "Input: a mouse's motion, from its time stamp to its reader having read it: the middle of 400",
+        "evdev_to_reader",
+        "the same, on the mouse's event device",
+    ),
+    display(
+        "input_to_reader_p99",
+        "Input: that, for the motion that 99 in 100 were faster than",
+        "evdev_to_reader_p99",
+        "the same, on the mouse's event device",
+    ),
+];
+
+/// Every row of the reports: [`ROWS`], then [`DISPLAY_ROWS`].
+fn rows() -> impl Iterator<Item = &'static Row> {
+    ROWS.iter().chain(DISPLAY_ROWS)
+}
+
 /// `ob bench`.
 pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     if let Some(commit) = args.value("--affected")? {
@@ -680,6 +847,8 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let from = args.value("--from")?;
     let shell = args.flag("--shell");
     let scaling = args.flag("--scaling");
+    let display_only = args.flag("--display");
+    let desktop_only = args.flag("--desktop");
     let profile = args.profile(&ctx.config)?;
     args.finish()?;
     let runs = match runs {
@@ -697,6 +866,8 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
             || shell
             || scaling
             || from.is_some()
+            || display_only
+            || desktop_only
             || !linux
             || given_kernel.is_some()
             || std::env::var_os("OB_LINUX_KERNEL").is_some())
@@ -705,6 +876,19 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
             "--public measures for dukovo.org against the pinned Linux, keeping every run and \
              measuring none again to win, so it takes only --runs and --summary, and no \
              OB_LINUX_KERNEL (ADR 1001)"
+        );
+    }
+    if display_only && (gate || instructions || shell || scaling || from.is_some()) {
+        crate::bail!(
+            "--display measures the display and input rows alone, a look and no gate, so it \
+             takes none of --gate, --instructions, --shell, --scaling and --from"
+        );
+    }
+    if desktop_only && (display_only || gate || instructions || shell || scaling || from.is_some())
+    {
+        crate::bail!(
+            "--desktop measures the desktop's rows alone, a look and no gate, so it takes none \
+             of --display, --gate, --instructions, --shell, --scaling and --from"
         );
     }
     if defer_close && (!gate || instructions || shell || scaling || from.is_some()) {
@@ -759,6 +943,14 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let close_list = dir.join(CLOSE_LIST);
     let _ = std::fs::remove_file(&close_list);
     let image = test::build_test_image(ctx, &built, &dir, TestImage::Plain, false)?;
+    if display_only {
+        let linux = linux.then_some(given_kernel);
+        return time_display_alone(ctx, &dir, &image, linux, runs, summary.as_deref());
+    }
+    if desktop_only {
+        let linux = linux.then_some(given_kernel);
+        return crate::desktop_bench::command(ctx, &dir, &image, linux, runs, summary.as_deref());
+    }
     let btrfs = btrfs_disk(ctx, &dir)?;
     if instructions {
         return count_instructions(ctx, &dir, &image, &btrfs, gate, summary.as_deref());
@@ -787,22 +979,7 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
             None
         }
         Some(posix) => {
-            let (kernel, modules) = match linux_kernel(given_kernel)? {
-                Some(kernel) => (kernel, None),
-                None => {
-                    let pinned = baseline::fetch(ctx)?;
-                    (pinned.kernel, Some(pinned.modules))
-                }
-            };
-            let initrd = linux_init(
-                ctx,
-                &dir,
-                Some(posix),
-                git_linux.as_deref(),
-                &kernel,
-                modules.as_deref(),
-            )?;
-            Some((kernel, initrd))
+            Some(linux_vm_boot(ctx, &dir, Some(posix), git_linux.as_deref(), given_kernel)?)
         }
         None => None,
     };
@@ -826,6 +1003,8 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         radix: Vec::new(),
         machines: Vec::new(),
         counts: Vec::new(),
+        host: HostCounts::default(),
+        display_only: false,
         linux_vm: Vec::new(),
         linux_host: Vec::new(),
     };
@@ -875,6 +1054,91 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     Ok(())
 }
 
+/// The Linux kernel the virtual machine boots, `given` or else the
+/// pinned one, and the initramfs of [`linux_init`] for it, with the POSIX
+/// benchmarks `posix` and `git` where they are given.
+pub(crate) fn linux_vm_boot(
+    ctx: &Ctx,
+    dir: &Path,
+    posix: Option<&Path>,
+    git: Option<&Path>,
+    given: Option<String>,
+) -> Result<(PathBuf, PathBuf)> {
+    let (kernel, modules) = match linux_kernel(given)? {
+        Some(kernel) => (kernel, None),
+        None => {
+            let pinned = baseline::fetch(ctx)?;
+            (pinned.kernel, Some(pinned.modules))
+        }
+    };
+    let initrd = linux_init(ctx, dir, posix, git, &kernel, modules.as_deref())?;
+    Ok((kernel, initrd))
+}
+
+/// `ob bench --display`: the display and input rows alone, each system
+/// in the boot the whole benchmark gives them, for work on those rows.
+/// `linux` is the kernel given for Linux's side, if it is measured.
+/// Nothing is gated, and the whole benchmark's report is left as it is.
+fn time_display_alone(
+    ctx: &Ctx,
+    dir: &Path,
+    image: &[u8],
+    linux: Option<Option<String>>,
+    runs: u32,
+    summary: Option<&str>,
+) -> Result<()> {
+    let kvm = qemu::kvm_available();
+    if !kvm {
+        eprintln!("    No KVM: QEMU emulates, so Linux is not measured. One run only.");
+    }
+    let vm_kernel = match linux {
+        Some(given) if kvm => Some(linux_vm_boot(ctx, dir, None, None, given)?),
+        _ => None,
+    };
+    let mut numbers = Numbers {
+        vm_release: match &vm_kernel {
+            Some((kernel, _)) => Some(release_of(kernel)?),
+            None => None,
+        },
+        runs: 0,
+        more: 0,
+        radix: Vec::new(),
+        counts: Vec::new(),
+        machines: Vec::new(),
+        host: HostCounts::default(),
+        display_only: true,
+        linux_vm: Vec::new(),
+        linux_host: Vec::new(),
+    };
+    let runs = if kvm { runs } else { 1 };
+    for run in 1..=runs {
+        step(&format!("Booting Radix with the display and input rows, run {run} of {runs}"));
+        let (display, counts, host) = radix_display_numbers(ctx, dir, image, Accel::of(kvm))?;
+        keep_best(&mut numbers.radix, display);
+        if run == 1 {
+            (numbers.counts, numbers.host.radix) = (counts, host);
+        }
+        if let Some((kernel, initrd)) = &vm_kernel {
+            step(&format!("Booting Linux with its display and input rows, run {run} of {runs}"));
+            let (display, host) = linux_display_numbers(ctx, dir, kernel, initrd)?;
+            keep_best(&mut numbers.linux_vm, display);
+            if run == 1 {
+                numbers.host.linux = host;
+            }
+        }
+        numbers.runs += 1;
+    }
+    let report = report(ctx, &numbers, kvm);
+    let markdown = dir.join("display.md");
+    std::fs::write(&markdown, &report).context(|| format!("writing {}", markdown.display()))?;
+    if let Some(path) = summary {
+        append(path, &report)?;
+    }
+    eprintln!("\n{report}");
+    step(&format!("Display and input report in {}", ctx.display(&markdown)));
+    Ok(())
+}
+
 /// Writes the report of `numbers` to `out/bench/report.md` and
 /// `results.json`, appends it to `summary` when given, and shows it.
 fn write_reports(
@@ -899,8 +1163,9 @@ fn write_reports(
 }
 
 /// `--public PATH`: measures until `runs` runs are kept, each booting
-/// every machine but the containers' (whose rows compare with the
-/// runner's own Linux, not the virtual machine's). A run whose two sides
+/// the machines of [`Boot::PUBLIC_RUN`]: not the containers' (whose rows
+/// compare with the runner's own Linux, not the virtual machine's), nor
+/// the display rows', which the result file does not hold. A run whose two sides
 /// ran at different clocks is not kept, and another is measured in its
 /// place, up to twice `runs` in all; no run is measured again for any
 /// other reason. Then it writes the result file to `path` and the usual
@@ -927,7 +1192,7 @@ fn publish(
         }
         measured += 1;
         let of = format!(", run {measured}, {} of {runs} kept so far", kept.len());
-        let run = timing.run(numbers, &Boot::EVERY_RUN, &of)?;
+        let run = timing.run(numbers, &Boot::PUBLIC_RUN, &of)?;
         match performance::clock_mismatch(&run) {
             Some(reason) => {
                 eprintln!("    Run {measured} is not kept: {reason}.");
@@ -981,6 +1246,9 @@ enum Boot {
     Selftest,
     /// Spark running the POSIX benchmarks, `userspace/posix/bench.c`.
     Posix,
+    /// `display-test cost` on a machine with a virtio graphics card and
+    /// mouse, for the display and input rows ([`DISPLAY_ROWS`]).
+    Display,
     /// `linux-bench --only linux` under `linux run` ([`test::linux_bench`]).
     LinuxProgram,
     /// Dukovo with Podman installed, for the container rows
@@ -990,19 +1258,24 @@ enum Boot {
 
 impl Boot {
     /// The machines of the first run.
-    const FIRST_RUN: [Boot; 4] =
-        [Boot::Selftest, Boot::Posix, Boot::LinuxProgram, Boot::Containers];
+    const FIRST_RUN: [Boot; 5] =
+        [Boot::Selftest, Boot::Posix, Boot::Display, Boot::LinuxProgram, Boot::Containers];
 
     /// The machines of each run after the first: Podman's machine takes
     /// minutes to make each time, and no row it measures is gated, so the
     /// first run alone boots it.
-    const EVERY_RUN: [Boot; 3] = [Boot::Selftest, Boot::Posix, Boot::LinuxProgram];
+    const EVERY_RUN: [Boot; 4] = [Boot::Selftest, Boot::Posix, Boot::Display, Boot::LinuxProgram];
+
+    /// The machines of a run for dukovo.org (`--public`): those that
+    /// measure the rows its result file holds ([`vm_pairs`]).
+    const PUBLIC_RUN: [Boot; 3] = [Boot::Selftest, Boot::Posix, Boot::LinuxProgram];
 
     /// The machine, as a step names it.
     const fn what(self) -> &'static str {
         match self {
             Boot::Selftest => "selftest=bench",
             Boot::Posix => "the POSIX benchmarks",
+            Boot::Display => "the display and input rows",
             Boot::LinuxProgram => "linux-bench under linux run",
             Boot::Containers => "the container rows",
         }
@@ -1029,9 +1302,10 @@ impl Timing<'_> {
     /// as many runs (ADR 0926).
     fn run(&self, numbers: &mut Numbers, boots: &[Boot], of: &str) -> Result<performance::Run> {
         let mut counts = Vec::new();
+        let mut host = HostCounts::default();
         let mut whole = performance::Run { radix: Vec::new(), linux: Vec::new() };
         for &boot in boots {
-            let measured = self.radix(boot, &mut counts, of)?;
+            let measured = self.radix(boot, &mut counts, &mut host.radix, of)?;
             whole.radix.extend(measured.iter().cloned());
             numbers.keep_radix(boot, measured);
         }
@@ -1047,17 +1321,33 @@ impl Timing<'_> {
             whole.linux.extend(linux.iter().cloned());
             keep_best(&mut numbers.linux_vm, linux);
             counts.extend(linux_counts);
+            if boots.contains(&Boot::Display) {
+                step(&format!("Booting that Linux with its display and input rows{of}"));
+                let (display, display_host) =
+                    linux_display_numbers(self.ctx, self.dir, kernel, initrd)?;
+                whole.linux.extend(display.iter().cloned());
+                keep_best(&mut numbers.linux_vm, display);
+                host.linux = display_host;
+            }
         }
         if numbers.runs == 0 {
             numbers.counts = counts;
+            numbers.host = host;
         }
         numbers.runs += 1;
         Ok(whole)
     }
 
     /// Boots `boot` and returns what it measured, adding the kernel's
-    /// events it counted to `counts`.
-    fn radix(&self, boot: Boot, counts: &mut Vec<Counts>, of: &str) -> Result<Vec<Measurement>> {
+    /// events it counted to `counts`, and setting what the host counted for
+    /// the mouse's motions as `host`.
+    fn radix(
+        &self,
+        boot: Boot,
+        counts: &mut Vec<Counts>,
+        host: &mut HostCounted,
+        of: &str,
+    ) -> Result<Vec<Measurement>> {
         let accel = Accel::of(self.kvm);
         match boot {
             Boot::Selftest => {
@@ -1077,6 +1367,14 @@ impl Timing<'_> {
                     radix_posix_numbers(self.ctx, self.dir, self.image, self.btrfs, accel)?;
                 counts.extend(posix_counts);
                 Ok(posix)
+            }
+            Boot::Display => {
+                step(&format!("Booting Radix with the display and input rows{of}"));
+                let (display, display_counts, display_host) =
+                    radix_display_numbers(self.ctx, self.dir, self.image, accel)?;
+                counts.extend(display_counts);
+                *host = display_host;
+                Ok(display)
             }
             Boot::LinuxProgram => {
                 step(&format!("Running linux-bench --only linux under linux run on Dukovo{of}"));
@@ -1150,7 +1448,10 @@ fn count_instructions(
     per_switch(&mut radix, &counts);
     step("Booting Radix with the POSIX benchmarks on 2 CPUs, counting instructions (minutes)");
     radix.extend(radix_posix_numbers(ctx, dir, image, btrfs, Accel::Count)?.0);
-    let report = budget_report(&radix);
+    step("Booting Radix with the display and input rows, counting instructions");
+    let (display, display_counts, _) = radix_display_numbers(ctx, dir, image, Accel::Count)?;
+    radix.extend(display);
+    let report = budget_report(&radix) + &events_report(&display_counts);
     let markdown = dir.join("instructions.md");
     std::fs::write(&markdown, &report).context(|| format!("writing {}", markdown.display()))?;
     if let Some(path) = summary {
@@ -1160,6 +1461,7 @@ fn count_instructions(
     step(&format!("Instruction report in {}", ctx.display(&markdown)));
     if gate {
         check_budgets(&radix)?;
+        check_events(&display_counts)?;
         step("Instruction budgets met: no operation on one CPU takes more than its budget");
     }
     Ok(())
@@ -1177,10 +1479,10 @@ fn budget_report(radix: &[Measurement]) -> String {
     );
     let _ = writeln!(out, "| Operation | Instructions | Budget | Of the budget |");
     let _ = writeln!(out, "| --- | ---: | ---: | ---: |");
-    for row in ROWS {
-        let Some(measured) = find(radix, row.radix) else { continue };
+    for (name, what) in rows().map(|row| (row.radix, row.what)) {
+        let Some(measured) = find(radix, name) else { continue };
         let count = measured.ns.round() as u64;
-        match budget(row.radix) {
+        match budget(name) {
             Some(budget) => {
                 let share = count as f64 / budget as f64;
                 let shown = if share > 1.0 {
@@ -1188,10 +1490,10 @@ fn budget_report(radix: &[Measurement]) -> String {
                 } else {
                     format!("{:.0}%", share * 100.0)
                 };
-                let _ = writeln!(out, "| {} | {count} | {budget} | {shown} |", row.what);
+                let _ = writeln!(out, "| {what} | {count} | {budget} | {shown} |");
             }
             None => {
-                let _ = writeln!(out, "| {} | {count} | | |", row.what);
+                let _ = writeln!(out, "| {what} | {count} | | |");
             }
         }
     }
@@ -1215,6 +1517,47 @@ fn check_budgets(radix: &[Measurement]) -> Result<()> {
     }
     if !failed.is_empty() {
         crate::bail!("instruction budgets exceeded: {}", failed.join("; "));
+    }
+    Ok(())
+}
+
+/// How often the operation `group` took the kernel event `event`, on
+/// average, as `counts` has it; `None` if it was not counted.
+fn events_each(counts: &[Counts], group: &str, event: &str) -> Option<f64> {
+    let counts = counts.iter().find(|counts| counts.group == group)?;
+    let (_, count) = counts.events.iter().find(|(name, _)| name == event)?;
+    Some(*count as f64 / counts.rounds as f64)
+}
+
+/// What each operation with a limit on a kernel event took of it
+/// ([`EVENT_LIMITS`]), after the budgets' table, in Markdown.
+fn events_report(counts: &[Counts]) -> String {
+    let mut out = String::from("\nKernel events with a limit, an operation:\n\n");
+    for &(group, event, limit) in EVENT_LIMITS {
+        let name = group.replace('_', " ");
+        let _ = match events_each(counts, group, event) {
+            Some(each) => writeln!(out, "- {name}: {each:.2} {event} (limit {limit})"),
+            None => writeln!(out, "- {name}: {event} not counted (limit {limit})"),
+        };
+    }
+    out
+}
+
+/// Fails unless every operation with a limit on a kernel event was
+/// counted and kept to it.
+fn check_events(counts: &[Counts]) -> Result<()> {
+    let mut failed = Vec::new();
+    for &(group, event, limit) in EVENT_LIMITS {
+        match events_each(counts, group, event) {
+            Some(each) if each <= limit => {}
+            Some(each) => {
+                failed.push(format!("{group} ({each:.2} {event} an operation, limit {limit})"));
+            }
+            None => failed.push(format!("{group} ({event} not counted)")),
+        }
+    }
+    if !failed.is_empty() {
+        crate::bail!("kernel events over their limits: {}", failed.join("; "));
     }
     Ok(())
 }
@@ -1262,11 +1605,32 @@ struct Numbers {
     machines: Vec<(String, Boot)>,
     /// What the kernel did, in the first run, and Linux's TLB interrupts.
     counts: Vec<Counts>,
+    /// What the host did for the mouse's motions, in the first run.
+    host: HostCounts,
+    /// Whether the display and input rows were measured alone
+    /// (`--display`), and are all the report shows.
+    display_only: bool,
     /// Linux in a virtual machine like Radix's: the baseline that counts.
     linux_vm: Vec<Measurement>,
     /// Linux on the host, outside any virtual machine, for reference.
     linux_host: Vec<Measurement>,
 }
+
+/// What the host's KVM counted while the mouse's motions were sent
+/// ([`drive_display_rows`]), for each system's virtual machine, by
+/// counter: under KVM each exit from a virtual machine costs far more
+/// than the instructions around it, and no count the guest keeps shows
+/// them all. Empty for a machine that was not measured, or not under
+/// KVM.
+#[derive(Default)]
+struct HostCounts {
+    radix: HostCounted,
+    linux: HostCounted,
+}
+
+/// What a host counted for one virtual machine: each counter's name and
+/// its number.
+type HostCounted = Vec<(String, u64)>;
 
 impl Numbers {
     /// Keeps the fastest of each operation `boot` measured on Radix's side,
@@ -1342,7 +1706,7 @@ impl std::fmt::Display for Over {
 
 /// The rows over the gate, each with its ratio (or that it is missing).
 fn over_gate(numbers: &Numbers) -> Vec<Over> {
-    ROWS.iter()
+    rows()
         .filter(|row| row.linux.is_some() && row.gated())
         .filter_map(|row| match ratio(numbers, row) {
             Some(ratio) if ratio <= GATE_RATIO => None,
@@ -1483,6 +1847,8 @@ fn machine_numbers(text: &str) -> (Numbers, Vec<String>) {
         radix,
         machines: Vec::new(),
         counts,
+        host: HostCounts::default(),
+        display_only: false,
         linux_vm: parse(&linux),
         linux_host: Vec::new(),
     };
@@ -1680,9 +2046,11 @@ pub(crate) fn linux_init(
 /// The modules Linux needs for the benchmarks' disks and disc, where the
 /// kernel has them as modules rather than built in: Btrfs's, to mount the
 /// Btrfs disk, NVMe's, for the NVMe disk, the SD host's and the MMC block
-/// driver's, to read the SD card, and AHCI's and the SCSI CD driver's, to
-/// read the DVD drive.
-const LINUX_MODULES: [&str; 6] = ["btrfs", "nvme", "sdhci-pci", "mmc_block", "ahci", "sr_mod"];
+/// driver's, to read the SD card, AHCI's and the SCSI CD driver's, to read
+/// the DVD drive, and the virtio graphics card's and input devices', for
+/// the display rows' boot.
+const LINUX_MODULES: [&str; 8] =
+    ["btrfs", "nvme", "sdhci-pci", "mmc_block", "ahci", "sr_mod", "virtio-gpu", "virtio_input"];
 
 /// The modules the Linux kernel `kernel` loads for `names` (for the
 /// benchmarks, [`LINUX_MODULES`]), in the order they load: each it does
@@ -2123,6 +2491,170 @@ fn radix_posix_numbers(
     Ok((parse(&log), parse_counts(&log)))
 }
 
+/// What a program of the display rows' boots says when its reader waits
+/// for the mouse's motions.
+fn motions_wanted() -> String {
+    format!("input: ready for {MOTIONS} motions")
+}
+
+/// The devices of the display rows' boots, beside the VGA card.
+fn display_devices() -> [String; 4] {
+    ["-device".into(), DISPLAY_CARD.into(), "-device".into(), DISPLAY_MOUSE.into()]
+}
+
+/// Sees the display rows' program in `vm` through: waits until it wants
+/// the mouse's motions, sends them one at a time, and waits for `done`.
+/// `ended` is what the program says if it ends before it wants them.
+/// Gives what the host's KVM counted from before the first motion to
+/// after the last ([`test::Vm::host_counts`]), the pauses between them
+/// with it.
+fn drive_display_rows(
+    vm: &mut test::Vm,
+    done: &str,
+    ended: &str,
+) -> std::result::Result<HostCounted, String> {
+    if vm.expect_first(&[&motions_wanted(), ended])? != 0 {
+        return Err("the program ended before its input rows".into());
+    }
+    let motion = [r#"{"type":"rel","data":{"axis":"x","value":1}}"#.to_string()];
+    let before = vm.host_counts();
+    for _ in 0..MOTIONS {
+        vm.input_events(DISPLAY_SCREEN, &motion)?;
+        std::thread::sleep(MOTION_PAUSE);
+    }
+    let counted = counted_since(&before, &vm.host_counts());
+    match vm.expect_first(&[done, ended])? {
+        0 => Ok(counted),
+        _ => Err("the program failed".into()),
+    }
+}
+
+/// How far each of the host's counters in `after` has gone on from
+/// `before`.
+fn counted_since(before: &[(String, u64)], after: &[(String, u64)]) -> HostCounted {
+    let was = |name: &str| before.iter().find(|(known, _)| known == name).map_or(0, |(_, v)| *v);
+    after.iter().map(|(name, value)| (name.clone(), value.saturating_sub(was(name)))).collect()
+}
+
+/// Fails unless `log`, of a display rows' boot, says that each card's
+/// screen has the size the rows are compared at ([`DISPLAY_SIZES`]).
+fn display_sizes(log: &str) -> std::result::Result<(), String> {
+    match DISPLAY_SIZES.iter().find(|size| !log.contains(**size)) {
+        Some(size) => Err(format!("nothing says that {size}")),
+        None => Ok(()),
+    }
+}
+
+/// The lines of `log` that the display rows' program `program` said, in
+/// one, for an error.
+pub(crate) fn said_by(log: &str, program: &str) -> String {
+    let said: Vec<&str> = log.lines().filter(|line| line.contains(program)).collect();
+    if said.is_empty() { String::new() } else { format!(": {}", said.join(" | ")) }
+}
+
+/// Boots the test image `base` with Spark running the display and input
+/// rows ([`DISPLAY_ROWS`]) and reads their `BENCH` lines, and their
+/// `BENCHCOUNT` lines. The machine has the VGA card the others have,
+/// whose framebuffer is the firmware's card, a virtio graphics card and
+/// a virtio mouse. Last is what the host counted for the mouse's motions.
+fn radix_display_numbers(
+    ctx: &Ctx,
+    dir: &Path,
+    base: &[u8],
+    accel: Accel,
+) -> Result<(Vec<Measurement>, Vec<Counts>, HostCounted)> {
+    let image = dir.join("display-bench.img");
+    let bytes =
+        test::with_cmdline(base, &accel.cmdline(DISPLAY_CMDLINE)).map_err(crate::Error::new)?;
+    std::fs::write(&image, bytes).context(|| format!("writing {}", image.display()))?;
+    let mut extra = accel.extra();
+    extra.extend(display_devices());
+    let machine = Machine {
+        firmware: Firmware::Bios,
+        media: Media::Usb,
+        ovmf: None,
+        image: image.clone(),
+        memory: VM_MEMORY.into(),
+        cpus: VM_CPUS,
+        kvm: accel == Accel::Kvm,
+        cpu_model: None,
+        serial: Serial::Pipe,
+        display: false,
+        reboot: false,
+        gdb: false,
+        qmp: Some(dir.join("display-bench.qmp")),
+        extra,
+        write_log: None,
+        direct: None,
+    };
+    let mut vm = pin::start(ctx, &machine, dir, "display-bench", TIMEOUT)?;
+    let outcome = drive_display_rows(&mut vm, "display-test: passed", "display-test: FAILED");
+    let log = vm.log();
+    drop(vm);
+    let _ = std::fs::remove_file(&image);
+    match outcome.and_then(|host| display_sizes(&log).map(|()| host)) {
+        Ok(host) => Ok((parse(&log), parse_counts(&log), host)),
+        Err(reason) => {
+            show_trouble(&log);
+            crate::bail!(
+                "the display rows' boot failed: {reason}{}; serial log: {}",
+                said_by(&log, "display-test: "),
+                ctx.display(&dir.join("boot-display-bench.log"))
+            )
+        }
+    }
+}
+
+/// Boots `kernel` with the `initrd` of [`linux_init`] on the machine of
+/// [`radix_display_numbers`], for `linux-bench` to run its display and
+/// input rows, and reads their `BENCH` lines. Last is what the host
+/// counted for the mouse's motions.
+fn linux_display_numbers(
+    ctx: &Ctx,
+    dir: &Path,
+    kernel: &Path,
+    initrd: &Path,
+) -> Result<(Vec<Measurement>, HostCounted)> {
+    let machine = Machine {
+        firmware: Firmware::Bios,
+        media: Media::Usb,
+        ovmf: None,
+        image: PathBuf::new(),
+        memory: VM_MEMORY.into(),
+        cpus: VM_CPUS,
+        kvm: true,
+        cpu_model: None,
+        serial: Serial::Pipe,
+        display: false,
+        reboot: false,
+        gdb: false,
+        qmp: Some(dir.join("linux-display.qmp")),
+        extra: display_devices().into(),
+        write_log: None,
+        direct: Some(DirectBoot {
+            kernel: kernel.to_path_buf(),
+            initrd: initrd.to_path_buf(),
+            cmdline: format!("{LINUX_CMDLINE} {LINUX_DISPLAY_ARGS}"),
+        }),
+    };
+    let mut vm = pin::start(ctx, &machine, dir, "linux-display", TIMEOUT)?;
+    // linux-bench says what it could not measure and goes on to its end.
+    let outcome = drive_display_rows(&mut vm, "linux-bench: done", "linux-bench: done");
+    let log = vm.log();
+    drop(vm);
+    match outcome.and_then(|host| display_sizes(&log).map(|()| host)) {
+        Ok(host) => Ok((parse(&log), host)),
+        Err(reason) => {
+            show_trouble(&log);
+            crate::bail!(
+                "the Linux display rows' boot failed: {reason}{}; serial log: {}",
+                said_by(&log, "linux-bench: "),
+                ctx.display(&dir.join("boot-linux-display.log"))
+            )
+        }
+    }
+}
+
 /// Makes the benchmarks' disks afresh in `dir`, filled with bytes rather
 /// than holes, which the host would read faster, and returns QEMU's
 /// arguments for them: a virtio block device, `vda` on both systems
@@ -2293,7 +2825,7 @@ pub fn parse_counts(text: &str) -> Vec<Counts> {
         .collect()
 }
 
-fn find<'a>(measurements: &'a [Measurement], name: &str) -> Option<&'a Measurement> {
+pub(crate) fn find<'a>(measurements: &'a [Measurement], name: &str) -> Option<&'a Measurement> {
     measurements.iter().find(|m| m.name == name)
 }
 
@@ -2328,7 +2860,7 @@ pub(crate) fn host_cpu_model() -> Option<String> {
         .map(|(_, name)| name.trim().to_string())
 }
 
-fn host_kernel() -> String {
+pub(crate) fn host_kernel() -> String {
     std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .map_or_else(|_| "unknown".into(), |release| release.trim().to_string())
 }
@@ -2336,7 +2868,8 @@ fn host_kernel() -> String {
 /// The Markdown report.
 fn report(ctx: &Ctx, numbers: &Numbers, kvm: bool) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "## Radix benchmarks\n");
+    let title = if numbers.display_only { "display and input rows" } else { "benchmarks" };
+    let _ = writeln!(out, "## Radix {title}\n");
     let baseline = if numbers.linux_vm.is_empty() {
         "Linux was not measured in a virtual machine this time, so there is no ratio".to_string()
     } else {
@@ -2368,6 +2901,27 @@ fn report(ctx: &Ctx, numbers: &Numbers, kvm: bool) -> String {
             ),
         },
     );
+    rows_table(&mut out, numbers);
+    if !numbers.display_only {
+        let _ = writeln!(
+            out,
+            "\nRound trips pass one message there and back between two programs (two threads \
+             on Linux), pinned to one CPU or to two. Under a hypervisor, a wake-up on another \
+             CPU is an interrupt the host delivers, so two-CPU numbers in a virtual machine \
+             carry the host's cost on top; Linux (VM) pays it too. A ratio in bold is over \
+             the gate's {GATE_RATIO:.2}. docs/design/ipc.md describes each measurement."
+        );
+    }
+    if !numbers.counts.is_empty() {
+        counts_table(&mut out, &numbers.counts, numbers.runs > 1);
+    }
+    host_table(&mut out, &numbers.host, numbers.runs > 1);
+    out
+}
+
+/// The report's table: a line for each row with what both systems took,
+/// or for each of [`DISPLAY_ROWS`] alone when only they were measured.
+fn rows_table(out: &mut String, numbers: &Numbers) {
     let _ = writeln!(
         out,
         "| Operation | Radix | Linux (VM) | Ratio | Linux (host) | Linux equivalent |"
@@ -2375,7 +2929,9 @@ fn report(ctx: &Ctx, numbers: &Numbers, kvm: bool) -> String {
     let _ = writeln!(out, "| --- | ---: | ---: | ---: | ---: | --- |");
     let measured =
         |list: &[Measurement], name| find(list, name).map_or(String::new(), |m| show(m.ns));
-    for row in ROWS {
+    let table: Vec<&Row> =
+        if numbers.display_only { DISPLAY_ROWS.iter().collect() } else { rows().collect() };
+    for row in table {
         let ours = find(&numbers.radix, row.radix).map_or("missing".into(), |m| show(m.ns));
         let (vm, host, how) = match row.linux {
             Some((name, how)) => {
@@ -2394,18 +2950,44 @@ fn report(ctx: &Ctx, numbers: &Numbers, kvm: bool) -> String {
         };
         let _ = writeln!(out, "| {} | {ours} | {vm} | {ratio} | {host} | {how} |", row.what);
     }
+}
+
+/// What the host did for each of the mouse's motions on each system, by
+/// KVM's counters: nothing where the host counted nothing. A counter
+/// that rounds to no hundredth a motion on both systems is left out.
+fn host_table(out: &mut String, host: &HostCounts, first_of_several: bool) {
+    let each = |count: u64| count as f64 / MOTIONS as f64;
+    let told = |count: u64| each(count) >= 0.005;
+    let shown = |name: &str, count: u64| {
+        if name.ends_with("_ns") { show(each(count)) } else { format!("{:.2}", each(count)) }
+    };
+    let theirs = |name: &str| host.linux.iter().find(|(known, _)| known == name).map(|(_, v)| *v);
+    let rows: Vec<&(String, u64)> = host
+        .radix
+        .iter()
+        .filter(|(name, ours)| told(*ours) || theirs(name).is_some_and(told))
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\n### What the host did for each motion of the mouse\n");
+    let _ = writeln!(out, "| KVM's counter | Radix | Linux (VM) |\n| --- | ---: | ---: |");
+    for (name, ours) in rows {
+        let linux = theirs(name).map_or(String::new(), |count| shown(name, count));
+        let _ = writeln!(out, "| {} | {} | {linux} |", name.replace('_', " "), shown(name, *ours));
+    }
     let _ = writeln!(
         out,
-        "\nRound trips pass one message there and back between two programs (two threads \
-         on Linux), pinned to one CPU or to two. Under a hypervisor, a wake-up on another \
-         CPU is an interrupt the host delivers, so two-CPU numbers in a virtual machine \
-         carry the host's cost on top; Linux (VM) pays it too. A ratio in bold is over the \
-         gate's {GATE_RATIO:.2}. docs/design/ipc.md describes each measurement."
+        "\nCounted by the host's KVM over the CPUs of each virtual machine{}, from before the \
+         first of the {MOTIONS} motions to after the last, the 5 ms between them with it, and \
+         divided by the motions. Exits is every time a CPU of the virtual machine stopped \
+         for the host, which costs far more than the instructions around it; the other \
+         counters say why it stopped or what the host then did. Exits for I/O ports here \
+         are the serial port's: each system's program writes its results there when it has \
+         read the last motion. The kernel's own counts above show the exits it knows it \
+         asks for; this table shows them all.",
+        if first_of_several { " in the first run" } else { "" }
     );
-    if !numbers.counts.is_empty() {
-        counts_table(&mut out, &numbers.counts, numbers.runs > 1);
-    }
-    out
 }
 
 /// What the kernel did per operation: under a hypervisor each timer write,
@@ -2448,7 +3030,12 @@ fn counts_table(out: &mut String, counts: &[Counts], first_of_several: bool) {
          waited for the other CPUs to flush it, and flushes left to the host how many of \
          them it neither interrupted nor waited for, because the host had stopped them and \
          flushes for them when it runs them again. The tlb shootdown linux row is Linux's \
-         own count in its virtual machine: the TLB interrupts its other CPU took.",
+         own count in its virtual machine: the TLB interrupts its other CPU took. A display \
+         row is counted over 100 more operations made after the timed ones, each without \
+         the rest after it, and input to reader from the reader's first wait to its last \
+         motion read, the 5 ms between the motions with it: three switches a motion are \
+         its interrupt's CPU going from idle to the driver's thread, to the reader, and \
+         back.",
         if first_of_several { " in the first run" } else { "" }
     );
 }
@@ -2728,6 +3315,8 @@ mod tests {
             radix: vec![measurement("ct_start", 30e6)],
             machines: Vec::new(),
             counts: Vec::new(),
+            host: HostCounts::default(),
+            display_only: false,
             linux_vm: vec![measurement("ct_start", 1.0)],
             linux_host: vec![measurement("ct_start", 20e6)],
         };
@@ -2771,6 +3360,8 @@ mod tests {
             radix: Vec::new(),
             machines: Vec::new(),
             counts: Vec::new(),
+            host: HostCounts::default(),
+            display_only: false,
             linux_vm: Vec::new(),
             linux_host: Vec::new(),
         };
@@ -2873,6 +3464,46 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_counts_are_what_was_counted_since_and_told_a_motion() {
+        let count = |name: &str, value: u64| (name.to_string(), value);
+        let before = [count("exits", 1_000), count("halt_exits", 50)];
+        let after = [count("exits", 3_000), count("halt_exits", 850), count("io_exits", 1)];
+        let radix = counted_since(&before, &after);
+        assert_eq!(radix, [count("exits", 2_000), count("halt_exits", 800), count("io_exits", 1)]);
+        // Nothing is counted where QEMU emulates, and then nothing is told.
+        let mut none = String::new();
+        host_table(&mut none, &HostCounts::default(), false);
+        assert_eq!(none, "");
+
+        let linux =
+            vec![count("exits", 1_200), count("halt_exits", 400), count("halt_wait_ns", 4_000)];
+        let mut radix = radix;
+        radix.push(count("halt_wait_ns", 2_000_000));
+        let mut out = String::new();
+        host_table(&mut out, &HostCounts { radix, linux }, false);
+        assert!(out.contains("| exits | 5.00 | 3.00 |"), "{out}");
+        assert!(out.contains("| halt exits | 2.00 | 1.00 |"), "{out}");
+        assert!(out.contains("| halt wait ns | 5000 ns | 10 ns |"), "{out}");
+        // One exit to QEMU in 400 motions rounds to none.
+        assert!(!out.contains("io exits"), "{out}");
+    }
+
+    #[test]
+    fn a_table_of_the_display_rows_alone_shows_no_other_row() {
+        let mut measured = numbers(100.0, 100.0);
+        let mut all = String::new();
+        rows_table(&mut all, &measured);
+        assert!(all.contains(ROWS[0].what), "{all}");
+        measured.display_only = true;
+        let mut alone = String::new();
+        rows_table(&mut alone, &measured);
+        for row in DISPLAY_ROWS {
+            assert!(alone.contains(row.what), "{}", row.what);
+        }
+        assert!(!alone.contains(ROWS[0].what), "{alone}");
+    }
+
+    #[test]
     fn gate_passes_at_parity_and_fails_beyond_it() {
         assert!(check_gate(&numbers(100.0, 100.0)).is_ok());
         assert!(check_gate(&numbers(99.0, 100.0)).is_ok());
@@ -2953,10 +3584,117 @@ mod tests {
     #[test]
     fn budgets_name_rows_on_one_cpu() {
         for &(name, budget) in BUDGETS {
-            assert!(ROWS.iter().any(|row| row.radix == name), "{name}");
+            assert!(rows().any(|row| row.radix == name), "{name}");
             assert!(!name.ends_with("_cross_cpu") && !name.ends_with("_parallel"), "{name}");
             assert!(budget > 0, "{name}");
         }
+    }
+
+    /// Whether `source` prints a row called `name`: whole, or as a name
+    /// that a card's is added to, where the source calls the card `word`.
+    fn printed_by(source: &str, name: &str, word: &str) -> bool {
+        // The time that passed is a row printed after the one it is
+        // named for.
+        if let Some(row) = name.strip_suffix("_passed") {
+            return source.contains("name={name}_passed ") && printed_by(source, row, word);
+        }
+        match ["_firmware", "_virtio"].iter().find_map(|card| name.strip_suffix(card)) {
+            Some(base) => source.contains(&format!("\"{base}_{{{word}}}\"")),
+            None => {
+                source.contains(&format!("\"{name}\"")) || source.contains(&format!("name={name} "))
+            }
+        }
+    }
+
+    #[test]
+    fn display_rows_name_what_the_two_programs_print() {
+        for (i, row) in DISPLAY_ROWS.iter().enumerate() {
+            let name = row.radix;
+            assert!(printed_by(DISPLAY_SOURCE, name, "card"), "{name}");
+            if let Some((linux, _)) = row.linux {
+                assert!(printed_by(LINUX_DISPLAY_SOURCE, linux, "name"), "{linux}");
+            }
+            assert!(row.what.starts_with("Display: ") || row.what.starts_with("Input: "), "{name}");
+            // Every row but the slowest motions' is held to a budget.
+            assert_eq!(budget(name).is_some(), name != "input_to_reader_p99", "{name}");
+            assert!(DISPLAY_ROWS[i + 1..].iter().all(|other| other.radix != name), "{name}");
+            assert!(ROWS.iter().all(|row| row.radix != name), "{name}");
+        }
+    }
+
+    #[test]
+    fn linux_rows_are_the_time_that_passed_but_where_a_frame_is_waited_for() {
+        for row in DISPLAY_ROWS {
+            let Some((linux, how)) = row.linux else { continue };
+            let held = matches!(linux, "drm_flip_virtio" | "drm_dirty_virtio");
+            assert_eq!(how.ends_with("the thread's processor time"), held, "{linux}");
+            let passed = linux.ends_with("_passed") || linux.starts_with("evdev_");
+            assert_eq!(passed, !held, "{linux}");
+        }
+    }
+
+    /// The counts of one group: `ipis` of them were interrupts sent.
+    fn counted(group: &str, rounds: u64, ipis: u64) -> Counts {
+        let events = vec![("switches".to_string(), 3 * rounds), ("ipis".to_string(), ipis)];
+        Counts { group: group.into(), rounds, events }
+    }
+
+    #[test]
+    fn a_motion_that_wakes_another_cpu_fails_the_gate() {
+        for &(group, event, limit) in EVENT_LIMITS {
+            assert!(rows().any(|row| row.radix == group), "{group}");
+            assert!(EVENTS.iter().any(|(name, _)| *name == event), "{event}");
+            assert!(limit > 0.0, "{group}");
+        }
+        // Three motions of 400 met an interrupt on their way.
+        let kept = [counted("display_check", 100, 0), counted("input_to_reader", 400, 3)];
+        assert_eq!(events_each(&kept, "input_to_reader", "ipis"), Some(0.0075));
+        check_events(&kept).expect("under the limit");
+        assert!(events_report(&kept).contains("- input to reader: 0.01 ipis (limit 0.1)"));
+        // Each motion woke the reader on another CPU.
+        let woke = [counted("input_to_reader", 400, 397)];
+        let said = check_events(&woke).expect_err("over the limit").to_string();
+        assert!(said.contains("input_to_reader (0.99 ipis an operation, limit 0.1)"), "{said}");
+        // A boot that printed no counts does not pass by saying nothing.
+        let said = check_events(&[]).expect_err("not counted").to_string();
+        assert!(said.contains("input_to_reader (ipis not counted)"), "{said}");
+        assert!(events_report(&[]).contains("ipis not counted"));
+    }
+
+    #[test]
+    fn both_programs_time_the_motions_that_are_sent() {
+        let count = format!("const MOTIONS: usize = {MOTIONS};");
+        for source in [DISPLAY_SOURCE, LINUX_DISPLAY_SOURCE] {
+            assert!(source.contains(&count));
+            assert!(source.contains("input: ready for {MOTIONS} motions"));
+        }
+        assert_eq!(motions_wanted(), format!("input: ready for {MOTIONS} motions"));
+    }
+
+    #[test]
+    fn a_display_boot_must_say_each_screens_size() {
+        let said =
+            "display-test: firmware shows 1280 by 800\ndisplay-test: virtio shows 1024 by 768";
+        assert_eq!(display_sizes(said), Ok(()));
+        let other = said.replace("1024 by 768", "1280 by 800");
+        assert_eq!(
+            display_sizes(&other),
+            Err("nothing says that virtio shows 1024 by 768".to_string())
+        );
+        assert_eq!(
+            said_by("a\nlinux-bench: b\nlinux-bench: c", "linux-bench: "),
+            ": linux-bench: b | linux-bench: c"
+        );
+        assert_eq!(said_by("a", "linux-bench: "), "");
+    }
+
+    #[test]
+    fn the_budget_report_has_the_display_rows_after_the_others() {
+        let radix = [measurement("syscall_null", 100.0), measurement("display_check", 3.0)];
+        let report = budget_report(&radix);
+        let first = report.find("| System call, entry and exit only | 100 |").expect("a row");
+        let display = "| Display: a change of a main plane's picture, checked only | 3 |";
+        assert!(report.find(display).expect("a display row") > first, "{report}");
     }
 
     #[test]
@@ -3018,8 +3756,9 @@ mod tests {
         let kernel = dir.join("vmlinuz");
         std::fs::write(&kernel, &image).unwrap();
         // The SCSI CD driver is built in, as in Ubuntu's kernels; Btrfs,
-        // NVMe, the SD host's, the MMC block driver and AHCI are modules,
-        // which each need what loads first. NVMe's lines are Ubuntu 26.04's.
+        // NVMe, the SD host's, the MMC block driver, AHCI and the virtio
+        // graphics card's and input devices' are modules, which each need
+        // what loads first. NVMe's lines are Ubuntu 26.04's.
         std::fs::write(dir.join("modules.builtin"), "kernel/drivers/scsi/sr_mod.ko\n").unwrap();
         std::fs::write(
             dir.join("modules.dep"),
@@ -3039,7 +3778,11 @@ mod tests {
              kernel/drivers/mmc/core/mmc_block.ko.zst: kernel/drivers/misc/rpmb-core.ko.zst\n\
              kernel/drivers/ata/libahci.ko.zst: kernel/crypto/xor.ko.zst\n\
              kernel/drivers/ata/ahci.ko.zst: kernel/drivers/ata/libahci.ko.zst\n\
-             kernel/drivers/ata/ahci_platform.ko.zst: kernel/drivers/ata/libahci.ko.zst\n",
+             kernel/drivers/ata/ahci_platform.ko.zst: kernel/drivers/ata/libahci.ko.zst\n\
+             kernel/drivers/virtio/virtio_dma_buf.ko.zst:\n\
+             kernel/drivers/gpu/drm/virtio/virtio-gpu.ko.zst: \
+             kernel/drivers/virtio/virtio_dma_buf.ko.zst\n\
+             kernel/drivers/virtio/virtio_input.ko.zst:\n",
         )
         .unwrap();
         let loaded = linux_modules(&kernel, Some(&dir), &LINUX_MODULES);
@@ -3049,7 +3792,8 @@ mod tests {
                 "kernel/fs/btrfs/btrfs.ko\nkernel/drivers/nvme/host/nvme.ko\n\
                  kernel/drivers/mmc/host/sdhci-pci.ko\n\
                  kernel/drivers/mmc/core/mmc_block.ko\nkernel/drivers/ata/ahci.ko\n\
-                 kernel/drivers/scsi/sr_mod.ko\n",
+                 kernel/drivers/scsi/sr_mod.ko\nkernel/drivers/gpu/drm/virtio/virtio-gpu.ko\n\
+                 kernel/drivers/virtio/virtio_input.ko\n",
             )
             .unwrap();
             linux_modules(&kernel, Some(&dir), &LINUX_MODULES)
@@ -3076,6 +3820,9 @@ mod tests {
                 "kernel/drivers/mmc/core/mmc_block.ko.zst",
                 "kernel/drivers/ata/libahci.ko.zst",
                 "kernel/drivers/ata/ahci.ko.zst",
+                "kernel/drivers/virtio/virtio_dma_buf.ko.zst",
+                "kernel/drivers/gpu/drm/virtio/virtio-gpu.ko.zst",
+                "kernel/drivers/virtio/virtio_input.ko.zst",
             ]
         );
         assert!(all_built_in.unwrap().is_empty());

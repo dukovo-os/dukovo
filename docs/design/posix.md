@@ -138,6 +138,19 @@ the spaces list's lock (`unmap_past`), after storing the end, so that a
 fork in between copies none of them. The filesystem's room bounds the
 pages its files and segments hold together.
 
+A memory file with no name is the same file without a filesystem
+(ADR 0851): each open of `/devices/memory/new` makes one, which its
+handle alone reaches. Its `SharedPages` is charged to the domain of the
+program that opened it, one of three ways a `SharedPages` is charged
+(`Charge`): a shared mapping's to the domain of the space that made it,
+where a refused page is memory run out for the thread that touched it;
+a named file's or a segment's to its filesystem's room; and a file with
+no name's to its maker's domain, where a refused page is a full file
+(ENOSPC, SIGBUS) to whoever touched it, since that may be a program of
+another domain, as windowd is to an app whose pixels it reads. A view
+is given the folder `/devices/memory`, not the file: what a view holds
+was opened to be attached, and an open of `new` is one file already.
+
 System V shared memory and semaphores belong to a memory filesystem:
 each keeps a table of segments and one of semaphore sets, which the C
 library reaches by the path `/devices/shm` beneath the process's root,
@@ -385,7 +398,13 @@ poller sleeps outside the scheduler's wait table until its flag is set, a
 signal or a stop reaches it, or its deadline passes; a woken poller looks
 at all its objects again and takes itself off their lists when the poll
 ends. So a change wakes only the threads polling what changed, as the
-wait queues of Linux's files do. A change to what nobody polls, such as
+wait queues of Linux's files do. A read from a pipe, or from one
+direction of a socket, changes it only by making room, so of its pollers
+it wakes those whose entry asks whether the object can be written
+(`made_room_by_rmw`, ADR 0830): a `Polled` counts them apart, as it does
+the watches for writing. A program that waits for the other end of its
+socket to write is not woken each time that end reads what the program
+wrote. A change to what nobody polls, such as
 the pipe between two programs that only read and write it, costs a
 barrier and two loads. A poll that does not wait (a timeout of 0 with no
 signal mask, or something ready at the first look) adds itself nowhere.
@@ -1047,7 +1066,7 @@ ring and reporting it.
 - Hard links, named pipes, device nodes and socket names work on tmpfs
   and Btrfs (ADR 0135); FAT and exFAT have none (EPERM). A device node
   opens only the devices with fixed Linux numbers (`null`, `zero`,
-  `random`, `urandom`, `kmsg`, `tty`, `ptmx`, `fb0`); others fail with
+  `random`, `urandom`, `kmsg`, `tty`, `ptmx`); others fail with
   ENXIO. Symbolic links work on tmpfs, Btrfs and in the boot archive.
 - Files have owners, groups and modes on tmpfs, Btrfs and ext4 (ADR
   0213), which nothing checks until users come later in Phase 13; FAT

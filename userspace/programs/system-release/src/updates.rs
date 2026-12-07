@@ -644,6 +644,37 @@ pub fn prepare(dir: &Path, new: &NewRelease, now: i64) -> Result<Prepared, Strin
 }
 
 impl Prepared {
+    /// The digest the review of this offer saw when it was made with the
+    /// list `reviewed` in place of the one offered: [`Proposal::digest`]
+    /// of the same repository, channel and advisories. `ob release sign
+    /// --preview` reviews the list the three builds agreed on, and
+    /// `--expect` offers it once its boot programs are signed for Secure
+    /// Boot, which changes their hashes and so the list (ADR 0966); the
+    /// caller checks that the two lists differ in nothing else
+    /// ([`crate::secure_boot::beyond_signatures`]).
+    ///
+    /// # Errors
+    ///
+    /// If `reviewed` is not a release list of the version offered, or the
+    /// repository's roots cannot be read.
+    pub fn digest_as_reviewed(&self, dir: &Path, reviewed: &[u8]) -> Result<String, String> {
+        let release = Release::parse(reviewed)?;
+        if release.version != self.proposal.version {
+            return Err(format!(
+                "the release reviewed is Dukovo {}, not {}, the one offered",
+                release.version, self.proposal.version
+            ));
+        }
+        let mut targets = self.targets.clone();
+        targets.insert(repo::target_path(&release.version), signing::file_info(reviewed));
+        signed_digest(
+            &release.version,
+            self.proposal.targets_version,
+            &targets,
+            &repo::roots_in(dir)?,
+        )
+    }
+
     /// Signs the targets [`prepare`] made in the repository at `dir`, as
     /// the second half of [`offer`].
     ///

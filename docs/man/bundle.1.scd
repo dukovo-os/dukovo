@@ -71,6 +71,8 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle remove* _id_ [*--for-everyone*] [*--keep-data* | *--purge*]
 
+*bundle forget* _id_ [*--for-everyone*]
+
 *bundle run* [*--command* _name_] _id_ [_argument_...]
 
 *bundle grant* _id_ _permission_ [_folder_*=read* | _folder_*=read-write* | _app-id_]...
@@ -404,6 +406,20 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	account back its number, so the data is its own again. Kept data is
 	picked up by a later version from the same publisher; what you said
 	of its permissions goes with its data and stays with kept data.
+	The ID stays bound to its publisher's key and catalog: *forget*.
+
+*forget* _id_ [*--for-everyone*]
+	Forgets the key, and the catalog, that the ID _id_ is bound to for
+	you, or with *--for-everyone* for everyone, through *elevate*(8),
+	so that a bundle of it signed by another key installs again, after
+	the warning of a key this computer does not know (ADR 0925). It is
+	for a publisher's key that is lost, such as the build key of a
+	checkout whose _out/_ was deleted. No bundle of the ID may be
+	installed there: *remove* it first. What the old publisher's app
+	kept is set aside, as when a catalog takes an ID (CATALOGS), and
+	what was said of its permissions is forgotten. *bundle history*
+	keeps which key was forgotten. An ID bound to no key there is left
+	as it is.
 
 *run* [*--command* _name_] _id_ [_argument_...]
 	Runs the bundle's command _name_, or its first command, or with no
@@ -449,7 +465,10 @@ sandbox (ADR 0225), a process whose root is a view of:
 
 - _/system/commands_, _libraries_, _resources_ and _settings_,
   _/system/live/notify_, _/processes_ and _/kernel_, read-only;
-- _/devices/null_, _zero_, _random_ and _urandom_;
+- _/devices/null_, _zero_, _random_ and _urandom_, and
+  _/devices/memory_, where it makes memory with no name to share, as
+  the pixels of a window are shared (ADR 0851); it has no
+  _/devices/shm_, where programs share memory by name;
 - the bundle's own folder, read-only, at its path;
 - its data folder, _~/app-data/id_, which it may change, made if it
   is not there, mode 0700, and its home;
@@ -463,8 +482,9 @@ out; with *network.listen*, to listen on those ports, out of those you
 may (from 1024 for anyone but an administrator); and without either, no
 network at all, so it cannot make a socket. Its environment is clean:
 *HOME*, *USER*, *LOGNAME*, *PATH*=_/system/commands_, *TERM*, and your
-*LANG*, *LC\_\** and *TZ*. Its descriptors 0 to 2 are yours; bundle
-waits for it and exits with its status.
+*LANG*, *LC\_\** and *TZ*, and for a program with a desktop
+*WAYLAND_DISPLAY* and *XDG_RUNTIME_DIR* (PERMISSIONS). Its descriptors
+0 to 2 are yours; bundle waits for it and exits with its status.
 
 # LINES
 
@@ -546,8 +566,8 @@ and come back when the line is installed again.
 What else a program gets is what you allow (ADR 0224), of the
 permissions its bundle asks for, as many as the program keeps
 (*programs.*_name_*.permissions*). One given at install
-(*network.outbound*, *network.listen*, *start-at-login*) or always
-(*notifications*) is given unless you took it away. One asked on first
+(*network.outbound*, *network.listen*, *start-at-login*, *display*) or
+always (*notifications*) is given unless you took it away. One asked on first
 use or with a warning is asked the first time the bundle runs wanting
 it, on the console's bottom line, which *consoled*(8) draws and no
 program can draw, read or answer:
@@ -594,6 +614,42 @@ _name_ an app gives is the entry *app* _ID name_ of your keyring, which
 may set, get, list and remove them, and nothing else of authd's. Given
 *keyring.shared*, asked with a warning, it reaches every entry by its
 own name, as your programs do.
+
+A program given *display* shows windows in the desktop it is started
+in (*desktop*(1), ADR 0841). The sandbox holds no path to the
+desktop's socket. When your environment names a desktop
+(*WAYLAND_DISPLAY*, with *XDG_RUNTIME_DIR* unless it is a whole path),
+bundle makes a socket in a folder of its own beside the program's
+_/tmp_ and hands it to that desktop with the bundle's ID. The folder
+is in the view at _/system/live/desktop_, to reach and not to change,
+and the program is started with
+*WAYLAND_DISPLAY*=_/system/live/desktop/wayland-0_ and
+*XDG_RUNTIME_DIR*=_/tmp/runtime_, a folder of its _/tmp_. The desktop
+knows whatever connects there as this bundle's, with nothing the
+program says of itself. bundle keeps its connection to the desktop
+while the program runs; when it ends, the desktop stops listening and
+the socket and its folder go. Where no desktop is named, or the desktop
+does not take the socket, the program runs without one, and in the
+second case bundle says why: *bundle:* _id_*: no windows:* and the
+reason. Without *display* nothing of a desktop is in the view or the
+environment.
+
+When the desktop's window server is started again while the program
+runs, as after an update (*desktop*(1), *THE SESSION*), bundle brings
+the same socket to the new one, with the same words (ADR 0866). The
+program's windows went with the old window server, as every program's
+did; one that connects again, where it connected first, is the same
+bundle to the new one, with the same permissions, and what it connects
+meanwhile waits at the socket. bundle looks for the new window server
+for 30 seconds. If none comes, because the desktop has ended, it lets
+the socket go and says so: *bundle:* _id_*: no windows from now on:*
+and the reason. The program runs on, and finds no desktop.
+
+With *clipboard.read* the desktop also lets the program watch the
+clipboard: read it, and hear of each copy, while another program's
+window has the keyboard. Without it the program pastes only while a
+window of its own has the keyboard, as every program with a window
+does.
 
 Its network is given as a capability (ADR 0337): *network.outbound*
 reaches machines beyond your networks, the internet, and this computer's
