@@ -25,7 +25,8 @@
 //! resume; `hull exec` in a paused container is refused with "the container is
 //! paused"; a parent that waits for a child with WUNTRACED sees nothing of a
 //! pause. In the container, `cgroup.freeze` says 0 and `cgroup.events` says
-//! the line `frozen 0`. Podman's pause shows in `podman ps` as Paused, `podman
+//! the line `frozen 0`. Podman's pause shows in `podman ps -a` as Paused (a
+//! plain `podman ps` lists running containers alone), `podman
 //! stats` answers for a paused container, and `podman unpause` and `podman
 //! top` work.
 //!
@@ -43,7 +44,7 @@ const RUN_SECONDS: u64 = 1000;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-pause",
-    about: "A container is paused and resumed (ADR 0941): hull pause makes hull state say paused, a counter in its log stops for 2 seconds and counts again within 100 ms of hull resume; a program that sleeps, polls and reads counts no EINTR across a pause; a line written to a FIFO that a paused container reads is printed within 100 ms of the resume and not before; hull kill KILL ends a paused container within a second and hull delete --force removes another; a TERM sent while paused runs the handler after the resume; a fork storm is paused within a second with its processes unchanged, and 64 busy threads within 200 ms; a quota and a pause together keep the quota's share afterwards; SIGCONT sent to a stopped child of a paused container does nothing until the resume, hull exec is refused with the container is paused and a parent that waits for its child with WUNTRACED sees nothing of the pause; cgroup.freeze says 0 and cgroup.events frozen 0; podman pause shows Paused in podman ps, podman stats answers, and podman unpause and podman top work",
+    about: "A container is paused and resumed (ADR 0941): hull pause makes hull state say paused, a counter in its log stops for 2 seconds and counts again within 100 ms of hull resume; a program that sleeps, polls and reads counts no EINTR across a pause; a line written to a FIFO that a paused container reads is printed within 100 ms of the resume and not before; hull kill KILL ends a paused container within a second and hull delete --force removes another; a TERM sent while paused runs the handler after the resume; a fork storm is paused within a second with its processes unchanged, and 64 busy threads within 200 ms; a quota and a pause together keep the quota's share afterwards; SIGCONT sent to a stopped child of a paused container does nothing until the resume, hull exec is refused with the container is paused and a parent that waits for its child with WUNTRACED sees nothing of the pause; cgroup.freeze says 0 and cgroup.events frozen 0; podman pause shows Paused in podman ps -a, podman stats answers, and podman unpause and podman top work",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -426,15 +427,16 @@ within limited-share 450 550 "$(usage "$before" "$after")"
 down limited
 
 # 9. Job control: SIGCONT to a stopped child of a paused container waits for
-# the resume, and so does the child; hull exec is refused.
+# the resume, and so does the child; hull exec is refused. The signal goes
+# through hull kill --all, as the container's processes are in a session
+# and domain of their own, which only its keeper may signal.
 bundle jobs '"-c", "exec /probe/watch stopped"' '' || fail jobs-bundle "no bundle"
 launch jobs
 waits jobs-stopped 30 grep -x 'parent: stopped' "$out/jobs.log"
-child=$(timeout -k 2 30 hull ps --format json jobs | tr -d '[]' | tr ',' '\n' | tail -n 1)
-matches jobs-child '^[0-9]+$' "$child"
 run jobs-pause hull pause jobs
 exits jobs-pause 0
-kill -CONT "$child"
+run jobs-cont hull kill --all jobs CONT
+exits jobs-cont 0
 sleep 1
 lacks jobs-still 'child: continued' "$out/jobs.log"
 run jobs-exec hull exec jobs true
@@ -465,7 +467,7 @@ run podman-run podman run -d --name pz1 $busybox sleep 3600
 exits podman-run 0
 run podman-pause podman pause pz1
 exits podman-pause 0
-run podman-ps podman ps --format '{{.Names}} {{.Status}}'
+run podman-ps podman ps -a --format '{{.Names}} {{.Status}}'
 check podman-paused '^pz1 .*Paused' "$out/podman-ps.out"
 run podman-stats podman stats --no-stream --format '{{.Name}}' pz1
 exits podman-stats 0

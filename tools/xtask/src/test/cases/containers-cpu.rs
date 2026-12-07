@@ -422,7 +422,7 @@ refused cpuset-outside "Invalid argument"
 run cpuset-effective hull exec cpuset cat /sys/fs/cgroup/cpuset.cpus.effective
 check cpuset-effective '^1,3$' "$out/cpuset-effective.out"
 pid=$(machine_pid cpuset)
-only cpuset-runs-on 1,3 "$(cpus_seen "$pid")"
+only cpuset-runs-on "1 3" "$(cpus_seen "$pid")"
 run cpuset-update hull update --cpuset-cpus 2 cpuset
 exits cpuset-update 0
 sleep 1
@@ -486,17 +486,22 @@ else
 fi
 
 # 12. Podman: --cpus is a quota, and podman stats shows the use of CPUs.
+# Two busy loops, as one uses one CPU at most. podman stats --no-stream
+# gives the average since the container started, so the use now is the
+# second report of a stream, over its 3 seconds.
 seconds=300
 run load-busybox podman load -i "$disk/busybox.tar"
 check load-busybox "^Loaded image: $busybox\$" "$out/load-busybox.out"
-run cpus-run podman run -d --name cpus1 --cpus=1.5 $busybox sh -c 'while :; do :; done'
+run cpus-run podman run -d --name cpus1 --cpus=1.5 $busybox sh -c 'while :; do :; done & while :; do :; done'
 exits cpus-run 0
 run cpus-nano podman inspect cpus1 --format '{{.HostConfig.NanoCpus}}'
 check cpus-nano '^1500000000$' "$out/cpus-nano.out"
-waits_on cpus1 cpus-stats 120 sh -c "podman stats --no-stream --format '{{.CPUPerc}}' cpus1 | tr -d % | awk '{ print; exit !(\$1 >= 135 && \$1 <= 165) }'"
+# cpu_now LEAST MOST: cpus1's use now, in percent, is within LEAST and MOST.
+cpu_now="timeout -k 2 15 podman stats --no-reset --interval 3 --format '{{.CPUPerc}}' cpus1 | sed -n '2{p;q}' | tr -d % | awk -v least=\"\$0\" -v most=\"\$1\" '{ print; ok = (\$1 >= least && \$1 <= most) } END { exit !ok }'"
+waits_on cpus1 cpus-stats 120 sh -c "$cpu_now" 135 165
 run cpus-update podman update --cpus=0.5 cpus1
 exits cpus-update 0
-waits_on cpus1 cpus-stats-half 120 sh -c "podman stats --no-stream --format '{{.CPUPerc}}' cpus1 | tr -d % | awk '{ print; exit !(\$1 >= 35 && \$1 <= 65) }'"
+waits_on cpus1 cpus-stats-half 120 sh -c "$cpu_now" 35 65
 run cpus-rm podman rm -f cpus1
 exits cpus-rm 0
 

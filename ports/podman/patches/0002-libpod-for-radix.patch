@@ -176,7 +176,7 @@ new file mode 100644
 index 0000000..7fdd4c9
 --- /dev/null
 +++ b/libpod/container_inspect_radix.go
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,104 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -189,6 +189,58 @@ index 0000000..7fdd4c9
 +)
 +
 +func (c *Container) platformInspectContainerHostConfig(ctrSpec *spec.Spec, hostConfig *define.InspectContainerHostConfig) error {
++	// Resource limits, which Hull takes from the spec's Linux section as
++	// runc does, so they are shown as on Linux (container_inspect_linux.go).
++	// A device's read and write rates are left out: they name the disk by
++	// its Linux major and minor numbers, which Dukovo's disks have none of.
++	if ctrSpec.Linux != nil && ctrSpec.Linux.Resources != nil {
++		resources := ctrSpec.Linux.Resources
++		if resources.CPU != nil {
++			if resources.CPU.Shares != nil {
++				hostConfig.CpuShares = *resources.CPU.Shares
++			}
++			if resources.CPU.Period != nil {
++				hostConfig.CpuPeriod = *resources.CPU.Period
++			}
++			if resources.CPU.Quota != nil {
++				hostConfig.CpuQuota = *resources.CPU.Quota
++			}
++			if resources.CPU.RealtimePeriod != nil {
++				hostConfig.CpuRealtimePeriod = *resources.CPU.RealtimePeriod
++			}
++			if resources.CPU.RealtimeRuntime != nil {
++				hostConfig.CpuRealtimeRuntime = *resources.CPU.RealtimeRuntime
++			}
++			hostConfig.CpusetCpus = resources.CPU.Cpus
++			hostConfig.CpusetMems = resources.CPU.Mems
++		}
++		if resources.Memory != nil {
++			if resources.Memory.Limit != nil {
++				hostConfig.Memory = *resources.Memory.Limit
++			}
++			if resources.Memory.Reservation != nil {
++				hostConfig.MemoryReservation = *resources.Memory.Reservation
++			}
++			if resources.Memory.Swap != nil {
++				hostConfig.MemorySwap = *resources.Memory.Swap
++			}
++			if resources.Memory.Swappiness != nil {
++				swappiness := int64(*resources.Memory.Swappiness)
++				hostConfig.MemorySwappiness = &swappiness
++			}
++			if resources.Memory.DisableOOMKiller != nil {
++				hostConfig.OomKillDisable = *resources.Memory.DisableOOMKiller
++			}
++		}
++		if resources.Pids != nil && resources.Pids.Limit != nil {
++			hostConfig.PidsLimit = *resources.Pids.Limit
++		}
++		hostConfig.CgroupConf = resources.Unified
++		if resources.BlockIO != nil && resources.BlockIO.Weight != nil {
++			hostConfig.BlkioWeight = *resources.BlockIO.Weight
++		}
++	}
++
 +	// PID namespace mode: each container has its own process numbers
 +	// (ADR 0631), so the mode is Linux's.
 +	pidMode := ""
