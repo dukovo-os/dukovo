@@ -70,6 +70,46 @@ network namespace of its own is.
 	object too, with the _segment_ and the _ipv4_ and _ipv6_ addresses it
 	holds there, which the keeper gives. *list* does not show it.
 
+*pause* _id_
+	Freezes the container's processes (ADR 0941): each waits on its way
+	back to user mode, and none runs user code until *resume*. A process
+	blocked in a call stays blocked, and if its call ends it finishes
+	and waits then, so no call fails with EINTR for the pause. Signals
+	but *KILL* stay pending until *resume*, and the parent of a process
+	sees no stop. The keeper waits up to 10 s for every process to wait;
+	if one does not, it thaws the container and the command fails with
+	"could not freeze the container's processes within 10 s". It acts on
+	a created or running container, and says "container not running" for
+	any other. *state* and *list* say *paused*. *exec* in a paused
+	container fails with "the container is paused"; *kill* and *delete*
+	*--force* work on one, and *KILL* ends its processes at once.
+
+*resume* _id_
+	Thaws a paused container's processes, which then run. A container
+	that is not paused fails with "container not paused".
+
+*ps* [*--format* *table*|*json*|*figures*] _id_
+	Lists the container's processes but linuxd, from the kernel's own
+	figures, so that a container whose image has no *ps* has them too.
+	With *table*, the default, the lines of *ps -ef* as runc prints
+	them: UID, PID, PPID, C, STIME, TTY, TIME and CMD, with the numbers
+	and users of the machine. With *json*, the machine's numbers of the
+	processes as a list. With *figures*, a line of 25 fields separated by
+	tabs for each process, which the Podman port reads for *podman top*,
+	in this order: the number in the container, the parent's number
+	in the container (0 for none), the machine's number, the user and
+	group it acts for inside the container, those on the machine, its
+	real user and group inside, the nice level, the state letter, when
+	it started and the CPU time it has used in nanoseconds, the resident
+	and virtual sizes in KiB, the terminal (*pts/*_n_, or *?*), the
+	process group in the container, its inheritable, permitted,
+	effective, bounding and ambient capabilities as 16 hexadecimal
+	digits each, the seccomp mode (0 off, 1 strict, 2 filter), the
+	program's name, and last the arguments joined by spaces, in which a
+	backslash and a newline are written *\\134* and *\\012*, so that a
+	tab inside them needs no rule. It acts on a created or running
+	container.
+
 *kill* [*--all*] _id_ [_signal_]
 	Sends _signal_, by default *TERM*, by name with or without *SIG*, or
 	by number, to process 1, or with *--all* to every process of the
@@ -100,17 +140,38 @@ network namespace of its own is.
 	*--console-socket*. The keeper kills a process whose waiter ends
 	first.
 
-*update* [*--resources* _file_ | *--memory* _n_ *--pids-limit* _n_ *--cpu-share* _n_ *--blkio-weight* _n_] _id_
+*update* [*--resources* _file_ | *--memory* _n_ *--pids-limit* _n_ *--cpu-share* _n_ *--blkio-weight* _n_ *--cpu-quota* _n_ *--cpu-period* _n_ *--cpu-burst* _n_ *--cpu-idle* _0_|_1_ *--cpuset-cpus* _list_ *--cpuset-mems* _list_] _id_
 	Changes the container's limits, from _file_ (*-* for the standard
-	input), a _linux.resources_ object, or from the options.
+	input), a _linux.resources_ object, or from the options; an option
+	wins over the file. *--cpu-quota* is the microseconds of CPU time the
+	container's processes may use together in each period (*-1* takes
+	the cap away), *--cpu-period* the period in microseconds (100,000 by
+	default), *--cpu-burst* the microseconds of a period's unused quota
+	kept for later periods, and *--cpu-idle* 1 gives the container the
+	share of the CPUs of Linux's idle class, 3 against a default
+	container's 1,024; they are _cpu.quota_, _period_, _burst_ and _idle_
+	of _linux.resources_. A period below 1 ms or above 1 s, a quota below
+	1 ms, and a burst above the quota fail with the kernel's
+	_invalid_argument_. The fields not given stay as they are, so
+	*--cpu-quota* alone keeps the period. *--cpuset-cpus* and
+	*--cpuset-mems* name the CPUs and the memory nodes the container's
+	threads run on and take memory from, as _cpus_ and _mems_, in Linux's
+	list form (*0-2,5*); a CPU or node the machine lacks fails with
+	"Requested CPUs are not available - requested 0-63, available: 0-3"
+	or "Requested memory nodes are not available - requested 5,
+	available: 0-1", as Docker's does. The fields work in *create* too.
+	_cpu.realtimeRuntime_ and _realtimePeriod_ are refused: cgroup v2 has
+	no real-time group budget.
 
 *events* *--stats* [*--interval* _duration_] _id_
 	Writes one line of JSON with the container's statistics, as runc's
 	*events --stats* does and Podman's *stats* reads: _type_ *stats*, the
 	_id_, and _data_ with _cpu.usage_ (_total_, _user_ and _kernel_
-	nanoseconds of the container's processes that are alive when the line
-	is made, without linuxd's: the total falls when a process ends, and
-	Podman reads a fall as a restart of the container),
+	nanoseconds of all the container's processes, those that have ended
+	and linuxd's included, so that the total never falls), _cpu.throttling_
+	(_periods_, _throttledPeriods_ and _throttledTime_, only while the
+	container has a CPU quota, and each left out while it is 0, as
+	runc's are),
 	_memory.usage_ (the bytes charged, the most charged at once and the
 	limit, which is the largest number when there is none), _pids_ (the
 	threads and their limit, 0 when there is none) and _blkio_ (the bytes
@@ -119,7 +180,7 @@ network namespace of its own is.
 	no counters, and Podman shows 0. It asks the keeper, so it works for
 	a container that is created or running. *--interval* is read and
 	ignored, with a line on the standard error, as the line is written
-	once. *events* without *--stats* fails, as *pause* does.
+	once. *events* without *--stats* fails, as *checkpoint* does.
 
 *list* [*--format* *table*|*json*] [*--quiet*]
 	Lists the containers in the root.
@@ -138,7 +199,11 @@ network namespace of its own is.
 	a namespace's path may name (*cgroup,ipc,network,pid,user,uts*), and
 	_org.dukovo.hull.sysctls_, the _linux.sysctl_ keys hull takes
 	(*net.ipv4.ip_forward*, *net.ipv4.ip_local_port_range*,
-	*net.ipv4.ip_unprivileged_port_start* and *net.ipv4.ping_group_range*).
+	*net.ipv4.ip_unprivileged_port_start* and *net.ipv4.ping_group_range*),
+	_org.dukovo.hull.cpu-fields_, the _linux.resources.cpu_ fields hull
+	takes (*shares,quota,period,burst,cpus,mems,idle*), and
+	_org.dukovo.hull.commands_, the commands beyond the lifecycle's
+	(*pause,resume,ps*).
 
 *image unpack* _layout_[:_tag_] _dir_
 	Unpacks an image from an OCI image layout into _dir_/_layers_, a
@@ -237,8 +302,8 @@ own network, and has no network space of its own to change") and for one
 that joined another process's network by a path ("the container shares the
 network of process N; change that one's").
 
-*pause*, *resume*, *checkpoint*, *restore* and *ps* fail with "Hull
-cannot pause or checkpoint a container yet".
+*checkpoint* and *restore* fail with "Hull cannot checkpoint or restore a
+container yet".
 
 # GLOBAL OPTIONS
 
@@ -319,7 +384,8 @@ ends with the one that made it and *create* ends first. The other
 commands ask it, on a socket in the state folder that only you may use,
 to start process 1, to start *exec*'s
 processes and say when they end, to signal every process, to set new
-limits, to read the domain's figures and to stop. It starts
+limits, to freeze and thaw the domain, to list its processes, to read the
+domain's figures and to stop. It starts
 linuxd again when linuxd ends, at most five times a minute, and when
 process 1 ends it ends the container's other processes, as Linux does
 when a namespace's init ends.

@@ -30,6 +30,10 @@ struct Fake {
     publishes_allowed: Option<usize>,
     /// The paths in a view that `attach_folder` finds a view's own folder.
     views_own: BTreeSet<String>,
+    /// The cap and the CPU mask and nodes word the domain has, which
+    /// `cpu_cap` and `cpu_sets` say.
+    cap: CpuCap,
+    sets: (Vec<u8>, u64),
 }
 
 impl Fake {
@@ -140,6 +144,21 @@ impl System for Fake {
     }
     fn set_io(&mut self, domain: u32, weight: u32, rates: [u64; 4]) -> Result<(), Failed> {
         self.call(format!("set_io {domain} {weight} {rates:?}"))
+    }
+    fn set_cpu(&mut self, domain: u32, cap: CpuCap) -> Result<(), Failed> {
+        let CpuCap { quota_ns, period_ns, burst_ns, idle } = cap;
+        self.call(format!("set_cpu {domain} {quota_ns} {period_ns} {burst_ns} {idle}"))
+    }
+    fn cpu_cap(&mut self, domain: u32) -> Result<CpuCap, Failed> {
+        self.call(format!("cpu_cap {domain}"))?;
+        Ok(self.cap)
+    }
+    fn set_cpus(&mut self, domain: u32, cpus: &[u8], nodes: u64) -> Result<(), Failed> {
+        self.call(format!("set_cpus {domain} {cpus:?} {nodes}"))
+    }
+    fn cpu_sets(&mut self, domain: u32) -> Result<(Vec<u8>, u64), Failed> {
+        self.call(format!("cpu_sets {domain}"))?;
+        Ok(self.sets.clone())
     }
     fn processes(&mut self, domain: u32) -> Result<u32, Failed> {
         self.make(format!("processes {domain}"))
@@ -521,6 +540,79 @@ fn the_domain_is_named_for_the_id_cut_to_23_bytes_with_the_plans_limits() {
     assert_eq!(fake.calls[1], format!("set_threads 1000 {}", 32 + sysapi::domain::LINUXD_THREADS));
     let no = u64::MAX;
     assert_eq!(fake.calls[2], format!("set_io 1000 4950 [{no}, {no}, {no}, {no}]"));
+}
+
+/// The calls `create` makes for a plan whose `linux.resources` is `resources`.
+fn cpu_calls(resources: &str, fake: Fake) -> Vec<String> {
+    let linux =
+        ALL.replace(r#""namespaces""#, &format!(r#""resources": {resources}, "namespaces""#));
+    let (result, fake) = assembled_by(&plan_of(ROOT_SHELL, &linux, ""), fake, &Prefixes::default());
+    result.unwrap();
+    fake.calls.into_iter().filter(|call| call.contains("cpu")).collect()
+}
+
+#[test]
+fn a_cpu_cap_is_set_over_the_domains_own_after_its_io() {
+    let mut fake = Fake::new();
+    fake.cap = CpuCap { period_ns: 50_000_000, ..CpuCap::default() };
+    let calls = cpu_calls(r#"{"cpu": {"quota": 25000, "idle": 1}}"#, fake);
+    assert_eq!(calls, ["cpu_cap 1000", "set_cpu 1000 25000000 50000000 0 true"]);
+}
+
+#[test]
+fn a_cap_the_domain_has_already_is_not_set_again() {
+    // Podman writes an idle of 0 for every container.
+    let calls = cpu_calls(r#"{"cpu": {"idle": 0}}"#, Fake::new());
+    assert_eq!(calls, ["cpu_cap 1000"]);
+}
+
+#[test]
+fn a_plan_with_no_cpu_limits_asks_the_kernel_nothing_of_them() {
+    assert_eq!(
+        cpu_calls(r#"{"cpu": {"shares": 512}, "pids": {"limit": 3}}"#, Fake::new()),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn cpus_alone_keep_the_domains_nodes_and_mems_alone_keep_its_cpus() {
+    let mut fake = Fake::new();
+    fake.sets = (vec![0b11], 0b10);
+    let calls = cpu_calls(r#"{"cpu": {"cpus": "1,3"}}"#, fake);
+    assert_eq!(calls, ["cpu_sets 1000", "set_cpus 1000 [10] 2"]);
+    let mut fake = Fake::new();
+    fake.sets = (vec![0b11], 0b10);
+    let calls = cpu_calls(r#"{"cpu": {"mems": "0"}}"#, fake);
+    assert_eq!(calls, ["cpu_sets 1000", "set_cpus 1000 [3] 1"]);
+}
+
+#[test]
+fn a_domain_with_no_cpus_of_its_own_keeps_its_parents_when_only_nodes_are_set() {
+    let calls = cpu_calls(r#"{"cpu": {"mems": "1"}}"#, Fake::new());
+    assert_eq!(calls, ["cpu_sets 1000", "set_cpus 1000 [] 2"]);
+}
+
+#[test]
+fn the_cap_and_the_sets_are_both_set_when_both_are_given() {
+    let calls = cpu_calls(r#"{"cpu": {"quota": 25000, "cpus": "0", "mems": "0"}}"#, Fake::new());
+    assert_eq!(
+        calls,
+        [
+            "cpu_cap 1000",
+            "set_cpu 1000 25000000 100000000 0 false",
+            "cpu_sets 1000",
+            "set_cpus 1000 [1] 1",
+        ]
+    );
+}
+
+#[test]
+fn a_refused_cap_ends_the_assembly_with_the_kernels_words() {
+    let linux =
+        ALL.replace(r#""namespaces""#, r#""resources": {"cpu": {"quota": 500}}, "namespaces""#);
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), Some("set_cpu"));
+    assert_eq!(result.unwrap_err(), "set_cpu: refused");
+    assert!(!fake.has("make_number_space"), "{:#?}", fake.calls);
 }
 
 #[test]

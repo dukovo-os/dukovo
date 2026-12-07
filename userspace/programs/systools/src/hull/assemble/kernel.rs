@@ -32,8 +32,9 @@ use sysapi::kernel::{io_error, new_descriptor, slot_of};
 
 use super::{Failed, GIVEN, READ_ONLY, Spaces, System};
 use crate::hull::network::{Place, Prefixes};
-use crate::hull::plan::{Protocol, Publish};
-use crate::hull::stats::{Figures, cpu_time};
+use crate::hull::plan::{CpuCap, Protocol, Publish};
+use crate::hull::stats::Figures;
+use crate::hull::top::{Files, Record};
 use crate::ip::through_slots;
 use crate::signin::{self, Spares};
 use crate::sys::{SYS, status_name};
@@ -47,6 +48,10 @@ pub struct Kernel {
 
 /// The most bytes of a process's `status` file that `domain_figures` reads.
 const STATUS_MAX: u64 = 1 << 16;
+
+/// The bytes of a CPU mask that `resource_domain cpus` is given room for:
+/// the buffer radix-process(2)'s `affinity` callers use.
+const MASK_BYTES: usize = 512;
 
 /// What a published port carries, as the kernel names it.
 fn protocol(kind: Protocol) -> SpaceProtocol {
@@ -141,23 +146,17 @@ impl Kernel {
             .map_err(|error| format!("the domain's processes: {}", strip_os_error(&error)))
     }
 
-    /// What `domain` keeps: its memory, threads and disk use, and the CPU
-    /// time of the processes in its `/processes` but the one numbered
-    /// `skip` (linuxd, which `cpu.stat` leaves out as well).
+    /// What `domain` keeps: its memory, threads, disk use and CPU time
+    /// (`cpu_usage`, which keeps the time of processes that have ended).
     ///
     /// # Errors
     ///
-    /// When a call fails or the folder cannot be had or read.
-    pub fn domain_figures(domain: u32, skip: u64) -> Result<Figures, Failed> {
+    /// When a call fails.
+    pub fn domain_figures(domain: u32) -> Result<Figures, Failed> {
         let info = resource_domain::info(&SYS, domain).map_err(failed("the domain"))?;
         let usage = resource_domain::usage(&SYS, domain).map_err(failed("the domain's usage"))?;
-        let names = Kernel::process_names(domain)?;
-        let processes = Kernel::processes_folder(domain)?;
-        // A process that ended since the list was read has no file.
-        let cpu = cpu_time(&names, skip, |name| {
-            let (status, _) = processes.dir_at(name).ok()?.read("status", STATUS_MAX).ok()?;
-            Some(status)
-        });
+        let cpu =
+            resource_domain::cpu_usage(&SYS, domain).map_err(failed("the domain's CPU time"))?;
         // linuxd's threads are none of the container's, as its CPU time is not.
         let (threads, thread_limit) = sysapi::domain::container_threads(
             usage.threads,
@@ -174,7 +173,40 @@ impl Kernel {
             thread_limit,
             read_bytes: usage.read_bytes,
             written_bytes: usage.written_bytes,
+            periods: cpu.periods,
+            throttled_periods: cpu.throttled_periods,
+            throttled_ns: cpu.throttled_ns,
         })
+    }
+
+    /// A record for each process of `domain` and the domains below it but
+    /// the one numbered `skip` (linuxd), in the order of their machine
+    /// numbers, with the numbers `numbers` gives in the container.
+    ///
+    /// # Errors
+    ///
+    /// When the folder cannot be had or read.
+    pub fn domain_records(domain: u32, numbers: u32, skip: u64) -> Result<Vec<Record>, Failed> {
+        let mut machine: Vec<u64> = Kernel::domain_processes(domain)?;
+        machine.retain(|&number| number != skip);
+        machine.sort_unstable();
+        let processes = Kernel::processes_folder(domain)?;
+        let local =
+            |number: u64| number_space::local(&SYS, numbers, number).ok().map(|found| found.number);
+        let mut records = Vec::new();
+        for number in machine {
+            let Ok(folder) = processes.dir_at(&number.to_string()) else { continue };
+            // A process that ended since the list was read has no file.
+            let read = |name: &str| folder.read(name, STATUS_MAX).map(|(bytes, _)| bytes);
+            let (Ok(status), Ok(threads), Ok(cmdline)) =
+                (read("status"), read("threads"), read("cmdline"))
+            else {
+                continue;
+            };
+            let files = Files { status: &status, threads: &threads, cmdline: &cmdline };
+            records.extend(Record::read(&files, &local));
+        }
+        Ok(records)
     }
 }
 
@@ -304,6 +336,36 @@ impl System for Kernel {
         let [read_bps, write_bps, read_iops, write_iops] = rates;
         resource_domain::set_io(&SYS, domain, weight, read_bps, write_bps, read_iops, write_iops)
             .map_err(failed("its disk weight and rates"))
+    }
+
+    fn set_cpu(&mut self, domain: u32, cap: CpuCap) -> Result<(), Failed> {
+        let CpuCap { quota_ns, period_ns, burst_ns, idle } = cap;
+        resource_domain::set_cpu(&SYS, domain, quota_ns, period_ns, burst_ns, idle)
+            .map_err(failed("its CPU time cap"))
+    }
+
+    fn cpu_cap(&mut self, domain: u32) -> Result<CpuCap, Failed> {
+        let now = resource_domain::cpu(&SYS, domain).map_err(failed("its CPU time cap"))?;
+        Ok(CpuCap {
+            quota_ns: now.quota_ns,
+            period_ns: now.period_ns,
+            burst_ns: now.burst_ns,
+            idle: now.idle,
+        })
+    }
+
+    fn set_cpus(&mut self, domain: u32, cpus: &[u8], nodes: u64) -> Result<(), Failed> {
+        resource_domain::set_cpus(&SYS, domain, cpus, nodes)
+            .map_err(failed("its CPUs and memory nodes"))
+    }
+
+    fn cpu_sets(&mut self, domain: u32) -> Result<(Vec<u8>, u64), Failed> {
+        let mut own = vec![0u8; MASK_BYTES];
+        let mut effective = vec![0u8; MASK_BYTES];
+        let now = resource_domain::cpus(&SYS, domain, &mut own, &mut effective)
+            .map_err(failed("its CPUs and memory nodes"))?;
+        own.truncate(usize::try_from(now.size).unwrap_or(MASK_BYTES));
+        Ok((own, now.nodes))
     }
 
     fn share_cgroup_namespace(&mut self, domain: u32, with: u32) -> Result<(), Failed> {

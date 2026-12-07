@@ -75,8 +75,8 @@ use radix_abi::startup;
 use self::layout::{Attach, Layout, Look, Source};
 use super::network::{Join, Place, Prefixes};
 use super::plan::{
-    CAPABILITIES, IdRange, Limits, Membership, Namespaces, Network, Plan, ProcessPlan, Protocol,
-    Publish, Setting, clean,
+    CAPABILITIES, CpuCap, CpuLimits, IdRange, Limits, Membership, Namespaces, Network, Plan,
+    ProcessPlan, Protocol, Publish, Setting, clean,
 };
 
 /// The flag of `exec_filter` that gives the process `no_new_privs` with
@@ -195,6 +195,15 @@ pub trait System: Spaces {
     /// `resource_domain set_io`: the weight, and the rates read and
     /// written in bytes and in requests.
     fn set_io(&mut self, domain: u32, weight: u32, rates: [u64; 4]) -> Result<(), Failed>;
+    /// `resource_domain set_cpu`.
+    fn set_cpu(&mut self, domain: u32, cap: CpuCap) -> Result<(), Failed>;
+    /// `resource_domain cpu`: the cap the domain has now, without its
+    /// weight.
+    fn cpu_cap(&mut self, domain: u32) -> Result<CpuCap, Failed>;
+    /// `resource_domain set_cpus`: the CPU mask and the memory nodes word.
+    fn set_cpus(&mut self, domain: u32, cpus: &[u8], nodes: u64) -> Result<(), Failed>;
+    /// `resource_domain cpus`: the domain's own CPU mask and nodes word.
+    fn cpu_sets(&mut self, domain: u32) -> Result<(Vec<u8>, u64), Failed>;
     /// `resource_domain share_namespace`: the domain shows the cgroup
     /// namespace of the domain in slot `with`, its parent's.
     fn share_cgroup_namespace(&mut self, domain: u32, with: u32) -> Result<(), Failed>;
@@ -381,6 +390,31 @@ pub fn domain_settings(limits: &Limits) -> (Option<u32>, Option<(u32, [u64; 4])>
     // A rate of 0 is none, as runc reads it; the kernel refuses 0.
     let rates = rates.map(|rate| rate.filter(|&rate| rate > 0).unwrap_or(NO_LIMIT));
     (threads, any.then(|| (io.weight.unwrap_or(IO_WEIGHT_DEFAULT), rates)))
+}
+
+/// Sets the domain's CPU time cap, idle class, CPUs and memory nodes that
+/// `cpu` gives, over what the domain has: the kernel takes the cap's four
+/// fields together and the sets' two together, and a field `cpu` leaves
+/// out stays as it is. `create` and `update` both call it.
+///
+/// # Errors
+///
+/// The call that failed, in the kernel's words.
+pub fn apply_cpu(sys: &mut dyn System, domain: u32, cpu: &CpuLimits) -> Result<(), Failed> {
+    if cpu.gives_cap() {
+        let current = sys.cpu_cap(domain)?;
+        let cap = cpu.cap_over(current);
+        if cap != current {
+            sys.set_cpu(domain, cap)?;
+        }
+    }
+    if cpu.cpus.is_some() || cpu.mems.is_some() {
+        let (own_cpus, own_nodes) = sys.cpu_sets(domain)?;
+        let cpus = cpu.cpus.as_ref().map_or(own_cpus, |asked| asked.list.mask());
+        let nodes = cpu.mems.as_ref().map_or(own_nodes, |asked| asked.list.nodes_word());
+        sys.set_cpus(domain, &cpus, nodes)?;
+    }
+    Ok(())
 }
 
 /// A user or group map as `make_user_map` takes it: little-endian
@@ -885,6 +919,7 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     if let Some((weight, rates)) = io {
         sys.set_io(domain, weight, rates)?;
     }
+    apply_cpu(sys, domain, &plan.limits.cpu)?;
     // Without a cgroup namespace of its own, the domain shows its
     // maker's: the person's domain, which it was made below.
     if plan.namespaces.cgroup == Membership::Maker {

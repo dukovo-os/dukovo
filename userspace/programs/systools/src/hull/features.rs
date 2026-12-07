@@ -18,9 +18,11 @@
 //! each), and memory policy is absent for the same reason.
 //!
 //! The specification's structure has no place for the namespaces a path
-//! can join or for the kernel parameters, so Hull lists them in
-//! `annotations`: `org.dukovo.hull.namespace-paths` and
-//! `org.dukovo.hull.sysctls`, comma-separated.
+//! can join, for the kernel parameters, for the `linux.resources.cpu`
+//! fields Hull takes or for the commands beyond the lifecycle's, so Hull
+//! lists them in `annotations`: `org.dukovo.hull.namespace-paths`,
+//! `org.dukovo.hull.sysctls`, `org.dukovo.hull.cpu-fields` and
+//! `org.dukovo.hull.commands`, comma-separated.
 
 use std::collections::BTreeMap;
 
@@ -29,7 +31,7 @@ use serde_json::Serializer;
 use serde_json::ser::PrettyFormatter;
 
 use super::config::Hooks;
-use super::plan::{CAPABILITIES, JOINABLE, MOUNT_OPTIONS, NAMESPACES, SYSCTLS};
+use super::plan::{CAPABILITIES, CPU_FIELDS, JOINABLE, MOUNT_OPTIONS, NAMESPACES, SYSCTLS};
 use super::seccomp;
 use crate::util::{Fail, fail};
 
@@ -44,6 +46,10 @@ const VERSION_MAX: &str = "1.3.0";
 pub fn version_text() -> String {
     format!("hull version {}\nspec: {VERSION_MAX}\n", env!("CARGO_PKG_VERSION"))
 }
+
+/// The commands Hull has beyond what runc's lifecycle needs: what `pause`
+/// and `ps` are for a caller that asks.
+const COMMANDS: [&str; 3] = ["pause", "resume", "ps"];
 
 /// The structure `hull features` prints.
 #[derive(Debug, Serialize)]
@@ -144,6 +150,8 @@ pub fn features() -> Features {
             ("org.dukovo.hull.version".to_string(), env!("CARGO_PKG_VERSION").to_string()),
             ("org.dukovo.hull.namespace-paths".to_string(), JOINABLE.join(",")),
             ("org.dukovo.hull.sysctls".to_string(), SYSCTLS.map(|(key, _)| key).join(",")),
+            ("org.dukovo.hull.cpu-fields".to_string(), CPU_FIELDS.join(",")),
+            ("org.dukovo.hull.commands".to_string(), COMMANDS.join(",")),
         ]),
         potentially_unsafe_config_annotations: Vec::new(),
     }
@@ -317,6 +325,16 @@ mod tests {
         assert_eq!(linux["apparmor"]["enabled"], false);
         assert_eq!(linux["selinux"]["enabled"], false);
         assert_eq!(linux["seccomp"]["enabled"], true);
+    }
+
+    #[test]
+    fn the_cpu_fields_and_the_commands_beyond_the_lifecycle_are_annotations() {
+        let annotations = &document()["annotations"];
+        assert_eq!(
+            annotations["org.dukovo.hull.cpu-fields"],
+            "shares,quota,period,burst,cpus,mems,idle"
+        );
+        assert_eq!(annotations["org.dukovo.hull.commands"], "pause,resume,ps");
     }
 
     #[test]
