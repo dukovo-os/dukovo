@@ -33,6 +33,10 @@
 //! its DHCPRELEASE for the address its DHCPACK gave. QEMU's server takes no
 //! release, so a second container would not be given the same address.
 //!
+//! Podman runs as root through elevate, which runs it in alice's resource
+//! domain, `people/alice`, and gives it that domain to make each container's
+//! below (ADR 0946): the first step checks an elevated command's domain.
+//!
 //! The script runs in phases, and between them the test reads the hub's
 //! dump. Every wait is bounded and every command runs under `timeout`. Each
 //! check says what it measured on the serial log. The case needs a budget of
@@ -79,7 +83,7 @@ const QEMU: &[&str] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-lan",
-    about: "A container has an address of its own on the LAN (ADR 0944), on QEMU's hub joining an e1000e and a user network: in a macvlan network two containers fetch the host's page through the router, reach each other, and the machine reaches them; a network of the mode private has containers that fetch the page and not each other; a given MAC address is the one the LAN sees; ipvlan l2 containers reach the router and each other and the LAN sees the card's MAC address for them, and one of l3 reaches the router through the machine; a container with an IPv6 address reaches the user network's fd77::2; the modes passthru and l3s are refused with their reasons and a network made by alice is refused with missing_rights; a container made again with another MAC address is seen with it; with --ipam-driver dhcp a container takes an address of QEMU's DHCP server, reaches the router and sends a DHCPRELEASE for it when it stops",
+    about: "A container has an address of its own on the LAN (ADR 0944), on QEMU's hub joining an e1000e and a user network: in a macvlan network two containers fetch the host's page through the router, reach each other, and the machine reaches them; a network of the mode private has containers that fetch the page and not each other; a given MAC address is the one the LAN sees; ipvlan l2 containers reach the router and each other and the LAN sees the card's MAC address for them, and one of l3 reaches the router through the machine; a container with an IPv6 address reaches the user network's fd77::2; the modes passthru and l3s are refused with their reasons and a network made by alice is refused with missing_rights; a container made again with another MAC address is seen with it; with --ipam-driver dhcp a container takes an address of QEMU's DHCP server, reaches the router and sends a DHCPRELEASE for it when it stops; Podman runs as root through elevate, in alice's resource domain, below which each container's is (ADR 0946)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -143,6 +147,10 @@ unreachable() {
 }
 case "$phase" in
 bridge)
+	# 0. An elevated command runs in alice's domain, which it holds to make
+	# each container's below.
+	run elevated-domain elevate sh -c 'grep "^domain:" /processes/$$/status'
+	check elevated-domain '^domain: people/alice$' "$out/elevated-domain.out"
 	run load $rp load -i "$disk/busybox.tar"
 	check load "^Loaded image: $busybox\$" "$out/load.out"
 	# 1. A macvlan network in bridge mode: its containers fetch the host's page

@@ -99,16 +99,17 @@ woken, rechecking or dead. The model checks `FrozenStill` (a freeze
 reported done means no thread under it is in user mode) and
 `ParkedIsHeld` as invariants, and `FreezeEnds`, `NoneLeftParked` and
 `StopEnds` as properties. `Hold.cfg` and `HoldThrottle.cfg` check all of
-them in CI. `HoldDeep.cfg`'s invariants hold in all of its states; its run
-with every property takes hours and found no error in the first 2.38
-million states. Fairness is weak on every thread step, interrupt
+them in CI. `HoldDeep.cfg`'s invariants hold in all of its 4,800,022
+states, which its run with every property also reaches with none broken;
+the check of the properties over them takes hours more and has not been
+run to its end. Fairness is weak on every thread step, interrupt
 delivery and refill, and strong on `Report`, which the 1 ms poll gives.
 
 | Configuration | Threads | Throttles | Distinct states |
 | --- | --- | --- | --- |
 | `Hold.cfg` (CI) | `a` in the child, `c` unborn | no | 27,564 |
 | `HoldThrottle.cfg` (CI) | `a` in the child, `b` in the parent | yes | 67,926 |
-| `HoldDeep.cfg` (by hand, before a push and when the model changes) | `a` in the child, `b` in the parent, `c` unborn | yes | about 4.8 million with the invariants alone |
+| `HoldDeep.cfg` (by hand, before a push and when the model changes) | `a` in the child, `b` in the parent, `c` unborn | yes | 4,800,022 |
 
 Each rule is needed. With the look at the domains after clearing HELD
 taken out, TLC breaks `FrozenStill` in 19 states (a freeze marks between

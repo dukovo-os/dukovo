@@ -342,7 +342,7 @@ impl System for Kernel {
         weight: u32,
         limit_pages: u64,
     ) -> Result<u32, Failed> {
-        self.make(&format!("making the domain {name}"), |to| {
+        let made = new_descriptor(|to| {
             resource_domain::create(
                 &SYS,
                 parent,
@@ -352,7 +352,20 @@ impl System for Kernel {
                 OomClass::App,
                 to,
             )
-        })
+        });
+        match made {
+            Ok(fd) => Ok(self.hold(fd)),
+            // A program a service runs without `domain`, or one started
+            // with no domain to divide.
+            Err(status) if KernelError::from_status(status) == Some(KernelError::EmptySlot) => {
+                Err(format!(
+                    "making the domain {name}: this process holds no resource domain to make it \
+                     below, as a session's shell, an elevated command and a service with \
+                     `domain = true` do (ADR 0630)"
+                ))
+            }
+            Err(status) => Err(failed(&format!("making the domain {name}"))(status)),
+        }
     }
 
     fn set_threads(&mut self, domain: u32, limit: u32) -> Result<(), Failed> {

@@ -26,6 +26,11 @@
 //! theirs, such as a command of their own named like a system one, runs
 //! as an administrator by accident.
 //!
+//! The command runs in the asker's resource domain, `people/NAME`, which
+//! it holds as their shell does: what an administrator runs counts
+//! against their own domain, as their sessions do, and a container it
+//! starts is a domain below theirs (ADR 0946).
+//!
 //! authd runs `elevate --started` first in the new process: it makes the
 //! terminal it was given its own controlling terminal, goes to the
 //! directory asked for, and runs the command.
@@ -248,11 +253,13 @@ pub fn root_account(users: impl Iterator<Item = User>) -> User {
 /// Starts an elevated process for authd: its child, acting for root as
 /// authd does, with authd's root, which has the bypass right, the random
 /// source, the log, the platform, clock and firewall capabilities if
-/// authd holds them, authd's
-/// network capabilities, and `fds` as its descriptors 0 to 2. It runs [`HELPER`], which makes the
-/// command's terminal its own and runs `plan`'s program. It runs in the
-/// resource domain in slot `domain` when one is given: a help screen's
-/// (ADR 0540), whose end ends it. Returns the process's number.
+/// authd holds them, authd's network capabilities, and `fds` as its
+/// descriptors 0 to 2. It runs [`HELPER`], which makes the command's
+/// terminal its own and runs `plan`'s program. With a resource domain in
+/// slot `domain`, the asker's (ADR 0946) or a help screen's, whose end
+/// ends it (ADR 0540), it runs in that domain and holds it in
+/// SLOT_DOMAIN with the rights [`signin::DIVIDE`]; without one, in
+/// authd's, holding none. Returns the process's number.
 pub fn start(
     fds: &[OwnedFd],
     plan: &Plan,
@@ -306,6 +313,12 @@ pub fn start(
     for (from, to) in shares {
         process::share(&SYS, child, from, to, Rights::ALL, 0)
             .map_err(failed("giving it the admin set"))?;
+    }
+    // The domain it runs in, held as a session's shell holds it, so that
+    // it can make domains below it, a container's among them (ADR 0946).
+    if let Some(domain) = domain {
+        process::share(&SYS, child, domain, startup::SLOT_DOMAIN, signin::DIVIDE, 0)
+            .map_err(failed("giving it its domain"))?;
     }
     // The network as root has it: to listen on any port and set up the
     // interfaces with ip(8) (ADR 0257).

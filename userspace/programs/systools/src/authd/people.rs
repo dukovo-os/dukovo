@@ -5,9 +5,9 @@
 //! `people` domain Spark hands authd in SLOT_DOMAIN for its file's
 //! `people = true`. authd makes it at the person's first session, runs
 //! every session of theirs in it (at a console, in the desktop, over SSH,
-//! in the web console, their jobs and share sessions) and each help
-//! session below it, and lets go of it once no thread is left in it or
-//! below it. A session with a shell holds it with the read and write
+//! in the web console, their jobs and share sessions), the commands they
+//! elevate (ADR 0946) and each help session below it, and lets go of it
+//! once no thread is left in it or below it. A session with a shell holds it with the read and write
 //! rights (`signin::DIVIDE`): it makes domains below it, as `linux run`
 //! does, but cannot raise its limits.
 //!

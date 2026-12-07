@@ -675,10 +675,11 @@ weak on every thread step, interrupt delivery and refill, and strong on
 | --- | --- | --- | --- |
 | `Hold.cfg` (`ob test tla`) | `a` in the child, `c` unborn | no | 27,564 |
 | `HoldThrottle.cfg` (`ob test tla`) | `a` in the child, `b` in the parent | yes | 67,926 |
-| `HoldDeep.cfg` (by hand, before a push and when the model changes) | `a` in the child, `b` in the parent, `c` unborn | yes | about 4.8 million with the invariants alone |
+| `HoldDeep.cfg` (by hand, before a push and when the model changes) | `a` in the child, `b` in the parent, `c` unborn | yes | 4,800,022 |
 
-`HoldDeep.cfg`'s invariants hold in all of its states. Its run with every
-property takes hours; it found no error in the first 2.38 million states.
+`HoldDeep.cfg`'s invariants hold in all of its 4,800,022 states, which its
+run with every property also reaches with none broken; the check of the
+properties over them takes hours more and has not been run to its end.
 
 Each rule of the code is needed. Taking one out breaks the model:
 

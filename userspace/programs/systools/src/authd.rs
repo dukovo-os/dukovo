@@ -1474,7 +1474,10 @@ impl Authd {
         };
         let relay = descriptors.pop();
         let env = elevate::environment(&root, &user, asked.term, asked.language, &plan.shown);
-        let process = match elevate::start(&descriptors, &plan, &env, help_domain) {
+        // Anywhere else, in the asker's own domain, as their sessions run
+        // (ADR 0946).
+        let domain = help_domain.or_else(|| self.people.of(&user));
+        let process = match elevate::start(&descriptors, &plan, &env, domain) {
             Ok(process) => process as i32,
             Err(why) => return (Answer::Refused(why), now),
         };
