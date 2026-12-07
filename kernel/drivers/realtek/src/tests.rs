@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::vec::Vec;
 
 use radix_hw::{Dma, Mmio, Registers, fake_memory, fake_memory_write};
-use radix_nic::{Error, Interrupt, Link, Nic, PAGE};
+use radix_nic::{Error, Filtered, Interrupt, Link, Nic, PAGE, Receive};
 
 use crate::chip::{self, needs};
 use crate::{Card, DEVICE_8101E, Model, identify, reg, start};
@@ -541,4 +541,37 @@ fn stopping_resets_the_chip_and_ends_its_frames() {
     drop(card);
     assert_eq!(chip.state.lock().unwrap().resets, resets + 1);
     assert!(chip.write_index(reg::COMMAND, 0x00).is_some(), "the RTL8168DP turned off");
+}
+
+#[test]
+fn a_bridge_port_takes_every_frame_and_an_own_card_takes_its_own_again() {
+    let (chip, mut card) = started(RTL8168H, 0x8168, Interrupt::Msi);
+    let own = chip.reg(reg::RXCFG, 4);
+    assert_eq!(own & 0x01, 0);
+    assert_eq!(card.set_receive(Receive::All), Ok(Filtered::Exact));
+    assert_eq!(chip.reg(reg::RXCFG, 4), own | 0x01);
+    assert_eq!(card.set_receive(Receive::Own), Ok(Filtered::Exact));
+    assert_eq!(chip.reg(reg::RXCFG, 4), own);
+}
+
+#[test]
+fn extra_addresses_make_the_card_promiscuous_as_it_has_one_address_register() {
+    let (chip, mut card) = started(RTL8168H, 0x8168, Interrupt::Msi);
+    let own = chip.reg(reg::RXCFG, 4);
+    let extra = [[0x02, 0, 0, 0, 0, 9], [0x02, 0, 0, 0, 0, 10]];
+    assert_eq!(card.set_receive(Receive::Extra(&extra)), Ok(Filtered::Promiscuous));
+    assert_eq!(chip.reg(reg::RXCFG, 4), own | 0x01);
+    assert_eq!(card.set_receive(Receive::Own), Ok(Filtered::Exact));
+    assert_eq!(chip.reg(reg::RXCFG, 4), own);
+}
+
+#[test]
+fn the_other_receive_configuration_bits_are_kept() {
+    let (chip, mut card) = started(RTL8168H, 0x8168, Interrupt::Msi);
+    let own = chip.reg(reg::RXCFG, 4);
+    assert_eq!(own & 0x0e, 0x0e, "own address, multicast and broadcast");
+    card.set_receive(Receive::All).unwrap();
+    assert_eq!(chip.reg(reg::RXCFG, 4) & !0x01, own);
+    card.set_receive(Receive::Own).unwrap();
+    assert_eq!(chip.reg(reg::RXCFG, 4), own);
 }
