@@ -120,6 +120,22 @@ run.
   `wheels.spdx` lists as STATIC_LINK) are components of the bundle with
   the compiler-rt builtins, as the `links` of a bundle are, so their
   licenses are held to the allow-list and their texts are in the bundle.
+- **The patches of a copyleft wheel are offered with its sdist.** ADR 0916
+  publishes the sdist of a package under a license of the GPL's family
+  beside its wheel, but Dukovo builds some of those wheels with its own
+  patches (`wheels/psycopg-c`, `wheels/psycopg2-binary`), so the sdist
+  alone is not the Corresponding Source. For such a recipe `ob wheels`
+  writes the patches as one file beside the sdist, `STEM.dukovo-patches.tar`
+  (a ustar archive of the recipe's patches in the order they apply, with
+  fixed modes, owners and times, so the bytes are the same every run), and
+  `wheels.json` names it with its SHA-256. `ob catalog sign` signs it as
+  `python/sources/STEM.dukovo-patches.tar` in the `python` role, as it
+  signs the sdist: never again as other bytes, and taken out only with the
+  sdist and the wheel. A wheel under another license, or with no patches,
+  has none. The comment of the wheel in `wheels.spdx`, and that of the
+  package in the license manifest of a bundle that installs it, say where
+  it is, with its SHA-256, as the download location says where the sdist is.
+
 - **A port is built again when a wheel it holds changes.** The port
   `depends` on the python port of the line. Its stamp counts the code of
   this ADR, the policy and the code that checks by it, the platform's

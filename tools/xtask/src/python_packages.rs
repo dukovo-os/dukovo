@@ -232,6 +232,13 @@ struct Chosen {
     /// its bundle's license manifest lists (`wheels.spdx` says STATIC_LINK).
     #[serde(default)]
     links: Vec<String>,
+    /// The file of Dukovo's patches to the sdist and its SHA-256, which
+    /// the catalog publishes beside the sdist of a wheel under a license
+    /// of the GPL's family (ADR 0934).
+    #[serde(default)]
+    patches: Option<String>,
+    #[serde(default)]
+    patches_sha256: Option<String>,
 }
 
 /// A project chosen, with the wheel that is installed.
@@ -379,6 +386,8 @@ fn resolve(
                         download_sha256: sha256,
                         license: String::new(),
                         links: Vec::new(),
+                        patches: None,
+                        patches_sha256: None,
                     },
                     file: pypi::file_name(&path),
                     bytes,
@@ -446,6 +455,8 @@ fn dukovo_wheel(
             download_sha256: entry.sdist_sha256.clone(),
             license: entry.license.clone(),
             links: entry.links.clone(),
+            patches: entry.patches.clone(),
+            patches_sha256: entry.patches_sha256.clone(),
         },
         file: entry.file.clone(),
         bytes: wheel.bytes.clone(),
@@ -912,6 +923,14 @@ pub struct Listed {
     /// The ports whose static libraries its wheel links.
     #[serde(default)]
     pub links: Vec<String>,
+    /// For a wheel of Dukovo's under a license of the GPL's family built
+    /// with patches: the file of them the catalog publishes beside the
+    /// sdist, and its SHA-256, which the manifest names as it names the
+    /// sdist.
+    #[serde(default)]
+    pub patches: Option<String>,
+    #[serde(default)]
+    pub patches_sha256: Option<String>,
 }
 
 /// Every distribution in `site`, with the license its metadata gives, or
@@ -966,6 +985,8 @@ fn list_packages(
             sha256: source.map(|c| c.download_sha256.clone()),
             purl: format!("pkg:pypi/{key}@{}", meta.version.replace('+', "%2B")),
             links: source.map_or_default(|c| c.links.clone()),
+            patches: source.and_then(|c| c.patches.clone()),
+            patches_sha256: source.and_then(|c| c.patches_sha256.clone()),
         });
     }
     if !unread.is_empty() {
@@ -1219,6 +1240,8 @@ mod tests {
             homepage: String::new(),
             sdist: format!("https://files.example/{project}-{version}.tar.gz"),
             sdist_sha256: SUM.into(),
+            patches: None,
+            patches_sha256: None,
             links: Vec::new(),
             imports: Vec::new(),
             smoke: None,
@@ -1462,6 +1485,8 @@ mod tests {
                 download_sha256: SUM.into(),
                 license: String::new(),
                 links: Vec::new(),
+                patches: None,
+                patches_sha256: None,
             },
             file: format!("{name}-{version}-{tag}.whl"),
             bytes,

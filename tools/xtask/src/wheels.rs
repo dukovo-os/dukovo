@@ -30,6 +30,7 @@ use crate::{Args, Context, Ctx, Error, Result, bail};
 
 pub mod archive;
 pub mod check;
+pub mod patches;
 pub mod recipe;
 
 use archive::Member;
@@ -506,6 +507,13 @@ pub struct Entry {
     /// The sdist's address and SHA-256.
     pub sdist: String,
     pub sdist_sha256: String,
+    /// For a package under a license of the GPL's family built with
+    /// patches, the file of them the catalog publishes beside the sdist
+    /// (in `target/wheels/sources`), and its SHA-256.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patches: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patches_sha256: Option<String>,
     /// The ports whose static libraries it links.
     pub links: Vec<String>,
     /// The modules the boot test imports, and its smoke check.
@@ -651,8 +659,19 @@ fn wheel_file(recipe: &Recipe, line: &str, policy: &Policy) -> Result<String> {
 
 /// What `wheels.json` says of the wheel `file` of `recipe` for `line`,
 /// whose bytes are `bytes`.
-fn entry(recipe: &Recipe, line: &str, file: &str, bytes: &[u8]) -> Entry {
-    Entry {
+fn entry(
+    ctx: &Ctx,
+    recipe: &Recipe,
+    dir: &Path,
+    line: &str,
+    file: &str,
+    bytes: &[u8],
+) -> Result<Entry> {
+    let (patches, patches_sha256) = match publish_patches(ctx, recipe, dir)? {
+        Some((name, sha256)) => (Some(name), Some(sha256)),
+        None => (None, None),
+    };
+    Ok(Entry {
         file: file.to_string(),
         sha256: hex(&Sha256::digest(bytes)),
         size: bytes.len() as u64,
@@ -665,10 +684,48 @@ fn entry(recipe: &Recipe, line: &str, file: &str, bytes: &[u8]) -> Entry {
         homepage: recipe.homepage.clone(),
         sdist: recipe.source.url.clone(),
         sdist_sha256: recipe.source.sha256.clone(),
+        patches,
+        patches_sha256,
         links: recipe.links.clone(),
         imports: recipe.imports.clone(),
         smoke: recipe.smoke.clone(),
+    })
+}
+
+/// The sentence of a license manifest that says where the patches of a
+/// wheel under a license of the GPL's family are: with the sdist, they are
+/// its Corresponding Source.
+pub fn patches_note(name: &str, sha256: Option<&str>) -> String {
+    let sum = sha256.map_or_else(String::new, |sum| format!(" (SHA-256 {sum})"));
+    format!(
+        "Dukovo builds it with patches to the sdist, which with the sdist are its Corresponding \
+         Source: {}{}{name}{sum}.",
+        crate::catalog::URL,
+        dkv::wheels::SOURCES
+    )
+}
+
+/// For a recipe under a license of the GPL's family with patches, writes
+/// them as one file beside its sdist in `target/wheels/sources`, which `ob
+/// catalog sign` publishes next to the sdist, so that what is offered is
+/// the Corresponding Source of the wheel; gives its name and SHA-256. None
+/// for a recipe with no patches, or under another license.
+fn publish_patches(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<Option<(String, String)>> {
+    if !dkv::wheels::copyleft(&recipe.license) {
+        return Ok(None);
     }
+    let files = patches_of(dir, &recipe.version)?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let bytes = patches::archive(&dir.join("patches"), &files)?;
+    let name = patches::file_name(&recipe.source.url);
+    let file = sources_dir(ctx).join(&name);
+    if std::fs::read(&file).ok().as_deref() != Some(&bytes) {
+        process::create_dir(&sources_dir(ctx))?;
+        std::fs::write(&file, &bytes).context(|| format!("writing {}", file.display()))?;
+    }
+    Ok(Some((name, hex(&Sha256::digest(&bytes)))))
 }
 
 /// The entry of the wheel of `recipe` for `line` if `out/wheels` holds it
@@ -688,7 +745,7 @@ fn up_to_date(
         return Ok(None);
     }
     let bytes = std::fs::read(&output).context(|| format!("reading {}", output.display()))?;
-    Ok(Some(entry(recipe, line, &file, &bytes)))
+    entry(ctx, recipe, dir, line, &file, &bytes).map(Some)
 }
 
 /// Removes the wheels in `out/wheels`, and their stamps, that are not
@@ -835,7 +892,7 @@ fn build_wheel(
     std::fs::write(&output, &wheel).context(|| format!("writing {}", output.display()))?;
     ports::write_file(&stamp_file, &stamp)?;
     let _ = std::fs::remove_dir_all(&work);
-    Ok(entry(recipe, line, &file, &wheel))
+    entry(ctx, recipe, dir, line, &file, &wheel)
 }
 
 /// Fails, saying what to build, if a program or library the recipe's build
@@ -1811,9 +1868,12 @@ fn render_spdx(
             "ExternalRef: PACKAGE-MANAGER purl pkg:pypi/{}@{}",
             entry.project, entry.version
         );
+        let patched = entry.patches.as_deref().map_or_else(String::new, |name| {
+            format!(" {}", patches_note(name, entry.patches_sha256.as_deref()))
+        });
         let _ = writeln!(
             o,
-            "PackageComment: <text>The wheel of Python {} built by ob from the sdist whose SHA-256 is {}.</text>",
+            "PackageComment: <text>The wheel of Python {} built by ob from the sdist whose SHA-256 is {}.{patched}</text>",
             entry.python, entry.sdist_sha256
         );
         let _ = writeln!(o, "Relationship: SPDXRef-DOCUMENT DESCRIBES {wheel}");
@@ -2251,10 +2311,88 @@ mod tests {
             homepage: "https://example.org".into(),
             sdist: "https://files.pythonhosted.org/x.tar.gz".into(),
             sdist_sha256: "cd".repeat(32),
+            patches: None,
+            patches_sha256: None,
             links: links.iter().map(ToString::to_string).collect(),
             imports: vec![project.into()],
             smoke: None,
         }
+    }
+
+    fn folder_of(name: &str) -> (Ctx, PathBuf) {
+        let root = std::env::temp_dir().join(format!("xtask-wheels-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ctx = Ctx {
+            out: root.join("out"),
+            target: root.join("target"),
+            root: root.clone(),
+            config: crate::config::Config::default(),
+            verbose: false,
+        };
+        (ctx, root)
+    }
+
+    #[test]
+    fn patches_are_published_only_for_a_license_of_the_gpls_family_that_has_them() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wheels");
+        let (ctx, root) = folder_of("patches");
+        let read = |project: &str| Recipe::read(&repo.join(project)).unwrap();
+        // psycopg-c is under the LGPL and has patches.
+        let psycopg = read("psycopg-c");
+        let (name, sha256) =
+            publish_patches(&ctx, &psycopg, &repo.join("psycopg-c")).unwrap().unwrap();
+        assert_eq!(name, format!("psycopg_c-{}.dukovo-patches.tar", psycopg.version));
+        let file = sources_dir(&ctx).join(&name);
+        let bytes = std::fs::read(&file).unwrap();
+        assert_eq!(sha256, hex(&Sha256::digest(&bytes)));
+        // The patches, in order, by their names in the folder.
+        let text = String::from_utf8_lossy(&bytes);
+        let first = text.find("0001-libpq-of-the-sysroot.patch").unwrap();
+        assert!(first < text.find("0002-endian-h-on-radix.patch").unwrap());
+        // Made again, the same bytes, and the file is not written again.
+        let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+        assert_eq!(
+            publish_patches(&ctx, &psycopg, &repo.join("psycopg-c")).unwrap().unwrap().1,
+            sha256
+        );
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before);
+        // The wheels of psycopg2-binary, under the LGPL, are as well.
+        let psycopg2 = read("psycopg2-binary");
+        assert!(publish_patches(&ctx, &psycopg2, &repo.join("psycopg2-binary")).unwrap().is_some());
+        // A project under another license, with patches, publishes none, and
+        // an LGPL one without patches none.
+        let mut permissive = read("psycopg-c");
+        permissive.license = "MIT".into();
+        assert!(publish_patches(&ctx, &permissive, &repo.join("psycopg-c")).unwrap().is_none());
+        assert!(publish_patches(&ctx, &psycopg, &root).unwrap().is_none());
+        // Only the LGPL ones have a file.
+        assert_eq!(std::fs::read_dir(sources_dir(&ctx)).unwrap().count(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_license_manifest_says_where_a_wheels_patches_are() {
+        let mut patched = entry("psycopg-c", &[]);
+        patched.license = "LGPL-3.0-only".into();
+        patched.patches = Some("psycopg_c-1.0.dukovo-patches.tar".into());
+        patched.patches_sha256 = Some("ef".repeat(32));
+        let text = render_spdx(
+            &[patched, entry("markupsafe", &[])],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            0,
+        );
+        let comments: Vec<&str> =
+            text.lines().filter(|l| l.starts_with("PackageComment")).collect();
+        assert_eq!(comments.len(), 2);
+        assert!(comments[0].contains(&format!(
+            "{}python/sources/psycopg_c-1.0.dukovo-patches.tar (SHA-256 {})",
+            crate::catalog::URL,
+            "ef".repeat(32)
+        )));
+        assert!(comments[0].contains("Corresponding Source"));
+        assert!(!comments[1].contains("patches"));
     }
 
     #[test]

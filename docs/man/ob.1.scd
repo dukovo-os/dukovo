@@ -2250,7 +2250,12 @@ _target/userspace/_).
 	_out/wheels/wheels.json_ lists that the catalog does not, into the
 	targets role *python*, which the targets delegate to their own keys,
 	with the sdists in _target/wheels/sources/_ that a package under a
-	license of the GPL's family publishes beside its wheels. A batch that
+	license of the GPL's family publishes beside its wheels, and, when
+	its recipe has patches, one file of them beside each sdist,
+	_python/sources/STEM.dukovo-patches.tar_, signed in the same role
+	(ADR 0934): the sdist alone is not the Corresponding Source of the
+	wheel Dukovo built from it. It leaves with the sdist and the wheel,
+	as the sdist does. A batch that
 	changes them signs _catalog/metadata/python.json_ too, with the same
 	YubiKey in the same session (*tools/yubikey-piv.py sign* _SERIAL_
 	*--messages 2*): one PIN, and a second touch. A wheel built again as
@@ -3448,7 +3453,15 @@ project, version, line, license, sdist and ports, and
 _out/wheels/wheels.spdx_, an SPDX 2.3 document that says each wheel was made
 from its sdist and links its ports. A wheel of a recipe that has gone, or of
 an earlier version, is removed. The sdists are in
-_target/wheels/sources_.
+_target/wheels/sources_. For a recipe under a license of the GPL's family that
+has patches, *wheels* also writes them there as _STEM.dukovo-patches.tar_ (STEM
+is the sdist's name without its extension), a POSIX tar of the patches in the
+order they are applied, each named by its path in the recipe's _patches/_
+folder, with mode 0644, no owner and time 0, so that the same patches are the
+same bytes. _wheels.json_ names it (*patches*, *patches_sha256*), and the
+_wheels.spdx_ comment of the wheel, and the license manifest of each bundle
+that installs the wheel, give where the catalog publishes it, with the sdist's
+address as the download location.
 
 # PYTHON PACKAGES
 
