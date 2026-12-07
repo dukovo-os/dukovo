@@ -243,10 +243,10 @@ newer than the build, so that Cargo builds again just what the change
 reaches. If `adopt` fails, the restored build must not be used."
         }
         "ports" => {
-            "Usage: ./ob ports [--rebuild <name>]...
+            "Usage: ./ob ports [--rebuild <name>]... [--no-python-apps]
        ./ob ports outdated [--tsv]
        ./ob ports audit
-       ./ob ports stamps
+       ./ob ports stamps [--no-python-apps]
 
 Builds the ports in ports/, each after those it needs: the C library
 (mlibc), the C++ headers it is built with, and programs from elsewhere.
@@ -258,12 +258,17 @@ out/ports/<name>.files, are removed, as are those of a port that ports/
 no longer has (ADR 0924). A build that no list names, as an older ob's,
 stops this until `./ob clean`. The toolchain is the host's Clang (20 or
 later) and LLD, wrapped by out/toolchain/bin/x86_64-radix-cc and the
-Meson cross files in out/toolchain/meson. `./ob build` runs this first.
+Meson cross files in out/toolchain/meson. `./ob build` runs this first,
+without the ports of Python applications.
 
 A port whose recipe has a [bundle] table is the catalog's, not the
 image's: its build.sh installs into $PORT_BUNDLE, and ob packs that into a
 signed out/bundles/<id>-<version>.dkv with its manifest, SBOM and licenses
-(ADR 0370).
+(ADR 0370). A port whose recipe has a [python] table is a Python
+application's bundle, whose packages come from the wheels `./ob wheels`
+builds on the other ports (ADRs 0934 and 0936): run `./ob ports
+--no-python-apps`, then `./ob wheels`, then `./ob ports`. No other command
+that builds the ports builds these.
 
 `outdated` lists the ports whose upstream has released a newer version than
 the tag the recipe pins: a port pinned to a git tag is asked in its own
@@ -276,7 +281,10 @@ checks the Cargo.lock of each bundle's port in Rust with cargo-audit.
 one port a line, without fetching or building anything: CI names its
 cache of the built ports by them.
 
-  --rebuild <name>   Build this port even if nothing changed; repeat for more"
+  --rebuild <name>   Build this port even if nothing changed; repeat for more
+  --no-python-apps   Leave out the ports of Python applications and the ports
+                     that need one: build, fetch and print the stamps of
+                     the others only"
         }
         "image" => {
             "Usage: ./ob image [--iso | --installed | --cloud | --lab [--lab-key <file>] [--lab-password <file>]]
@@ -1307,6 +1315,17 @@ impl Args {
     }
 }
 
+/// `./ob ports` and `./ob ports stamps`: whether `--no-python-apps` leaves
+/// out the ports of Python applications, whose wheels `./ob wheels` builds
+/// after the other ports (ADR 0936).
+fn python_apps(args: &mut Args) -> ports::PythonApps {
+    if args.flag("--no-python-apps") {
+        ports::PythonApps::LeftOut
+    } else {
+        ports::PythonApps::Built
+    }
+}
+
 fn dispatch(argv: Vec<String>) -> Result<()> {
     let mut verbose = false;
     let mut rest = argv.into_iter().peekable();
@@ -1385,9 +1404,10 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
                     return upstream::audit(&ctx);
                 }
                 Some("stamps") => {
+                    let apps = python_apps(&mut args);
                     args.finish()?;
                     userspace::install_headers(&ctx)?;
-                    return ports::print_stamps(&ctx);
+                    return ports::print_stamps(&ctx, apps);
                 }
                 Some(other) => bail!("`./ob ports` has no `{other}`; see `./ob help ports`"),
                 None => {}
@@ -1396,9 +1416,10 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
             while let Some(name) = args.value("--rebuild")? {
                 rebuild.push(name);
             }
+            let apps = python_apps(&mut args);
             args.finish()?;
             userspace::install_headers(&ctx)?;
-            ports::build_and_pack(&ctx, &rebuild).map(|_| ())
+            ports::build_and_pack(&ctx, &rebuild, apps).map(|_| ())
         }
         "wheels" => wheels::run(&ctx, &mut args),
         "image" => {

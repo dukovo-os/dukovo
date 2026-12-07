@@ -12,7 +12,9 @@
 # does. "listed": the caches of the ports that an ob which lists each
 # port's files in the sysroot built (ADR 0924). ob stops at a build that
 # no list names, which an older cache holds, so none is restored; every
-# workflow names the ports' caches so.
+# workflow names the ports' caches so. The stamps are those of the ports
+# ports.yml builds, without the Python applications', which ci.yml's
+# wheels job builds and caches with the wheels (ADR 0936).
 
 name: Name the ports' cache
 description: The key of the cache of the ports at their stamps, and the prefixes to fall back on
@@ -32,9 +34,9 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: ./ob ports stamps
+    - name: ./ob ports stamps --no-python-apps
       shell: bash
-      run: ./ob ports stamps | tee "$RUNNER_TEMP/stamps.txt"
+      run: ./ob ports stamps --no-python-apps | tee "$RUNNER_TEMP/stamps.txt"
 
     # The rust-std port's stamp keys the Rust caches of the jobs that
     # build programs on Rust's standard library: under a key that ignored

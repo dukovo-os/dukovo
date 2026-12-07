@@ -1,0 +1,9 @@
+SQLite, as linked into pyodide.asm.wasm of Pyodide 314.0.3 for Python's
+sqlite3 module (https://sqlite.org).
+
+SQLite is in the public domain. The files of its source carry this blessing
+in place of a license notice:
+
+    May you do good and not evil.
+    May you find forgiveness for yourself and forgive others.
+    May you share freely, never taking more than you give.

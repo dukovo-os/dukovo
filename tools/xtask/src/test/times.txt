@@ -204,6 +204,7 @@ ntfs-write 49
 offered-sockets 67
 ollama 72
 oom 23
+open-webui 680
 optical 136
 optical-ide 105
 page-fault 22

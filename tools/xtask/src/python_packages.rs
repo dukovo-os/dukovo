@@ -51,6 +51,7 @@ use crate::process::{self, step};
 use crate::wheels::{self, Entry, check};
 use crate::{Context, Ctx, Error, Result, bail};
 use lock::Requirement;
+pub use lock::normalize;
 
 /// The scripts that evaluate the markers, which a port's stamp holds with
 /// the code that reads the lock and installs it.
@@ -600,10 +601,13 @@ pub fn prepare(
             wanted.len(),
             problems.join("\n  ")
         ))
-        .hint(
+        .hint(if built.is_empty() {
+            "out/wheels holds no wheel for this line: run `./ob wheels` first, then this \
+             again; `./ob ports --no-python-apps` builds the other ports without it (ADR 0936)"
+        } else {
             "a compiled project needs a recipe in wheels/ at the version the lock pins; \
-             `replace` and `leave-out` in [python] change what the lock asks for",
-        ));
+             `replace` and `leave-out` in [python] change what the lock asks for"
+        }));
     }
     if spec.interpreter {
         copy_interpreter(ctx, &python, bundle)?;
