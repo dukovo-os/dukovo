@@ -43,11 +43,12 @@
 //!   ends (`delete`, and `kill` of a container that has not started);
 //! - `update ...`: it sets the domain's limits, CPU time cap and CPU and
 //!   node sets included (`update`);
-//! - `connect {...}`, `disconnect`, `publish {...}`, `unpublish {...}`: it
-//!   puts its network space on a segment, takes it off, and publishes a
-//!   machine port to a port of it, or stops (`hull network`, ADR 0638);
-//!   a container that shares another process's space is refused, as that
-//!   one's space is its to change;
+//! - `connect {...}`, `disconnect NAME`, `publish {...}`, `unpublish {...}`:
+//!   it gives its network space one more place, on a network, takes the
+//!   place on a network away, and publishes a machine port to a port of
+//!   the space, or stops (`hull network`, ADR 0638); a container that
+//!   shares another process's space is refused, as that one's space is its
+//!   to change;
 //! - `pause`, `resume`, `frozen`: it freezes the domain, waiting up to
 //!   [`FREEZE_TIME`] for every thread to wait, and thaws it back if one
 //!   does not; it thaws the domain; it answers `ok yes` for a domain that
@@ -56,9 +57,9 @@
 //!   container's processes (`top::Record`), then a bare `ok`;
 //! - `stats`: it answers `ok` and the domain's figures as JSON
 //!   (`stats::Figures`), which `events --stats` prints as runc's line;
-//! - `address`: it answers `ok` and where its space is on its segment as
-//!   JSON, or `ok` alone for a container on the person's own network or on
-//!   none, which `state` shows.
+//! - `address`: it answers `ok` and where its space is on each segment as
+//!   a JSON list, or `ok` alone for a container on the person's own
+//!   network or on none, which `state` shows.
 //!
 //! It answers `ok`, or `error` and why, and answers only the person it
 //! runs for (`socket_state`'s user). It starts linuxd again when it ends,
@@ -124,8 +125,8 @@ pub enum Request {
     Update(Limits),
     /// Put the container's network space on a segment.
     Connect(Join),
-    /// Take it off its segment.
-    Disconnect,
+    /// Take it off the network of that name, and no other.
+    Disconnect(String),
     /// Publish a machine port to one of the space's.
     Publish(Publish),
     /// Stop publishing a machine port.
@@ -171,7 +172,7 @@ impl Request {
             Request::Stop => "stop".into(),
             Request::Update(limits) => format!("update {}", encode_limits(limits)),
             Request::Connect(join) => format!("connect {}", serde_json::to_string(join)?),
-            Request::Disconnect => "disconnect".into(),
+            Request::Disconnect(name) => format!("disconnect {name}"),
             Request::Publish(port) => format!("publish {}", serde_json::to_string(port)?),
             Request::Unpublish(port) => format!("unpublish {}", serde_json::to_string(port)?),
             Request::Address => "address".into(),
@@ -212,7 +213,7 @@ impl Request {
             ("connect", join) => serde_json::from_str(join)
                 .map(Request::Connect)
                 .map_err(|error| format!("no network to join: {error}")),
-            ("disconnect", "") => Ok(Request::Disconnect),
+            ("disconnect", name) if !name.is_empty() => Ok(Request::Disconnect(name.to_string())),
             ("publish", port) => serde_json::from_str(port)
                 .map(Request::Publish)
                 .map_err(|error| format!("no port to publish: {error}")),
@@ -240,7 +241,7 @@ impl Request {
             Request::Stop => "stop",
             Request::Update(_) => "update",
             Request::Connect(_) => "connect",
-            Request::Disconnect => "disconnect",
+            Request::Disconnect(_) => "disconnect",
             Request::Publish(_) => "publish",
             Request::Unpublish(_) => "unpublish",
             Request::Address => "address",
@@ -934,7 +935,7 @@ mod running {
                     update(&mut self.kernel, limits).map(|()| String::new())
                 }
                 Request::Connect(ref join) => self.connect(join).map(|()| String::new()),
-                Request::Disconnect => self.disconnect().map(|()| String::new()),
+                Request::Disconnect(ref name) => self.disconnect(name).map(|()| String::new()),
                 Request::Publish(ref port) => self.publish(port).map(|()| String::new()),
                 Request::Unpublish(port) => self.unpublish(port).map(|()| String::new()),
                 Request::Address => self.address(),
@@ -988,10 +989,10 @@ mod running {
             assemble::connect(&mut self.kernel, space, join)
         }
 
-        /// Takes the container's space off its segment.
-        fn disconnect(&mut self) -> Result<(), String> {
+        /// Takes the container's space off the network `name`.
+        fn disconnect(&mut self, name: &str) -> Result<(), String> {
             let space = self.own_space()?;
-            assemble::disconnect(&mut self.kernel, space)
+            assemble::disconnect(&mut self.kernel, space, name)
         }
 
         /// Publishes the machine's port `port.host` to the container's.
@@ -1006,16 +1007,23 @@ mod running {
             self.kernel.unpublish(space, port.protocol, port.host)
         }
 
-        /// Where the container's space is on its segment, as JSON, or
-        /// nothing for a container with no space or on no segment.
+        /// Where the container's space is on each of its segments, as a
+        /// JSON list, or nothing for a container with no space or on no
+        /// segment.
         fn address(&mut self) -> Result<String, String> {
             if self.plan()?.network == Network::Host {
                 return Ok(String::new());
             }
-            match self.kernel.place(KEEPER_SPACE)? {
-                Some(place) => serde_json::to_string(&place).map_err(|error| error.to_string()),
-                None => Ok(String::new()),
+            let places: Vec<network::Place> = self
+                .kernel
+                .places(KEEPER_SPACE)?
+                .into_iter()
+                .map(|link| network::Place { segment: link.segment, ipv4: link.v4, ipv6: link.v6 })
+                .collect();
+            if places.is_empty() {
+                return Ok(String::new());
             }
+            serde_json::to_string(&places).map_err(|error| error.to_string())
         }
 
         /// The domain's figures as JSON.
@@ -1305,7 +1313,7 @@ mod tests {
                 ip: Some("10.89.0.7".parse().unwrap()),
             }),
             Request::Connect(Join { network: Definition::default_network(), ip: None }),
-            Request::Disconnect,
+            Request::Disconnect("lab".into()),
             Request::Publish(Publish {
                 host: 8080,
                 container: 80,
@@ -1328,7 +1336,7 @@ mod tests {
         ] {
             assert_eq!(Request::parse(&request.line().unwrap()).unwrap(), request);
         }
-        assert_eq!(Request::Disconnect.line().unwrap(), "disconnect");
+        assert_eq!(Request::Disconnect("lab".into()).line().unwrap(), "disconnect lab");
         assert_eq!(Request::Address.line().unwrap(), "address");
         assert!(
             Request::line(&Request::Unpublish(Unpublish { host: 80, protocol: Protocol::Udp }))
@@ -1337,7 +1345,7 @@ mod tests {
         );
         assert!(Request::parse("connect").is_err());
         assert!(Request::parse("connect {}").is_err());
-        assert!(Request::parse("disconnect now").is_err());
+        assert!(Request::parse("disconnect").is_err());
         assert!(Request::parse("publish 8080").is_err());
         assert!(Request::parse("address please").is_err());
         assert_eq!(Request::Stats.line().unwrap(), "stats");

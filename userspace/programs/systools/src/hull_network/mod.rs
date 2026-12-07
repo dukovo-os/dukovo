@@ -31,11 +31,13 @@
 //! segment the network is.
 
 mod create;
+mod options;
 mod setup;
 #[cfg(test)]
 mod tests;
 mod types;
 
+use std::fs;
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -50,6 +52,9 @@ use crate::hull_dns::files::{Directory, Entry};
 use crate::util::{self, Fail, usage};
 use setup::Names;
 use types::{CreateConfig, Failure, Options};
+
+/// Where the kernel lists the machine's routes, as Linux's `/proc/net/route`.
+const ROUTES: &str = "/processes/net/route";
 
 /// The folder below `--config` where the name server's files are.
 const DNS_FOLDER: &str = "aardvark-dns";
@@ -99,7 +104,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         });
     let mut kernel = Kernel::new();
     let names = files.as_mut().map(|files| files as &mut dyn Names);
-    match run(&invocation.command, &input, &mut kernel, names, &now(), &mut random_byte) {
+    let parent = || default_interface(&fs::read_to_string(ROUTES).unwrap_or_default());
+    match run(&invocation.command, &input, &mut kernel, names, &now(), &mut random_byte, &parent) {
         Ok(output) if output.is_empty() => Ok(0),
         Ok(output) => Ok(answered(&output)),
         Err(why) => Ok(fail(&why)),
@@ -249,13 +255,14 @@ fn run(
     names: Option<&mut dyn Names>,
     now: &str,
     random: &mut dyn FnMut() -> u8,
+    default_parent: &dyn Fn() -> Option<String>,
 ) -> Result<String, String> {
     let own = u64::from(std::process::id());
     match command {
         Command::Create => {
             let config: CreateConfig = serde_json::from_str(input)
                 .map_err(|error| format!("failed to load network create: {error}"))?;
-            let network = create::create(config, now, random)?;
+            let network = create::create(config, now, random, default_parent)?;
             serde_json::to_string(&network).map_err(|error| error.to_string())
         }
         Command::Setup(path) => {
@@ -274,6 +281,18 @@ fn run(
         }
         Command::Version => Ok(String::new()),
     }
+}
+
+/// The interface of the first default route in `routes`, the text of the
+/// kernel's route list: its first field, with a destination and mask of 0,
+/// as netavark takes a LAN network's parent.
+fn default_interface(routes: &str) -> Option<String> {
+    routes.lines().skip(1).find_map(|line| {
+        let fields: Vec<&str> = line.split('\t').map(str::trim).collect();
+        let (name, destination, mask) = (fields.first()?, fields.get(1)?, fields.get(7)?);
+        let zero = |field: &str| u32::from_str_radix(field, 16).is_ok_and(|number| number == 0);
+        (zero(destination) && zero(mask) && !name.is_empty()).then(|| (*name).to_string())
+    })
 }
 
 fn options(input: &str) -> Result<Options, String> {

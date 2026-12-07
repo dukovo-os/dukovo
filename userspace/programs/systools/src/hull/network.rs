@@ -309,16 +309,24 @@ fn save(root: &Path, definition: &Definition) -> Result<(), Fail> {
     linked
 }
 
-/// Where the container in `dir` is on its segment, or `None` for one that
-/// is on none or has no keeper to ask.
+/// Where the container in `dir` is on each of its segments, in the order
+/// of its links, or nothing for one that is on none or has no keeper to
+/// ask.
+#[must_use]
+pub fn places_of(dir: &Path) -> Vec<Place> {
+    let Ok(said) = keeper::ask_for(dir, &Request::Address) else { return Vec::new() };
+    serde_json::from_str(&said).unwrap_or_default()
+}
+
+/// Where the container in `dir` is on its first segment, which `state`
+/// shows.
 #[must_use]
 pub fn place_of(dir: &Path) -> Option<Place> {
-    let said = keeper::ask_for(dir, &Request::Address).ok()?;
-    serde_json::from_str(&said).ok()
+    places_of(dir).into_iter().next()
 }
 
 /// The containers below `root` that are on the network `name`, by ID,
-/// each with its place.
+/// each with its place on it.
 fn members(root: &Path, name: &str) -> Vec<(String, Place)> {
     let Ok(entries) = fs::read_dir(root) else { return Vec::new() };
     let mut found: Vec<(String, Place)> = entries
@@ -327,8 +335,9 @@ fn members(root: &Path, name: &str) -> Vec<(String, Place)> {
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|id| id != NETWORKS)
         .filter_map(|id| {
-            let place = place_of(&root.join(&id))?;
-            (place.segment == name).then_some((id, place))
+            let place =
+                places_of(&root.join(&id)).into_iter().find(|place| place.segment == name)?;
+            Some((id, place))
         })
         .collect();
     found.sort_by(|a, b| a.0.cmp(&b.0));
@@ -481,19 +490,20 @@ fn connect(root: &Path, name: &str, id: &str, ip: Option<&str>) -> Result<i32, F
 
 fn disconnect(root: &Path, name: &str, id: &str) -> Result<i32, Fail> {
     let container = Container::new(root, id)?;
-    // A container on another network is not on this one: leaving it would
-    // take it off the wrong one.
-    match place_of(container.dir()) {
-        Some(place) if place.segment == name => {}
-        Some(place) => {
-            return Err(fail(format!(
-                "container {id} is on the network {}, not {name}",
-                place.segment
-            )));
-        }
-        None => return Err(fail(format!("container {id} is on no network"))),
+    // The keeper takes away the place on the network that is named, and
+    // none on another.
+    let places = places_of(container.dir());
+    if places.is_empty() {
+        return Err(fail(format!("container {id} is on no network")));
     }
-    tell(root, id, &Request::Disconnect)?;
+    if !places.iter().any(|place| place.segment == name) {
+        let on: Vec<&str> = places.iter().map(|place| place.segment.as_str()).collect();
+        return Err(fail(format!(
+            "container {id} is on the network {}, not {name}",
+            on.join(" and ")
+        )));
+    }
+    tell(root, id, &Request::Disconnect(name.to_string()))?;
     Ok(0)
 }
 

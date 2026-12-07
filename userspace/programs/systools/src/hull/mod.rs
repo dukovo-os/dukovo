@@ -47,6 +47,7 @@ mod image;
 mod keeper;
 pub mod monitor;
 pub(crate) mod network;
+pub(crate) mod places;
 pub(crate) mod plan;
 pub mod seccomp;
 mod spec;

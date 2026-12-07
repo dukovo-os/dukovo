@@ -17,6 +17,7 @@
 //! of `tests.rs`.
 
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
@@ -24,14 +25,15 @@ use radix_abi::capability::{self, ObjectKind, Rights};
 use radix_abi::directory::{self, MakeViewFlags, OpenFlags};
 use radix_abi::errors::Kernel as KernelError;
 use radix_abi::network;
-use radix_abi::network_space::{self, SpaceInfo, SpaceProtocol};
+use radix_abi::network_space::{self, SpaceProtocol};
 use radix_abi::process::{self, ExecFilterFlags, LimitKind, NamespaceKind, PipeFlags};
 use radix_abi::resource_domain::{self, OomClass};
 use radix_abi::{Status, number_space, startup};
 use sysapi::kernel::{io_error, new_descriptor, slot_of};
 
 use super::{Failed, GIVEN, READ_ONLY, Spaces, System};
-use crate::hull::network::{Place, Prefixes};
+use crate::hull::network::Prefixes;
+use crate::hull::places::{self, Link, PlaceSpec, Route, SegmentSpec};
 use crate::hull::plan::{CpuCap, Protocol, Publish};
 use crate::hull::stats::Figures;
 use crate::hull::top::{Files, Record};
@@ -283,23 +285,51 @@ impl Spaces for Kernel {
             .map_err(failed(&format!("unpublishing {} port {host}", kind.name())))
     }
 
-    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed> {
-        let mut bytes = [0u8; SpaceInfo::SIZE];
-        let info = network_space::info(&SYS, space, &mut bytes)
-            .map_err(failed("its place on its network"))?;
-        if !info.has_place {
-            return Ok(None);
-        }
-        let octets = |at: usize| -> [u8; 16] { bytes[at..at + 16].try_into().unwrap_or_default() };
-        let v4 = std::net::Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]);
-        let v6 = std::net::Ipv6Addr::from(octets(SpaceInfo::OFFSET_V6));
-        let length = usize::from(bytes[SpaceInfo::OFFSET_NAME_LEN]).min(16);
-        let name = &bytes[SpaceInfo::OFFSET_NAME..SpaceInfo::OFFSET_NAME + length];
-        Ok(Some(Place {
-            segment: String::from_utf8_lossy(name).into_owned(),
-            ipv4: Some(v4).filter(|ip| !ip.is_unspecified()),
-            ipv6: Some(v6).filter(|ip| !ip.is_unspecified()),
-        }))
+    fn make_segment(&mut self, spec: &SegmentSpec) -> Result<u32, Failed> {
+        let options = spec.encode();
+        self.make(&format!("making the network {}", spec.name), |to| {
+            through_slots(|slot| network::make_segment(&SYS, slot, &options, to))
+        })
+    }
+
+    fn join_place(&mut self, space: u32, segment: u32, place: &PlaceSpec) -> Result<u32, Failed> {
+        network_space::join_place(&SYS, space, segment, &place.encode())
+            .map(|joined| joined.index)
+            .map_err(failed(&format!("joining the network as {}", place.name)))
+    }
+
+    fn leave_place(&mut self, space: u32, index: u32) -> Result<(), Failed> {
+        network_space::leave_place(&SYS, space, index).map_err(failed("leaving its network"))
+    }
+
+    fn set_routes(&mut self, space: u32, index: u32, routes: &[Route]) -> Result<(), Failed> {
+        network_space::set_routes(&SYS, space, index, &places::encode_routes(routes))
+            .map_err(failed("setting its routes"))
+    }
+
+    fn places(&mut self, space: u32) -> Result<Vec<Link>, Failed> {
+        let mut bytes = vec![0u8; places::BUFFER_BYTES];
+        let listed = network_space::places(&SYS, space, &mut bytes)
+            .map_err(failed("its places on its networks"))?;
+        let count = usize::try_from(listed.count).unwrap_or(usize::MAX);
+        places::parse(&bytes, count)
+    }
+
+    fn set_place_address(
+        &mut self,
+        space: u32,
+        index: u32,
+        lease: Option<(Ipv4Addr, u8, Option<Ipv4Addr>)>,
+    ) -> Result<(), Failed> {
+        let (address, prefix, gateway) = match lease {
+            Some((address, prefix, gateway)) => {
+                let gateway = gateway.map(|router| router.octets().to_vec());
+                (address.octets().to_vec(), u32::from(prefix), gateway.unwrap_or_default())
+            }
+            None => (Vec::new(), 0, Vec::new()),
+        };
+        network_space::set_place_address(&SYS, space, index, &address, prefix, &gateway)
+            .map_err(failed("setting its address"))
     }
 
     fn close(&mut self, slot: u32) {

@@ -63,7 +63,7 @@ pub mod layout;
 
 pub use kernel::Kernel;
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use radix_abi::capability::Rights;
 use radix_abi::process::{Credentials, ExecFilterFlags, LimitKind, NamespaceKind};
@@ -73,7 +73,8 @@ use radix_abi::resource_domain::{
 use radix_abi::startup;
 
 use self::layout::{Attach, Layout, Look, Source};
-use super::network::{Join, Place, Prefixes};
+use super::network::{Join, Prefixes};
+use super::places::{self, Link, PlaceSpec, Route, SegmentSpec};
 use super::plan::{
     CAPABILITIES, CpuCap, CpuLimits, IdRange, Limits, Membership, Namespaces, Network, Plan,
     ProcessPlan, Protocol, Publish, Setting, clean,
@@ -132,6 +133,10 @@ pub const KEEPER_LINUXD: u32 = 7;
 pub const KEEPER_IPC: u32 = 8;
 pub const KEEPER_CGROUP: u32 = 9;
 
+/// The metric of the default route of a container's first network; each
+/// later network's is one more (ADR 0943).
+pub const FIRST_METRIC: u32 = 100;
+
 /// The program the keeper is: systools, by this name.
 pub const HULL: &str = "/system/commands/hull";
 /// linuxd's program.
@@ -171,9 +176,29 @@ pub trait Spaces {
     fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed>;
     /// `network_space unpublish`.
     fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed>;
-    /// `network_space info`: the space's place on its segment, or `None`
-    /// for a space on none.
-    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed>;
+    /// `network make_segment`: the person's segment `spec` names, made as
+    /// `spec` says if it is new, with its capability in a slot.
+    fn make_segment(&mut self, spec: &SegmentSpec) -> Result<u32, Failed>;
+    /// `network_space join_place` of `space` on the segment in `segment`,
+    /// as `place` asks: the number of the link it made.
+    fn join_place(&mut self, space: u32, segment: u32, place: &PlaceSpec) -> Result<u32, Failed>;
+    /// `network_space leave_place` of the link numbered `index`.
+    fn leave_place(&mut self, space: u32, index: u32) -> Result<(), Failed>;
+    /// `network_space set_routes`: the static routes through the link
+    /// numbered `index`, in place of those it had.
+    fn set_routes(&mut self, space: u32, index: u32, routes: &[Route]) -> Result<(), Failed>;
+    /// `network_space places`: each place of the space, in the order of
+    /// their link numbers, with its routes and counters.
+    fn places(&mut self, space: u32) -> Result<Vec<Link>, Failed>;
+    /// `network_space set_place_address`: the address, prefix length and
+    /// gateway a DHCP lease gives the link numbered `index`, or none to
+    /// take its address away.
+    fn set_place_address(
+        &mut self,
+        space: u32,
+        index: u32,
+        lease: Option<(Ipv4Addr, u8, Option<Ipv4Addr>)>,
+    ) -> Result<(), Failed>;
     /// Deletes the capability in `slot`.
     fn close(&mut self, slot: u32);
 }
@@ -826,26 +851,40 @@ pub fn unpublish_ports(sys: &mut dyn Spaces, space: u32, ports: &[Publish]) -> R
     first.map_or(Ok(()), Err)
 }
 
-/// `hull network connect`: the space in `space` takes a place on the
-/// network `join` names, at the address it gives or the next free host.
+/// `hull network connect`: the space in `space` takes one more place, on
+/// the network `join` names, at the address it gives or the next free
+/// host, as the next `ethN` it has no link of.
 ///
 /// # Errors
 ///
-/// That the space is on a segment already, or the step that failed.
+/// That the space is on the network already or has all its places, or the
+/// step that failed.
 pub fn connect(sys: &mut dyn System, space: u32, join: &Join) -> Result<(), String> {
-    if let Some(place) = sys.place(space)? {
+    let links = sys.places(space)?;
+    if links.iter().any(|link| link.segment == join.network.name) {
         return Err(format!(
             "the container is on the network {} already: disconnect it first",
-            place.segment
+            join.network.name
         ));
     }
+    let name = places::free_name(&links).ok_or_else(|| {
+        format!(
+            "the container is on {} networks already, which is as many as it takes",
+            links.len()
+        )
+    })?;
     let prefixes = join.network.prefixes()?;
     let (v4, v6) = match join.ip {
-        Some(IpAddr::V4(address)) => (address.octets().to_vec(), Vec::new()),
-        Some(IpAddr::V6(address)) => (Vec::new(), address.octets().to_vec()),
-        None => (Vec::new(), Vec::new()),
+        Some(IpAddr::V4(address)) => (Some(address), None),
+        Some(IpAddr::V6(address)) => (None, Some(address)),
+        None => (None, None),
     };
-    join_named(sys, space, &join.network.name, &prefixes, &v4, &v6)
+    let metric = FIRST_METRIC + u32::try_from(links.len()).unwrap_or(0);
+    let place = PlaceSpec { name, metric, v4, v6, ..PlaceSpec::default() };
+    let segment = sys.open_segment(&join.network.name, &prefixes)?;
+    let joined = sys.join_place(space, segment, &place);
+    sys.close(segment);
+    joined.map(drop)
 }
 
 /// Gives `space` a place on the segment `name`, which the first member
@@ -900,13 +939,19 @@ pub fn network_space_is_gone(why: &str) -> bool {
     })
 }
 
-/// `hull network disconnect`: the space leaves its segment.
+/// `hull network disconnect`: the space leaves the network `name`, and
+/// stays on the others.
 ///
 /// # Errors
 ///
-/// The step that failed.
-pub fn disconnect(sys: &mut dyn System, space: u32) -> Result<(), String> {
-    sys.leave_segment(space)
+/// That the space is not on the network, or the step that failed.
+pub fn disconnect(sys: &mut dyn System, space: u32, name: &str) -> Result<(), String> {
+    let links = sys.places(space)?;
+    let link = links
+        .iter()
+        .find(|link| link.segment == name)
+        .ok_or_else(|| format!("the container is not on the network {name}"))?;
+    sys.leave_place(space, link.index)
 }
 
 fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Built, String> {
