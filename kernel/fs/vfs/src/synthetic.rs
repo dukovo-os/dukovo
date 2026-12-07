@@ -81,7 +81,7 @@ impl Node for Generated {
         }
     }
 
-    fn open(&self) -> Result<Option<NodeRef>> {
+    fn open(&self, _want: u16) -> Result<Option<NodeRef>> {
         let mut text = Text::new();
         let written = (self.generate)(&mut text);
         if text.failed() {

@@ -53,6 +53,11 @@ pub struct Mount {
     pub id: u64,
     /// The filesystem.
     pub fs: FsRef,
+    /// What its filesystem's [`crate::FileSystem::light_drops`] and
+    /// [`crate::FileSystem::quiet_opens`] say, asked once here rather than
+    /// through `fs` at every close and open (ADR 1010).
+    light_drops: bool,
+    quiet_opens: bool,
     root: NodeRef,
     /// Where it is mounted: the mount and directory it covers; none for
     /// the root mount.
@@ -111,6 +116,8 @@ impl Mount {
         let root = fs.root();
         Ok(MountRef::new(mem::arc(Mount {
             id: crate::next_id(),
+            light_drops: fs.light_drops(),
+            quiet_opens: fs.quiet_opens(),
             fs,
             root,
             on: None,
@@ -133,6 +140,8 @@ impl Mount {
         let root = fs.root();
         Ok(MountRef::new(mem::arc(Mount {
             id: crate::next_id(),
+            light_drops: fs.light_drops(),
+            quiet_opens: fs.quiet_opens(),
             fs,
             root,
             on: None,
@@ -153,6 +162,8 @@ impl Mount {
         let root = fs.root();
         Ok(MountRef::new(mem::arc(Mount {
             id: crate::next_id(),
+            light_drops: fs.light_drops(),
+            quiet_opens: fs.quiet_opens(),
             fs,
             root,
             on: None,
@@ -165,6 +176,18 @@ impl Mount {
             view: Some(view),
             count: CpuCount::new(),
         })?))
+    }
+
+    /// Whether letting go of the last reference to one of its nodes only
+    /// frees memory ([`crate::FileSystem::light_drops`]).
+    pub fn light_drops(&self) -> bool {
+        self.light_drops
+    }
+
+    /// Whether an open of one of its nodes need not call it
+    /// ([`crate::FileSystem::quiet_opens`]).
+    pub fn quiet_opens(&self) -> bool {
+        self.quiet_opens
     }
 
     /// Whether nothing on it may change.
@@ -231,16 +254,17 @@ pub struct Location {
 
 /// Where a walk from a base ended ([`Vfs::reach`]), but for what it
 /// shares with the base: the mount once the walk crossed onto another,
-/// and the node once it moved.
+/// and the node once it moved, with its kind where the walk learned it.
 struct Reached {
     mount: Option<MountRef>,
     node: Option<NodeRef>,
+    kind: Option<Kind>,
     read_only: bool,
 }
 
 impl From<Location> for Reached {
     fn from(at: Location) -> Reached {
-        Reached { mount: Some(at.mount), node: Some(at.node), read_only: at.read_only }
+        Reached { mount: Some(at.mount), node: Some(at.node), kind: None, read_only: at.read_only }
     }
 }
 
@@ -376,15 +400,19 @@ impl Made {
     }
 }
 
-/// Whether `who` may look names up in `node`: search it, if it is a
-/// directory. In anything else the lookup fails with not-a-directory, as
-/// on Linux, whatever its mode.
+/// Whether `who` may look names up in `node`, of `kind` where the caller
+/// knows it: search it, if it is a directory. In anything else the lookup
+/// fails with not-a-directory, as on Linux, whatever its mode.
 #[inline]
-fn may_search(who: &Who, node: &dyn crate::Node) -> Result<()> {
-    if who.bypass || node.kind() != Kind::Directory {
+fn may_search(who: &Who, node: &dyn crate::Node, kind: Option<Kind>) -> Result<()> {
+    if who.bypass {
         return Ok(());
     }
-    who.check(node, want::EXECUTE)
+    let kind = kind.unwrap_or_else(|| node.kind());
+    if kind != Kind::Directory {
+        return Ok(());
+    }
+    who.check_as(node, kind, want::EXECUTE)
 }
 
 /// The directory under `at`, a view's folder, for a name the folder does
@@ -394,7 +422,7 @@ fn may_search(who: &Who, node: &dyn crate::Node) -> Result<()> {
 #[cold]
 fn under_of(who: &Who, at: &Location) -> Result<Location> {
     let below = crate::view::under(&at.mount, &at.node).ok_or(Error::NotFound)?;
-    may_search(who, &*below.node)?;
+    may_search(who, &*below.node, None)?;
     Ok(Location { read_only: below.read_only || at.read_only, ..below })
 }
 
@@ -444,7 +472,7 @@ fn lookup_under(
 ) -> Result<NodeRef> {
     let below =
         crate::view::under(mount.as_deref().unwrap_or(base), here).ok_or(Error::NotFound)?;
-    may_search(who, &*below.node)?;
+    may_search(who, &*below.node, None)?;
     let found = below.node.lookup(name)?;
     *read_only |= below.read_only;
     *mount = Some(below.mount);
@@ -541,6 +569,8 @@ impl Vfs {
         let root = fs.root();
         let mount = MountRef::new(mem::arc(Mount {
             id: crate::next_id(),
+            light_drops: fs.light_drops(),
+            quiet_opens: fs.quiet_opens(),
             fs,
             root: root.clone(),
             on: None,
@@ -656,7 +686,7 @@ impl Vfs {
             while let Some(component) = components.next() {
                 let component = component?;
                 if let Some((here, _)) = chain.last() {
-                    may_search(who, &*here.node)?;
+                    may_search(who, &*here.node, None)?;
                 }
                 match component {
                     // `.` and `..` are a directory's entries, as names are:
@@ -736,10 +766,25 @@ impl Vfs {
     }
 
     fn resolve_as(&self, who: &Who, base: &Location, path: &str, follow: bool) -> Result<Location> {
-        self.reach(who, base, path, follow, |reached| Location {
-            mount: reached.mount.unwrap_or_else(|| base.mount.clone()),
-            node: reached.node.unwrap_or_else(|| base.node.clone()),
-            read_only: reached.read_only,
+        self.resolve_kind(who, base, path, follow).map(|(at, _)| at)
+    }
+
+    /// [`Vfs::resolve_as`], with the kind of the node it leads to where
+    /// the walk learned it, which an open needs and need not ask again.
+    fn resolve_kind(
+        &self,
+        who: &Who,
+        base: &Location,
+        path: &str,
+        follow: bool,
+    ) -> Result<(Location, Option<Kind>)> {
+        self.reach(who, base, path, follow, |reached| {
+            let at = Location {
+                mount: reached.mount.unwrap_or_else(|| base.mount.clone()),
+                node: reached.node.unwrap_or_else(|| base.node.clone()),
+                read_only: reached.read_only,
+            };
+            (at, reached.kind)
         })
     }
 
@@ -788,21 +833,26 @@ impl Vfs {
         // `.` alone is `base` itself, as a descriptor's own directory is
         // to fstat(2): it needs no search of it.
         if path == "." {
-            return Ok(end(Reached { mount: None, node: None, read_only: base.read_only }));
+            let reached =
+                Reached { mount: None, node: None, kind: None, read_only: base.read_only };
+            return Ok(end(reached));
         }
         // Where the walk is, when it has left `base`: a name moves the
         // node on, and a mount there the mount too; a view's read-only
-        // entry makes the rest read-only.
+        // entry makes the rest read-only. The node's kind, once a name has
+        // moved it, is what the look for a link found, which each step
+        // after uses rather than ask the node again.
         let mut mount: Option<MountRef> = None;
         let mut node: Option<NodeRef> = None;
+        let mut kind: Option<Kind> = None;
         let mut read_only = base.read_only;
         let mut components = path::components(path);
         while let Some(component) = components.next() {
             let component = component?;
             let here = node.as_ref().unwrap_or(&base.node);
-            may_search(who, &**here)?;
+            may_search(who, &**here, kind)?;
             match component {
-                Component::Current if here.kind() != Kind::Directory => {
+                Component::Current if kind.unwrap_or_else(|| here.kind()) != Kind::Directory => {
                     return Err(Error::NotDirectory);
                 }
                 Component::Current => {}
@@ -812,16 +862,25 @@ impl Vfs {
                     return self.walk_to_end(who, base, path, follow).map(|at| end(at.into()));
                 }
                 Component::Name(name) => {
-                    let found = match here.lookup(name) {
+                    let (found, found_kind) = match here.lookup_kind(name) {
                         // A view's folder may have a directory under it,
                         // whose names it does not have (ADR 0640): off
                         // the hot path, as only a view's mount has one.
                         Err(Error::NotFound) => {
-                            lookup_under(who, &mut mount, &base.mount, here, name, &mut read_only)?
+                            let found = lookup_under(
+                                who,
+                                &mut mount,
+                                &base.mount,
+                                here,
+                                name,
+                                &mut read_only,
+                            )?;
+                            let kind = found.kind();
+                            (found, kind)
                         }
                         found => found?,
                     };
-                    if found.kind() == Kind::Symlink
+                    if found_kind == Kind::Symlink
                         && (!components.at_end() || follow || components.trailing_slash())
                     {
                         return self.walk_to_end(who, base, path, follow).map(|at| end(at.into()));
@@ -831,19 +890,25 @@ impl Vfs {
                             read_only |= top.read_only;
                             mount = Some(top.mount);
                             node = Some(top.node);
+                            kind = None;
                         }
-                        None => node = Some(found),
+                        None => {
+                            node = Some(found);
+                            kind = Some(found_kind);
+                        }
                     }
                 }
             }
         }
         // A `/` after the last name makes it a directory's; a symbolic link
         // there was followed, by the walk.
-        if components.trailing_slash() && node.as_ref().is_some_and(|n| n.kind() != Kind::Directory)
+        if components.trailing_slash()
+            && let Some(node) = &node
+            && kind.unwrap_or_else(|| node.kind()) != Kind::Directory
         {
             return Err(Error::NotDirectory);
         }
-        Ok(end(Reached { mount, node, read_only }))
+        Ok(end(Reached { mount, node, kind, read_only }))
     }
 
     /// Where the walk of `path` from `base` ends.
@@ -875,7 +940,7 @@ impl Vfs {
         if at.node.kind() != Kind::Directory {
             return Err(Error::NotDirectory);
         }
-        may_search(who, &*at.node)?;
+        may_search(who, &*at.node, Some(Kind::Directory))?;
         if at.in_view() {
             parent_in_view(who, &mut at, name)?;
         }
@@ -919,22 +984,23 @@ impl Vfs {
         path: &str,
         flags: OpenFlags,
     ) -> Result<Location> {
-        self.open_file(who, base, path, flags).map(|(at, _)| at)
+        self.open_file(who, base, path, flags).map(|(at, ..)| at)
     }
 
-    /// As [`Vfs::open`], with the [`Writer`] of a file that `flags` open
-    /// to write or to cut, which the handle that writes keeps: the open
-    /// fails with [`Error::TextBusy`] while programs share the file's
-    /// pages ([`crate::writes`]), before it cuts anything.
+    /// As [`Vfs::open`], with the kind of what it opened, and the
+    /// [`Writer`] of a file that `flags` open to write or to cut, which the
+    /// handle that writes keeps: the open fails with [`Error::TextBusy`]
+    /// while programs share the file's pages ([`crate::writes`]), before
+    /// it cuts anything.
     pub fn open_file(
         &self,
         who: &Who,
         base: &Location,
         path: &str,
         flags: OpenFlags,
-    ) -> Result<(Location, Option<Writer>)> {
+    ) -> Result<(Location, Kind, Option<Writer>)> {
         let mut made = false;
-        let at = if let Some(access) = flags.create {
+        let (at, kind) = if let Some(access) = flags.create {
             // The path again with the link's target for its last name,
             // once a link stood there.
             let mut owned: Option<KVec<u8>> = None;
@@ -959,7 +1025,10 @@ impl Vfs {
                 let (dir, name) = self.resolve_parent(who, base, text)?;
                 match dir.node.lookup(name) {
                     Ok(_) if flags.exclusive => return Err(Error::Exists),
-                    Ok(node) if node.kind() == Kind::Symlink => {
+                    Ok(node) if node.kind() != Kind::Symlink => {
+                        break (self.cross(dir.beneath(node)), None);
+                    }
+                    Ok(node) => {
                         links += 1;
                         if flags.no_follow || links > MAX_LINKS {
                             return Err(Error::Loop);
@@ -970,7 +1039,6 @@ impl Vfs {
                         }
                         owned = Some(replace_last(text, &target)?);
                     }
-                    Ok(node) => break self.cross(dir.beneath(node)),
                     Err(Error::NotFound) => {
                         dir.writable()?;
                         who.check(&*dir.node, want::WRITE | want::EXECUTE)?;
@@ -978,15 +1046,15 @@ impl Vfs {
                         let node = dir.node.create(name, Kind::File, made_as.access)?;
                         made_as.finish(&*dir.node, name, &node)?;
                         made = true;
-                        break dir.beneath(node);
+                        break (dir.beneath(node), Some(Kind::File));
                     }
                     Err(err) => return Err(err),
                 }
             }
         } else {
-            self.resolve_as(who, base, path, !flags.no_follow)?
+            self.resolve_kind(who, base, path, !flags.no_follow)?
         };
-        let kind = at.node.kind();
+        let kind = kind.unwrap_or_else(|| at.node.kind());
         if kind == Kind::Symlink {
             return Err(Error::Loop);
         }
@@ -1008,16 +1076,19 @@ impl Vfs {
         // A directory is listed and changed through, each checked then.
         let asked = flags.want | if flags.truncate { want::WRITE } else { 0 };
         if !made && kind != Kind::Directory && asked != 0 {
-            who.check(&*at.node, asked)?;
+            who.check_as(&*at.node, kind, asked)?;
         }
         if flags.truncate && kind == Kind::File {
             at.writable()?;
         }
+        // A socket's name is connected through, never opened, on every
+        // filesystem, as on Linux (ENXIO).
+        if kind == Kind::Socket {
+            return Err(Error::NoDevice);
+        }
         // Its filesystem's say before it is cut, which a refusal leaves
         // as it was.
-        if kind == Kind::File {
-            at.node.opening(asked)?;
-        }
+        let opened = if at.mount.quiet_opens() { None } else { at.node.open(asked)? };
         // The writer before the cut, which it refuses while programs
         // share the file's pages.
         let writer = if kind == Kind::File && asked & want::WRITE != 0 {
@@ -1028,8 +1099,8 @@ impl Vfs {
         if flags.truncate && kind == Kind::File {
             at.node.set_size(0)?;
         }
-        let node = at.node.open()?.unwrap_or(at.node);
-        Ok((Location { mount: at.mount, node, read_only: at.read_only }, writer))
+        let node = opened.unwrap_or(at.node);
+        Ok((Location { mount: at.mount, node, read_only: at.read_only }, kind, writer))
     }
 
     /// Makes a symbolic link `path` beneath `base` that points to
@@ -1537,6 +1608,8 @@ impl Vfs {
         }
         let mount = MountRef::new(mem::arc(Mount {
             id: crate::next_id(),
+            light_drops: fs.light_drops(),
+            quiet_opens: fs.quiet_opens(),
             fs,
             root,
             on: Some((at.mount.clone(), at.node.clone())),

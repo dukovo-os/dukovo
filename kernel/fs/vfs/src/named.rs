@@ -109,19 +109,20 @@ impl Node for Named {
         self.inner.read_only()
     }
 
-    fn open(&self) -> Result<Option<NodeRef>> {
+    fn open(&self, _want: u16) -> Result<Option<NodeRef>> {
         // A directory's handle keeps the node it was opened through: this
         // one, so that what is opened beneath it is checked too.
         Ok(None)
     }
 
-    fn opening(&self, want: u16) -> Result<()> {
-        self.inner.opening(want)
-    }
-
     fn lookup(&self, name: &str) -> Result<NodeRef> {
         self.check(name, Error::NotFound)?;
         self.inner.lookup(name)
+    }
+
+    fn lookup_kind(&self, name: &str) -> Result<(NodeRef, Kind)> {
+        self.check(name, Error::NotFound)?;
+        self.inner.lookup_kind(name)
     }
 
     fn access(&self) -> Access {

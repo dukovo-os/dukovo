@@ -142,7 +142,7 @@ impl Node for HealthFile {
         }
     }
 
-    fn open(&self) -> Result<Option<NodeRef>> {
+    fn open(&self, _want: u16) -> Result<Option<NodeRef>> {
         let bytes = self.read_now()?;
         Ok(Some(mem::arc(Record { id: self.id, bytes, taken: radix_vfs::now() })?))
     }

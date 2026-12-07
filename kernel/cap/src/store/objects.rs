@@ -522,7 +522,7 @@ impl<A: Allocator + Clone, K: Located> Objects<A, K> {
         &self,
         id: ObjectId,
         to: &mut Indexes<'_, A>,
-        released: &mut dyn FnMut(Released, Option<K>),
+        released: &mut (impl FnMut(Released, Option<K>) + ?Sized),
     ) {
         let mut id = id;
         // A capability to the first object goes; each one above it loses
