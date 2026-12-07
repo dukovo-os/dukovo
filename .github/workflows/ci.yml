@@ -781,6 +781,7 @@ jobs:
       # then find it done. Main's first shard saves it, made from
       # nothing, for pull requests to start from (ADR 0928).
       - name: ./ob build --release
+        id: build
         timeout-minutes: 30
         run: ./ob build --release
 
@@ -792,6 +793,8 @@ jobs:
           save: true
 
       - name: ./ob test boot --shard ${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }}
+        # A save that fails fails the job, but the shard's tests still run.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # A shard's tests take at most a twentieth of all the boot tests
         # by times.txt (MOST_PARTS in test/affected.rs), some 33 minutes,
         # which leaves room for a failed test to run once more (--retry,

@@ -120,7 +120,8 @@ _target/userspace/_).
 	*record*
 		Write down in _target/build-cache.toml_ the commit the build
 		in _target/_ is of, and when it was recorded. Refuses a work
-		tree whose tracked files differ from that commit.
+		tree whose tracked files differ from that commit, and shows
+		how they differ.
 
 	*adopt*
 		Take up the build that CI restored: fetch its commit from
