@@ -51,7 +51,7 @@ number space.
     2 filter), the program's name, and last the arguments, with a
     backslash and a newline written `\134` and `\012`, so that a tab
     inside them needs no rule.
-  `ps` works on a created or running container, and a paused one.
+  `ps` works on a created or running container.
 - **`podman top` reads the figures.** The Podman port's
   `container_top_radix.go`, when every descriptor is one of psgo's (`args`,
   `capamb`, `capbnd`, `capeff`, `capinh`, `capprm`, `comm`, `etime`,
