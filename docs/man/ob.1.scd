@@ -3032,9 +3032,10 @@ _recipe.toml_
 	for Radix, names them; files downloaded as they are and copied into
 	its source (*[[download]]*: name, version, an https:// *url* of the
 	file, its *sha256*, the *path* it goes to in the source, and
-	license), such as the wheels a web page installs in the browser from
-	its own server (ADR 0935), each a package of its own in the license
-	manifest; for a program in Go, its *[go-licenses]*: the
+	license, and *build-only* for a tool the build only runs), such as
+	the wheels a web page installs in the browser from its own server
+	(ADR 0935), each a package of its own in the license manifest unless
+	*build-only*; for a program in Go, its *[go-licenses]*: the
 	license of a module it links whose license files *ob* cannot read,
 	by the module's path, each with a comment above it that says where
 	the license is stated;
@@ -3194,8 +3195,9 @@ state, which *ob* reads by phrase from its folder in the module cache;
 a text it cannot read, or one of a license the lists do not allow,
 fails the bundle unless *[go-licenses]* gives the module's license. Go's
 standard library and runtime, in every program, are a component too.
-Each *[[download]]* is a component, with the license the recipe gives,
-its URL and SHA-256, and, for a wheel or another zip, the license and
+Each *[[download]]* but a *build-only* one is a component, with the
+license the recipe gives, its URL and SHA-256, and, for a wheel or
+another zip, the license and
 notice files of its _.dist-info_ folder: all those in a _licenses_ or
 _license_files_ folder there, and those at its top whose names begin
 with LICENSE, COPYING and the like.

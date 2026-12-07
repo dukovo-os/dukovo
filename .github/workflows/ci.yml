@@ -559,6 +559,12 @@ jobs:
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
             zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
 
+      # npm builds the page of a Python application's port, which this job
+      # builds after the wheels (ADR 0904), with the Node the Ports job uses.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
 

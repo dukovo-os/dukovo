@@ -457,6 +457,11 @@ pub struct Download {
     pub path: String,
     /// SPDX license expression.
     pub license: String,
+    /// Whether the build only runs it, as a tool, and no output holds it:
+    /// it is fetched and checked as any other, and left out of the
+    /// license manifest, which lists what the output holds.
+    #[serde(default, rename = "build-only")]
+    pub build_only: bool,
 }
 
 /// A crate from crates.io unpacked inside a port's tree: the crates a port

@@ -1602,7 +1602,7 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
             ),
         });
     }
-    for download in &recipe.downloads {
+    for download in recipe.downloads.iter().filter(|download| !download.build_only) {
         // One file at two paths is one component.
         if packages.iter().any(|p| {
             p.name == download.name
@@ -3297,7 +3297,7 @@ mod tests {
     }
 
     #[test]
-    fn the_notices_are_unpacked_once_and_a_file_listed_twice_is_one_package() {
+    fn the_notices_are_unpacked_once_a_file_listed_twice_is_one_package_and_a_tool_none() {
         let root = scratch("download-notices-cache");
         let (ctx, mut ports) =
             port_with_wheel(&root, "https://example.org/a.whl", "a.whl", |wheel| {
@@ -3327,8 +3327,24 @@ mod tests {
         );
         ports.ports[0].recipe = again;
         let deduped = listed(&ctx, &ports, "page").unwrap();
-        std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(deduped.len(), 1);
+
+        // A tool the build only runs is no component.
+        let tool = recipe(
+            "page",
+            "3.0",
+            "MIT",
+            &format!(
+                "[[download]]\nname = \"tool\"\nversion = \"1.2\"\nlicense = \"GPL-3.0-only\"\n\
+                 url = \"https://example.org/a.whl\"\nsha256 = \"{0}\"\npath = \"a.whl\"\n\
+                 build-only = true\n",
+                "ef".repeat(32)
+            ),
+        );
+        ports.ports[0].recipe = tool;
+        let none = listed(&ctx, &ports, "page").unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(none.is_empty(), "{none:?}");
     }
 
     #[test]
