@@ -1,0 +1,38 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+Channel() gave ares_init_options the lookups and the resolv.conf path in
+buffers that nothing held: cffi frees the array that ffi.new() returns once
+its last reference goes, and a struct's char * field is not one, so the
+buffer was freed as soon as it was stored and could be taken by the next
+allocation before c-ares copied it. c-ares then read another object's bytes
+as its lookup order, found neither "f" nor "b" in them, and answered every
+getaddrinfo with ARES_ECONNREFUSED without looking anything up, as it did
+for "localhost" with lookups="f" on Dukovo. Each buffer is now held by a
+local name until ares_init_options returns.
+
+--- a/src/pycares/__init__.py
++++ b/src/pycares/__init__.py
+@@ -469,8 +469,11 @@
+             optmask = optmask |  _lib.ARES_OPT_EVENT_THREAD
+             options.evsys = _lib.ARES_EVSYS_DEFAULT
+ 
++        # A struct's char * does not keep the buffer it is given alive, so
++        # each one is held here until ares_init_options has copied it.
+         if lookups:
+-            options.lookups = _ffi.new('char[]', ascii_bytes(lookups))
++            lookups_buffer = _ffi.new('char[]', ascii_bytes(lookups))
++            options.lookups = lookups_buffer
+             optmask = optmask |  _lib.ARES_OPT_LOOKUPS
+ 
+         if domains:
+@@ -488,7 +491,8 @@
+ 
+         if resolvconf_path is not None:
+             optmask = optmask |  _lib.ARES_OPT_RESOLVCONF
+-            options.resolvconf_path = _ffi.new('char[]', ascii_bytes(resolvconf_path))
++            resolvconf_path_buffer = _ffi.new('char[]', ascii_bytes(resolvconf_path))
++            options.resolvconf_path = resolvconf_path_buffer
+ 
+         r = _lib.ares_init_options(channel, options, optmask)
+         if r != _lib.ARES_SUCCESS:

@@ -4,7 +4,8 @@
 # pycares, the asynchronous name resolver c-ares in Python: its cffi module
 # builds the c-ares of its sdist, which has no configuration for Radix, so
 # the build gives it one, and its event thread waits with poll, as Python on
-# Radix does.
+# Radix does. Channel() keeps the lookup order it is given alive until c-ares
+# has copied it (patch 0003).
 name = "pycares"
 version = "4.11.0"
 license = "MIT"

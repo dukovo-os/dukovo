@@ -56,6 +56,7 @@ mod actions;
 mod coverage;
 mod servers;
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -828,6 +829,11 @@ pub fn linux_kit(ctx: &Ctx) -> Result<PathBuf> {
             (pinned.kernel, Some(pinned.modules))
         }
     };
+    // Only the pinned kernel is known to be the one Ubuntu installs, so
+    // only its kit says what Linux it is, which dukovo.org's result files
+    // need (ADR 1001); a kit of another kernel serves the parity tests
+    // alone.
+    let pinned = modules.is_some();
     let initrd = bench::linux_init(ctx, &dir, Some(&posix), None, &kernel, modules.as_deref())?;
     add_servers(ctx, &dir, &initrd)?;
     // dukovo-lab takes the kit's files from beside its kit.toml.
@@ -836,7 +842,7 @@ pub fn linux_kit(ctx: &Ctx) -> Result<PathBuf> {
         format!("copying the Linux kernel {} to {}", kernel.display(), copy.display())
     })?;
     let initrd_name = initrd.file_name().map_or_default(|name| name.to_string_lossy());
-    std::fs::write(dir.join(KIT_FILE), kit_file("vmlinuz", &initrd_name))
+    std::fs::write(dir.join(KIT_FILE), kit_file("vmlinuz", &initrd_name, pinned))
         .context(|| format!("writing {}", dir.join(KIT_FILE).display()))?;
     Ok(dir)
 }
@@ -865,20 +871,40 @@ fn add_servers(ctx: &Ctx, dir: &Path, initrd: &Path) -> Result<()> {
 /// The kit's `kit.toml`, naming its kernel and initramfs, the files beside
 /// it, in the form dukovo-lab's `--linux` reads. Its command line ends with
 /// `linux-bench.clock=base`, which has linux-bench hold the CPUs at their
-/// base frequency, as Dukovo's `benchmark` profile does (ADR 0557). It is a
-/// word, not an argument after `--`: the lab appends `console=` to the end
-/// of the command line, which after `--` would reach init.
-fn kit_file(kernel: &str, initrd: &str) -> String {
-    format!(
+/// base frequency, as Dukovo's `benchmark` profile does (ADR 0557), and
+/// `linux-bench.scaling`, which has it run the open/close scaling
+/// benchmark too. They are words, not arguments after `--`: the lab
+/// appends `console=` to the end of the command line, which after `--`
+/// would reach init. The kit of the `pinned` kernel says in `[about]`
+/// which Linux it is, as a result file for dukovo.org names it.
+fn kit_file(kernel: &str, initrd: &str, pinned: bool) -> String {
+    let mut file = format!(
         "# The Linux that the lab's performance tests hold Dukovo to: `ob lab` makes\n\
          # this folder, and dukovo-lab boots it with --linux.\n\
          kernel = \"{kernel}\"\n\
          initrd = \"{initrd}\"\n\
-         cmdline = \"{} linux-bench.clock=base\"\n\
+         cmdline = \"{} linux-bench.clock=base linux-bench.scaling\"\n\
          done = \"{KIT_DONE}\"\n\
          time = \"{KIT_TIME}\"\n",
         bench::LINUX_CMDLINE
-    )
+    );
+    if pinned {
+        let _ = write!(
+            file,
+            "\n[about]\ndistribution = \"{}\"\nkernel = \"{}\"\npackages = [\n",
+            baseline::DISTRIBUTION,
+            baseline::RELEASE
+        );
+        for (name, sha256) in baseline::packages() {
+            let _ = writeln!(
+                file,
+                "    {{ name = \"{}\", sha256 = \"{sha256}\" }},",
+                baseline::deb_name(name)
+            );
+        }
+        file.push_str("]\n");
+    }
+    file
 }
 
 /// Makes the browser kit that the web console's tests drive pages with, and
@@ -1403,7 +1429,7 @@ mod tests {
 
     #[test]
     fn the_linux_kit_names_its_files_holds_the_clock_and_sends_linux_to_the_serial_port() {
-        let kit = kit_file("vmlinuz", "linux-bench.cpio");
+        let kit = kit_file("vmlinuz", "linux-bench.cpio", false);
         assert!(kit.contains("kernel = \"vmlinuz\"\n"), "{kit}");
         assert!(kit.contains("initrd = \"linux-bench.cpio\"\n"), "{kit}");
         // dukovo-lab reads Linux's numbers from the first serial port, and
@@ -1411,7 +1437,7 @@ mod tests {
         assert!(bench::LINUX_CMDLINE.contains("console=ttyS0"));
         assert!(
             kit.contains(&format!(
-                "cmdline = \"{} linux-bench.clock=base\"\n",
+                "cmdline = \"{} linux-bench.clock=base linux-bench.scaling\"\n",
                 bench::LINUX_CMDLINE
             )),
             "{kit}"
@@ -1420,6 +1446,24 @@ mod tests {
         // The servers' benchmarks run on the test's clock but are the kit's
         // time, which dukovo-lab adds to the test's.
         assert!(kit.contains("time = \"15m\"\n"), "{kit}");
+        // A kit of another kernel than the pinned one does not say which
+        // Linux it is.
+        assert!(!kit.contains("[about]"), "{kit}");
+    }
+
+    #[test]
+    fn the_pinned_kernels_kit_says_which_linux_it_is() {
+        let kit: toml::Table = toml::from_str(&kit_file("vmlinuz", "linux-bench.cpio", true))
+            .unwrap_or_else(|err| panic!("the kit file does not parse: {err}"));
+        let about = kit["about"].as_table().unwrap();
+        assert_eq!(about["distribution"].as_str(), Some(baseline::DISTRIBUTION));
+        assert_eq!(about["kernel"].as_str(), Some(baseline::RELEASE));
+        let packages = about["packages"].as_array().unwrap();
+        assert_eq!(packages.len(), baseline::packages().count());
+        for (package, (name, sha256)) in packages.iter().zip(baseline::packages()) {
+            assert_eq!(package["name"].as_str(), Some(baseline::deb_name(name).as_str()));
+            assert_eq!(package["sha256"].as_str(), Some(sha256));
+        }
     }
 
     #[test]

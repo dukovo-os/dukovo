@@ -12,9 +12,11 @@ holds what the page shows:
 - `rows.toml`: the rows the page shows, in its order and under its
   headings, and those it leaves out, each with the reason. Every row that
   `ob bench` measures on both systems is in one of the two lists.
-- `<release>/<machine>.json`: the result files of one release, one for
-  each machine, in the format below. The page shows the newest release
-  that has any, and every release's for the history.
+- `<release>/<label>.json`: the result files of one release, one for
+  each machine, named by the machine's public label in lowercase with
+  hyphens (`office-desktop.json`, `cloud-virtual-machine.json`), in the
+  format below. The page shows the newest release that has any, and
+  every release's for the history.
 
 ## How a result is measured
 
@@ -38,6 +40,11 @@ holds what the page shows:
   for each CPU on a machine with more than 8. The lab measures them on
   its machines; the virtual machine's file has none, as its 2 CPUs show
   nothing of what a machine with many cores does.
+- On a real machine, each run boots the machine's Linux and then Dukovo,
+  so the two take turns, and both hold the CPUs at their base clock. A
+  machine's file is made of every run of the measuring test with the
+  release's build: no run is chosen, and one whose test did not finish is
+  named with the rest. At least 5 runs must be kept.
 - The virtual machine's file comes from the Benchmarks workflow, run by
   hand on the release's commit with `public` set: it runs
   `ob bench --public` on the CI runner and uploads the file as the
@@ -52,12 +59,13 @@ row's `per` names in `rows.toml` (a MiB).
 | --- | --- |
 | `format` | `"dukovo-performance/1"` |
 | `measured` | The date the runs were measured, `YYYY-MM-DD`, in UTC |
-| `machine` | `label` (the class the page names it by, such as "Office desktop"), `class` (`vm`, `desktop`, `workstation`, `server`, `laptop`), `cpu` (the CPU's model name as the CPU reports it), `cpus` (the CPUs both systems ran on), `memory` (as "16 GiB") |
+| `machine` | `label` (the class the page names it by, such as "Office desktop"), `class` (`vm`, `desktop`, `workstation`, `server`, `laptop`), `cpu` (the CPU's model, as its maker names it), `cpus` (the CPUs the systems ran on: a virtual machine's, or those Linux's POSIX benchmarks found on a real machine; left out when unknown), `memory` (as "16 GiB") |
 | `dukovo` | `version` and `commit` measured |
 | `linux` | `distribution`, `kernel` (as `uname -r` gives it) and `packages`, each a `name` and `sha256` |
 | `method` | `runs` (how many runs are kept), `clock` (`"host"` when a virtual machine's host sets the CPUs' speed, `"base"` when both systems held the CPUs at their base frequency), `clock_tolerance` (0.02) |
 | `clock` | `dukovo_ns` and `linux_ns`: each kept run's `cpu_cycle`; `dukovo_end_ns` and `linux_end_ns`: its `cpu_cycle_end`; in run order |
-| `discarded` | Each run not kept: `run` (its number among every run measured) and `reason` |
+| `source` | Where the runs can be seen: `ci_run`, the address of the CI run, for a virtual machine's file; `run_ids`, every run the file was made from, kept or not, in order, for a real machine's. Left out when unknown |
+| `discarded` | Each run not kept: `run` (its number among every run measured, from 1) and `reason` |
 | `rows` | Each row both systems measured: `name` (its name on Dukovo's side), `linux_name` (Linux's operation, only where it differs), `dukovo_ns` and `linux_ns` (each kept run's time, in run order) |
 
 A machine's file never names the machine itself: no maker, model, host
