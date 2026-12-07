@@ -429,6 +429,8 @@ pub struct FakeState {
     pub links: Vec<SpaceLink>,
     /// What `places` says of its cards.
     pub places: Vec<SpacePlace>,
+    /// How many times `places` was asked.
+    pub places_asked: usize,
     /// The calls that changed it, as text.
     pub calls: Vec<String>,
     /// The settings and their text.
@@ -476,6 +478,7 @@ impl FakeSpace {
             state: std::sync::Mutex::new(FakeState {
                 links: vec![lo, eth0],
                 places: vec![SpacePlace { index: 2, ..SpacePlace::default() }],
+                places_asked: 0,
                 calls: Vec::new(),
                 settings: settings
                     .iter()
@@ -532,7 +535,9 @@ impl Space for FakeSpace {
     }
 
     fn places(&self) -> Result<Vec<SpacePlace>, i32> {
-        Ok(self.state.lock().unwrap().places.clone())
+        let mut state = self.state.lock().unwrap();
+        state.places_asked += 1;
+        Ok(state.places.clone())
     }
 
     fn set_link(&self, index: u32, up: bool) -> Result<(), i32> {

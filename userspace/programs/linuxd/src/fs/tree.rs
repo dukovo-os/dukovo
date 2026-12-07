@@ -38,7 +38,6 @@ use super::system::{self, Population};
 use super::task::{self, Task};
 use super::text::{decimal, number};
 use crate::netlink::Netlinks;
-use crate::netlink::machine::Link;
 use crate::netlink::space::{Space, loopback_stats, space_links};
 
 /// What a failed call answers: an errno.
@@ -263,10 +262,21 @@ impl<K: Kernel> Tree<K> {
     /// The network interfaces the process `asker` sees, by their numbers
     /// and names, in the order of their numbers: its network space's
     /// links, or for a process in the machine's network, the kernel's.
+    /// Every name under `/sys/class/net` is looked up through this, so a
+    /// space's answer comes from its `links` alone.
     fn interfaces(&self, asker: u64) -> Result<Vec<(u32, String)>, Errno> {
-        if let Some(links) = self.space_links(asker)? {
-            return Ok(links.into_iter().map(|link| (link.index, link.name)).collect());
-        }
+        let Some(space) = self.space_of(asker)? else {
+            return self.machine_interfaces();
+        };
+        let mut found: Vec<(u32, String)> =
+            space.links()?.into_iter().map(|link| (link.index, link.name)).collect();
+        found.sort_by_key(|&(index, _)| index);
+        Ok(found)
+    }
+
+    /// The machine's network interfaces, as the kernel numbers and names
+    /// them, in the order of their numbers.
+    fn machine_interfaces(&self) -> Result<Vec<(u32, String)>, Errno> {
         let mut found = Vec::new();
         for name in self.names("/kernel/class/net")? {
             let text = self.read(&format!("/kernel/class/net/{name}/ifindex"))?;
@@ -279,20 +289,6 @@ impl<K: Kernel> Tree<K> {
         Ok(found)
     }
 
-    /// The links of the network space the process `asker` is in, as
-    /// netlink lists them, by the numbers of the links; none for a process
-    /// in the machine's network.
-    fn space_links(&self, asker: u64) -> Result<Option<Vec<Link>>, Errno> {
-        let Some(space) = self.space_of(asker)? else {
-            return Ok(None);
-        };
-        let dev = self.read(&format!("/processes/{asker}/net/dev")).unwrap_or_default();
-        let listed = space_links(&*space, loopback_stats(&String::from_utf8_lossy(&dev)));
-        let mut links: Vec<Link> = listed.into_iter().map(|(_, link)| link).collect();
-        links.sort_by_key(|link| link.index);
-        Ok(Some(links))
-    }
-
     /// The name of the interface numbered `index`, among those the
     /// process `asker` sees.
     fn interface_name(&self, index: u32, asker: u64) -> Result<String, Errno> {
@@ -303,25 +299,32 @@ impl<K: Kernel> Tree<K> {
     }
 
     /// The text of file `entry` of the interface numbered `index`, for the
-    /// process `asker`: made from the link of its network space, or read
-    /// from the kernel's folder of the interface.
+    /// process `asker`: made from the link of its network space as netlink
+    /// lists it, with `lo`'s counters from the `net/dev` of the asker, or
+    /// read from the kernel's folder of the machine's interface.
     fn interface_file(
         &self,
         index: u32,
         entry: InterfaceEntry,
         asker: u64,
     ) -> Result<Vec<u8>, Errno> {
-        if let Some(links) = self.space_links(asker)? {
-            let link = links.iter().find(|link| link.index == index).ok_or(libc::ENOENT)?;
-            return interface::text(entry, link).map(String::into_bytes).ok_or(libc::EISDIR);
-        }
-        let name = self.interface_name(index, asker)?;
-        let file = if entry.in_statistics() {
-            format!("statistics/{}", entry.name())
-        } else {
-            entry.name().to_string()
+        let Some(space) = self.space_of(asker)? else {
+            let (_, name) = self
+                .machine_interfaces()?
+                .into_iter()
+                .find(|(number, _)| *number == index)
+                .ok_or(libc::ENOENT)?;
+            let file = if entry.in_statistics() {
+                format!("statistics/{}", entry.name())
+            } else {
+                entry.name().to_string()
+            };
+            return self.read(&format!("/kernel/class/net/{name}/{file}"));
         };
-        self.read(&format!("/kernel/class/net/{name}/{file}"))
+        let dev = self.read(&format!("/processes/{asker}/net/dev"))?;
+        let links = space_links(&*space, loopback_stats(&String::from_utf8_lossy(&dev)));
+        let (_, link) = links.iter().find(|(_, link)| link.index == index).ok_or(libc::ENOENT)?;
+        interface::text(entry, link).map(String::into_bytes).ok_or(libc::EISDIR)
     }
 
     /// The processor linuxd runs on.
@@ -385,10 +388,10 @@ impl<K: Kernel> Tree<K> {
         if !self.shown(node) {
             return Err(libc::ENOENT);
         }
-        let (machine_asker, asker) = (asker, self.reader(asker));
+        let reader = self.reader(asker);
         let kind = node.kind();
         let (user, group, size) = match node {
-            Node::Fixed(fixed) => (0, 0, fixed_size(fixed, asker)),
+            Node::Fixed(fixed) => (0, 0, fixed_size(fixed, reader)),
             Node::Process { pid, entry } => {
                 let process = self.process(pid)?;
                 let size = process_link_size(&process, entry, kind);
@@ -414,7 +417,7 @@ impl<K: Kernel> Tree<K> {
                 (0, 0, 0)
             }
             Node::Interface { index, .. } => {
-                self.interface_name(index, machine_asker)?;
+                self.interface_name(index, asker)?;
                 (0, 0, 0)
             }
             Node::Socket(id) => {
@@ -1552,6 +1555,28 @@ mod tests {
         // A reader in the machine's network sees the machine's.
         assert_eq!(names(&tree.children(class, 4300).unwrap()), ["lo", "net0"]);
         assert_eq!(names(&tree.children(class, 0).unwrap()), ["lo", "net0"]);
+    }
+
+    #[test]
+    fn a_name_in_a_space_is_looked_up_from_its_links_alone() {
+        // Every lookup and listing under /sys/class/net asks for the names;
+        // the places and `net/dev` are asked only when a file is read.
+        let space = Arc::new(FakeSpace::new(true));
+        let shared: Arc<dyn Space> = space.clone();
+        let tree = Tree::new(
+            machine().with("/processes/4242/net/dev", SPACE_DEV).with_space(4242, shared),
+            Arc::new(Netlinks::new(Box::new(NoFiles))),
+            None,
+            (1000, 100),
+        );
+        let class = Node::Fixed(Fixed::SysClassNet);
+        assert_eq!(names(&tree.children(class, 4242).unwrap()), ["lo", "eth0"]);
+        let eth0 = tree.lookup(class, "eth0", 4242).unwrap();
+        let statistics = tree.lookup(eth0.node, "statistics", 4242).unwrap();
+        let received = tree.lookup(statistics.node, "rx_bytes", 4242).unwrap();
+        assert_eq!(space.state.lock().unwrap().places_asked, 0);
+        assert_eq!(tree.open(received.node, 4242), Ok(b"0\n".to_vec()));
+        assert_eq!(space.state.lock().unwrap().places_asked, 1);
     }
 
     #[test]

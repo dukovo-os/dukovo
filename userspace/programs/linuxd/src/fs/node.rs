@@ -900,13 +900,16 @@ impl Node {
     }
 
     /// How long the kernel may keep what it is told of the node: not at
-    /// all for `self`, `thread-self`, the interfaces and what is under a
-    /// process's directory, where the answer changes with who asks or
-    /// when, and a second for the rest.
+    /// all for `self`, `thread-self` and what is under a process's
+    /// directory, where the answer changes with who asks or when, and a
+    /// second for the rest. The interfaces under `/sys/class/net` differ
+    /// between readers in different network spaces, but the kernel keeps
+    /// no names and asks for each one again, and an interface's
+    /// attributes are the same for every reader, so a second holds for
+    /// them too.
     pub fn timeout(self) -> Duration {
         match self {
-            Node::Fixed(Fixed::ProcSelf | Fixed::ProcThreadSelf | Fixed::SysClassNet)
-            | Node::Interface { .. }
+            Node::Fixed(Fixed::ProcSelf | Fixed::ProcThreadSelf)
             | Node::Process { .. }
             | Node::Descriptor { .. }
             | Node::Thread { .. } => Duration::ZERO,
@@ -1145,9 +1148,6 @@ mod tests {
         assert_eq!(Node::thread(3, 3, Entry::Stat).unwrap().timeout(), Duration::ZERO);
         assert_eq!(Node::Fixed(Fixed::ProcMeminfo).timeout(), Duration::from_secs(1));
         assert_eq!(Node::Fixed(Fixed::Proc).timeout(), Duration::from_secs(1));
-        // The interfaces a reader sees are those of its network space.
-        assert_eq!(Node::Fixed(Fixed::SysClassNet).timeout(), Duration::ZERO);
-        assert_eq!(Node::interface(2, InterfaceEntry::Mtu).unwrap().timeout(), Duration::ZERO);
         assert_eq!(Node::cpu(0, CpuEntry::Dir).unwrap().timeout(), Duration::from_secs(1));
     }
 }
