@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0920. CI names its ports cache by the ports' stamps, and a phase branch's pushes keep it
 
-- Status: Accepted
+- Status: Accepted; every `./ob ports` step allows 120 minutes, since [0933](0933-a-build-of-every-port-is-given-120-minutes.md)
 - Date: 2026-12-01
 
 ## Context

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0480. Every 16550 is a terminal with Linux's name, and serial-log chooses the log's ports
 
-- Status: Accepted
+- Status: Accepted; from the start of a shutdown the log goes out on a port a program has open too, since [0932](0932-a-shutdown-s-log-goes-out-on-every-serial-console-and-its-last-lines-leave-the-ports-before-the-machine-ends.md)
 - Date: 2026-11-13
 
 ## Context

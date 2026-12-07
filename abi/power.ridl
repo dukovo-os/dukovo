@@ -14,12 +14,15 @@
 //! and the host of a virtual machine asking it to restart (Phase 14,
 //! ADR 0424) the same as reboot(8).
 //! Spark starts the watchdog and pets it while it runs, so that a Spark
-//! that stops responding, or a kernel, restarts the machine.
+//! that stops responding, or a kernel, restarts the machine. Spark says
+//! when a shutdown begins, before it stops the first service, so that
+//! the kernel log goes out on every serial console from then on (Phase
+//! 18, ADR 0932).
 
 module power;
 
 /// The machine's power. Every method needs the control right.
-interface power = 0x000e version 4 {
+interface power = 0x000e version 5 {
     kind = power;
     /// Turns the machine off: ACPI's S5 state on a PC. Fails with
     /// not_supported, after syncing, if the firmware gives no way to.
@@ -67,5 +70,15 @@ interface power = 0x000e version 4 {
     /// does. A later call replaces the notification. Needs the send right
     /// on the notification.
     method notify_restart = 8 (notification: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
+    /// Says that an ordered shutdown has begun, which ends in one of the
+    /// first three methods: from now on the kernel log goes out on every
+    /// serial port that carries it, also one a program has open as a
+    /// terminal, as Linux's serial consoles show a shutdown. A console
+    /// with a sign-in on it then shows the services stopping and the
+    /// machine ending, where the log otherwise stays off the port until
+    /// the sign-in lets go of it. It cannot be undone. (Since version 5,
+    /// ADR 0932.)
+    method begin_shutdown = 9 () -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
 }

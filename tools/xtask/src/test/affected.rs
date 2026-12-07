@@ -147,7 +147,7 @@ const BENCH: &[&str] = &[
     "tools/xtask/src/lab_net/",
 ];
 
-/// The broad sample a change to the [`CORE`] runs, about 14 minutes on
+/// The broad sample a change to the [`CORE`] runs, about 18 minutes on
 /// CI: each way of booting, the kernel's self-tests, Spark and the
 /// services, the console, the C library's and the commands' suite, a
 /// filesystem of each kind, the network, accounts, USB, sign-in over SSH
@@ -387,8 +387,8 @@ pub fn changed_files(ctx: &Ctx, commit: &str) -> Result<Vec<String>> {
 const SHARE_SECONDS: u32 = 600;
 
 /// The most machines CI splits the boot tests between, as for all of them.
-/// On twenty, all of them, some 660 minutes by test/times.txt, leave each
-/// shard about 33 minutes of tests, within the 45 its tests may take once
+/// On twenty, all of them, some 515 minutes by test/times.txt, leave each
+/// shard about 26 minutes of tests, within the 45 its tests may take once
 /// the system is built (ADR 0929).
 pub const MOST_PARTS: usize = 20;
 

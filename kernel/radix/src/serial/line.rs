@@ -9,12 +9,14 @@
 //!
 //! - As a program opens the terminal, the port drops what was typed
 //!   before, as Linux's 8250 driver does, and its receive interrupt comes
-//!   on; the kernel log stays off the line, which the program draws on.
-//!   What the log wrote before the opening that a log port has not sent
-//!   yet still goes out first, all the ring holds of it, and the
-//!   program's output waits for it, as does a drain (`tcdrain`) of the
-//!   program's (ADR 0909). Once the last program closes it, the interrupt
-//!   goes off and the log comes back, from its newest line.
+//!   on; the kernel log stays off the line, which the program draws on,
+//!   until a shutdown begins (ADR 0932). What the log wrote before the
+//!   opening that a log port has not sent yet still goes out first, all
+//!   the ring holds of it, and the program's output waits for it, as
+//!   does a drain (`tcdrain`) of the program's (ADR 0909). Once the last
+//!   program closes it, the interrupt goes off and the log comes back,
+//!   from its newest line; in a shutdown, where it has the log already,
+//!   it goes on from where it is.
 //! - The speed and the character format follow the terminal's settings,
 //!   through the 16550's divisor and line control register
 //!   (`radix_uart::line_registers`).

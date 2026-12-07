@@ -120,7 +120,8 @@ _target/userspace/_).
 	*record*
 		Write down in _target/build-cache.toml_ the commit the build
 		in _target/_ is of, and when it was recorded. Refuses a work
-		tree whose tracked files differ from that commit.
+		tree whose tracked files differ from that commit, and shows
+		how they differ.
 
 	*adopt*
 		Take up the build that CI restored: fetch its commit from
@@ -1717,7 +1718,7 @@ _target/userspace/_).
 		_tools/xtask/src/test/cases/_ adds that test; a path that tests
 		name in _tools/xtask/src/test/covers.txt_ adds them; any other
 		path, and one the kernel, the C library, Spark, the harness or
-		CI holds, adds a broad sample of about 14 minutes. When any test
+		CI holds, adds a broad sample of about 18 minutes. When any test
 		runs, the smoke tests and every test _covers.txt_ does not name
 		run too. It prints each changed file and what it adds. It needs
 		*boot*, and goes with *--shard* and *--list*, which then name

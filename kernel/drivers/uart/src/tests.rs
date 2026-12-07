@@ -4,8 +4,9 @@
 //! Identification against the IDs of real and emulated functions, and
 //! the port, console and output ring against simulated 16550s: one that
 //! sends at once, one whose transmitter empties only when the test says,
-//! as a slow line's or AMT's with no session open, one without FIFOs, and
-//! one that is gone and reads all ones.
+//! as a slow line's or AMT's with no session open, one whose last bytes
+//! leave a status read after its FIFO empties, one without FIFOs, and one
+//! that is gone and reads all ones.
 
 use std::collections::VecDeque;
 use std::string::String;
@@ -23,6 +24,10 @@ enum Tx {
     Fast,
     /// It empties only when [`Fake::drain`] says so.
     Held,
+    /// Each status read moves its FIFO into the shift register and sends
+    /// what the shift register held, as a real 16550's last byte leaves a
+    /// character's time after its FIFO is empty.
+    Shifting,
 }
 
 #[derive(Debug)]
@@ -40,8 +45,10 @@ struct State {
     modem: u8,
     /// Bytes sent, in order.
     sent: Vec<u8>,
-    /// Bytes in the transmitter since it last emptied.
+    /// Bytes in the transmitter's FIFO since it last emptied.
     queued: usize,
+    /// Bytes in its shift register, under [`Tx::Shifting`].
+    shifting: usize,
     /// The most ever queued at once.
     most_queued: usize,
     /// Bytes waiting to be read.
@@ -77,6 +84,7 @@ impl Fake {
                 modem: 0,
                 sent: Vec::new(),
                 queued: 0,
+                shifting: 0,
                 most_queued: 0,
                 received: VecDeque::new(),
                 status_reads: 0,
@@ -133,14 +141,20 @@ impl IoPorts for Fake {
             4 => s.modem,
             5 => {
                 s.status_reads += 1;
-                let empty = match s.tx {
+                let (empty, sent_all) = match s.tx {
                     Tx::Fast => {
                         s.queued = 0;
-                        true
+                        (true, true)
                     }
-                    Tx::Held => s.queued == 0,
+                    Tx::Held => (s.queued == 0, s.queued == 0),
+                    Tx::Shifting => {
+                        s.shifting = std::mem::take(&mut s.queued);
+                        (true, s.shifting == 0)
+                    }
                 };
-                (u8::from(empty) << 5) | (u8::from(empty) << 6) | u8::from(!s.received.is_empty())
+                (u8::from(empty) << 5)
+                    | (u8::from(sent_all) << 6)
+                    | u8::from(!s.received.is_empty())
             }
             7 => s.scratch,
             _ => 0,
@@ -587,6 +601,35 @@ fn sending_at_once_stalls_a_busy_port_when_the_clock_stands_still() {
 }
 
 #[test]
+fn sending_at_once_ends_once_the_last_byte_has_left_each_port() {
+    let port = Fake::new(Tx::Shifting);
+    let mut console: Console<Fake, 1> = console(&[&port]);
+    let mut output: Output<64> = Output::new();
+    output.push("Power: restarting\n");
+    assert!(console.send_now(&mut output, &mut ticking(), u64::MAX));
+    assert_eq!(port.sent(), "Power: restarting\r\n");
+    // Nothing is left in the port for a reset to drop.
+    let state = port.state.lock().unwrap();
+    assert_eq!((state.queued, state.shifting), (0, 0));
+    drop(state);
+    // The thread hands bytes over and goes on, as it comes back.
+    output.push("more\n");
+    assert!(console.send_some(&mut output, 0));
+    assert_eq!(port.state.lock().unwrap().queued, "more\r\n".len());
+}
+
+#[test]
+fn a_port_whose_last_bytes_never_leave_is_stalled_by_a_send_at_once() {
+    let stuck = Fake::new(Tx::Held);
+    let mut console: Console<Fake, 1> = console(&[&stuck]);
+    let mut output: Output<64> = Output::new();
+    output.push("ok\n");
+    assert!(console.send_now(&mut output, &mut ticking(), u64::MAX));
+    assert_eq!(stuck.sent(), "ok\r\n");
+    assert!(console.is_stalled(0));
+}
+
+#[test]
 fn a_port_found_late_gets_what_the_ring_still_holds() {
     let first = Fake::new(Tx::Fast);
     let mut console: Console<Fake, 2> = console(&[&first]);
@@ -791,6 +834,91 @@ fn a_panic_report_reaches_every_log_port_open_or_not() {
     assert_eq!(terminal.sent(), "PANIC: report\r\n");
     // The one that was behind skips to the report too.
     assert_eq!(behind.sent(), "old log\r\nold logPANIC: report\r\n");
+}
+
+#[test]
+fn an_open_port_gets_the_log_from_the_start_of_a_shutdown_and_not_what_it_was_spared() {
+    let (terminal, other) = (Fake::new(Tx::Held), Fake::new(Tx::Fast));
+    let mut console: Console<Fake, 2> = console(&[&terminal, &other]);
+    let mut output: Output<256> = Output::new();
+    output.push("Boot complete.\n");
+    terminal.drain();
+    console.send_some(&mut output, 0);
+    console.set_open(0, true, &mut output);
+    output.push("spared\n");
+    terminal.drain();
+    assert!(console.send_some(&mut output, 1));
+    console.log_to_open_ports(&mut output);
+    let shutdown = "spark: shutting down to restart: stopping 39 services\n";
+    output.push(shutdown);
+    terminal.drain();
+    assert!(!console.send_some(&mut output, 2));
+    // serial-console ends with the line half sent: the port keeps its
+    // place, as it is sent the log already.
+    console.set_open(0, false, &mut output);
+    output.push("spark: every service has stopped\n");
+    for round in 3..10 {
+        terminal.drain();
+        console.send_some(&mut output, round * 1_000_000);
+    }
+    let after = format!("{shutdown}spark: every service has stopped\n").replace('\n', "\r\n");
+    assert_eq!(terminal.sent(), format!("Boot complete.\r\n{after}"));
+    assert_eq!(other.sent(), format!("Boot complete.\r\nspared\r\n{after}"));
+}
+
+#[test]
+fn a_port_still_owing_its_backlog_at_a_shutdown_goes_on_from_where_it_is() {
+    let terminal = Fake::new(Tx::Held);
+    let mut console: Console<Fake, 1> = console(&[&terminal]);
+    let mut output: Output<256> = Output::new();
+    output.push("0123456789abcdef Boot complete.\n");
+    console.send_some(&mut output, 0);
+    console.set_open(0, true, &mut output);
+    assert!(console.owes_log(0));
+    output.push("spared\n");
+    console.log_to_open_ports(&mut output);
+    output.push("shutting down\n");
+    for round in 1..10 {
+        terminal.drain();
+        console.send_some(&mut output, round * 1_000_000);
+    }
+    // Nothing is lost or sent twice: the backlog, then the rest in order.
+    assert_eq!(terminal.sent(), "0123456789abcdef Boot complete.\r\nspared\r\nshutting down\r\n");
+}
+
+#[test]
+fn a_second_word_of_the_shutdown_loses_nothing_logged_since_the_first() {
+    let terminal = Fake::new(Tx::Held);
+    let mut console: Console<Fake, 1> = console(&[&terminal]);
+    let mut output: Output<256> = Output::new();
+    console.set_open(0, true, &mut output);
+    console.log_to_open_ports(&mut output);
+    output.push("the machine overheated\n");
+    // Spark says it too, as its ordered shutdown begins.
+    console.log_to_open_ports(&mut output);
+    output.push("shutting down\n");
+    for round in 1..10 {
+        terminal.drain();
+        console.send_some(&mut output, round * 1_000_000);
+    }
+    assert_eq!(terminal.sent(), "the machine overheated\r\nshutting down\r\n");
+}
+
+#[test]
+fn kdb_keeps_an_open_port_s_place_once_it_gets_the_log() {
+    let terminal = Fake::new(Tx::Held);
+    let mut console: Console<Fake, 1> = console(&[&terminal]);
+    let mut output: Output<256> = Output::new();
+    console.set_open(0, true, &mut output);
+    console.log_to_open_ports(&mut output);
+    output.push("0123456789abcdef shutting down\n");
+    console.send_some(&mut output, 0);
+    let start = output.end();
+    output.push("kdb> ");
+    console.skip_open_to(start);
+    terminal.set_tx(Tx::Fast);
+    assert!(console.send_now(&mut output, &mut ticking(), u64::MAX));
+    assert_eq!(terminal.sent(), "0123456789abcdef shutting down\r\nkdb> ");
 }
 
 #[test]

@@ -43,6 +43,12 @@
 //!   0909): COM1 sends the log as it is written, but the other ports from
 //!   [`OUTPUT`], at their own pace, which a server's many CPUs can outrun
 //!   at boot.
+//! - Once Spark begins a shutdown ([`log_to_open_lines`], ADR 0932), the
+//!   log goes out on the open ports too, COM1 among them, so that a serial
+//!   console with a sign-in on it, such as a server's BMC's, shows the
+//!   shutdown, Spark's "shutting down" line first; [`flush`] then sends
+//!   the last lines before the machine ends, until they have left each
+//!   port.
 //! - `kdb` and the panic path, which cannot wait for the thread, send at
 //!   once ([`write`], [`flush`]) through `crate::debug_console`, which
 //!   also reads what is typed on a log port ([`read`]).
@@ -559,10 +565,24 @@ pub fn read() -> Option<u8> {
     CONSOLE.lock_irq().read()
 }
 
+/// Sends the kernel log from now on to the log lines a program has open
+/// as terminals too, COM1's among them, for good: an ordered shutdown has
+/// begun (radix-power(2)'s `begin_shutdown`, ADR 0932), and a serial
+/// console shows it to its end, as Linux's do, where the log would
+/// otherwise stay off it until the sign-in there lets go.
+pub fn log_to_open_lines() {
+    Arch::serial_line_log_always();
+    if !present() {
+        return;
+    }
+    CONSOLE.lock_irq().log_to_open_ports(&mut Waiting);
+    wake(0);
+}
+
 /// Sends the panic report, the newest bytes of the log, to every log
-/// port, for up to 2 s: at a panic, and as the machine powers off or
-/// restarts. Panic mode takes the locks from the stopped CPUs that may
-/// hold them.
+/// port, for up to 2 s, until its last byte has left the port: at a
+/// panic, and as the machine powers off, restarts or halts. Panic mode
+/// takes the locks from the stopped CPUs that may hold them.
 pub fn flush() {
     if !present() {
         return;

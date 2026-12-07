@@ -539,9 +539,9 @@ jobs:
     needs: [scope, ports]
     if: needs.scope.outputs.wheels == 'true' && needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # The ports' fallback (75 minutes, below) and the wheels' own build, of
+    # The ports' fallback (120 minutes, below) and the wheels' own build, of
     # which gRPC's core and NumPy are the longest (about 30 minutes each).
-    timeout-minutes: 180
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v4
 
@@ -591,7 +591,7 @@ jobs:
 
       - name: ./ob ports
         if: steps.ports.outputs.cache-hit != 'true'
-        timeout-minutes: 75
+        timeout-minutes: 120
         run: ./ob ports
 
       - name: ./ob wheels
@@ -772,7 +772,7 @@ jobs:
       # takes, which must not count against the shard's timeout.
       - name: ./ob ports
         if: steps.ports.outputs.cache-hit != 'true'
-        timeout-minutes: 75
+        timeout-minutes: 120
         run: ./ob ports
 
       # The system the tests boot, built before them so that the build,
@@ -781,6 +781,7 @@ jobs:
       # then find it done. Main's first shard saves it, made from
       # nothing, for pull requests to start from (ADR 0928).
       - name: ./ob build --release
+        id: build
         timeout-minutes: 30
         run: ./ob build --release
 
@@ -792,8 +793,10 @@ jobs:
           save: true
 
       - name: ./ob test boot --shard ${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }}
+        # A save that fails fails the job, but the shard's tests still run.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # A shard's tests take at most a twentieth of all the boot tests
-        # by times.txt (MOST_PARTS in test/affected.rs), some 33 minutes,
+        # by times.txt (MOST_PARTS in test/affected.rs), some 26 minutes,
         # which leaves room for a failed test to run once more (--retry,
         # ADR 0560). One that hangs fails here, with its logs, instead of
         # running until the job's six hours.
