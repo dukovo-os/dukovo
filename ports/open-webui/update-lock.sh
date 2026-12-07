@@ -13,8 +13,10 @@
 set -eu
 
 port=$(cd "$(dirname "$0")" && pwd)
+# The value of the key $1 of the recipe's [source] table, whatever the order
+# of the tables.
 field() {
-	sed -n "s/^$1 = \"\(.*\)\"\$/\1/p" "$port/recipe.toml" | head -n 1
+	sed -n "/^\[source\]\$/,/^\[/s/^$1 = \"\(.*\)\"\$/\1/p" "$port/recipe.toml" | head -n 1
 }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
