@@ -7,7 +7,7 @@
 //! that a list is checked against.
 //!
 //! The machine's CPUs are the online ones of `/processes/stat`; its
-//! nodes are the `nodeN_total_kib` lines of `/processes/meminfo`, or node
+//! nodes are the `nodeN_total` lines of `/processes/meminfo`, or node
 //! 0 alone where that file has none. When a list is refused for naming a
 //! CPU or node the machine lacks, the message is Docker's, which Podman
 //! and Compose users know.
@@ -220,9 +220,9 @@ impl Machine {
     }
 }
 
-/// The node of a `nodeN_total_kib` key of `meminfo`.
+/// The node of a `nodeN_total` key of `meminfo`.
 fn node_of(key: &str) -> Option<u32> {
-    key.strip_prefix("node")?.strip_suffix("_total_kib")?.parse().ok()
+    key.strip_prefix("node")?.strip_suffix("_total")?.parse().ok()
 }
 
 #[cfg(test)]
@@ -303,8 +303,8 @@ mod tests {
                      idle_ns=3 switches=4\ncpu2: user_ns=1 system_ns=2 idle_ns=3 switches=4\n\
                      cpu3: user_ns=1 system_ns=2 idle_ns=3 switches=4\ncpus: 4\n";
         let meminfo =
-            b"total: 2097152 KiB\nfree: 1000 KiB\nnode0_free_kib: 5\nnode0_total_kib: 1048576\n\
-                        node1_free_kib: 6\nnode1_total_kib: 1048576\n";
+            b"total: 2097152 KiB\nfree: 1000 KiB\nnode0_total: 1048576 KiB\nnode0_free: 5 KiB\n\
+                        node1_total: 1048576 KiB\nnode1_free: 6 KiB\n";
         Machine::from_files(stat, meminfo)
     }
 
