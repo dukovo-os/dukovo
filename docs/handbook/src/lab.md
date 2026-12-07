@@ -429,6 +429,30 @@ differ by more than 3% it reports an error and not a comparison of the
 rows. A step's note ends with every `BENCH` line Dukovo printed, so the
 run's bundle keeps the three clock rows.
 
+### dukovo.org's numbers
+
+dukovo.org's performance page shows a real machine's numbers from
+`performance/public` (ADR 1001). Its `measure` steps run the POSIX
+benchmarks, every row and then the scaling rows with a worker for each
+CPU, and keep what each system printed without holding a row to the
+other's; the kit's `linux-bench.scaling` has the twin run the scaling
+rows too. A machine's result file is made of several runs of the test
+with the release's build, each a twin boot and then a fresh Dukovo boot:
+
+```
+./ob lab run performance/public --machine optiplex-1 --no-rerun   # five times or more
+dukovo-lab perf export --machine optiplex-1 --build "<version> <commit>" --out 1.0.0-alpha.2/office-desktop.json
+```
+
+The export takes every run of the test on the machine with that build, so
+none is chosen, and throws away only a run whose test did not pass or
+whose two systems ran at different clocks (`cpu_cycle` or
+`cpu_cycle_end` more than 2% apart), naming it in the file. It needs the
+machine file's `[public]` table, the only name the page gives the
+machine, and the kit's `[about]`, which `./ob lab` writes for the pinned
+kernel. The file goes in `docs/performance/<release>/`; its format is
+`docs/performance/README.md`'s.
+
 ### Server rows
 
 `performance/nginx`, `php`, `valkey` and `postgresql` hold the servers of
