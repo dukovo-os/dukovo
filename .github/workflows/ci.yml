@@ -539,9 +539,9 @@ jobs:
     needs: [scope, ports]
     if: needs.scope.outputs.wheels == 'true' && needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # The ports' fallback (75 minutes, below) and the wheels' own build, of
+    # The ports' fallback (120 minutes, below) and the wheels' own build, of
     # which gRPC's core and NumPy are the longest (about 30 minutes each).
-    timeout-minutes: 180
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v4
 
@@ -591,7 +591,7 @@ jobs:
 
       - name: ./ob ports
         if: steps.ports.outputs.cache-hit != 'true'
-        timeout-minutes: 75
+        timeout-minutes: 120
         run: ./ob ports
 
       - name: ./ob wheels
@@ -772,7 +772,7 @@ jobs:
       # takes, which must not count against the shard's timeout.
       - name: ./ob ports
         if: steps.ports.outputs.cache-hit != 'true'
-        timeout-minutes: 75
+        timeout-minutes: 120
         run: ./ob ports
 
       # The system the tests boot, built before them so that the build,

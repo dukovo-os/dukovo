@@ -189,6 +189,8 @@ pub fn power_off() {
         warn!("ACPI: the firmware's preparation to power off failed: {err}");
     }
     info!("Power: powering off (ACPI S5, through uACPI)");
+    // The serial thread sends no more once the machine is off.
+    crate::serial::flush();
     let were = Arch::disable_interrupts();
     let result = radix_uacpi::sleep(SleepState::Off);
     Arch::restore_interrupts(were);

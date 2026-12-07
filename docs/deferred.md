@@ -525,6 +525,7 @@ machine asks for them.
 | `dlclose(3)` unloading an object: it keeps every object loaded, as before | ADR 0910 |
 | `dlopen(3)` of a malformed file failing in every case: the dynamic linker still stops the program at entry sizes, version tables and relocations of shapes no linker writes | ADR 0910 |
 | `$ORIGIN` of the main program as the file it names, not `AT_EXECFN` as given, so that a program started through a symbolic link finds the libraries beside its file: needs the kernel to give a program its own file | ADR 0910 |
+| The line the architecture's own power-off logs, tried when uACPI cannot power the machine off, reaching the serial ports besides COM1: the architecture's code has no reach to the serial thread's ports, so it is not flushed before the machine goes off | ADR 0932 |
 | Spark's pet of the hardware watchdog came more than 10 s late while nginx served the lab PC's load on the OptiPlex 7040: what holds Spark's loop up (nginx's access log copied into the system's log is the first suspect) | Lab, services/nginx on the OptiPlex, 2026-11-13 |
 | Transparent huge pages for anonymous memory | ADR 0121 |
 | Idle states for Intel processors whose firmware gives no `_CST`, or a poor one, from the kernel's own table of each model's states | ADR 0795 |

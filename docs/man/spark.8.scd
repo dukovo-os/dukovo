@@ -728,7 +728,11 @@ reason.
 
 # SHUTTING DOWN
 
-When a shutdown is due, Spark stops the services in groups by their
+When a shutdown is due, Spark first tells the kernel it has begun
+(*radix-power*(2)'s *begin_shutdown*), so that the kernel log goes out
+from then on on every serial console that carries it, also one where a
+sign-in from *serial-console*(8) holds the line, as a server's BMC
+console does. It then stops the services in groups by their
 stop rank, the highest first: a service's *order*, raised above the
 rank of each service it requires, wants or starts after, so that it
 stops before them. It sends each in the group SIGTERM, waits up to 5
