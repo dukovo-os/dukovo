@@ -4016,10 +4016,13 @@ fn build_for(ctx: &Ctx, profile: crate::config::Profile, cases: &[&Case]) -> Res
 
 /// Packs the catalog's bundles if one of `cases` installs them, and only
 /// then: packing builds a bundle's port again when what it packs from is
-/// gone, as it is after a restored cache.
+/// gone, as it is after a restored cache. The ports of Python applications
+/// are left out: they are built on the wheels, which no test builds, so a
+/// test that installs one takes the bundle `./ob ports` packed after `./ob
+/// wheels`, as CI's wheels job does for the boot tests (ADR 0934).
 fn pack_for(ctx: &Ctx, cases: &[&Case]) -> Result<()> {
     if cases.iter().any(|case| needs_packing(case)) {
-        crate::ports::build_and_pack(ctx, &[])?;
+        crate::ports::build_and_pack(ctx, &[], crate::ports::PythonApps::LeftOut)?;
     }
     Ok(())
 }

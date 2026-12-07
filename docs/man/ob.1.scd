@@ -132,7 +132,7 @@ _target/userspace/_).
 		If it fails, the build must not be used; CI then builds from
 		nothing.
 
-*ports* [*--rebuild* _name_]...
+*ports* [*--rebuild* _name_]... [*--no-python-apps*]
 	Build the ports in _ports/_, software from elsewhere built for Radix,
 	each after the ports it needs: the C library (mlibc) and the
 	C++ headers it is built with, Rust's standard library, the C.UTF-8
@@ -153,7 +153,8 @@ _target/userspace/_).
 	that no list names, as one an older *ob* made, *ob* cannot tell the
 	files, so it stops before building until *ob clean* has removed them.
 	After Rust's standard library is built, its *libc* crate is checked
-	against the C library (see *PORTS*). *build* runs this first.
+	against the C library (see *PORTS*). *build* runs this first,
+	without the ports of Python applications.
 	The ports of the catalog's bundles, ripgrep and bat, go into no
 	image: each is packed into a signed _out/bundles/ID-VERSION.dkv_
 	(see *PORTS*, ADR 0370), once ld.so would find every library that
@@ -164,9 +165,25 @@ _target/userspace/_).
 	lacks one, or whose run path names a folder outside it, is refused,
 	with the file and the library (ADR 0900).
 
+	A port whose recipe has *[python]* is the bundle of a Python
+	application, built on the wheels of *wheels*, which are built on
+	the other ports (see *PYTHON PACKAGES*, ADR 0934): on a new tree,
+	run *ports --no-python-apps*, then *wheels*, then *ports*. Without
+	the wheels, such a port fails, naming each project whose wheel is
+	not built. *ports* and *catalog sign* are the only commands that
+	build these ports: *build*, *test*, *image*, *lab* and the others
+	that build the ports on their way leave them out, and a boot test
+	that installs one takes the bundle *ports* packed last.
+
 	*--rebuild* _name_
 		Build this port even if nothing changed; repeat the option for
 		more.
+
+	*--no-python-apps*
+		Leave out the ports of Python applications, and every port that
+		needs one: nothing of theirs is fetched, built, packed or
+		removed. CI's Ports job builds the ports so, and its wheels job
+		builds the rest after the wheels.
 
 *ports outdated* [*--tsv*]
 	Ask each port's git repository for its tags and list, for each port,
@@ -189,13 +206,14 @@ _target/userspace/_).
 	cargo-audit --locked*). A vulnerability fails it; crates that are only
 	unmaintained or unsound are shown. CI runs it each day.
 
-*ports stamps*
+*ports stamps* [*--no-python-apps*]
 	Print each port's name and the stamp a build of it would have, a
 	port a line, without fetching or building anything. A stamp counts
 	what *ports* compares to decide whether to build a port again: its
 	directory, the toolchain, the system call headers and the stamps of
 	the ports it needs. CI names its cache of the built ports by them
-	(ADR 0920).
+	(ADR 0920). With *--no-python-apps*, only those of the ports that
+	*ports --no-python-apps* builds are printed.
 
 *crates*
 	Fetch each crate from crates.io that _kernel/patches/crates.toml_
@@ -2167,7 +2185,9 @@ _target/userspace/_).
 	*root* signs the next root from the keys in _catalog/keys/_, each
 	role signed for by any one of its keys, with every YubiKey plugged in
 	that holds a root key of the old root or the new one; it is good for
-	a year. *sign* packs the bundles as *ob ports* does, then lists what
+	a year. *sign* builds the ports, the wheels and then the ports of
+	Python applications, which are built on the wheels (ADR 0934), and
+	packs the bundles as *ob ports* does, then lists what
 	changes in targets, the bundles in _out/bundles/_, or those named,
 	and the paths
 	*--remove* takes out, asks, and signs the next targets with one touch
@@ -3465,7 +3485,8 @@ A port whose recipe has *[python]* (see *PORTS*) is the bundle of a Python
 application, and *ob* installs the packages it runs on into the bundle's
 _lib/python<line>/site-packages_ before the port's _build.sh_ runs (ADR
 0932). The wheels it uses are those of *ob wheels*, so run *wheels* after
-the python ports and before this port. *ob*
+the python ports and before this port: *ports --no-python-apps*, then
+*wheels*, then *ports* (ADR 0934). *ob*
 
 - reads the lock and keeps the lines whose environment markers hold on
   Radix: *sys_platform* is _radix_, *os_name* _posix_, *platform_machine*

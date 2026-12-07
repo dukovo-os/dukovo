@@ -48,7 +48,10 @@ jobs:
   # result under its own name; on a pull request too, for its next push.
   # The nightly run restores nothing and builds every port from scratch,
   # so that a port that builds only on top of an older build of itself is
-  # found.
+  # found. The ports of Python applications are left out of the stamps and
+  # the build alike: they are built on the wheels, which take ci.yml's
+  # wheels job some 40 minutes from nothing, so that job builds them after
+  # the wheels, and its cache holds them (ADR 0934).
   host:
     name: Ports
     runs-on: ubuntu-24.04
@@ -136,10 +139,10 @@ jobs:
       # A port that hangs fails here, not at the job's six hours; a build
       # of every port, after a change to the C library, takes about 50
       # minutes.
-      - name: ./ob ports
+      - name: ./ob ports --no-python-apps
         if: steps.cached.outputs.cache-hit != 'true'
         timeout-minutes: 75
-        run: ./ob ports
+        run: ./ob ports --no-python-apps
 
       # The cache is saved under the stamps worked out before the build,
       # so the stamps the build wrote must be those. They differ only if
@@ -173,7 +176,8 @@ jobs:
   # ci.yml's container job caches them, so that a pull request into the
   # phase branch that changes a port builds only that port there. ci.yml
   # runs its own container job, so this runs on a phase branch's pushes
-  # alone.
+  # alone. No wheels are built in the container, so the Python
+  # applications' ports are left out, as that job's builds leave them out.
   container:
     name: Ports in the build container
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/phase/')
@@ -204,10 +208,10 @@ jobs:
         if: steps.restore.outputs.cache-hit != 'true'
         run: echo "stamps=$(cat out/ports/*.stamp 2>/dev/null | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      - name: ./ob --container ports
+      - name: ./ob --container ports --no-python-apps
         if: steps.restore.outputs.cache-hit != 'true'
         timeout-minutes: 120
-        run: ./ob --container ports
+        run: ./ob --container ports --no-python-apps
 
       - name: See whether a port was built
         id: built
