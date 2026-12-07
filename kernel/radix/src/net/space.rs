@@ -1529,8 +1529,29 @@ const STACKS_MAX: usize = 1 + 2 * PLACES_MAX;
 /// port 53 alone for a name server's (ADR 0643).
 pub type Stacks = Flatten<array::IntoIter<Option<(InterfaceRef, Option<IpAddress>)>, STACKS_MAX>>;
 
-/// A space's places, copied.
-pub type PlacesList = Flatten<array::IntoIter<Option<Where>, PLACES_MAX>>;
+/// A space's places, each copied as the walk comes to it, in the order of
+/// their links' numbers. No walk holds more than one: a [`Where`] is
+/// large, and the listings that walk them (`/processes/net/*`, the
+/// space's `links` and `places`) would otherwise hold all of them at once
+/// in their frames (ADR 0058). A place that joins or leaves during a walk
+/// is listed or not, as in a Linux netlink dump.
+pub struct PlacesList<'a> {
+    space: &'a NetworkSpace,
+    /// The number of the last place's link given: 0 before the first.
+    after: u32,
+}
+
+impl Iterator for PlacesList<'_> {
+    type Item = Where;
+
+    fn next(&mut self) -> Option<Where> {
+        let places = self.space.places.lock();
+        let next = places.list.iter().filter(|place| place.index > self.after);
+        let place = next.min_by_key(|place| place.index)?;
+        self.after = place.index;
+        Some(place.copy())
+    }
+}
 
 impl NetworkSpace {
     /// Its id.
@@ -1569,13 +1590,8 @@ impl NetworkSpace {
     }
 
     /// A copy of each of its places, by the number of its link.
-    pub fn places(&self) -> PlacesList {
-        let mut found: [Option<Where>; PLACES_MAX] = Default::default();
-        let places = self.places.lock();
-        for (slot, place) in found.iter_mut().zip(&places.list) {
-            *slot = Some(place.copy());
-        }
-        found.into_iter().flatten()
+    pub fn places(&self) -> PlacesList<'_> {
+        PlacesList { space: self, after: 0 }
     }
 
     /// A copy of its first place, the one with the lowest number, if it
