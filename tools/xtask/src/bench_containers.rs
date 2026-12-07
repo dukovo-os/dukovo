@@ -384,7 +384,10 @@ static void pin(int cpu) {
 	sched_setaffinity(0, sizeof set, &set);
 }
 
-/* A byte through two pipes between two processes on CPUs 0 and 1. */
+/* A byte through two pipes between two processes on CPUs 0 and 1. Each
+ * closes the ends it does not use, so that the child reads the end of `up`
+ * once the parent closes its own, and the parent the end of `down` if the
+ * child ends first. */
 static int pipes(long rounds) {
 	int up[2], down[2];
 	char byte = 'x';
@@ -392,7 +395,12 @@ static int pipes(long rounds) {
 		return 1;
 	}
 	pid_t child = fork();
+	if (child < 0) {
+		return 1;
+	}
 	if (child == 0) {
+		close(up[1]);
+		close(down[0]);
 		pin(1);
 		while (read(up[0], &byte, 1) == 1) {
 			if (write(down[1], &byte, 1) != 1) {
@@ -401,6 +409,8 @@ static int pipes(long rounds) {
 		}
 		_exit(0);
 	}
+	close(up[0]);
+	close(down[1]);
 	pin(0);
 	struct timespec began, ended;
 	clock_gettime(CLOCK_MONOTONIC, &began);
@@ -587,6 +597,12 @@ fn tcp_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
         .ok()
         .filter(|said| said.status.success())
         .and_then(|said| exchange_ns(&String::from_utf8_lossy(&said.stdout)));
+    if pipes.is_none() {
+        eprintln!(
+            "    pingpong pipes failed or ran past {TCP_SECONDS} s on this machine, so no \
+             {SWITCH_LIMITED_ROW} on Linux."
+        );
+    }
     numbers.extend(pipes.map(|ns| Measurement {
         name: SWITCH_LIMITED_ROW.into(),
         ns,
@@ -1045,6 +1061,36 @@ fn print_config(spec: &serde_json::Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `pingpong pipes` ends, and says how long a round trip took, on the
+    /// machine the tests run on: the row's program once never ended, its
+    /// child holding the write end it read the end of.
+    #[test]
+    fn the_pipe_round_trips_end_and_are_timed() {
+        let dir = std::env::temp_dir().join(format!("ob-bench-pingpong-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("pingpong.c");
+        std::fs::write(&source, PINGPONG).unwrap();
+        let program = dir.join("pingpong");
+        let built = Command::new("cc")
+            .args(["-std=c11", "-O2"])
+            .arg(format!("-DSIZE={EXCHANGE_BYTES}"))
+            .arg("-o")
+            .arg(&program)
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(built.success());
+        let said = Command::new("timeout")
+            .arg("30")
+            .arg(&program)
+            .args(["pipes", "200"])
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(said.status.success(), "{said:?}");
+        assert!(exchange_ns(&String::from_utf8_lossy(&said.stdout)).is_some_and(|ns| ns > 0.0));
+    }
 
     #[test]
     fn the_container_runs_busybox_with_the_program_given_and_no_terminal() {
