@@ -37,7 +37,7 @@ mod rings;
 
 use radix_hw::{Dma, Mmio};
 pub use radix_nic::Interrupt;
-use radix_nic::{Error, Info, Link, Nic, usable_mac, wait_for};
+use radix_nic::{Error, Filtered, Info, Link, Nic, Receive, usable_mac, wait_for};
 
 use crate::chip::{Chip, needs};
 use crate::rings::Rings;
@@ -589,6 +589,20 @@ impl Nic for Card {
             self.stopped = true;
             halt(&self.regs, &self.chip);
         }
+    }
+
+    fn set_receive(&mut self, receive: Receive<'_>) -> Result<Filtered, Error> {
+        // The chip has one address register, so a card asked for more
+        // addresses than its own takes every frame, as it does for a
+        // bridge port.
+        let config = self.regs.read32(reg::RXCFG);
+        let (config, filtered) = match receive {
+            Receive::Own => (config & !rxcfg::ALL, Filtered::Exact),
+            Receive::Extra(_) => (config | rxcfg::ALL, Filtered::Promiscuous),
+            Receive::All => (config | rxcfg::ALL, Filtered::Exact),
+        };
+        self.regs.write32(reg::RXCFG, config);
+        Ok(filtered)
     }
 }
 

@@ -962,6 +962,7 @@ name = "radix-virtio"
 version = "1.0.0-alpha.1"
 dependencies = [
  "radix-hw",
+ "radix-nic",
 ]
 
 [[package]]
