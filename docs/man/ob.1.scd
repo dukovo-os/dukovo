@@ -1930,7 +1930,7 @@ _target/userspace/_).
 	*--lab-password* _file_
 		The lab's password, as *image --lab* takes it.
 
-*bench* [*--gate* [*--defer-close*]] [*--linux-kernel* _file_] [*--runs* _n_] [*--no-linux*] [*--instructions*] [*--shell*] [*--scaling*] [*--from* _file_] [*--summary* _file_] [*--debug* | *--release*] | *--affected* _commit_
+*bench* [*--gate* [*--defer-close*]] [*--public* _file_] [*--linux-kernel* _file_] [*--runs* _n_] [*--no-linux*] [*--instructions*] [*--shell*] [*--scaling*] [*--from* _file_] [*--summary* _file_] [*--debug* | *--release*] | *--affected* _commit_
 	Measure what system calls, IPC round trips, context switches, fresh
 	pages, TLB shootdowns, memory copies, files and POSIX calls cost on
 	Radix, next to Linux.
@@ -2063,17 +2063,30 @@ _target/userspace/_).
 	*--linux-kernel* _file_
 		The Linux kernel to boot instead of the baseline. Without it,
 		*ob* uses *OB_LINUX_KERNEL*, else the pinned baseline: one
-		release of Ubuntu's Azure kernel, the flavour CI's runners boot,
-		named in _tools/xtask/src/baseline.rs_. *ob* fetches its two
-		packages once into _.cache/linux-baseline_, checks their SHA-256
-		and unpacks them there with *dpkg-deb* and *depmod*, without
-		installing them, so that every machine and every run holds Radix
-		to the same Linux (ADR 0290).
+		release of the generic kernel that a default install of Ubuntu
+		26.04 LTS boots, named in _tools/xtask/src/baseline.rs_. *ob*
+		fetches its two packages once into _.cache/linux-baseline_,
+		checks their SHA-256 and unpacks them there with *dpkg-deb* and
+		*depmod*, without installing them, so that every machine and
+		every run holds Radix to the same Linux (ADRs 0290 and 1000).
 
 	*--runs* _n_
 		Measure Radix and the Linux virtual machine in turn _n_ times
 		instead of three, keeping each operation's fastest run. Without
 		KVM there is always one run.
+
+	*--public* _file_
+		Measure for dukovo.org's performance page and write the result
+		file to _file_, in the format of _docs/performance/README.md_.
+		Each run boots every machine but the containers' and is kept
+		whole, both sides of it, nine runs unless *--runs* says otherwise;
+		no run is measured again because a row is slower. A run whose two
+		sides took more than 2% apart for one CPU cycle ran at different
+		clocks, and is named in the file with the reason and replaced by
+		another, up to twice the runs in all, after which *bench* fails.
+		The report then shows the kept runs alone. It needs KVM and the
+		pinned Linux, so it takes no *--gate*, *--linux-kernel* or
+		*OB_LINUX_KERNEL* (ADR 1001).
 
 	*--no-linux*
 		Skip both Linux baselines.

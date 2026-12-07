@@ -263,6 +263,9 @@ fn python_wheels(vm: &mut Vm, case: &Case) -> Result<(), String> {
             INSTALL_SECONDS,
         )?;
     }
+    // A line or round whose wheels did not all hold is reported once every
+    // line has run, so that one run names each wheel that failed.
+    let mut failed = Vec::new();
     for (line, _) in LINES {
         // Each line runs by its own name, with the access of whoever runs
         // it: its first run asks.
@@ -303,8 +306,13 @@ fn python_wheels(vm: &mut Vm, case: &Case) -> Result<(), String> {
                 CHECKS_SECONDS,
             )?;
             answer_prompt(vm, "$", &format!("clear; grep -v '^ok-' /tmp/wheels-{line}-{set}"))?;
-            vm.expect_screen(&[&format!("wheels {line} passed")])?;
+            if let Err(err) = vm.expect_screen(&[&format!("wheels {line} passed")]) {
+                failed.push(format!("{line} round {set}: {err}"));
+            }
         }
+    }
+    if !failed.is_empty() {
+        return Err(failed.join("; "));
     }
     vm.press_power_button()?;
     vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;
