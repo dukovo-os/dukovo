@@ -5,8 +5,9 @@
 //! have, as Linux's network namespaces give it.
 //!
 //! A space has a stack of its own for its `lo` (127.0.0.1/8 and ::1, polled
-//! by whoever sends on it), tables of ports of its own, at most one place on
-//! a [`Segment`], the ports it published, and its settings. A segment is a
+//! by whoever sends on it), tables of ports of its own, up to
+//! [`PLACES_MAX`] places, each on a [`Segment`] of its own (ADR 0943), the
+//! ports it published, and its settings. A segment is a
 //! small network by name, a person's own: a stack on a loopback link that
 //! holds the gateway's addresses and takes the packets of every address as
 //! its own, so that its members, up to [`MEMBERS_MAX`] of them, reach one
@@ -22,6 +23,16 @@
 //! machine's tables taken through the authority the space was made with: the
 //! space keeps the rights and ports of the capability it was made from.
 //!
+//! Each place is a link of the space's, as a container's `eth0`, `eth1`
+//! and on are: a name, a number (`lo` is 1, and each place takes one more
+//! than the highest the space has given, never one given before), the
+//! metric of its default route, or none, and static routes through its
+//! gateway. [`route`] picks the place a packet goes through as Linux picks
+//! the interface (`radix_net::subnet::route`), and the packet goes from
+//! that place's address. A segment made internal has no way out: no
+//! default or static route goes through it, and its gateway answers port
+//! 53 alone, for its name server.
+//!
 //! A segment has a name server at most (ADR 0643): a space that joined it
 //! in that [`Role`], whose place has the gateway's two addresses, and whose
 //! id the segment keeps with its members. What a member sends to the
@@ -31,24 +42,25 @@
 //!
 //! Locking, outermost first: [`SEGMENTS`], which a segment's `members` may
 //! be taken under; a socket's state, under which its way to an address
-//! takes the space's `place`; a space's `place`, before its segment's
-//! `members`, which holds the segment's `name_server` too, and before its
+//! takes the space's `places`; a space's `places`, before its segments'
+//! `members`, which holds a segment's `name_server` too, and before its
 //! `lo`'s stack; and a space's `published`, which a socket's state lock is
 //! never taken under and a machine's stack lock may be (a socket's pools
 //! are made from a copy of the list, after it is let go). A join holds
-//! `place` and then `members` to admit a member or to set the name
+//! `places` and then `members` to admit a member or to set the name
 //! server's id, and a socket's way to the gateway's port 53 holds both to
 //! read that id. A space's `hosted` is taken under none of these locks,
 //! nor are they taken under it: [`publish`] and [`leave`] reach its sockets
 //! with it let go. No stack lock is taken under `SEGMENTS` or `members`,
-//! and nothing is allocated under either or under `place`: room is made
-//! first, with no lock held.
+//! and nothing is allocated under either or under `places`: room is made
+//! first, with no lock held, and a place's static routes are a list made
+//! before the lock is taken.
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::array;
 use core::iter::{self, Flatten};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use radix_abi::Status;
 use radix_abi::errors::{File, Kernel};
@@ -56,13 +68,15 @@ use radix_cap::Rights;
 use radix_klog::{TextBuf, info};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_net::ports::Tables;
-use radix_net::subnet::{self, Choice, GatewayWay, MEMBERS_MAX, Prefixes, Route};
+use radix_net::subnet::{
+    self, Choice, GatewayWay, MEMBERS_MAX, PlaceRoutes, Prefixes, Route, StaticRoute,
+};
 use radix_net::{IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 use radix_sync::Mutex;
 use radix_vfs::next_id;
 
 use super::ports::{Protocol, Reuse, TablesRef, Versions};
-use super::{Interface, InterfaceRef};
+use super::{Interface, InterfaceRef, SEGMENT_MTU, SEGMENT_MTU_MAX, SEGMENT_MTU_MIN};
 use crate::fs::inet::{Authority, InetSocket};
 
 /// A network space, shared.
@@ -175,14 +189,117 @@ impl Settings {
         Settings { forward: false, ping_groups: (0, i32::MAX as u32), unprivileged_start: 0 };
 }
 
-/// What a space's place on a segment is.
+/// The most places a space has, `eth0` to `eth7` by default (ADR 0943).
+pub const PLACES_MAX: usize = 8;
+/// The most static routes through one place.
+pub const ROUTES_MAX: usize = 16;
+/// The longest name of a place's link, in bytes: Linux's IFNAMSIZ less
+/// its NUL.
+pub const LINK_NAME_MAX: usize = 15;
+/// The number of a space's `lo`, as Linux numbers it: a place's link
+/// takes one more than the highest the space has given, and no number is
+/// given twice.
+pub const LO_INDEX: u32 = 1;
+/// The metric of the default route of a place `join_segment` gives, less
+/// the number of its `eth` name, as netavark gives a container's networks
+/// in turn.
+pub const METRIC_BASE: u32 = 100;
+
+/// What a place's link sent and received (ADR 0943), as Linux counts a
+/// link's for `/proc/net/dev`. A place has no stack of its own (its
+/// segment's is every member's, and what goes out goes through the
+/// machine's), so the space's sockets count what they send and receive
+/// through it, each packet with its IP and transport headers.
+#[derive(Debug, Default)]
+pub struct LinkCounters {
+    rx_bytes: AtomicU64,
+    rx_packets: AtomicU64,
+    rx_errors: AtomicU64,
+    rx_dropped: AtomicU64,
+    tx_bytes: AtomicU64,
+    tx_packets: AtomicU64,
+    tx_errors: AtomicU64,
+    tx_dropped: AtomicU64,
+}
+
+/// A place's counters, shared with the sockets that count through it.
+pub type CountersRef = Arc<LinkCounters, Kmalloc>;
+
+/// A copy of a link's counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counted {
+    pub rx_bytes: u64,
+    pub rx_packets: u64,
+    pub rx_errors: u64,
+    pub rx_dropped: u64,
+    pub tx_bytes: u64,
+    pub tx_packets: u64,
+    pub tx_errors: u64,
+    pub tx_dropped: u64,
+}
+
+impl LinkCounters {
+    /// Counts `packets` received, of `bytes` in all.
+    pub fn received(&self, packets: u64, bytes: u64) {
+        self.rx_packets.fetch_add(packets, Ordering::Relaxed);
+        self.rx_bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Counts `packets` sent, of `bytes` in all.
+    pub fn sent(&self, packets: u64, bytes: u64) {
+        self.tx_packets.fetch_add(packets, Ordering::Relaxed);
+        self.tx_bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Counts a packet that could not be sent: no way out, or a stack that
+    /// refused it.
+    pub fn send_failed(&self) {
+        self.tx_errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// What they count now.
+    pub fn get(&self) -> Counted {
+        let load = |count: &AtomicU64| count.load(Ordering::Relaxed);
+        Counted {
+            rx_bytes: load(&self.rx_bytes),
+            rx_packets: load(&self.rx_packets),
+            rx_errors: load(&self.rx_errors),
+            rx_dropped: load(&self.rx_dropped),
+            tx_bytes: load(&self.tx_bytes),
+            tx_packets: load(&self.tx_packets),
+            tx_errors: load(&self.tx_errors),
+            tx_dropped: load(&self.tx_dropped),
+        }
+    }
+}
+
+/// One of a space's places on a segment: its link.
 pub struct Place {
     segment: SegmentRef,
+    /// Its link's number and name.
+    index: u32,
+    name: TextBuf<16>,
     v4: Ipv4Address,
     v6: Ipv6Address,
+    /// The metric of its default route.
+    metric: u32,
+    /// Whether it gives the space a default route.
+    default: bool,
     /// Whether the space is the segment's name server, at the gateway's
     /// addresses, and not one of its members.
     serves_names: bool,
+    /// Its static routes, at most [`ROUTES_MAX`]: replaced whole, never
+    /// grown under the lock.
+    routes: Vec<StaticRoute, Kmalloc>,
+    counters: CountersRef,
+}
+
+/// A space's places, in the order of their links' numbers.
+struct Places {
+    /// With room for [`PLACES_MAX`], made with the space.
+    list: Vec<Place, Kmalloc>,
+    /// The number the next place's link takes.
+    next: u32,
 }
 
 /// What a space is on the segment it joins.
@@ -194,25 +311,66 @@ pub enum Role {
     /// Its name server (ADR 0643), at the gateway's addresses, which takes
     /// what the members send to the gateway's port 53 and nothing else of
     /// the gateway's. It is no member: it takes no member's host and is not
-    /// counted among the [`MEMBERS_MAX`].
+    /// counted among the [`MEMBERS_MAX`]. Its place gives no route.
     NameServer,
 }
 
-/// A copy of a space's place, taken out of its lock.
+/// The place a space asks for on a segment.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    /// What the space is there.
+    pub role: Role,
+    /// Its link's name, or for none `eth` and the lowest number no link of
+    /// the space has.
+    pub name: Option<&'a [u8]>,
+    /// The metric of its default route, or for none [`METRIC_BASE`] and
+    /// the number of its `eth` name.
+    pub metric: Option<u32>,
+    /// Whether it gives the space a default route.
+    pub default: bool,
+}
+
+impl Request<'_> {
+    /// What `join_segment` asks for: a member's place at `v4` and `v6`, as
+    /// `eth` and the next number, with its default route.
+    pub fn member(v4: Option<Ipv4Address>, v6: Option<Ipv6Address>) -> Request<'static> {
+        Request { role: Role::Member(v4, v6), name: None, metric: None, default: true }
+    }
+
+    /// What `serve_names` asks for.
+    pub fn name_server() -> Request<'static> {
+        Request { role: Role::NameServer, name: None, metric: None, default: false }
+    }
+}
+
+/// A copy of one of a space's places, taken out of its lock.
 #[derive(Clone)]
 pub struct Where {
     /// The stack of the segment.
     pub interface: Arc<Interface, Kmalloc>,
+    /// Its link's number and name.
+    pub index: u32,
+    pub link: TextBuf<16>,
     /// The space's addresses there.
     pub v4: Ipv4Address,
     pub v6: Ipv6Address,
     /// The segment's prefixes, and with them its gateway's addresses.
     pub prefixes: Prefixes,
     /// The segment's name.
-    pub name: TextBuf<16>,
+    pub segment: TextBuf<16>,
+    /// The metric of its default route.
+    pub metric: u32,
+    /// Whether it gives the space a default route.
+    pub default: bool,
+    /// Its link's MTU.
+    pub mtu: u32,
+    /// How many static routes it has.
+    pub routes: usize,
     /// Whether the space is the segment's name server, at the gateway's
     /// addresses.
     pub serves_names: bool,
+    /// What its link sent and received.
+    pub counters: CountersRef,
 }
 
 impl Where {
@@ -222,6 +380,11 @@ impl Where {
             IpAddress::Ipv4(_) => IpAddress::Ipv4(self.v4),
             IpAddress::Ipv6(_) => IpAddress::Ipv6(self.v6),
         }
+    }
+
+    /// Whether `address` is the space's there.
+    pub fn owns(&self, address: IpAddress) -> bool {
+        subnet::own_on_segment(address, self.v4, self.v6)
     }
 }
 
@@ -261,7 +424,8 @@ pub struct NetworkSpace {
     /// Whether `lo` is up: one `make_space` made is, and one `unshare`
     /// made is not, as Linux's.
     up: AtomicBool,
-    place: Mutex<Option<Place>>,
+    /// Its places, at most [`PLACES_MAX`].
+    places: Mutex<Places>,
     ports: Arc<Tables, Kmalloc>,
     published: Mutex<Vec<Published, Kmalloc>>,
     /// Its sockets that listen or are bound to a UDP port, which
@@ -275,6 +439,7 @@ pub struct Segment {
     owner: u32,
     name: TextBuf<16>,
     prefixes: Prefixes,
+    made: Made,
     interface: Arc<Interface, Kmalloc>,
     members: Mutex<Members>,
 }
@@ -325,6 +490,8 @@ pub fn make(
     let ports = super::ports::new_tables().ok_or(no_memory)?;
     let mut published = Vec::new_in(kmalloc());
     published.try_reserve_exact(PUBLISHED_MAX).map_err(|_| no_memory)?;
+    let mut places = Vec::new_in(kmalloc());
+    places.try_reserve_exact(PLACES_MAX).map_err(|_| no_memory)?;
     let space = NetworkSpace {
         id: crate::user::memberships::next_id(),
         owner,
@@ -332,7 +499,7 @@ pub fn make(
         authority,
         loopback,
         up: AtomicBool::new(up),
-        place: Mutex::new(None),
+        places: Mutex::new(Places { list: places, next: LO_INDEX + 1 }),
         ports,
         published: Mutex::new(published),
         hosted: Mutex::new(Vec::new_in(kmalloc())),
@@ -353,19 +520,38 @@ fn up_name(up: bool) -> &'static str {
     if up { "up" } else { "down" }
 }
 
+/// What a segment is made with besides its prefixes (radix-network(2)'s
+/// `make_segment`, ADR 0943).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Made {
+    /// No way out: its members reach one another and port 53 of the
+    /// gateway, its name server's, and nothing of the machine or beyond.
+    pub internal: bool,
+    /// Its links' MTU, [`SEGMENT_MTU_MIN`] to [`SEGMENT_MTU_MAX`].
+    pub mtu: u32,
+}
+
+impl Made {
+    /// What `open_segment` makes a segment with.
+    pub const DEFAULT: Made = Made { internal: false, mtu: SEGMENT_MTU as u32 };
+}
+
 /// The segment of `owner`'s called `name`, which it makes if there is none:
 /// of the prefixes given, or for none the live segment's, or the default
-/// ones for a new one.
+/// ones for a new one; and with `made`, which a live one must have, or for
+/// none as `open_segment` makes one, or as the live one is.
 ///
 /// # Errors
 ///
 /// invalid_argument for a name that is not one, prefixes that a segment
-/// may not have, or ones that differ from a live segment's; no_memory.
+/// may not have, or ones or options that differ from a live segment's;
+/// no_memory.
 pub fn open_segment(
     owner: u32,
     name: &[u8],
     v4: Option<Ipv4Cidr>,
     v6: Option<Ipv6Cidr>,
+    made: Option<Made>,
 ) -> Result<SegmentRef, Status> {
     let invalid = error(Kernel::InvalidArgument);
     if !name_ok(name) {
@@ -388,12 +574,13 @@ pub fn open_segment(
             if segment.owner != owner || segment.name.as_str() != name {
                 continue;
             }
-            // A prefix given must be the live one's.
+            // A prefix given must be the live one's, and so must options.
             let differs = wanted.is_some_and(|wanted| {
                 (v4.is_some() && wanted.v4() != segment.prefixes.v4())
                     || (v6.is_some() && wanted.v6() != segment.prefixes.v6())
             });
-            return if differs { Err(invalid) } else { Ok(Some(segment)) };
+            let other = made.is_some_and(|made| made != segment.made);
+            return if differs || other { Err(invalid) } else { Ok(Some(segment)) };
         }
         Ok(None)
     };
@@ -403,16 +590,22 @@ pub fn open_segment(
     // No segment of that name: made with no lock held, and added if no one
     // else added one meanwhile.
     let prefixes = wanted.unwrap_or(Prefixes::DEFAULT);
-    let interface = super::segment_stack(prefixes).ok_or(error(Kernel::NoMemory))?;
+    let made = made.unwrap_or(Made::DEFAULT);
+    let mtu = usize::try_from(made.mtu).map_err(|_| invalid)?;
+    if !(SEGMENT_MTU_MIN..=SEGMENT_MTU_MAX).contains(&mtu) {
+        return Err(invalid);
+    }
+    let interface = super::segment_stack(name, prefixes, mtu).ok_or(error(Kernel::NoMemory))?;
     // Its list of members has room made as they come.
     let members = Mutex::new(Members { list: Vec::new_in(kmalloc()), name_server: None });
-    let segment = Segment { owner, name: text, prefixes, interface, members };
+    let segment = Segment { owner, name: text, prefixes, made, interface, members };
     let segment = Arc::try_new_in(segment, kmalloc()).map_err(|_| error(Kernel::NoMemory))?;
     if let Some(other) = found(&wanted)? {
         return Ok(other);
     }
     push(&SEGMENTS, Arc::downgrade(&segment)).map_err(|_| error(Kernel::NoMemory))?;
-    info!("Net: made segment {name} for user {owner}");
+    let kind = if made.internal { "internal " } else { "" };
+    info!("Net: made {kind}segment {name} for user {owner}, MTU {}", made.mtu);
     Ok(segment)
 }
 
@@ -428,14 +621,16 @@ impl Segment {
 pub enum JoinError {
     /// The space would be the name server of a segment of another user's.
     NotOwner,
-    /// The space has a place already.
+    /// The space is on the segment already, or has a link of the name.
     Exists,
-    /// An address asked for is taken, or is the gateway's; or the segment
-    /// has a name server already.
+    /// An address asked for is taken, or is the gateway's, or the space's
+    /// own on another place; or the segment has a name server already.
     Occupied,
-    /// An address asked for is not a host of the prefix.
+    /// An address asked for is not a host of the prefix, or the link's
+    /// name is not one.
     Invalid,
-    /// The segment has no free host, or [`MEMBERS_MAX`] members.
+    /// The segment has no free host, or [`MEMBERS_MAX`] members, or the
+    /// space has [`PLACES_MAX`] places.
     NoRoom,
     /// No memory.
     NoMemory,
@@ -464,29 +659,76 @@ pub enum SettingError {
     Invalid,
 }
 
-/// How many addresses `lo` has of each version of IP at most.
+/// How many addresses `lo` has of each version of IP at most: its own,
+/// those given it, and the gateway's of each segment the space is the name
+/// server of, as many as its stack holds.
 const LO_ADDRESSES: usize = 8;
 
-/// Gives `space` a place on `segment` in `role`.
+/// The most segments a space is the name server of: each puts the
+/// gateway's two addresses on its `lo`, whose stack holds 16 with its own
+/// and those given it.
+const NAME_SERVER_PLACES_MAX: usize = 4;
+
+/// The name of a place's link, if `name` is one: 1 to [`LINK_NAME_MAX`]
+/// bytes of text with no `/`, white space or NUL, and not `lo`, as Linux's
+/// `dev_valid_name` takes one.
+fn link_name(name: &[u8]) -> Option<TextBuf<16>> {
+    let bad = |b: &u8| *b == b'/' || *b == 0 || b.is_ascii_whitespace();
+    if name.is_empty() || name.len() > LINK_NAME_MAX || name.iter().any(bad) || name == b"lo" {
+        return None;
+    }
+    let mut text = TextBuf::<16>::new();
+    text.push_str(core::str::from_utf8(name).ok()?);
+    Some(text)
+}
+
+/// `eth` and the lowest number no link of `places` has, and the number.
+fn next_eth(places: &[Place]) -> (TextBuf<16>, u32) {
+    // At most PLACES_MAX names are taken, so one of the first PLACES_MAX
+    // + 1 numbers is free.
+    let mut number = 0;
+    loop {
+        let mut text = TextBuf::<16>::new();
+        let _ = core::fmt::write(&mut text, format_args!("eth{number}"));
+        if !places.iter().any(|place| place.name.as_str() == text.as_str())
+            || number > PLACES_MAX as u32
+        {
+            return (text, number);
+        }
+        number += 1;
+    }
+}
+
+/// Gives `space` a place on `segment` as `asked` says, and returns its
+/// link's number.
 ///
 /// # Errors
 ///
 /// See [`JoinError`].
-pub fn join(space: &SpaceRef, segment: &SegmentRef, role: Role) -> Result<(), JoinError> {
+pub fn join(space: &SpaceRef, segment: &SegmentRef, asked: &Request) -> Result<u32, JoinError> {
     // A name server answers every member's questions about names: only its
     // owner's space may, not one of another person's who was given the
     // segment's capability.
-    if role == Role::NameServer && space.owner != segment.owner {
+    if asked.role == Role::NameServer && space.owner != segment.owner {
         return Err(JoinError::NotOwner);
     }
+    let name = match asked.name {
+        Some(name) => Some(link_name(name).ok_or(JoinError::Invalid)?),
+        None => None,
+    };
+    // What the place counts is made first, with no lock held.
+    let counters =
+        Arc::try_new_in(LinkCounters::default(), kmalloc()).map_err(|_| JoinError::NoMemory)?;
     loop {
         // Room for a member is made first, with no lock held: nothing
-        // allocates under `place`. A name server is no member and needs none.
-        if matches!(role, Role::Member(..)) {
+        // allocates under `places`. A name server is no member and needs
+        // none.
+        if matches!(asked.role, Role::Member(..)) {
             make_room(&segment.members, MEMBERS_MAX).map_err(|()| JoinError::NoMemory)?;
         }
-        match join_once(space, segment, role) {
-            Ok(()) => return Ok(()),
+        let named = Named { name: name.clone(), metric: asked.metric, default: asked.default };
+        match join_once(space, segment, asked.role, named, &counters) {
+            Ok(index) => return Ok(index),
             Err(Some(err)) => return Err(err),
             // Another space took the room that was made: made again.
             Err(None) => {}
@@ -494,53 +736,129 @@ pub fn join(space: &SpaceRef, segment: &SegmentRef, role: Role) -> Result<(), Jo
     }
 }
 
+/// What a place is called and routes, as [`join`] asks.
+struct Named {
+    name: Option<TextBuf<16>>,
+    metric: Option<u32>,
+    default: bool,
+}
+
 /// [`join`], once: `Err(None)` if the list of members had no room left for
 /// one more.
-fn join_once(space: &SpaceRef, segment: &SegmentRef, role: Role) -> Result<(), Option<JoinError>> {
-    let mut place = space.place.lock();
-    if place.is_some() {
+fn join_once(
+    space: &SpaceRef,
+    segment: &SegmentRef,
+    role: Role,
+    named: Named,
+    counters: &CountersRef,
+) -> Result<u32, Option<JoinError>> {
+    let mut places = space.places.lock();
+    let list = &places.list;
+    if list.iter().any(|place| Arc::ptr_eq(&place.segment, segment))
+        || named
+            .name
+            .as_ref()
+            .is_some_and(|name| list.iter().any(|place| place.name.as_str() == name.as_str()))
+    {
         return Err(Some(JoinError::Exists));
+    }
+    if list.len() >= PLACES_MAX {
+        return Err(Some(JoinError::NoRoom));
+    }
+    let (name, metric) = match named.name {
+        Some(name) => (name, named.metric.unwrap_or(METRIC_BASE)),
+        None => {
+            let (name, number) = next_eth(list);
+            (name, named.metric.unwrap_or(METRIC_BASE.saturating_add(number)))
+        }
+    };
+    // The space's addresses on its other places are not taken again here:
+    // each address leads to one place.
+    let mut own4 = [None; PLACES_MAX];
+    let mut own6 = [None; PLACES_MAX];
+    for ((v4, v6), place) in own4.iter_mut().zip(own6.iter_mut()).zip(list) {
+        *v4 = Some(place.v4);
+        *v6 = Some(place.v6);
     }
     let (v4, v6) = {
         let mut members = segment.members.lock();
         match role {
-            Role::Member(v4, v6) => members.admit(space, segment.prefixes, v4, v6)?,
+            Role::Member(v4, v6) => {
+                members.admit(space, segment.prefixes, (v4, v6), (&own4, &own6))?
+            }
             Role::NameServer => {
-                if members.name_server.is_some() {
+                let (v4, v6) = (segment.prefixes.gateway_v4(), segment.prefixes.gateway_v6());
+                if list.iter().filter(|place| place.serves_names).count() >= NAME_SERVER_PLACES_MAX
+                {
+                    return Err(Some(JoinError::NoRoom));
+                }
+                if members.name_server.is_some()
+                    || own4.contains(&Some(v4))
+                    || own6.contains(&Some(v6))
+                {
                     return Err(Some(JoinError::Occupied));
                 }
                 members.name_server = Some(space.id);
-                (segment.prefixes.gateway_v4(), segment.prefixes.gateway_v6())
+                (v4, v6)
             }
         }
     };
     // The segment's stack holds the gateway's addresses alone and takes
-    // every packet: the space's addresses are on its `lo` and on its
-    // sockets, which are bound to them. A name server's are the gateway's,
-    // so that what it sends to the gateway stays on its own `lo`.
-    space.lo_add(Some(Ipv4Cidr::new(v4, 32)), Some(Ipv6Cidr::new(v6, 128)));
+    // every packet: a member's addresses are on its sockets there, which
+    // are bound to them, and what the space sends to them goes through the
+    // segment's stack back to it, as to another member. A name server's
+    // are the gateway's, which are on its own `lo` too, so that what it
+    // sends to the gateway stays there and is not carried to the machine.
     let serves_names = role == Role::NameServer;
-    *place = Some(Place { segment: segment.clone(), v4, v6, serves_names });
-    drop(place);
-    let name = segment.name();
     if serves_names {
-        info!("Net: network space {} serves the names of segment {name} at {v4}, {v6}", space.id);
-    } else {
-        info!("Net: network space {} joined segment {name} as {v4}, {v6}", space.id);
+        space.lo_add(Some(Ipv4Cidr::new(v4, 32)), Some(Ipv6Cidr::new(v6, 128)));
     }
-    Ok(())
+    let index = places.next;
+    places.next = index.saturating_add(1);
+    let place = Place {
+        segment: segment.clone(),
+        index,
+        name,
+        v4,
+        v6,
+        metric,
+        default: named.default && !serves_names,
+        serves_names,
+        routes: Vec::new_in(kmalloc()),
+        counters: counters.clone(),
+    };
+    let link = place.name.clone();
+    // Room for PLACES_MAX was made with the space, and fewer are there.
+    let _ = places.list.push_within_capacity(place);
+    drop(places);
+    let segment = segment.name();
+    if serves_names {
+        info!(
+            "Net: network space {} serves the names of segment {segment} at {v4}, {v6}, as \
+             {link} ({index})",
+            space.id
+        );
+    } else {
+        info!(
+            "Net: network space {} joined segment {segment} as {link} ({index}) at {v4}, {v6}, \
+             metric {metric}",
+            space.id
+        );
+    }
+    Ok(index)
 }
 
 impl Members {
-    /// Adds `space` as a member at `v4` and `v6`, or for none the next free
-    /// hosts of `prefixes`, and gives the addresses it took: `Err(None)` if
-    /// the list has no room for it.
+    /// Adds `space` as a member at the addresses `wanted`, or for none the
+    /// next free hosts of `prefixes` that are not among the space's `own`,
+    /// and gives the addresses it took: `Err(None)` if the list has no
+    /// room for it.
     fn admit(
         &mut self,
         space: &SpaceRef,
         prefixes: Prefixes,
-        v4: Option<Ipv4Address>,
-        v6: Option<Ipv6Address>,
+        wanted: (Option<Ipv4Address>, Option<Ipv6Address>),
+        own: (&[Option<Ipv4Address>], &[Option<Ipv6Address>]),
     ) -> Result<(Ipv4Address, Ipv6Address), Option<JoinError>> {
         let list = &mut self.list;
         list.retain(|member| member.space.strong_count() > 0);
@@ -552,46 +870,87 @@ impl Members {
             Choice::Occupied => Some(JoinError::Occupied),
             Choice::NoRoom => Some(JoinError::NoRoom),
         };
-        let v4 = subnet::choose_v4(prefixes.v4(), v4, |at| list.iter().any(|m| m.v4 == at))
-            .map_err(chosen)?;
-        let v6 = subnet::choose_v6(prefixes.v6(), v6, |at| list.iter().any(|m| m.v6 == at))
-            .map_err(chosen)?;
+        let taken4 = |at| own.0.contains(&Some(at)) || list.iter().any(|m| m.v4 == at);
+        let v4 = subnet::choose_v4(prefixes.v4(), wanted.0, taken4).map_err(chosen)?;
+        let taken6 = |at| own.1.contains(&Some(at)) || list.iter().any(|m| m.v6 == at);
+        let v6 = subnet::choose_v6(prefixes.v6(), wanted.1, taken6).map_err(chosen)?;
         let member = Member { v4, v6, space: Arc::downgrade(space) };
         list.push_within_capacity(member).map_err(|_| None)?;
         Ok((v4, v6))
     }
 }
 
-/// Takes `space` off its segment, if it is on one, and has its sockets that
-/// listen or are bound to a port let go of the segment's stack, so that
-/// what is sent there to the addresses it had reaches whatever space takes
-/// them next, and a name server that comes after it gets port 53.
-pub fn leave(space: &NetworkSpace) {
-    let taken = space.place.lock().take();
-    if let Some(place) = taken {
-        let segment = place.depart(space);
-        space.leave_hosts(&segment.interface);
+/// Takes away `space`'s place whose link is numbered `index`, and has its
+/// sockets that listen or are bound to a port let go of the segment's
+/// stack, so that what is sent there to the addresses it had reaches
+/// whatever space takes them next, and a name server that comes after it
+/// gets port 53. False if it has no such place.
+pub fn leave(space: &NetworkSpace, index: u32) -> bool {
+    let taken = {
+        let mut places = space.places.lock();
+        let Some(at) = places.list.iter().position(|place| place.index == index) else {
+            return false;
+        };
+        // In order: the list stays by number.
+        places.list.remove(at)
+    };
+    let segment = taken.depart(space);
+    space.leave_hosts(&segment.interface);
+    true
+}
+
+/// Takes away every place of `space`'s, as [`leave`] takes each.
+pub fn leave_all(space: &NetworkSpace) {
+    loop {
+        let first = space.places.lock().list.first().map(|place| place.index);
+        match first {
+            Some(index) => {
+                leave(space, index);
+            }
+            None => return,
+        }
     }
 }
 
 impl Place {
-    /// A copy of it, as [`NetworkSpace::place`] gives it.
+    /// A copy of it, as [`NetworkSpace::places`] gives it.
     fn copy(&self) -> Where {
+        let segment = &self.segment;
         Where {
-            interface: self.segment.interface.clone(),
+            interface: segment.interface.clone(),
+            index: self.index,
+            link: self.name.clone(),
             v4: self.v4,
             v6: self.v6,
-            prefixes: self.segment.prefixes,
-            name: self.segment.name.clone(),
+            prefixes: segment.prefixes,
+            segment: segment.name.clone(),
+            metric: self.metric,
+            default: self.default,
+            mtu: segment.made.mtu,
+            routes: self.routes.len(),
             serves_names: self.serves_names,
+            counters: self.counters.clone(),
         }
     }
 
-    /// Takes `space`'s addresses off its segment and its own `lo`, and gives
-    /// back the segment: a name server's going gives the gateway's port 53
-    /// back to the machine's resolver.
+    /// What routing knows of it: a name server's place is on its segment at
+    /// port 53 alone, and gives no route beyond it.
+    fn routes(&self) -> PlaceRoutes<'_> {
+        let routing = !self.serves_names;
+        PlaceRoutes {
+            prefixes: &self.segment.prefixes,
+            metric: self.metric,
+            default: self.default && routing,
+            way_out: !self.segment.made.internal && routing,
+            routes: if routing { &self.routes } else { &[] },
+        }
+    }
+
+    /// Takes `space`'s addresses off its segment, and a name server's off
+    /// its own `lo`, and gives back the segment: a name server's going gives
+    /// the gateway's port 53 back to the machine's resolver.
     fn depart(self, space: &NetworkSpace) -> SegmentRef {
-        let Place { segment, v4, v6, serves_names } = self;
+        let Place { segment, index, name, v4, v6, serves_names, .. } = self;
         {
             let mut members = segment.members.lock();
             if serves_names {
@@ -600,11 +959,17 @@ impl Place {
                 members.list.retain(|member| member.v4 != v4);
             }
         }
-        space.lo_remove(v4, v6);
         if serves_names {
+            space.lo_remove(v4, v6);
             info!(
                 "Net: network space {} no longer serves the names of segment {}: its gateway \
                  carries port 53 to the machine's resolver again",
+                space.id,
+                segment.name()
+            );
+        } else {
+            info!(
+                "Net: network space {} left segment {}, {name} ({index})",
                 space.id,
                 segment.name()
             );
@@ -613,20 +978,79 @@ impl Place {
     }
 }
 
-/// Where a packet to `to` from `space` goes (ADR 0638).
-pub fn route(space: &NetworkSpace, to: IpAddress) -> Route {
-    let prefixes = space.place.lock().as_ref().map(|place| place.segment.prefixes);
-    subnet::route(to, |own| space.loopback.stack.lock().has_address(own), prefixes.as_ref())
+/// Where a packet from a space goes, and through which of its places.
+#[derive(Clone)]
+pub enum Routed {
+    /// To its own `lo`.
+    Loopback,
+    /// To another member of the place's segment.
+    Segment(Where),
+    /// To the place's gateway, which takes it the way given, or for none,
+    /// on an internal segment, refuses it.
+    Gateway(Where, Option<GatewayWay>),
+    /// Out through the machine's stacks, from the place's addresses: by its
+    /// default route, or by a static route through its gateway.
+    Outside(Where),
+    /// Nowhere: ENETUNREACH.
+    Unreachable,
 }
 
+/// What a place that is not there routes: nothing.
+const NO_PLACE: PlaceRoutes<'static> = PlaceRoutes {
+    prefixes: &Prefixes::DEFAULT,
+    metric: u32::MAX,
+    default: false,
+    way_out: false,
+    routes: &[],
+};
+
+/// Where a packet to `to`, at its `port`, from `space` goes (ADRs 0638,
+/// 0943): the place is chosen by `subnet::route` and copied in one hold of
+/// the space's `places`, under which the segment's `members` is taken to
+/// ask whether the segment has a name server, for port 53 alone, and its
+/// `lo`'s stack to ask whether `to` is its own.
+pub fn route(space: &NetworkSpace, to: IpAddress, port: u16) -> Routed {
+    let places = space.places.lock();
+    let mut table = [NO_PLACE; PLACES_MAX];
+    for (entry, place) in table.iter_mut().zip(&places.list) {
+        *entry = place.routes();
+    }
+    let count = places.list.len().min(PLACES_MAX);
+    let own = |own| space.loopback.stack.lock().has_address(own);
+    let place = |at: u8| places.list.get(usize::from(at));
+    match subnet::route(to, own, &table[..count]) {
+        Route::Loopback => Routed::Loopback,
+        Route::Segment(at) => place(at).map_or(Routed::Unreachable, |p| Routed::Segment(p.copy())),
+        Route::Gateway(at) => place(at).map_or(Routed::Unreachable, |place| {
+            let segment = &place.segment;
+            let has_name_server = || segment.members.lock().name_server.is_some();
+            let way = subnet::gateway_way(port, segment.made.internal, has_name_server);
+            Routed::Gateway(place.copy(), way)
+        }),
+        // A segment inside the machine has one next hop, its gateway, which
+        // carries what it is given out through the machine.
+        Route::Via(at, _) | Route::Outside(at) => {
+            place(at).map_or(Routed::Unreachable, |p| Routed::Outside(p.copy()))
+        }
+        Route::Unreachable => Routed::Unreachable,
+    }
+}
+
+/// The most stacks a socket of a space is on: its `lo`, and both
+/// addresses of each place.
+const STACKS_MAX: usize = 1 + 2 * PLACES_MAX;
+
 /// The stacks and the addresses on them where a socket of a space bound to
-/// `address` (any if none) and to the interface numbered `device` (0 for
-/// none), of `versions` of IP, with its port, is: its `lo`, up or down, as a
-/// Linux socket binds and listens on a `lo` that is down (nothing is sent
-/// through it until it is up), and its place on a segment, for any address
-/// at its own addresses there and for one of its own at that one, on any
-/// port, or on port 53 alone for a name server's (ADR 0643).
-pub type Stacks = Flatten<array::IntoIter<Option<(InterfaceRef, Option<IpAddress>)>, 3>>;
+/// `address` (any if none) and to the link numbered `device` (0 for none),
+/// of `versions` of IP, with its port, is: its `lo`, up or down, as a Linux
+/// socket binds and listens on a `lo` that is down (nothing is sent through
+/// it until it is up), and each of its places, for any address at its own
+/// addresses there and for one of its own at that one, on any port, or on
+/// port 53 alone for a name server's (ADR 0643).
+pub type Stacks = Flatten<array::IntoIter<Option<(InterfaceRef, Option<IpAddress>)>, STACKS_MAX>>;
+
+/// A space's places, copied.
+pub type PlacesList = Flatten<array::IntoIter<Option<Where>, PLACES_MAX>>;
 
 impl NetworkSpace {
     /// Its id.
@@ -664,27 +1088,122 @@ impl NetworkSpace {
         InterfaceRef::Space(self.loopback.clone())
     }
 
-    /// A copy of its place on a segment, if it has one, and which way what
-    /// it sends to the gateway's `port` goes (ADR 0643), in one hold of its
-    /// place's lock: the segment's members' lock is taken under it, to ask
-    /// whether the segment has a name server, for port 53 alone.
-    pub fn gateway(&self, port: u16) -> Option<(Where, GatewayWay)> {
-        let place = self.place.lock();
-        let place = place.as_ref()?;
-        let way = subnet::gateway_way(port, || place.segment.members.lock().name_server.is_some());
-        Some((place.copy(), way))
+    /// A copy of each of its places, by the number of its link.
+    pub fn places(&self) -> PlacesList {
+        let mut found: [Option<Where>; PLACES_MAX] = Default::default();
+        let places = self.places.lock();
+        for (slot, place) in found.iter_mut().zip(&places.list) {
+            *slot = Some(place.copy());
+        }
+        found.into_iter().flatten()
     }
 
-    /// A copy of its place on a segment, if it has one.
-    pub fn place(&self) -> Option<Where> {
-        self.place.lock().as_ref().map(Place::copy)
+    /// A copy of its first place, the one with the lowest number, if it
+    /// has one: what `info` shows.
+    pub fn first_place(&self) -> Option<Where> {
+        self.places.lock().list.first().map(Place::copy)
+    }
+
+    /// A copy of its place whose link is numbered `index`.
+    pub fn place(&self, index: u32) -> Option<Where> {
+        let places = self.places.lock();
+        places.list.iter().find(|place| place.index == index).map(Place::copy)
+    }
+
+    /// Whether it has a place.
+    pub fn has_place(&self) -> bool {
+        !self.places.lock().list.is_empty()
+    }
+
+    /// Whether it has a link numbered `index`: `lo` or a place's.
+    pub fn has_link(&self, index: u32) -> bool {
+        index == LO_INDEX || self.places.lock().list.iter().any(|place| place.index == index)
+    }
+
+    /// The static routes of its place numbered `index`, in order.
+    pub fn routes_of(&self, index: u32) -> [Option<StaticRoute>; ROUTES_MAX] {
+        let mut found = [None; ROUTES_MAX];
+        let places = self.places.lock();
+        if let Some(place) = places.list.iter().find(|place| place.index == index) {
+            for (slot, route) in found.iter_mut().zip(&place.routes) {
+                *slot = Some(*route);
+            }
+        }
+        found
+    }
+
+    /// Sets the static routes of its place numbered `index` to `routes`, in
+    /// place of those it had. The list is made by the caller, so that
+    /// nothing is allocated under `places`, and the old one is freed after.
+    ///
+    /// # Errors
+    ///
+    /// not_found if it has no such place; invalid_argument for more than
+    /// [`ROUTES_MAX`] (the caller refuses those with no_room), a route
+    /// through a place that serves names or is on an internal segment, or
+    /// one whose next hop is not the segment's gateway.
+    pub fn set_routes(&self, index: u32, routes: Vec<StaticRoute, Kmalloc>) -> Result<(), Status> {
+        let invalid = error(Kernel::InvalidArgument);
+        let old = {
+            let mut places = self.places.lock();
+            let place = places
+                .list
+                .iter_mut()
+                .find(|place| place.index == index)
+                .ok_or(File::NotFound.status(0))?;
+            let segment = &place.segment;
+            let routing = !place.serves_names && !segment.made.internal;
+            if !routes.is_empty() && !routing {
+                return Err(invalid);
+            }
+            if routes.len() > ROUTES_MAX
+                || !routes.iter().all(|route| subnet::through_gateway(route, &segment.prefixes))
+            {
+                return Err(invalid);
+            }
+            core::mem::replace(&mut place.routes, routes)
+        };
+        info!("Net: network space {} set the routes of its link {index}", self.id);
+        drop(old);
+        Ok(())
+    }
+
+    /// The counters of its place whose address `address` is, if one's is.
+    pub fn counters_at(&self, address: IpAddress) -> Option<CountersRef> {
+        let places = self.places.lock();
+        let owner =
+            places.list.iter().find(|place| subnet::own_on_segment(address, place.v4, place.v6))?;
+        Some(owner.counters.clone())
+    }
+
+    /// The counters of its first place, which counts what comes through
+    /// its publications.
+    pub fn first_counters(&self) -> Option<CountersRef> {
+        self.places.lock().list.first().map(|place| place.counters.clone())
+    }
+
+    /// Whether one of its places is on `interface`, a segment's stack, at
+    /// `address`.
+    pub fn holds(&self, interface: &InterfaceRef, address: Option<IpAddress>) -> bool {
+        let Some(address) = address else { return false };
+        let places = self.places.lock();
+        places.list.iter().any(|place| {
+            interface.is(&place.segment.interface)
+                && subnet::own_on_segment(address, place.v4, place.v6)
+        })
+    }
+
+    /// Whether `address` is the space's on one of its places.
+    pub fn is_place_address(&self, address: IpAddress) -> bool {
+        let places = self.places.lock();
+        places.list.iter().any(|place| subnet::own_on_segment(address, place.v4, place.v6))
     }
 
     /// The address of `like`'s version a connection made through a
-    /// publication shows as its own: the space's place on its segment, or
+    /// publication shows as its own: the space's on its first place, or
     /// else its loopback address.
     pub fn shown_for(&self, like: IpAddress) -> IpAddress {
-        match self.place() {
+        match self.first_place() {
             Some(place) => place.address_for(like),
             None => match like {
                 IpAddress::Ipv4(_) => IpAddress::Ipv4(super::LOOPBACK),
@@ -698,12 +1217,6 @@ impl NetworkSpace {
         *self.settings.lock()
     }
 
-    /// Its interfaces, as `lo` and `eth0` are listed.
-    pub fn interfaces(&self) -> Flatten<array::IntoIter<Option<InterfaceRef>, 2>> {
-        let place = self.place().map(|place| InterfaceRef::Space(place.interface));
-        [Some(self.lo()), place].into_iter().flatten()
-    }
-
     /// The stacks a socket bound to `address`, `device` and `port` is on, as
     /// [`Stacks`] says, with the address its part there is bound to.
     pub fn stacks(
@@ -713,31 +1226,34 @@ impl NetworkSpace {
         versions: Versions,
         port: u16,
     ) -> Stacks {
-        let mut found: [Option<(InterfaceRef, Option<IpAddress>)>; 3] = [None, None, None];
-        let mut at = 0;
-        let lo_has = |address: IpAddress| self.loopback.stack.lock().has_address(address);
-        if (device == 0 || device == 1) && address.is_none_or(lo_has) {
-            found[at] = Some((self.lo(), address));
-            at += 1;
-        }
-        let on_segment = |place: &Where| {
-            (device == 0 || device == 2) && subnet::on_segment(port, place.serves_names)
+        let mut found: [Option<(InterfaceRef, Option<IpAddress>)>; STACKS_MAX] = Default::default();
+        let mut slots = found.iter_mut();
+        let mut put = |entry| {
+            if let Some(slot) = slots.next() {
+                *slot = Some(entry);
+            }
         };
-        if let Some(place) = self.place().filter(on_segment) {
+        let lo_has = |address: IpAddress| self.loopback.stack.lock().has_address(address);
+        if (device == 0 || device == LO_INDEX) && address.is_none_or(lo_has) {
+            put((self.lo(), address));
+        }
+        for place in self.places() {
+            if (device != 0 && device != place.index)
+                || !subnet::on_segment(port, place.serves_names)
+            {
+                continue;
+            }
             let segment = InterfaceRef::Space(place.interface.clone());
             match address {
                 None => {
                     if matches!(versions, Versions::Ipv4 | Versions::Both) {
-                        found[at] = Some((segment.clone(), Some(IpAddress::Ipv4(place.v4))));
-                        at += 1;
+                        put((segment.clone(), Some(IpAddress::Ipv4(place.v4))));
                     }
                     if matches!(versions, Versions::Ipv6 | Versions::Both) {
-                        found[at] = Some((segment, Some(IpAddress::Ipv6(place.v6))));
+                        put((segment, Some(IpAddress::Ipv6(place.v6))));
                     }
                 }
-                Some(own) if subnet::own_on_segment(own, place.v4, place.v6) => {
-                    found[at] = Some((segment, Some(own)));
-                }
+                Some(own) if place.owns(own) => put((segment, Some(own))),
                 Some(_) => {}
             }
         }
@@ -793,7 +1309,7 @@ impl NetworkSpace {
     ///
     /// invalid_argument for a prefix that is too long or an address that is
     /// not a unicast one; occupied for one it has; not_found for one it has
-    /// not, or that is its own or its place's; no_room.
+    /// not, or that is its own or one of its places'; no_room.
     pub fn lo_address(&self, add: bool, address: IpAddress, prefix: u8) -> Result<(), Status> {
         let invalid = error(Kernel::InvalidArgument);
         let longest = if matches!(address, IpAddress::Ipv4(_)) { 32 } else { 128 };
@@ -804,15 +1320,13 @@ impl NetworkSpace {
         if prefix > longest || address.is_unspecified() || address.is_multicast() || loopback {
             return Err(invalid);
         }
-        let place = self.place();
-        let places =
-            place.as_ref().map(|place| [IpAddress::Ipv4(place.v4), IpAddress::Ipv6(place.v6)]);
+        let place_address = self.is_place_address(address);
         let mut stack = self.loopback.stack.lock();
         let has = stack.has_address(address);
         if add && has {
             return Err(error(Kernel::Occupied));
         }
-        if !add && (!has || places.is_some_and(|places| places.contains(&address))) {
+        if !add && (!has || place_address) {
             return Err(File::NotFound.status(0));
         }
         match address {
@@ -990,7 +1504,8 @@ impl Drop for NetworkSpace {
     fn drop(&mut self) {
         // No socket of the space lives to let go of the segment's stack:
         // each keeps the space.
-        if let Some(place) = self.place.get_mut().take() {
+        let places = core::mem::replace(&mut self.places.get_mut().list, Vec::new_in(kmalloc()));
+        for place in places {
             place.depart(self);
         }
         info!("Net: network space {} is gone", self.id);
@@ -1076,11 +1591,48 @@ pub fn unpublish(space: &SpaceRef, protocol: Protocol, host: u16) -> Result<(), 
     Ok(())
 }
 
-/// The interfaces a listing for `space` shows: the machine's if it is none,
-/// else the space's own.
-pub fn listed(space: Option<&NetworkSpace>) -> impl Iterator<Item = InterfaceRef> {
+/// A link a listing shows, as `/proc/net` and `ip link` show them.
+pub enum Link {
+    /// An interface with a stack of its own: one of the machine's, or a
+    /// space's `lo`.
+    Stack(InterfaceRef),
+    /// A space's place, on its segment's stack, which every member of the
+    /// segment shares.
+    Place(Where),
+}
+
+impl Link {
+    /// Its stack.
+    pub fn interface(&self) -> &Interface {
+        match self {
+            Link::Stack(interface) => interface,
+            Link::Place(place) => &place.interface,
+        }
+    }
+
+    /// Its name.
+    pub fn name(&self) -> &str {
+        match self {
+            Link::Stack(interface) => interface.name.as_str(),
+            Link::Place(place) => place.link.as_str(),
+        }
+    }
+
+    /// The place it is, if it is one.
+    pub fn place(&self) -> Option<&Where> {
+        match self {
+            Link::Stack(_) => None,
+            Link::Place(place) => Some(place),
+        }
+    }
+}
+
+/// The links a listing for `space` shows: the machine's interfaces if it
+/// is none, else the space's `lo` and its places.
+pub fn listed(space: Option<&NetworkSpace>) -> impl Iterator<Item = Link> {
     let machine = iter::once(space.is_none()).filter(|&machine| machine);
     let machine = machine.flat_map(|_| super::interfaces().map(InterfaceRef::Machine));
-    let own = space.into_iter().flat_map(NetworkSpace::interfaces);
-    machine.chain(own)
+    let lo = space.map(NetworkSpace::lo);
+    let places = space.into_iter().flat_map(NetworkSpace::places).map(Link::Place);
+    machine.chain(lo).map(Link::Stack).chain(places)
 }

@@ -36,7 +36,8 @@
 //!   Linux's formats (ADR 0190 and 0331, `crate::net::proc`);
 //! - `/processes/<number>/net/` the same eight files for the network space
 //!   the process is in (ADR 0638): the machine's, if it is in none, else
-//!   the space's own `lo` and `eth0` and its own sockets.
+//!   the space's own `lo`, a link for each of its places (ADR 0943), and
+//!   its own sockets.
 //!
 //! A newline or a backslash in a name or a path is written the same way,
 //! so that it cannot end its line early.

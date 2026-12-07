@@ -109,7 +109,7 @@ pub use loopback::Loopback;
 pub use reports::{About, Reason, Report};
 pub use smoltcp;
 pub use smoltcp::wire::{
-    EthernetAddress, IpAddress, IpVersion, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr,
+    EthernetAddress, IpAddress, IpCidr, IpVersion, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr,
 };
 pub use sockets::{
     Congestion, ConnectError, Shown, TcpMemory, UdpMemory, congestion, set_congestion,
@@ -124,7 +124,7 @@ use smoltcp::iface::{Config, Interface, PollResult, SocketHandle, SocketSet, Soc
 use smoltcp::phy::{self, Checksum, ChecksumCapabilities, DeviceCapabilities};
 use smoltcp::socket::{AnySocket, Socket, icmp, tcp, udp};
 use smoltcp::time::Instant;
-use smoltcp::wire::{HardwareAddress, Icmpv4Packet, Icmpv4Repr, IpCidr};
+use smoltcp::wire::{HardwareAddress, Icmpv4Packet, Icmpv4Repr};
 
 /// The bytes of the longest Ethernet frame the stack sends or takes:
 /// its header and an IP packet of 1500 bytes, without the frame check

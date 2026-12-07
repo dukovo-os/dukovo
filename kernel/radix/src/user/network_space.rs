@@ -3,7 +3,8 @@
 
 //! The methods of a network space's capability (Phase 18,
 //! radix-network-space(2), ADR 0638): making sockets in the space, joining
-//! a segment, as a member or as its name server (ADR 0643), publishing
+//! segments, as a member or as a name server (ADR 0643), each as a place
+//! with its link, default route and static routes (ADR 0943), publishing
 //! ports, and its links, addresses and settings.
 //!
 //! A segment's capability, from radix-network(2)'s `open_segment`, is of
@@ -14,17 +15,22 @@
 //! network capability's is: by the socket methods that take its slot
 //! (`files`), which refuse one of another space than the socket's.
 
+use alloc::vec::Vec;
+
 use radix_abi::UserBuffer;
 use radix_abi::errors::{File, Kernel};
 use radix_abi::network::{AddressFamily, SocketType};
 use radix_abi::network_space::{
-    self as abi, AddressArgs, InfoArgs, InfoResults, JoinSegmentArgs, LeaveSegmentArgs, LinksArgs,
-    LinksResults, PortsArgs, PortsResults, PublishArgs, RestrictArgs, ServeNamesArgs, SetLinkArgs,
-    SettingArgs, SettingResults, SocketArgs, SpaceInfo, SpaceLink, SpaceProtocol, UnpublishArgs,
+    self as abi, AddressArgs, InfoArgs, InfoResults, JoinPlaceArgs, JoinPlaceResults,
+    JoinSegmentArgs, LeavePlaceArgs, LeaveSegmentArgs, LinksArgs, LinksResults, PlaceFlags,
+    PlaceRequest, PlacesArgs, PlacesResults, PortsArgs, PortsResults, PublishArgs, RestrictArgs,
+    ServeNamesArgs, SetLinkArgs, SetPlaceAddressArgs, SetRoutesArgs, SettingArgs, SettingResults,
+    SocketArgs, SpaceInfo, SpaceLink, SpacePlace, SpaceProtocol, SpaceRoute, UnpublishArgs,
 };
 use radix_cap::{Capability, Derivation, ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
-use radix_net::{IpAddress, Ipv4Address, Ipv6Address};
+use radix_net::subnet::StaticRoute;
+use radix_net::{IpAddress, IpCidr, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 
 use super::memory::cap_rights;
 use super::methods::{Answer, answer};
@@ -34,7 +40,10 @@ use crate::Arch;
 use crate::caps;
 use crate::fs::inet;
 use crate::net::ports::Protocol;
-use crate::net::space::{self, Role, SegmentRef, SettingError, SpaceRef};
+use crate::net::space::{
+    self, LO_INDEX, PLACES_MAX, ROUTES_MAX, Request, Role, SegmentRef, SettingError, SpaceRef,
+    Where,
+};
 
 /// The number of the ports of a space, all of them.
 const PORTS: u32 = 65_536;
@@ -154,22 +163,50 @@ fn protocol_of(protocol: SpaceProtocol) -> Protocol {
     }
 }
 
-/// A SpaceInfo of `space`'s place on its segment, all zeros for none.
+/// A SpaceInfo of `space`'s first place, all zeros for none.
 fn info_of(space: &space::NetworkSpace) -> [u8; SpaceInfo::SIZE] {
     let mut bytes = [0u8; SpaceInfo::SIZE];
-    let Some(place) = space.place() else { return bytes };
+    let Some(place) = space.first_place() else { return bytes };
     let prefixes = place.prefixes;
     bytes[0..4].copy_from_slice(&place.v4.octets());
     bytes[4..8].copy_from_slice(&prefixes.gateway_v4().octets());
     bytes[8..24].copy_from_slice(&place.v6.octets());
     bytes[24..40].copy_from_slice(&prefixes.gateway_v6().octets());
-    let name = place.name.as_str().as_bytes();
+    let name = place.segment.as_str().as_bytes();
     bytes[40..40 + name.len()].copy_from_slice(name);
     bytes[56] = prefixes.v4().prefix_len();
     bytes[57] = prefixes.v6().prefix_len();
     // At most 15.
     bytes[58] = name.len() as u8;
     bytes
+}
+
+/// Where records go, one after another, in the caller's buffer: as many
+/// as fit whole, and none after the first that does not, so that each is
+/// where the reader counts it to be.
+struct Records {
+    buffer: UserBuffer,
+    at: u64,
+    full: bool,
+}
+
+impl Records {
+    fn new(buffer: UserBuffer) -> Records {
+        Records { buffer, at: 0, full: false }
+    }
+
+    /// Writes `record` after those before it, if it fits.
+    fn put(&mut self, record: &[u8]) -> Result<()> {
+        let len = record.len() as u64;
+        self.full |= self.buffer.len.saturating_sub(self.at) < len;
+        if self.full {
+            return Ok(());
+        }
+        let buffer = UserBuffer { address: self.buffer.address.wrapping_add(self.at), len };
+        write(record, buffer)?;
+        self.at += len;
+        Ok(())
+    }
 }
 
 /// How many addresses a SpaceLink lists, and the bytes of one.
@@ -215,12 +252,15 @@ fn link_bytes(
 }
 
 /// The SpaceLink of `space`'s `lo`: 127.0.0.1/8, ::1/128 and those given
-/// it, not the addresses its place on a segment has there for routing,
-/// IPv4's and IPv6's in turn.
+/// it, not the gateway's addresses a name server's place has there for
+/// routing, IPv4's and IPv6's in turn.
 fn lo_link(space: &space::NetworkSpace) -> [u8; SpaceLink::SIZE] {
-    let place = space.place();
-    let own = place.as_ref().map(|place| [IpAddress::Ipv4(place.v4), IpAddress::Ipv6(place.v6)]);
-    let skip = |address: &IpAddress| !own.is_some_and(|own| own.contains(address));
+    let mut own = [None; 2 * PLACES_MAX];
+    for (pair, place) in own.as_chunks_mut::<2>().0.iter_mut().zip(space.places()) {
+        pair[0] = Some(IpAddress::Ipv4(place.v4));
+        pair[1] = Some(IpAddress::Ipv6(place.v6));
+    }
+    let skip = |address: &IpAddress| !own.contains(&Some(*address));
     let lo = space.lo();
     let mut v4 = [None; LINK_ADDRESSES];
     let mut v6 = [None; LINK_ADDRESSES];
@@ -255,17 +295,164 @@ fn lo_link(space: &space::NetworkSpace) -> [u8; SpaceLink::SIZE] {
     }
     // Up, and the loopback link.
     let flags = u32::from(space.is_up()) | 2;
-    link_bytes(1, "lo", flags, mtu, &listed[..count])
+    link_bytes(LO_INDEX, "lo", flags, mtu, &listed[..count])
 }
 
-/// The SpaceLink of `space`'s place on its segment, `eth0`.
-fn place_link(place: &space::Where) -> [u8; SpaceLink::SIZE] {
-    let mtu = place.interface.stack.lock().mtu() as u32;
+/// The SpaceLink of one of a space's places: up, with its two addresses.
+fn place_link(place: &Where) -> [u8; SpaceLink::SIZE] {
     let listed = [
         (IpAddress::Ipv4(place.v4), place.prefixes.v4().prefix_len()),
         (IpAddress::Ipv6(place.v6), place.prefixes.v6().prefix_len()),
     ];
-    link_bytes(2, "eth0", 1, mtu, &listed)
+    link_bytes(place.index, place.link.as_str(), 1, place.mtu, &listed)
+}
+
+/// The SpacePlace of `place`.
+fn place_record(place: &Where) -> [u8; SpacePlace::SIZE] {
+    let mut bytes = [0u8; SpacePlace::SIZE];
+    let counted = place.counters.get();
+    let counts = [
+        counted.rx_bytes,
+        counted.rx_packets,
+        counted.rx_errors,
+        counted.rx_dropped,
+        counted.tx_bytes,
+        counted.tx_packets,
+        counted.tx_errors,
+        counted.tx_dropped,
+    ];
+    for (at, count) in counts.into_iter().enumerate() {
+        let start = SpacePlace::OFFSET_RX_BYTES + at * 8;
+        bytes[start..start + 8].copy_from_slice(&count.to_le_bytes());
+    }
+    let flags = if place.default { PlaceFlags::NONE } else { PlaceFlags::NO_DEFAULT_ROUTE };
+    // At most ROUTES_MAX.
+    let routes = place.routes as u32;
+    let words = [
+        (SpacePlace::OFFSET_INDEX, place.index),
+        // A segment inside the machine: radix-network(2)'s loopback kind.
+        (SpacePlace::OFFSET_KIND, 0),
+        (SpacePlace::OFFSET_FLAGS, flags.bits()),
+        (SpacePlace::OFFSET_METRIC, place.metric),
+        (SpacePlace::OFFSET_MTU, place.mtu),
+        (SpacePlace::OFFSET_ROUTES, routes),
+    ];
+    for (start, word) in words {
+        bytes[start..start + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let name = place.link.as_str().as_bytes();
+    bytes[SpacePlace::OFFSET_NAME..SpacePlace::OFFSET_NAME + name.len()].copy_from_slice(name);
+    let segment = place.segment.as_str().as_bytes();
+    let at = SpacePlace::OFFSET_SEGMENT;
+    bytes[at..at + segment.len()].copy_from_slice(segment);
+    let prefixes = place.prefixes;
+    let addresses: [(usize, &[u8]); 4] = [
+        (SpacePlace::OFFSET_V4, &place.v4.octets()),
+        (SpacePlace::OFFSET_V4_GATEWAY, &prefixes.gateway_v4().octets()),
+        (SpacePlace::OFFSET_V6, &place.v6.octets()),
+        (SpacePlace::OFFSET_V6_GATEWAY, &prefixes.gateway_v6().octets()),
+    ];
+    for (start, octets) in addresses {
+        bytes[start..start + octets.len()].copy_from_slice(octets);
+    }
+    // The MAC address is zeros: a loopback segment's links have none.
+    bytes[SpacePlace::OFFSET_V4_PREFIX] = prefixes.v4().prefix_len();
+    bytes[SpacePlace::OFFSET_V6_PREFIX] = prefixes.v6().prefix_len();
+    bytes
+}
+
+/// The SpaceRoute of `route`, through the place numbered `index`.
+fn route_record(route: &StaticRoute, index: u32) -> [u8; SpaceRoute::SIZE] {
+    let mut bytes = [0u8; SpaceRoute::SIZE];
+    let (to, version): (&[u8], u8) = match route.to {
+        IpCidr::Ipv4(cidr) => (&cidr.address().octets(), 4),
+        IpCidr::Ipv6(cidr) => (&cidr.address().octets(), 6),
+    };
+    bytes[SpaceRoute::OFFSET_TO..SpaceRoute::OFFSET_TO + to.len()].copy_from_slice(to);
+    let via: &[u8] = match route.via {
+        IpAddress::Ipv4(ip) => &ip.octets(),
+        IpAddress::Ipv6(ip) => &ip.octets(),
+    };
+    bytes[SpaceRoute::OFFSET_VIA..SpaceRoute::OFFSET_VIA + via.len()].copy_from_slice(via);
+    let at = SpaceRoute::OFFSET_METRIC;
+    bytes[at..at + 4].copy_from_slice(&route.metric.to_le_bytes());
+    let at = SpaceRoute::OFFSET_INDEX;
+    bytes[at..at + 4].copy_from_slice(&index.to_le_bytes());
+    bytes[SpaceRoute::OFFSET_PREFIX] = route.to.prefix_len();
+    bytes[SpaceRoute::OFFSET_VERSION] = version;
+    bytes
+}
+
+/// The static route `bytes`, a SpaceRoute, gives: invalid_argument for a
+/// version that is neither 4 nor 6, a prefix too long, an IPv4 address
+/// with bytes set past its 4, a next hop of the other version, or reserved
+/// bytes that are not zero. Whether its prefix has host bits and its next
+/// hop is one the place may take is the space's to say.
+fn route_in(bytes: &[u8]) -> Result<StaticRoute> {
+    let invalid = error(Kernel::InvalidArgument);
+    if bytes[SpaceRoute::OFFSET_RESERVED..SpaceRoute::SIZE].iter().any(|&byte| byte != 0) {
+        return Err(invalid);
+    }
+    let mut to = [0u8; 16];
+    to.copy_from_slice(&bytes[SpaceRoute::OFFSET_TO..SpaceRoute::OFFSET_VIA]);
+    let mut via = [0u8; 16];
+    via.copy_from_slice(&bytes[SpaceRoute::OFFSET_VIA..SpaceRoute::OFFSET_METRIC]);
+    let at = SpaceRoute::OFFSET_METRIC;
+    let metric = u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    let prefix = bytes[SpaceRoute::OFFSET_PREFIX];
+    let (to, via) = match bytes[SpaceRoute::OFFSET_VERSION] {
+        4 if prefix <= 32 && to[4..].iter().chain(&via[4..]).all(|&byte| byte == 0) => {
+            let to = Ipv4Address::new(to[0], to[1], to[2], to[3]);
+            let via = Ipv4Address::new(via[0], via[1], via[2], via[3]);
+            (IpCidr::Ipv4(Ipv4Cidr::new(to, prefix)), IpAddress::Ipv4(via))
+        }
+        6 if prefix <= 128 => (
+            IpCidr::Ipv6(Ipv6Cidr::new(Ipv6Address::from(to), prefix)),
+            IpAddress::Ipv6(Ipv6Address::from(via)),
+        ),
+        _ => return Err(invalid),
+    };
+    Ok(StaticRoute { to, via, metric })
+}
+
+/// The place `bytes`, a PlaceRequest, asks for: invalid_argument for a
+/// name longer than its field, a flag it does not know, a `has_` byte that
+/// is neither 0 nor 1, a MAC address, which a link on a loopback segment
+/// has none of, or reserved bytes that are not zero. The name itself is
+/// the space's to check.
+fn place_request(bytes: &[u8; PlaceRequest::SIZE]) -> Result<(Request<'static>, [u8; 16], usize)> {
+    let invalid = error(Kernel::InvalidArgument);
+    let word =
+        |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    let flag = |at: usize| match bytes[at] {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(invalid),
+    };
+    let flags = PlaceFlags::from_bits(word(PlaceRequest::OFFSET_FLAGS)).ok_or(invalid)?;
+    let name_len = usize::from(bytes[PlaceRequest::OFFSET_NAME_LEN]);
+    let (has_v4, has_v6) = (flag(PlaceRequest::OFFSET_HAS_V4)?, flag(PlaceRequest::OFFSET_HAS_V6)?);
+    if name_len > space::LINK_NAME_MAX
+        || flag(PlaceRequest::OFFSET_HAS_MAC)?
+        || bytes[PlaceRequest::OFFSET_RESERVED..PlaceRequest::SIZE].iter().any(|&byte| byte != 0)
+    {
+        return Err(invalid);
+    }
+    let at = PlaceRequest::OFFSET_V4;
+    let v4 =
+        has_v4.then(|| Ipv4Address::new(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]));
+    let mut octets = [0u8; 16];
+    octets.copy_from_slice(&bytes[PlaceRequest::OFFSET_V6..PlaceRequest::OFFSET_MAC]);
+    let v6 = has_v6.then(|| Ipv6Address::from(octets));
+    let mut name = [0u8; 16];
+    name[..name_len].copy_from_slice(&bytes[PlaceRequest::OFFSET_NAME..][..name_len]);
+    let request = Request {
+        role: Role::Member(v4, v6),
+        name: None,
+        metric: Some(word(PlaceRequest::OFFSET_METRIC)),
+        default: !flags.contains(PlaceFlags::NO_DEFAULT_ROUTE),
+    };
+    Ok((request, name, name_len))
 }
 
 /// The network_space interface, on the capability in `user`'s slot `slot`.
@@ -309,25 +496,22 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             let a = InfoArgs::decode(args)?;
             let (_, space) = lookup(user, slot, Rights::READ)?;
             write(&info_of(&space), a.buffer)?;
-            let results = InfoResults {
-                id: space.id(),
-                up: space.is_up(),
-                has_place: space.place().is_some(),
-            };
+            let results =
+                InfoResults { id: space.id(), up: space.is_up(), has_place: space.has_place() };
             answer(label, InfoResults::WORDS, results.encode())
         }
         abi::JOIN_SEGMENT => {
             let a = JoinSegmentArgs::decode(args)?;
             let (_, space) = lookup(user, slot, Rights::CONTROL)?;
             let segment = segment_in(user, a.segment)?;
-            let role = Role::Member(optional_v4(a.v4)?, optional_v6(a.v6)?);
-            space::join(&space, &segment, role).map_err(space::JoinError::status)?;
+            let asked = Request::member(optional_v4(a.v4)?, optional_v6(a.v6)?);
+            space::join(&space, &segment, &asked).map_err(space::JoinError::status)?;
             answer(label, 0, [0; 8])
         }
         abi::LEAVE_SEGMENT => {
             LeaveSegmentArgs::decode(args)?;
             let (_, space) = lookup(user, slot, Rights::CONTROL)?;
-            space::leave(&space);
+            space::leave_all(&space);
             answer(label, 0, [0; 8])
         }
         abi::PUBLISH => {
@@ -347,21 +531,18 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
         abi::LINKS => {
             let a = LinksArgs::decode(args)?;
             let (_, space) = lookup(user, slot, Rights::READ)?;
-            let mut links = [[0u8; SpaceLink::SIZE]; 2];
+            let mut links = [[0u8; SpaceLink::SIZE]; 1 + PLACES_MAX];
             links[0] = lo_link(&space);
             let mut count = 1;
-            if let Some(place) = space.place() {
-                links[1] = place_link(&place);
-                count = 2;
+            for (link, place) in links[1..].iter_mut().zip(space.places()) {
+                *link = place_link(&place);
+                count += 1;
             }
-            let room = usize::try_from(a.buffer.len).unwrap_or(usize::MAX) / SpaceLink::SIZE;
-            for (at, link) in links.iter().take(count.min(room)).enumerate() {
-                let buffer = UserBuffer {
-                    address: a.buffer.address + (at * SpaceLink::SIZE) as u64,
-                    len: SpaceLink::SIZE as u64,
-                };
-                write(link, buffer)?;
+            let mut out = Records::new(a.buffer);
+            for link in &links[..count] {
+                out.put(link)?;
             }
+            // At most 1 + PLACES_MAX.
             let results = LinksResults { count: count as u32 };
             answer(label, LinksResults::WORDS, results.encode())
         }
@@ -369,8 +550,8 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             let a = SetLinkArgs::decode(args)?;
             let (_, space) = lookup(user, slot, Rights::CONTROL)?;
             match a.index {
-                1 => space.set_up(a.up),
-                2 if space.place().is_some() => return Err(error(Kernel::NotSupported)),
+                LO_INDEX => space.set_up(a.up),
+                index if space.has_link(index) => return Err(error(Kernel::NotSupported)),
                 _ => return Err(File::NoDevice.status(0)),
             }
             answer(label, 0, [0; 8])
@@ -381,8 +562,8 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             let address = address_in(a.address)?;
             let prefix = u8::try_from(a.prefix).map_err(|_| error(Kernel::InvalidArgument))?;
             match a.index {
-                1 => space.lo_address(a.add, address, prefix)?,
-                2 if space.place().is_some() => return Err(error(Kernel::NotSupported)),
+                LO_INDEX => space.lo_address(a.add, address, prefix)?,
+                index if space.has_link(index) => return Err(error(Kernel::NotSupported)),
                 _ => return Err(File::NoDevice.status(0)),
             }
             answer(label, 0, [0; 8])
@@ -417,8 +598,83 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             // In join_segment's order: the space's rights, then the segment's.
             let (_, space) = lookup(user, slot, Rights::CONTROL)?;
             let segment = segment_in(user, a.segment)?;
-            space::join(&space, &segment, Role::NameServer).map_err(space::JoinError::status)?;
+            let asked = Request::name_server();
+            space::join(&space, &segment, &asked).map_err(space::JoinError::status)?;
             answer(label, 0, [0; 8])
+        }
+        abi::JOIN_PLACE => {
+            let a = JoinPlaceArgs::decode(args)?;
+            // In join_segment's order: the space's rights, then the segment's.
+            let (_, space) = lookup(user, slot, Rights::CONTROL)?;
+            let segment = segment_in(user, a.segment)?;
+            let mut bytes = [0u8; PlaceRequest::SIZE];
+            if read(a.place, &mut bytes)? != PlaceRequest::SIZE {
+                return Err(error(Kernel::InvalidArgument));
+            }
+            let (mut asked, name, name_len) = place_request(&bytes)?;
+            asked.name = Some(&name[..name_len]);
+            let index = space::join(&space, &segment, &asked).map_err(space::JoinError::status)?;
+            let results = JoinPlaceResults { index };
+            answer(label, JoinPlaceResults::WORDS, results.encode())
+        }
+        abi::LEAVE_PLACE => {
+            let a = LeavePlaceArgs::decode(args)?;
+            let (_, space) = lookup(user, slot, Rights::CONTROL)?;
+            if !space::leave(&space, a.index) {
+                return Err(File::NotFound.status(0));
+            }
+            answer(label, 0, [0; 8])
+        }
+        abi::SET_ROUTES => {
+            let a = SetRoutesArgs::decode(args)?;
+            let (_, space) = lookup(user, slot, Rights::CONTROL)?;
+            let len = usize::try_from(a.routes.len).map_err(|_| error(Kernel::InvalidArgument))?;
+            if len % SpaceRoute::SIZE != 0 {
+                return Err(error(Kernel::InvalidArgument));
+            }
+            if len / SpaceRoute::SIZE > ROUTES_MAX {
+                return Err(error(Kernel::NoRoom));
+            }
+            let mut bytes = [0u8; SpaceRoute::SIZE * ROUTES_MAX];
+            read(a.routes, &mut bytes[..len])?;
+            let mut routes = Vec::new_in(radix_mm::HEAP.with(radix_mm::Flags::MAY_SLEEP));
+            routes
+                .try_reserve_exact(len / SpaceRoute::SIZE)
+                .map_err(|_| error(Kernel::NoMemory))?;
+            for record in bytes[..len].as_chunks::<{ SpaceRoute::SIZE }>().0 {
+                // Room was made for each.
+                let _ = routes.push_within_capacity(route_in(record)?);
+            }
+            space.set_routes(a.index, routes)?;
+            answer(label, 0, [0; 8])
+        }
+        abi::PLACES => {
+            let a = PlacesArgs::decode(args)?;
+            let (_, space) = lookup(user, slot, Rights::READ)?;
+            let mut out = Records::new(a.buffer);
+            let mut count = 0;
+            for place in space.places() {
+                out.put(&place_record(&place))?;
+                count += 1;
+            }
+            for place in space.places() {
+                for route in space.routes_of(place.index).iter().flatten() {
+                    out.put(&route_record(route, place.index))?;
+                }
+            }
+            let results = PlacesResults { count };
+            answer(label, PlacesResults::WORDS, results.encode())
+        }
+        abi::SET_PLACE_ADDRESS => {
+            let a = SetPlaceAddressArgs::decode(args)?;
+            let (_, space) = lookup(user, slot, Rights::CONTROL)?;
+            // A place takes its address from a DHCP lease on a macvlan
+            // segment made with the dhcp flag alone (ADR 0944); every
+            // segment is inside the machine until then.
+            if space.place(a.index).is_none() {
+                return Err(File::NotFound.status(0));
+            }
+            Err(error(Kernel::NotSupported))
         }
         _ => Err(error(Kernel::NoSuchMethod)),
     }

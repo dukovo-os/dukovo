@@ -1186,11 +1186,16 @@ fn run_thread(interface: &'static Interface) -> Result<(), &'static str> {
 /// The sockets the stack of a network space or a segment has slots for at
 /// first: it grows as the machine's do.
 const SPACE_SOCKETS: usize = 32;
-/// The MTU of a segment's link, as an ethernet's.
-const SEGMENT_MTU: usize = 1500;
-/// The bytes of packets a segment's link holds until its stack takes them
-/// back: 32 of the longest.
-const SEGMENT_RING: usize = Loopback::ring_for(32, SEGMENT_MTU);
+/// The MTU of a segment's links unless it is made with another, as an
+/// Ethernet's.
+pub const SEGMENT_MTU: usize = 1500;
+/// The smallest MTU a segment is made with: IPv6's least.
+pub const SEGMENT_MTU_MIN: usize = 1280;
+/// The largest: the loopback link's longest packet.
+pub const SEGMENT_MTU_MAX: usize = 65_520;
+/// How many of the longest packets a segment's link holds until its stack
+/// takes them back.
+const SEGMENT_PACKETS: usize = 32;
 
 /// The stacks of the network spaces and segments that live, which the
 /// `netspaces` thread polls for their timers (ADR 0638). A sender polls a
@@ -1271,16 +1276,15 @@ fn build_on_thread(_: usize) {
     wait::wake_all(build_key());
 }
 
-/// Makes the stack of a segment if `segment`, else a network space's `lo`,
-/// on a loopback link, with its memory lent from the heap, and has the
+/// Makes the stack of a segment if `segment` gives its name and MTU, else
+/// a network space's `lo`, on a loopback link, with its memory lent from the heap, and has the
 /// `netspaces` thread poll it for its timers. Never inlined: the stack is
 /// built in a frame of its own (ADR 0058).
 #[inline(never)]
-fn space_stack(segment: bool) -> Option<Arc<Interface, Kmalloc>> {
-    let (name, number, mtu, ring_len) = if segment {
-        ("eth0", 1, SEGMENT_MTU, SEGMENT_RING)
-    } else {
-        ("lo", 0, LOOPBACK_MTU, LOOPBACK_RING)
+fn space_stack(segment: Option<(&str, usize)>) -> Option<Arc<Interface, Kmalloc>> {
+    let (name, number, mtu, ring_len) = match segment {
+        Some((name, mtu)) => (name, 1, mtu, Loopback::ring_for(SEGMENT_PACKETS, mtu)),
+        None => ("lo", 0, LOOPBACK_MTU, LOOPBACK_RING),
     };
     let (ring_loan, ring) = Loan::of(radix_mm::bytes::zeroed(ring_len, kmalloc()).ok()?);
     let (receive_loan, receive) = Loan::of(radix_mm::bytes::zeroed(mtu, kmalloc()).ok()?);
@@ -1316,7 +1320,7 @@ fn space_stack(segment: bool) -> Option<Arc<Interface, Kmalloc>> {
 /// The stack of a new network space's `lo`: 127.0.0.1/8 and ::1, with
 /// room for its sockets.
 pub fn space_loopback() -> Option<Arc<Interface, Kmalloc>> {
-    let interface = space_stack(false)?;
+    let interface = space_stack(None)?;
     {
         let mut stack = interface.stack.lock();
         stack.set_ipv4_addresses(&[Ipv4Cidr::new(LOOPBACK, 8)]);
@@ -1325,13 +1329,18 @@ pub fn space_loopback() -> Option<Arc<Interface, Kmalloc>> {
     Some(interface)
 }
 
-/// The stack of a new segment of `prefixes` (ADR 0638): it holds the
-/// gateway's addresses, the first host of each prefix, and takes the
-/// packets of every address as its own, so that its members, of whom there
-/// are up to a thousand, need no address of theirs on it: a member's
-/// sockets on it are bound to its own addresses.
-pub fn segment_stack(prefixes: Prefixes) -> Option<Arc<Interface, Kmalloc>> {
-    let interface = space_stack(true)?;
+/// The stack of a new segment called `name`, of `prefixes` (ADR 0638),
+/// whose links take packets of `mtu` bytes at most: it holds the gateway's
+/// addresses, the first host of each prefix, and takes the packets of
+/// every address as its own, so that its members, of whom there are up to
+/// a thousand, need no address of theirs on it: a member's sockets on it
+/// are bound to its own addresses.
+pub fn segment_stack(
+    name: &str,
+    prefixes: Prefixes,
+    mtu: usize,
+) -> Option<Arc<Interface, Kmalloc>> {
+    let interface = space_stack(Some((name, mtu)))?;
     {
         let (v4, v6) = (prefixes.v4(), prefixes.v6());
         let mut stack = interface.stack.lock();
