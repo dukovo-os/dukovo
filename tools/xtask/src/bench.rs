@@ -190,7 +190,7 @@ pub const BUDGETS: &[(&str, u64)] = &[
     ("ring_roundtrip_same_cpu", 9_400),        // 8,489
     ("posix_fork_wait", 180_000),              // 156,936, page walks calling directly (ADR 1010)
     ("posix_fork_exec_wait", 500_000),         // 449,015, page walks calling directly (ADR 1010)
-    ("posix_pipe_mib", 2_500_000),             // 2,188,725
+    ("posix_pipe_mib", 2_500_000),             // 2,193,279, both copies by `rep movsb`
     ("posix_signal", 6_400),                   // 5,738, with the thunks (ADR 0793)
     ("posix_poll", 1_300),                     // 1,092
     ("posix_events_idle", 4_900),              // 4,382, one ready pipe among 1,000 watched
@@ -200,7 +200,7 @@ pub const BUDGETS: &[(&str, u64)] = &[
     ("posix_tcp_connect", 71_000),             // 64,734, beside 11 idle sockets (ADR 0550)
     ("posix_tcp_roundtrip_same_cpu", 13_000),  // 10,930, with the thunks (ADR 0793)
     ("posix_udp_roundtrip_same_cpu", 15_000),  // 13,189, straight across (ADR 0553)
-    ("posix_tcp_mib", 1_700_000),              // 1,515,375
+    ("posix_tcp_mib", 2_500_000),              // 2,227,433, both copies by `rep movsb`
 ];
 
 /// One measurement: a `BENCH name=... ns=... iterations=...` line.

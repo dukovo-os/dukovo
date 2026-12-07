@@ -439,6 +439,11 @@ that echoes it, and a datagram there and back to one, both on one CPU
 and on two (`posix_tcp_roundtrip_same_cpu` to
 `posix_udp_roundtrip_cross_cpu`); and 256 MiB over a TCP connection in
 64 KiB writes from a child, both on one CPU, per MiB (`posix_tcp_mib`).
+The two throughput rows' buffers start on a page, as the kernel's do:
+the kernel copies a long run backward when the destination is a little
+ahead of the source within a page (ADR 0774), and QEMU counts each byte
+`rep movsb` moves as an instruction, so a buffer left where other data
+put it changed those rows' counts under `--instructions` by a third.
 Spark gives it a network capability (`--network`), and `linux-bench`,
 which is the whole of user space on Linux, brings `lo` up first. Given
 `--disk`, it last reads and writes that disk 4 KiB, 64 KiB

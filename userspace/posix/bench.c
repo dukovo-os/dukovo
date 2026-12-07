@@ -250,11 +250,18 @@ static void fork_exec_wait(const char *self, uint64_t rounds) {
 // What a pipe carries per write, and in all.
 #define PIPE_CHUNK (64 * 1024)
 #define PIPE_TOTAL (256u * 1024 * 1024)
+// Where the throughput rows' buffers start: on a page, as the kernel's
+// pipe and socket buffers do. The kernel copies a long run backward when
+// its destination is a little ahead of its source within a page (Zen's 4K
+// aliasing, ADR 0774), and QEMU counts each byte `rep movsb` moves as an
+// instruction, so a buffer that other data moved within its page changed
+// the rows' instruction counts by a third.
+#define PIPE_ALIGN 4096
 
 // A child writes PIPE_TOTAL bytes into a pipe, PIPE_CHUNK at a time, and
 // this process reads them, both on this CPU: the time per MiB.
 static void pipe_throughput(void) {
-	static char buffer[PIPE_CHUNK];
+	static _Alignas(PIPE_ALIGN) char buffer[PIPE_CHUNK];
 	int fds[2];
 	if(pipe(fds) != 0)
 		fail("pipe");
@@ -695,7 +702,7 @@ static void net_roundtrip(const char *name, int datagrams, int other, uint64_t r
 // time, and this process reads them, both on this CPU, as the pipe's
 // throughput is measured: the time per MiB.
 static void tcp_throughput(void) {
-	static char buffer[PIPE_CHUNK];
+	static _Alignas(PIPE_ALIGN) char buffer[PIPE_CHUNK];
 	unsigned short port;
 	int listening = bound(SOCK_STREAM, &port);
 	struct mark started = start();
