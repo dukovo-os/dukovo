@@ -170,7 +170,7 @@ ntfs-power-cut 36
 ntfs-write 35
 ollama 300
 oom 12
-open-webui 420
+open-webui 680
 optical 115
 optical-ide 105
 page-fault 11

@@ -16,10 +16,12 @@ makes whoever signs up first its administrator, and nobody on the network
 should get there before the machine's administrator.
 
 "open-webui-server admin" makes that administrator, or with --reset sets a
-new password for it, through Open WebUI's own models, so that the hash of
-the password and the rows are upstream's. It runs as root, through
-elevate, and gives what it makes in the data folder to the folder's owner,
-the service's account.
+new password for it. It runs as root, through elevate, and never runs Open
+WebUI's code: it asks its questions and leaves a request in the data
+folder, which the service, as its account, takes within a second and
+carries out through Open WebUI's own models, so that the hash of the
+password and the rows are upstream's, and answers in a file the command
+reads.
 
 When it misbehaves: this program's log lines start with
 "open-webui-server:" and the rest of the service's log is Open WebUI's,
@@ -33,21 +35,26 @@ import asyncio
 import base64
 import contextlib
 import getpass
-import io
+import json
 import logging
 import os
+import pwd
+import re
 import secrets
 import signal
 import socket
 import ssl
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-# The service's data folder, /shared/services/ID/ACCOUNT (ADR 0385), which
-# the admin command works in unless told another.
+# The service's data folder, /shared/services/ID/ACCOUNT (ADR 0385), where
+# the admin command leaves its request unless told another.
 DATA_FOLDER = "/shared/services/com.openwebui.open-webui/open-webui"
+# The service, which carries the admin command's requests out.
+SERVICE = "open-webui"
 # The descriptor of the socket Spark holds for the service, the first after
 # standard error, as sd_listen_fds(3) passes it.
 SOCKET_DESCRIPTOR = 3
@@ -61,9 +68,28 @@ SECRET_KEY_BYTES = 32
 # The seconds a stop gives the requests in flight to finish, an answer
 # Ollama is streaming among them; the service's stop timeout is longer.
 STOP_WAIT = 10
-# How often, at most, the gate asks the database whether there is an
-# administrator yet: a page's first load is many requests.
-ADMIN_LOOK_INTERVAL = 1.0
+# How often the service looks for a request of the admin command, and
+# asks the database whether there is an administrator yet.
+LOOK_INTERVAL = 1.0
+# The admin command's request, in the data folder, and the start of the
+# name of the service's answer, which ends with the request's id, 32 hex
+# digits.
+REQUEST_FILE = ".admin-request"
+ANSWER_PREFIX = ".admin-answer-"
+REQUEST_ID = re.compile("[0-9a-f]{32}")
+# The most bytes a request or an answer holds.
+MESSAGE_LIMIT = 64 * 1024
+# How long the service leaves a request that does not read, which its
+# command may still be writing, from its last change.
+UNREAD_WAIT = 10
+# How long the admin command waits for the service to take its request,
+# and then for its answer, in seconds; the service drops a request found
+# after both. It says that it waits after WAIT_TELL, and looks for the
+# answer every POLL_INTERVAL.
+REQUEST_WAIT = 120
+ANSWER_WAIT = 60
+WAIT_TELL = 2
+POLL_INTERVAL = 0.2
 # The command that makes the administrator, which the 503 page names.
 ADMIN_COMMAND = "elevate open-webui-server admin"
 # The name of an administrator made without --name, as Open WebUI's own
@@ -142,35 +168,50 @@ def apply_environment(environ, own, defaults):
 def secret_key(path):
     """The key Open WebUI signs its sessions and encrypts its secrets with,
     read from path, or made there first: 32 random bytes, in base64, in a
-    file of mode 0600. A new key signs everyone out, so it is made once."""
+    file of mode 0600. A new key signs everyone out, so it is made once:
+    the file is made only where there is none, and a start that finds one
+    made a moment before by another reads that one."""
     try:
         key = read_secret_key(path)
-    except FileNotFoundError:
-        key = ""
+        if key is None:
+            key = new_secret_key()
+            if not create_private_file(path, key + "\n"):
+                key = read_secret_key_again(path)
+        if not key:
+            # A start that stopped before the key was in the file left it
+            # empty.
+            key = new_secret_key()
+            replace_private_file(path, key + "\n")
     except OSError as error:
         raise Refusal(f"the secret key, {path}: {error.strerror}") from error
-    if key:
-        return key
-    key = base64.b64encode(secrets.token_bytes(SECRET_KEY_BYTES)).decode("ascii")
-    write_private_file(path, key + "\n")
     return key
 
 
+def new_secret_key():
+    return base64.b64encode(secrets.token_bytes(SECRET_KEY_BYTES)).decode("ascii")
+
+
 def read_secret_key(path):
-    """The key in path, or "" when the file is empty, as a start that
-    stopped while it wrote the key leaves it. A key of another length is
-    taken, so that an earlier installation's key can be moved here."""
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(descriptor, "rb") as file:
-        mode = os.fstat(file.fileno()).st_mode
-        text = file.read(4097)
-    if not stat.S_ISREG(mode):
-        raise Refusal(f"{path} is not a file: move it away, and a new key is made")
-    if mode & 0o077:
-        raise Refusal(
-            f"{path} may be read by others than the service's account "
-            f"(mode {stat.S_IMODE(mode):04o}): elevate chmod 600 {path}"
-        )
+    """The key in path, "" when the file is empty, or None when there is
+    none. A key of another length is taken, so that an earlier
+    installation's key can be moved here. The file is opened without
+    following a link and without waiting on a pipe, and must be a file."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    try:
+        mode = os.fstat(descriptor).st_mode
+        if not stat.S_ISREG(mode):
+            raise Refusal(f"{path} is not a file: move it away, and a new key is made")
+        if mode & 0o077:
+            raise Refusal(
+                f"{path} may be read by others than the service's account "
+                f"(mode {stat.S_IMODE(mode):04o}): elevate chmod 600 {path}"
+            )
+        text = read_at_most(descriptor, 4096)
+    finally:
+        os.close(descriptor)
     key = text.strip()
     if len(text) > 4096 or not all(0x21 <= byte < 0x7F for byte in key):
         raise Refusal(
@@ -179,17 +220,91 @@ def read_secret_key(path):
     return key.decode("ascii")
 
 
-def write_private_file(path, text):
-    """Writes text to path, mode 0600, through a new file renamed over it,
-    so that a reader sees the old file or the whole new one."""
-    partial = path.with_name(path.name + ".partial")
-    descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, "w", encoding="ascii") as file:
-        os.fchmod(file.fileno(), 0o600)
-        file.write(text)
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(partial, path)
+def read_secret_key_again(path, tries=20, pause=0.05):
+    """The key another start made in path as this one tried to: read once
+    it is written, which follows the file's making at once."""
+    for _ in range(tries):
+        key = read_secret_key(path)
+        if key:
+            return key
+        time.sleep(pause)
+    return read_secret_key(path) or ""
+
+
+def create_private_file(path, text):
+    """Makes path, mode 0600, with text in it and on the disk, unless there
+    is a file or a link by that name already: False then."""
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except FileExistsError:
+        return False
+    try:
+        write_private(descriptor, text)
+    except BaseException:
+        os.close(descriptor)
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise
+    os.close(descriptor)
+    sync_folder(path.parent)
+    return True
+
+
+def replace_private_file(path, text):
+    """Writes text to path, mode 0600, through a new file of a name of its
+    own renamed over it, so that a reader sees the old file or the whole
+    new one."""
+    partial = path.with_name(f"{path.name}.{secrets.token_hex(8)}")
+    descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            write_private(descriptor, text)
+        finally:
+            os.close(descriptor)
+        os.replace(partial, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(partial)
+        raise
+    sync_folder(path.parent)
+
+
+def write_private(descriptor, text):
+    # Mode 0600 whatever the umask, and on the disk before its name is.
+    os.fchmod(descriptor, 0o600)
+    write_all(descriptor, text.encode("ascii"))
+    os.fsync(descriptor)
+
+
+def write_all(descriptor, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(descriptor, view) :]
+
+
+def read_at_most(descriptor, limit):
+    """What the file in descriptor holds, to limit bytes and one more, so
+    that the caller sees that there is more."""
+    chunks = []
+    size = 0
+    while size <= limit:
+        chunk = os.read(descriptor, limit + 1 - size)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks)
+
+
+def sync_folder(folder):
+    """Puts a folder's new or renamed name on the disk. A filesystem that
+    cannot sync a folder leaves it to its own time."""
+    with contextlib.suppress(OSError):
+        descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
 
 # The socket and the certificate
@@ -312,35 +427,67 @@ def read_certificate_again(certificate):
 class AdministratorGate:
     """Open WebUI's app behind a gate that answers every request with a
     503 until Open WebUI has an administrator, which the admin command
-    makes. has_administrator is a coroutine function that asks the
-    database; it is asked once a second at most, and not again once it
-    says yes. Open WebUI's lifespan passes through, so that it starts."""
+    has the service make. While Open WebUI runs, from the start of its
+    lifespan, the gate looks once a second for a request of the admin
+    command, which answer_requests takes and answers, and, until it opens,
+    asks has_administrator, a coroutine function that asks the database.
+    Open WebUI's lifespan passes through, so that it starts."""
 
-    def __init__(self, app, has_administrator, clock=time.monotonic):
+    def __init__(self, app, has_administrator, answer_requests):
         self.app = app
         self.has_administrator = has_administrator
-        self.clock = clock
+        self.answer_requests = answer_requests
         self.open = False
-        self.looked = None
         self.told = False
+        # The last warning of each part of the look, which is not said again
+        # each second while it holds.
+        self.warned = {}
 
     async def __call__(self, scope, receive, send):
-        if self.open or scope["type"] not in ("http", "websocket") or await self.administrator_exists():
+        if scope["type"] == "lifespan":
+            await self.run_watching(scope, receive, send)
+        elif self.open or scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
         elif scope["type"] == "http":
             await answer_unavailable(scope, send)
         else:
             await refuse_websocket(receive, send)
 
+    async def run_watching(self, scope, receive, send):
+        watching = asyncio.create_task(self.watch())
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            watching.cancel()
+            await asyncio.gather(watching, return_exceptions=True)
+
+    async def watch(self):
+        while True:
+            await self.look()
+            await asyncio.sleep(LOOK_INTERVAL)
+
+    async def look(self):
+        try:
+            await self.answer_requests()
+            self.warned.pop("requests", None)
+        except Exception as error:
+            self.warn("requests", f"the admin command's request was not answered: {error}")
+        if not self.open:
+            await self.administrator_exists()
+
+    def warn(self, part, text):
+        if self.warned.get(part) != text:
+            self.warned[part] = text
+            log.warning("%s", text)
+
     async def administrator_exists(self):
-        now = self.clock()
-        if self.looked is not None and 0 <= now - self.looked < ADMIN_LOOK_INTERVAL:
-            return False
-        self.looked = now
         try:
             exists = await self.has_administrator()
+            self.warned.pop("database", None)
         except Exception as error:
-            log.warning("the database does not say whether Open WebUI has an administrator: %s", error)
+            self.warn(
+                "database", f"the database does not say whether Open WebUI has an administrator: {error}"
+            )
             return False
         if exists:
             self.open = True
@@ -396,12 +543,6 @@ async def refuse_websocket(receive, send):
     await send({"type": "websocket.close", "code": 1013})
 
 
-async def open_webui_has_administrator():
-    from open_webui.models.users import Users
-
-    return await Users.get_super_admin_user() is not None
-
-
 # serve
 
 
@@ -410,6 +551,7 @@ def serve(args):
     data = Path(os.environ.get("HOME", ""))
     if not data.is_absolute() or not data.is_dir():
         raise Refusal("HOME, the service's data folder, is not a folder")
+    folder = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     listener = take_socket(os.environ, os.getpid())
     certificate = load_certificate(os.environ.get("CERTIFICATES_DIRECTORY"), args.certificate)
     key = secret_key(data / SECRET_KEY_FILE)
@@ -422,7 +564,7 @@ def serve(args):
             "serving HTTP: passwords cross the network unencrypted; give the service a certificate for HTTPS"
         )
     send_output_to_log()
-    run_open_webui(listener, certificate)
+    run_open_webui(listener, certificate, folder)
 
 
 def configure_logging():
@@ -443,17 +585,19 @@ def send_output_to_log():
     sys.stdout.reconfigure(line_buffering=True)
 
 
-def run_open_webui(listener, certificate):
+def run_open_webui(listener, certificate, folder):
     import uvicorn
     from open_webui.main import app
 
+    webui = OpenWebUI()
+    requests = AdminRequests(folder, lambda request: carry_out(request, webui))
     config = uvicorn.Config(
-        AdministratorGate(app, open_webui_has_administrator),
+        AdministratorGate(app, webui.has_administrator, requests.answer),
         interface="asgi3",
         # asyncio's own loop: uvloop needs libuv, which Radix lacks.
         loop="asyncio",
         # A failed start of Open WebUI stops the service, not only its
-        # lifespan.
+        # lifespan, which also runs the gate's look for requests.
         lifespan="on",
         # Open WebUI sends the logs through its own at its start, and its
         # access log through a handler of that log's own. uvicorn's own
@@ -469,6 +613,249 @@ def run_open_webui(listener, certificate):
     )
     # One process, which serves until SIGTERM, and then ends with it.
     uvicorn.Server(config).run(sockets=[listener])
+
+
+# The admin command's requests, which the service carries out
+#
+# Root never runs Open WebUI's code, which works in a folder the service's
+# account controls: at its import Open WebUI empties and fills the static
+# files' folder and migrates the database, through whatever links the
+# account left there. The admin command, as root, asks its questions and
+# leaves one file in the data folder, REQUEST_FILE, which the service,
+# as its account and with its own environment (its database, its hash of
+# passwords), takes within a second, removes, and carries out through
+# Open WebUI's own models. Its answer is a file of the request's own name,
+# which the admin command reads and removes. Each of them opens these
+# files alone, through the folder's descriptor, without following links.
+
+
+class OpenWebUI:
+    """The parts of Open WebUI the admin command's requests use: its models
+    of users and of their passwords, so that the hash and the rows are
+    upstream's."""
+
+    def __init__(self):
+        from open_webui.models.auths import Auths
+        from open_webui.models.config import Config
+        from open_webui.models.users import Users
+        from open_webui.utils.auth import get_password_hash, validate_password
+        from open_webui.utils.misc import validate_email_format
+
+        self.auths = Auths
+        self.config = Config
+        self.users = Users
+        self.hash_password = get_password_hash
+        self.validate_password = validate_password
+        self.email_is_valid = validate_email_format
+
+    async def administrator(self):
+        return await self.users.get_super_admin_user()
+
+    async def has_administrator(self):
+        return await self.administrator() is not None
+
+    async def first_administrator(self):
+        """The first account, which the admin command made, when it is an
+        administrator; else any administrator."""
+        first = await self.users.get_first_user()
+        if first is not None and first.role == "admin":
+            return first
+        return await self.administrator()
+
+    async def user_by_email(self, email):
+        return await self.users.get_user_by_email(email)
+
+    def check_password(self, password):
+        # Open WebUI's own rules: 72 bytes at most for bcrypt, its default
+        # hash, and the pattern ENABLE_PASSWORD_VALIDATION turns on.
+        try:
+            self.validate_password(password)
+        except Exception as error:
+            raise Refusal(str(error)) from error
+
+    async def create_administrator(self, name, email, password):
+        # As Open WebUI's own start makes an administrator from
+        # WEBUI_ADMIN_EMAIL, with sign-ups turned off after it.
+        hashed = await self.hash_password(password)
+        user = await self.auths.insert_new_auth(email=email, password=hashed, name=name, role="admin")
+        if user is None:
+            raise Refusal("Open WebUI did not make the account; the service's log says why")
+        await self.config.upsert({"ui.enable_signup": False})
+
+    async def set_password(self, user, password):
+        # Open WebUI signs the account's sessions out with it.
+        hashed = await self.hash_password(password)
+        if not await self.auths.update_user_password_by_id(user.id, hashed):
+            raise Refusal(f"{user.email} has no password to change: it signs in another way")
+
+
+async def carry_out(request, webui):
+    """Carries out a request of the admin command through Open WebUI, and
+    says what came of it, or refuses."""
+    if request["action"] == "reset":
+        return await reset_password(webui, request["email"], request["password"])
+    return await make_administrator(webui, request["name"], request["email"], request["password"])
+
+
+async def make_administrator(webui, name, email, password):
+    existing = await webui.administrator()
+    if existing is not None:
+        raise Refusal(
+            f"Open WebUI has an administrator, {existing.email}; {ADMIN_COMMAND} --reset sets a new password for it"
+        )
+    if not webui.email_is_valid(email):
+        raise Refusal(f"{email!r} is not an email address, which Open WebUI's sign-in asks for")
+    if await webui.user_by_email(email) is not None:
+        raise Refusal(f"{email} is already an account's email: give another")
+    webui.check_password(password)
+    await webui.create_administrator(name, email, password)
+    return (
+        f"{name} ({email}) is Open WebUI's administrator: sign in to its page with that email and password."
+    )
+
+
+async def reset_password(webui, email, password):
+    if email is not None:
+        user = await webui.user_by_email(email)
+        if user is None or user.role != "admin":
+            raise Refusal(f"{email} is not the email of an administrator of Open WebUI")
+    else:
+        user = await webui.first_administrator()
+        if user is None:
+            raise Refusal(f"Open WebUI has no administrator yet: {ADMIN_COMMAND} makes one")
+    webui.check_password(password)
+    await webui.set_password(user, password)
+    return f"The password of {user.email} is set, and its sessions are signed out."
+
+
+class AdminRequests:
+    """The admin command's requests, as the service takes them from its data
+    folder, open in the descriptor folder, and answers them. carry_out is
+    a coroutine function that carries one out and says what came of it,
+    or raises a Refusal. The password is in the request alone, never in a
+    log line or an answer."""
+
+    def __init__(self, folder, carry_out, clock=time.time):
+        self.folder = folder
+        self.carry_out = carry_out
+        self.clock = clock
+
+    async def answer(self):
+        """Takes the request when there is one, carries it out and answers
+        it."""
+        request = self.take()
+        if request is None:
+            return
+        try:
+            said, done = await self.carry_out(request), True
+            log.info("the admin command: %s", said)
+        except Refusal as refusal:
+            said, done = str(refusal), False
+            log.warning("the admin command's request is refused: %s", said)
+        except Exception as error:
+            # The first line alone: a database's error goes on with the
+            # values it was given, a hash among them.
+            first = (str(error).splitlines() or [type(error).__name__])[0]
+            said, done = f"Open WebUI failed to carry the request out: {first}", False
+            log.warning("the admin command's request: %s", said)
+        self.reply(request["id"], done, said)
+
+    def take(self):
+        """The request, read and removed at once; None when there is none,
+        when the admin command has not finished it, or when it is not one
+        to carry out. The admin command writes it as root, and gives it to
+        the service's account once written, so that the service cannot
+        open it before; a request that does not read yet, as when the two
+        are of one account, is left for UNREAD_WAIT seconds."""
+        try:
+            descriptor = os.open(
+                REQUEST_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=self.folder
+            )
+        except (FileNotFoundError, PermissionError):
+            return None
+        except OSError as error:
+            self.drop(f"it does not open: {error.strerror}")
+            return None
+        try:
+            status = os.fstat(descriptor)
+            regular = stat.S_ISREG(status.st_mode)
+            text = read_at_most(descriptor, MESSAGE_LIMIT) if regular else b""
+        finally:
+            os.close(descriptor)
+        request = parse_request(text) if regular else None
+        if request is None and regular and self.clock() - status.st_mtime < UNREAD_WAIT:
+            return None
+        try:
+            os.unlink(REQUEST_FILE, dir_fd=self.folder)
+        except FileNotFoundError:
+            # The admin command gave up on it as it was read.
+            return None
+        if request is None:
+            log.warning("a request of the admin command does not read: it is removed")
+            return None
+        if request["until"] < self.clock():
+            log.warning("a request the admin command no longer waits for is removed")
+            return None
+        return request
+
+    def drop(self, why):
+        log.warning("the admin command's request %s: %s; it is removed", REQUEST_FILE, why)
+        with contextlib.suppress(OSError):
+            os.unlink(REQUEST_FILE, dir_fd=self.folder)
+
+    def reply(self, request_id, done, said):
+        """Leaves the answer for the admin command, in a file of the
+        request's own name, renamed into place once written."""
+        name = ANSWER_PREFIX + request_id
+        partial = name + ".partial"
+        text = json.dumps({"id": request_id, "done": done, "said": said}).encode()
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(partial, dir_fd=self.folder)
+            descriptor = os.open(
+                partial,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=self.folder,
+            )
+            try:
+                write_all(descriptor, text)
+            finally:
+                os.close(descriptor)
+            os.rename(partial, name, src_dir_fd=self.folder, dst_dir_fd=self.folder)
+        except OSError as error:
+            log.warning("the answer to the admin command does not write: %s", error)
+
+
+def parse_request(text):
+    """The request in text, a JSON object, when it is a whole one: None
+    otherwise."""
+    if len(text) > MESSAGE_LIMIT:
+        return None
+    try:
+        request = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(request, dict):
+        return None
+    optional = (str, type(None))
+    shapes = {
+        "id": str,
+        "until": (int, float),
+        "action": str,
+        "name": optional,
+        "email": optional,
+        "password": str,
+    }
+    if set(request) != set(shapes) or not all(
+        isinstance(request[key], shape) for key, shape in shapes.items()
+    ):
+        return None
+    if not REQUEST_ID.fullmatch(request["id"]) or request["action"] not in ("create", "reset"):
+        return None
+    if request["action"] == "create" and (request["name"] is None or request["email"] is None):
+        return None
+    return request
 
 
 # admin
@@ -515,7 +902,7 @@ class Questions:
 
 
 def check_arguments(args, terminal):
-    """Refuses what the arguments cannot do, before Open WebUI is opened."""
+    """Refuses what the arguments cannot do, before anything is asked."""
     if args.reset and args.name is not None:
         raise Refusal("--reset sets a password alone, and takes no --name")
     if not args.reset and not terminal and args.email is None:
@@ -534,169 +921,233 @@ def ask_identity(args, questions):
     return name or DEFAULT_NAME, email.strip().lower()
 
 
-class OpenWebUI:
-    """The parts of Open WebUI the admin command uses: its models of users
-    and of their passwords, so that the hash and the rows are upstream's.
-    Opening it runs Open WebUI's migrations as its start does, which also
-    makes the database when there is none."""
-
-    def __init__(self):
-        import open_webui.config  # noqa: F401  The migrations run as it is imported.
-        from open_webui.internal.db import async_engine
-        from open_webui.models.auths import Auths
-        from open_webui.models.config import Config
-        from open_webui.models.users import Users
-        from open_webui.utils.auth import get_password_hash, validate_password
-        from open_webui.utils.misc import validate_email_format
-
-        self.engine = async_engine
-        self.auths = Auths
-        self.config = Config
-        self.users = Users
-        self.hash_password = get_password_hash
-        self.validate_password = validate_password
-        self.email_is_valid = validate_email_format
-
-    async def administrator(self):
-        return await self.users.get_super_admin_user()
-
-    async def first_administrator(self):
-        """The first account, which the admin command made, when it is an
-        administrator; else any administrator."""
-        first = await self.users.get_first_user()
-        if first is not None and first.role == "admin":
-            return first
-        return await self.administrator()
-
-    async def user_by_email(self, email):
-        return await self.users.get_user_by_email(email)
-
-    def check_password(self, password):
-        # The one limit is the hash's: bcrypt takes 72 bytes at most.
-        try:
-            self.validate_password(password)
-        except Exception as error:
-            raise Refusal(str(error)) from error
-
-    async def create_administrator(self, name, email, password):
-        # As Open WebUI's own start makes an administrator from
-        # WEBUI_ADMIN_EMAIL, with sign-ups turned off after it.
-        hashed = await self.hash_password(password)
-        user = await self.auths.insert_new_auth(email=email, password=hashed, name=name, role="admin")
-        if user is None:
-            raise Refusal("Open WebUI did not make the account; its log says why")
-        await self.config.upsert({"ui.enable_signup": False})
-
-    async def set_password(self, user, password):
-        # Open WebUI signs the account's sessions out with it.
-        hashed = await self.hash_password(password)
-        if not await self.auths.update_user_password_by_id(user.id, hashed):
-            raise Refusal(f"{user.email} has no password to change: it signs in another way")
-
-    async def close(self):
-        await self.engine.dispose()
-
-
-async def make_administrator(args, questions, webui):
-    existing = await webui.administrator()
-    if existing is not None:
-        raise Refusal(
-            f"Open WebUI has an administrator, {existing.email}; {ADMIN_COMMAND} --reset sets a new password for it"
-        )
-    name, email = ask_identity(args, questions)
-    if not webui.email_is_valid(email):
-        raise Refusal(f"{email!r} is not an email address, which Open WebUI's sign-in asks for")
-    if await webui.user_by_email(email) is not None:
-        raise Refusal(f"{email} is already an account's email: give another")
-    password = questions.password()
-    webui.check_password(password)
-    await webui.create_administrator(name, email, password)
-    questions.say(
-        f"{name} ({email}) is Open WebUI's administrator: sign in to its page with that email and password."
-    )
-
-
-async def reset_password(args, questions, webui):
-    if args.email is not None:
-        email = args.email.strip().lower()
-        user = await webui.user_by_email(email)
-        if user is None or user.role != "admin":
-            raise Refusal(f"{email} is not the email of an administrator of Open WebUI")
+def ask_request(args, questions, clock=time.time):
+    """The request for the service, from the arguments and the answers:
+    the new administrator, or with --reset a new password for one."""
+    if args.reset:
+        name = None
+        email = None if args.email is None else args.email.strip().lower()
+        if questions.terminal:
+            questions.say(f"A new password for {email or 'the administrator of Open WebUI'}.")
     else:
-        user = await webui.first_administrator()
-        if user is None:
-            raise Refusal(f"Open WebUI has no administrator yet: {ADMIN_COMMAND} makes one")
-    if questions.terminal:
-        questions.say(f"A new password for {user.name} ({user.email}).")
+        name, email = ask_identity(args, questions)
     password = questions.password()
-    webui.check_password(password)
-    await webui.set_password(user, password)
-    questions.say(f"The password of {user.email} is set, and its sessions are signed out.")
+    return {
+        "id": secrets.token_hex(16),
+        # The service drops a request found later, which a command that
+        # was killed left.
+        "until": clock() + REQUEST_WAIT + ANSWER_WAIT,
+        "action": "reset" if args.reset else "create",
+        "name": name,
+        "email": email,
+        "password": password,
+    }
 
 
-async def administer(args, questions, webui):
+def account_of(folder):
+    """The number of the service's account, whose data folder has its name
+    (ADR 0385)."""
     try:
-        if args.reset:
-            await reset_password(args, questions, webui)
-        else:
-            await make_administrator(args, questions, webui)
-    finally:
-        await webui.close()
+        return pwd.getpwnam(folder.name).pw_uid
+    except KeyError:
+        raise Refusal(
+            f"there is no account {folder.name}, whose data folder {folder} would be: "
+            "is Open WebUI's bundle installed?"
+        ) from None
+
+
+class DataFolder:
+    """The service's data folder, as the admin command, root, opens it: the
+    folder itself, never a link, owned by the service's account. Root
+    touches the request and its answer alone in it, through the folder's
+    descriptor, and follows no link there."""
+
+    def __init__(self, path, account):
+        self.path = path
+        try:
+            self.descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError as error:
+            raise Refusal(f"{path}: {error.strerror}: is Open WebUI's bundle installed?") from error
+        except PermissionError as error:
+            raise Refusal(f"{path}: {error.strerror}: run the command through elevate") from error
+        except OSError as error:
+            raise Refusal(f"{path} is not a folder, but a link or a file: {error.strerror}") from error
+        status = os.fstat(self.descriptor)
+        if status.st_uid != account:
+            os.close(self.descriptor)
+            raise Refusal(
+                f"{path} is not the service's: its owner is the account numbered {status.st_uid}, not {account}"
+            )
+        self.owner, self.group = status.st_uid, status.st_gid
+        self.request = None
+        self.answer_name = None
+
+    def ask(self, request):
+        """Leaves request for the service: the one file REQUEST_FILE, which
+        is made only where there is none, and which the service may read
+        once it is written, when it is given to the service's account."""
+        try:
+            descriptor = os.open(
+                REQUEST_FILE,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=self.descriptor,
+            )
+        except FileExistsError:
+            raise Refusal(
+                f"{self.path / REQUEST_FILE} is there: another admin command waits for the service, "
+                "or one that was killed left it, which the service removes when it runs"
+            ) from None
+        try:
+            # Never synced: a request taken at once need never reach the disk.
+            os.fchmod(descriptor, 0o600)
+            write_all(descriptor, json.dumps(request).encode())
+            os.fchown(descriptor, self.owner, self.group)
+            status = os.fstat(descriptor)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(REQUEST_FILE, dir_fd=self.descriptor)
+            raise
+        finally:
+            os.close(descriptor)
+        # The file as it is now, which tells it from another command's
+        # request by the same name after the service took this one.
+        self.request = (status.st_dev, status.st_ino, status.st_ctime_ns)
+        self.answer_name = ANSWER_PREFIX + request["id"]
+
+    def wait_for_answer(self, say, clock=time.monotonic, sleep=time.sleep):
+        """The service's answer to the request: waits REQUEST_WAIT seconds
+        for the service to take it, and ANSWER_WAIT more for the answer
+        when it took it as the first ran out."""
+        start = clock()
+        deadline = start + REQUEST_WAIT
+        told = taken = False
+        while True:
+            answer = self.read_answer()
+            if answer is not None:
+                return answer
+            now = clock()
+            if not told and now - start >= WAIT_TELL:
+                say(
+                    f"Waiting for the service {SERVICE}, which takes the request within a second "
+                    f"while it runs (up to {REQUEST_WAIT} seconds)..."
+                )
+                told = True
+            if now >= deadline:
+                if taken:
+                    raise Refusal(
+                        f"the service {SERVICE} took the request but did not answer; its log says what "
+                        f"came of it: elevate service {SERVICE} status"
+                    )
+                if self.withdraw():
+                    raise Refusal(
+                        f"the service {SERVICE} did not take the request in {REQUEST_WAIT} seconds, and "
+                        f"nothing was changed: is it running? elevate service {SERVICE} status says"
+                    )
+                taken, deadline = True, now + ANSWER_WAIT
+            sleep(POLL_INTERVAL)
+
+    def read_answer(self):
+        """The service's answer, read and removed, or None while there is
+        none."""
+        try:
+            descriptor = os.open(
+                self.answer_name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                dir_fd=self.descriptor,
+            )
+        except FileNotFoundError:
+            return None
+        try:
+            regular = stat.S_ISREG(os.fstat(descriptor).st_mode)
+            text = read_at_most(descriptor, MESSAGE_LIMIT) if regular else b""
+        finally:
+            os.close(descriptor)
+        self.forget_answer()
+        try:
+            answer = json.loads(text)
+            if answer["id"] == self.answer_name.removeprefix(ANSWER_PREFIX):
+                return bool(answer["done"]), str(answer["said"])
+        except (ValueError, TypeError, KeyError):
+            pass
+        raise Refusal("the service's answer does not read; its log says what came of the request")
+
+    def withdraw(self):
+        """Removes the request when it is still there as this command left
+        it: True when it was, and the service never saw it."""
+        if self.request is None:
+            return False
+        made, self.request = self.request, None
+        try:
+            status = os.stat(REQUEST_FILE, dir_fd=self.descriptor, follow_symlinks=False)
+            if (status.st_dev, status.st_ino, status.st_ctime_ns) != made:
+                return False
+            os.unlink(REQUEST_FILE, dir_fd=self.descriptor)
+        except FileNotFoundError:
+            return False
+        return True
+
+    def forget_answer(self):
+        if self.answer_name is not None:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(self.answer_name, dir_fd=self.descriptor)
+
+    def close(self):
+        """Leaves nothing of the command's behind: the request, should it be
+        stopped while it waits, and the answer, should it come as it
+        stops."""
+        if self.descriptor is None:
+            return
+        try:
+            self.withdraw()
+            self.forget_answer()
+        finally:
+            os.close(self.descriptor)
+            self.descriptor = None
+
+
+def service_runs(run=subprocess.run):
+    """Whether Spark says the service runs: True or False, or None when it
+    does not say. service(8) exits 3 for a service that does not run."""
+    try:
+        done = run(
+            ["service", SERVICE, "status", "-n", "0"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {0: True, 3: False}.get(done.returncode)
 
 
 def admin(args):
     data = Path(args.data)
-    try:
-        folder = os.stat(data)
-    except OSError as error:
-        raise Refusal(f"{data}: {error.strerror}: is Open WebUI's bundle installed?") from error
     questions = Questions(sys.stdin, sys.stderr)
     check_arguments(args, questions.terminal)
+    folder = DataFolder(data, account_of(data))
     try:
-        key = secret_key(data / SECRET_KEY_FILE)
-        apply_environment(os.environ, *service_environment(data, key, https=False))
-        # Open WebUI's log of its start is the service's business, not the
-        # terminal's.
-        os.environ.setdefault("GLOBAL_LOG_LEVEL", "WARNING")
-        questions.say(f"Opening Open WebUI's database in {data}...")
-        webui = open_quietly()
-        asyncio.run(administer(args, questions, webui))
+        if data == Path(DATA_FOLDER) and service_runs() is False:
+            raise Refusal(
+                f"the service {SERVICE}, which makes the administrator, is not running: turn it on with "
+                f"elevate service {SERVICE} enable, or start it, and run this again"
+            )
+        request = ask_request(args, questions)
+        # A stop by a signal, as Ctrl-C's, removes the request.
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, stop_waiting)
+        folder.ask(request)
+        done, said = folder.wait_for_answer(questions.say)
     finally:
-        give_back(data, folder.st_uid, folder.st_gid, os.geteuid())
+        folder.close()
+    if not done:
+        raise Refusal(said)
+    questions.say(said)
 
 
-def open_quietly():
-    """Opens Open WebUI with what it writes held back: the log of its
-    migrations and its warnings for the service are not the
-    administrator's business, unless the opening fails. The log handlers
-    made meanwhile write to standard error after it."""
-    held = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(held), contextlib.redirect_stderr(held):
-            webui = OpenWebUI()
-    except BaseException:
-        sys.stderr.write(held.getvalue())
-        raise
-    loggers = [logging.getLogger(), *logging.Logger.manager.loggerDict.values()]
-    for logger in loggers:
-        for handler in getattr(logger, "handlers", []):
-            if isinstance(handler, logging.StreamHandler) and handler.stream is held:
-                handler.setStream(sys.stderr)
-    return webui
-
-
-def give_back(folder, owner, group, uid, chown=os.lchown):
-    """Gives what this process made in folder, as root through elevate,
-    to the folder's owner and group, the service's account, so that the
-    service may change it, as it may the rest of its data. Radix has no
-    call that lowers a process's name to the account's to begin with."""
-    if uid == owner:
-        return
-    for root, folders, files in os.walk(folder):
-        for name in folders + files:
-            path = os.path.join(root, name)
-            if os.lstat(path).st_uid == uid:
-                chown(path, owner, group)
+def stop_waiting(number, frame):
+    raise KeyboardInterrupt
 
 
 # The command line
@@ -722,7 +1173,10 @@ def parse_arguments(argv):
     admin_command.add_argument("--name", help="the administrator's name, asked at a terminal unless given")
     admin_command.add_argument("--email", help="the administrator's email, which they sign in with")
     admin_command.add_argument(
-        "--data", metavar="FOLDER", default=DATA_FOLDER, help=f"the data folder ({DATA_FOLDER})"
+        "--data",
+        metavar="FOLDER",
+        default=DATA_FOLDER,
+        help=f"the service's data folder, which has its account's name ({DATA_FOLDER})",
     )
     admin_command.set_defaults(run=admin)
     return parser.parse_args(argv)

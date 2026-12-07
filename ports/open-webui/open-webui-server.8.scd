@@ -50,12 +50,12 @@ before the machine's administrator.
 
 *admin* [*--reset*] [*--name* _name_] [*--email* _email_] [*--data* _folder_]
 	Make Open WebUI's administrator: ask for its name, its email, which it
-	signs in with, and its password, twice, and make the account in Open
-	WebUI's database in the service's data folder,
-	_/shared/services/com.openwebui.open-webui/open-webui_ unless
-	*--data* names another. *--name* and *--email* answer their questions
-	before they are asked. The password has no rules, but for the 72
-	bytes of its hash, bcrypt; an empty one is taken with a warning.
+	signs in with, and its password, twice, and have the service make the
+	account. *--name* and *--email* answer their questions before they are
+	asked. Open WebUI's own rules for a password hold: 72 bytes at most
+	for its default hash, bcrypt, and the pattern of
+	*ENABLE_PASSWORD_VALIDATION* when the service's environment turns it
+	on. An empty password is taken with a warning.
 
 	When standard input is not a terminal, its first line is the
 	password, and *--email* is needed; the name is _Admin_ unless *--name*
@@ -65,11 +65,23 @@ before the machine's administrator.
 	sets a new password for the administrator instead, the first one
 	unless *--email* names another, and signs its sessions out.
 
-	It runs as root, through *elevate*, and gives what it makes in the
-	data folder to the service's account. The database is made and
-	brought up to date as Open WebUI does at its start, so it may run
-	before the service's first start. The service need not be restarted:
-	the page opens within a second.
+	The service makes the account, so it must be running: *admin* says so
+	at once when Spark says it is not. *admin* runs as root, through
+	*elevate*, and never runs Open WebUI itself, whose start works in a
+	folder the service's account may change. It leaves its request in one
+	file of the service's data folder,
+	_/shared/services/com.openwebui.open-webui/open-webui_ unless *--data*
+	names another, which must be a folder, not a link, owned by the
+	account whose name it has. The service takes the request within a
+	second, removes it, and carries it out through Open WebUI's own code,
+	with the service's own settings, its database and its hash among
+	them; its answer comes back the same way. The page opens within a
+	second, without a restart.
+
+	*admin* waits up to 120 seconds for the service to take the request,
+	saying so after two, then up to 60 more for its answer. When the wait
+	runs out, or Ctrl-C stops it, it removes the request, and nothing is
+	changed.
 
 # HTTPS
 
@@ -126,6 +138,20 @@ _/shared/services/com.openwebui.open-webui/open-webui/static/_
 _/shared/services/com.openwebui.open-webui/open-webui/.webui_secret_key_
 	The key Open WebUI signs sessions and encrypts its secrets with, made
 	at the first start, mode 0600. Another key signs everyone out.
+
+_/shared/services/com.openwebui.open-webui/open-webui/.admin-request_
+	The request of *admin*, mode 0600, there until the service takes it,
+	within a second while it runs. The service answers in
+	_.admin-answer-ID_, ID being the request's, which *admin* reads and
+	removes.
+
+# EXIT STATUS
+
+*admin* exits 0 when its request was carried out; 1 when it was refused,
+by itself or by the service, or the service did not answer; 130 when it
+was stopped, by Ctrl-C, SIGTERM or SIGHUP. *serve* exits 1 when it cannot
+start, and ends by SIGTERM itself when SIGTERM stops it, as uvicorn does.
+Both exit 2 for a command line they do not take.
 
 # SEE ALSO
 
