@@ -1551,18 +1551,8 @@ pub(super) fn directory_call(
             let results = directory::EnterResults { len: found as u64 };
             answer(label, directory::EnterResults::WORDS, results.encode())
         }
-        // Whoever keeps up with the devices keeps up with what is mounted
-        // from them too, as volumed(8) does: a mount is a change of theirs.
-        directory::MOUNT => {
-            let answered = mount_method(user, found, label, args)?;
-            fs::device_changes::changed();
-            Ok(answered)
-        }
-        directory::MOUNT_FUSE => {
-            let answered = mount_fuse_method(user, found, label, args)?;
-            fs::device_changes::changed();
-            Ok(answered)
-        }
+        directory::MOUNT => mount_method(user, found, label, args),
+        directory::MOUNT_FUSE => mount_fuse_method(user, found, label, args),
         directory::SERVE_FUSE => serve_fuse_method(user, found, label, args),
         directory::MEMORY_FILESYSTEM => memory_filesystem_method(user, found, label, args),
         directory::MAP_OWNERS => map_owners_method(user, found, label, args),
@@ -1576,6 +1566,8 @@ pub(super) fn directory_call(
             let path = path.copy(a.path)?;
             let who = who(&me, found.cap.rights(), dir)?;
             vfs()?.unmount(&who, &dir.at, path.as_str()?).map_err(fs::status)?;
+            // Whoever keeps up with the devices keeps up with what is
+            // mounted from them too, as volumed(8) does ([`mounted`]).
             fs::device_changes::changed();
             answer(label, 0, [0; 8])
         }
@@ -2212,7 +2204,7 @@ fn mount_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> R
         let (_, from) = objects::directory(cspace, a.source, rw)?;
         let mount =
             vfs()?.bind(&who, &dir.at, path.as_str()?, &from.at, read_only).map_err(fs::status)?;
-        log_mount(mount, true);
+        mounted(mount, true);
         return answer(label, 0, [0; 8]);
     }
     let source = if matches!(kind, "fat" | "exfat" | "btrfs" | "ext4" | "ntfs" | "iso9660" | "udf")
@@ -2231,7 +2223,7 @@ fn mount_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> R
     let mount = vfs()?
         .mount(&who, &dir.at, path.as_str()?, made.fs, made.source.as_str(), read_only)
         .map_err(fs::status)?;
-    log_mount(mount, false);
+    mounted(mount, false);
     answer(label, 0, [0; 8])
 }
 
@@ -2260,7 +2252,7 @@ fn mount_fuse_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
     let mount = vfs()?
         .mount(&who, &dir.at, path.as_str()?, made, source.as_source()?, read_only)
         .map_err(fs::status)?;
-    log_mount(mount, false);
+    mounted(mount, false);
     answer(label, 0, [0; 8])
 }
 
@@ -2342,14 +2334,16 @@ fn memory_filesystem_method(
 }
 
 /// Logs what `mount` mounted, a directory of another mount's if `bind`,
-/// having let go of it first. A program may find it mounted as soon as it
-/// is in the table, and an unmount fails while a handle holds a mount,
-/// as this one would while the log waits for other lines: the `volumes`
-/// boot test's remount and eject, run as soon as volumed's mount was
-/// there, failed with EBUSY. Out of line, so its buffer is not in
-/// [`mount_method`]'s frame, which Btrfs's mount makes the deepest.
+/// having let go of it first, and counts the mount as a change of the
+/// devices': whoever keeps up with them keeps up with what is mounted from
+/// them too, as volumed(8) does (ADR 0821). A program may find it mounted
+/// as soon as it is in the table, and an unmount fails while a handle
+/// holds a mount, as this one would while the log waits for other lines:
+/// the `volumes` boot test's remount and eject, run as soon as volumed's
+/// mount was there, failed with EBUSY. Out of line, so its buffer is not
+/// in [`mount_method`]'s frame, which Btrfs's mount makes the deepest.
 #[inline(never)]
-fn log_mount(mount: radix_vfs::mount::MountRef, bind: bool) {
+fn mounted(mount: radix_vfs::mount::MountRef, bind: bool) {
     use core::fmt::Write;
     // As much as the log keeps of a line.
     let mut said = radix_klog::TextBuf::<496>::new();
@@ -2371,6 +2365,7 @@ fn log_mount(mount: radix_vfs::mount::MountRef, bind: bool) {
     }
     drop(mount);
     info!("Files: mounted {said}");
+    fs::device_changes::changed();
 }
 
 /// The methods that make and add to views (ADR 0215), out of

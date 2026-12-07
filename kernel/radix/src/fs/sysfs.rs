@@ -258,17 +258,7 @@ pub fn make() -> Result<FsRef> {
     let btrfs: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(BtrfsVolumes)?;
     filesystems.add("btrfs", ListedDir::make(next_id(), btrfs)?)?;
     filesystems.add("space", value(space)?)?;
-    let firmware = root.add_dir("firmware", next_id())?;
-    let memmap: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(MemoryMap)?;
-    firmware.add("memmap", ListedDir::make(next_id(), memmap)?)?;
-    // What became of the CPU microcode the boot loader handed over, if it
-    // handed any (ADR 0468).
-    if Arch::microcode_report(&mut TextBuf::<256>::new()).is_ok() {
-        firmware.add("microcode", value(|text| Arch::microcode_report(text))?)?;
-    }
-    if crate::dmi::found() {
-        firmware.add("slots", value(slots)?)?;
-    }
+    firmware(&root)?;
     let usb_c = ucsi::ports().next().is_some();
     let thermal = thermal::zones().next().is_some();
     let mut monitors = false;
@@ -283,21 +273,7 @@ pub fn make() -> Result<FsRef> {
     // The input devices, likewise.
     class.add_dir("input", next_id())?.add("state", value(crate::input::report)?)?;
     if let Some(found) = crate::watchdog::found() {
-        let dir = class.add_dir("watchdog", next_id())?.add_dir("watchdog0", next_id())?;
-        let Watchdog { name, min_seconds, max_seconds, restarted } = *found;
-        dir.add("identity", value(move |text| writeln!(text, "{name}"))?)?;
-        dir.add(
-            "state",
-            value(|text| {
-                let active = crate::watchdog::state().0;
-                writeln!(text, "{}", if active { "active" } else { "inactive" })
-            })?,
-        )?;
-        dir.add("timeout", value(|text| writeln!(text, "{}", crate::watchdog::state().1))?)?;
-        dir.add("min_timeout", value(move |text| writeln!(text, "{min_seconds}"))?)?;
-        dir.add("max_timeout", value(move |text| writeln!(text, "{max_seconds}"))?)?;
-        let status = if restarted { 32 } else { 0 };
-        dir.add("bootstatus", value(move |text| writeln!(text, "{status}"))?)?;
+        watchdog_class(&class, found)?;
     }
     if dmi {
         dmi_class(&class)?;
@@ -566,6 +542,46 @@ const UPS_FILES: &[(&str, UpsFile)] = &[
 /// What a UPS said, once its reports were read.
 fn read(ups: &crate::ups::Ups) -> core::result::Result<radix_hid::power::State, fmt::Error> {
     if ups.read { Ok(ups.state) } else { Err(fmt::Error) }
+}
+
+/// `/kernel/firmware`: the memory map, what became of the CPU microcode
+/// the boot loader handed over, if it handed any (ADR 0468), and the
+/// slots the firmware's tables list. Out of line, so that the report's
+/// buffer is not in [`make`]'s frame, which a mount's system call has.
+#[inline(never)]
+fn firmware(root: &FixedDir) -> Result<()> {
+    let firmware = root.add_dir("firmware", next_id())?;
+    let memmap: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(MemoryMap)?;
+    firmware.add("memmap", ListedDir::make(next_id(), memmap)?)?;
+    if Arch::microcode_report(&mut TextBuf::<256>::new()).is_ok() {
+        firmware.add("microcode", value(|text| Arch::microcode_report(text))?)?;
+    }
+    if crate::dmi::found() {
+        firmware.add("slots", value(slots)?)?;
+    }
+    Ok(())
+}
+
+/// `/kernel/class/watchdog/watchdog0`: the watchdog the kernel found, as
+/// Linux's files describe it. Out of line, as [`firmware`] is.
+#[inline(never)]
+fn watchdog_class(class: &FixedDir, found: &Watchdog) -> Result<()> {
+    let dir = class.add_dir("watchdog", next_id())?.add_dir("watchdog0", next_id())?;
+    let Watchdog { name, min_seconds, max_seconds, restarted } = *found;
+    dir.add("identity", value(move |text| writeln!(text, "{name}"))?)?;
+    dir.add(
+        "state",
+        value(|text| {
+            let active = crate::watchdog::state().0;
+            writeln!(text, "{}", if active { "active" } else { "inactive" })
+        })?,
+    )?;
+    dir.add("timeout", value(|text| writeln!(text, "{}", crate::watchdog::state().1))?)?;
+    dir.add("min_timeout", value(move |text| writeln!(text, "{min_seconds}"))?)?;
+    dir.add("max_timeout", value(move |text| writeln!(text, "{max_seconds}"))?)?;
+    let status = if restarted { 32 } else { 0 };
+    dir.add("bootstatus", value(move |text| writeln!(text, "{status}"))?)?;
+    Ok(())
 }
 
 /// `/kernel/class/typec`: the firmware's USB-C ports.

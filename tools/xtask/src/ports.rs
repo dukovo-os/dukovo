@@ -5828,7 +5828,9 @@ mod tests {
         // The layers are a source of their own, and no other goes with them.
         assert_eq!(checked(&layers).err(), None::<String>);
         let with_url = format!("url = \"https://example.org/a.tar.xz\"\n{layers}");
-        assert!(checked(&with_url).unwrap_err().contains("one of git, url, layers, rust-src and tree"));
+        assert!(
+            checked(&with_url).unwrap_err().contains("one of git, url, layers, rust-src and tree")
+        );
         let with_commit = format!("commit = \"{}\"\n{layers}", "0".repeat(40));
         assert!(checked(&with_commit).unwrap_err().contains("commit and tag go with git"));
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
