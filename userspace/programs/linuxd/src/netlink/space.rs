@@ -343,34 +343,23 @@ impl<'a> SpaceMachine<'a> {
     }
 
     /// The space's links as the kernel lists them now, each with the
-    /// interface netlink shows for it. A space that cannot be asked has
-    /// none to list, as a machine with no files has none; one whose
-    /// places cannot be asked shows its cards without their MAC addresses
-    /// and counters.
+    /// interface netlink shows for it.
     fn listed(&self) -> Vec<(SpaceLink, Link)> {
-        let places = self.space.places().unwrap_or_default();
-        let loopback = self.loopback_stats();
-        self.space
-            .links()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|listed| {
-                let place = places.iter().find(|place| place.index == listed.index);
-                let mut link = machine::link_of_space(&listed, place);
-                if listed.loopback {
-                    link.stats = loopback;
-                }
-                (listed, link)
-            })
-            .collect()
+        space_links(self.space, self.loopback_stats())
     }
 
     /// What `lo` has counted, from the `net/dev` of a process in the
-    /// space: `links` does not carry it.
+    /// space.
     fn loopback_stats(&self) -> Stats {
         let text = std::fs::read_to_string(self.routes.join("dev")).unwrap_or_default();
-        machine::parse_stats(&text).get("lo").copied().unwrap_or_default()
+        loopback_stats(&text)
     }
+}
+
+/// What `lo` has counted, from the text of a `net/dev` of a process in
+/// the space: `links` does not carry it.
+pub fn loopback_stats(dev: &str) -> Stats {
+    machine::parse_stats(dev).get("lo").copied().unwrap_or_default()
 }
 
 impl Machine for SpaceMachine<'_> {
@@ -392,6 +381,28 @@ impl Machine for SpaceMachine<'_> {
         routes.extend(machine::parse_ipv6_routes(&ipv6, &links));
         routes
     }
+}
+
+/// The links of `space` as the kernel lists them now, each with the
+/// interface netlink shows for it; `loopback` is what `lo` has counted,
+/// which `links` does not say. A space that cannot be asked has none to
+/// list, as a machine with no files has none; one whose places cannot be
+/// asked shows its cards without their MAC addresses and counters.
+pub fn space_links(space: &dyn Space, loopback: Stats) -> Vec<(SpaceLink, Link)> {
+    let places = space.places().unwrap_or_default();
+    space
+        .links()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|listed| {
+            let place = places.iter().find(|place| place.index == listed.index);
+            let mut link = machine::link_of_space(&listed, place);
+            if listed.loopback {
+                link.stats = loopback;
+            }
+            (listed, link)
+        })
+        .collect()
 }
 
 /// The addresses of every link in `listed`, in the order of the links.
