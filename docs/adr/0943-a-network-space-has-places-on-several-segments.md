@@ -97,7 +97,13 @@ does not resolve one on `b` alone.
   `mode` `bridge`, and refuses the bridge option `vlan` with "use a
   macvlan network on a VLAN interface"; `setup` takes
   every network of the request in `interface_name` order, and teardown
-  takes each.
+  takes each. Published ports are the space's, not a place's: `setup`
+  publishes them with the space's first place on a segment inside the
+  machine, and teardown takes them back with its last, so a network that
+  Podman connects or disconnects beside one leaves them as they are, as
+  netavark leaves the ports of the other networks. Podman's reload of
+  rootlessport after a connect or disconnect has nothing to do on Dukovo,
+  where no such process forwards a person's ports.
 - **hull-dns answers by shared networks.** It keeps a map from each
   container's address to its networks, answers a question with the
   target's addresses on the networks it shares with the asker (found by

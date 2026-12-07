@@ -66,7 +66,8 @@
 //! says from inside. A network made with `--route` gives its container that
 //! route with its metric. y resolves x at its address on a and not z, and x
 //! resolves both; `podman network connect` and `disconnect` give y eth1 and
-//! take it away while it runs. On an internal network two containers reach
+//! take it away while it runs, and the machine reaches the port y publishes
+//! before, between and after them. On an internal network two containers reach
 //! each other by name, and the machine's server, an address beyond and the
 //! gateway's port 22 are unreachable. A network of MTU 1400 gives its
 //! container that MTU. A VLAN on a bridge network is refused, and so is a
@@ -683,7 +684,7 @@ run net-a podman network create a
 exits net-a 0
 run net-b podman network create b
 exits net-b 0
-up y a
+up y a -p 18080:80
 up z b
 up x a,b -v "$probe:/probe:ro"
 run x-addr podman exec x ip -o -4 addr
@@ -731,17 +732,27 @@ run y-z podman exec y nslookup z
 check y-not-z "NXDOMAIN|can't find|not found" "$out/y-z.out"
 run x-z podman exec x nslookup z
 check x-resolves-z "^Address.*$z_ip" "$out/x-z.out"
-# 16. Connect and disconnect with y running.
+# 16. Connect and disconnect with y running. The port y publishes is its
+# network space's, and stays the machine's through both, as netavark
+# leaves a network's ports alone when another comes or goes.
+# serves STEP: the machine reaches y's server at the port y publishes.
+serves() {
+	waits "$1" 60 curl -s -m 5 http://127.0.0.1:18080/
+	check "$1-page" '^page-y$' "$out/$1.out"
+}
+serves y-published
 run connect podman network connect b y
 exits connect 0
 run y-addr podman exec y ip -o -4 addr
 check y-eth1 " eth1 +inet 10\.89\." "$out/y-addr.out"
 gets y-z-connected y "http://$z_ip/" page-z
+serves y-published-connected
 run disconnect podman network disconnect b y
 exits disconnect 0
 run y-addr2 podman exec y ip -o -4 addr
 lacks y-no-eth1 " eth1 " "$out/y-addr2.out"
 cut_off y-z-disconnected y "http://$z_ip/"
+serves y-published-disconnected
 # 17. Internal: p and q reach each other and the names; nothing outside the
 # network is routed, the machine's server and the gateway's port 22 among
 # it, as the gateway of an internal network is its name server's port 53
@@ -833,7 +844,7 @@ fn podman_steps(vm: &mut Vm) -> Result<Option<String>, String> {
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-network",
-    about: "A container of Hull's has a network of its own on the machine's sockets (ADR 0638): two containers on the segment default reach each other by address, by TCP and by UDP, each seeing its own address, and each answers on port 80, each its own; a server on 127.0.0.1 of one is not reached from the other; a server of the machine at the card's address sees the machine's address as the peer of a container's connection, and the container's socket has its address on the segment; the gateway carries port 53 to the resolver, other ports to the card's address, and a server on 127.0.0.1 alone is refused; hull network publish gives 8080 and 8053 on the machine, which a program of the machine reaches at 127.0.0.1 and a client on the host reaches through the card only once firewall allow lets it, the container's server seeing QEMU's 10.0.2.2 as the peer; bob's container gets a segment of his own and reaches none of alice's; unshare --net in a container has lo alone, down, and ip link set lo up brings it up; ip addr shows lo and eth0; /proc/net/tcp lists a container's own sockets; a publish below the person's ports is refused with missing_rights; a program of the machine that serves the names of the segment answers a container's nslookup at the gateway's IPv4 and IPv6 addresses from the gateway's address and takes TCP at its port 53, while it sends from no other port of the gateway's to a container and the gateway's other ports are still carried, and once it is gone the machine's resolver answers there again at the first ask; and a container that joined a network by path may not connect, disconnect, publish or unpublish it; and with Podman, two networks a and b hold a container on both with two addresses and two default routes of metric 100, of which eth0's carries what leaves, a route of --route has its metric, names are answered on their own network only, connect and disconnect work while the container runs, an internal network routes nothing beyond it, an MTU is set, a VLAN on a bridge network and a ninth network for a container are refused, and podman stats and /proc/net/dev count a fetch of 1 MiB",
+    about: "A container of Hull's has a network of its own on the machine's sockets (ADR 0638): two containers on the segment default reach each other by address, by TCP and by UDP, each seeing its own address, and each answers on port 80, each its own; a server on 127.0.0.1 of one is not reached from the other; a server of the machine at the card's address sees the machine's address as the peer of a container's connection, and the container's socket has its address on the segment; the gateway carries port 53 to the resolver, other ports to the card's address, and a server on 127.0.0.1 alone is refused; hull network publish gives 8080 and 8053 on the machine, which a program of the machine reaches at 127.0.0.1 and a client on the host reaches through the card only once firewall allow lets it, the container's server seeing QEMU's 10.0.2.2 as the peer; bob's container gets a segment of his own and reaches none of alice's; unshare --net in a container has lo alone, down, and ip link set lo up brings it up; ip addr shows lo and eth0; /proc/net/tcp lists a container's own sockets; a publish below the person's ports is refused with missing_rights; a program of the machine that serves the names of the segment answers a container's nslookup at the gateway's IPv4 and IPv6 addresses from the gateway's address and takes TCP at its port 53, while it sends from no other port of the gateway's to a container and the gateway's other ports are still carried, and once it is gone the machine's resolver answers there again at the first ask; and a container that joined a network by path may not connect, disconnect, publish or unpublish it; and with Podman, two networks a and b hold a container on both with two addresses and two default routes of metric 100, of which eth0's carries what leaves, a route of --route has its metric, names are answered on their own network only, connect and disconnect work while the container runs and leave the port it publishes, an internal network routes nothing beyond it, an MTU is set, a VLAN on a bridge network and a ninth network for a container are refused, and podman stats and /proc/net/dev count a fetch of 1 MiB",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",

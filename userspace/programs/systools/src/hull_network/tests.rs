@@ -147,6 +147,7 @@ impl Spaces for Fake {
             name: place.name.clone(),
             segment: spec.name,
             macvlan: matches!(spec.lan, Some(Lan::Macvlan(_))),
+            lan: spec.lan.is_some(),
             v4,
             v6: place.v6,
             mac,
@@ -1456,6 +1457,84 @@ fn teardown_takes_each_of_the_planned_places_and_leaves_the_others() {
     assert_eq!(sys.links, [stranger]);
     assert!(calls.contains(&"names remove other ABCDEF0123456789".to_owned()));
     assert!(calls.contains(&"names remove lab ABCDEF0123456789".to_owned()));
+}
+
+/// What Podman's `network connect other` and `network disconnect other`
+/// pass for `setup_input`'s container: that network alone, with the
+/// container's ports (libpod's `NetworkConnect`, `NetworkDisconnect`).
+fn other_alone_input() -> String {
+    let mut value = two_networks_input();
+    value["networks"] =
+        json!([{"name": "other", "static_ips": ["10.90.1.5"], "interface_name": "eth1"}]);
+    value.to_string()
+}
+
+/// The place on `other` that `other_alone_input` plans.
+fn other_link() -> Link {
+    Link {
+        index: 3,
+        name: "eth1".into(),
+        segment: "podman2".into(),
+        v4: Some(Ipv4Addr::new(10, 90, 1, 5)),
+        ..Link::default()
+    }
+}
+
+fn published(log: &Log) -> (usize, usize) {
+    let calls = lines(log);
+    let count = |start: &str| calls.iter().filter(|line| line.starts_with(start)).count();
+    (count("publish "), count("unpublish "))
+}
+
+#[test]
+fn a_network_connected_and_disconnected_beside_one_inside_the_machine_leaves_the_ports() {
+    let (log, mut sys, mut names) = rig();
+    sys.links = vec![its_link()];
+    sys.next_index = 3;
+    let input = other_alone_input();
+    setup::setup(&mut sys, Some(&mut names), "/proc/9/ns/net", 5, &options(&input)).unwrap();
+    assert_eq!(sys.links, [its_link(), other_link()]);
+    teardown(&mut sys, &mut names, &input).unwrap();
+    assert_eq!(sys.links, [its_link()]);
+    // The space's ports are lab's place's as much as other's: a second
+    // publish would find them taken, and an unpublish would cut lab off.
+    assert_eq!(published(&log), (0, 0), "{:?}", lines(&log));
+}
+
+#[test]
+fn the_ports_go_with_the_last_place_on_a_network_inside_the_machine() {
+    let (log, mut sys, mut names) = rig();
+    sys.links = vec![its_link(), other_link()];
+    // Podman's `network disconnect lab`: the place on other keeps them.
+    teardown(&mut sys, &mut names, &setup_input(&json!({}))).unwrap();
+    assert_eq!(sys.links, [other_link()]);
+    assert_eq!(published(&log), (0, 0), "{:?}", lines(&log));
+    // The container's end: its last place goes, and the ports with it.
+    teardown(&mut sys, &mut names, &other_alone_input()).unwrap();
+    assert!(sys.links.is_empty());
+    assert_eq!(published(&log), (0, 3), "{:?}", lines(&log));
+}
+
+#[test]
+fn a_network_inside_the_machine_connected_beside_a_lan_one_publishes_the_ports() {
+    let (log, mut sys, mut names) = rig();
+    let wan = Link {
+        index: 5,
+        name: "eth1".into(),
+        segment: "lan0123456789ab".into(),
+        macvlan: true,
+        lan: true,
+        v4: Some(Ipv4Addr::new(192, 168, 77, 50)),
+        ..Link::default()
+    };
+    sys.links = vec![wan.clone()];
+    let input = setup_input(&json!({}));
+    setup::setup(&mut sys, Some(&mut names), "/proc/9/ns/net", 5, &options(&input)).unwrap();
+    assert_eq!(published(&log), (3, 0), "{:?}", lines(&log));
+    // And its disconnect takes them back: the LAN's place has none.
+    teardown(&mut sys, &mut names, &input).unwrap();
+    assert_eq!(sys.links, [wan]);
+    assert_eq!(published(&log), (3, 3), "{:?}", lines(&log));
 }
 
 // ---- the command line and the error protocol ----

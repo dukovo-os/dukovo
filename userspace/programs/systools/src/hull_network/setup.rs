@@ -22,9 +22,13 @@
 //!    the fixed MAC address (`join_place`), and the network's routes are
 //!    set (`set_routes`). A network whose addresses come from DHCP joins
 //!    with none: the container's keeper asks the LAN's server (hull(1)).
-//! 4. Each published port is published (`publish`), once, unless every
+//! 4. Each published port is published (`publish`) when the space takes
+//!    its first place on a network inside the machine, unless every
 //!    network is on the LAN: netavark publishes through a bridge network
-//!    alone, and says nothing of the ports otherwise.
+//!    alone, and says nothing of the ports otherwise. The ports are the
+//!    space's, not a place's, so a network connected beside such a place
+//!    finds them published, and a teardown takes them back with the last
+//!    such place.
 //! 5. For each network with DNS: the container's line goes in the name
 //!    server's file, and the name server is signalled or started.
 //!
@@ -594,6 +598,9 @@ fn place(
             ));
         }
     }
+    // The space publishes its ports while it has a place on a network
+    // inside the machine (step 4); with one already, they are published.
+    let ports = if links.iter().any(|link| !link.lan) { &[][..] } else { &request.ports[..] };
     let mut joined: Vec<u32> = Vec::new();
     for network in &request.networks {
         match join(sys, space, network) {
@@ -604,7 +611,7 @@ fn place(
             }
         }
     }
-    let status = finish(sys, names, space, request);
+    let status = finish(sys, names, space, request, ports);
     if status.is_err() {
         leave_all(sys, space, &joined);
     }
@@ -643,12 +650,14 @@ fn join(sys: &mut dyn Spaces, space: u32, network: &Planned) -> Result<u32, Stri
     Ok(index)
 }
 
-/// Steps 4 and 5, and the answer, with what they did undone on failure.
+/// Steps 4 and 5, and the answer, with what they did undone on failure:
+/// `ports` are those the space publishes now, none if it had them.
 fn finish(
     sys: &mut dyn Spaces,
     mut names: Option<&mut dyn Names>,
     space: u32,
     request: &Request,
+    ports: &[Publish],
 ) -> Result<BTreeMap<String, Status>, String> {
     let links = sys.places(space)?;
     let mut statuses = Vec::new();
@@ -658,7 +667,7 @@ fn finish(
         })?;
         statuses.push(addresses(network, link)?);
     }
-    publish_ports(sys, space, &request.ports)?;
+    publish_ports(sys, space, ports)?;
     let mut served: Vec<&Planned> = Vec::new();
     for (network, (addresses, _)) in request.networks.iter().zip(&statuses) {
         let Some(names) = names.as_deref_mut() else { continue };
@@ -666,7 +675,7 @@ fn finish(
             continue;
         }
         if let Err(why) = serve_names(names, network, request, addresses) {
-            note("its published ports", unpublish_ports(sys, space, &request.ports));
+            note("its published ports", unpublish_ports(sys, space, ports));
             for done in served {
                 note("its name", names.remove(&done.network, &request.container.to_lowercase()));
                 note("its name", names.refresh(&done.network, false));
@@ -826,11 +835,12 @@ fn is_planned(link: &Link, network: &Planned) -> bool {
                 .any(|address| network.wanted.contains(&address)))
 }
 
-/// `teardown`: takes the container off its networks. A network space that
-/// is gone (the container ended, or its number is another process's with
-/// no network space of its own) is not a failure: only its names are
-/// taken off. A space whose places are not the ones the options describe
-/// is left as it is.
+/// `teardown`: takes the container off its networks, and its published
+/// ports with its last place on a network inside the machine. A network
+/// space that is gone (the container ended, or its number is another
+/// process's with no network space of its own) is not a failure: only its
+/// names are taken off. A space whose places are not the ones the options
+/// describe is left as it is.
 ///
 /// # Errors
 ///
@@ -858,10 +868,16 @@ pub fn teardown(
                         .iter()
                         .filter(|link| request.networks.iter().any(|net| is_planned(link, net)))
                         .collect();
-                    // A space with none of the places has nothing published
-                    // and nothing to leave: setup failed before them, or it
-                    // was torn down already.
-                    if !ours.is_empty() {
+                    // The ports go with the space's last place on a network
+                    // inside the machine (step 4). A space with none of the
+                    // places has nothing to leave: setup failed before them,
+                    // or it was torn down already.
+                    let inside = |link: &&Link| !link.lan;
+                    let stays_inside = links
+                        .iter()
+                        .filter(|link| !ours.iter().any(|our| our.index == link.index))
+                        .any(|link| inside(&link));
+                    if ours.iter().any(inside) && !stays_inside {
                         keep(unpublish_ports(sys, space, &request.ports));
                     }
                     for link in ours {

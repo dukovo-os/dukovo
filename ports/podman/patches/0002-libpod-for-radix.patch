@@ -1664,7 +1664,7 @@ new file mode 100644
 index 0000000..afb60d1
 --- /dev/null
 +++ b/libpod/networking_radix.go
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,103 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -1760,8 +1760,13 @@ index 0000000..afb60d1
 +	return types.StatusBlock{}, nil
 +}
 +
++// reloadRootlessRLKPortMapping has nothing to reload: no rootlessport
++// process forwards a person's published ports to an address on one of the
++// container's networks. The ports are its network space's, which
++// hull-network publishes once for all of the container's networks, so a
++// network connected or disconnected leaves them as they are.
 +func (c *Container) reloadRootlessRLKPortMapping() error {
-+	return errors.New("unsupported (*Container).reloadRootlessRLKPortMapping")
++	return nil
 +}
 diff --git a/libpod/oci.go b/libpod/oci.go
 index 39ec9d8..1a2e318 100644

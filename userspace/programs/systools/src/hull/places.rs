@@ -208,6 +208,9 @@ pub struct Link {
     /// Whether the segment is a macvlan one, on which each place has a MAC
     /// address of its own.
     pub macvlan: bool,
+    /// Whether the segment is on the LAN, macvlan or ipvlan, where the
+    /// place is reached at its own address; else it is inside the machine.
+    pub lan: bool,
     /// The metric of its default route.
     pub metric: u32,
     /// Whether it has no default route.
@@ -271,6 +274,7 @@ fn link_of(record: &[u8]) -> Link {
         name: text_at(record, SpacePlace::OFFSET_NAME),
         segment: text_at(record, SpacePlace::OFFSET_SEGMENT),
         macvlan: kind == SegmentKind::Macvlan as u32,
+        lan: kind != SegmentKind::Loopback as u32,
         metric: u32_at(record, SpacePlace::OFFSET_METRIC),
         no_default_route: flags & PlaceFlags::NO_DEFAULT_ROUTE.0 != 0,
         mtu: u32_at(record, SpacePlace::OFFSET_MTU),
