@@ -11,11 +11,11 @@ use smoltcp::socket::{tcp, udp};
 use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
 
 use crate::subnet::{
-    Choice, GatewayWay, MEMBERS_MAX, Prefixes, RESOLVER, Route, carried, choose_v4, choose_v6,
-    gateway_way, on_segment, own_on_segment, route,
+    Choice, GatewayWay, MEMBERS_MAX, PlaceRoutes, Prefixes, RESOLVER, Route, StaticRoute, carried,
+    choose_v4, choose_v6, gateway_way, on_segment, own_on_segment, route, through_gateway,
 };
 use crate::tests::{tcp_memory, udp_memory};
-use crate::{IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
+use crate::{IpAddress, IpCidr, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 
 const fn v4(a: u8, b: u8, c: u8, d: u8) -> Ipv4Address {
     Ipv4Address::new(a, b, c, d)
@@ -33,10 +33,38 @@ fn ip6(last: u16) -> IpAddress {
     IpAddress::Ipv6(v6(last))
 }
 
+/// A place on a segment of `prefixes` with a default route of `metric`.
+fn place(prefixes: &Prefixes, metric: u32) -> PlaceRoutes<'_> {
+    PlaceRoutes { prefixes, metric, default: true, way_out: true, routes: &[] }
+}
+
 /// Space routes with the member's own addresses at 10.88.0.2 and
-/// fd00:88::2.
+/// fd00:88::2, on the places `places`.
+fn routed_on(to: IpAddress, places: &[PlaceRoutes]) -> Route {
+    route(to, |address| address == ip4(10, 88, 0, 2) || address == ip6(2), places)
+}
+
+/// Space routes on the segment `segment` alone, with its default route, or
+/// on none.
 fn routed(to: IpAddress, segment: Option<&Prefixes>) -> Route {
-    route(to, |address| address == ip4(10, 88, 0, 2) || address == ip6(2), segment)
+    match segment {
+        Some(prefixes) => routed_on(to, &[place(prefixes, 100)]),
+        None => routed_on(to, &[]),
+    }
+}
+
+/// The segment 10.89.0.0/24 and fd00:89::/64, a second network.
+fn second() -> Prefixes {
+    Prefixes::new(
+        Ipv4Cidr::new(v4(10, 89, 0, 0), 24),
+        Ipv6Cidr::new(Ipv6Address::new(0xfd00, 0x89, 0, 0, 0, 0, 0, 0), 64),
+    )
+    .unwrap()
+}
+
+/// A static route to `to`/`len` through `via` with `metric`.
+fn static_route(to: IpAddress, len: u8, via: IpAddress, metric: u32) -> StaticRoute {
+    StaticRoute { to: IpCidr::new(to, len), via, metric }
 }
 
 #[test]
@@ -100,10 +128,10 @@ fn a_space_on_no_segment_has_its_loopback_and_nothing_else() {
     // Its address is its own, on a segment or not.
     assert_eq!(routed(ip4(10, 88, 0, 2), None), Route::Loopback);
     assert_eq!(routed(ip6(2), None), Route::Loopback);
-    // The rest has no way out of it: the caller has it unreachable.
-    assert_eq!(routed(ip4(10, 88, 0, 3), None), Route::Outside);
-    assert_eq!(routed(ip4(10, 88, 0, 1), None), Route::Outside);
-    assert_eq!(routed(ip6(3), None), Route::Outside);
+    // The rest has no way out of it.
+    assert_eq!(routed(ip4(10, 88, 0, 3), None), Route::Unreachable);
+    assert_eq!(routed(ip4(10, 88, 0, 1), None), Route::Unreachable);
+    assert_eq!(routed(ip6(3), None), Route::Unreachable);
 }
 
 #[test]
@@ -113,12 +141,12 @@ fn a_packet_on_a_segment_goes_loopback_segment_gateway_or_outside_in_ipv4() {
     assert_eq!(routed(ip4(127, 0, 0, 1), on), Route::Loopback);
     assert_eq!(routed(ip4(127, 1, 2, 3), on), Route::Loopback);
     assert_eq!(routed(ip4(10, 88, 0, 2), on), Route::Loopback);
-    assert_eq!(routed(ip4(10, 88, 0, 3), on), Route::Segment);
-    assert_eq!(routed(ip4(10, 88, 255, 254), on), Route::Segment);
-    assert_eq!(routed(ip4(10, 88, 0, 1), on), Route::Gateway);
-    assert_eq!(routed(ip4(10, 89, 0, 3), on), Route::Outside);
-    assert_eq!(routed(ip4(10, 0, 2, 2), on), Route::Outside);
-    assert_eq!(routed(ip4(8, 8, 8, 8), on), Route::Outside);
+    assert_eq!(routed(ip4(10, 88, 0, 3), on), Route::Segment(0));
+    assert_eq!(routed(ip4(10, 88, 255, 254), on), Route::Segment(0));
+    assert_eq!(routed(ip4(10, 88, 0, 1), on), Route::Gateway(0));
+    assert_eq!(routed(ip4(10, 89, 0, 3), on), Route::Outside(0));
+    assert_eq!(routed(ip4(10, 0, 2, 2), on), Route::Outside(0));
+    assert_eq!(routed(ip4(8, 8, 8, 8), on), Route::Outside(0));
 }
 
 #[test]
@@ -127,12 +155,12 @@ fn a_packet_on_a_segment_goes_loopback_segment_gateway_or_outside_in_ipv6() {
     let on = Some(&prefixes);
     assert_eq!(routed(IpAddress::Ipv6(Ipv6Address::LOCALHOST), on), Route::Loopback);
     assert_eq!(routed(ip6(2), on), Route::Loopback);
-    assert_eq!(routed(ip6(3), on), Route::Segment);
-    assert_eq!(routed(ip6(1), on), Route::Gateway);
+    assert_eq!(routed(ip6(3), on), Route::Segment(0));
+    assert_eq!(routed(ip6(1), on), Route::Gateway(0));
     let outside = IpAddress::Ipv6(Ipv6Address::new(0xfd00, 0x89, 0, 0, 0, 0, 0, 3));
-    assert_eq!(routed(outside, on), Route::Outside);
+    assert_eq!(routed(outside, on), Route::Outside(0));
     let global = IpAddress::Ipv6(Ipv6Address::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1));
-    assert_eq!(routed(global, on), Route::Outside);
+    assert_eq!(routed(global, on), Route::Outside(0));
 }
 
 #[test]
@@ -143,10 +171,10 @@ fn a_segment_of_another_prefix_routes_by_that_prefix() {
     )
     .unwrap();
     let on = Some(&prefixes);
-    assert_eq!(routed(ip4(192, 168, 7, 1), on), Route::Gateway);
-    assert_eq!(routed(ip4(192, 168, 7, 9), on), Route::Segment);
+    assert_eq!(routed(ip4(192, 168, 7, 1), on), Route::Gateway(0));
+    assert_eq!(routed(ip4(192, 168, 7, 9), on), Route::Segment(0));
     // The default segment's addresses are the machine's to reach now.
-    assert_eq!(routed(ip4(10, 88, 0, 3), on), Route::Outside);
+    assert_eq!(routed(ip4(10, 88, 0, 3), on), Route::Outside(0));
 }
 
 #[test]
@@ -277,12 +305,12 @@ fn the_gateway_carries_port_53_to_the_resolver_and_the_rest_to_the_card() {
 
 #[test]
 fn port_53_to_the_gateway_of_a_segment_with_a_name_server_stays_on_the_segment() {
-    assert_eq!(gateway_way(53, || true), GatewayWay::Segment);
+    assert_eq!(gateway_way(53, false, || true), Some(GatewayWay::Segment));
 }
 
 #[test]
 fn port_53_to_the_gateway_of_a_segment_with_no_name_server_is_carried() {
-    assert_eq!(gateway_way(53, || false), GatewayWay::Carried);
+    assert_eq!(gateway_way(53, false, || false), Some(GatewayWay::Carried));
 }
 
 #[test]
@@ -290,7 +318,7 @@ fn any_other_port_of_the_gateway_is_carried_without_asking_for_a_name_server() {
     // A ping has port 0.
     for port in [0, 80, 853, 5353, 8053] {
         let asked = || panic!("port {port} asked whether the segment has a name server");
-        assert_eq!(gateway_way(port, asked), GatewayWay::Carried, "port {port}");
+        assert_eq!(gateway_way(port, false, asked), Some(GatewayWay::Carried), "port {port}");
     }
 }
 
@@ -465,4 +493,169 @@ fn a_name_server_at_the_gateway_answers_a_member_from_the_gateways_address() {
         let (served, client) = connection(&mut stack, gateway, member, gateway);
         assert_eq!((served, client), (tcp::State::Established, tcp::State::Established));
     }
+}
+
+#[test]
+fn each_place_reaches_its_own_segment_and_gateway() {
+    let (first, second) = (Prefixes::DEFAULT, second());
+    let places = [place(&first, 100), place(&second, 101)];
+    assert_eq!(routed_on(ip4(10, 88, 0, 3), &places), Route::Segment(0));
+    assert_eq!(routed_on(ip4(10, 88, 0, 1), &places), Route::Gateway(0));
+    assert_eq!(routed_on(ip4(10, 89, 0, 7), &places), Route::Segment(1));
+    assert_eq!(routed_on(ip4(10, 89, 0, 1), &places), Route::Gateway(1));
+    let member6 = IpAddress::Ipv6(Ipv6Address::new(0xfd00, 0x89, 0, 0, 0, 0, 0, 7));
+    assert_eq!(routed_on(member6, &places), Route::Segment(1));
+    // Its own address on either is its own.
+    assert_eq!(routed_on(ip4(10, 88, 0, 2), &places), Route::Loopback);
+}
+
+#[test]
+fn the_default_route_with_the_lowest_metric_wins() {
+    let (first, second) = (Prefixes::DEFAULT, second());
+    let places = [place(&first, 100), place(&second, 101)];
+    assert_eq!(routed_on(ip4(8, 8, 8, 8), &places), Route::Outside(0));
+    let places = [place(&first, 200), place(&second, 101)];
+    assert_eq!(routed_on(ip4(8, 8, 8, 8), &places), Route::Outside(1));
+    // Equal metrics: the place first in the list, as Linux keeps the
+    // route it had first.
+    let places = [place(&first, 100), place(&second, 100)];
+    assert_eq!(routed_on(ip4(8, 8, 8, 8), &places), Route::Outside(0));
+}
+
+#[test]
+fn a_place_with_no_default_route_gives_no_way_out() {
+    let (first, second) = (Prefixes::DEFAULT, second());
+    let quiet = PlaceRoutes { default: false, ..place(&first, 50) };
+    let places = [quiet, place(&second, 101)];
+    assert_eq!(routed_on(ip4(8, 8, 8, 8), &places), Route::Outside(1));
+    // Its own segment it still reaches.
+    assert_eq!(routed_on(ip4(10, 88, 0, 3), &places), Route::Segment(0));
+    assert_eq!(routed_on(ip4(8, 8, 8, 8), &[quiet]), Route::Unreachable);
+    assert_eq!(routed_on(ip6(0x99), &[quiet]), Route::Segment(0));
+}
+
+#[test]
+fn an_internal_segment_reaches_its_members_and_gateway_and_nothing_beyond() {
+    let (first, second) = (Prefixes::DEFAULT, second());
+    let internal = PlaceRoutes { way_out: false, ..place(&first, 100) };
+    assert_eq!(routed_on(ip4(10, 88, 0, 3), &[internal]), Route::Segment(0));
+    assert_eq!(routed_on(ip4(10, 88, 0, 1), &[internal]), Route::Gateway(0));
+    assert_eq!(routed_on(ip4(8, 8, 8, 8), &[internal]), Route::Unreachable);
+    assert_eq!(routed_on(ip4(10, 0, 2, 2), &[internal]), Route::Unreachable);
+    // Another place's default route takes what the internal one cannot,
+    // whatever the metrics.
+    let places = [internal, place(&second, 500)];
+    assert_eq!(routed_on(ip4(8, 8, 8, 8), &places), Route::Outside(1));
+    // A static route through the internal place leads nowhere.
+    let gateway = ip4(10, 88, 0, 1);
+    let routes = [static_route(ip4(192, 168, 0, 0), 16, gateway, 1)];
+    let internal = PlaceRoutes { routes: &routes, ..internal };
+    assert_eq!(routed_on(ip4(192, 168, 1, 1), &[internal]), Route::Unreachable);
+}
+
+#[test]
+fn the_longest_prefix_that_holds_an_address_wins_then_the_lowest_metric() {
+    let wide = Prefixes::new(
+        Ipv4Cidr::new(v4(10, 0, 0, 0), 8),
+        Ipv6Cidr::new(Ipv6Address::new(0xfd00, 0, 0, 0, 0, 0, 0, 0), 16),
+    )
+    .unwrap();
+    let narrow = second();
+    let places = [place(&wide, 100), place(&narrow, 300)];
+    assert_eq!(routed_on(ip4(10, 89, 0, 7), &places), Route::Segment(1));
+    assert_eq!(routed_on(ip4(10, 90, 0, 7), &places), Route::Segment(0));
+    // Two places on segments of one prefix: the lower metric.
+    let same = second();
+    let places = [place(&narrow, 300), place(&same, 200)];
+    assert_eq!(routed_on(ip4(10, 89, 0, 7), &places), Route::Segment(1));
+}
+
+#[test]
+fn a_static_route_beats_the_default_route_by_its_longer_prefix() {
+    let (first, second) = (Prefixes::DEFAULT, second());
+    let gateway = ip4(10, 89, 0, 1);
+    let routes = [static_route(ip4(192, 168, 0, 0), 16, gateway, 900)];
+    let routed_second = PlaceRoutes { routes: &routes, ..place(&second, 101) };
+    let places = [place(&first, 100), routed_second];
+    assert_eq!(routed_on(ip4(192, 168, 4, 4), &places), Route::Via(1, gateway));
+    assert_eq!(routed_on(ip4(192, 169, 4, 4), &places), Route::Outside(0));
+    // An IPv4 route takes no IPv6 address.
+    let global = IpAddress::Ipv6(Ipv6Address::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1));
+    assert_eq!(routed_on(global, &places), Route::Outside(0));
+}
+
+#[test]
+fn static_routes_of_one_prefix_length_go_by_the_lowest_metric() {
+    let (first, second) = (Prefixes::DEFAULT, second());
+    let (gateway0, gateway1) = (ip4(10, 88, 0, 1), ip4(10, 89, 0, 1));
+    let routes0 = [static_route(ip4(192, 168, 0, 0), 16, gateway0, 20)];
+    let routes1 = [
+        static_route(ip4(192, 168, 0, 0), 16, gateway1, 10),
+        static_route(ip4(192, 168, 7, 0), 24, gateway1, 99),
+    ];
+    let places = [
+        PlaceRoutes { routes: &routes0, ..place(&first, 100) },
+        PlaceRoutes { routes: &routes1, ..place(&second, 101) },
+    ];
+    assert_eq!(routed_on(ip4(192, 168, 4, 4), &places), Route::Via(1, gateway1));
+    assert_eq!(routed_on(ip4(192, 168, 7, 4), &places), Route::Via(1, gateway1));
+}
+
+#[test]
+fn a_static_default_route_competes_with_the_default_routes_by_metric() {
+    let (first, second) = (Prefixes::DEFAULT, second());
+    let gateway = ip4(10, 89, 0, 1);
+    let low = [static_route(ip4(0, 0, 0, 0), 0, gateway, 50)];
+    let places =
+        [place(&first, 100), PlaceRoutes { default: false, routes: &low, ..place(&second, 101) }];
+    assert_eq!(routed_on(ip4(8, 8, 8, 8), &places), Route::Via(1, gateway));
+    let high = [static_route(ip4(0, 0, 0, 0), 0, gateway, 500)];
+    let places =
+        [place(&first, 100), PlaceRoutes { default: false, routes: &high, ..place(&second, 101) }];
+    assert_eq!(routed_on(ip4(8, 8, 8, 8), &places), Route::Outside(0));
+    // At one metric, the default route.
+    let even = [static_route(ip4(0, 0, 0, 0), 0, gateway, 100)];
+    let places = [place(&first, 100), PlaceRoutes { routes: &even, ..place(&second, 101) }];
+    assert_eq!(routed_on(ip4(8, 8, 8, 8), &places), Route::Outside(0));
+}
+
+#[test]
+fn a_place_prefix_comes_before_any_static_route() {
+    let (first, second) = (Prefixes::DEFAULT, second());
+    let gateway = ip4(10, 89, 0, 1);
+    let routes = [static_route(ip4(10, 88, 7, 0), 24, gateway, 1)];
+    let places = [place(&first, 100), PlaceRoutes { routes: &routes, ..place(&second, 101) }];
+    assert_eq!(routed_on(ip4(10, 88, 7, 7), &places), Route::Segment(0));
+}
+
+#[test]
+fn a_static_route_inside_the_machine_goes_through_the_gateway_alone() {
+    let prefixes = Prefixes::DEFAULT;
+    let gateway4 = ip4(10, 88, 0, 1);
+    let gateway6 = ip6(1);
+    let to6 = IpAddress::Ipv6(Ipv6Address::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0));
+    assert!(through_gateway(&static_route(ip4(192, 168, 0, 0), 16, gateway4, 0), &prefixes));
+    assert!(through_gateway(&static_route(ip4(0, 0, 0, 0), 0, gateway4, 0), &prefixes));
+    assert!(through_gateway(&static_route(ip4(192, 168, 1, 1), 32, gateway4, 0), &prefixes));
+    assert!(through_gateway(&static_route(to6, 32, gateway6, 0), &prefixes));
+    // Another member is no next hop: the segment has no link layer to send
+    // through it.
+    assert!(!through_gateway(
+        &static_route(ip4(192, 168, 0, 0), 16, ip4(10, 88, 0, 3), 0),
+        &prefixes
+    ));
+    // Nor the gateway of the other version of IP.
+    assert!(!through_gateway(&static_route(ip4(192, 168, 0, 0), 16, gateway6, 0), &prefixes));
+    assert!(!through_gateway(&static_route(to6, 32, gateway4, 0), &prefixes));
+    // Host bits past the prefix.
+    assert!(!through_gateway(&static_route(ip4(192, 168, 0, 1), 16, gateway4, 0), &prefixes));
+    assert!(!through_gateway(&static_route(ip4(0, 0, 0, 1), 0, gateway4, 0), &prefixes));
+}
+
+#[test]
+fn an_internal_segment_takes_port_53_for_its_name_server_and_nothing_else() {
+    assert_eq!(gateway_way(53, true, || true), Some(GatewayWay::Segment));
+    assert_eq!(gateway_way(53, true, || false), None);
+    assert_eq!(gateway_way(80, true, || panic!("asked")), None);
+    assert_eq!(gateway_way(0, true, || panic!("asked")), None);
 }

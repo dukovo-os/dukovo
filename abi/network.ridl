@@ -277,8 +277,9 @@ struct SegmentOptions {
     mode: u32;
     /// SegmentFlags.
     flags: u32;
-    /// The MTU of its members' links; 0 for the kind's own: 65,520 on a
-    /// loopback segment, the interface's on the others.
+    /// The MTU of its members' links; 0 for the kind's own: 1,500 on a
+    /// loopback segment, as an Ethernet's, which takes 1,280 to 65,520,
+    /// and the interface's on the others.
     mtu: u32;
     /// The segment's name, `name_len` bytes of it, then zeros.
     name: [u8; 16];
