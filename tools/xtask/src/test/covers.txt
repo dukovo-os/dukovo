@@ -350,6 +350,20 @@ containers-compose ports/podman/ ports/docker-compose/ userspace/programs/systoo
 containers-compose userspace/programs/systools/src/hull_dns/ userspace/programs/systools/src/hull_network/
 containers-compose tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
 containers-compose tools/xtask/src/test/cases/containers-podman.rs userspace/programs/linuxd/
+containers-cpu kernel/radix/src/sched/ kernel/radix/src/user/linux/ kernel/lib/linux/
+containers-cpu userspace/programs/systools/src/hull/ userspace/programs/linuxd/
+containers-cpu ports/podman/ ports/docker-compose/ ports/go/
+containers-cpu tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
+containers-cpu tools/xtask/src/test/cases/containers-podman.rs tools/xtask/src/test/cases/containers-runtime.rs
+containers-pause kernel/radix/src/sched/ kernel/radix/src/user/linux/ kernel/lib/linux/
+containers-pause userspace/programs/systools/src/hull/ userspace/programs/linuxd/
+containers-pause tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
+containers-pause tools/xtask/src/test/cases/containers-podman.rs tools/xtask/src/test/cases/containers-cpu.rs
+containers-lan kernel/radix/src/net/ kernel/radix/src/user/network_space.rs kernel/radix/src/user/network.rs
+containers-lan userspace/programs/systools/src/hull_network/ userspace/programs/systools/src/hull_dns/
+containers-lan userspace/programs/systools/src/hull/ userspace/programs/linuxd/ ports/podman/
+containers-lan tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
+containers-lan tools/xtask/src/test/cases/containers-podman.rs
 containers-images ports/podman/ userspace/programs/systools/src/hull/ userspace/programs/dkv/src/packages.rs
 containers-images userspace/programs/dkv/src/flaws.rs userspace/programs/dkv/src/zip.rs
 containers-images tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
@@ -365,6 +379,7 @@ containers-network tools/xtask/src/test/cases/containers-runtime.rs userspace/pr
 containers-network userspace/programs/systools/src/hull/ userspace/programs/systools/src/firewall.rs
 containers-network userspace/programs/systools/src/hull_dns/ userspace/programs/systools/src/hull_network/
 containers-network kernel/net/src/subnet.rs userspace/posix/podman-steps.c
+containers-network ports/podman/ tools/xtask/src/test/cases/containers-podman.rs
 containers-podman ports/podman/ ports/docker-compose/ userspace/programs/systools/src/hull/
 containers-podman userspace/programs/systools/src/hull_dns/ userspace/programs/systools/src/hull_network/
 containers-podman kernel/radix/src/net/ kernel/radix/src/fs/inet.rs kernel/radix/src/user/network_space.rs

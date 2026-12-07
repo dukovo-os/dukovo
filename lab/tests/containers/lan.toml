@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The containers-lan boot test's first steps on a machine's real card (ADR
+# 0944): with Podman installed for everyone, a macvlan network on the card
+# gives two containers addresses of their own on the lab network, from a
+# spare range, and each reaches the router and the other; an ipvlan network
+# does the same for two more; a macvlan network with `--ipam-driver dhcp`
+# takes its address from the network's DHCP server, where one answers. The
+# networks are removed at the end, so no later test finds them.
+#
+# The machines it is for are QEMU, the first OptiPlex, the Lenovo M75q and the
+# R740 on its fourth port: the card is the one with the lab address, so the
+# R740's cable decides the port, and an OptiPlex that is not the first (the
+# fourth, whose card the lab keeps for another test) is skipped. The spare
+# addresses are .120 to .129 of the lab network 10.77.0.0/24, which the lab's
+# dnsmasq, whose range is static, never gives. That static range means it
+# gives an address to no one it does not know, so the DHCP step is skipped,
+# saying so, where nothing answers; QEMU's user network has a DHCP pool and
+# answers it.
+about = "Containers have addresses of their own on the machine's card (ADR 0944): in a macvlan network two containers at spare addresses of the lab network reach the router and each other, so do two in an ipvlan network, and with --ipam-driver dhcp a container takes an address from the network's DHCP server where one answers; the networks are removed at the end. Runs on QEMU, the first OptiPlex, the Lenovo M75q and the R740's fourth port"
+time = "30m"
+host_needs = ["scp", "ssh"]
+
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
+expect = "copied: io.podman.podman"
+[[step]]
+host = "sh {here}/copy-pull-images.sh {machine} {machine-port:22} busybox"
+expect = "copied: the images busybox"
+[[step]]
+host = "sh {here}/copy-lan.sh {machine} {machine-port:22}"
+expect = "copied: lan.sh"
+# The machines the test is for, and no other.
+[[step]]
+run = "sh /users/lab/podman-images/lan.sh kind"
+root = true
+expect = "machine ok: "
+or_skip = "needs QEMU, the first OptiPlex, the Lenovo M75q or the R740"
+
+# From nothing: a run before may have left Podman installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1'"
+root = true
+expect = "installed io.podman.podman"
+
+# The macvlan network and two containers at .120 and .121.
+[[step]]
+run = "sh /users/lab/podman-images/lan.sh {peer} bridge"
+root = true
+expect = "containers-lan: every step passed"
+expect_not = ["FAILED"]
+
+# The ipvlan network, mode l2, with two more.
+[[step]]
+run = "sh /users/lab/podman-images/lan.sh {peer} ipvlan"
+root = true
+expect = "containers-lan: every step passed"
+expect_not = ["FAILED"]
+
+# The address from the network's DHCP server: skipped where none answers.
+[[step]]
+run = "sh /users/lab/podman-images/lan.sh {peer} dhcp"
+root = true
+expect = "dhcp lease: "
+or_skip = "the network's DHCP server answers no unknown client (the lab's dnsmasq has a static range)"
+
+# Everything the steps made goes: the containers and the networks.
+[[step]]
+run = "sh /users/lab/podman-images/lan.sh {peer} down"
+root = true
+expect = "containers-lan: every step passed"
+expect_not = ["FAILED"]

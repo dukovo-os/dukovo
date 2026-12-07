@@ -54,7 +54,7 @@ use super::super::*;
 /// The labels of the two disks after the root, and where Spark mounts them:
 /// the second and the third virtio disks.
 pub(in crate::test) const BUNDLES_LABEL: &str = "PODMAN";
-const ARCHIVES_LABEL: &str = "ARCHIVES";
+pub(in crate::test) const ARCHIVES_LABEL: &str = "ARCHIVES";
 pub(super) const BUNDLES: &str = "/volumes/vdb";
 pub(in crate::test) const ARCHIVES: &str = "/volumes/vdc";
 
@@ -70,7 +70,7 @@ pub(super) const COMPOSE_FILE: &str = "com.docker.compose-5.8.1.dkv";
 /// which hold 31 MB together, and 448 MiB for the archives of seven images
 /// and the scripts, about 270 MiB.
 pub(in crate::test) const BUNDLES_KIB: u64 = 64 * 1024;
-const ARCHIVES_KIB: u64 = 448 * 1024;
+pub(in crate::test) const ARCHIVES_KIB: u64 = 448 * 1024;
 
 /// The room after the root the image makes, which is 512 MiB: with it the
 /// root has 3 GiB, for the bundles and the layers of every image of a case.
@@ -469,6 +469,26 @@ check reload "^Loaded image: $busybox\$" "$out/reload.out"
 run reloaded podman run --rm $busybox echo round-trip
 check reloaded '^round-trip$' "$out/reloaded.out"
 rm -f "$HOME/busybox-saved.tar"
+
+# podman top on an image with no ps in it (Debian's base): the default
+# columns with %CPU, the numbers of the container by descriptors, and a
+# ps(1) option that is not a descriptor, which the image's own ps would
+# run, where alpine's busybox has one.
+run load-debian podman load -i "$disk/debian.tar"
+check load-debian "^Loaded image: $debian\$" "$out/load-debian.out"
+run top-debian-start podman run -d --name tops $debian sleep 600
+exits top-debian-start 0
+run top-default podman top tops
+check top-default-columns '^USER +PID +PPID +%CPU +ELAPSED +TTY +TIME +COMMAND' "$out/top-default.out"
+check top-default-sleep 'sleep 600' "$out/top-default.out"
+run top-fields podman top tops pid ppid capeff seccomp
+check top-fields-header '^PID +PPID +CAPEFF +SECCOMP' "$out/top-fields.out"
+check top-fields-row '^1 +0 +[0-9a-f]{16} +filter' "$out/top-fields.out"
+run top-alpine-start podman run -d --name topa $alpine sleep 600
+exits top-alpine-start 0
+run top-ef podman top topa -ef
+check top-ef-runs-ps 'sleep 600' "$out/top-ef.out"
+run top-clean podman rm -f tops topa
 "#;
 
 /// A Containerfile of two steps and a copy, which the build step runs from
@@ -542,6 +562,10 @@ pub fn make_archives_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), Str
         &root.join(super::containers_service::ACCOUNT_SERVICE_FILE),
         &super::containers_service::account_service()?,
     )?;
+    super::containers_cpu::stage(ctx, root)?;
+    super::containers_pause::stage(ctx, root)?;
+    super::containers_lan::stage(root)?;
+    super::containers_network::stage_podman(root)?;
     write(&build.join("Containerfile"), CONTAINERFILE)?;
     write(&build.join("greeting.txt"), GREETING)?;
     write(&compose.join("compose.yaml"), &super::containers_compose::compose_file()?)?;
@@ -549,6 +573,11 @@ pub fn make_archives_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), Str
     let cache = ctx.target.join("containers-podman").join("archives");
     let mut archives = Vec::new();
     for (name, fixture) in container_fixtures::fixtures()? {
+        if name == "busybox" {
+            // The layout Hull's steps unpack the layer of.
+            container_fixtures::write_layout(ctx, &name, &fixture, &root.join("busybox-layout"))
+                .map_err(|err| err.to_string())?;
+        }
         let file = container_fixtures::cached_archive(ctx, &name, &fixture, &cache)
             .map_err(|err| err.to_string())?;
         archives.push((file, format!("{name}.tar")));
@@ -584,9 +613,18 @@ pub fn make_archives_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), Str
 /// unlocked.
 pub(in crate::test) fn ready(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
+    ready_at(vm, BUNDLES, ARCHIVES)
+}
+
+/// What [`ready`] does after the sign-in, for a case that has its disk of
+/// bundles at `bundles` and its disk of archives at `archives`, as a case
+/// with a disk of its own before them has.
+pub(in crate::test) fn ready_at(vm: &mut Vm, bundles: &str, archives: &str) -> Result<(), String> {
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
-    vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {BUNDLES}"))?;
-    vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdc at {ARCHIVES}"))?;
+    for volume in [bundles, archives] {
+        let disk = volume.trim_start_matches("/volumes/");
+        vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of {disk} at {volume}"))?;
+    }
     unlock(vm)?;
     answer_prompt(vm, "$", "clear; elevate rdisk --grow /devices/vda")?;
     vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 3 GiB."])?;
@@ -597,11 +635,21 @@ pub(in crate::test) fn ready(vm: &mut Vm, case: &Case) -> Result<(), String> {
 /// Installs the bundle `file` of the disk of bundles, for alice, or for
 /// everyone through elevate, and waits for its end.
 pub(in crate::test) fn install(vm: &mut Vm, file: &str, for_everyone: bool) -> Result<(), String> {
+    install_at(vm, BUNDLES, file, for_everyone)
+}
+
+/// [`install`] for a disk of bundles mounted at `bundles`.
+pub(in crate::test) fn install_at(
+    vm: &mut Vm,
+    bundles: &str,
+    file: &str,
+    for_everyone: bool,
+) -> Result<(), String> {
     let elevate = if for_everyone { "elevate " } else { "" };
     let everyone = if for_everyone { "--for-everyone " } else { "" };
     run_within(
         vm,
-        &format!("clear; {elevate}bundle install {everyone}--yes {BUNDLES}/{file}; echo \"install $?\""),
+        &format!("clear; {elevate}bundle install {everyone}--yes {bundles}/{file}; echo \"install $?\""),
         900,
     )?;
     vm.expect_screen(&["install 0"])
@@ -616,7 +664,19 @@ pub(in crate::test) fn first_run(vm: &mut Vm, command: &str, needle: &str) -> Re
 /// Runs `script` from the disk of archives and checks that every step of
 /// `test` passed, with the lines of those that did not.
 pub(super) fn run_script(vm: &mut Vm, script: &str, test: &str, seconds: u64) -> Result<(), String> {
-    run_within(vm, &format!("clear; sh {ARCHIVES}/{script}"), seconds)?;
+    run_script_at(vm, ARCHIVES, script, test, seconds)
+}
+
+/// [`run_script`] for a disk of archives mounted at `archives`; `script`
+/// may be followed by the arguments the script takes.
+pub(super) fn run_script_at(
+    vm: &mut Vm,
+    archives: &str,
+    script: &str,
+    test: &str,
+    seconds: u64,
+) -> Result<(), String> {
+    run_within(vm, &format!("clear; sh {archives}/{script}"), seconds)?;
     let screen = vm.screen()?;
     if screen.iter().any(|line| line.trim() == format!("{test}: every step passed")) {
         return Ok(());
@@ -684,6 +744,28 @@ fn containers_podman(vm: &mut Vm, case: &Case) -> Result<(), String> {
 }
 
 #[cfg(test)]
+/// The lines of `script` that call podman, docker or hull outside `run`
+/// and `waits`, or inside a `$(...)`, without `timeout` before the call.
+pub(super) fn unbounded_calls(script: &str) -> Vec<String> {
+    let helpers = ["run ", "waits ", "waits_on ", "check ", "lacks ", "matches ", "equals ", "exits "];
+    let calls = |text: &str| ["podman ", "docker ", "hull "].iter().any(|call| text.contains(call));
+    script
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter(|line| {
+            let outside = !helpers.iter().any(|helper| line.starts_with(helper));
+            let substituted = line.split("$(").skip(1).any(|part| {
+                let command = part.split(')').next().unwrap_or("");
+                calls(command) && !command.contains("timeout -k 2 ")
+            });
+            (outside && calls(line) && !line.contains("timeout -k 2 ")) || substituted
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -742,27 +824,6 @@ mod tests {
             assert!((1..=240).contains(&seconds), "{wait}");
         }
         const { assert!(RUN_SECONDS < 3600) };
-    }
-
-    /// The lines of `script` that call podman, docker or hull outside `run`
-    /// and `waits`, or inside a `$(...)`, without `timeout` before the call.
-    fn unbounded_calls(script: &str) -> Vec<String> {
-        let helpers = ["run ", "waits ", "waits_on ", "check ", "lacks ", "matches ", "equals ", "exits "];
-        let calls = |text: &str| ["podman ", "docker ", "hull "].iter().any(|call| text.contains(call));
-        script
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.starts_with('#'))
-            .filter(|line| {
-                let outside = !helpers.iter().any(|helper| line.starts_with(helper));
-                let substituted = line.split("$(").skip(1).any(|part| {
-                    let command = part.split(')').next().unwrap_or("");
-                    calls(command) && !command.contains("timeout -k 2 ")
-                });
-                (outside && calls(line) && !line.contains("timeout -k 2 ")) || substituted
-            })
-            .map(str::to_string)
-            .collect()
     }
 
     #[test]
