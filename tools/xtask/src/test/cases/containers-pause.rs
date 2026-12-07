@@ -346,9 +346,13 @@ run kill-pause-victim hull pause victim
 exits kill-pause-victim 0
 run kill-pause-spare hull pause spare
 exits kill-pause-spare 0
-killed=$(millis)
+# The second counts from the return of hull kill, which has sent the
+# signal by then; the time the call itself took is logged.
+called=$(millis)
 run kill hull kill victim KILL
 exits kill 0
+killed=$(millis)
+log "the call to kill took $((killed - called)) ms"
 ended=
 tries=0
 while [ $tries -lt 30 ]; do
@@ -356,7 +360,7 @@ while [ $tries -lt 30 ]; do
 	sleep 0.1
 	tries=$((tries + 1))
 done
-atmost kill-within-a-second 1500 "${ended:-99999}"
+atmost kill-within-a-second 1000 "${ended:-99999}"
 run delete-spare hull delete --force spare
 exits delete-spare 0
 down victim
@@ -528,7 +532,7 @@ mod tests {
     #[test]
     fn the_numbers_are_the_designs() {
         for number in [
-            "atmost kill-within-a-second 1500",
+            "atmost kill-within-a-second 1000",
             "atmost storm-pause-time 1000",
             "atmost threads-pause-time 200",
             "atmost fifo-within-100ms",

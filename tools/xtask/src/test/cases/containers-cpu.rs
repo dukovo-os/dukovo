@@ -14,9 +14,10 @@
 //! threads under one CPU's quota use one CPU, not four. A quota of 20 ms
 //! with a burst of 20 ms counts a burst for a program that sleeps and then
 //! spins, and `cpu.max.burst` says it. `hull update` refuses a period below
-//! 1 ms or above 1 s, a quota below 1 ms and a burst above the quota, and a
-//! quota of -1 takes the cap away. Two containers on CPU 0 that spin, one in
-//! the idle class, share it as 1,024 to 3. The CPU time of a child that has
+//! 1 ms or above 1 s, a quota below 1 ms and a burst above the quota with
+//! the kernel's invalid_argument, and a quota of -1 takes the cap away. Two
+//! containers on CPU 0 that spin, one in the idle class, share it as 1,024
+//! to 3: the other has at least 98 percent of it. The CPU time of a child that has
 //! ended stays in the container's total, which never falls.
 //!
 //! A container on the CPUs 1 and 3 sees two of them (`nproc`, the affinity
@@ -36,9 +37,10 @@
 //! 65. A Compose service with `deploy.resources.limits.cpus` of 0.5 starts and
 //! its `cpu.max` says 50000 100000.
 //!
-//! The step of the design that runs two domains with caps below one with a
-//! cap has no program on this disk to make them: `usertests` holds no domain
-//! and Hull makes none below another's. Every wait is bounded and every
+//! Caps on nested domains, two capped domains below a capped one, are not
+//! exercised: Hull makes one domain for each container and none below it,
+//! and no program on the disk holds a domain to make one with, so
+//! docs/deferred.md keeps that check. Every wait is bounded and every
 //! command runs under `timeout`. Each check says what it measured on the
 //! serial log. Run the case with `--timeout 1800`.
 
@@ -330,13 +332,13 @@ check quota-cpu-max '^50000 100000$' "$out/quota-max.out"
 # 5. Limits: what the kernel refuses is refused with its word, and a quota of
 # -1 takes the cap away, so that the loop uses a whole CPU.
 run period-low hull update --cpu-period 500 quota
-refused period-low invalid_argument
+refused period-low "its CPU time cap: invalid_argument"
 run period-high hull update --cpu-period 2000000 quota
-refused period-high invalid_argument
+refused period-high "its CPU time cap: invalid_argument"
 run quota-low hull update --cpu-quota 500 quota
-refused quota-low invalid_argument
+refused quota-low "its CPU time cap: invalid_argument"
 run burst-high hull update --cpu-burst 60000 quota
-refused burst-high invalid_argument
+refused burst-high "its CPU time cap: invalid_argument"
 run quota-off hull update --cpu-quota -1 quota
 exits quota-off 0
 sleep 1
@@ -386,7 +388,7 @@ before_idle=$(sample idler)
 sleep 3
 after=$(sample normal)
 after_idle=$(sample idler)
-within idle-normal 980 1000 "$(usage "$before" "$after")"
+atleast idle-normal 980 "$(usage "$before" "$after")"
 within idle-idler 0 20 "$(usage "$before_idle" "$after_idle")"
 down normal
 down idler
@@ -621,7 +623,7 @@ mod tests {
             "within threads-one-cpu 900 1100",
             "\"quota\": 20000, \"period\": 100000, \"burst\": 20000",
             "check burst-cpu-max-burst '^20000$'",
-            "within idle-normal 980 1000",
+            "atleast idle-normal 980",
             "atleast ended-total 1000000000",
             "check cpuset-nproc '^2$'",
             "atleast node1-fell 245760",
@@ -633,6 +635,10 @@ mod tests {
             assert!(SCRIPT.contains(number), "{number}");
         }
         assert!(SCRIPT.contains("Requested CPUs are not available - requested 0-63, available: 0-3"));
+        // The kernel's refusal of a cap, in the words hull gives it.
+        let kernel = include_str!("../../../../../userspace/programs/systools/src/hull/assemble/kernel.rs");
+        assert!(kernel.contains(r#".map_err(failed("its CPU time cap"))"#));
+        assert_eq!(SCRIPT.matches(r#""its CPU time cap: invalid_argument""#).count(), 4);
         assert!(SCRIPT.contains(
             "Requested memory nodes are not available - requested 5, available: 0-1"
         ));

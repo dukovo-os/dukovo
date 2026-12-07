@@ -34,6 +34,10 @@
 //! container with `--restart on-failure:2` that fails runs three times. A
 //! container's startup health check passes and hands over to its regular
 //! check, which says healthy, and unhealthy once the file it tests is gone.
+//! For a Debian container, whose image has no ps, `podman top` prints psgo's
+//! default columns and the descriptors pid, ppid, capeff and seccomp as psgo
+//! names them, from what Hull says of the processes; for an alpine
+//! container, `podman top -ef` runs the image's own ps.
 //!
 //! Then the test types, in her pane, `podman run -it` of a shell that reads
 //! a line, so that the terminal's echo and the container's input go through
@@ -96,7 +100,7 @@ const FIRST_RUN_SECONDS: u64 = 300;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-podman",
-    about: "Podman, built for Radix, runs Linux containers for a person without root on Hull (ADRs 0641 to 0644), from fixture images loaded from OCI archives: podman info names hull, hull-monitor, hull-network as netavark, the btrfs driver and the rootless id mappings; alpine runs as user 33 with an environment variable and a working folder, /dev/shm is a memory filesystem, and exits with 3; a detached container is listed, logged, followed, entered, topped and measured by stats with memory above 0, stopped and removed; a folder bound at /data takes a file the container gives the owner 33 and alice owns it outside; a named volume survives rm; a published port answers at 127.0.0.1; on a network made with podman network create one container reaches another's httpd and looks it up by name and by alias, and one on default finds neither; a memory limit and a limit of processes show in the container's cgroup and hold; podman build runs a Containerfile with RUN and COPY whose files root owns in the image; save and load round trip and diff lists a file a container added, commit keeps it and its owner; docker runs as podman; a restart policy on-failure:2 runs a failing container three times; a startup health check hands over to the regular one, which says healthy and then unhealthy; and podman run -it echoes through a pty",
+    about: "Podman, built for Radix, runs Linux containers for a person without root on Hull (ADRs 0641 to 0644), from fixture images loaded from OCI archives: podman info names hull, hull-monitor, hull-network as netavark, the btrfs driver and the rootless id mappings; alpine runs as user 33 with an environment variable and a working folder, /dev/shm is a memory filesystem, and exits with 3; a detached container is listed, logged, followed, entered, topped and measured by stats with memory above 0, stopped and removed; a folder bound at /data takes a file the container gives the owner 33 and alice owns it outside; a named volume survives rm; a published port answers at 127.0.0.1; on a network made with podman network create one container reaches another's httpd and looks it up by name and by alias, and one on default finds neither; a memory limit and a limit of processes show in the container's cgroup and hold; podman build runs a Containerfile with RUN and COPY whose files root owns in the image; save and load round trip and diff lists a file a container added, commit keeps it and its owner; docker runs as podman; a restart policy on-failure:2 runs a failing container three times; a startup health check hands over to the regular one, which says healthy and then unhealthy; podman top of an image without ps prints psgo's default columns and the descriptors asked for, and podman top -ef runs alpine's ps; and podman run -it echoes through a pty",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -482,8 +486,8 @@ run top-default podman top tops
 check top-default-columns '^USER +PID +PPID +%CPU +ELAPSED +TTY +TIME +COMMAND' "$out/top-default.out"
 check top-default-sleep 'sleep 600' "$out/top-default.out"
 run top-fields podman top tops pid ppid capeff seccomp
-check top-fields-header '^PID +PPID +CAPEFF +SECCOMP' "$out/top-fields.out"
-check top-fields-row '^1 +0 +[0-9a-f]{16} +filter' "$out/top-fields.out"
+check top-fields-header '^PID +PPID +EFFECTIVE CAPS +SECCOMP' "$out/top-fields.out"
+check top-fields-row '^1 +0 +[A-Z_,]+ +filter' "$out/top-fields.out"
 run top-alpine-start podman run -d --name topa $alpine sleep 600
 exits top-alpine-start 0
 run top-ef podman top topa -ef
@@ -743,9 +747,9 @@ fn containers_podman(vm: &mut Vm, case: &Case) -> Result<(), String> {
     power_off(vm)
 }
 
-#[cfg(test)]
 /// The lines of `script` that call podman, docker or hull outside `run`
 /// and `waits`, or inside a `$(...)`, without `timeout` before the call.
+#[cfg(test)]
 pub(super) fn unbounded_calls(script: &str) -> Vec<String> {
     let helpers = ["run ", "waits ", "waits_on ", "check ", "lacks ", "matches ", "equals ", "exits "];
     let calls = |text: &str| ["podman ", "docker ", "hull "].iter().any(|call| text.contains(call));
@@ -778,6 +782,15 @@ mod tests {
         for (file, prefix) in [PODMAN_FILE, COMPOSE_FILE].iter().zip(BUNDLE_PREFIXES) {
             assert!(file.starts_with(prefix), "{file}");
         }
+    }
+
+    #[test]
+    fn the_top_columns_are_the_ones_runtimetop_names() {
+        let top = include_str!("../../../../../ports/podman/patches/0002-libpod-for-radix.patch");
+        assert!(top.contains(r#"{"", "capeff", "EFFECTIVE CAPS", "#));
+        assert!(top.contains(r#""user", "pid", "ppid", "pcpu", "etime", "tty", "time", "args""#));
+        assert!(top.contains(r#"return "filter""#));
+        assert!(SCRIPT.contains("'^PID +PPID +EFFECTIVE CAPS +SECCOMP'"));
     }
 
     #[test]
