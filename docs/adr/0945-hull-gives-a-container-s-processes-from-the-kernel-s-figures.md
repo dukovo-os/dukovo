@@ -58,8 +58,8 @@ number space.
   `group`, `hgroup`, `hpid`, `huid`, `huser`, `label`, `nice`, `pcpu`,
   `pgid`, `pid`, `ppid`, `rgroup`, `ruser`, `rss`, `seccomp`, `state`,
   `stime`, `time`, `tty`, `uid`, `user`, `vsz`), runs `hull ps --format
-  figures`, and `libpod/runtimetop` formats each descriptor from the fields as psgo does: user
-  and group names come from the container's `/etc/passwd` and
+  figures`, and `libpod/runtimetop` formats each descriptor from the
+  fields as psgo does: user and group names come from the container's `/etc/passwd` and
   `/etc/group`, read through its root as psgo reads them; a capability set
   is its names, sorted and joined by commas, or `full` or `none`; and the
   default descriptors are Podman's own, with `pcpu` back (`user pid ppid
