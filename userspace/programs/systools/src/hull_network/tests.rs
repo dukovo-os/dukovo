@@ -89,10 +89,6 @@ impl Spaces for Fake {
         panic!("hull-network joins with join_place")
     }
 
-    fn leave_segment(&mut self, _: u32) -> Result<(), Failed> {
-        panic!("hull-network leaves with leave_place")
-    }
-
     fn publish(&mut self, _: u32, port: &Publish) -> Result<(), Failed> {
         let allowed = self.publishes_allowed;
         self.log.borrow_mut().push(format!("publish {} {}", port.protocol.name(), port.host));
