@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# aiohttp, an HTTP client and server for asyncio: its C parser (llhttp, in
+# the sdist), its writer and its frame masking, made by Cython.
+name = "aiohttp"
+version = "3.14.5"
+license = "Apache-2.0 AND MIT"
+homepage = "https://github.com/aio-libs/aiohttp"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["aiohttp", "aiohttp._http_parser", "aiohttp._http_writer", "aiohttp._websocket.mask", "aiohttp._websocket.reader_c"]
+smoke = 'aiohttp.http_parser.HttpRequestParser.__module__ == "aiohttp._http_parser" and aiohttp.hdrs.METH_GET == "GET"'
+
+[source]
+url = "https://files.pythonhosted.org/packages/6c/4c/bdccd81e9ee225b69c60e7766c9a5b05364f118f4d383713b89a682d772d/aiohttp-3.14.5.tar.gz"
+sha256 = "5558a7f5a05af9ecf744af91e5baefc436f93c9333e656c27ec253f9a6bbe178"
+epoch = 1791680712

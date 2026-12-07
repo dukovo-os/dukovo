@@ -20,3 +20,10 @@ smoke = "numpy.arange(10).sum() == 45 and numpy.sort(numpy.array([3, 1, 2])).tol
 url = "https://files.pythonhosted.org/packages/4e/3a/8770c288c47f0b5c2a786d3c20e79f66fd245f2d42cd232d7cd5e00e83e5/numpy-2.5.5.tar.gz"
 sha256 = "5cddc243c75114ba845f01b1f87aca1572dbf7b6c2d88636ed3e1d2bccd7f1bf"
 epoch = 1794778348
+
+# The version Open WebUI's lock pins. NumPy 2.4 supports Python up to 3.14,
+# so it is built for 3.12 alone.
+[[also]]
+version = "2.4.6"
+pythons = ["3.12"]
+source = { url = "https://files.pythonhosted.org/packages/d0/ad/fed0499ce6a338d2a03ebae59cd15093910c8875328855781952abf6c2fe/numpy-2.4.6.tar.gz", sha256 = "f3a3570c4a2a16746ac2c31a7c7c7b0c186b95ce902e33db6f28094ed7387dda", epoch = 1779147434 }

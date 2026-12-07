@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# SQLAlchemy, with the Cython modules that speed up its collections, results
+# and processors.
+name = "sqlalchemy"
+version = "2.0.50"
+license = "MIT"
+homepage = "https://www.sqlalchemy.org"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["sqlalchemy", "sqlalchemy.cyextension.collections", "sqlalchemy.cyextension.immutabledict", "sqlalchemy.cyextension.processors", "sqlalchemy.cyextension.resultproxy", "sqlalchemy.cyextension.util"]
+smoke = 'sqlalchemy.create_engine("sqlite://").connect().execute(sqlalchemy.text("select 1 + 41")).scalar() == 42'
+
+[source]
+url = "https://files.pythonhosted.org/packages/57/da/6fbf010c8ebb347679d0d100b22fe9ba5e13fd04046c5df7280d2f0bf706/sqlalchemy-2.0.50.tar.gz"
+sha256 = "af5607d11ef90fd6a5c0549fe0045dce1663d427426bcfb506dcb5346a85a3b9"
+epoch = 1779650404

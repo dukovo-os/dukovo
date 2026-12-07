@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# bcrypt, password hashing, with its core in Rust over PyO3: a shared library
+# for the stable ABI that maturin builds once, with the oldest line (ADRs
+# 0914 and 0915), at the version of Open WebUI's lock. The sdist builds with
+# setuptools-rust, which the build does not have; the patch makes it a
+# maturin project with the same module (`bcrypt._bcrypt`), and its
+# Cargo.lock is in `src/_bcrypt`.
+name = "bcrypt"
+version = "5.0.0"
+license = "Apache-2.0"
+homepage = "https://github.com/pyca/bcrypt"
+backend = "maturin"
+abi3 = "3.12"
+crates = "src/_bcrypt"
+imports = ["bcrypt", "bcrypt._bcrypt"]
+# A hash checks against its password and not another.
+smoke = "(lambda h: bcrypt.checkpw(b'radix', h) and not bcrypt.checkpw(b'linux', h))(bcrypt.hashpw(b'radix', bcrypt.gensalt(4)))"
+
+[source]
+url = "https://files.pythonhosted.org/packages/d4/36/3329e2518d70ad8e2e5817d5a4cac6bba05a47767ec416c7d020a965f408/bcrypt-5.0.0.tar.gz"
+sha256 = "f748f7c2d6fd375cc93d3fba7ef4a9e3a092421b8dbf34d8d4dc06be9492dfdd"
+epoch = 1758829847

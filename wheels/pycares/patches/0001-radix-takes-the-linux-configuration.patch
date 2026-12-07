@@ -1,0 +1,36 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+setup_cares.py chooses c-ares's configuration by the name of the system, and
+Radix has none: its C library is mlibc, whose headers are Linux's but for
+getservbyport_r, which it does not have. config_radix is the configuration
+for Linux without it.
+
+diff --git a/deps/build-config/config_radix/ares_config.h b/deps/build-config/config_radix/ares_config.h
+--- a/deps/build-config/config_radix/ares_config.h
++++ b/deps/build-config/config_radix/ares_config.h
+@@ -0,0 +1,10 @@
++/* SPDX-FileCopyrightText: 2026 The Dukovo contributors */
++/* SPDX-License-Identifier: MIT */
++
++/* c-ares's configuration for Radix: Linux's, without getservbyport_r, which
++ * the C library does not have. */
++#include "../config_linux/ares_config.h"
++
++#undef HAVE_GETSERVBYPORT_R
++#undef GETSERVBYPORT_R_ARGS
++#undef GETSERVBYPORT_R_BUFSIZE
+diff --git a/setup_cares.py b/setup_cares.py
+--- a/setup_cares.py
++++ b/setup_cares.py
+@@ -129,6 +129,10 @@
+                 self.add_include_dir(os.path.join(self.build_config_dir, 'config_linux'))
+             self.compiler.add_library('dl')
+             self.compiler.add_library('rt')
++        elif sys.platform == 'radix':
++            self.add_include_dir(os.path.join(self.build_config_dir, 'config_radix'))
++            self.compiler.add_library('dl')
++            self.compiler.add_library('rt')
+         elif sys.platform == 'darwin':
+             self.add_include_dir(os.path.join(self.build_config_dir, 'config_darwin'))
+             self.compiler.define_macro('_DARWIN_USE_64_BIT_INODE', 1)

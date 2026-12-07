@@ -159,10 +159,81 @@ library nobody ships, fail only when a person imports them.
   an earlier version, is removed. A wheel whose inputs did not change is
   not built again; the code of the check and of the zip writer is one of
   them.
+- **A recipe may build other versions of its project.** `[[also]]` tables
+  of a recipe each name a `version`, its sdist (`source = { url, sha256,
+  epoch }`) and, if they differ from the recipe's own, its `pythons` or
+  `abi3`; everything else (backend, `links`, `env`, `config_settings`,
+  `imports`, `smoke`, patches) is shared. `ob` reads the recipe as one
+  recipe for each version, so each version and line is a wheel of its own,
+  with its own stamp (which holds the version and the sdist's SHA-256) and
+  its own entry in `wheels.json` and the SBOM, and `./ob wheels PROJECT`
+  builds all of them. Open WebUI pins pydantic-core 2.46.4 and numpy 2.4.6
+  where the recipes build the newest, and pydantic names the pydantic-core
+  it needs exactly, so both versions are built (numpy 2.4.6 for 3.12, which
+  Open WebUI runs on, and pydantic-core 2.46.4 for both lines).
+- **A package in Rust that vendors its crates or keeps its lock deeper**
+  has what a recipe's patches can change: they apply before the backend
+  is checked, so a patch may give a package the backend `ob` builds with
+  (bcrypt and tiktoken build with setuptools-rust, which the build does not
+  have: a patch makes each a maturin project of the same module, and
+  tiktoken's, which has no `Cargo.lock`, adds one made with Cargo), or
+  take away the vendored source that stops the crates of ports/rust-crates
+  from being used (orjson's `.cargo/config.toml`); a package whose
+  `Cargo.lock` is not at the top of the sdist says where in `crates`
+  (bcrypt: `src/_bcrypt`). `ob` stops, saying why, if a crate the ports patch
+  stays at its old version after the lock was moved to the patched one.
+- **`links` gives the build the ports' headers and static libraries**:
+  `-I` and `-L` for the folder where the port keeps them: its
+  `out/ports/<port>/for-bundles` when it has one (openssl does, since its
+  static libraries are not in the sysroot), else the sysroot's `system`
+  folder, where the ports install theirs; a port that has built neither
+  stops the build, saying to run `./ob ports`. The link is given
+  `-Wl,--exclude-libs,ALL`, so that a module that holds a port's static
+  library does not export its symbols (lxml and Pillow would have exported
+  libxml2's and zlib's). For `openssl` in a package in Rust
+  `OPENSSL_STATIC=1` and `OPENSSL_DIR`, `OPENSSL_INCLUDE_DIR` and
+  `OPENSSL_LIB_DIR` for the openssl crates, so that cryptography's wheel
+  holds OpenSSL and needs only `libc.so`.
+- **A wheel for the stable ABI says the line that built it.** maturin tags
+  a package's `abi3` wheel with the oldest Python its crate supports
+  (`cp310-abi3` for PyO3's `abi3-py310`); the wheel is named for the line of
+  its recipe (`cp312-abi3`, the oldest that Dukovo has), and `ob` writes
+  that tag into its `WHEEL` before the check, which then reads the name and
+  the file the same. It rewrites only a tag of the form `cp3N-abi3-` and the
+  platform of the name, with N no newer than the line, and refuses any other
+  (a build that is not the stable ABI is not labeled as one), and a wheel
+  that holds a module named for one version (`.cpython-312-`).
+- **The wheel keeps the licenses of what it links.** For each port in
+  `links`, `ob` copies the port's license and notice files into
+  `<dist-info>/licenses/<port>/` before it writes `RECORD`, so that a wheel
+  that holds a library carries that library's license; the recipe's
+  `license` is the project's own, and the SBOM lists each linked port with
+  its own license. A license that is no SPDX license (`LicenseRef-`) has its
+  text in the recipe's `license_texts`, which the SBOM carries.
+- **A version of a project with patches of its own** keeps them in
+  `patches/<version>/`; the files of `patches/` apply to every version, and
+  those of `patches/<version>/` after them to that one, so that a patch for
+  one version is never applied to another with fuzz.
+- **A backend that the sdist keeps in its own tree** (`backend-path`, and a
+  `build-backend` that names a module of it, as Pillow's `backend` or
+  frozenlist's `pep517_backend.hooks`) is built as setuptools only when the
+  recipe names it as `in_tree_backend`; another project that happens to
+  use the same module name is not built by a backend nobody looked at.
+- **The stamp of a wheel holds the build's own logic**: `wheels.rs` and the
+  recipe reader, the reproducibility and rustc wrappers, and the toolchain's
+  versions, besides the check and the zip writer, so that a change to how
+  wheels are built builds them again.
 - **The `python-wheels` boot test** installs both lines of Python for one
   person and, with each line's pip, that line's wheels from a disk with no
   index, then imports each recipe's modules and runs its check with each
-  line. CI builds wheels in a job of their own, only when a change reaches
+  line. A project that has two versions for a line is installed in two
+  rounds, the newest of each project first and then the older version of
+  the projects that have one, over it, with the script run after each, so
+  that every version of every wheel is installed and imported; pip
+  installs each round with `--no-deps` and the names `project==version`,
+  as every dependency of a wheel that a check imports is a recipe too. The
+  test builds no wheel: a wheel that is missing or stale (its stamp says
+  so) fails it, saying to run `./ob wheels`. CI builds wheels in a job of their own, only when a change reaches
   wheels, the Python ports or the ports whose static libraries python3
   links, the C library, the Rust standard library and crates, maturin, the
   C++ runtime, the policy or the code that builds, checks and writes them; the
@@ -181,13 +252,46 @@ library nobody ships, fail only when a person imports them.
   1.0.0 is tagged, the lists freeze, as ADR 0913 says, and release
   tooling fails a release whose `libc.so` loses a symbol of a frozen list
   (deferred).
-- greenlet and numpy (C++), pydantic-core (Rust) and typing-extensions,
-  which pydantic-core imports, have recipes. numpy has no BLAS or LAPACK
-  yet (`docs/deferred.md`). pydantic-core's build found one crate that
-  ports/rust-crates did not have for Radix, getrandom 0.3, which is now
-  patched as 0.2 and 0.4 are; a package in Rust that needs another stops
-  at the first build that finds it, and its recipe joins with the patch.
-  The build requirements do not yet hold cffi, which a package that
-  generates C with it builds with.
+- greenlet and numpy (C++), the Rust packages of Open WebUI's lock
+  (pydantic-core, orjson, cryptography, bcrypt, jiter, rpds-py, tiktoken,
+  pycrdt, watchfiles, uuid-utils), psutil (ADR 0918) and the pure packages
+  they import (typing-extensions, anyio, idna) have recipes. numpy has no
+  BLAS or LAPACK yet (`docs/deferred.md`). A package in Rust that needs a
+  crate ports/rust-crates lacks for Radix stops at the first build that
+  finds it, and its recipe joins with the patch (getrandom 0.3 and
+  mac_address 1.1.8 are the two so far).
+- The build requirements hold cffi (a wheel of the build machine's own
+  platform, the one exception besides maturin: cryptography's and
+  brotlicffi's builds generate C with it on the build machine), with
+  poetry-core, hatch-vcs, hatch-fancy-pypi-readme and expandvars.
+- The packages of C and C++ that Open WebUI's lock names have recipes, for
+  both lines or as one abi3 wheel: aiohttp with multidict, frozenlist,
+  propcache and yarl, argon2-cffi-bindings, brotli, brotlicffi,
+  google-re2, hiredis, httptools, lxml, pillow, psycopg2-binary, psycopg-c,
+  pycares, pyyaml, regex, sqlalchemy, websockets, wrapt, xxhash and
+  zstandard, and pure ones (aiohappyeyeballs, aiosignal, attrs, psycopg)
+  that the boot test's install from a disk with no index needs. A
+  recipe's `links` now also gives the compiler `-I` and `-L` for the
+  headers and static libraries of the port.
+  Backends that sdists keep in their own tree (`backend-path`) count as
+  their setuptools or poetry-core; scikit-build-core is given the
+  toolchain's CMake file. The ports of the libraries are libxslt,
+  libjpeg-turbo, freetype, libwebp, libyaml, abseil-cpp and re2,
+  all static and position independent. Patches: abseil-cpp knows
+  Radix has `gettid`, threads, TLS and `mmap`; pycares has a
+  configuration for Radix; psycopg2 and psycopg-c find the libpq of the
+  sysroot through a `pg_config` that the patch writes, and psycopg-c reads
+  `endian.h`; google-re2 links re2 and abseil through pkg-config.
+  psycopg2-binary is built from its own sdist, with libpq and OpenSSL
+  linked statically (LGPL-3.0-or-later with its own OpenSSL exception,
+  `LicenseRef-psycopg2-OpenSSL-exception`, whose text is in the recipe: the
+  sdist it is built from is published beside the wheel). psycopg-binary,
+  which the lock names, has no sdist, so psycopg-c stands for it
+  (`docs/deferred.md`). grpcio builds gRPC's core from the sdist with its
+  bundled abseil, BoringSSL (from its C code, not its assembly), c-ares, re2,
+  upb and zlib; a patch gives Radix a block in `port_platform.h` and the lists of
+  POSIX systems (the poll engine, no epoll), Linux's flags in `setup.py`
+  and a c-ares configuration, and the abseil patches of the port. Its
+  build is the longest of the wheels (half an hour for both lines).
 - A pip upgraded from PyPI takes the wheels as before (ADR 0913); the
   catalog's own index of them is a later decision.

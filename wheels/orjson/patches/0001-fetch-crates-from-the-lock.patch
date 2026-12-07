@@ -1,0 +1,22 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+orjson's sdist replaces crates.io with the crates it ships in
+include/cargo, which the build would use as they are: a vendored libc, not
+the libc that the rust-std port patches for Radix, which Cargo for Radix
+gives only to a build that fetches libc from crates.io (ADR 0914). The patch
+takes the replacement away, so the build fetches the crates of Cargo.lock
+as every package in Rust does (ADR 0915).
+
+--- a/.cargo/config.toml
++++ b/.cargo/config.toml
+@@ -1,5 +1,4 @@
+-[source.crates-io]
+-replace-with = "vendored-sources"
+-
+-[source.vendored-sources]
+-directory = "include/cargo"
++# The sdist replaces crates.io with the crates it ships in include/cargo.
++# Dukovo builds fetch the crates of Cargo.lock instead, as every package in
++# Rust builds, so that the crates its ports patch for Radix (libc among them)
++# are the ones the build uses.

@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# libjpeg-turbo (ADR 0915): the JPEG codec with the libjpeg API that
+# Pillow reads and writes JPEG with, as a static library, position
+# independent, with its headers and libjpeg.pc in the sysroot, for the
+# wheels that link it. Nothing of it reaches an image. Its code is under
+# the Independent JPEG Group's license and the BSD-3-Clause license, and
+# its SIMD loops in the Zlib license.
+name = "libjpeg-turbo"
+version = "3.2.1"
+summary = "JPEG codec library"
+license = "IJG AND BSD-3-Clause AND Zlib"
+homepage = "https://libjpeg-turbo.org"
+depends = ["mlibc"]
+notices = ["LICENSE.md", "README.ijg"]
+
+[source]
+git = "https://github.com/libjpeg-turbo/libjpeg-turbo.git"
+commit = "7b4993786d856cbccabfc0ed2f923ba000e326cc"
+tag = "3.2.1"

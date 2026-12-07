@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# tiktoken, OpenAI's BPE tokenizer, with its core in Rust over PyO3: a shared
+# library built by maturin (ADRs 0914 and 0915), at the version of Open
+# WebUI's lock. The sdist builds with setuptools-rust and has no Cargo.lock;
+# the patch makes it a maturin project and adds the lock (made with Cargo at
+# the crates' versions of 2026-12-06), so the crates are the same on every
+# build. It imports regex.
+name = "tiktoken"
+version = "0.13.0"
+license = "MIT"
+homepage = "https://github.com/openai/tiktoken"
+backend = "maturin"
+pythons = ["3.12", "3.15"]
+imports = ["tiktoken", "tiktoken._tiktoken"]
+# Tokens of a made-up encoding of three ranks, which needs no download.
+smoke = "tiktoken.Encoding('t', pat_str=r'\\w+|\\s', mergeable_ranks={b'a': 0, b'b': 1, b'ab': 2}, special_tokens={}).encode('ab') == [2]"
+
+[source]
+url = "https://files.pythonhosted.org/packages/e4/e5/5f3cb2159769d0f4324c0e9e87f9de3c4b1cd45848a96b2eb3566ad5ca77/tiktoken-0.13.0.tar.gz"
+sha256 = "c9435714c3a84c2319499de9a300c0e604449dd0799ff246458b3bb6a7f433c1"
+epoch = 1778820687

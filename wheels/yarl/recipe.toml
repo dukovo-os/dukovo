@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# yarl, URLs, with its module made by Cython.
+name = "yarl"
+version = "1.25.1"
+license = "Apache-2.0"
+homepage = "https://github.com/aio-libs/yarl"
+backend = "setuptools"
+in_tree_backend = "pep517_backend.hooks"
+pythons = ["3.12", "3.15"]
+imports = ["yarl", "yarl._quoting_c"]
+smoke = 'yarl.URL("http://example.org/a b?x=1").query["x"] == "1" and str(yarl.URL("http://example.org") / "a b") == "http://example.org/a%20b"'
+
+[source]
+url = "https://files.pythonhosted.org/packages/75/16/e8be8e2fb175bbf41a0680381a319f1199fae256588241a2ac8677eafb49/yarl-1.25.1.tar.gz"
+sha256 = "03dd38de09bc213e9a8b29761eec33ee1d5318dac0e49d8af36e4d27830e23a7"
+epoch = 1789500902

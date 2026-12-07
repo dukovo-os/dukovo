@@ -1,0 +1,40 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+setup.py asks pg_config where PostgreSQL's libraries and headers are, and
+runs it, which a build for Radix cannot do with the postgresql port's. This
+script answers for the sysroot, where the port installs libpq.a and its
+headers (including pg_config.h) and which the compilers search; the recipe
+gives the flags that link what libpq.a needs.
+
+diff --git a/radix-pg-config b/radix-pg-config
+new file mode 100755
+--- /dev/null
++++ b/radix-pg-config
+@@ -0,0 +1,15 @@
++#!/bin/sh
++# SPDX-FileCopyrightText: 2026 The Dukovo contributors
++# SPDX-License-Identifier: Apache-2.0 OR MIT
++
++# What setup.py asks pg_config of the PostgreSQL it builds against, answered
++# for a build for Radix, which cannot run the pg_config of the postgresql
++# port: its libpq.a and its headers are in the sysroot, which the compilers
++# of the build search, and the flags to link what libpq.a needs are the
++# recipe's.
++case "$1" in
++--libdir) echo /system/libraries ;;
++--includedir | --includedir-server) echo /system/include ;;
++--ldflags | --cppflags) ;;
++*) exit 1 ;;
++esac
+diff --git a/setup.cfg b/setup.cfg
+--- a/setup.cfg
++++ b/setup.cfg
+@@ -1,6 +1,6 @@
+ [build_ext]
+ define = PSYCOPG_DEBUG
+-pg_config = 
++pg_config = ./radix-pg-config
+ have_ssl = 0
+ static_libpq = 0
+ libraries = 

@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Abseil C++ (ADR 0915): Google's C++ common libraries, which RE2 and so
+# google-re2's wheel are built on, as static libraries, position
+# independent, with their headers and CMake and pkg-config files in the
+# sysroot. Nothing of it reaches an image. The release is the one RE2's own
+# is built with.
+name = "abseil-cpp"
+version = "20250814.2"
+summary = "Abseil C++ common libraries"
+license = "Apache-2.0"
+homepage = "https://abseil.io"
+depends = ["mlibc", "llvm-runtimes"]
+
+[source]
+git = "https://github.com/abseil/abseil-cpp.git"
+commit = "0cf0a5c9d12cc3783363ab20f11613e69fd04c9a"
+tag = "20250814.2"

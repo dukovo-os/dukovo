@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# RE2 (ADR 0915): Google's regular expression library, which runs in time
+# linear in the text, as a static library, position independent, with its
+# header and re2.pc in the sysroot, on the Abseil port, for google-re2's
+# wheel. Nothing of it reaches an image. Its release is the one that
+# google-re2 1.1.20251105 is built against.
+name = "re2"
+version = "2025-11-05"
+summary = "RE2 regular expression library"
+license = "BSD-3-Clause"
+homepage = "https://github.com/google/re2"
+depends = ["mlibc", "llvm-runtimes", "abseil-cpp"]
+
+[source]
+git = "https://github.com/google/re2.git"
+commit = "927f5d53caf8111721e734cf24724686bb745f55"
+tag = "2025-11-05"

@@ -1,0 +1,1037 @@
+SPDX-FileCopyrightText: Giampaolo Rodola'
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: BSD-3-Clause
+
+psutil on Radix (ADR 0918): the system is `sys.platform == "radix"`, its
+processes and the machine's state are read from /processes (radix-proc(5))
+by psutil/_psradix.py, and psutil/_psutil_radix.c holds what the C library
+gives (interface addresses, users, nice) with arch/all and arch/posix.
+
+--- a/setup.py
++++ b/setup.py
+@@ -63,6 +63,7 @@
+ from _common import NETBSD  # noqa: E402
+ from _common import OPENBSD  # noqa: E402
+ from _common import POSIX  # noqa: E402
++from _common import RADIX  # noqa: E402
+ from _common import SUNOS  # noqa: E402
+ from _common import WINDOWS  # noqa: E402
+ from _common import hilite  # noqa: E402
+@@ -419,6 +420,21 @@
+         **py_limited_api
+         # fmt: on
+     )
++
++elif RADIX:
++    macros.append(("PSUTIL_RADIX", 1))
++
++    # Dukovo (ADR 0918): _psradix.py reads /processes, so the extension
++    # holds only the POSIX functions (net_if_addrs, users, getpagesize,
++    # the nice calls) and what every platform shares.
++    ext = Extension(
++        'psutil._psutil_radix',
++        sources=sources + ["psutil/_psutil_radix.c"],
++        define_macros=macros,
++        # fmt: off
++        **py_limited_api
++        # fmt: on
++    )
+ 
+ elif SUNOS:
+     macros.append(("PSUTIL_SUNOS", 1))
+--- a/MANIFEST.in
++++ b/MANIFEST.in
+@@ -38,6 +38,7 @@
+ include psutil/_psutil_bsd.c
+ include psutil/_psutil_linux.c
+ include psutil/_psutil_osx.c
++include psutil/_psutil_radix.c
+ include psutil/_psutil_sunos.c
+ include psutil/_psutil_windows.c
+ include psutil/_pswindows.py
+--- a/psutil/__init__.py
++++ b/psutil/__init__.py
+@@ -61,6 +61,7 @@
+ from ._common import OPENBSD
+ from ._common import OSX  # deprecated alias
+ from ._common import POSIX
++from ._common import RADIX
+ from ._common import POWER_TIME_UNKNOWN
+ from ._common import POWER_TIME_UNLIMITED
+ from ._common import STATUS_DEAD
+@@ -97,6 +98,13 @@
+     from ._pslinux import IOPRIO_CLASS_NONE  # noqa: F401
+     from ._pslinux import IOPRIO_CLASS_RT  # noqa: F401
+ 
++elif RADIX:
++    # Dukovo's /processes, which is not Linux's /proc but a path of its
++    # own; psutil.PROCFS_PATH is read from _psradix.py via sys.modules.
++    PROCFS_PATH = "/processes"
++
++    from . import _psradix as _psplatform
++
+ elif WINDOWS:
+     from . import _pswindows as _psplatform
+     from ._psutil_windows import ABOVE_NORMAL_PRIORITY_CLASS  # noqa: F401
+@@ -163,6 +171,7 @@
+     "POWER_TIME_UNKNOWN", "POWER_TIME_UNLIMITED",
+ 
+     "BSD", "FREEBSD", "LINUX", "NETBSD", "OPENBSD", "MACOS", "OSX", "POSIX",
++    "RADIX",
+     "SUNOS", "WINDOWS", "AIX",
+ 
+     # "RLIM_INFINITY", "RLIMIT_AS", "RLIMIT_CORE", "RLIMIT_CPU", "RLIMIT_DATA",
+@@ -386,7 +395,7 @@
+             # https://github.com/giampaolo/psutil/issues/2366#issuecomment-2381646555
+             self._create_time = self._proc.create_time(fast_only=True)
+             return (self.pid, self._create_time)
+-        elif LINUX or NETBSD or OSX:
++        elif LINUX or NETBSD or OSX or RADIX:
+             # Use 'monotonic' process starttime since boot to form unique
+             # process identity, since it is stable over changes to system
+             # time.
+--- a/psutil/_common.py
++++ b/psutil/_common.py
+@@ -38,7 +38,7 @@
+ __all__ = [
+     # OS constants
+     'FREEBSD', 'BSD', 'LINUX', 'NETBSD', 'OPENBSD', 'MACOS', 'OSX', 'POSIX',
+-    'SUNOS', 'WINDOWS',
++    'RADIX', 'SUNOS', 'WINDOWS',
+     # connection constants
+     'CONN_CLOSE', 'CONN_CLOSE_WAIT', 'CONN_CLOSING', 'CONN_ESTABLISHED',
+     'CONN_FIN_WAIT1', 'CONN_FIN_WAIT2', 'CONN_LAST_ACK', 'CONN_LISTEN',
+@@ -72,6 +72,7 @@
+ POSIX = os.name == "posix"
+ WINDOWS = os.name == "nt"
+ LINUX = sys.platform.startswith("linux")
++RADIX = sys.platform == "radix"  # Dukovo's system
+ MACOS = sys.platform.startswith("darwin")
+ OSX = MACOS  # deprecated alias
+ FREEBSD = sys.platform.startswith(("freebsd", "midnightbsd"))
+--- a/psutil/_ntuples.py
++++ b/psutil/_ntuples.py
+@@ -9,6 +9,7 @@
+ from ._common import FREEBSD
+ from ._common import LINUX
+ from ._common import MACOS
++from ._common import RADIX
+ from ._common import SUNOS
+ from ._common import WINDOWS
+ 
+@@ -227,6 +228,47 @@
+     )
+ 
+ # ===================================================================
++# --- Radix
++# ===================================================================
++
++elif RADIX:
++
++    # psutil.cpu_times(): Radix keeps these three (radix-proc(5)'s stat).
++    scputimes = nt("scputimes", ("user", "system", "idle"))
++
++    # psutil.virtual_memory()
++    svmem = nt(
++        "svmem", ("total", "available", "percent", "used", "free", "cached")
++    )
++
++    # psutil.Process().memory_info()
++    pmem = nt("pmem", ("rss", "vms"))
++
++    # psutil.Process().memory_full_info(): none of its extras are known, but
++    # memory_percent() asks which names there are.
++    pfullmem = nt("pfullmem", pmem._fields + ("uss", "pss", "swap"))
++
++    # psutil.Process().open_files()
++    popenfile = nt("popenfile", ("path", "fd", "position", "mode", "flags"))
++
++    # psutil.disk_io_counters()
++    sdiskio = nt(
++        "sdiskio",
++        (
++            "read_count",
++            "write_count",
++            "read_bytes",
++            "write_bytes",
++            "read_time",
++            "write_time",
++        ),
++    )
++
++    # psutil.Process.io_counters(): bytes the disks read and wrote, and
++    # bytes the process read and wrote (Linux's rchar and wchar).
++    pio = nt("pio", ("read_bytes", "write_bytes", "read_chars", "write_chars"))
++
++# ===================================================================
+ # --- Windows
+ # ===================================================================
+ 
+--- a/psutil/arch/posix/net.c
++++ b/psutil/arch/posix/net.c
+@@ -25,6 +25,11 @@
+ #include <linux/if_packet.h>
+ #endif
+ 
++#if defined(PSUTIL_RADIX)
++#include <netdb.h>
++#include <netinet/in.h>
++#endif
++
+ #if defined(PSUTIL_BSD) || defined(PSUTIL_OSX)
+ #include <netdb.h>
+ #include <netinet/in.h>
+--- /dev/null
++++ b/psutil/_psradix.py
+@@ -0,0 +1,791 @@
++# Copyright (c) 2009, Giampaolo Rodola'. All rights reserved.
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++"""Radix platform implementation (Dukovo, ADR 0918).
++
++Radix shows its processes and the machine's state as text in /processes
++(radix-proc(5)): lines of ``key: value`` that this module reads, as
++_pslinux.py reads Linux's /proc. What /processes does not have is left
++out, and the functions and methods that need it are not defined, or
++raise NotImplementedError or AccessDenied; docs/adr/0918 lists them.
++"""
++
++import collections
++import enum
++import errno
++import functools
++import os
++import socket
++import sys
++import time
++
++from . import _common
++from . import _ntuples as ntp
++from . import _psposix
++from . import _psutil_radix as cext
++from ._common import NIC_DUPLEX_FULL
++from ._common import NIC_DUPLEX_HALF
++from ._common import NIC_DUPLEX_UNKNOWN
++from ._common import AccessDenied
++from ._common import NoSuchProcess
++from ._common import ZombieProcess
++from ._common import get_procfs_path
++from ._common import memoize_when_activated
++from ._common import open_text
++
++__extra__all__ = ["PROCFS_PATH"]
++
++# Radix's kernel files about the machine, which radix-sysfs(5) lists.
++SYSFS_PATH = "/kernel"
++
++# Times in /processes are nanoseconds, and memory is in KiB.
++NS = 1e9
++KIB = 1024
++
++# AF_LINK is Linux's AF_PACKET; Radix has no such sockets, and its
++# getifaddrs lists no link address, so nothing carries it.
++AddressFamily = enum.IntEnum(
++    'AddressFamily', {'AF_LINK': int(getattr(socket, "AF_PACKET", 17))}
++)
++AF_LINK = AddressFamily.AF_LINK
++
++# The `run` key of a process's status (radix-proc(5)).
++PROC_STATUSES = {
++    "running": _common.STATUS_RUNNING,
++    "sleeping": _common.STATUS_SLEEPING,
++    "disk": _common.STATUS_DISK_SLEEP,
++    "stopped": _common.STATUS_STOPPED,
++    "zombie": _common.STATUS_ZOMBIE,
++}
++
++# The I/O classes of `io_class`, numbered as Linux's ioprio_get(2) does.
++IOPRIO_CLASSES = {"none": 0, "realtime": 1, "best_effort": 2, "idle": 3}
++
++# Linux's numbers for the states of TCP sockets, which /processes/net/tcp
++# uses (radix-proc(5)).
++TCP_STATUSES = {
++    "01": _common.CONN_ESTABLISHED,
++    "02": _common.CONN_SYN_SENT,
++    "03": _common.CONN_SYN_RECV,
++    "04": _common.CONN_FIN_WAIT1,
++    "05": _common.CONN_FIN_WAIT2,
++    "06": _common.CONN_TIME_WAIT,
++    "07": _common.CONN_CLOSE,
++    "08": _common.CONN_CLOSE_WAIT,
++    "09": _common.CONN_LAST_ACK,
++    "0A": _common.CONN_LISTEN,
++    "0B": _common.CONN_CLOSING,
++}
++
++scputimes = ntp.scputimes
++
++
++# =====================================================================
++# --- reading /processes
++# =====================================================================
++
++
++def _read(path):
++    with open_text(path) as f:
++        return f.read()
++
++
++def _keys(text):
++    """The `key: value` lines of a /processes file as a dict, the first
++    of a key winning (radix-proc(5): keys are looked up by name).
++    """
++    ret = {}
++    for line in text.splitlines():
++        key, sep, value = line.partition(": ")
++        if sep and key not in ret:
++            ret[key] = value
++    return ret
++
++
++def _number(value):
++    """The number a value starts with: `9416 KiB` is 9416."""
++    return int(value.split()[0])
++
++
++def _fields(line):
++    """The fields of a line of `key=value` (a thread's, a file's), as a
++    dict, with what is left after the last field, a name or path with
++    spaces in it, as `rest`. A name or path is last and may hold spaces
++    (radix-proc(5)).
++    """
++    ret = {}
++    words = line.split(" ")
++    for i, word in enumerate(words):
++        key, sep, value = word.partition("=")
++        if not sep:
++            ret["rest"] = " ".join(words[i:])
++            break
++        if key in {"path", "name"}:
++            # The path or name is last: the line's remainder, spaces and all.
++            ret[key] = " ".join([value] + words[i + 1 :])
++            break
++        ret[key] = value
++    return ret
++
++
++def _unescape(text):
++    """The name or path as it was: a newline or a backslash is written
++    as a backslash and three octal digits (radix-proc(5))."""
++    if "\\" not in text:
++        return text
++    out = []
++    i = 0
++    while i < len(text):
++        if text[i] == "\\" and text[i + 1 : i + 4].isdigit():
++            out.append(chr(int(text[i + 1 : i + 4], 8)))
++            i += 4
++        else:
++            out.append(text[i])
++            i += 1
++    return "".join(out)
++
++
++def _machine(name):
++    return _keys(_read(f"{get_procfs_path()}/{name}"))
++
++
++# =====================================================================
++# --- system memory
++# =====================================================================
++
++
++def virtual_memory():
++    """Report virtual memory stats from /processes/meminfo. The page
++    cache is memory the kernel gives back when memory runs low, so it
++    counts as available.
++    """
++    mems = _machine("meminfo")
++    total = _number(mems["total"]) * KIB
++    free = _number(mems["free"]) * KIB
++    cached = _number(mems.get("page_cache", "0")) * KIB
++    avail = min(free + cached, total)
++    used = total - avail
++    percent = _common.usage_percent((total - avail), total, round_=1)
++    return ntp.svmem(total, avail, percent, used, free, cached)
++
++
++def swap_memory():
++    """Swap, from /processes/meminfo, and the pages it has read and
++    written since boot from /processes/stat."""
++    mems = _machine("meminfo")
++    total = _number(mems.get("swap_total", "0")) * KIB
++    free = _number(mems.get("swap_free", "0")) * KIB
++    used = total - free
++    percent = _common.usage_percent(used, total, round_=1)
++    stat = _machine("stat")
++    page = cext.getpagesize()
++    sin = int(stat.get("swap_ins", 0)) * page
++    sout = int(stat.get("swap_outs", 0)) * page
++    return ntp.sswap(total, used, free, percent, sin, sout)
++
++
++# =====================================================================
++# --- CPUs
++# =====================================================================
++
++
++def _cpu_times(fields):
++    return scputimes(
++        int(fields["user_ns"]) / NS,
++        int(fields["system_ns"]) / NS,
++        int(fields["idle_ns"]) / NS,
++    )
++
++
++def cpu_times():
++    """Time of the machine's CPUs together, in seconds, from the sums
++    that /processes/stat ends with."""
++    return _cpu_times(_machine("stat"))
++
++
++def per_cpu_times():
++    """Time of each online CPU, from its `cpuN:` line."""
++    ret = []
++    for line in _read(f"{get_procfs_path()}/stat").splitlines():
++        head, _, rest = line.partition(": ")
++        if head.startswith("cpu") and head[3:].isdigit():
++            ret.append(_cpu_times(_fields(rest)))
++    return ret
++
++
++def cpu_count_logical():
++    """The online CPUs, as /processes/stat counts them."""
++    try:
++        return int(_machine("stat")["cpus"])
++    except (OSError, KeyError, ValueError):
++        return None
++
++
++def cpu_count_cores():
++    """Physical cores: Radix's files do not say which CPUs are the
++    threads of one core, so it is not known."""
++    return None
++
++
++def cpu_stats():
++    """Context switches since boot. Radix counts no interrupts, soft
++    interrupts or system calls by number, so they are 0."""
++    stat = _machine("stat")
++    return ntp.scpustats(int(stat.get("switches", 0)), 0, 0, 0)
++
++
++def cpu_freq():
++    """Each CPU's frequency in MHz, from the cpufreq policies of
++    /kernel (radix-sysfs(5)), which list their kHz; empty on a machine
++    whose CPUs have none."""
++    ret = []
++    base = f"{SYSFS_PATH}/devices/system/cpu/cpufreq"
++    try:
++        policies = sorted(
++            (p for p in os.listdir(base) if p.startswith("policy")),
++            key=lambda name: int(name[6:] or 0),
++        )
++    except OSError:
++        return ret
++    for policy in policies:
++        try:
++            cur = _read(f"{base}/{policy}/scaling_cur_freq")
++            lo = _read(f"{base}/{policy}/cpuinfo_min_freq")
++            hi = _read(f"{base}/{policy}/cpuinfo_max_freq")
++            cpus = _read(f"{base}/{policy}/affected_cpus").split()
++        except (OSError, ValueError):
++            continue
++        freq = ntp.scpufreq(int(cur) / 1000.0, int(lo) / 1000.0, int(hi) / 1000.0)
++        # A policy covers its CPUs: one entry for each, as Linux gives.
++        ret.extend([freq] * max(len(cpus), 1))
++    return ret
++
++
++def getloadavg():
++    """The 1, 5 and 15 minute load averages, from /processes/loadavg."""
++    load = _machine("loadavg")
++    return (float(load["load_1"]), float(load["load_5"]), float(load["load_15"]))
++
++
++_boot_time = None
++
++
++def boot_time():
++    """When the kernel started, in seconds since the epoch. The kernel
++    works it out as the wall clock less the monotonic one at each read,
++    so it moves a little between reads (and with the wall clock): it is
++    read once, and rounded to a hundredth of a second, so that the
++    creation time of a process, which is added to it, stays the same.
++    """
++    global _boot_time
++    if _boot_time is None:
++        _boot_time = round(int(_machine("stat")["boot_time_ns"]) / NS, 2)
++    return _boot_time
++
++
++# =====================================================================
++# --- network
++# =====================================================================
++
++
++class _Ipv6UnsupportedError(Exception):
++    pass
++
++
++def _decode_address(addr, family):
++    """An "ip:port" address as /processes/net/tcp lists it, in Linux's
++    form (a little-endian number for each four bytes, as _pslinux.py
++    reads it), into an `addr` tuple, or () for a socket with no port.
++    """
++    ip, port = addr.split(':')
++    port = int(port, 16)
++    if not port:
++        return ()
++    raw = bytes.fromhex(ip)
++    if family == socket.AF_INET:
++        ip = socket.inet_ntop(family, raw[::-1])
++    else:
++        # Each four bytes are one little-endian number.
++        raw = b"".join(raw[i : i + 4][::-1] for i in range(0, 16, 4))
++        try:
++            ip = socket.inet_ntop(socket.AF_INET6, raw)
++        except ValueError:
++            if not _common.supports_ipv6():
++                raise _Ipv6UnsupportedError from None
++            raise
++    return ntp.addr(ip, port)
++
++
++def _process_inet(path, family, type_):
++    """The sockets of one of /processes/net/tcp, tcp6, udp and udp6.
++    Radix writes no inode, so no socket is tied to a process."""
++    if path.endswith('6') and not os.path.exists(path):
++        return
++    with open_text(path) as f:
++        f.readline()  # the headings
++        for lineno, line in enumerate(f, 1):
++            try:
++                _, laddr, raddr, status = line.split()[:4]
++            except ValueError:
++                msg = f"error while parsing {path}; malformed line {lineno} {line!r}"
++                raise RuntimeError(msg) from None
++            if type_ == socket.SOCK_STREAM:
++                status = TCP_STATUSES[status]
++            else:
++                status = _common.CONN_NONE
++            try:
++                laddr = _decode_address(laddr, family)
++                raddr = _decode_address(raddr, family)
++            except _Ipv6UnsupportedError:
++                continue
++            yield (-1, family, type_, laddr, raddr, status, None)
++
++
++def net_connections(kind='inet'):
++    """The machine's TCP and UDP sockets. Radix has no UNIX socket
++    list, so 'unix' (and the unix part of 'all') is empty."""
++    tmap = {
++        "tcp": [("tcp", socket.AF_INET, socket.SOCK_STREAM),
++                ("tcp6", socket.AF_INET6, socket.SOCK_STREAM)],
++        "udp": [("udp", socket.AF_INET, socket.SOCK_DGRAM),
++                ("udp6", socket.AF_INET6, socket.SOCK_DGRAM)],
++    }
++    tmap["inet"] = tmap["all"] = tmap["tcp"] + tmap["udp"]
++    tmap["tcp4"] = tmap["tcp"][:1]
++    tmap["tcp6"] = tmap["tcp"][1:]
++    tmap["udp4"] = tmap["udp"][:1]
++    tmap["udp6"] = tmap["udp"][1:]
++    tmap["inet4"] = tmap["tcp4"] + tmap["udp4"]
++    tmap["inet6"] = tmap["tcp6"] + tmap["udp6"]
++    tmap["unix"] = []
++    ret = set()
++    for proto, family, type_ in tmap[kind]:
++        path = f"{get_procfs_path()}/net/{proto}"
++        for conn in _process_inet(path, family, type_):
++            ret.add(ntp.sconn(*conn))
++    return list(ret)
++
++
++def net_io_counters():
++    """What each interface received and sent, from
++    /processes/net/dev, which is Linux's format."""
++    with open_text(f"{get_procfs_path()}/net/dev") as f:
++        lines = f.readlines()
++    retdict = {}
++    for line in lines[2:]:
++        colon = line.rfind(':')
++        if colon <= 0:
++            continue
++        name = line[:colon].strip()
++        fields = line[colon + 1 :].strip().split()
++        (
++            bytes_recv, packets_recv, errin, dropin, _, _, _, _,
++            bytes_sent, packets_sent, errout, dropout, _, _, _, _,
++        ) = map(int, fields[:16])  # fmt: skip
++        retdict[name] = (
++            bytes_sent, bytes_recv, packets_sent, packets_recv,
++            errin, errout, dropin, dropout,
++        )  # fmt: skip
++    return retdict
++
++
++def net_if_addrs():
++    """Each interface's addresses: from the C library's getifaddrs,
++    which reads /kernel/class/net (radix-sysfs(5))."""
++    return cext.net_if_addrs()
++
++
++def net_if_stats():
++    """Each interface's state, from /kernel/class/net/<name>/: `flags`
++    (hexadecimal), `mtu`, `operstate`, `speed` and `duplex`."""
++    duplexes = {
++        "full": NIC_DUPLEX_FULL,
++        "half": NIC_DUPLEX_HALF,
++    }
++    base = f"{SYSFS_PATH}/class/net"
++    ret = {}
++    for name in net_io_counters():
++        try:
++            def get(file, base=f"{base}/{name}"):
++                return _read(f"{base}/{file}").strip()
++
++            mtu = int(get("mtu"))
++            flags = int(get("flags"), 16)
++            operstate = get("operstate")
++            try:
++                speed = max(int(get("speed")), 0)
++                duplex = duplexes.get(get("duplex"), NIC_DUPLEX_UNKNOWN)
++            except (OSError, ValueError):
++                speed, duplex = 0, NIC_DUPLEX_UNKNOWN
++        except (OSError, ValueError) as err:
++            _common.debug(err)
++            continue
++        # IFF_UP is 1, and "unknown" is a loopback's or a tunnel's state:
++        # up, with no link to lose.
++        isup = bool(flags & 1) and operstate in {"up", "unknown"}
++        names = {0x1: "up", 0x2: "broadcast", 0x8: "loopback", 0x10: "pointopoint",
++                 0x40: "running", 0x80: "noarp", 0x1000: "multicast"}  # fmt: skip
++        out = ",".join(n for bit, n in names.items() if flags & bit)
++        if isup and "running" not in out.split(","):
++            out = f"{out},running" if out else "running"
++        ret[name] = ntp.snicstats(isup, duplex, speed, mtu, out)
++    return ret
++
++
++def users():
++    """Currently connected users, from the C library's utmpx."""
++    ret = []
++    for user, tty, hostname, tstamp, pid in cext.users():
++        ret.append(ntp.suser(user, tty or None, hostname, tstamp, pid))
++    return ret
++
++
++# =====================================================================
++# --- disks
++# =====================================================================
++
++
++disk_usage = _psposix.disk_usage
++
++
++def disk_io_counters(perdisk=False):
++    """What all the disks together have done since boot, from
++    /processes/stat: counts and bytes (512-byte sectors). Times are
++    not kept, so they are 0, and per disk figures are not kept either:
++    with perdisk there are none.
++    """
++    stat = _machine("stat")
++    if perdisk or "disk_reads" not in stat:
++        return {}
++    sector = 512
++    ret = (
++        int(stat["disk_reads"]),
++        int(stat["disk_writes"]),
++        int(stat["disk_read_sectors"]) * sector,
++        int(stat["disk_written_sectors"]) * sector,
++        0,
++        0,
++    )
++    return {"all": ret}
++
++
++def disk_partitions(all=False):
++    """The mounts, from /processes/mounts; the disks' (device names such
++    as vda1) unless `all`."""
++    retlist = []
++    for line in _read(f"{get_procfs_path()}/mounts").splitlines():
++        fields = [_unescape(f) for f in line.split(" ")]
++        if len(fields) < 4:
++            continue
++        device, mountpoint, fstype, opts = fields[:4]
++        if not all and fstype in {"tmpfs", "proc", "sys", "dev", "shm", "bootfs"}:
++            continue
++        retlist.append(ntp.sdiskpart(device, mountpoint, fstype, opts))
++    return retlist
++
++
++# =====================================================================
++# --- processes
++# =====================================================================
++
++
++def pids():
++    """The numbers of the processes /processes lists."""
++    return [int(x) for x in os.listdir(get_procfs_path()) if x.isdigit()]
++
++
++def pid_exists(pid):
++    """Whether /processes has the process: a process that ended but
++    whose last capability is not deleted yet is listed too."""
++    if pid < 0:
++        return False
++    if pid == 0:
++        return os.path.exists(f"{get_procfs_path()}/0")
++    return os.path.exists(f"{get_procfs_path()}/{pid}")
++
++
++def ppid_map():
++    """{pid: ppid} for all the processes."""
++    ret = {}
++    for pid in pids():
++        try:
++            ret[pid] = int(_keys(_read(f"{get_procfs_path()}/{pid}/status")).get("parent", 0))
++        except OSError:
++            pass
++    return ret
++
++
++def wrap_exceptions(fun):
++    """Turn bare OSErrors into NoSuchProcess and AccessDenied."""
++
++    @functools.wraps(fun)
++    def wrapper(self, *args, **kwargs):
++        pid, name = self.pid, self._name
++        try:
++            return fun(self, *args, **kwargs)
++        except PermissionError as err:
++            raise AccessDenied(pid, name) from err
++        except (FileNotFoundError, ProcessLookupError) as err:
++            self._raise_if_zombie()
++            raise NoSuchProcess(pid, name) from err
++        except KeyError as err:
++            # radix-proc(5) leaves a key out when the process has none: a
++            # zombie has no address space, no threads (no nice, no
++            # scheduling), and a process that has gone has empty files.
++            self._raise_if_zombie()
++            raise NoSuchProcess(pid, name) from err
++
++    return wrapper
++
++
++class Process:
++    """Radix process implementation."""
++
++    __slots__ = ["_cache", "_name", "_ppid", "_procfs_path", "pid"]
++
++    def __init__(self, pid):
++        self.pid = pid
++        self._name = None
++        self._ppid = None
++        self._procfs_path = get_procfs_path()
++
++    def _path(self, name):
++        return f"{self._procfs_path}/{self.pid}/{name}"
++
++    def _is_zombie(self):
++        try:
++            return _keys(_read(self._path("status"))).get("run") == "zombie"
++        except OSError:
++            return False
++
++    def _raise_if_zombie(self):
++        if self._is_zombie():
++            raise ZombieProcess(self.pid, self._name, self._ppid)
++
++    @wrap_exceptions
++    @memoize_when_activated
++    def _read_status(self):
++        keys = _keys(_read(self._path("status")))
++        if "name" not in keys:
++            # A process that went between the lookup and the open has an
++            # empty file (radix-proc(5)): it is no process any more.
++            raise FileNotFoundError(errno.ENOENT, "no such process", self._path("status"))
++        return keys
++
++    @wrap_exceptions
++    @memoize_when_activated
++    def _read_threads(self):
++        return [
++            _fields(line)
++            for line in _read(self._path("threads")).splitlines()
++            if line
++        ]
++
++    def oneshot_enter(self):
++        self._read_status.cache_activate(self)
++        self._read_threads.cache_activate(self)
++
++    def oneshot_exit(self):
++        self._read_status.cache_deactivate(self)
++        self._read_threads.cache_deactivate(self)
++
++    @wrap_exceptions
++    def name(self):
++        return _unescape(self._read_status()["name"])
++
++    @wrap_exceptions
++    def exe(self):
++        # The kernel leaves `program` out when it does not know the file
++        # the program started from.
++        return _unescape(self._read_status().get("program", ""))
++
++    @wrap_exceptions
++    def cmdline(self):
++        data = _read(self._path("cmdline"))
++        if not data:
++            self._raise_if_zombie()
++            return []
++        if data.endswith("\0"):
++            data = data[:-1]
++        return data.split("\0")
++
++    @wrap_exceptions
++    def terminal(self):
++        terminal = self._read_status().get("terminal", "none")
++        if terminal == "none":
++            return None
++        # radix-proc(5) names it pts/N; Radix's files are in /devices.
++        return f"/devices/{terminal}"
++
++    @wrap_exceptions
++    def cpu_times(self):
++        status = self._read_status()
++        # The time of children that ended is not kept.
++        return ntp.pcputimes(
++            int(status["user_ns"]) / NS, int(status["system_ns"]) / NS, 0.0, 0.0
++        )
++
++    @wrap_exceptions
++    def cpu_num(self):
++        """The CPU the process's first thread ran on last."""
++        threads = self._read_threads()
++        return int(threads[0]["cpu"]) if threads else -1
++
++    @wrap_exceptions
++    def wait(self, timeout=None):
++        return _psposix.wait_pid(self.pid, timeout)
++
++    @wrap_exceptions
++    def create_time(self, monotonic=False):
++        started = int(self._read_status()["started_ns"]) / NS
++        if monotonic:
++            return started
++        return boot_time() + started
++
++    @wrap_exceptions
++    def memory_info(self):
++        status = self._read_status()
++        if "resident_memory" not in status:
++            # A zombie has no address space; so has a process that never
++            # had one, which holds no memory.
++            self._raise_if_zombie()
++            return ntp.pmem(0, 0)
++        return ntp.pmem(
++            _number(status["resident_memory"]) * KIB,
++            _number(status.get("virtual_memory", "0")) * KIB,
++        )
++
++    @wrap_exceptions
++    def memory_full_info(self):
++        # Neither the process's own pages (USS) nor its share of shared
++        # ones (PSS) are in /processes; swap per process is not either.
++        raise NotImplementedError("Radix does not say a process's unique or proportional memory")
++
++    @wrap_exceptions
++    def memory_maps(self):
++        # `maps` lists the regions, but nothing says how much of each is in
++        # memory, which is what psutil returns them for.
++        raise NotImplementedError("Radix's maps has no resident size for a region")
++
++    @wrap_exceptions
++    def cwd(self):
++        return _unescape(self._read_status().get("directory", ""))
++
++    @wrap_exceptions
++    def num_ctx_switches(self):
++        status = self._read_status()
++        return ntp.pctxsw(
++            int(status["voluntary_switches"]), int(status["involuntary_switches"])
++        )
++
++    @wrap_exceptions
++    def num_threads(self):
++        return int(self._read_status()["threads"])
++
++    @wrap_exceptions
++    def threads(self):
++        retlist = []
++        for thread in self._read_threads():
++            retlist.append(
++                ntp.pthread(
++                    int(thread["number"]),
++                    int(thread["user_ns"]) / NS,
++                    int(thread["system_ns"]) / NS,
++                )
++            )
++        return retlist
++
++    @wrap_exceptions
++    def nice_get(self):
++        status = self._read_status()
++        if "nice" not in status:
++            # Scheduling is of a thread, and a zombie has none.
++            self._raise_if_zombie()
++            return 0
++        return int(status["nice"])
++
++    @wrap_exceptions
++    def nice_set(self, value):
++        return cext.proc_priority_set(self.pid, value)
++
++    @wrap_exceptions
++    def ionice_get(self):
++        status = self._read_status()
++        # A process with no class is served as best effort at level 4.
++        return ntp.pionice(
++            IOPRIO_CLASSES.get(status.get("io_class", "none"), 0),
++            int(status.get("io_level", 4)),
++        )
++
++    def ionice_set(self, ioclass, value):
++        raise NotImplementedError("Radix sets the I/O priority with ionice(1), not from here")
++
++    @wrap_exceptions
++    def io_counters(self):
++        status = self._read_status()
++        return ntp.pio(
++            int(status["disk_read_bytes"]),
++            int(status["disk_written_bytes"]),
++            int(status["read_bytes"]),
++            int(status["written_bytes"]),
++        )
++
++    @wrap_exceptions
++    def status(self):
++        return PROC_STATUSES.get(self._read_status().get("run"), '?')
++
++    def _files(self):
++        for line in _read(self._path("files")).splitlines():
++            if line:
++                yield _fields(line)
++
++    @wrap_exceptions
++    def open_files(self):
++        retlist = []
++        for item in self._files():
++            if item.get("kind") != "file" or "fd" not in item:
++                continue
++            access = item.get("access", "-")
++            mode = {"r": "r", "w": "w", "rw": "r+"}.get(access, "r")
++            retlist.append(
++                ntp.popenfile(
++                    _unescape(item.get("path", "")),
++                    int(item["fd"]),
++                    int(item.get("offset", 0)),
++                    mode,
++                    0,
++                )
++            )
++        return retlist
++
++    @wrap_exceptions
++    def net_connections(self, kind='inet'):
++        # The sockets of a process are in its `files`, named but not
++        # numbered as /processes/net's are, so they cannot be joined.
++        raise NotImplementedError("Radix does not tie a socket to its process")
++
++    @wrap_exceptions
++    def num_fds(self):
++        return sum(1 for item in self._files() if "fd" in item)
++
++    @wrap_exceptions
++    def ppid(self):
++        # A process that is not POSIX has no parent: 0, as psutil has for
++        # one that has none.
++        return int(self._read_status().get("parent", 0))
++
++    def _ids(self, key):
++        # The user and group a process acts for, one number each: radix-proc(5)
++        # keeps no real, effective and saved ids apart outside a user map.
++        value = self._read_status()[key]
++        number = int(value) if value.isdigit() else -1
++        return number, number, number
++
++    @wrap_exceptions
++    def uids(self):
++        return ntp.puids(*self._ids("user"))
++
++    @wrap_exceptions
++    def gids(self):
++        return ntp.pgids(*self._ids("user_group"))
+--- /dev/null
++++ b/psutil/_psutil_radix.c
+@@ -0,0 +1,57 @@
++/*
++ * Copyright (c) 2009, Giampaolo Rodola'. All rights reserved.
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file.
++ */
++
++// Radix (Dukovo, ADR 0918) functions. _psradix.py reads /processes for the
++// processes and the machine, so this module has only what every POSIX
++// platform of psutil shares: the interface addresses, the users, the
++// page size and the nice calls (arch/posix), the version and the check of
++// a process number (arch/all).
++
++#include <Python.h>
++
++#include "arch/all/init.h"
++
++static PyMethodDef mod_methods[] = {
++    {"check_pid_range", psutil_check_pid_range, METH_VARARGS},
++    {"set_debug", psutil_set_debug, METH_VARARGS},
++    {NULL, NULL, 0, NULL}
++};
++
++static struct PyModuleDef moduledef = {
++    PyModuleDef_HEAD_INIT,
++    "_psutil_radix",
++    NULL,
++    -1,
++    mod_methods,
++    NULL,
++    NULL,
++    NULL,
++    NULL
++};
++
++PyMODINIT_FUNC
++PyInit__psutil_radix(void) {
++    PyObject *mod = PyModule_Create(&moduledef);
++    if (mod == NULL)
++        return NULL;
++
++#ifdef Py_GIL_DISABLED
++    if (PyUnstable_Module_SetGIL(mod, Py_MOD_GIL_NOT_USED))
++        return NULL;
++#endif
++
++    if (psutil_setup() != 0)
++        return NULL;
++    if (psutil_posix_add_constants(mod) != 0)
++        return NULL;
++    if (psutil_posix_add_methods(mod) != 0)
++        return NULL;
++
++    if (PyModule_AddIntConstant(mod, "version", PSUTIL_VERSION))
++        return NULL;
++
++    return mod;
++}

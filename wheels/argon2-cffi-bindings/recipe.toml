@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# argon2-cffi-bindings, the Argon2 hash through cffi: CMake builds its
+# pregenerated module with the Argon2 of its sdist for the stable ABI of
+# CPython 3.10 and later, one wheel for both lines.
+name = "argon2-cffi-bindings"
+version = "26.1.0"
+license = "MIT AND (CC0-1.0 OR Apache-2.0)"
+homepage = "https://github.com/hynek/argon2-cffi-bindings"
+backend = "scikit-build-core"
+abi3 = "3.12"
+config_settings = ["wheel.py-api=cp312"]
+imports = ["_argon2_cffi_bindings", "_argon2_cffi_bindings._ffi"]
+smoke = '(lambda ffi, lib: (lambda out: lib.argon2_hash(1, 8, 1, b"password", 8, b"saltsalt", 8, ffi.NULL, 16, out, 128, lib.Argon2_id, 0x13) == 0 and ffi.string(out).startswith(b"$argon2id$v=19$m=8,t=1,p=1$"))(ffi.new("char[]", 128)))(_argon2_cffi_bindings.ffi, _argon2_cffi_bindings.lib)'
+
+[source]
+url = "https://files.pythonhosted.org/packages/0b/43/bb8b6e8708d49a5ab36781333af092d9f483b198a2710d01281204640055/argon2_cffi_bindings-26.1.0.tar.gz"
+sha256 = "63505c71542a44b68b1e38060450fb006404170da375feb31af153e7f9c6205d"
+epoch = 1787211862

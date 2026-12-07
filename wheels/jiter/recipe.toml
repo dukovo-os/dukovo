@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# jiter, a fast iterable JSON parser (the one pydantic-core has inside), in
+# Rust over PyO3: a shared library built by maturin as pydantic-core is
+# (ADRs 0914 and 0915), at the version of Open WebUI's lock.
+name = "jiter"
+version = "0.19.0"
+license = "MIT"
+homepage = "https://github.com/pydantic/jiter"
+backend = "maturin"
+pythons = ["3.12", "3.15"]
+imports = ["jiter"]
+smoke = "jiter.from_json(b'{\"a\": [1, 2.5, null]}') == {'a': [1, 2.5, None]}"
+
+[source]
+url = "https://files.pythonhosted.org/packages/67/de/8dfd06a2153d8ab6a83a8ca8f8ae3ff860ce2fe324ee6a5d05294b621c2a/jiter-0.19.0.tar.gz"
+sha256 = "ba3064f8be276d7cfb83c2fb85c858be533da2c2f80f9b048c3781b45a57a195"
+epoch = 1793977413

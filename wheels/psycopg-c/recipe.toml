@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# psycopg 3's C speedups, from the sdist of psycopg-c (Cython's C files,
+# which the sdist holds), linking libpq.a of the postgresql port and
+# OpenSSL's static libraries as psycopg2-binary does. psycopg takes it as its
+# implementation in C. PyPI's psycopg-binary, which Open WebUI's lock names,
+# has no sdist, and Dukovo's index does not publish a build under another
+# project's name: see docs/deferred.md. psycopg 3 is under the LGPL, so the
+# catalog publishes its sdist beside the wheel (ADR 0916).
+name = "psycopg-c"
+version = "3.3.4"
+license = "LGPL-3.0-only"
+homepage = "https://psycopg.org/psycopg3/"
+backend = "setuptools"
+in_tree_backend = "cython_backend"
+pythons = ["3.12", "3.15"]
+links = ["postgresql", "openssl"]
+imports = ["psycopg", "psycopg_c", "psycopg_c.pq", "psycopg_c._psycopg"]
+smoke = 'psycopg.pq.__impl__ == "c" and psycopg.pq.version() >= 140000'
+
+[env]
+LDFLAGS = "-Wl,--exclude-libs,ALL -lpgcommon_shlib -lpgport_shlib -lssl -lcrypto"
+
+[source]
+url = "https://files.pythonhosted.org/packages/21/7c/c08364f2eab2913e4068b3b955d963e7a3491986a85429990969525def30/psycopg_c-3.3.4.tar.gz"
+sha256 = "ed8106128b2d04359c185fc9641b4409abfce4d0b6fb1d1ff6800646e27f1a22"
+epoch = 1777678318

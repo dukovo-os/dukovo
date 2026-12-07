@@ -1,0 +1,22 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+The thread's ID on Radix is gettid(). Abseil's fallback casts pthread_self()
+to pid_t, which mlibc's pthread_t, a pointer to the thread's data, does not
+allow.
+
+diff --git a/absl/base/internal/sysinfo.cc b/absl/base/internal/sysinfo.cc
+index 1937db3..0510e62 100644
+--- a/absl/base/internal/sysinfo.cc
++++ b/absl/base/internal/sysinfo.cc
+@@ -456,6 +456,10 @@ pid_t GetTID() { return getthrid(); }
+ 
+ pid_t GetTID() { return static_cast<pid_t>(_lwp_self()); }
+ 
++#elif defined(__radix__)
++
++pid_t GetTID() { return gettid(); }
++
+ #elif defined(__native_client__)
+ 
+ pid_t GetTID() {

@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# regex, a replacement of re with Unicode properties and more: one module in
+# C.
+name = "regex"
+version = "2026.5.9"
+license = "Apache-2.0 AND CNRI-Python"
+homepage = "https://github.com/mrabarnett/mrab-regex"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["regex", "regex._regex"]
+smoke = 'regex.search(r"(?P<year>\d{4})-(?P<month>\d\d)", "on 2026-12-06").group("year") == "2026" and regex.fullmatch(r"\p{Lu}+", "\u00c4\u00d6") is not None'
+
+[source]
+url = "https://files.pythonhosted.org/packages/dc/0e/49aee608ad09480e7fd276898c99ec6192985fa331abe4eb3a986094490b/regex-2026.5.9.tar.gz"
+sha256 = "a8234aa23ec39894bfe4a3f1b85616a7032481964a13ac6fc9f10de4f6fca270"
+epoch = 1778368519
