@@ -211,13 +211,16 @@ impl Package {
 
     /// Its package URL, by which advisories name it (ADR 0389): a crate's
     /// from crates.io, an npm package's from npm's registry (a scope's `@`
-    /// written `%40`), and none for other components.
+    /// written `%40`), a Python package's from PyPI, and none for other
+    /// components.
     fn purl(&self) -> Option<String> {
         let version = self.version.replace('+', "%2B");
         if self.download.starts_with(CRATES_DOWNLOAD) {
             Some(format!("pkg:cargo/{}@{version}", self.name))
         } else if self.download.starts_with(crate::npm::REGISTRY) {
             Some(format!("pkg:npm/{}@{version}", self.name.replacen('@', "%40", 1)))
+        } else if self.download.starts_with(crate::python_packages::PROJECT_PAGE) {
+            Some(format!("pkg:pypi/{}@{version}", crate::python_packages::normalize(&self.name)))
         } else {
             None
         }
@@ -1506,7 +1509,57 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
         }
     }
     go_packages(ctx, ports, port, packages)?;
-    npm_packages(ctx, port, packages)
+    npm_packages(ctx, port, packages)?;
+    python_packages(ctx, port, packages)
+}
+
+/// A port with `[python]`, whose build lists the distributions its bundle
+/// holds in `python-packages.json`: each of them, with its license and the
+/// license files of its `.dist-info` folder, which are in the bundle's
+/// staging folder; each added to `packages` unless it is there already
+/// (ADR 0932).
+fn python_packages(ctx: &Ctx, port: &Port, packages: &mut Vec<Package>) -> Result<()> {
+    let recipe = &port.recipe;
+    let info = ports::info_dir(ctx, &recipe.name);
+    let Some(listed) = crate::python_packages::listed(&info)? else {
+        return Ok(());
+    };
+    let staging = crate::bundles::staging(ctx, &recipe.name);
+    for package in listed {
+        if packages.iter().any(|p| p.name == package.name && p.version == package.version) {
+            continue;
+        }
+        packages.push(Package {
+            name: package.name,
+            version: package.version,
+            license: package.license,
+            area: Area::Port,
+            download: package.download,
+            sha256: package.sha256,
+            notices: package.notices.iter().map(|file| staging.join(file)).collect(),
+            comment: format!(
+                "A Python package, installed into {} {} by ports/{} of Dukovo.",
+                recipe.name, recipe.version, recipe.name
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Whether `expression`, a project's own words for its license, is an SPDX
+/// license expression: it parses, and each license in it has its text in
+/// the repository or is named as SPDX names those with a version (`EPL-2.0`,
+/// not `BSD`, which does not say which).
+pub fn is_known(root: &Path, expression: &str) -> bool {
+    let Ok(parsed) = Expr::parse(expression) else {
+        return false;
+    };
+    let mut ids = BTreeSet::new();
+    parsed.collect_ids(&mut ids);
+    ids.iter().all(|id| {
+        text_source(root, id).is_file()
+            || (id.contains('-') && id.chars().any(|c| c.is_ascii_digit()))
+    })
 }
 
 /// A port whose build runs npm, which lists the packages its output holds
