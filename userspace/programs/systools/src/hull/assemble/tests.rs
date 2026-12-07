@@ -1318,7 +1318,7 @@ fn connect_gives_the_space_one_more_place_on_the_network_named() {
     let mut fake = Fake::new();
     let network = Definition::new("lab", Some("10.89.0.0/24"), None).unwrap();
     let join = Join { network, ip: Some("10.89.0.7".parse().unwrap()) };
-    connect(&mut fake, 90, &join).unwrap();
+    connect(&mut fake, 90, "c1", &join).unwrap();
     assert!(fake.has("places 90"));
     let segment = fake.made("open_segment lab [10, 89, 0, 0, 24] []");
     let joined = fake.at(&format!("join_place 90 {segment} eth0 100 Some(10.89.0.7) None"));
@@ -1330,25 +1330,34 @@ fn connect_gives_the_space_one_more_place_on_the_network_named() {
     connect(
         &mut fake,
         90,
+        "c1",
         &Join { network: network.clone(), ip: Some("fd00:88::9".parse().unwrap()) },
     )
     .unwrap();
     assert!(fake.has("join_place 90 1000 eth0 100 None Some(fd00:88::9)"));
     let mut fake = Fake::new();
-    connect(&mut fake, 90, &Join { network, ip: None }).unwrap();
+    connect(&mut fake, 90, "c1", &Join { network, ip: None }).unwrap();
     assert!(fake.has("join_place 90 1000 eth0 100 None None"));
 }
 
 #[test]
-fn connect_takes_the_next_free_interface_and_the_next_metric() {
+fn connect_takes_the_first_free_interface_with_the_metric_of_its_number() {
     let mut fake = Fake::new();
     fake.links = vec![
         Link { index: 2, name: "eth0".into(), segment: "default".into(), ..Link::default() },
         Link { index: 4, name: "eth2".into(), segment: "lab".into(), ..Link::default() },
     ];
     let network = Definition::new("other", Some("10.90.0.0/24"), None).unwrap();
-    connect(&mut fake, 90, &Join { network, ip: None }).unwrap();
-    assert!(fake.has("join_place 90 1000 eth1 102 None None"), "{:#?}", fake.calls);
+    connect(&mut fake, 90, "c1", &Join { network: network.clone(), ip: None }).unwrap();
+    // eth1's metric is the kernel's for eth1, as `join_segment` gives it.
+    assert!(fake.has("join_place 90 1000 eth1 101 None None"), "{:#?}", fake.calls);
+    let links = fake.links.clone();
+    let mut fake = Fake::new();
+    fake.links = links;
+    fake.links.push(Link { index: 5, name: "eth1".into(), ..Link::default() });
+    let other = Definition::new("third", Some("10.91.0.0/24"), None).unwrap();
+    connect(&mut fake, 90, "c1", &Join { network: other, ip: None }).unwrap();
+    assert!(fake.has("join_place 90 1000 eth3 103 None None"), "{:#?}", fake.calls);
 }
 
 #[test]
@@ -1357,8 +1366,11 @@ fn connect_to_a_network_the_space_is_on_says_which_and_changes_nothing() {
     fake.links =
         vec![Link { index: 2, name: "eth0".into(), segment: "default".into(), ..Link::default() }];
     let join = Join { network: Definition::default_network(), ip: None };
-    let refused = connect(&mut fake, 90, &join).unwrap_err();
-    assert_eq!(refused, "the container is on the network default already: disconnect it first");
+    let refused = connect(&mut fake, 90, "c1", &join).unwrap_err();
+    assert_eq!(
+        refused,
+        "container c1 is already connected to network default: network is already connected"
+    );
     assert!(!fake.has("open_segment") && !fake.has("join_place"));
 }
 
@@ -1374,8 +1386,8 @@ fn connect_with_every_place_taken_says_so() {
         })
         .collect();
     let join = Join { network: Definition::default_network(), ip: None };
-    let refused = connect(&mut fake, 90, &join).unwrap_err();
-    assert!(refused.contains("8 networks already"), "{refused}");
+    let refused = connect(&mut fake, 90, "c1", &join).unwrap_err();
+    assert_eq!(refused, "container c1 is on 8 networks, which is as many as a network space takes");
     assert!(!fake.has("join_place"));
 }
 
@@ -1386,10 +1398,10 @@ fn disconnect_takes_only_the_place_on_the_network_named() {
         Link { index: 2, name: "eth0".into(), segment: "default".into(), ..Link::default() },
         Link { index: 3, name: "eth1".into(), segment: "lab".into(), ..Link::default() },
     ];
-    disconnect(&mut fake, 90, "lab").unwrap();
+    disconnect(&mut fake, 90, "c1", "lab").unwrap();
     assert_eq!(fake.calls, ["places 90", "leave_place 90 3"]);
     let mut fake = Fake::new();
-    let refused = disconnect(&mut fake, 90, "lab").unwrap_err();
-    assert_eq!(refused, "the container is not on the network lab");
+    let refused = disconnect(&mut fake, 90, "c1", "lab").unwrap_err();
+    assert_eq!(refused, "container c1 is not connected to network lab");
     assert!(!fake.has("leave_place"));
 }

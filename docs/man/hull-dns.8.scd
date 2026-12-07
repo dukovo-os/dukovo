@@ -91,20 +91,21 @@ with a comma, a space or a newline) is never written.
 A name of a container, or an alias, with or without *.dns.podman* and in
 any case, is answered with that container's addresses on the networks it
 shares with the client, and a time to live of 60 seconds: the A records
-of its IPv4 addresses and the AAAA records of its IPv6 ones, as the question
-asks. The program reads the files of all the networks and finds the client
-by the address the question came from, which is the address of one of
-its places, so a container on two networks is known on both. A container
-the client shares no network with is no name: the answer is NXDOMAIN, as it
-is for a name of another network. A client whose address no file lists is
-taken to be on the network of the server that was asked. A name the network
-holds with no address of the type asked is answered with no records and no
-error. PTR questions about the address of a container that shares a network with
-the client are answered, with a time to live of 0 and the names as the
-files have them (without *.dns.podman*), but only for a client that is a
-container of a network; any other client's is relayed, and the address of
-a container the client shares no network with is answered with NXDOMAIN. A question for a name that ends in *.dns.podman* and that the
-network does not hold is answered with NXDOMAIN and never relayed.
+of its IPv4 addresses and the AAAA records of its IPv6 ones, as the
+question asks. The program reads the files of all the networks and finds
+the client by the address the question came from, which is the address of
+one of its places, so a container on two networks is known on both, as
+aardvark-dns finds it. A container the client shares no network with is no
+name of these: the question goes on as one about any other name does. A
+client whose address no file lists is taken to be on the network of the
+server that was asked. A name the networks hold with no address of the
+type asked is answered with no records and no error. PTR questions about
+the address of a container on a network the client is on are answered,
+with a time to live of 0 and the names as the files have them (without
+*.dns.podman*), but only for a client that is a container of a network;
+any other is relayed. A question for a name that ends in *.dns.podman* and
+that the client's networks do not hold is answered with NXDOMAIN and never
+relayed.
 
 Every other question is relayed, with the number it came with and in the
 protocol it came in, to the servers of the container that asked, or else the

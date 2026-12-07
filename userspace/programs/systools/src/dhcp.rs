@@ -33,6 +33,8 @@ use crate::ip::Cidr;
 /// identifier.
 const REQUESTED: [u8; 8] = [1, 3, 6, 15, 51, 54, 58, 59];
 const OPTION_ROUTER: u8 = 3;
+/// The client's host name, which a server may put in its DNS.
+const HOST_NAME: u8 = 12;
 const OPTION_DOMAIN: u8 = 15;
 /// The vendor-specific information (option 43) of a network whose
 /// connection is metered, as an Android phone's hotspot gives it and
@@ -444,8 +446,15 @@ impl Client {
         server: Option<Ipv4Addr>,
     ) -> Option<Vec<u8>> {
         let secs = u16::try_from(now.saturating_duration_since(self.began).as_secs());
-        let host_name =
-            self.host_name.as_ref().map(|name| DhcpOption { kind: 12, data: name.as_bytes() });
+        // A release asks for nothing: RFC 2131's table 5 has it carry the
+        // server identifier and the client's, and none of the options that
+        // ask (the host name, the parameters, the size).
+        let asking = kind != DhcpMessageType::Release;
+        let host_name = self
+            .host_name
+            .as_ref()
+            .filter(|_| asking)
+            .map(|name| DhcpOption { kind: HOST_NAME, data: name.as_bytes() });
         let options: &[DhcpOption] = host_name.as_slice();
         let repr = DhcpRepr {
             message_type: kind,
@@ -463,9 +472,9 @@ impl Client {
             requested_ip: requested,
             client_identifier: Some(EthernetAddress(self.mac)),
             server_identifier: server,
-            parameter_request_list: Some(&REQUESTED[..]),
+            parameter_request_list: asking.then_some(&REQUESTED[..]),
             dns_servers: None,
-            max_size: Some(MESSAGE_MAX),
+            max_size: asking.then_some(MESSAGE_MAX),
             lease_duration: None,
             renew_duration: None,
             rebind_duration: None,
@@ -738,7 +747,8 @@ mod tests {
     #[test]
     fn a_lease_is_released_to_its_server_and_taken_off_the_card() {
         let now = Instant::now();
-        let (mut client, _) = bound(now);
+        let (client, _) = bound(now);
+        let mut client = client.with_host_name("web");
         let actions = client.release(now + secs(5));
         let release = actions
             .iter()
@@ -752,6 +762,10 @@ mod tests {
         assert_eq!(said.message_type, DhcpMessageType::Release);
         assert_eq!(said.client_ip, OFFERED);
         assert_eq!(said.server_identifier, Some(SERVER));
+        // Nothing that asks: no parameters, size or host name.
+        assert_eq!((said.parameter_request_list, said.max_size), (None, None));
+        let packet = DhcpPacket::new_checked(&release.1[..]).unwrap();
+        assert!(packet.options().all(|option| option.kind != 12));
         assert_eq!(actions.last(), Some(&Action::Unbind));
         assert_eq!(client.lease(), None);
         // Nothing is released twice.

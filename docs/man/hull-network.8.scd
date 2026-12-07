@@ -74,15 +74,19 @@ neighbours are, and not through the machine. See LAN NETWORKS.
 	  as one of their interfaces.
 	- The space is given a place on the segment of each network, in the
 	  order of the interface names (*eth0*, *eth1*...), at the addresses in
-	  *static_ips*, or the next free host of a family with none. A place
-	  has the metric of the network's option *metric*, or 100 for the first
-	  and 1 more for each after, so that the first network carries the
-	  default route; the network's routes are then set on the place.
+	  *static_ips*, or the next free host of a family with none. The
+	  metric of a place's default route is the network's option *metric*,
+	  or netavark's: 100 on a bridge network and 99 on a macvlan or ipvlan
+	  one, whatever other networks the container has. Of two default
+	  routes of one metric, the place first in the order of the interface
+	  names carries the traffic. The network's routes are then set on the
+	  place.
 	- Each port of *port_mappings* is published once: one publication for
 	  each port of a range and each protocol, on the address in *host_ip*
 	  or, for none or all zeros, on all the machine's. Where every network
-	  is a LAN network, nothing is published and a warning is written to
-	  the standard error: the container is reached at its own address.
+	  is a LAN network, nothing is published and nothing is said, as
+	  netavark publishes through a bridge network alone: the container is
+	  reached at its own address.
 	- For each network with DNS enabled, the container's line is put in
 	  the name server's file, and *hull-dns*(8) is told to read it, or
 	  started if it is not running.
@@ -146,11 +150,6 @@ The options of a bridge network, given with *-o* as netavark takes them:
 *no_default_route*=_bool_
 	The place has no default route through the gateway.
 
-*routes*=_DEST,GATEWAY[,METRIC]_[;...]
-	Routes of the place, at most 16 with those Podman gives. The gateway is
-	a host of one of the network's subnets and of the same family as
-	_DEST_; on a bridge network it is the subnet's gateway.
-
 *isolate*=_bool_
 	Taken and without effect: a segment's members reach each other and
 	the machine's network through the gateway only.
@@ -160,6 +159,12 @@ The options of a bridge network, given with *-o* as netavark takes them:
 
 *internal* (Podman's *--internal*) is given to the segment: its members
 reach no network beyond it.
+
+The routes of *podman network create --route* _DEST_,_GATEWAY_[,_METRIC_]
+are set on each place of the network, at most 16. Each is a unicast route
+whose gateway is a host of one of the network's subnets, of the same
+family as _DEST_; on a bridge network it is the subnet's gateway, the only
+router its members have. A route without a metric has 0.
 
 # LAN NETWORKS
 
@@ -180,21 +185,27 @@ LAN. *create* takes:
 *mtu*=_bytes_
 	As for a bridge network.
 
-A subnet and its gateway, the LAN's router, are required, and a gateway
-must be a host of its subnet; an IPv6 subnet is required for a network
-with IPv6. *metric*, *no_default_route* and *routes* are taken as for a
-bridge network, with any gateway of the subnets. A LAN network has no name
-server (*dns_enabled* is false): the names of its containers are not
-served, and its containers use the servers of the machine's LAN.
+The address assignment is chosen as netavark chooses it. A network given
+a subnet takes Podman's *host-local* addresses in it, and its gateway, if
+it has one, is the LAN's router and must be a host of the subnet; a subnet
+without one gives the containers no default route. A network given no
+subnet is on *dhcp*, asked for or not, which only a macvlan network can be:
+"ipam driver dhcp is not supported with ipvlan", as the server cannot tell
+apart the containers of an ipvlan network, which share the parent's MAC
+address. *dhcp* with a subnet is refused ("ipam driver dhcp set but subnets
+are set"), and so is *host-local* without one. A network with IPv6 needs
+an IPv6 subnet: a place on the LAN does not take the router's
+advertisements. *metric*, *no_default_route* and the routes are taken as
+for a bridge network, with any host of the subnets as a route's gateway. A
+LAN network has no name server (*dns_enabled* is false): the names of its
+containers are not served, and its containers use the servers of the
+machine's LAN.
 
-A macvlan network may ask for *--ipam-driver dhcp*, and then its
-containers' addresses come from the LAN's DHCP server: *setup* joins the
-place with no IPv4 address, and *hull*(1) runs a DHCP client for it, from
-the container's start, in the container's own space. A container has the
-MAC address Podman gives it (*--mac-address*) or one the kernel makes.
-Each macvlan place has its own MAC address; for that reason an ipvlan
-network, whose places share the parent's, is refused with *dhcp*, as the
-server cannot tell the containers apart.
+On a *dhcp* network, *setup* joins the place with no IPv4 address, and
+*hull*(1) runs a DHCP client for it from the container's start, in the
+container's own space; Podman is told of the interface with no address. A
+container has the MAC address Podman gives it (*--mac-address*) or one the
+kernel makes.
 
 # THE MAC ADDRESS
 
@@ -244,9 +255,16 @@ The modes *passthru* and *l3s*
 *internal* on a LAN network
 	A LAN network is reached on the LAN.
 
-The *dhcp* address assignment on a bridge or ipvlan network, and *none*
+The *dhcp* address assignment on a bridge or ipvlan network or with a subnet, and *none*
 	Only a macvlan network has a MAC address of its own for a server to
-	know a container by.
+	know a container by, and a network on *dhcp* takes its prefix from
+	each lease.
+
+*host-local* on a LAN network without a subnet
+	A LAN has no default subnet: the network is given the LAN's.
+
+Other options, *routes* among them
+	As netavark refuses them. Routes are given with Podman's *--route*.
 
 More than one subnet of a family
 	A segment has one prefix of each.
@@ -255,7 +273,8 @@ A subnet whose prefix a segment cannot have
 	An IPv4 prefix from 1 to 30 bits, an IPv6 one from 1 to 120.
 
 A container on one network twice, or two networks on one interface name
-	A network space has one place on a segment, and *setup* says which.
+	A network space has one place on a segment, and *setup* says which, as
+	Podman says it: "container ID is already connected to network NAME".
 
 A fixed MAC address on a network that is not macvlan, a malformed one
 or a group address, interface options, a port with no machine port or the

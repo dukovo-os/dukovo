@@ -13,7 +13,7 @@
 
 use radix_abi::network::{IpvlanMode, MacvlanMode};
 
-use super::types::{Cidr, Network, Route};
+use super::types::{Cidr, Network};
 use crate::hull::places::{Lan, ROUTES_MAX};
 
 /// The shortest MTU a segment's links have (radix-network(2)).
@@ -53,6 +53,23 @@ pub struct Settings {
     pub metric: Option<u32>,
     /// Whether it gives its containers no default route.
     pub no_default_route: bool,
+}
+
+impl Settings {
+    /// The metric of the default route of a place on the network: the
+    /// option's, else netavark's, which is the same for every network of a
+    /// driver whatever the container's other networks are: 100 for a
+    /// bridge network (`DEFAULT_METRIC`) and 99 for a macvlan or ipvlan
+    /// one, so that a container on both goes out through the LAN
+    /// (netavark's `vlan.rs`, podman#23984).
+    #[must_use]
+    pub fn metric(&self) -> u32 {
+        let default = match self.driver {
+            Driver::Bridge => 100,
+            Driver::Lan(_) => 99,
+        };
+        self.metric.unwrap_or(default)
+    }
 }
 
 /// The driver and options of `network`.
@@ -161,31 +178,6 @@ fn isolate(value: &str) -> Result<(), String> {
         "true" | "false" | "strict" => Ok(()),
         other => Err(format!("invalid isolate {other:?}: it is true, false or strict")),
     }
-}
-
-/// The route `text` is, `DEST,GATEWAY[,METRIC]`.
-///
-/// # Errors
-///
-/// Text that is none, with the syntax.
-pub fn parse_route(text: &str) -> Result<Route, String> {
-    let wrong = || {
-        format!("invalid route {text:?}: it is DEST,GATEWAY[,METRIC], as 10.1.0.0/16,10.89.0.5,100")
-    };
-    let fields: Vec<&str> = text.split(',').map(str::trim).collect();
-    let ([destination, gateway] | [destination, gateway, _]) = fields[..] else {
-        return Err(wrong());
-    };
-    let metric = match fields.get(2) {
-        Some(metric) => Some(metric.parse().map_err(|_| wrong())?),
-        None => None,
-    };
-    Ok(Route {
-        destination: destination.parse().map_err(|_| wrong())?,
-        gateway: Some(gateway.parse().map_err(|_| wrong())?),
-        metric,
-        route_type: None,
-    })
 }
 
 /// Whether the routes of `network` are ones a place can have: each has a
@@ -308,24 +300,5 @@ mod tests {
         // `isolate` is a bridge's alone.
         let lan = settings(&network("macvlan", &[("isolate", "true")]));
         assert!(lan.unwrap_err().contains("the macvlan option isolate"));
-    }
-
-    #[test]
-    fn a_route_is_a_destination_a_gateway_and_maybe_a_metric() {
-        let route = parse_route("10.1.0.0/16,10.89.0.1,7").unwrap();
-        assert_eq!(route.destination.to_string(), "10.1.0.0/16");
-        assert_eq!((route.gateway, route.metric), (Some("10.89.0.1".parse().unwrap()), Some(7)));
-        assert_eq!(parse_route("fd00:5::/64, fd00:89::1").unwrap().metric, None);
-        for bad in [
-            "",
-            "10.1.0.0/16",
-            "10.1.0.0,10.89.0.1",
-            "10.1.0.0/16,gw",
-            "a,b,c,d",
-            "10.1.0.0/16,10.89.0.1,x",
-        ] {
-            let why = parse_route(bad).unwrap_err();
-            assert!(why.contains("DEST,GATEWAY[,METRIC]"), "{bad}: {why}");
-        }
     }
 }

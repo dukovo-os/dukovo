@@ -17,14 +17,14 @@
 //! 3. For each network, in the order of its interface's name (`eth0`,
 //!    `eth1`, ...), the segment is made or found with the network's
 //!    options (`make_segment`), the space takes a place on it at the
-//!    addresses Podman's address assignment gave, the metric, the default
-//!    route and on a macvlan network the fixed MAC address (`join_place`),
-//!    and the network's routes are set (`set_routes`). A network whose
-//!    addresses come from DHCP joins with none: the container's keeper
-//!    asks the LAN's server (hull(1)).
+//!    addresses Podman's address assignment gave, with netavark's metric
+//!    ([`Settings::metric`]), the default route and on a macvlan network
+//!    the fixed MAC address (`join_place`), and the network's routes are
+//!    set (`set_routes`). A network whose addresses come from DHCP joins
+//!    with none: the container's keeper asks the LAN's server (hull(1)).
 //! 4. Each published port is published (`publish`), once, unless every
-//!    network is on the LAN, where the containers are reached at their own
-//!    addresses and the ports are left alone.
+//!    network is on the LAN: netavark publishes through a bridge network
+//!    alone, and says nothing of the ports otherwise.
 //! 5. For each network with DNS: the container's line goes in the name
 //!    server's file, and the name server is signalled or started.
 //!
@@ -39,7 +39,7 @@ use super::types::{
     Address, Cidr, Interface, Named, Network, Options, PerNetwork, PortMapping, Status,
 };
 use crate::hull::assemble::{
-    FIRST_METRIC, Spaces, network_space_is_gone, open_network_space, publish_ports, unpublish_ports,
+    Spaces, network_space_is_gone, open_network_space, publish_ports, unpublish_ports,
 };
 use crate::hull::network::{prefix_v4, prefix_v6};
 use crate::hull::places::{Lan, Link, PlaceSpec, Route, SegmentSpec};
@@ -103,8 +103,8 @@ struct Planned {
     interface: String,
     /// The segment, made or found with these options.
     segment: SegmentSpec,
-    /// The metric of the default route, if the network's options name one.
-    metric: Option<u32>,
+    /// The metric of the default route.
+    metric: u32,
     no_default_route: bool,
     /// The fixed MAC address of a macvlan link.
     mac: Option<[u8; 6]>,
@@ -221,11 +221,13 @@ fn segment_of(
     };
     check_segment(&segment)
         .map_err(|why| format!("the network {name} has an interface name that {why}"))?;
-    let v4_subnet = subnets
-        .iter()
-        .find(|subnet| subnet.address.is_ipv4())
-        .ok_or_else(|| format!("network {name} has no IPv4 subnet"))?;
-    let v4 = prefix_v4(&v4_subnet.to_string())?;
+    let dhcp = segment_dhcp(info);
+    // A network on DHCP has no subnet: each lease gives its place one.
+    let v4 = match subnets.iter().find(|subnet| subnet.address.is_ipv4()) {
+        Some(subnet) => Some(prefix_v4(&subnet.to_string())?),
+        None if dhcp => None,
+        None => return Err(format!("network {name} has no IPv4 subnet")),
+    };
     let v6 = match subnets.iter().find(|subnet| subnet.address.is_ipv6()) {
         Some(subnet) => Some(prefix_v6(&subnet.to_string())?),
         None => None,
@@ -247,10 +249,10 @@ fn segment_of(
         name: segment,
         lan,
         internal: info.internal,
-        dhcp: info.ipam_options.get("driver").is_some_and(|driver| driver == "dhcp"),
+        dhcp,
         mtu: settings.mtu,
         parent,
-        v4: Some(v4),
+        v4,
         v6,
         // A segment inside the machine has the first host for its gateway.
         v4_gateway: lan
@@ -377,7 +379,7 @@ fn plan_network(
         network: named.name.clone(),
         interface: own.interface_name.clone(),
         segment,
-        metric: settings.metric,
+        metric: settings.metric(),
         no_default_route: settings.no_default_route,
         mac,
         v4: ipv4_of(&first),
@@ -564,27 +566,10 @@ pub fn setup(
     if let Some(why) = &request.refusal {
         return Err(why.clone());
     }
-    if options.networks.iter().all(|named| is_lan(options, named))
-        && !options.port_mappings.is_empty()
-    {
-        eprintln!(
-            "hull-network: port mappings are not available on macvlan and ipvlan networks: the \
-             container is reached at its own address on the LAN, and they are ignored"
-        );
-    }
     let space = open_network_space(sys, path, own)?;
     let result = place(sys, names, space, &request);
     sys.close(space);
     result
-}
-
-/// Whether `named` is a LAN network, as the options say.
-fn is_lan(options: &Options, named: &Named) -> bool {
-    options
-        .network_info
-        .get(&named.name)
-        .and_then(|info| options::settings(info).ok())
-        .is_some_and(|settings| matches!(settings.driver, Driver::Lan(_)))
 }
 
 /// Steps 3 to 5, on the space in `space`.
@@ -598,8 +583,8 @@ fn place(
     for network in &request.networks {
         if links.iter().any(|link| link.segment == network.segment.name) {
             return Err(format!(
-                "the container is on the network {} already: disconnect it first",
-                network.network
+                "container {} is already connected to network {}: network is already connected",
+                request.container, network.network
             ));
         }
         if links.iter().any(|link| link.name == network.interface) {
@@ -610,9 +595,8 @@ fn place(
         }
     }
     let mut joined: Vec<u32> = Vec::new();
-    for (number, network) in request.networks.iter().enumerate() {
-        let metric = FIRST_METRIC + u32::try_from(links.len() + number).unwrap_or(0);
-        match join(sys, space, network, metric) {
+    for network in &request.networks {
+        match join(sys, space, network) {
             Ok(index) => joined.push(index),
             Err(why) => {
                 leave_all(sys, space, &joined);
@@ -637,16 +621,11 @@ fn leave_all(sys: &mut dyn Spaces, space: u32, joined: &[u32]) {
 /// Step 3 for one network: the segment, the place on it and its routes. A
 /// place whose routes cannot be set is taken back, so that a failure
 /// leaves nothing of the network.
-fn join(
-    sys: &mut dyn Spaces,
-    space: u32,
-    network: &Planned,
-    default_metric: u32,
-) -> Result<u32, String> {
+fn join(sys: &mut dyn Spaces, space: u32, network: &Planned) -> Result<u32, String> {
     let segment = sys.make_segment(&network.segment)?;
     let place = PlaceSpec {
         name: network.interface.clone(),
-        metric: network.metric.unwrap_or(default_metric),
+        metric: network.metric,
         no_default_route: network.no_default_route,
         v4: network.v4.filter(|_| !network.dhcp),
         v6: network.v6,

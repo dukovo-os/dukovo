@@ -272,18 +272,20 @@ network namespace of its own is.
 	Puts the network space of a container on one more network, as the
 	next place of the space: the first of *eth0*, *eth1*... that is free,
 	with the next free host of each prefix, or with the IPv4 or IPv6
-	address of *--ip* and the next free host of the other. The place has
-	the metric 100 and the number of places there are, so that the
-	networks the container was on first keep the default route. It fails
-	if the container is on that network already ("disconnect it first"),
-	for an address that is not a free host of the prefix, for one that is
-	the gateway's, and for a container with 8 places.
+	address of *--ip* and the next free host of the other. The default
+	route of *eth*_N_ has the metric 100 and _N_, as the first network's
+	has, so that the networks with the lower numbers keep the default
+	route. It fails, in Podman's words, if the container is on that
+	network already ("container ID is already connected to network NAME:
+	network is already connected"), for an address that is not a free host
+	of the prefix, for one that is the gateway's, and for a container with
+	8 places.
 
 *network disconnect* _name_ _id_
 	Takes the container's place on the network off, and no other. It fails
-	for a container that is not on the network ("the container is not on
-	the network NAME"). The sockets of the place are of no use after, and a
-	DHCP lease of the place is given back.
+	for a container that is not on the network ("container ID is not
+	connected to network NAME", as Podman says). The sockets of the place
+	are of no use after, and a DHCP lease of the place is given back first.
 
 *network publish* _id_ _host_:_container_[/_proto_]
 	Has the machine's port _host_, TCP or with */udp* UDP, take what
@@ -376,16 +378,21 @@ refuse it.
 
 *A network of the LAN.* Podman's *macvlan* and *ipvlan* networks, made
 through *hull-network*(8), give the container a place on a segment of the
-machine's LAN, at an address of the LAN. A container whose macvlan network
-has *--ipam-driver dhcp* gets its address from the LAN's DHCP server: the
-keeper runs a DHCP client for each such place, in the container's own space,
-which asks with the container's host name, renews the lease at half its time
+machine's LAN, at an address of the LAN. A container on a macvlan network
+with no subnet (*--ipam-driver dhcp*) gets its address from the LAN's DHCP
+server: the keeper runs a DHCP client for each such place, in the
+container's own space and on that place's link alone, which asks with the
+container's host name (or its short ID), renews the lease at half its time
 and asks any server at seven eighths of it, takes the address away when the
-lease ends or is refused, and gives the lease back when the container stops.
-The lease's DNS servers are put in the container's _/etc/resolv.conf_ and
-changed there with the lease. *start* waits ten seconds for the first lease
-of each, and fails with "no DHCP lease for NETWORK within 10 s" without it,
-before the program runs.
+lease ends or is refused, and gives the lease back when the container stops
+or the network is disconnected with *network disconnect*. The lease's
+router is the place's gateway, and its DNS servers are put in the
+container's _/etc/resolv.conf_ and changed there with the lease. *start*
+waits ten seconds for the first lease of each, and fails before the program
+runs without it: "no DHCP lease for eth1 on SEGMENT within 10 s", where
+the segment of a LAN network is *lan* and the first 12 characters of the
+network's ID, as *podman network ls* shows it. A network connected while
+the container runs is found within a second, and its client starts then.
 
 *Sysctls.* _linux.sysctl_ takes the four settings a network space has:
 *net.ipv4.ip_forward* (0 or 1), *net.ipv4.ip_local_port_range* (two

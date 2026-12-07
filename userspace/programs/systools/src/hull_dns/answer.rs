@@ -6,19 +6,19 @@
 //!
 //! A container is on one or more networks, and the name server of each
 //! gives a name the addresses its container has on the networks it shares
-//! with the one that asks, found by the asker's source address: a
-//! container on network `a` alone does not resolve one on `b` alone, and
-//! one on both resolves each by the address on the network they share. A
-//! question from an address that no file lists is answered from the
-//! server's own network. The names of the containers on the networks that
-//! are shared are answered here, with the addresses the files give and a
-//! time to live of [`TTL`]: a name with or without `.dns.podman`, in any
-//! case. The names of a container are given for its address, as
-//! aardvark-dns gives them (see [`Zone::decide`]). A name that no network
-//! holds goes, as every other question does, to the servers the container
-//! that asks names, or else the network, and without any, to the
-//! machine's resolver; but a name below `.dns.podman` is answered here
-//! alone, and is no name if the asker shares no network that holds it.
+//! with the one that asks, found by the asker's source address, as
+//! aardvark-dns does: a container on network `a` alone does not resolve one
+//! on `b` alone, and one on both resolves each by the address on the
+//! network they share. A question from an address that no file lists is
+//! answered from the server's own network. The names of the containers on
+//! the networks that are shared are answered here, with the addresses the
+//! files give and a time to live of [`TTL`]: a name with or without
+//! `.dns.podman`, in any case. The names of a container are given for its
+//! address, as aardvark-dns gives them (see [`Zone::decide`]). A name that
+//! no shared network holds goes, as every other question does, to the
+//! servers the container that asks names, or else the network, and without
+//! any, to the machine's resolver; but a name below `.dns.podman` is
+//! answered here alone, and is no name if no shared network holds it.
 //! LAN networks have no file, so no name server and no names.
 
 use std::collections::HashMap;
@@ -139,15 +139,14 @@ impl Zone {
     /// What to do with `query`, which came from `client`.
     ///
     /// A name is answered with the addresses its container has on the
-    /// networks it shares with `client`, and with NXDOMAIN when it shares
-    /// none. A PTR question is answered, as aardvark-dns answers it, only
-    /// for a client that is a container of a network, and with the names
+    /// networks it shares with `client`. A PTR question is answered, as
+    /// aardvark-dns answers it, only for a client that is a container of a
+    /// network and an address of a network it is on, and with the names
     /// the file gives for the address, as they are in it, without the
-    /// search domain and with a time to live of 0; for the address of a
-    /// container that shares no network with the client it is answered
-    /// with NXDOMAIN. A question about a name below the search domain that
-    /// the client's networks do not hold is answered with NXDOMAIN and
-    /// never passed on.
+    /// search domain and with a time to live of 0. A question about a name
+    /// below the search domain that the client's networks do not hold is
+    /// answered with NXDOMAIN and never passed on; any other they do not
+    /// hold is passed on, as one about a name of no network is.
     #[must_use]
     pub fn decide(&self, query: &[u8], client: IpAddr) -> Decision {
         let Some(header) = dns::header(query) else { return Decision::Ignore };
@@ -158,7 +157,7 @@ impl Zone {
             return dns::format_error(query).map_or(Decision::Ignore, Decision::Reply);
         };
         if let Some(answer) = self.answer(query, &question, client) {
-            answer
+            Decision::Reply(answer)
         } else if without_domain(&question.name).is_some() {
             Decision::Reply(dns::failure(query, &question, dns::NXDOMAIN))
         } else {
@@ -166,8 +165,9 @@ impl Zone {
         }
     }
 
-    /// The answer to `question`, if the networks hold what it asks for.
-    fn answer(&self, query: &[u8], question: &Question, client: IpAddr) -> Option<Decision> {
+    /// The answer to `question`, if the networks `client` is on hold what
+    /// it asks for.
+    fn answer(&self, query: &[u8], question: &Question, client: IpAddr) -> Option<Vec<u8>> {
         if question.qclass != dns::IN {
             return None;
         }
@@ -177,29 +177,27 @@ impl Zone {
                 return None;
             }
             let target = dns::reverse_address(&question.name)?;
-            let names = self.names.get(&target)?;
-            let reachable =
-                self.home.get(&target).is_some_and(|network| shared.contains(&network.as_str()));
-            if !reachable {
-                return Some(Decision::Reply(dns::failure(query, question, dns::NXDOMAIN)));
+            let home = self.home.get(&target)?;
+            if !shared.contains(&home.as_str()) {
+                return None;
             }
-            return Some(Decision::Reply(dns::name_answer(query, question, names, PTR_TTL)));
+            let names = self.names.get(&target)?;
+            return Some(dns::name_answer(query, question, names, PTR_TTL));
         }
+        let mut addresses: Vec<IpAddr> = Vec::new();
         let holdings = self.held(&question.name)?;
-        let addresses: Vec<IpAddr> = holdings
-            .iter()
-            .filter(|holding| shared.contains(&holding.network.as_str()))
-            .flat_map(|holding| holding.addresses.iter().copied())
-            .fold(Vec::new(), |mut all, address| {
-                if !all.contains(&address) {
-                    all.push(address);
+        for holding in holdings.iter().filter(|holding| shared.contains(&holding.network.as_str()))
+        {
+            for address in &holding.addresses {
+                if !addresses.contains(address) {
+                    addresses.push(*address);
                 }
-                all
-            });
-        if addresses.is_empty() {
-            return Some(Decision::Reply(dns::failure(query, question, dns::NXDOMAIN)));
+            }
         }
-        Some(Decision::Reply(dns::address_answer(query, question, &addresses, TTL)))
+        if addresses.is_empty() {
+            return None;
+        }
+        Some(dns::address_answer(query, question, &addresses, TTL))
     }
 }
 
@@ -407,12 +405,18 @@ mod tests {
             let header = dns::header(&answer).unwrap();
             (header.rcode(), texts(&answer))
         };
+        // A name no shared network holds is no answer of these, and goes on
+        // to the machine's resolver as aardvark-dns sends it on.
+        let elsewhere = |zone: &Zone, name: &str, from: IpAddr| {
+            ask(zone, name, dns::A, from) == Decision::Forward(Vec::new())
+        };
         // y is on a alone: it resolves x by its a address, and never z.
         assert_eq!(addresses(&on_a, "x", y), (dns::NOERROR, vec!["10.89.0.2".to_string()]));
-        assert_eq!(addresses(&on_a, "z", y), (dns::NXDOMAIN, Vec::new()));
+        assert!(elsewhere(&on_a, "z", y));
+        assert_eq!(addresses(&on_a, "z.dns.podman", y), (dns::NXDOMAIN, Vec::new()));
         // z is on b alone: x by its b address, y not at all.
         assert_eq!(addresses(&on_b, "x", z), (dns::NOERROR, vec!["10.90.0.2".to_string()]));
-        assert_eq!(addresses(&on_b, "y", z), (dns::NXDOMAIN, Vec::new()));
+        assert!(elsewhere(&on_b, "y", z));
         // x is on both and asks either server: the name of each is its
         // address on the network they share, and x itself has both.
         assert_eq!(addresses(&on_a, "y", x_a), (dns::NOERROR, vec!["10.89.0.3".to_string()]));
@@ -422,14 +426,12 @@ mod tests {
         both.1.sort();
         assert_eq!(both.1, ["10.89.0.2", "10.90.0.2"]);
         // An alias held on b alone is not known to a container on a alone.
-        assert_eq!(addresses(&on_a, "xb", y).0, dns::NXDOMAIN);
+        assert!(elsewhere(&on_a, "xb", y));
         assert_eq!(addresses(&on_b, "xb", z).1, ["10.90.0.2"]);
-        // The search domain does not change what is shared.
-        assert_eq!(addresses(&on_a, "z.dns.podman", y).0, dns::NXDOMAIN);
         // A client no file lists is the server's own network's.
         let stranger: IpAddr = "10.89.0.99".parse().unwrap();
         assert_eq!(addresses(&on_a, "y", stranger).1, ["10.89.0.3"]);
-        assert_eq!(addresses(&on_a, "z", stranger).0, dns::NXDOMAIN);
+        assert!(elsewhere(&on_a, "z", stranger));
     }
 
     #[test]
@@ -445,7 +447,8 @@ mod tests {
             (header.rcode(), header.answers)
         };
         assert_eq!(rcode(x_a, y), (dns::NOERROR, 1));
-        assert_eq!(rcode(x_b, y), (dns::NXDOMAIN, 0));
+        // x's address on b is no address of y's networks: it goes on.
+        assert_eq!(ask(&on_a, x_b, dns::PTR, y), Decision::Forward(Vec::new()));
         // x asks about its own b address and about z's.
         let x: IpAddr = "10.89.0.2".parse().unwrap();
         assert_eq!(rcode(x_b, x), (dns::NOERROR, 2));
