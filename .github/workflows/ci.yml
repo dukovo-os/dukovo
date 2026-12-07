@@ -796,7 +796,7 @@ jobs:
         # A save that fails fails the job, but the shard's tests still run.
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # A shard's tests take at most a twentieth of all the boot tests
-        # by times.txt (MOST_PARTS in test/affected.rs), some 33 minutes,
+        # by times.txt (MOST_PARTS in test/affected.rs), some 26 minutes,
         # which leaves room for a failed test to run once more (--retry,
         # ADR 0560). One that hangs fails here, with its logs, instead of
         # running until the job's six hours.
