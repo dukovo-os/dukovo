@@ -60,8 +60,18 @@ run.
   recipe, or has only a source distribution, stops the build. ob never
   builds an sdist on its own. Every project that cannot be had is named
   in one error with its reason, so that a lock is answered for in one run.
+  A wheel of Dukovo's must be the file `wheels.json` records (its
+  SHA-256 is compared), and the lock must pin it: by the wheel's own hash
+  or by that of the source distribution it was built from, which
+  upstream's lock holds; a project taken as another (`replace`) is not
+  compared with the lock, which pins the other's files. A wheel for a later
+  line than the one asked for is named so, and an index of wheels that
+  cannot be read is reported, not taken for no wheel built. PyPI's file
+  names are checked before curl writes one: no `/` or `\`, no leading `.`,
+  and the project and version of the lock.
 - **pip installs offline from the wheels alone**, with the SHA-256 of the
-  wheel in hand in place of the lock's (`--no-deps --no-index
+  wheel in hand in place of the lock's, isolated from the build machine's
+  settings (`-I --isolated`, no `PIP_*` variable) (`--no-deps --no-index
   --find-links --require-hashes --only-binary=:all: --platform
   dukovo_1_0_x86_64 --implementation cp --python-version <line> --abi
   cp<NN> --target <bundle>/lib/python<line>/site-packages`), with the
@@ -70,7 +80,9 @@ run.
   site-packages (the application's own wheel, which names torch's
   dependencies, goes in with `--no-deps`).
 - **What varies is taken away.** The programs pip writes for entry points,
-  and the C headers of wheels, are removed with their lines of each
+  the C headers and the other files a wheel's `data` scheme puts beside
+  the library, and `direct_url.json` (the path of a checkout, when build.sh
+  installs a wheel by its path), are removed with their lines of each
   `RECORD`: the first line of a program names the build machine's Python,
   and a bundle gives its commands itself. All Python files, the
   standard library's too, are compiled again with `--invalidation-mode
@@ -94,11 +106,25 @@ run.
   it is stated, as `[npm-licenses]` does (ADR 0904); an entry for a
   package the bundle does not hold is an error. The notices are the files
   of `licenses/` in its `.dist-info` folder, those `License-File` names,
-  and those at the top of the folder named like a license. The download
-  location of a PyPI package is its project page, the source
-  distribution's address for a wheel of Dukovo's.
-- **A port is built again when a wheel it holds changes.** Its stamp
-  counts the code of this ADR and the policy; the wheels are built after
+  and those at the top of the folder named like a license; a name that is
+  absolute, has anything but plain names in it, or leads out of the
+  `.dist-info` folder by a link is no license file. The classifiers `Apache
+  Software License` (no version) and `LGPLv2` do not say which license and
+  are not read. A `[python-licenses]` entry for a distribution whose
+  metadata already states a license is an error, so that an override never
+  hides a change. The download location of a PyPI package is its project
+  page, the source distribution's address for a wheel of Dukovo's, and the
+  package URL (`pkg:pypi/<name>@<version>`, the name as PEP 503
+  normalizes it) is set for each distribution, not guessed from the
+  address. The ports a wheel of Dukovo's links statically (`links`, which
+  `wheels.spdx` lists as STATIC_LINK) are components of the bundle with
+  the compiler-rt builtins, as the `links` of a bundle are, so their
+  licenses are held to the allow-list and their texts are in the bundle.
+- **A port is built again when a wheel it holds changes.** The port
+  `depends` on the python port of the line. Its stamp counts the code of
+  this ADR, the policy and the code that checks by it, the platform's
+  release, the line's build requirements and the names of the recipes in
+  `wheels/`; the wheels are built after
   the ports, so ob also compares the SHA-256 of each Dukovo wheel it
   installed with the one in `out/wheels/wheels.json`.
 
