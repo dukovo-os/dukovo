@@ -6,16 +6,11 @@
 //! container's resource domain keeps.
 //!
 //! The keeper holds the domain, so it reads the figures ([`Figures`]) and
-//! `events` asks it for them. The CPU time is the sum of what the domain's
-//! processes have used, without linuxd's own, which linuxd's `cpu.stat`
-//! leaves out too; both sum it with `sysapi::domain::CpuTime`.
-//!
-//! The sum covers the processes that are alive when it is made, so it falls
-//! when a process ends: the kernel keeps no counter that holds the time of
-//! processes that have ended. Podman reads a total that falls as a restart of
-//! the container, so a container that starts and ends short processes shows
-//! odd CPU figures in `podman stats`. docs/deferred.md lists the counter that
-//! would fix it.
+//! `events` asks it for them. The CPU time is the domain's own counter
+//! (`resource_domain cpu_usage`, ADR 0940), which keeps the time of
+//! processes that have ended, so the total never falls as Podman requires.
+//! It includes linuxd's time, which the counter cannot tell apart. While the
+//! domain has a CPU quota, the line has runc's `throttling` figures too.
 //!
 //! The statistics have no `network_interfaces`: a network space keeps no
 //! counters yet, and Podman shows 0 for a container that lists none.
@@ -23,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use sysapi::domain::{CpuTime, PAGE_BYTES};
+use sysapi::domain::PAGE_BYTES;
 
 use radix_abi::resource_domain::{NO_LIMIT, NO_THREAD_LIMIT};
 
@@ -48,28 +43,12 @@ pub struct Figures {
     pub read_bytes: u64,
     /// The bytes it has written to disks.
     pub written_bytes: u64,
-}
-
-/// The CPU time of the processes of a domain whose numbers are `names`, but
-/// the one numbered `skip` (linuxd, which linuxd's `cpu.stat` leaves out as
-/// well). `status_of` gives the `status` file of the process of a name, and
-/// `None` for a process that ended since the list was read.
-pub fn cpu_time<N: AsRef<str>>(
-    names: impl IntoIterator<Item = N>,
-    skip: u64,
-    mut status_of: impl FnMut(&str) -> Option<Vec<u8>>,
-) -> CpuTime {
-    let mut cpu = CpuTime::default();
-    for name in names {
-        let name = name.as_ref();
-        if name.parse() == Ok(skip) {
-            continue;
-        }
-        if let Some(status) = status_of(name) {
-            cpu.add_status(&status);
-        }
-    }
-    cpu
+    /// The periods its CPU quota applied in, 0 for a domain with none.
+    pub periods: u64,
+    /// The periods it was held back for its quota in.
+    pub throttled_periods: u64,
+    /// For how long it was held back in all, in nanoseconds.
+    pub throttled_ns: u64,
 }
 
 #[derive(Serialize)]
@@ -90,6 +69,33 @@ struct Data {
 #[derive(Serialize)]
 struct Cpu {
     usage: CpuUsage,
+    #[serde(skip_serializing_if = "Throttling::is_unset")]
+    throttling: Throttling,
+}
+
+/// runc's `throttling`: left out for a domain with no quota, and a count of
+/// 0 left out of it, as runc's `omitempty` leaves it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Throttling {
+    #[serde(skip_serializing_if = "is_zero")]
+    periods: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    throttled_periods: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    throttled_time: u64,
+}
+
+impl Throttling {
+    fn is_unset(&self) -> bool {
+        self.periods == 0
+    }
+}
+
+// serde's `skip_serializing_if` takes a function of a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Serialize)]
@@ -152,6 +158,11 @@ pub fn event(id: &str, figures: &Figures) -> serde_json::Result<String> {
                     user: figures.user_ns,
                     kernel: figures.system_ns,
                 },
+                throttling: Throttling {
+                    periods: figures.periods,
+                    throttled_periods: figures.throttled_periods,
+                    throttled_time: figures.throttled_ns,
+                },
             },
             memory: Memory {
                 usage: MemoryUsage {
@@ -188,6 +199,9 @@ mod tests {
             thread_limit: 64,
             read_bytes: 4096,
             written_bytes: 8192,
+            periods: 0,
+            throttled_periods: 0,
+            throttled_ns: 0,
         }
     }
 
@@ -236,17 +250,22 @@ mod tests {
     }
 
     #[test]
-    fn the_cpu_time_leaves_out_linuxd_and_the_processes_that_ended() {
-        let statuses = |name: &str| match name {
-            "7" => Some(b"user_ns: 100\nsystem_ns: 10\n".to_vec()),
-            "9" => Some(b"user_ns: 5000\nsystem_ns: 500\n".to_vec()),
-            "12" => Some(b"user_ns: 20\nsystem_ns: 2\n".to_vec()),
-            _ => None,
+    fn a_domain_with_a_quota_has_runcs_throttling_figures() {
+        let capped = Figures {
+            periods: 30,
+            throttled_periods: 20,
+            throttled_ns: 1_500_000_000,
+            ..figures()
         };
-        // Process 9 is linuxd; 13 has ended since the list was read.
-        let time = cpu_time(["7", "9", "12", "13"], 9, statuses);
-        assert_eq!(time, CpuTime { user_ns: 120, system_ns: 12 });
-        // A name that is no number is not the skipped one.
-        assert_eq!(cpu_time(["x"], 0, |_| Some(b"user_ns: 1\n".to_vec())).user_ns, 1);
+        let line: serde_json::Value =
+            serde_json::from_str(&event("web", &capped).unwrap()).unwrap();
+        assert_eq!(
+            line["data"]["cpu"]["throttling"],
+            serde_json::json!({"periods": 30, "throttledPeriods": 20, "throttledTime": 1_500_000_000u64})
+        );
+        let unthrottled = Figures { periods: 30, ..figures() };
+        let line: serde_json::Value =
+            serde_json::from_str(&event("web", &unthrottled).unwrap()).unwrap();
+        assert_eq!(line["data"]["cpu"]["throttling"], serde_json::json!({"periods": 30}));
     }
 }

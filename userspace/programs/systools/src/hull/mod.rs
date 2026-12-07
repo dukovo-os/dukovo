@@ -11,8 +11,9 @@
 //! default `config.json` ([`spec`]), the hooks ([`hooks`]), the view's
 //! layout and the kernel calls `create` makes, against a fake system
 //! ([`assemble`]), the keeper's protocol ([`keeper`]), and the networks a
-//! container's space joins ([`network`]), and the statistics line of
-//! `events --stats` ([`stats`]). [`commands`] carries out each
+//! container's space joins ([`network`]), the CPU and node lists
+//! ([`cpuset`]), the statistics line of `events --stats` ([`stats`]),
+//! and `hull ps`'s records ([`top`]). [`commands`] carries out each
 //! command, and [`exec`] waits for a process `exec` starts.
 //!
 //! `create` makes process 1 and leaves it unrun, held by the keeper, a
@@ -34,6 +35,7 @@ pub(crate) mod assemble;
 mod cli;
 mod commands;
 mod config;
+mod cpuset;
 mod exec;
 mod features;
 mod flaws;
@@ -50,5 +52,6 @@ pub mod seccomp;
 mod spec;
 mod state;
 mod stats;
+mod top;
 
 pub use commands::main;

@@ -13,6 +13,9 @@
 //! `update` read `state.json` and ask the kernel whether a process lives
 //! (`process_file`), or ask the keeper. `run` is `create`, `start`, a
 //! wait for process 1 and `delete`, as runc's `run` without `--detach`.
+//! `pause`, `resume` and `ps` ask the keeper to freeze and thaw the
+//! domain and to list its processes ([`top`]); `state` and `list` ask it
+//! whether the domain is frozen, which they show as `paused`.
 //!
 //! Besides `state.json` and `lock`, the state folder holds the copy of
 //! `config.json` that `start`, `exec` and `delete` read again, the
@@ -41,12 +44,15 @@ use socket2::{Domain, SockAddr, Socket, Type};
 
 use super::assemble::layout::{self, Entry, Kind, Look, Source};
 use super::assemble::{self, Held, Input, Kernel};
-use super::cli::{self, Command, Global, LayerCommand, ListFormat, LogFormat};
+use super::cli::{self, Command, Global, LayerCommand, ListFormat, LogFormat, PsFormat};
 use super::config::{BlockIo, Cpu, Memory, Pids, Resources};
+use super::cpuset::Machine;
 use super::keeper::{self, ExecRequest, Request};
 use super::plan::{self, Ids, Plan, ProcessPlan, clean};
-use super::state::{self, Container, Lock, NOT_EXIST, NOT_RUNNING, State, Status};
-use super::{exec, features, flaws, hooks, network, seccomp, spec, stats};
+use super::state::{
+    self, Container, Lock, NOT_EXIST, NOT_PAUSED, NOT_RUNNING, PAUSED, Shown, State, Status,
+};
+use super::{exec, features, flaws, hooks, network, seccomp, spec, stats, top};
 use crate::args::Args;
 use crate::util::{self, Fail, fail, strip_os_error};
 
@@ -185,6 +191,9 @@ impl Context {
             Command::Kill { all, id, signal } => self.kill(id, *all, *signal).map(|()| 0),
             Command::Delete { force, id } => self.delete(id, *force).map(|()| 0),
             Command::Exec(options) => self.exec(options),
+            Command::Pause { id } => self.pause(id).map(|()| 0),
+            Command::Resume { id } => self.resume(id).map(|()| 0),
+            Command::Ps { format, id } => self.ps(id, *format).map(|()| 0),
             Command::Features => {
                 print!("{}", features::json(&features::features())?);
                 Ok(0)
@@ -238,6 +247,7 @@ impl Context {
             .map_err(|error| fail(format!("{bundle}/{CONFIG}: {}", strip_os_error(&error))))?;
         let plan = plan::from_json(&text, own_ids()).map_err(|error| fail(error.to_string()))?;
         assemble::check_namespaces(plan.namespaces).map_err(fail)?;
+        check_sets(&plan.limits)?;
         // The segment's prefixes come from the network's file, so that a
         // network that was never made is refused before anything is.
         let prefixes = match &plan.network {
@@ -366,7 +376,7 @@ impl Context {
             Status::Stopped => {
                 return Err(fail("cannot start a container that has stopped".into()));
             }
-            Status::Running => {
+            Status::Running | Status::Paused => {
                 return Err(fail("cannot start an already running container".into()));
             }
             Status::Creating => {
@@ -391,9 +401,9 @@ impl Context {
     fn state(&self, id: &str) -> Result<(), Fail> {
         let container = Container::new(&self.root, id)?;
         let state = container.read()?;
-        let mut shown = state.shown(running(&state));
+        let mut shown = self.shown(&state);
         // A container that runs has a keeper that knows where its space is.
-        if matches!(shown.status, Status::Created | Status::Running) {
+        if matches!(shown.status, Status::Created | Status::Running | Status::Paused) {
             shown.network = network::place_of(container.dir());
         }
         print!("{}", state::state_json(&shown)?);
@@ -413,12 +423,12 @@ impl Context {
             // Process 1 has not run, so nothing takes a signal: the
             // container ends, as runc's init would at the signal.
             Status::Created => keeper::ask(container.dir(), &Request::Stop).map_err(no_keeper),
-            Status::Running if all => {
+            Status::Running | Status::Paused if all => {
                 keeper::ask(container.dir(), &Request::Kill(signal)).map_err(no_keeper)
             }
             // Process 1 is the keeper's child, in a session and domain of
             // its own, which only the keeper may signal.
-            Status::Running => {
+            Status::Running | Status::Paused => {
                 keeper::ask(container.dir(), &Request::Signal(signal)).map_err(no_keeper)
             }
         }
@@ -467,8 +477,9 @@ impl Context {
         let preserved = exec::preserved(options.preserve_fds);
         let container = Container::new(&self.root, &options.id)?;
         let state = container.read()?;
-        match state.shown(running(&state)).status {
+        match self.shown(&state).status {
             Status::Running => {}
+            Status::Paused => return Err(fail(PAUSED.into())),
             Status::Stopped => return Err(fail("cannot exec in a stopped container".into())),
             Status::Created | Status::Creating => return Err(fail(NOT_RUNNING.into())),
         }
@@ -530,10 +541,84 @@ impl Context {
         apply_flags(&mut resources, options);
         let mut notes = Vec::new();
         let limits = plan::limits(&resources, &mut notes).map_err(|e| fail(e.to_string()))?;
+        check_sets(&limits)?;
         keeper::ask(container.dir(), &Request::Update(limits))
             .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))?;
         for note in &notes {
             self.log.warn(note);
+        }
+        Ok(())
+    }
+
+    /// What `state` and `list` show of a container: its status, `paused`
+    /// when its processes are frozen.
+    fn shown(&self, state: &State) -> Shown {
+        let mut shown = state.shown(running(state));
+        if matches!(shown.status, Status::Created | Status::Running) && self.frozen(&state.id) {
+            shown.status = Status::Paused;
+        }
+        shown
+    }
+
+    /// Whether the keeper of container `id` says its processes are frozen.
+    fn frozen(&self, id: &str) -> bool {
+        let Ok(container) = Container::new(&self.root, id) else { return false };
+        keeper::ask_for(container.dir(), &Request::Frozen).is_ok_and(|said| said == "yes")
+    }
+
+    /// `pause`: the keeper freezes the container's processes.
+    fn pause(&self, id: &str) -> Result<(), Fail> {
+        let container = Container::new(&self.root, id)?;
+        let _lock = container.lock()?;
+        let state = container.read()?;
+        if !matches!(self.shown(&state).status, Status::Created | Status::Running) {
+            return Err(fail(NOT_RUNNING.into()));
+        }
+        keeper::ask(container.dir(), &Request::Pause)
+            .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))
+    }
+
+    /// `resume`: the keeper thaws them.
+    fn resume(&self, id: &str) -> Result<(), Fail> {
+        let container = Container::new(&self.root, id)?;
+        let _lock = container.lock()?;
+        let state = container.read()?;
+        match self.shown(&state).status {
+            Status::Paused => {}
+            Status::Stopped | Status::Creating => return Err(fail(NOT_RUNNING.into())),
+            Status::Created | Status::Running => return Err(fail(NOT_PAUSED.into())),
+        }
+        keeper::ask(container.dir(), &Request::Resume)
+            .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))
+    }
+
+    /// `ps`: the container's processes, from the keeper, which holds its
+    /// domain and number space.
+    fn ps(&self, id: &str, format: PsFormat) -> Result<(), Fail> {
+        let container = Container::new(&self.root, id)?;
+        let state = container.read()?;
+        if matches!(state.shown(running(&state)).status, Status::Stopped | Status::Creating) {
+            return Err(fail(NOT_RUNNING.into()));
+        }
+        let records = keeper::processes(container.dir())
+            .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))?;
+        match format {
+            PsFormat::Table => {
+                let boot_ns = crate::proc::stat().map_or(0, |stat| stat.boot_time_ns);
+                let look = top::Look {
+                    now_ns: crate::proc::uptime_ns(),
+                    boot_s: i64::try_from(boot_ns / 1_000_000_000).unwrap_or(0),
+                    time: &util::local_time,
+                    user: &util::user_name,
+                };
+                print!("{}", top::table(&records, &look));
+            }
+            PsFormat::Json => print!("{}", top::json(&records)),
+            PsFormat::Figures => {
+                for record in &records {
+                    println!("{}", record.figures());
+                }
+            }
         }
         Ok(())
     }
@@ -559,7 +644,8 @@ impl Context {
     }
 
     fn list(&self, format: ListFormat, quiet: bool) -> Result<(), Fail> {
-        let listing = state::list(&self.root, self.root_given, running)?;
+        let listing =
+            state::list(&self.root, self.root_given, running, |state| self.frozen(&state.id))?;
         for problem in &listing.problems {
             eprintln!("{problem}");
         }
@@ -593,13 +679,24 @@ impl Context {
     }
 }
 
+/// Refuses CPUs and memory nodes the machine does not have, in Docker's
+/// words. The machine is read only when the limits name some.
+fn check_sets(limits: &plan::Limits) -> Result<(), Fail> {
+    let (cpus, mems) = (limits.cpu.cpus.as_ref(), limits.cpu.mems.as_ref());
+    if cpus.is_none() && mems.is_none() {
+        return Ok(());
+    }
+    let machine = Machine::read().map_err(|error| failed("the machine's CPUs", &error))?;
+    machine.check(cpus, mems).map_err(fail)
+}
+
 /// Whether a container's process 1 lives, as `state` and `list` show it:
 /// for a created container, whether the keeper that holds it does.
 fn running(state: &State) -> bool {
     match state.status {
         Status::Created => Kernel::alive(state.keeper.into()),
         Status::Running => Kernel::alive(state.pid.into()),
-        Status::Creating | Status::Stopped => false,
+        Status::Creating | Status::Stopped | Status::Paused => false,
     }
 }
 
@@ -810,6 +907,24 @@ fn apply_flags(resources: &mut Resources, options: &cli::Update) {
     if let Some(weight) = options.blkio_weight {
         resources.block_io.get_or_insert_with(BlockIo::default).weight = Some(weight);
     }
+    if let Some(quota) = options.cpu_quota {
+        resources.cpu.get_or_insert_with(Cpu::default).quota = Some(quota);
+    }
+    if let Some(period) = options.cpu_period {
+        resources.cpu.get_or_insert_with(Cpu::default).period = Some(period);
+    }
+    if let Some(burst) = options.cpu_burst {
+        resources.cpu.get_or_insert_with(Cpu::default).burst = Some(burst);
+    }
+    if let Some(idle) = options.cpu_idle {
+        resources.cpu.get_or_insert_with(Cpu::default).idle = Some(idle);
+    }
+    if let Some(cpus) = &options.cpuset_cpus {
+        resources.cpu.get_or_insert_with(Cpu::default).cpus = Some(cpus.clone());
+    }
+    if let Some(mems) = &options.cpuset_mems {
+        resources.cpu.get_or_insert_with(Cpu::default).mems = Some(mems.clone());
+    }
 }
 
 /// `image unpack`: prints the top layer's chain id, which names the
@@ -1017,6 +1132,40 @@ mod tests {
         assert_eq!(limits.memory_pages, Some(16384));
         assert_eq!(limits.threads, Some(4));
         assert!(limits.cpu_weight.is_some() && limits.io.weight.is_some());
+    }
+
+    #[test]
+    fn the_cpu_flags_set_the_resources_cpu_and_win_over_the_file() {
+        let mut resources: Resources =
+            serde_json::from_str(r#"{"cpu": {"quota": 1000, "idle": 0}}"#).unwrap();
+        let options = cli::Update {
+            cpu_quota: Some(-1),
+            cpu_period: Some(50_000),
+            cpu_burst: Some(7),
+            cpu_idle: Some(1),
+            cpuset_cpus: Some("0-1".into()),
+            cpuset_mems: Some("0".into()),
+            ..cli::Update::default()
+        };
+        apply_flags(&mut resources, &options);
+        let cpu = plan::limits(&resources, &mut Vec::new()).unwrap().cpu;
+        assert_eq!(cpu.quota_ns, Some(u64::MAX));
+        assert_eq!(
+            (cpu.period_ns, cpu.burst_ns, cpu.idle),
+            (Some(50_000_000), Some(7000), Some(true))
+        );
+        assert_eq!(cpu.cpus.unwrap().text, "0-1");
+        assert_eq!(cpu.mems.unwrap().list.nodes_word(), 1);
+    }
+
+    #[test]
+    fn the_resources_json_on_the_standard_input_has_the_cpu_fields_too() {
+        let text = r#"{"cpu": {"quota": 50000, "period": 100000, "cpus": "1,3", "idle": 1}}"#;
+        let resources: Resources = serde_json::from_str(text).unwrap();
+        let cpu = plan::limits(&resources, &mut Vec::new()).unwrap().cpu;
+        assert_eq!((cpu.quota_ns, cpu.period_ns), (Some(50_000_000), Some(100_000_000)));
+        assert_eq!(cpu.cpus.unwrap().list.to_string(), "1,3");
+        assert_eq!(cpu.idle, Some(true));
     }
 
     #[test]

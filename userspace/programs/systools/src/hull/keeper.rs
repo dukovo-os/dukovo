@@ -41,12 +41,19 @@
 //!   linuxd (`kill --all`);
 //! - `stop`: it stops the domain, drops process 1 if it never ran, and
 //!   ends (`delete`, and `kill` of a container that has not started);
-//! - `update ...`: it sets the domain's limits (`update`);
+//! - `update ...`: it sets the domain's limits, CPU time cap and CPU and
+//!   node sets included (`update`);
 //! - `connect {...}`, `disconnect`, `publish {...}`, `unpublish {...}`: it
 //!   puts its network space on a segment, takes it off, and publishes a
 //!   machine port to a port of it, or stops (`hull network`, ADR 0638);
 //!   a container that shares another process's space is refused, as that
 //!   one's space is its to change;
+//! - `pause`, `resume`, `frozen`: it freezes the domain, waiting up to
+//!   [`FREEZE_TIME`] for every thread to wait, and thaws it back if one
+//!   does not; it thaws the domain; it answers `ok yes` for a domain that
+//!   is frozen and `ok no` for one that is not;
+//! - `top`: it answers a record of JSON lines for each batch of the
+//!   container's processes (`top::Record`), then a bare `ok`;
 //! - `stats`: it answers `ok` and the domain's figures as JSON
 //!   (`stats::Figures`), which `events --stats` prints as runc's line;
 //! - `address`: it answers `ok` and where its space is on its segment as
@@ -71,8 +78,10 @@ use socket2::{Domain, SockAddr, Socket, Type};
 use sysapi::net::FDS_MAX;
 
 use super::config::Process;
+use super::cpuset::Requested;
 use super::network::{Join, Unpublish};
-use super::plan::{IoLimits, Limits, Publish};
+use super::plan::{CpuLimits, IoLimits, Limits, Publish};
+use super::top::{self, Record};
 
 /// The socket's name in the state folder.
 pub const SOCKET: &str = "keeper";
@@ -92,6 +101,10 @@ const REQUEST_TIME: Duration = Duration::from_secs(5);
 pub const RECORD_MAX: usize = 65_536;
 /// The record that brings more of `exec`'s descriptors.
 const MORE_FDS: &[u8] = b"fds";
+
+/// How long `pause` waits for every thread of the domain to wait before it
+/// thaws the domain again and fails, as runc's freezer does.
+pub const FREEZE_TIME: Duration = Duration::from_secs(10);
 
 /// How often `create` looks for the socket of the keeper it started.
 const LISTEN_LOOK: Duration = Duration::from_millis(10);
@@ -121,6 +134,14 @@ pub enum Request {
     Address,
     /// The domain's figures.
     Stats,
+    /// Freeze the domain.
+    Pause,
+    /// Thaw the domain.
+    Resume,
+    /// Whether the domain is frozen.
+    Frozen,
+    /// The container's processes.
+    Top,
 }
 
 /// What `exec` asks the keeper to start: the process, and the number in
@@ -155,6 +176,10 @@ impl Request {
             Request::Unpublish(port) => format!("unpublish {}", serde_json::to_string(port)?),
             Request::Address => "address".into(),
             Request::Stats => "stats".into(),
+            Request::Pause => "pause".into(),
+            Request::Resume => "resume".into(),
+            Request::Frozen => "frozen".into(),
+            Request::Top => "top".into(),
         })
     }
 
@@ -196,6 +221,10 @@ impl Request {
                 .map_err(|error| format!("no port to stop publishing: {error}")),
             ("address", "") => Ok(Request::Address),
             ("stats", "") => Ok(Request::Stats),
+            ("pause", "") => Ok(Request::Pause),
+            ("resume", "") => Ok(Request::Resume),
+            ("frozen", "") => Ok(Request::Frozen),
+            ("top", "") => Ok(Request::Top),
             _ => Err(format!("no request: {line}")),
         }
     }
@@ -216,17 +245,24 @@ impl Request {
             Request::Unpublish(_) => "unpublish",
             Request::Address => "address",
             Request::Stats => "stats",
+            Request::Pause => "pause",
+            Request::Resume => "resume",
+            Request::Frozen => "frozen",
+            Request::Top => "top",
         }
     }
 }
 
-/// The limits `update` sets, as eight words: the CPU weight, the memory
+/// The limits `update` sets, as fourteen words: the CPU weight, the memory
 /// limit in pages, the thread limit, the disk weight and the four rates,
-/// `-` for each left as it is.
+/// the CPU quota, period and burst in nanoseconds, the idle class as 0 or
+/// 1, and the CPU and memory node lists in Linux's list form, `-` for each
+/// left as it is.
 #[must_use]
 pub fn encode_limits(limits: &Limits) -> String {
     let io = &limits.io;
-    let words = [
+    let cpu = &limits.cpu;
+    let numbers = [
         limits.cpu_weight.map(u64::from),
         limits.memory_pages,
         limits.threads,
@@ -235,34 +271,71 @@ pub fn encode_limits(limits: &Limits) -> String {
         io.write_bytes,
         io.read_ios,
         io.write_ios,
+        cpu.quota_ns,
+        cpu.period_ns,
+        cpu.burst_ns,
+        cpu.idle.map(u64::from),
     ];
-    words.map(|word| word.map_or_else(|| "-".to_string(), |n| n.to_string())).join(" ")
+    let lists =
+        [&cpu.cpus, &cpu.mems].map(|asked| asked.as_ref().map(|asked| asked.list.to_string()));
+    let words = numbers.map(|word| word.map(|n| n.to_string())).into_iter().chain(lists);
+    words.map(|word| word.unwrap_or_else(|| "-".to_string())).collect::<Vec<_>>().join(" ")
 }
 
 /// The limits [`encode_limits`] wrote.
 ///
 /// # Errors
 ///
-/// Words that are not eight numbers or `-`.
+/// Words that are not fourteen numbers, lists or `-`.
 pub fn decode_limits(text: &str) -> Result<Limits, String> {
-    let words: Vec<Option<u64>> = text
-        .split(' ')
-        .map(|word| match word {
-            "-" => Ok(None),
-            number => number.parse().map(Some).map_err(|_| format!("no limit: {number}")),
-        })
-        .collect::<Result<_, _>>()?;
-    let [weight, pages, threads, io_weight, read_bytes, write_bytes, read_ios, write_ios] =
-        words[..]
+    let words: Vec<&str> = text.split(' ').collect();
+    let [
+        weight,
+        pages,
+        threads,
+        io_weight,
+        read_bytes,
+        write_bytes,
+        read_ios,
+        write_ios,
+        quota,
+        period,
+        burst,
+        idle,
+        cpus,
+        mems,
+    ] = words[..]
     else {
-        return Err(format!("not eight limits: {text}"));
+        return Err(format!("not fourteen limits: {text}"));
+    };
+    let number = |word: &str| match word {
+        "-" => Ok(None),
+        number => number.parse().map(Some).map_err(|_| format!("no limit: {number}")),
     };
     let narrow = |n: Option<u64>| n.map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+    let list = |word: &str| match word {
+        "-" => Ok(None),
+        text => Requested::parse(text).map_err(|error| format!("no list: {error}")),
+    };
     Ok(Limits {
-        cpu_weight: narrow(weight),
-        memory_pages: pages,
-        threads,
-        io: IoLimits { weight: narrow(io_weight), read_bytes, write_bytes, read_ios, write_ios },
+        cpu_weight: narrow(number(weight)?),
+        memory_pages: number(pages)?,
+        threads: number(threads)?,
+        cpu: CpuLimits {
+            quota_ns: number(quota)?,
+            period_ns: number(period)?,
+            burst_ns: number(burst)?,
+            idle: number(idle)?.map(|n| n != 0),
+            cpus: list(cpus)?,
+            mems: list(mems)?,
+        },
+        io: IoLimits {
+            weight: narrow(number(io_weight)?),
+            read_bytes: number(read_bytes)?,
+            write_bytes: number(write_bytes)?,
+            read_ios: number(read_ios)?,
+            write_ios: number(write_ios)?,
+        },
     })
 }
 
@@ -335,6 +408,32 @@ pub fn ask_for(dir: &Path, request: &Request) -> Result<String, Option<String>> 
         .map_err(|error| Some(format!("asking the keeper: {error}")))?;
     answer_of(&stream)
 }
+
+/// Asks the keeper of the container in `dir` for its processes: the
+/// records it sends in batches until a bare `ok`.
+///
+/// # Errors
+///
+/// `None` when no keeper answers (it has ended with the container), or
+/// `Some` of the keeper's refusal.
+pub fn processes(dir: &Path) -> Result<Vec<Record>, Option<String>> {
+    let stream = connect(dir).ok_or(None)?;
+    let line = Request::Top.line().map_err(|error| Some(format!("asking the keeper: {error}")))?;
+    sysapi::net::send_with_fds(&stream, line.as_bytes(), &[])
+        .map_err(|error| Some(format!("asking the keeper: {error}")))?;
+    let mut records = Vec::new();
+    loop {
+        let batch = answer_of(&stream)?;
+        if batch.is_empty() {
+            return Ok(records);
+        }
+        records.extend(top::records_of(&batch).map_err(Some)?);
+    }
+}
+
+/// How many bytes of records a batch of the keeper's answer holds: a
+/// record of the socket is [`RECORD_MAX`] long, with room for its `ok `.
+pub const BATCH_BYTES: usize = RECORD_MAX - 16;
 
 /// Asks the keeper of the container in `dir`, which `create` has just
 /// started, to make process 1 with `fds`, one for each of `numbers`, the
@@ -567,7 +666,8 @@ mod running {
     use sysapi::poll::{PollFd, poll};
 
     use super::{
-        ExecRequest, PROGRAM, Request, Restarts, answer, connection, listen, request_of, socket,
+        BATCH_BYTES, ExecRequest, FREEZE_TIME, PROGRAM, Request, Restarts, answer, connection,
+        listen, request_of, socket,
     };
     use crate::hull::assemble::{
         self, Daemon, Joined, KEEPER_CGROUP, KEEPER_CONNECTION, KEEPER_ENDPOINT, KEEPER_FS_ROOT,
@@ -579,6 +679,7 @@ mod running {
     use crate::hull::plan::{self, Limits, Membership, Network, Publish};
     use crate::hull::seccomp;
     use crate::hull::state::NOT_RUNNING;
+    use crate::hull::top;
     use crate::sys::{SYS, slot_of, status_name};
     use crate::util::{Fail, fail};
 
@@ -837,7 +938,11 @@ mod running {
                 Request::Publish(ref port) => self.publish(port).map(|()| String::new()),
                 Request::Unpublish(port) => self.unpublish(port).map(|()| String::new()),
                 Request::Address => self.address(),
-                Request::Stats => self.stats(),
+                Request::Stats => Keeper::stats(),
+                Request::Pause => Keeper::pause().map(|()| String::new()),
+                Request::Resume => Keeper::resume().map(|()| String::new()),
+                Request::Frozen => Keeper::frozen(),
+                Request::Top => return self.top(&stream),
             };
             if let Err(why) = &result {
                 eprintln!("hull keeper: {}: {why}", request.word());
@@ -913,10 +1018,61 @@ mod running {
             }
         }
 
-        /// The domain's figures as JSON, without linuxd's own CPU time.
-        fn stats(&self) -> Result<String, String> {
-            let figures = Kernel::domain_figures(startup::SLOT_DOMAIN, self.linuxd)?;
+        /// The domain's figures as JSON.
+        fn stats() -> Result<String, String> {
+            let figures = Kernel::domain_figures(startup::SLOT_DOMAIN)?;
             serde_json::to_string(&figures).map_err(|error| error.to_string())
+        }
+
+        /// Freezes the domain, and thaws it again if a thread of it does
+        /// not wait within [`FREEZE_TIME`], as runc's freezer does.
+        fn pause() -> Result<(), String> {
+            let wait_ns = u64::try_from(FREEZE_TIME.as_nanos()).unwrap_or(u64::MAX);
+            let all_held = resource_domain::set_frozen(&SYS, startup::SLOT_DOMAIN, true, wait_ns)
+                .map_err(|status| format!("freezing: {}", status_name(status.0)))?
+                .all_held;
+            if all_held {
+                return Ok(());
+            }
+            // A thaw that fails leaves nothing more to say than the freeze did.
+            let _ = resource_domain::set_frozen(&SYS, startup::SLOT_DOMAIN, false, 0);
+            Err(format!(
+                "could not freeze the container's processes within {} s",
+                FREEZE_TIME.as_secs()
+            ))
+        }
+
+        /// Thaws the domain.
+        fn resume() -> Result<(), String> {
+            resource_domain::set_frozen(&SYS, startup::SLOT_DOMAIN, false, 0)
+                .map(drop)
+                .map_err(|status| format!("thawing: {}", status_name(status.0)))
+        }
+
+        /// `yes` when a freeze applies to the domain, else `no`.
+        fn frozen() -> Result<String, String> {
+            let now = resource_domain::freezing(&SYS, startup::SLOT_DOMAIN)
+                .map_err(|status| format!("its freezer: {}", status_name(status.0)))?;
+            Ok(if now.effective { "yes" } else { "no" }.into())
+        }
+
+        /// Answers `top`: the records of the container's processes in batches
+        /// of at most [`BATCH_BYTES`], then a bare `ok`.
+        fn top(&self, stream: &UnixStream) {
+            let records =
+                Kernel::domain_records(startup::SLOT_DOMAIN, startup::SLOT_NUMBERS, self.linuxd);
+            match records {
+                Err(why) => {
+                    eprintln!("hull keeper: top: {why}");
+                    answer(stream, &Err(why));
+                }
+                Ok(records) => {
+                    for batch in top::batches(&records, BATCH_BYTES) {
+                        answer(stream, &Ok(batch));
+                    }
+                    answer(stream, &Ok(String::new()));
+                }
+            }
         }
 
         /// Makes process 1, `config.json`'s process, with `fds` as its
@@ -1100,7 +1256,7 @@ mod running {
         if let Some((weight, rates)) = io {
             kernel.set_io(domain, weight, rates)?;
         }
-        Ok(())
+        assemble::apply_cpu(kernel, domain, &limits.cpu)
     }
 }
 
@@ -1126,6 +1282,12 @@ mod tests {
             cpu_weight: Some(50),
             memory_pages: Some(16384),
             threads: None,
+            cpu: CpuLimits {
+                quota_ns: Some(50_000_000),
+                idle: Some(false),
+                cpus: Requested::parse("0-2,5").unwrap(),
+                ..CpuLimits::default()
+            },
             io: IoLimits { weight: Some(100), read_bytes: Some(1), ..IoLimits::default() },
         };
         for request in [
@@ -1159,6 +1321,10 @@ mod tests {
             Request::Unpublish(Unpublish { host: 8080, protocol: Protocol::Tcp }),
             Request::Address,
             Request::Stats,
+            Request::Pause,
+            Request::Resume,
+            Request::Frozen,
+            Request::Top,
         ] {
             assert_eq!(Request::parse(&request.line().unwrap()).unwrap(), request);
         }
@@ -1176,14 +1342,24 @@ mod tests {
         assert!(Request::parse("address please").is_err());
         assert_eq!(Request::Stats.line().unwrap(), "stats");
         assert!(Request::parse("stats now").is_err());
-        assert_eq!(Request::Update(limits).line().unwrap(), "update 50 16384 - 100 1 - - -");
+        assert_eq!(
+            Request::Update(limits).line().unwrap(),
+            "update 50 16384 - 100 1 - - - 50000000 - - 0 0-2,5 -"
+        );
+        for word in ["pause", "resume", "frozen", "top"] {
+            assert!(Request::parse(&format!("{word} now")).is_err(), "{word}");
+        }
+        assert!(Request::parse("update 1 2").is_err());
+        let idle = decode_limits("- - - - - - - - - - - 2 - -").unwrap();
+        assert_eq!(idle.cpu.idle, Some(true));
+        assert!(decode_limits("- - - - - - - - - - - - 3-1 -").is_err());
+        assert_eq!(decode_limits("- - - - - - - - - - - - - -").unwrap(), Limits::default());
         assert_eq!(Request::First(vec![0, 1, 2]).line().unwrap(), "first 0 1 2");
         assert!(Request::parse("first 0 one").is_err());
         let exec = Request::Exec(Box::new(exec_request(vec![0]))).line().unwrap();
         assert!(exec.starts_with(r#"exec {"process":{"user":{"uid":0,"gid":0},"args":["sh""#));
         assert!(exec.ends_with(r#""descriptors":[0]}"#), "{exec}");
         assert!(Request::parse("kill TERM").is_err());
-        assert!(Request::parse("update 1 2").is_err());
         assert!(Request::parse("exec {}").is_err());
         assert!(Request::parse("view").is_err());
         assert!(Request::parse("dance").is_err());
