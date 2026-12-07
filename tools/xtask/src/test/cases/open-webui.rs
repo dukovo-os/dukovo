@@ -65,6 +65,7 @@ const ROOM_KIB: u64 = 2560 * 1024;
 /// engine loads the model in a minute or two.
 const INSTALL_SECONDS: u64 = 600;
 const FIRST_RUN_SECONDS: u64 = 60;
+#[cfg(test)]
 const AROUND_SECONDS: u64 = 180;
 
 /// The steps after the services are on, in order: each name, the checks
