@@ -77,7 +77,7 @@ jobs:
       # The ports on their own, so that building them again, after a
       # change every port builds on, does not eat into the soak's time;
       # without the Python applications', which need the wheels this
-      # workflow does not build (ADR 0934).
+      # workflow does not build (ADR 0936).
       - name: ./ob ports --no-python-apps
         timeout-minutes: 45
         run: ./ob ports --no-python-apps

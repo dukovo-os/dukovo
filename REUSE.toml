@@ -102,7 +102,7 @@ SPDX-License-Identifier = "OFL-1.1"
 # The notices of what Open WebUI's page holds that its source states no
 # license for: the fonts Inter and Vazirmatn, as their name tables state
 # them, and the emoji graphics of Twemoji, which the bundle carries with
-# the license (ADR 0933).
+# the license (ADR 0935).
 [[annotations]]
 path = "ports/open-webui/notices/Inter-COPYRIGHT"
 SPDX-FileCopyrightText = "2020 The Inter Project Authors"
@@ -120,7 +120,7 @@ SPDX-License-Identifier = "CC-BY-4.0"
 
 # The notices of the five Python distributions of Open WebUI's bundle whose
 # wheels hold no license file, kept as their projects' repositories have them
-# at the version the lock pins (ADR 0934). starlette-compress's repository
+# at the version the lock pins (ADR 0936). starlette-compress's repository
 # has none; the file there is Dukovo's note of what its pyproject.toml says.
 [[annotations]]
 path = "ports/open-webui/notices/langchain-core-LICENSE"
@@ -150,7 +150,7 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # The notices of what Pyodide's pyodide.asm.wasm holds, each the project's
 # own file at its release, and upstream's list of the licenses of the Rust
 # crates of Open WebUI's encryption module (ports/open-webui/recipe.toml,
-# ADR 0934).
+# ADR 0936).
 [[annotations]]
 path = "ports/open-webui/notices/Pyodide-CPython-LICENSE"
 SPDX-FileCopyrightText = "2001 Python Software Foundation"
@@ -208,7 +208,7 @@ SPDX-License-Identifier = "LicenseRef-Open-WebUI"
 
 # npm's lock of the packages Open WebUI's page is built from, which npm
 # writes from Open WebUI's package.json as ports/open-webui/update-lock.sh
-# patches it (ADR 0933). JSON has no comments.
+# patches it (ADR 0935). JSON has no comments.
 [[annotations]]
 path = "ports/open-webui/package-lock.json"
 SPDX-FileCopyrightText = "2023 Open WebUI Inc. and contributors"

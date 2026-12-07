@@ -150,7 +150,7 @@ pub struct Recipe {
     #[serde(default, rename = "npm-licenses")]
     pub npm_licenses: BTreeMap<String, String>,
     /// For a bundle of a Python application: the packages its lock pins,
-    /// which ob installs into its site-packages (ADR 0932).
+    /// which ob installs into its site-packages (ADR 0934).
     #[serde(default)]
     pub python: Option<crate::python_packages::Python>,
     /// For a port with `[python]`: the license of a distribution whose
@@ -2187,9 +2187,9 @@ pub fn fetch_source(ctx: &Ctx, recipe: &Recipe) -> Result<Option<PathBuf>> {
 }
 
 /// Whether a build of the ports takes those with a `[python]`, the bundles
-/// of Python applications (ADR 0932). Their packages come from the wheels
+/// of Python applications (ADR 0934). Their packages come from the wheels
 /// in `out/wheels`, which `./ob wheels` builds on the other ports, so such
-/// a port is built only after both (ADR 0934); no image and no other port
+/// a port is built only after both (ADR 0936); no image and no other port
 /// needs one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PythonApps {
@@ -2344,7 +2344,7 @@ fn stamps(
 /// --no-python-apps` builds. CI names its cache of the built ports by them
 /// (ADR 0920), so that a run whose stamps a cache already holds builds
 /// nothing, and its Ports job leaves the Python applications out of both
-/// (ADR 0934).
+/// (ADR 0936).
 ///
 /// # Errors
 ///
@@ -3987,7 +3987,7 @@ mod tests {
     /// CI builds the ports of Python applications in ci.yml's wheels job
     /// alone, after the wheels, and keeps each with them in that job's cache,
     /// which the boot job restores with the same paths and key, as a cache
-    /// is found only by both (ADR 0934). A change to such a port runs the
+    /// is found only by both (ADR 0936). A change to such a port runs the
     /// job and names another cache. Every other job that builds the ports
     /// builds no wheels, and leaves them out.
     #[test]

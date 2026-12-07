@@ -167,7 +167,7 @@ _target/userspace/_).
 
 	A port whose recipe has *[python]* is the bundle of a Python
 	application, built on the wheels of *wheels*, which are built on
-	the other ports (see *PYTHON PACKAGES*, ADR 0934): on a new tree,
+	the other ports (see *PYTHON PACKAGES*, ADR 0936): on a new tree,
 	run *ports --no-python-apps*, then *wheels*, then *ports*. Without
 	the wheels, such a port fails, naming each project whose wheel is
 	not built. *ports* and *catalog sign* are the only commands that
@@ -2186,7 +2186,7 @@ _target/userspace/_).
 	role signed for by any one of its keys, with every YubiKey plugged in
 	that holds a root key of the old root or the new one; it is good for
 	a year. *sign* builds the ports, the wheels and then the ports of
-	Python applications, which are built on the wheels (ADR 0934), and
+	Python applications, which are built on the wheels (ADR 0936), and
 	packs the bundles as *ob ports* does, then lists what
 	changes in targets, the bundles in _out/bundles/_, or those named,
 	and the paths
@@ -3033,7 +3033,7 @@ _recipe.toml_
 	its source (*[[download]]*: name, version, an https:// *url* of the
 	file, its *sha256*, the *path* it goes to in the source, and
 	license), such as the wheels a web page installs in the browser from
-	its own server (ADR 0933), each a package of its own in the license
+	its own server (ADR 0935), each a package of its own in the license
 	manifest; for a program in Go, its *[go-licenses]*: the
 	license of a module it links whose license files *ob* cannot read,
 	by the module's path, each with a comment above it that says where
@@ -3056,7 +3056,7 @@ _recipe.toml_
 	"psycopg-c"_), the projects it does without (*leave-out*, each with a
 	comment above it that says why), and *interpreter = true* when the
 	bundle carries the line's interpreter and standard library, which
-	the port then *depends* on (ADR 0932); and its *[python-licenses]*:
+	the port then *depends* on (ADR 0934); and its *[python-licenses]*:
 	the license of a distribution whose metadata names none that *ob*
 	can read, by the project's normalized name, each with a comment
 	above it that says where the license is stated;
@@ -3484,9 +3484,9 @@ _target/wheels/sources_.
 A port whose recipe has *[python]* (see *PORTS*) is the bundle of a Python
 application, and *ob* installs the packages it runs on into the bundle's
 _lib/python<line>/site-packages_ before the port's _build.sh_ runs (ADR
-0932). The wheels it uses are those of *ob wheels*, so run *wheels* after
+0934). The wheels it uses are those of *ob wheels*, so run *wheels* after
 the python ports and before this port: *ports --no-python-apps*, then
-*wheels*, then *ports* (ADR 0934). *ob*
+*wheels*, then *ports* (ADR 0936). *ob*
 
 - reads the lock and keeps the lines whose environment markers hold on
   Radix: *sys_platform* is _radix_, *os_name* _posix_, *platform_machine*

@@ -14,7 +14,7 @@
 # no list names, which an older cache holds, so none is restored; every
 # workflow names the ports' caches so. The stamps are those of the ports
 # ports.yml builds, without the Python applications', which ci.yml's
-# wheels job builds and caches with the wheels (ADR 0934).
+# wheels job builds and caches with the wheels (ADR 0936).
 
 name: Name the ports' cache
 description: The key of the cache of the ports at their stamps, and the prefixes to fall back on

@@ -382,7 +382,7 @@ pub fn install(ctx: &Ctx, staging: &Path, extras: &Extras<'_>) -> Result<String>
 /// JetBrains Mono, under the SIL Open Font License 1.1, which lets them
 /// be bundled with software as long as their notices and the license go
 /// with them and they are not sold alone.
-/// Open WebUI's page (ADR 0933) is under the Open WebUI License, which is
+/// Open WebUI's page (ADR 0935) is under the Open WebUI License, which is
 /// BSD-3-Clause with a fourth clause that forbids altering its branding, and
 /// holds code under the licenses of what it is made of: its emoji graphics
 /// under CC-BY-4.0, which asks for the credit its notice gives; the pure
@@ -392,7 +392,7 @@ pub fn install(ctx: &Ctx, staging: &Path, extras: &Extras<'_>) -> Result<String>
 /// and ask that their notices go with them; and an npm package, the
 /// virtual list of Svelte, under a license of its own (`LIL`) that permits
 /// every use and asks that its text go with copies.
-/// Open WebUI's bundle (ADR 0934) carries its Python packages, whose
+/// Open WebUI's bundle (ADR 0936) carries its Python packages, whose
 /// licenses are those of the packages: the LGPL 3.0 for the PostgreSQL
 /// drivers psycopg and psycopg2, ldap3 and psycopg-c, which are libraries
 /// the application only imports, so that the terms stay with those files:
@@ -1628,7 +1628,7 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
 /// holds in `python-packages.json`: each of them, with its license and the
 /// license files of its `.dist-info` folder, which are in the bundle's
 /// staging folder; each added to `packages` unless it is there already
-/// (ADR 0932).
+/// (ADR 0934).
 fn python_packages(ctx: &Ctx, port: &Port, packages: &mut Vec<Package>) -> Result<()> {
     let recipe = &port.recipe;
     let info = ports::info_dir(ctx, &recipe.name);

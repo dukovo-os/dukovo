@@ -531,9 +531,9 @@ jobs:
   # The wheels ob builds from the recipes in wheels/ (ADR 0915): built and
   # checked against the platform's policy, for a pull request that changes
   # what they are made from. The ports of Python applications, whose
-  # packages come from the wheels (ADR 0932), are built here too, after
+  # packages come from the wheels (ADR 0934), are built here too, after
   # them, and only here: the Ports job leaves them out, as building the
-  # wheels there would take it past its time (ADR 0934). The boot tests
+  # wheels there would take it past its time (ADR 0936). The boot tests
   # wait for this job, and the python-wheels test installs what it left in
   # the cache it restores, as the tests of the applications install their
   # bundles (the cache is named by the ports' key and by the files the
@@ -787,7 +787,7 @@ jobs:
       # built for this run when it ran; the test fails, saying so, when it
       # finds one missing or stale, and builds none. With them come the
       # Python applications' ports and bundles, which no other job builds
-      # (ADR 0934): their tests install the bundles packed there. The paths
+      # (ADR 0936): their tests install the bundles packed there. The paths
       # are the wheels job's: a cache is found only by the key and the paths
       # it was saved with.
       - name: Restore the wheels
@@ -1125,7 +1125,7 @@ jobs:
             # the policy that build, check and write them: ob's wheels, its
             # ELF reader, its ports, its rustc wrapper and its CRC, and dkv's
             # zip and base64. So are the ports of Python applications, which
-            # the job builds on them (ADR 0934), for a change to one of them,
+            # the job builds on them (ADR 0936), for a change to one of them,
             # to the code that installs their packages or packs their
             # bundles (ob's bundles, licenses and npm, dkv and the manifest),
             # or to the boot test of one: the bundles exist only in a run

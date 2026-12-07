@@ -51,7 +51,7 @@ jobs:
   # found. The ports of Python applications are left out of the stamps and
   # the build alike: they are built on the wheels, which take ci.yml's
   # wheels job some 40 minutes from nothing, so that job builds them after
-  # the wheels, and its cache holds them (ADR 0934).
+  # the wheels, and its cache holds them (ADR 0936).
   host:
     name: Ports
     runs-on: ubuntu-24.04

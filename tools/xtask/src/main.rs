@@ -263,7 +263,7 @@ image's: its build.sh installs into $PORT_BUNDLE, and ob packs that into a
 signed out/bundles/<id>-<version>.dkv with its manifest, SBOM and licenses
 (ADR 0370). A port whose recipe has a [python] table is a Python
 application's bundle, whose packages come from the wheels `./ob wheels`
-builds on the other ports (ADRs 0932 and 0934): run `./ob ports
+builds on the other ports (ADRs 0934 and 0936): run `./ob ports
 --no-python-apps`, then `./ob wheels`, then `./ob ports`. No other command
 that builds the ports builds these.
 
@@ -1314,7 +1314,7 @@ impl Args {
 
 /// `./ob ports` and `./ob ports stamps`: whether `--no-python-apps` leaves
 /// out the ports of Python applications, whose wheels `./ob wheels` builds
-/// after the other ports (ADR 0934).
+/// after the other ports (ADR 0936).
 fn python_apps(args: &mut Args) -> ports::PythonApps {
     if args.flag("--no-python-apps") {
         ports::PythonApps::LeftOut

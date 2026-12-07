@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The Python packages of an application, installed into its bundle by ob
-//! (ob(1), PORTS; ADR 0932).
+//! (ob(1), PORTS; ADR 0934).
 //!
 //! A recipe's `[python]` names a lock: a requirements file that pins every
 //! project the application runs on to a version and the SHA-256 of each of
@@ -491,7 +491,7 @@ pub fn prepare(
         ))
         .hint(if built.is_empty() {
             "out/wheels holds no wheel for this line: run `./ob wheels` first, then this \
-             again; `./ob ports --no-python-apps` builds the other ports without it (ADR 0934)"
+             again; `./ob ports --no-python-apps` builds the other ports without it (ADR 0936)"
         } else {
             "a compiled project needs a recipe in wheels/ at the version the lock pins; \
              `replace` and `leave-out` in [python] change what the lock asks for"

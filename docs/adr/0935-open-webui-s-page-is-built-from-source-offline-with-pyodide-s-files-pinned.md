@@ -3,14 +3,14 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
-# 0933. Open WebUI's page is built from source, offline, with Pyodide's files pinned
+# 0935. Open WebUI's page is built from source, offline, with Pyodide's files pinned
 
 - Status: Accepted
 - Date: 2026-12-07
 
 ## Context
 
-Open WebUI (ADR 0934) is a Python server and a page, a SvelteKit app
+Open WebUI (ADR 0936) is a Python server and a page, a SvelteKit app
 that runs in the browser. Its wheel on PyPI holds the page already
 built: 256 MB of minified JavaScript, WebAssembly and Python wheels that
 nobody at Dukovo built and whose parts no notice lists. The credits rule
@@ -124,5 +124,5 @@ the release (its wheel records the commit, 926f826e), including
 - The page it builds is, file for file, the one in upstream's own
   wheel of the same release, apart from the source maps and their
   `sourceMappingURL` comments, which is how the pins were checked.
-- Both the Open WebUI wheel and the bundle (ADR 0934) take the page from
+- Both the Open WebUI wheel and the bundle (ADR 0936) take the page from
   here.

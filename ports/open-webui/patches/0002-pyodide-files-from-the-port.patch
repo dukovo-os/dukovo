@@ -8,7 +8,7 @@ prepare-pyodide.js installed Pyodide's packages from the jsDelivr CDN
 with micropip and downloaded the newest wheel of each pure-Python
 package from PyPI, so no two builds held the same files. The port's
 recipe now puts each wheel in static/pyodide, pinned by its SHA-256
-(ADR 0933), and the script takes Pyodide's own files from the pyodide
+(ADR 0935), and the script takes Pyodide's own files from the pyodide
 package of npm, adds the pure-Python wheels to pyodide-lock.json as
 before, with the SHA-256 of the file that is there, and checks that
 every package the page lists has its wheel. What the page serves is the

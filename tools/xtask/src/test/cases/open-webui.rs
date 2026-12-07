@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Open WebUI, the catalog's chat interface for Ollama, runs on its own
-//! CPython 3.12 and answers 503 until it has an administrator (ADRs 0932 to
-//! 0934). Dukovo's root is on a disk grown to 3 GiB, as the bundle is large,
+//! CPython 3.12 and answers 503 until it has an administrator (ADRs 0934 to
+//! 0936). Dukovo's root is on a disk grown to 3 GiB, as the bundle is large,
 //! and a second disk holds the `.dkv` files `ob ports` packed for Ollama and
 //! Open WebUI, the tiny model of the `ollama` test with its Modelfile, and
 //! the script that makes the checks. Through elevate, Alice installs both
@@ -60,7 +60,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "open-webui",
-    about: "Open WebUI, the catalog's chat interface for Ollama, runs on the bundle's own CPython 3.12 (ADRs 0932 to 0934): installed for everyone with Ollama on a root grown to 3 GiB and enabled, it runs as its own account on port 8080, which Spark holds; until an administrator exists every request is a 503 that says how to make one; open-webui-server admin, given the password on its input, makes the administrator; a sign-in through the API gives a token, with which the model made from a Modelfile is listed and an answer of 16 tokens streams as server-sent events; after a restart of the service the same token works; the service opened no connection to an address but the machine's own; stopped, its port refuses",
+    about: "Open WebUI, the catalog's chat interface for Ollama, runs on the bundle's own CPython 3.12 (ADRs 0934 to 0936): installed for everyone with Ollama on a root grown to 3 GiB and enabled, it runs as its own account on port 8080, which Spark holds; until an administrator exists every request is a 503 that says how to make one; open-webui-server admin, given the password on its input, makes the administrator; a sign-in through the API gives a token, with which the model made from a Modelfile is listed and an answer of 16 tokens streams as server-sent events; after a restart of the service the same token works; the service opened no connection to an address but the machine's own; stopped, its port refuses",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.

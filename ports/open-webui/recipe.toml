@@ -3,15 +3,15 @@
 
 # Open WebUI 0.13.5, a chat interface for language models: a service bundle
 # of the Dukovo catalog, not of the image, that runs beside Ollama (ADRs
-# 0370, 0932, 0933 and 0934). One port makes all of it.
+# 0370, 0934, 0935 and 0936). One port makes all of it.
 # - The page, a SvelteKit app that runs in the browser, is built from
 #   source on the build machine with npm, offline, from the lock beside
-#   this file (ADRs 0904 and 0933). build.sh leaves it in build/ of the
+#   this file (ADRs 0904 and 0935). build.sh leaves it in build/ of the
 #   source tree, where the wheel of Open WebUI takes it from (patch 0004).
 # - The wheel is built from the same tree with hatchling, from the wheels
 #   pinned under [[download]], and installed with the packages of the
-#   [python] table into the bundle's own CPython 3.12 (ADR 0932).
-# - The service is open-webui-server, Dukovo's own (server/, ADR 0934).
+#   [python] table into the bundle's own CPython 3.12 (ADR 0934).
+# - The service is open-webui-server, Dukovo's own (server/, ADR 0936).
 # The npm packages are upstream's lock less the tools the build does not
 # run (patch 0001); update-lock.sh makes the lock again.
 # - The browser's code interpreter, Pyodide, runs from files of the page:
@@ -25,7 +25,7 @@ version = "0.13.5"
 summary = "a chat interface for the language models Ollama runs"
 # The Open WebUI License: BSD-3-Clause with a fourth clause that forbids
 # altering its branding, so its page and its name stay as upstream has them
-# (LICENSE, LICENSE_NOTICE, LICENSE_HISTORY; ADR 0933). The older parts of
+# (LICENSE, LICENSE_NOTICE, LICENSE_HISTORY; ADR 0935). The older parts of
 # the code are under the MIT and the BSD-3-Clause licenses, as LICENSE_NOTICE
 # says: those are the licenses of the older code, which the bundle's own
 # expression names so that its check covers them. The service program and
@@ -81,7 +81,7 @@ rgbcolor = "MIT"
 "@sveltejs/svelte-virtual-list" = "LicenseRef-LIL"
 
 # The Python packages of the bundle, from upstream's lock of the slim set,
-# which the source holds (backend/requirements-slim.lock, ADR 0932): ob
+# which the source holds (backend/requirements-slim.lock, ADR 0934): ob
 # installs each, compiled ones from the wheels of Dukovo's catalog and pure
 # ones from PyPI by the lock's SHA-256, with the interpreter of the 3.12
 # line, since Open WebUI requires Python below 3.13.
@@ -93,7 +93,7 @@ lock = "backend/requirements-slim.lock"
 # source against the PostgreSQL port's libpq.
 replace = { psycopg-binary = "psycopg-c" }
 # uvloop carries libuv, which has no Radix backend yet; uvicorn runs on
-# asyncio's own event loop without it (ADR 0934).
+# asyncio's own event loop without it (ADR 0936).
 leave-out = ["uvloop"]
 interpreter = true
 
@@ -101,7 +101,7 @@ interpreter = true
 # stated by a license file of its own.
 [python-licenses]
 # open-webui 0.13.5's metadata holds the text of its LICENSE in the license
-# field; that is the Open WebUI License, the port's own (ADR 0933).
+# field; that is the Open WebUI License, the port's own (ADR 0935).
 open-webui = "LicenseRef-Open-WebUI"
 # aiocache's metadata names a license file and no license; its LICENSE is
 # the text of the BSD-3-Clause license.
@@ -750,7 +750,7 @@ description = "A chat interface for Ollama, served on port 8080 with accounts of
 commands = ["open-webui-server"]
 
 # open-webui-server serve is the service, in the foreground, its log on its
-# standard error (ADR 0934).
+# standard error (ADR 0936).
 # - Spark holds port 8080, for IPv6 and IPv4 together, across restarts and
 #   updates, so that no browser is refused (ADR 0477); the server takes it
 #   as descriptor 3.

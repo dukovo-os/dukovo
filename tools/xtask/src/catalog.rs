@@ -118,7 +118,7 @@ pub fn command(ctx: &Ctx, args: Vec<String>) -> Result<()> {
         crate::userspace::install_headers(ctx)?;
         // The wheels signed are this tree's too, each built again only
         // when what it is built from changed. They are built on the other
-        // ports, and the ports of Python applications on them (ADR 0934):
+        // ports, and the ports of Python applications on them (ADR 0936):
         // those ports, then the wheels, then these, and everything packed.
         crate::ports::build_and_pack(ctx, &[], PythonApps::LeftOut)?;
         crate::wheels::build_all(ctx, &[])?;

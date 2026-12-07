@@ -4019,7 +4019,7 @@ fn build_for(ctx: &Ctx, profile: crate::config::Profile, cases: &[&Case]) -> Res
 /// gone, as it is after a restored cache. The ports of Python applications
 /// are left out: they are built on the wheels, which no test builds, so a
 /// test that installs one takes the bundle `./ob ports` packed after `./ob
-/// wheels`, as CI's wheels job does for the boot tests (ADR 0934).
+/// wheels`, as CI's wheels job does for the boot tests (ADR 0936).
 fn pack_for(ctx: &Ctx, cases: &[&Case]) -> Result<()> {
     if cases.iter().any(|case| needs_packing(case)) {
         crate::ports::build_and_pack(ctx, &[], crate::ports::PythonApps::LeftOut)?;

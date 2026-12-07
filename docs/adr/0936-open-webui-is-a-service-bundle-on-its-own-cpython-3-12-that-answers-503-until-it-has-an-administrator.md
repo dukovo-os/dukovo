@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
-# 0934. Open WebUI is a service bundle on its own CPython 3.12 that answers 503 until it has an administrator
+# 0936. Open WebUI is a service bundle on its own CPython 3.12 that answers 503 until it has an administrator
 
 - Status: Accepted
 - Date: 2026-12-07
@@ -14,8 +14,8 @@ Hollama (ADR 0905) keeps each person's chats in their browser. Open WebUI
 is the chat interface people ask for next to Ollama: accounts with roles
 and groups, chats kept on the server, model presets, prompts, folders and
 search, and a code interpreter that runs in the browser. It is a Python
-server of 175 packages and a page of 785 npm packages. ADR 0932 installs
-the packages from a pinned lock into a bundle, ADR 0933 builds the page
+server of 175 packages and a page of 785 npm packages. ADR 0934 installs
+the packages from a pinned lock into a bundle, ADR 0935 builds the page
 from source, and the wheels of ADR 0915 provide the compiled packages.
 What is left is the bundle: what runs, how it starts, who may use it
 first, and what it may reach.
@@ -35,17 +35,17 @@ Ollama should do.
 - **One port, `ports/open-webui`, makes the bundle** `com.openwebui.open-webui`
   0.13.5 under `LicenseRef-Open-WebUI` (with the older MIT and
   BSD-3-Clause code its LICENSE_NOTICE names, and Dukovo's launcher, MIT).
-  build.sh builds the page (ADR 0933), then the wheel of Open WebUI from
+  build.sh builds the page (ADR 0935), then the wheel of Open WebUI from
   the same tree with hatchling, offline, from four wheels the recipe pins
   beside the two Pyodide pins it shares (hatchling, pluggy, tomlkit and
   trove-classifiers), and installs it into the site-packages `ob`
   filled, without dependencies. The programs pip writes for entry points
-  are not in the bundle, as ADR 0932 says.
+  are not in the bundle, as ADR 0934 says.
 - **The bundle runs on its own CPython 3.12.** Open WebUI requires Python
   below 3.13, and the catalog's Python 3.15 is not a line it can use, so
   the recipe's `[python]` has `line = "3.12"` and `interpreter = true`:
   `bin/python3`, the standard library and the packages, about 410 MiB
-  installed besides the page, as in the trial of ADR 0932. Two projects of
+  installed besides the page, as in the trial of ADR 0934. Two projects of
   the lock change: `psycopg-binary` is `psycopg-c`, and `uvloop` is left
   out. uvloop carries libuv, which has no Radix backend; uvicorn runs on
   asyncio's own loop. The LGPL-3.0 packages (psycopg, psycopg-c,
@@ -129,7 +129,7 @@ Ollama should do.
   Pyodide's packages and the Python packages.
 - The first start's time on Radix is a number only a run shows; the
   service's 120 seconds are a guess, and the test allows 300.
-- Updating Open WebUI means a new lock (ADR 0932, `update-lock.sh` for the
+- Updating Open WebUI means a new lock (ADR 0934, `update-lock.sh` for the
   npm lock), new pins for Pyodide's wheels, and compiled projects with
   recipes at the locked versions first.
 - Deferred, each in docs/deferred.md with what it waits on:

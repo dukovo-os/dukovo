@@ -105,7 +105,7 @@ jobs:
       # change every port builds on, does not eat into the suite's time.
       # A build of every port, when no ports cache restores, takes as
       # long as the Ports job's (ADR 0920), which leaves out the Python
-      # applications' ports, as this job does (ADR 0934).
+      # applications' ports, as this job does (ADR 0936).
       - name: ./ob ports --no-python-apps
         timeout-minutes: 75
         run: ./ob ports --no-python-apps

@@ -296,7 +296,7 @@ jobs:
       # minutes that must not count against the job's time for the tests;
       # without the Python applications', as ci.yml's Ports job builds
       # them, since no test here installs one and their wheels are not
-      # built here (ADR 0934).
+      # built here (ADR 0936).
       - name: ./ob ports --no-python-apps
         if: ${{ steps.kind.outputs.kind == 'boot' }}
         timeout-minutes: 60

@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# Builds Open WebUI into the bundle's folder ($PORT_BUNDLE, ADRs 0932 to
-# 0934). ob has put the packages of the recipe's [python] into the bundle's
+# Builds Open WebUI into the bundle's folder ($PORT_BUNDLE, ADRs 0934 to
+# 0936). ob has put the packages of the recipe's [python] into the bundle's
 # lib/python3.12/site-packages and gives this script $PORT_PYTHON, a Python
 # with pip that runs on this machine, and $PORT_SITE_PACKAGES. Then:
 # - build/ in the source tree, the page, which the wheel of Open WebUI takes
@@ -20,7 +20,7 @@
 #   wheel's metadata names torch's, which the slim set leaves out).
 # - The notices of the five distributions whose wheels have no license file.
 # - bin/open-webui-server, the service program, its Python module in
-#   lib/open-webui-server/, and its manual page (ADR 0934), whose tests run
+#   lib/open-webui-server/, and its manual page (ADR 0936), whose tests run
 #   on this machine first.
 # The page is the same at each build: nothing in it comes from the clock or
 # from a git repository, as the build's identity is the release's commit,
@@ -37,7 +37,7 @@ cd "$PORT_SRC"
 cp "$PORT_DIR/shipped-packages.js" .
 # The sdist's .npmrc sets engine-strict, and package.json's engines name
 # Node 22 as the last release it has been run on; the build machine's Node
-# is one of the 22 line (ADR 0933), and a newer one is the person's to try.
+# is one of the 22 line (ADR 0935), and a newer one is the person's to try.
 npm ci --engine-strict=false
 # upstream's `prebuild` runs this check before `npm run build`, but ob runs
 # npm without lifecycle scripts (ADR 0904), so it is run here: the files of
@@ -81,7 +81,7 @@ rm -rf "$PORT_SITE_PACKAGES/bin"
 # Five distributions have no license file in their wheels, so that the
 # bundle's credits would hold no notice for them. Each notice is the
 # project's own at the version, kept in the port, and goes where a wheel's
-# license files are, in its dist-info folder (ADR 0932).
+# license files are, in its dist-info folder (ADR 0934).
 for notice in langchain_core-1.4.8:langchain-core-LICENSE \
 	langchain_text_splitters-1.1.2:langchain-text-splitters-LICENSE \
 	loguru-0.7.3:loguru-LICENSE \
@@ -96,18 +96,12 @@ for notice in langchain_core-1.4.8:langchain-core-LICENSE \
 	cp "$PORT_DIR/notices/${notice#*:}" "$info/licenses/${notice#*:}"
 done
 
-# The service program (ADR 0934): its shell wrapper, which runs the
+# The service program (ADR 0936): its shell wrapper, which runs the
 # bundle's Python on the module beside it, and the module.
-# TODO: the program is written by another change; remove the test of the
-# file when it is in the tree.
-if [ -f "$PORT_DIR/server/open-webui-server" ]; then
-	"$PORT_PYTHON" -I -B -m unittest discover -s "$PORT_DIR/server" \
-		-p test_open_webui_server.py
-	mkdir -p "$PORT_BUNDLE/bin" "$PORT_BUNDLE/lib/open-webui-server" "$PORT_BUNDLE/man/man8"
-	install -m 0755 "$PORT_DIR/server/open-webui-server" "$PORT_BUNDLE/bin/open-webui-server"
-	install -m 0644 "$PORT_DIR/server/open_webui_server.py" \
-		"$PORT_BUNDLE/lib/open-webui-server/open_webui_server.py"
-	scdoc <"$PORT_DIR/open-webui-server.8.scd" >"$PORT_BUNDLE/man/man8/open-webui-server.8"
-else
-	echo "open-webui: no server/open-webui-server yet; the bundle has no service program" >&2
-fi
+"$PORT_PYTHON" -I -B -m unittest discover -s "$PORT_DIR/server" \
+	-p test_open_webui_server.py
+mkdir -p "$PORT_BUNDLE/bin" "$PORT_BUNDLE/lib/open-webui-server" "$PORT_BUNDLE/man/man8"
+install -m 0755 "$PORT_DIR/server/open-webui-server" "$PORT_BUNDLE/bin/open-webui-server"
+install -m 0644 "$PORT_DIR/server/open_webui_server.py" \
+	"$PORT_BUNDLE/lib/open-webui-server/open_webui_server.py"
+scdoc <"$PORT_DIR/open-webui-server.8.scd" >"$PORT_BUNDLE/man/man8/open-webui-server.8"

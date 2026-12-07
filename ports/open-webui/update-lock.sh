@@ -4,7 +4,7 @@
 
 # Makes package-lock.json again, from Open WebUI's package.json and its own
 # lock at the recipe's release, as patch 0001 leaves package.json, when the
-# port moves to a new release of Open WebUI (ADR 0933). It is the one step
+# port moves to a new release of Open WebUI (ADR 0935). It is the one step
 # of the port that needs the network, so a person runs it, with curl, tar
 # and npm, and the build then fetches what the lock pins. Each package is
 # on npm's registry, by the address and SHA-512 npm writes. Upstream's lock
