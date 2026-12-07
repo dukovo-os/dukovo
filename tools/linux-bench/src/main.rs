@@ -61,7 +61,9 @@
 //! loads). They time TCP and UDP over
 //! the loopback interface too, which process 1 brings up first, as a
 //! booting system does, and `git status` with the git given with
-//! `--git`, or at `/git` as process 1 (ADR 0294).
+//! `--git`, or at `/git` as process 1 (ADR 0294). As process 1 with
+//! `linux-bench.scaling` on the kernel command line, as the lab's kit
+//! has it, it then runs their open/close scaling benchmark too.
 //!
 //! As process 1 it also runs `/server-bench` (`userspace/posix/serverbench.c`,
 //! built for Linux, with the servers it runs under `/applications`) when
@@ -124,6 +126,13 @@ use sysapi::{fd, fs, random, terminal, volatile};
 /// lab appends `console=` to the end of a kit's command line, which after
 /// `--` would reach init.
 const CLOCK_WORD: &str = "linux-bench.clock=base";
+
+/// The kernel command line word that has process 1 also run the POSIX
+/// benchmarks' open/close scaling benchmark, after the rest of them: the
+/// rows of dukovo.org's "Using every core", which the lab's kit measures
+/// on its machines (ADR 1001). `ob bench`'s virtual machine leaves it
+/// out, as `ob bench --scaling` boots a machine of its own for them.
+const SCALING_WORD: &str = "linux-bench.scaling";
 
 /// Where Linux keeps the CPUs' frequency policies, one folder each.
 const CPUFREQ: &str = "/sys/devices/system/cpu/cpufreq";
@@ -216,9 +225,7 @@ fn main() {
         load_modules();
         report_cpu_frequency();
         report_idle();
-        if std::fs::read_to_string("/proc/cmdline")
-            .is_ok_and(|line| line.split_whitespace().any(|word| word == CLOCK_WORD))
-        {
+        if on_command_line(CLOCK_WORD) {
             hold_clock();
         }
     }
@@ -337,6 +344,9 @@ fn main() {
             disks.push(("--git", git.as_path()));
         }
         posix_bench(&program, &cpus, &disks, network);
+        if std::process::id() == 1 && on_command_line(SCALING_WORD) {
+            scaling_bench(&program, &cpus);
+        }
     }
 
     if std::process::id() == 1 {
@@ -1182,6 +1192,25 @@ fn posix_bench(program: &Path, cpus: &[usize], disks: &[(&str, &Path)], network:
         Ok(status) => eprintln!("linux-bench: {} failed: {status}", program.display()),
         Err(err) => eprintln!("linux-bench: cannot run {}: {err}", program.display()),
     }
+}
+
+/// Runs the POSIX benchmarks' open/close scaling benchmark on every CPU
+/// of `cpus`: 1, 4 and 8 workers, and a worker for each CPU when there
+/// are more than 8.
+fn scaling_bench(program: &Path, cpus: &[usize]) {
+    allow(cpus);
+    std::io::stdout().flush().ok();
+    match std::process::Command::new(program).arg("--scaling").status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => eprintln!("linux-bench: {} --scaling failed: {status}", program.display()),
+        Err(err) => eprintln!("linux-bench: cannot run {}: {err}", program.display()),
+    }
+}
+
+/// Whether the kernel's command line has `word`, as process 1 reads it.
+fn on_command_line(word: &str) -> bool {
+    std::fs::read_to_string("/proc/cmdline")
+        .is_ok_and(|line| line.split_whitespace().any(|given| given == word))
 }
 
 /// Runs the server benchmarks at [`SERVER_BENCH`] on every CPU of `cpus`,
