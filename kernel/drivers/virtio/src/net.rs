@@ -77,9 +77,12 @@ const CONTROL: u16 = 2;
 /// descriptors.
 const CONTROL_ENTRIES: u16 = 4;
 /// How many times the driver looks for a command's answer before it
-/// gives the card up as not answering, as [`Transport::reset`] bounds
-/// its wait.
-const CONTROL_LOOKS: u32 = 10_000_000;
+/// gives the card up as not answering. Each look reads the device's
+/// status too, as [`Transport::reset`] does for its million: a read of
+/// the device is a trip to the hypervisor, which takes about as long on
+/// any host, where a look at memory alone can take a few nanoseconds and
+/// end the wait before a device served by another thread has answered.
+const CONTROL_LOOKS: u32 = 1_000_000;
 /// Where in the control memory the answer goes: after the longest
 /// command.
 const CONTROL_ANSWER: usize = 2048;
@@ -134,8 +137,9 @@ pub struct Net {
 struct Control {
     queue: Queue,
     memory: Dma,
-    /// Whether the card did not answer a command: its buffers may still
-    /// be in use, so no more commands are sent.
+    /// Whether the card did not answer a command, or said it needs a
+    /// reset: its buffers may still be in use, so no more commands are
+    /// sent.
     broken: bool,
 }
 
@@ -350,9 +354,9 @@ impl Net {
     /// address and broadcast.
     ///
     /// With the control queue, [`Receive::Own`] and [`Receive::Extra`]
-    /// turn promiscuous mode off, all-multicast on and send the MAC table
-    /// with the extra addresses and no multicast addresses, so that the
-    /// card is [`Filtered::Exact`]; more than 64 addresses, and
+    /// send the MAC table with the extra addresses and no multicast
+    /// addresses, then turn all-multicast on and promiscuous mode off, so
+    /// that the card is [`Filtered::Exact`]; more than 64 addresses, and
     /// [`Receive::All`], turn promiscuous mode on, and the first answers
     /// [`Filtered::Promiscuous`].
     ///
@@ -366,23 +370,24 @@ impl Net {
     ///
     /// [`radix_nic::Error::Unsupported`] without the control queue;
     /// [`radix_nic::Error::Timeout`] if the card does not answer within
-    /// [`CONTROL_LOOKS`] looks, after which it takes no more commands;
-    /// [`radix_nic::Error::Device`] if it answers that a command failed.
+    /// [`CONTROL_LOOKS`] looks, and [`radix_nic::Error::Device`] if it
+    /// says it needs a reset meanwhile, after either of which it takes no
+    /// more commands; [`radix_nic::Error::Device`] if it answers that a
+    /// command failed.
     pub fn set_receive(&mut self, receive: Receive<'_>) -> Result<Filtered, radix_nic::Error> {
-        let Some(control) = &mut self.control else {
+        let Some(queue) = &mut self.control else {
             return Err(radix_nic::Error::Unsupported("receive filtering"));
         };
+        let transport = &self.transport;
         let extra: &[[u8; 6]] = if let Receive::Extra(macs) = receive { macs } else { &[] };
         if receive == Receive::All || extra.len() > MAC_TABLE_MAX {
-            control.send(&[control::CLASS_RX, control::RX_PROMISC, 1])?;
+            queue.send(transport, &[control::CLASS_RX, control::RX_PROMISC, 1])?;
             return Ok(if receive == Receive::All {
                 Filtered::Exact
             } else {
                 Filtered::Promiscuous
             });
         }
-        control.send(&[control::CLASS_RX, control::RX_PROMISC, 0])?;
-        control.send(&[control::CLASS_RX, control::RX_ALLMULTI, 1])?;
         // The unicast table, then the empty multicast table, each a count
         // and that many addresses (5.1.6.5.2).
         let mut table = [0u8; 2 + 4 + 6 * MAC_TABLE_MAX + 4];
@@ -391,7 +396,12 @@ impl Net {
         for (i, mac) in extra.iter().enumerate() {
             table[6 + 6 * i..12 + 6 * i].copy_from_slice(mac);
         }
-        control.send(&table[..6 + 6 * extra.len() + 4])?;
+        // Promiscuous mode goes off last: until the table and every group
+        // are taken, the card drops no frame of an address asked for, and
+        // a command that fails leaves it taking more frames, not fewer.
+        queue.send(transport, &table[..6 + 6 * extra.len() + 4])?;
+        queue.send(transport, &[control::CLASS_RX, control::RX_ALLMULTI, 1])?;
+        queue.send(transport, &[control::CLASS_RX, control::RX_PROMISC, 0])?;
         Ok(Filtered::Exact)
     }
 
@@ -402,9 +412,9 @@ impl Net {
 }
 
 impl Control {
-    /// Sends the command `bytes` (class, command and data) and waits for
-    /// the card's answer.
-    fn send(&mut self, bytes: &[u8]) -> Result<(), radix_nic::Error> {
+    /// Sends the command `bytes` (class, command and data) to the card
+    /// `transport` reaches and waits for its answer.
+    fn send(&mut self, transport: &Transport, bytes: &[u8]) -> Result<(), radix_nic::Error> {
         if self.broken {
             return Err(radix_nic::Error::Timeout("the control queue after no answer"));
         }
@@ -420,16 +430,23 @@ impl Control {
             return Err(radix_nic::Error::Device("the control queue is full"));
         }
         self.queue.notify();
-        let answered = (0..CONTROL_LOOKS).any(|_| self.queue.used().is_some());
-        if !answered {
-            self.broken = true;
-            return Err(radix_nic::Error::Timeout("a receive filter command"));
+        for _ in 0..CONTROL_LOOKS {
+            if self.queue.used().is_some() {
+                device_barrier();
+                if self.memory.read8(CONTROL_ANSWER) != control::OK {
+                    return Err(radix_nic::Error::Device("a receive filter command was refused"));
+                }
+                return Ok(());
+            }
+            if transport.status() & status::NEEDS_RESET != 0 {
+                break;
+            }
         }
-        device_barrier();
-        if self.memory.read8(CONTROL_ANSWER) != control::OK {
-            return Err(radix_nic::Error::Device("a receive filter command was refused"));
+        self.broken = true;
+        if transport.status() & status::NEEDS_RESET != 0 {
+            return Err(radix_nic::Error::Device("it needs a reset"));
         }
-        Ok(())
+        Err(radix_nic::Error::Timeout("a receive filter command"))
     }
 }
 
