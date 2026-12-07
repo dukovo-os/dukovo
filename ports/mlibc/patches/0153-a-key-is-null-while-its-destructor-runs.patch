@@ -1,0 +1,29 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+A thread's key is NULL while its destructor runs, as POSIX has it: when a
+thread exits, the value of each key it set is set to NULL and then the
+key's destructor is called with the old value, so that the destructor
+reads NULL for it, or sets it anew for another round. mlibc called the
+destructor first and cleared the value after, and abseil's thread
+identity, in gRPC's Python package among others, asserts that its key is
+NULL in its destructor and stopped the process at every thread's exit.
+
+diff --git a/options/internal/generic/threads.cpp b/options/internal/generic/threads.cpp
+index 97073298..e1a68fb1 100644
+--- a/options/internal/generic/threads.cpp
++++ b/options/internal/generic/threads.cpp
+@@ -344,9 +344,12 @@ __attribute__ ((__noreturn__)) void thread_exit(thread_exit_return ret_val) {
+ 				auto dtor = key_globals_[i].dtor;
+ 				key_mutex_.unlock();
+ 
++				// POSIX: the value is NULL before the destructor runs, which
++				// reads it again or sets it anew (abseil checks that it is
++				// NULL there).
+ 				if (dtor) {
+-					dtor(v);
+ 					(*self->localKeys)[i].value = nullptr;
++					dtor(v);
+ 				}
+ 			}
+ 		}

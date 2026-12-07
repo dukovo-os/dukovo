@@ -50,7 +50,11 @@
 //! ([`Console::owes_log`]): a port slower than the log, such as a BMC's
 //! Serial-over-LAN at 115200 baud on a server whose many CPUs log much at
 //! boot, would otherwise lose the end of the boot log, "Boot complete."
-//! among it, as `serial-console` opens it (ADRs 0908 and 0909).
+//! among it, as `serial-console` opens it (ADRs 0908 and 0909). Once the
+//! machine starts to shut down, the open ports get the log too
+//! ([`Console::log_to_open_ports`]), so that a serial console shows the
+//! shutdown, and the last lines before a reset wait until they have left
+//! each port, not only reached its FIFO (ADR 0932).
 //!
 //! The crate is a compartment with no `unsafe` code; its tests run it
 //! against simulated ports.
@@ -225,6 +229,9 @@ const STATUS_DATA_READY: u8 = 1 << 0;
 /// Line status: the transmitter's holding register, or with FIFOs on its
 /// FIFO, is empty.
 const STATUS_TX_EMPTY: u8 = 1 << 5;
+/// Line status: the shift register behind the FIFO is empty too, and the
+/// last byte has left the port.
+const STATUS_SENT_ALL: u8 = 1 << 6;
 /// What a port that no longer answers reads as.
 const GONE: u8 = 0xff;
 
@@ -383,6 +390,14 @@ impl<P: IoPorts> Uart<P> {
         status != GONE && status & STATUS_TX_EMPTY != 0
     }
 
+    /// Whether the last byte it was given has left the port: its FIFO and
+    /// its shift register are both empty. A reset of the machine empties
+    /// them unsent.
+    pub fn sent_all(&self) -> bool {
+        let status = self.read(reg::STATUS);
+        status != GONE && status & STATUS_SENT_ALL != 0
+    }
+
     /// Hands the transmitter as much of `bytes` as it takes now, without
     /// waiting: up to [`Uart::fifo`] once it is empty, else nothing.
     /// Returns how many it took.
@@ -466,13 +481,16 @@ struct Port<P> {
 
 impl<P: IoPorts> Port<P> {
     /// Hands the port what waits for it in `pending` before `limit`, a
-    /// FIFO's worth at a time, for as long as it takes it now. `moved` is
-    /// set if it took some.
+    /// FIFO's worth at a time, for as long as it takes it now; if
+    /// `at_once`, it has sent all only once the last byte has left the
+    /// port too ([`Uart::sent_all`]), as the machine may be reset next.
+    /// `moved` is set if it took some.
     fn send(
         &mut self,
         pending: &mut impl Pending,
         limit: u64,
         now_ns: u64,
+        at_once: bool,
         moved: &mut bool,
     ) -> Sent {
         if self.stalled {
@@ -490,26 +508,35 @@ impl<P: IoPorts> Port<P> {
             self.next = from;
             let len = len.min(usize::try_from(limit.saturating_sub(from)).unwrap_or(usize::MAX));
             if len == 0 {
+                if at_once && !self.uart.sent_all() {
+                    return self.busy(now_ns);
+                }
                 self.busy_since = None;
                 return Sent::All;
             }
             let taken = self.uart.transmit(&chunk[..len]);
             if taken == 0 {
-                let since = *self.busy_since.get_or_insert(now_ns);
-                if now_ns.saturating_sub(since) < STALL_NS {
-                    return Sent::Busy;
-                }
-                self.stalled = true;
-                self.busy_since = None;
-                // What it owed a program that has it open is dropped, so
-                // that the program's output never waits on it again.
-                self.until = self.until.min(self.next);
-                return Sent::Stalled;
+                return self.busy(now_ns);
             }
             self.busy_since = None;
             self.next = from + taken as u64;
             *moved = true;
         }
+    }
+
+    /// The port takes nothing now, at `now_ns`: it is waited for, or
+    /// stalled once it has been busy for [`STALL_NS`].
+    fn busy(&mut self, now_ns: u64) -> Sent {
+        let since = *self.busy_since.get_or_insert(now_ns);
+        if now_ns.saturating_sub(since) < STALL_NS {
+            return Sent::Busy;
+        }
+        self.stalled = true;
+        self.busy_since = None;
+        // What it owed a program that has it open is dropped, so that the
+        // program's output never waits on it again.
+        self.until = self.until.min(self.next);
+        Sent::Stalled
     }
 }
 
@@ -549,6 +576,9 @@ struct Round {
 #[derive(Debug)]
 pub struct Console<P, const N: usize> {
     ports: [Option<Port<P>>; N],
+    /// Whether the log ports a program has open get the log too, as they
+    /// do from the start of a shutdown ([`Console::log_to_open_ports`]).
+    open_too: bool,
 }
 
 impl<P, const N: usize> Default for Console<P, N> {
@@ -560,7 +590,7 @@ impl<P, const N: usize> Default for Console<P, N> {
 impl<P, const N: usize> Console<P, N> {
     /// A console with no port.
     pub const fn new() -> Self {
-        Console { ports: [const { None }; N] }
+        Console { ports: [const { None }; N], open_too: false }
     }
 
     /// How many ports it has.
@@ -612,10 +642,35 @@ impl<P, const N: usize> Console<P, N> {
 
     /// Moves the log ports that a program has open on to `position`, so
     /// that [`Console::send_now`] gives them only what is written from
-    /// there: `kdb`'s words, not the log they were spared.
+    /// there: `kdb`'s words, not the log they were spared. Once they get
+    /// the log too ([`Console::log_to_open_ports`]), they keep their
+    /// place in it.
     pub fn skip_open_to(&mut self, position: u64) {
+        if self.open_too {
+            return;
+        }
         for port in self.ports.iter_mut().flatten().filter(|port| port.open) {
             port.next = port.next.max(position);
+        }
+    }
+
+    /// Sends the log from now on to the log ports a program has open too,
+    /// as to the others, for good: the machine is shutting down, and a
+    /// serial console shows the shutdown to its end, as Linux's do. An
+    /// open port takes the log up from the end of `pending`, skipping what
+    /// it was spared while open, once it has sent the log it owed from
+    /// before the opening; one that still owes some goes on from there.
+    /// A second call changes nothing.
+    pub fn log_to_open_ports(&mut self, pending: &mut impl Pending) {
+        if self.open_too {
+            return;
+        }
+        self.open_too = true;
+        let end = pending.end();
+        for port in self.ports.iter_mut().flatten() {
+            if port.open && port.next >= port.until {
+                port.next = end;
+            }
         }
     }
 
@@ -629,15 +684,18 @@ impl<P: IoPorts, const N: usize> Console<P, N> {
     /// last time. An open port gets no log written after it opened, but
     /// still all that was written before and it had not sent yet, as far
     /// as `pending` holds it; a closed one takes the log again from the
-    /// newest byte in `pending`, not the backlog.
+    /// newest byte in `pending`, not the backlog. Once open ports get the
+    /// log too ([`Console::log_to_open_ports`]), a port that closes keeps
+    /// its place, as it is sent the log already.
     pub fn set_open(&mut self, index: usize, open: bool, pending: &mut impl Pending) {
+        let open_too = self.open_too;
         let Some(port) = self.ports.get_mut(index).and_then(Option::as_mut) else { return };
         if open && !port.open {
             // A stalled port owes the program nothing.
             port.until = if port.stalled { port.next } else { pending.end() };
         }
         port.open = open;
-        if !open {
+        if !open && !open_too {
             port.next = pending.end();
             port.stalled = false;
             port.busy_since = None;
@@ -646,16 +704,19 @@ impl<P: IoPorts, const N: usize> Console<P, N> {
 
     /// Sends each log port that no program has open what waits for it in
     /// `pending`, and each one a program has open what was written before
-    /// it opened, as much as it takes now, and returns: for a thread that
-    /// comes back. True if none still has some, but those stalled.
+    /// it opened, or all of it once open ports get the log too, as much
+    /// as it takes now, and returns: for a thread that comes back. True if
+    /// none still has some, but those stalled.
     pub fn send_some(&mut self, pending: &mut impl Pending, now_ns: u64) -> bool {
         !self.round(pending, now_ns, false).waiting
     }
 
     /// Sends every log port, open ones too, what waits for it in
-    /// `pending`, as the ports take it, until each has sent all or is
-    /// stalled, or the clock `now_ns` reaches `deadline_ns`: for `kdb` and
-    /// the panic path, which cannot wait for a thread. Should the clock
+    /// `pending`, as the ports take it, until each has sent all, its last
+    /// byte out of the port as Linux's 8250 console waits for it, or is
+    /// stalled, or the clock `now_ns` reaches `deadline_ns`: for `kdb`
+    /// and the panic path, which cannot wait for a thread, and for the
+    /// last lines before the machine is reset or halted. Should the clock
     /// not move, ports still busy after [`SPIN_LIMIT`] polls in a row in
     /// which none took a byte are stalled. True if all of it went.
     pub fn send_now(
@@ -704,14 +765,17 @@ impl<P: IoPorts, const N: usize> Console<P, N> {
     }
 
     /// Sends each log port what it takes now: all that waits for it if
-    /// no program has it open or `with_open`, else what was written before
-    /// it opened.
-    fn round(&mut self, pending: &mut impl Pending, now_ns: u64, with_open: bool) -> Round {
+    /// no program has it open, open ports get the log too, or `at_once`,
+    /// else what was written before it opened. `at_once` is
+    /// [`Console::send_now`]'s round, in which a port has sent all only
+    /// once its last byte has left it.
+    fn round(&mut self, pending: &mut impl Pending, now_ns: u64, at_once: bool) -> Round {
         let mut round = Round { waiting: false, moved: false };
+        let open_too = self.open_too;
         for port in self.ports.iter_mut().flatten() {
-            let limit = if port.open && !with_open { port.until } else { u64::MAX };
+            let limit = if port.open && !open_too && !at_once { port.until } else { u64::MAX };
             if port.log && port.next < limit {
-                let sent = port.send(pending, limit, now_ns, &mut round.moved);
+                let sent = port.send(pending, limit, now_ns, at_once, &mut round.moved);
                 round.waiting |= sent == Sent::Busy;
             }
         }

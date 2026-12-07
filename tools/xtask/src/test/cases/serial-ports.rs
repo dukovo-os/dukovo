@@ -8,13 +8,16 @@
 //! port is `/devices/ttyS4`, with the log from its first line.
 //! serial-console keeps root's shell on both, `/kernel/class/tty` says
 //! what each is, and the log stays off the PCI port while its shell has
-//! it open.
+//! it open, until the machine shuts down: from Spark's line that it
+//! powers the machine off to the kernel's last, the log goes out on the
+//! PCI port too, without what it was spared before (ADR 0932), and
+//! never on COM2.
 
 use super::super::*;
 
 pub const CASE: Case = Case {
     name: "serial-ports",
-    about: "COM2 and a PCI serial port as ttyS1 and ttyS4: console= sets a port's line from boot and gives it a shell, and serial-log= keeps the log off one",
+    about: "COM2 and a PCI serial port as ttyS1 and ttyS4: console= sets a port's line from boot and gives it a shell, and serial-log= keeps the log off one; a shutdown's log goes out on an open log port",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep console-sign-in=off console=ttyS1,57600 console=ttyS4 serial-log=ttyS0,ttyS4",
@@ -95,5 +98,21 @@ fn serial_ports(vm: &mut Vm, case: &Case) -> Result<(), String> {
     com2.send("poweroff\r")?;
     vm.expect("spark: asked to power off the machine")?;
     vm.expect("spark: every service has stopped")?;
-    vm.expect_exit(QEMU_EXIT_POWER_OFF)
+    // The shutdown goes out on the card's port, though its shell still
+    // has it open, to the kernel's last line before the machine is off.
+    for line in [
+        "spark: shutting down to power off: stopping",
+        "spark: every service has stopped",
+        "Power: powering off (ACPI S5",
+    ] {
+        card.expect(line)?;
+    }
+    vm.expect_exit(QEMU_EXIT_POWER_OFF)?;
+    if card.sent().contains("63 logged") {
+        return Err("ttyS4 was sent the log its shell was spared, at the shutdown".into());
+    }
+    if com2.sent().contains("shutting down") {
+        return Err("the shutdown's log went out on ttyS1, which serial-log= leaves out".into());
+    }
+    Ok(())
 }

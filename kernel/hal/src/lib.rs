@@ -838,9 +838,15 @@ pub trait Devices {
 
     /// The serial line's terminal was opened (`open`), or closed for the
     /// last time. While it is open the port takes typing by interrupt and
-    /// the kernel log stays off the line, which a program draws on; `kdb`
-    /// and a panic report still go out on it.
+    /// the kernel log stays off the line, which a program draws on, until
+    /// [`Devices::serial_line_log_always`]; `kdb` and a panic report still
+    /// go out on it.
     fn serial_line_open(open: bool);
+
+    /// Sends the kernel log on the serial line from now on even while its
+    /// terminal is open, for good: the machine is shutting down, and a
+    /// console there shows it to its end (ADR 0932).
+    fn serial_line_log_always();
 
     /// Hands the serial line as much of `bytes` as its transmitter takes
     /// now, without waiting. Returns how many it took.

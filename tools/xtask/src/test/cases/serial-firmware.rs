@@ -9,15 +9,19 @@
 //! serial-console keeps root's shell on it, which `stty` finds at 57600
 //! baud. `serial` lists the port as the firmware's, and says the system
 //! has no boot menu to change, as it did not start from a Dukovo root on a
-//! disk. The second boot adds `spcr=off`: COM2 runs at 115200 baud as any
-//! other port, the log does not call it the firmware's console, and
+//! disk. `reboot` typed in the shell restarts the machine, and the port
+//! the shell holds shows the shutdown as a BMC's console does (ADR 0932):
+//! Spark's line that it shuts down to restart, the services stopping, and
+//! the kernel's last line, which leaves the port before the reset. The
+//! second boot adds `spcr=off`: COM2 runs at 115200 baud as any other
+//! port, the log does not call it the firmware's console, and
 //! serial-console has no port to keep a console on.
 
 use super::super::*;
 
 pub const CASE: Case = Case {
     name: "serial-firmware",
-    about: "The ACPI table SPCR names COM2 at 57600 baud and there is no console= flag: the kernel runs it at that speed and calls it the firmware's console, serial-console keeps a shell on it, sysfs and serial say what it is; with spcr=off it is an ordinary port and no console",
+    about: "The ACPI table SPCR names COM2 at 57600 baud and there is no console= flag: the kernel runs it at that speed and calls it the firmware's console, serial-console keeps a shell on it, sysfs and serial say what it is, and a restart from that shell shows the shutdown on it; with spcr=off it is an ordinary port and no console",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep console-sign-in=off",
@@ -89,10 +93,19 @@ fn firmware(vm: &mut Vm, case: &Case) -> Result<(), String> {
     com2.send("cd ../ttyS0; echo \"on\"\"ly: $(ls | grep -c firm)\"\r")?;
     com2.expect("only: 0\r\n")?;
     com2.expect_prompt()?;
-    com2.send("poweroff\r")?;
-    vm.expect("spark: asked to power off the machine")?;
-    vm.expect("spark: every service has stopped")?;
-    vm.expect_exit(QEMU_EXIT_POWER_OFF)
+    // The shell holds the port, and the log goes out on it from the start
+    // of the shutdown to the kernel's last line, which leaves it before
+    // the reset ends QEMU under -no-reboot.
+    com2.send("reboot\r")?;
+    vm.expect("spark: asked to restart the machine")?;
+    for line in [
+        "spark: shutting down to restart: stopping",
+        "spark: every service has stopped",
+        "Power: restarting",
+    ] {
+        com2.expect(line)?;
+    }
+    vm.expect_exit(QEMU_EXIT_RESET)
 }
 
 /// The second boot, with `spcr=off`: COM2 is an ordinary port.
