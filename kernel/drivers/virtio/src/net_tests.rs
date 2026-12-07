@@ -413,10 +413,10 @@ fn own_sends_promiscuous_off_all_multicast_on_and_an_empty_table() {
     assert_eq!(
         commands(&card),
         [
-            std::vec![0, 0, 0],
-            std::vec![0, 1, 1],
             // The class, the command, no unicast addresses, no multicast.
             std::vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            std::vec![0, 1, 1],
+            std::vec![0, 0, 0],
         ]
     );
 }
@@ -427,12 +427,13 @@ fn extra_sends_the_unicast_addresses_and_an_empty_multicast_table() {
     let extra = [[2, 0, 0, 0, 0, 1], [2, 0, 0, 0, 0, 2]];
     assert_eq!(net.set_receive(Receive::Extra(&extra)), Ok(Filtered::Exact));
     let sent = commands(&card);
-    assert_eq!(&sent[..2], [std::vec![0, 0, 0], std::vec![0, 1, 1]]);
     let mut table = std::vec![1, 0, 2, 0, 0, 0];
     table.extend_from_slice(&extra[0]);
     table.extend_from_slice(&extra[1]);
     table.extend_from_slice(&[0; 4]);
-    assert_eq!(sent[2], table);
+    assert_eq!(sent[0], table);
+    // Promiscuous mode goes off once the table is in.
+    assert_eq!(&sent[1..], [std::vec![0, 1, 1], std::vec![0, 0, 0]]);
 }
 
 #[test]
@@ -448,7 +449,7 @@ fn more_addresses_than_the_table_holds_turn_promiscuous_on() {
     let full: Vec<[u8; 6]> = (0..64u8).map(|n| [2, 0, 0, 0, 0, n]).collect();
     assert_eq!(net.set_receive(Receive::Extra(&full)), Ok(Filtered::Exact));
     let sent = commands(&card);
-    assert_eq!(sent[2].len(), 6 + 6 * 64 + 4);
+    assert_eq!(sent[0].len(), 6 + 6 * 64 + 4);
     let mut more = full;
     more.push([2, 0, 0, 0, 0, 64]);
     assert_eq!(net.set_receive(Receive::Extra(&more)), Ok(Filtered::Promiscuous));
@@ -483,4 +484,19 @@ fn a_card_that_never_answers_is_given_up_on_without_a_reset() {
     net.send(&frame(2, 60)).unwrap();
     net.notify();
     assert_eq!(card.state.lock().unwrap().sent.len(), 1);
+}
+
+#[test]
+fn a_card_that_needs_a_reset_is_given_up_on_without_waiting_out_the_looks() {
+    let (card, mut net) = setup(FILTERING);
+    {
+        let mut state = card.state.lock().unwrap();
+        state.control_silent = true;
+        state.status |= status::NEEDS_RESET;
+    }
+    assert_eq!(net.set_receive(Receive::Own), Err(radix_nic::Error::Device("it needs a reset")));
+    assert_eq!(
+        net.set_receive(Receive::Own),
+        Err(radix_nic::Error::Timeout("the control queue after no answer"))
+    );
 }

@@ -423,19 +423,19 @@ impl Part {
     }
 }
 
-/// Where a packet of a space's socket to `to` goes through `place`, a
-/// place on a LAN segment (ADR 0944): on its port's stack, from its
-/// address of `to`'s version. One with no IPv4 address yet sends to a DHCP
-/// server's port alone, from 0.0.0.0, until its lease comes; none sends
-/// to a group.
-fn on_lan(place: &Where, to: Peer) -> Result<Egress, Status> {
+/// Where a packet of a space's socket bound to `port`, if it is bound,
+/// to `to` goes through `place`, a place on a LAN segment (ADR 0944): on
+/// its port's stack, from its address of `to`'s version. One with no IPv4
+/// address yet sends from a DHCP client's port to a DHCP server's alone,
+/// from 0.0.0.0, until its lease comes; none sends to a group.
+fn on_lan(place: &Where, port: Option<u16>, to: Peer) -> Result<Egress, Status> {
     let unreachable = status(Kernel::Unreachable);
     if to.0.is_multicast() || to.0.is_unspecified() {
         return Err(unreachable);
     }
     let from = match to.0 {
         IpAddress::Ipv4(_) if !place.has_v4() => {
-            if to.1 != space::DHCP_SERVER_PORT {
+            if port != Some(space::DHCP_CLIENT_PORT) || to.1 != space::DHCP_SERVER_PORT {
                 return Err(unreachable);
             }
             IpAddress::Ipv4(Ipv4Address::UNSPECIFIED)
@@ -826,10 +826,11 @@ impl State {
         let Some(space) = &self.space else {
             return Ok(own(InterfaceRef::Machine(self.route(to.0, scope)?), false));
         };
+        let port = self.local.map(|(_, port)| port);
         if self.options.device != 0
             && let Some(place) = space.lan_place(self.options.device)
         {
-            return on_lan(&place, to);
+            return on_lan(&place, port, to);
         }
         // A space has no multicast, and no broadcast but on a LAN place's
         // link.
@@ -891,7 +892,7 @@ impl State {
             // alone.
             Routed::Gateway(_, None) => Err(unreachable),
             Routed::Outside(place) => outside(net::route_scoped(to.0, scope), to, None, &place),
-            Routed::Lan(place) => on_lan(&place, to),
+            Routed::Lan(place) => on_lan(&place, port, to),
         }
     }
 

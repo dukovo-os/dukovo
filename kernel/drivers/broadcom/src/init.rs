@@ -507,25 +507,30 @@ fn write_mac(regs: &Mmio, low: usize, mac: [u8; 6]) {
     regs.write32(low + 4, u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]));
 }
 
-/// Changes which frames the MAC takes besides those for the card's own
-/// address. The extra addresses go in `MAC_ADDR2` to `MAC_ADDR4` in order
-/// and the rest of those are cleared; more addresses than the three
-/// registers, or every frame, turn promiscuous mode on.
-pub fn set_receive(regs: &Mmio, receive: Receive<'_>) -> Filtered {
+/// Changes which frames the MAC of `chip` takes besides those for the
+/// card's own address. The extra addresses go in `MAC_ADDR2` to
+/// `MAC_ADDR4` in order and the rest of those are cleared; more addresses
+/// than the registers, or every frame, turn promiscuous mode on. A board
+/// whose management firmware runs keeps `MAC_ADDR2` for it, as Linux's
+/// tg3 does (`TG3_UCAST_ADDR_IDX`): the firmware may take its own frames
+/// at an address there.
+pub fn set_receive(regs: &Mmio, chip: &Chip, receive: Receive<'_>) -> Filtered {
     let extra: &[[u8; 6]] = match receive {
         Receive::Own | Receive::All => &[],
         Receive::Extra(macs) => macs,
     };
-    for slot in 0..reg::MAC_EXTRA_ADDRS {
+    let first = usize::from(chip.asf);
+    let room = reg::MAC_EXTRA_ADDRS - first;
+    for slot in 0..room {
         let mac = extra.get(slot).copied().unwrap_or([0; 6]);
-        write_mac(regs, reg::MAC_ADDR2_LO + 8 * slot, mac);
+        write_mac(regs, reg::MAC_ADDR2_LO + 8 * (first + slot), mac);
     }
-    if receive == Receive::All || extra.len() > reg::MAC_EXTRA_ADDRS {
+    if receive == Receive::All || extra.len() > room {
         set(regs, reg::RX_MODE, reg::rx_mode::RX_PROMISC);
     } else {
         clear(regs, reg::RX_MODE, reg::rx_mode::RX_PROMISC);
     }
-    if extra.len() > reg::MAC_EXTRA_ADDRS { Filtered::Promiscuous } else { Filtered::Exact }
+    if extra.len() > room { Filtered::Promiscuous } else { Filtered::Exact }
 }
 
 /// Stops the chip as `bge_stop()` does: its interrupt masked, its

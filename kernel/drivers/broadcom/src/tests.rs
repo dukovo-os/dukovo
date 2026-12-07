@@ -123,6 +123,8 @@ struct Setup {
     register_mac: [u8; 6],
     serdes: bool,
     fibre: bool,
+    /// Whether the NVRAM says the board's management firmware runs.
+    asf: bool,
     /// What the read DMA's length registers say.
     rdma_lengths: u32,
     express: bool,
@@ -141,6 +143,7 @@ fn setup(device: u16, chipid: u32) -> Setup {
         register_mac: REGISTER_MAC,
         serdes: false,
         fibre: false,
+        asf: false,
         rdma_lengths: 0x05ee_05ee,
         express: true,
     }
@@ -257,9 +260,11 @@ impl Fake {
             sram.insert(sram::MAC_ADDR_HIGH_MB, high);
             sram.insert(sram::MAC_ADDR_LOW_MB, u32::from_be_bytes([c, d, e, f]));
         }
-        if setup.fibre {
+        if setup.fibre || setup.asf {
+            let media = if setup.fibre { sram::MEDIA_FIBER } else { 0 };
+            let asf = if setup.asf { sram::HWCFG_ASF } else { 0 };
             sram.insert(sram::DATA_SIG, sram::DATA_SIG_MAGIC);
-            sram.insert(sram::DATA_CFG, sram::MEDIA_FIBER);
+            sram.insert(sram::DATA_CFG, media | asf);
         }
         let mut phy = [0u16; 32];
         phy[usize::from(BMCR)] = 0x1140;
@@ -1573,5 +1578,25 @@ fn all_turns_promiscuous_mode_on_and_keeps_the_other_receive_bits() {
     assert_eq!(fake.reg32(reg::RX_MODE), rx | rx_mode::RX_PROMISC);
     assert_eq!(extra_addresses(&fake), [(0, 0); 3]);
     assert_eq!(card.set_receive(Receive::Own), Ok(Filtered::Exact));
+    assert_eq!(fake.reg32(reg::RX_MODE), rx);
+}
+
+#[test]
+fn a_board_with_management_firmware_keeps_the_first_extra_register_for_it() {
+    let mut asf = bcm5720();
+    asf.asf = true;
+    let (fake, mut card) = started(&asf, Interrupt::Msi);
+    // The firmware's own address, where tg3 finds it.
+    let firmware = (0x0200, 0x0000_00aa);
+    fake.set32(reg::MAC_ADDR2_LO, firmware.0);
+    fake.set32(reg::MAC_ADDR2_LO + 4, firmware.1);
+    let rx = fake.reg32(reg::RX_MODE);
+    assert_eq!(card.set_receive(Receive::Extra(&EXTRA[..2])), Ok(Filtered::Exact));
+    assert_eq!(extra_addresses(&fake), [firmware, (0x0200, 0x0000_0011), (0x0200, 0x0000_0022)]);
+    assert_eq!(fake.reg32(reg::RX_MODE), rx);
+    assert_eq!(card.set_receive(Receive::Extra(&EXTRA[..3])), Ok(Filtered::Promiscuous));
+    assert_eq!(fake.reg32(reg::RX_MODE), rx | rx_mode::RX_PROMISC);
+    assert_eq!(card.set_receive(Receive::Own), Ok(Filtered::Exact));
+    assert_eq!(extra_addresses(&fake), [firmware, (0, 0), (0, 0)]);
     assert_eq!(fake.reg32(reg::RX_MODE), rx);
 }
