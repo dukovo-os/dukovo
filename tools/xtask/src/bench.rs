@@ -2891,17 +2891,25 @@ mod tests {
         let mut image = vec![0u8; 0x1000];
         image[0x202..0x206].copy_from_slice(b"HdrS");
         image[0x20e..0x210].copy_from_slice(&0x0400u16.to_le_bytes());
-        image[0x600..0x612].copy_from_slice(b"7.0.0-1017-azure \0");
+        image[0x600..0x612].copy_from_slice(b"7.0.0-48-generic \0");
         let kernel = dir.join("vmlinuz");
         std::fs::write(&kernel, &image).unwrap();
         // The SCSI CD driver is built in, as in Ubuntu's kernels; Btrfs,
-        // the SD host's, the MMC block driver and AHCI are modules, which
-        // each need what loads first.
+        // NVMe, the SD host's, the MMC block driver and AHCI are modules,
+        // which each need what loads first. NVMe's lines are Ubuntu 26.04's.
         std::fs::write(dir.join("modules.builtin"), "kernel/drivers/scsi/sr_mod.ko\n").unwrap();
         std::fs::write(
             dir.join("modules.dep"),
             "kernel/crypto/xor.ko.zst:\n\
              kernel/fs/btrfs/btrfs.ko.zst: kernel/crypto/xor.ko.zst\n\
+             kernel/crypto/hkdf.ko.zst:\n\
+             kernel/drivers/nvme/common/nvme-auth.ko.zst: kernel/crypto/hkdf.ko.zst\n\
+             kernel/drivers/nvme/common/nvme-keyring.ko.zst:\n\
+             kernel/drivers/nvme/host/nvme-core.ko.zst: kernel/drivers/nvme/common/nvme-keyring.ko.zst \
+             kernel/drivers/nvme/common/nvme-auth.ko.zst kernel/crypto/hkdf.ko.zst\n\
+             kernel/drivers/nvme/host/nvme.ko.zst: kernel/drivers/nvme/host/nvme-core.ko.zst \
+             kernel/drivers/nvme/common/nvme-keyring.ko.zst kernel/drivers/nvme/common/nvme-auth.ko.zst \
+             kernel/crypto/hkdf.ko.zst\n\
              kernel/drivers/mmc/host/sdhci.ko.zst:\n\
              kernel/drivers/mmc/host/sdhci-pci.ko.zst: kernel/drivers/mmc/host/sdhci.ko.zst\n\
              kernel/drivers/misc/rpmb-core.ko.zst:\n\
@@ -2915,7 +2923,8 @@ mod tests {
         let all_built_in = {
             std::fs::write(
                 dir.join("modules.builtin"),
-                "kernel/fs/btrfs/btrfs.ko\nkernel/drivers/mmc/host/sdhci-pci.ko\n\
+                "kernel/fs/btrfs/btrfs.ko\nkernel/drivers/nvme/host/nvme.ko\n\
+                 kernel/drivers/mmc/host/sdhci-pci.ko\n\
                  kernel/drivers/mmc/core/mmc_block.ko\nkernel/drivers/ata/ahci.ko\n\
                  kernel/drivers/scsi/sr_mod.ko\n",
             )
@@ -2933,6 +2942,11 @@ mod tests {
             [
                 "kernel/crypto/xor.ko.zst",
                 "kernel/fs/btrfs/btrfs.ko.zst",
+                "kernel/drivers/nvme/common/nvme-keyring.ko.zst",
+                "kernel/crypto/hkdf.ko.zst",
+                "kernel/drivers/nvme/common/nvme-auth.ko.zst",
+                "kernel/drivers/nvme/host/nvme-core.ko.zst",
+                "kernel/drivers/nvme/host/nvme.ko.zst",
                 "kernel/drivers/mmc/host/sdhci.ko.zst",
                 "kernel/drivers/mmc/host/sdhci-pci.ko.zst",
                 "kernel/drivers/misc/rpmb-core.ko.zst",
