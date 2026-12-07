@@ -423,6 +423,37 @@ impl Part {
     }
 }
 
+/// Where a packet of a space's socket to `to` goes through `place`, a
+/// place on a LAN segment (ADR 0944): on its port's stack, from its
+/// address of `to`'s version. One with no IPv4 address yet sends to a DHCP
+/// server's port alone, from 0.0.0.0, until its lease comes; none sends
+/// to a group.
+fn on_lan(place: &Where, to: Peer) -> Result<Egress, Status> {
+    let unreachable = status(Kernel::Unreachable);
+    if to.0.is_multicast() || to.0.is_unspecified() {
+        return Err(unreachable);
+    }
+    let from = match to.0 {
+        IpAddress::Ipv4(_) if !place.has_v4() => {
+            if to.1 != space::DHCP_SERVER_PORT {
+                return Err(unreachable);
+            }
+            IpAddress::Ipv4(Ipv4Address::UNSPECIFIED)
+        }
+        IpAddress::Ipv6(_) if !place.has_v6() => return Err(unreachable),
+        _ => place.address_for(to.0),
+    };
+    Ok(Egress {
+        interface: InterfaceRef::Space(place.interface.clone()),
+        to,
+        outside: false,
+        gateway: None,
+        from: Some(from),
+        // Its port's stack counts its frames.
+        counters: None,
+    })
+}
+
 /// Whether `address` is where the gateway carries what is sent to it: the
 /// resolver's, or the machine's own.
 fn carried_from(address: IpAddress) -> bool {
@@ -778,7 +809,10 @@ impl State {
     /// carries it to the machine, or out through the machine's stacks from
     /// that place's address (ADRs 0638, 0943). The gateway's port 53 is on
     /// the segment when the segment has a name server (ADR 0643), and an
-    /// internal segment's gateway takes nothing else.
+    /// internal segment's gateway takes nothing else. A place on a LAN
+    /// segment sends on its network itself (ADR 0944), and a socket bound
+    /// to its link sends through it alone, to the network's broadcast
+    /// address too.
     fn way(&self, to: Peer, scope: u32) -> Result<Egress, Status> {
         let unreachable = status(Kernel::Unreachable);
         let own = |interface, outside| Egress {
@@ -792,7 +826,13 @@ impl State {
         let Some(space) = &self.space else {
             return Ok(own(InterfaceRef::Machine(self.route(to.0, scope)?), false));
         };
-        // A space has no multicast and no broadcast.
+        if self.options.device != 0
+            && let Some(place) = space.lan_place(self.options.device)
+        {
+            return on_lan(&place, to);
+        }
+        // A space has no multicast, and no broadcast but on a LAN place's
+        // link.
         if to.0.is_multicast() || to.0.is_broadcast() || to.0.is_unspecified() {
             return Err(unreachable);
         }
@@ -851,6 +891,7 @@ impl State {
             // alone.
             Routed::Gateway(_, None) => Err(unreachable),
             Routed::Outside(place) => outside(net::route_scoped(to.0, scope), to, None, &place),
+            Routed::Lan(place) => on_lan(&place, to),
         }
     }
 

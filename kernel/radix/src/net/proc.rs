@@ -52,7 +52,7 @@ pub fn dev(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
                     ..Counted::default()
                 }
             }
-            Link::Place(place) => place.counters.get(),
+            Link::Place(place) => place.counted(),
         };
         writeln!(
             text,
@@ -136,12 +136,13 @@ pub fn route(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
         let interface = match &link {
             Link::Stack(interface) if interface.is_loopback() => continue,
             Link::Stack(interface) => interface,
+            // A LAN place waiting for its DHCP lease has no IPv4 routes.
+            Link::Place(place) if !place.has_v4() => continue,
             Link::Place(place) => {
                 let v4 = place.prefixes.v4();
                 let network = (v4.network().address(), any, v4.netmask());
                 route4_line(text, name, network, ROUTE_UP, 0)?;
-                let gateway = place.prefixes.gateway_v4();
-                if place.default {
+                if let Some(gateway) = place.gateway_v4.filter(|_| place.default) {
                     let flags = ROUTE_UP | ROUTE_GATEWAY;
                     route4_line(text, name, (any, gateway, any), flags, place.metric)?;
                 }
@@ -225,6 +226,7 @@ pub fn if_inet6(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
         let interface = match &link {
             Link::Stack(interface) => interface,
             // A place's address is its own, given by its segment.
+            Link::Place(place) if !place.has_v6() => continue,
             Link::Place(place) => {
                 let ip = place.v6;
                 write_ipv6(text, ip)?;
@@ -295,12 +297,12 @@ pub fn ipv6_route(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result 
         let interface = match &link {
             Link::Stack(interface) if interface.is_loopback() => continue,
             Link::Stack(interface) => interface,
+            Link::Place(place) if !place.has_v6() => continue,
             Link::Place(place) => {
                 let network = place.prefixes.v6();
                 route_line(text, network.address(), network.prefix_len(), any, 256, RTF6_UP, name)?;
                 let flags = RTF6_UP | RTF6_GATEWAY;
-                if place.default {
-                    let gateway = place.prefixes.gateway_v6();
+                if let Some(gateway) = place.gateway_v6.filter(|_| place.default) {
                     route_line(text, any, 0, gateway, place.metric, flags, name)?;
                 }
                 let routes = space.map_or_default(|space| space.routes_of(place.index));
@@ -404,10 +406,12 @@ fn sockets(
     for link in space::listed(space) {
         let interface: &Interface = link.interface();
         let stack = interface.stack.lock();
-        // On a segment, those of the other members are theirs.
+        // On a segment, those of the other members are theirs; a LAN
+        // place's stack is the space's alone.
         let mine: Option<&Where> = link.place();
         let own = |socket: &Shown| match (mine, socket.local.0) {
             (None, _) => true,
+            (Some(place), _) if place.lan.is_some() => true,
             (Some(place), Some(address)) => {
                 address == IpAddress::Ipv4(place.v4) || address == IpAddress::Ipv6(place.v6)
             }

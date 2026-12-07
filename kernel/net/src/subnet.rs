@@ -98,6 +98,21 @@ pub struct PlaceRoutes<'a> {
     pub way_out: bool,
     /// Its static routes.
     pub routes: &'a [StaticRoute],
+    /// Whether it has an IPv4 address: a place on a LAN segment (ADR 0944)
+    /// may have none, and carries no IPv4 then.
+    pub has_v4: bool,
+    /// Whether it has an IPv6 address, likewise.
+    pub has_v6: bool,
+}
+
+impl PlaceRoutes<'_> {
+    /// Whether it carries packets to `to`: it has an address of its version.
+    fn carries(&self, to: IpAddress) -> bool {
+        match to {
+            IpAddress::Ipv4(_) => self.has_v4,
+            IpAddress::Ipv6(_) => self.has_v6,
+        }
+    }
 }
 
 /// The prefixes of a segment.
@@ -220,12 +235,14 @@ fn holds(prefixes: &Prefixes, to: IpAddress) -> (bool, bool) {
 ///    [`Route::Outside`].
 /// 4. Else [`Route::Unreachable`].
 ///
-/// A space on no segment has its loopback alone.
+/// A place with no address of `to`'s version is passed over. A space on
+/// no segment has its loopback alone.
 pub fn route(to: IpAddress, own: impl Fn(IpAddress) -> bool, places: &[PlaceRoutes]) -> Route {
     if loopback(to) || own(to) {
         return Route::Loopback;
     }
     let numbered = places.iter().take(usize::from(u8::MAX)).enumerate();
+    let numbered = numbered.filter(|(_, place)| place.carries(to));
     // The place whose prefix holds it: (prefix length, metric) least by
     // the longest prefix, then the lowest metric.
     let mut on: Option<((u8, u32), u8, bool)> = None;
@@ -284,6 +301,34 @@ pub fn through_gateway(route: &StaticRoute, prefixes: &Prefixes) -> bool {
     network && route.via == prefixes.gateway_for(route.to.address())
 }
 
+/// Whether `route` may go through a place on a LAN segment (ADR 0944)
+/// whose prefixes are `v4` and `v6`: its prefix has no host bits set, and
+/// its next hop is a host of the place's prefix of its version, any of the
+/// network's routers.
+pub fn via_host(route: &StaticRoute, v4: Ipv4Cidr, v6: Ipv6Cidr) -> bool {
+    match (route.to, route.via) {
+        (IpCidr::Ipv4(cidr), IpAddress::Ipv4(via)) => network_bits_v4(cidr) && host_v4(v4, via),
+        (IpCidr::Ipv6(cidr), IpAddress::Ipv6(via)) => network_bits_v6(cidr) && host_v6(v6, via),
+        _ => false,
+    }
+}
+
+/// Whether `address` is a host of `prefix`: inside it, and neither its
+/// network's address nor its broadcast address.
+pub fn host_v4(prefix: Ipv4Cidr, address: Ipv4Address) -> bool {
+    let network = u32::from(prefix.address());
+    let host_bits = 32 - u32::from(prefix.prefix_len());
+    let broadcast = network | u32::MAX.checked_shr(32 - host_bits).unwrap_or(0);
+    let at = u32::from(address);
+    prefix.contains_addr(&address) && at != network && at != broadcast
+}
+
+/// Whether `address` is a host of `prefix`: inside it, and not its
+/// subnet-router anycast address, the network's own.
+pub fn host_v6(prefix: Ipv6Cidr, address: Ipv6Address) -> bool {
+    prefix.contains_addr(&address) && u128::from(address) != u128::from(prefix.address())
+}
+
 /// Whether `cidr`'s address has no bit set past its prefix.
 fn network_bits_v4(cidr: Ipv4Cidr) -> bool {
     // Shifting a 32-bit number by 32 is none: a /32 has no host bits.
@@ -304,8 +349,11 @@ fn network_bits_v6(cidr: Ipv6Cidr) -> bool {
 /// gateway's address, a loopback address and the other hosts are not; a
 /// name server's own are the gateway's (ADR 0643), on the port
 /// [`on_segment`] allows it.
+///
+/// The unspecified address is no one's: a place on a LAN segment that has
+/// no address of a version (ADR 0944) holds it in that one's stead.
 pub fn own_on_segment(address: IpAddress, v4: Ipv4Address, v6: Ipv6Address) -> bool {
-    address == IpAddress::Ipv4(v4) || address == IpAddress::Ipv6(v6)
+    !address.is_unspecified() && (address == IpAddress::Ipv4(v4) || address == IpAddress::Ipv6(v6))
 }
 
 /// Whether a socket of a space on a segment, with its port `port`, is on
@@ -338,12 +386,27 @@ pub fn choose_v4(
     wanted: Option<Ipv4Address>,
     taken: impl Fn(Ipv4Address) -> bool,
 ) -> Result<Ipv4Address, Choice> {
+    let gateway = Ipv4Address::from(u32::from(prefix.address()).wrapping_add(1));
+    choose_v4_beside(prefix, Some(gateway), wanted, taken)
+}
+
+/// The IPv4 address a member takes in `prefix` on a network whose router
+/// is `gateway`, if it has one, which no member takes: `wanted` if it is a
+/// free host, else the first free host. A LAN segment's router (ADR 0944)
+/// is wherever the network has it.
+pub fn choose_v4_beside(
+    prefix: Ipv4Cidr,
+    gateway: Option<Ipv4Address>,
+    wanted: Option<Ipv4Address>,
+    taken: impl Fn(Ipv4Address) -> bool,
+) -> Result<Ipv4Address, Choice> {
     let network = u32::from(prefix.address());
     let host_bits = 32 - u32::from(prefix.prefix_len());
     // The network's address and the broadcast address are no hosts.
     let broadcast = network | (u32::MAX >> (32 - host_bits));
-    let (gateway, last) = (network.wrapping_add(1), broadcast.wrapping_sub(1));
-    let free = |at: u32| at != gateway && !taken(Ipv4Address::from(at));
+    let last = broadcast.wrapping_sub(1);
+    let gateway = gateway.map(u32::from);
+    let free = |at: u32| Some(at) != gateway && !taken(Ipv4Address::from(at));
     match wanted {
         Some(wanted) => {
             let at = u32::from(wanted);
@@ -352,7 +415,7 @@ pub fn choose_v4(
             }
             if free(at) { Ok(wanted) } else { Err(Choice::Occupied) }
         }
-        None => (gateway.wrapping_add(1)..=last)
+        None => (network.wrapping_add(1)..=last)
             .find(|&at| free(at))
             .map(Ipv4Address::from)
             .ok_or(Choice::NoRoom),
@@ -365,12 +428,24 @@ pub fn choose_v6(
     wanted: Option<Ipv6Address>,
     taken: impl Fn(Ipv6Address) -> bool,
 ) -> Result<Ipv6Address, Choice> {
+    let gateway = Ipv6Address::from(u128::from(prefix.address()).wrapping_add(1));
+    choose_v6_beside(prefix, Some(gateway), wanted, taken)
+}
+
+/// The IPv6 address a member takes in `prefix` beside `gateway`, as
+/// [`choose_v4_beside`] chooses.
+pub fn choose_v6_beside(
+    prefix: Ipv6Cidr,
+    gateway: Option<Ipv6Address>,
+    wanted: Option<Ipv6Address>,
+    taken: impl Fn(Ipv6Address) -> bool,
+) -> Result<Ipv6Address, Choice> {
     let network = u128::from(prefix.address());
     let host_bits = 128 - u32::from(prefix.prefix_len());
     // The subnet-router anycast address, the network's own, is no host.
     let last = network | (u128::MAX >> (128 - host_bits));
-    let gateway = network.wrapping_add(1);
-    let free = |at: u128| at != gateway && !taken(Ipv6Address::from(at));
+    let gateway = gateway.map(u128::from);
+    let free = |at: u128| Some(at) != gateway && !taken(Ipv6Address::from(at));
     match wanted {
         Some(wanted) => {
             let at = u128::from(wanted);
@@ -381,9 +456,10 @@ pub fn choose_v6(
         }
         None => {
             // Every host taken so far is a member's, at most MEMBERS_MAX of
-            // them: the search ends within that many steps of the gateway.
-            let mut at = gateway.wrapping_add(1);
-            for _ in 0..=MEMBERS_MAX {
+            // them, or the gateway's: the search ends within that many
+            // steps of the network's address.
+            let mut at = network.wrapping_add(1);
+            for _ in 0..=MEMBERS_MAX + 1 {
                 if at > last {
                     break;
                 }

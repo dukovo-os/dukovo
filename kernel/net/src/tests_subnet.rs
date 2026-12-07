@@ -12,7 +12,8 @@ use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
 
 use crate::subnet::{
     Choice, GatewayWay, MEMBERS_MAX, PlaceRoutes, Prefixes, RESOLVER, Route, StaticRoute, carried,
-    choose_v4, choose_v6, gateway_way, on_segment, own_on_segment, route, through_gateway,
+    choose_v4, choose_v4_beside, choose_v6, choose_v6_beside, gateway_way, host_v4, on_segment,
+    own_on_segment, route, through_gateway, via_host,
 };
 use crate::tests::{tcp_memory, udp_memory};
 use crate::{IpAddress, IpCidr, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
@@ -35,7 +36,15 @@ fn ip6(last: u16) -> IpAddress {
 
 /// A place on a segment of `prefixes` with a default route of `metric`.
 fn place(prefixes: &Prefixes, metric: u32) -> PlaceRoutes<'_> {
-    PlaceRoutes { prefixes, metric, default: true, way_out: true, routes: &[] }
+    PlaceRoutes {
+        prefixes,
+        metric,
+        default: true,
+        way_out: true,
+        routes: &[],
+        has_v4: true,
+        has_v6: true,
+    }
 }
 
 /// Space routes with the member's own addresses at 10.88.0.2 and
@@ -658,4 +667,65 @@ fn an_internal_segment_takes_port_53_for_its_name_server_and_nothing_else() {
     assert_eq!(gateway_way(53, true, || false), None);
     assert_eq!(gateway_way(80, true, || panic!("asked")), None);
     assert_eq!(gateway_way(0, true, || panic!("asked")), None);
+}
+
+/// On a LAN segment (ADR 0944) the router is wherever the network has it:
+/// a member takes the first free host, passing over the router alone.
+#[test]
+fn a_lan_member_takes_the_first_host_beside_the_router() {
+    let prefix = Ipv4Cidr::new(v4(192, 168, 77, 0), 24);
+    let router = Some(v4(192, 168, 77, 254));
+    assert_eq!(choose_v4_beside(prefix, router, None, |_| false), Ok(v4(192, 168, 77, 1)));
+    let router = Some(v4(192, 168, 77, 1));
+    assert_eq!(choose_v4_beside(prefix, router, None, |_| false), Ok(v4(192, 168, 77, 2)));
+    assert_eq!(choose_v4_beside(prefix, None, None, |_| false), Ok(v4(192, 168, 77, 1)));
+    let wanted = Some(v4(192, 168, 77, 1));
+    assert_eq!(choose_v4_beside(prefix, router, wanted, |_| false), Err(Choice::Occupied));
+    let wanted = Some(v4(192, 168, 77, 255));
+    assert_eq!(choose_v4_beside(prefix, router, wanted, |_| false), Err(Choice::Outside));
+    let prefix = Ipv6Cidr::new(v6(0), 64);
+    let router = Some(v6(1));
+    assert_eq!(choose_v6_beside(prefix, router, None, |a| a == v6(2)), Ok(v6(3)));
+    assert_eq!(choose_v6_beside(prefix, None, None, |_| false), Ok(v6(1)));
+}
+
+/// A static route through a LAN place goes through any host of its
+/// prefix, not the first host alone.
+#[test]
+fn a_lan_route_goes_through_any_host_of_the_prefix() {
+    let (on4, on6) = (Ipv4Cidr::new(v4(192, 168, 77, 0), 24), Ipv6Cidr::new(v6(0), 64));
+    let route = |to: IpCidr, via: IpAddress| StaticRoute { to, via, metric: 0 };
+    let far = IpCidr::Ipv4(Ipv4Cidr::new(v4(10, 9, 0, 0), 16));
+    assert!(via_host(&route(far, ip4(192, 168, 77, 250)), on4, on6));
+    assert!(!via_host(&route(far, ip4(192, 168, 78, 1)), on4, on6));
+    assert!(!via_host(&route(far, ip4(192, 168, 77, 255)), on4, on6));
+    assert!(!via_host(&route(far, ip4(192, 168, 77, 0)), on4, on6));
+    assert!(!via_host(&route(far, ip6(5)), on4, on6));
+    let host_bits = IpCidr::Ipv4(Ipv4Cidr::new(v4(10, 9, 0, 1), 16));
+    assert!(!via_host(&route(host_bits, ip4(192, 168, 77, 250)), on4, on6));
+    let far6 = IpCidr::Ipv6(Ipv6Cidr::new(Ipv6Address::new(0xfd01, 0, 0, 0, 0, 0, 0, 0), 48));
+    assert!(via_host(&route(far6, ip6(0x99)), on4, on6));
+    assert!(!via_host(&route(far6, ip6(0)), on4, on6));
+    assert!(host_v4(on4, v4(192, 168, 77, 1)));
+    assert!(!host_v4(Ipv4Cidr::new(v4(192, 168, 77, 0), 30), v4(192, 168, 77, 3)));
+}
+
+/// A place with no address of a version carries none of it: a LAN place
+/// waiting for its DHCP lease, or on a segment with no IPv6 prefix.
+#[test]
+fn a_place_without_an_address_of_a_version_carries_none_of_it() {
+    let (first, second) = (Prefixes::DEFAULT, second());
+    let waiting = PlaceRoutes { has_v4: false, ..place(&first, 100) };
+    let places = [waiting, place(&second, 101)];
+    // Out by the second place's default route, the first's being IPv6 alone.
+    assert_eq!(route(ip4(1, 1, 1, 1), |_| false, &places), Route::Outside(1));
+    // Inside the first's IPv4 prefix, yet it has no address there.
+    assert_eq!(route(ip4(10, 88, 0, 7), |_| false, &places), Route::Outside(1));
+    assert_eq!(route(ip6(7), |_| false, &places), Route::Segment(0));
+    let alone = [PlaceRoutes { has_v6: false, ..place(&first, 100) }];
+    assert_eq!(route(ip6(7), |_| false, &alone), Route::Unreachable);
+    assert_eq!(route(ip4(8, 8, 8, 8), |_| false, &alone), Route::Outside(0));
+    // The unspecified address is no place's own.
+    let none4 = Ipv4Address::UNSPECIFIED;
+    assert!(!own_on_segment(IpAddress::Ipv4(none4), none4, v6(2)));
 }

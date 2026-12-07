@@ -423,8 +423,9 @@ interface network_space = 0x003a version 3 {
     /// name server, no_room if the space has PLACES_MAX places or is the
     /// name server of 4 segments already, whose gateways' addresses its
     /// `lo` holds, and wrong_kind if `segment` is a space and not a
-    /// segment's capability. Needs the control right on both. (Since Phase
-    /// 18, ADR 0643.)
+    /// segment's capability or is a macvlan or ipvlan segment's, whose
+    /// network has name servers of its own. Needs the control right on
+    /// both. (Since Phase 18, ADR 0643.)
     method serve_names = 13 (segment: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, exists, occupied,
                 no_room];

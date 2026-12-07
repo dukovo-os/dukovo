@@ -3769,8 +3769,11 @@ fn network_to(
                 // What reaches nothing, an internal segment's gateway's
                 // ports but 53 among it, is refused by the socket's way, as
                 // unreachable.
+                // A LAN place is on its network itself (ADR 0944), past the
+                // machine and its firewall, as its segment's maker asked.
                 Routed::Loopback
                 | Routed::Segment(_)
+                | Routed::Lan(_)
                 | Routed::Gateway(_, None)
                 | Routed::Unreachable => return Ok(authority),
                 // The gateway carries it to the machine itself.

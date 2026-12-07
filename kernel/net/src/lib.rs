@@ -575,7 +575,8 @@ impl<L: Link> phy::TxToken for Sending<'_, L> {
                 let fits = len <= room;
                 let frame = &mut buffer[..len.min(room)];
                 let result = f(frame);
-                let diverted = fits && hooks.is_some_and(|hooks| (hooks.divert)(hooks.number, frame));
+                let diverted =
+                    fits && hooks.is_some_and(|hooks| (hooks.divert)(hooks.number, frame));
                 if diverted || (fits && link.send(frame)) {
                     counted.sent(len);
                     Tap::saw(tap, frame, link.medium(), true);
@@ -635,8 +636,7 @@ impl<L: Link> phy::Device for Phy<'_, L> {
             // A VLAN's, a bridge's or a LAN port's, or one the firewall
             // keeps out, goes no further. A tunnel's packets are for its
             // stack alone.
-            if medium == Medium::Ethernet && inward.is_none() && (hooks.sift)(hooks.number, frame)
-            {
+            if medium == Medium::Ethernet && inward.is_none() && (hooks.sift)(hooks.number, frame) {
                 continue;
             }
             let Some(packet) = filter::inbound(frame, medium) else { break len };
