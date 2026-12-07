@@ -864,7 +864,7 @@ mod running {
                     continue;
                 }
                 let local = SocketAddr::from((Ipv4Addr::UNSPECIFIED, DHCP_CLIENT));
-                match self.space.udp_on_link(&link.name, local) {
+                match self.space.udp_on_link(index, local) {
                     Ok(udp) => {
                         let wire = UdpWire(udp);
                         let client =
