@@ -3008,7 +3008,12 @@ _recipe.toml_
 	path, version, the SHA-256 of the proxy's zip of it, license, and
 	*all-versions = true* for one that takes the place of every version
 	of its path, ADR 0600), as the *go-modules* port, which patches them
-	for Radix, names them; for a program in Go, its *[go-licenses]*: the
+	for Radix, names them; files downloaded as they are and copied into
+	its source (*[[download]]*: name, version, an https:// *url* of the
+	file, its *sha256*, the *path* it goes to in the source, and
+	license), such as the wheels a web page installs in the browser from
+	its own server (ADR 0933), each a package of its own in the license
+	manifest; for a program in Go, its *[go-licenses]*: the
 	license of a module it links whose license files *ob* cannot read,
 	by the module's path, each with a comment above it that says where
 	the license is stated;
@@ -3103,7 +3108,10 @@ checked to be that commit; release archives from their *url* or, when
 that cannot be reached, from each of their *mirrors* in turn, the first
 copy whose SHA-256 is the one pinned; crates from crates.io, checked
 against their SHA-256; Go modules from proxy.golang.org, checked
-against theirs; the layers of an image from its registry, with the
+against theirs; the files of *[[download]]*, from their *url*, checked
+against their SHA-256 and kept in _target/ports/sources/downloads/_
+under it, so that a file already there with that name is used without
+the network; the layers of an image from its registry, with the
 anonymous token the registry gives for the repository, as the blobs of the
 digests pinned, each checked against its SHA-256 and size and kept as
 _layer-N.blob_ in the source's folder, which a build reads and unpacks
@@ -3140,14 +3148,21 @@ manifest does, and _licenses/_ with their texts and notices, after
 checking them against the ports' allow-list, MPL-2.0, PCRE2's license
 with its exception, the Boost license, those of PHP and what it
 bundles, the Unlicense, the GPL with the GCC Runtime Library Exception,
-which the runtime libraries of GCC are under, and the public domain
-notices of llama.cpp's hashes. For a program in Go, each module
+which the runtime libraries of GCC are under, the public domain
+notices of llama.cpp's hashes, and those of Open WebUI's page: its own
+license, CC-BY-4.0, the PSF's, CNRI's and the MIT-CMU licenses and the
+license of a Svelte package named LIL. For a program in Go, each module
 _modules.txt_ names is a component: one the *go-modules* port patched,
 with that recipe's license, and any other with the license its files
 state, which *ob* reads by phrase from its folder in the module cache;
 a text it cannot read, or one of a license the lists do not allow,
 fails the bundle unless *[go-licenses]* gives the module's license. Go's
 standard library and runtime, in every program, are a component too.
+Each *[[download]]* is a component, with the license the recipe gives,
+its URL and SHA-256, and, for a wheel or another zip, the license and
+notice files of its _.dist-info_ folder: all those in a _licenses_ or
+_license_files_ folder there, and those at its top whose names begin
+with LICENSE, COPYING and the like.
 For a port with *[npm]*, each package _npm-packages.json_ lists, and
 each of its *generators*, is a component, with the license its
 _package.json_ gives or *[npm-licenses]* states, and the license and
