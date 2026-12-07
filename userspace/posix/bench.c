@@ -1372,6 +1372,11 @@ extern char **environ;
 #define CT_NGINX_PORT "18090"
 #define CT_WAIT_SECONDS 60
 #define CT_ARGUMENTS 32
+// How long one command of a container row may run, in seconds: Hull's and
+// Podman's take seconds, and the longest, a client's 20,000 exchanges, a
+// few. One still running then is stuck; it is killed, so that its row
+// says why and the rows after it are measured all the same.
+#define CT_STEP_SECONDS 300
 
 // The files of the disk: busybox's image as an OCI layout, the program of
 // the TCP rows, the OCI archives of the images named in `images`, nginx's
@@ -1514,6 +1519,11 @@ static pid_t ct_spawn(char *const argv[], int output) {
 	return error ? -1 : pid;
 }
 
+// The last command started, its program's name and the arguments after
+// its folders, which the kernel log names if it is stuck, and its number.
+static char ct_command[160];
+static pid_t ct_command_pid = -1;
+
 // Starts the program `first`, then `prefix`'s `count` arguments and the
 // NULL-ended `arguments`, with its output in the file `into`, or on the
 // null device if that is NULL. Gives its number, or -1.
@@ -1521,9 +1531,15 @@ static pid_t ct_vstart(const char *into, const char *const *prefix, size_t count
 	const char *argv[CT_ARGUMENTS];
 	for(size_t i = 0; i < count; i++)
 		argv[i] = prefix[i];
+	size_t given = count;
 	for(const char *argument; (argument = va_arg(arguments, const char *)) && count < CT_ARGUMENTS - 1;)
 		argv[count++] = argument;
 	argv[count] = NULL;
+	const char *name = strrchr(argv[0], '/');
+	int at = snprintf(ct_command, sizeof(ct_command), "%s", name ? name + 1 : argv[0]);
+	for(size_t i = given; i < count && at >= 0 && (size_t)at < sizeof(ct_command); i++)
+		at += snprintf(ct_command + at, sizeof(ct_command) - (size_t)at, " %s", argv[i]);
+	ct_command_pid = -1;
 	int output = -1;
 	if(into) {
 		output = open(into, O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -1533,15 +1549,43 @@ static pid_t ct_vstart(const char *into, const char *const *prefix, size_t count
 	pid_t pid = ct_spawn((char *const *)argv, output);
 	if(output >= 0)
 		close(output);
+	ct_command_pid = pid;
 	return pid;
 }
 
-// Waits for `pid` and gives its exit status, or -1 if it did not exit.
+// The command `ct_wait` waits for, which the alarm kills once it has run
+// for CT_STEP_SECONDS, and whether it did.
+static volatile pid_t ct_waited;
+static volatile sig_atomic_t ct_overdue;
+
+static void ct_alarm(int signal) {
+	(void)signal;
+	ct_overdue = 1;
+	kill(ct_waited, SIGKILL);
+}
+
+// Waits for `pid` and gives its exit status, or -1 if it did not exit or
+// ran for CT_STEP_SECONDS, when it is killed and the kernel log says so.
+// The alarm kills it rather than ending the wait, so no alarm is lost
+// between a look at the time and the wait.
 static int ct_wait(pid_t pid) {
+	struct sigaction action = {.sa_handler = ct_alarm, .sa_flags = SA_RESTART};
+	sigemptyset(&action.sa_mask);
+	ct_waited = pid;
+	ct_overdue = 0;
+	if(sigaction(SIGALRM, &action, NULL) != 0)
+		fail("sigaction");
+	alarm(CT_STEP_SECONDS);
 	int status;
-	while(waitpid(pid, &status, 0) < 0)
-		if(errno != EINTR)
-			return -1;
+	pid_t done;
+	while((done = waitpid(pid, &status, 0)) < 0 && errno == EINTR)
+		;
+	alarm(0);
+	if(ct_overdue)
+		ct_log("posix-bench: %s ran for %d s, and was killed",
+		       pid == ct_command_pid ? ct_command : ct_format("process %d", (int)pid), CT_STEP_SECONDS);
+	if(done != pid || ct_overdue)
+		return -1;
 	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
