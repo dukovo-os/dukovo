@@ -482,8 +482,8 @@ run top-default podman top tops
 check top-default-columns '^USER +PID +PPID +%CPU +ELAPSED +TTY +TIME +COMMAND' "$out/top-default.out"
 check top-default-sleep 'sleep 600' "$out/top-default.out"
 run top-fields podman top tops pid ppid capeff seccomp
-check top-fields-header '^PID +PPID +CAPEFF +SECCOMP' "$out/top-fields.out"
-check top-fields-row '^1 +0 +[0-9a-f]{16} +filter' "$out/top-fields.out"
+check top-fields-header '^PID +PPID +EFFECTIVE CAPS +SECCOMP' "$out/top-fields.out"
+check top-fields-row '^1 +0 +([A-Z_]+,)*CHOWN(,[A-Z_]+)* +filter' "$out/top-fields.out"
 run top-alpine-start podman run -d --name topa $alpine sleep 600
 exits top-alpine-start 0
 run top-ef podman top topa -ef

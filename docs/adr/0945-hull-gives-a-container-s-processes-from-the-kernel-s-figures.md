@@ -55,16 +55,20 @@ number space.
 - **`podman top` reads the figures.** The Podman port's
   `container_top_radix.go`, when every descriptor is one of psgo's (`args`,
   `capamb`, `capbnd`, `capeff`, `capinh`, `capprm`, `comm`, `etime`,
-  `group`, `hgroup`, `hpid`, `huser`, `label`, `nice`, `pcpu`, `pgid`,
-  `pid`, `ppid`, `rgroup`, `ruser`, `rss`, `seccomp`, `state`, `stime`,
-  `time`, `tty`, `user`, `vsz`), runs `hull ps --format figures` and
-  formats each descriptor from the fields: user and group names come from
-  the container's `/etc/passwd` and `/etc/group`, read through its root as
-  psgo reads them, and the default descriptors are Podman's own, with
-  `pcpu` back (`user pid ppid pcpu etime tty time args`). `pcpu` is CPU
-  time over elapsed time, in percent, with one decimal; `label` is `-`, as
-  there are no SELinux labels. Anything that is not a descriptor is passed
-  to the image's own `ps`, as Podman does on Linux too.
+  `group`, `hgroup`, `hpid`, `huid`, `huser`, `label`, `nice`, `pcpu`,
+  `pgid`, `pid`, `ppid`, `rgroup`, `ruser`, `rss`, `seccomp`, `state`,
+  `stime`, `time`, `tty`, `uid`, `user`, `vsz`), runs `hull ps --format
+  figures` and formats each descriptor from the fields as psgo does: user
+  and group names come from the container's `/etc/passwd` and
+  `/etc/group`, read through its root as psgo reads them; a capability set
+  is its names, sorted and joined by commas, or `full` or `none`; and the
+  default descriptors are Podman's own, with `pcpu` back (`user pid ppid
+  pcpu etime tty time args`). `pcpu` is CPU time over elapsed time, in
+  percent, with three decimals; `label` is `?`, as psgo prints it where
+  there are no security labels. psgo's `groups` and `hgroups`, which need
+  the supplementary groups the figures do not hold, and anything that is
+  not a descriptor are passed to the image's own `ps`, as Podman does on
+  Linux with what is not psgo's.
 - No kernel change.
 
 ## Linux, and where Dukovo differs
@@ -84,15 +88,17 @@ ways:
   runs in the container's domain (ADR 0940); `ps` and `top` list the
   container's programs only, so their `time` columns do not add up to
   the total `hull events --stats` gives.
-- **`label` is always `-`.**
+- **`label` is always `?`**, and **`groups` and `hgroups` run the
+  image's `ps`.**
 - **`--format figures` is Dukovo's**, not runc's: a format for the Podman
   port, in a fixed order.
 
 ## Consequences
 
 - `podman top` works on any image and shows `%CPU`; `podman top ID pid
-  ppid capeff seccomp` prints the container's numbers, the effective set
-  in hex and `filter`; `podman top ID -ef` runs the image's `ps` still.
+  ppid capeff seccomp` prints the container's numbers, the names of the
+  effective set and `filter`; `podman top ID -ef` runs the image's `ps`
+  still.
 - The boot case `containers-podman` runs `podman top` on the distroless
   fixture image. Host tests cover `hull ps`'s formats from a figures
   fixture, and a Go test covers `container_top_radix.go`'s formatting.
