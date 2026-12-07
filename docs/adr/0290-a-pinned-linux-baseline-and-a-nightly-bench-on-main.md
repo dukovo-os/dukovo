@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0290. The Linux baseline is a pinned kernel, and main is benchmarked every night
 
-- Status: Accepted
+- Status: Accepted; the kernel pinned is Ubuntu 26.04 LTS's generic one since [1000](1000-the-linux-baseline-is-the-kernel-a-default-install-of-ubuntu-26-04-lts-boots.md)
 - Date: 2026-11-01
 
 ## Context

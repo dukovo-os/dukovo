@@ -1140,8 +1140,9 @@ static void git_status(const char *git, uint64_t rounds) {
 }
 
 // The open/close scaling benchmark (`ob bench --scaling`): 1, 4 and 8
-// workers, threads of this process or processes of their own, open and
-// close a file at once, each its own file in its own directory, so that
+// workers, and one worker for each CPU the process may run on when there
+// are more than 8, threads of this process or processes of their own, open
+// and close a file at once, each its own file in its own directory, so that
 // no file or directory is shared and what they share is the kernel's:
 // on Radix the capability store, on Linux the descriptor table (threads
 // only). Each worker is pinned to a CPU in turn. A row's time runs from
@@ -1150,7 +1151,11 @@ static void git_status(const char *git, uint64_t rounds) {
 // same as one worker's alone up to a worker a CPU if nothing is shared,
 // and twice that with two a CPU (ADR 0416). Which of two workers on a
 // CPU happens to start first and end last does not move it.
-#define SCALING_MOST 8
+//
+// SCALING_MOST bounds the worker count: it sizes the arrays below and
+// caps the run with a worker for each CPU. 256 workers use about 7 KiB of
+// stack in `scaling_run`, so nothing needs static storage.
+#define SCALING_MOST 256
 #define SCALING_ROUNDS 50000
 
 struct scaling {
@@ -1289,9 +1294,18 @@ static void scaling(void) {
 	shared->cpu_count = allowed_cpus(shared->cpus, SCALING_MOST);
 	if(shared->cpu_count == 0)
 		fail("finding a CPU");
+	// The worker counts to run: the fixed ones, and a worker for each
+	// CPU where there are more than 8, which shows what a machine with
+	// many cores does that 8 workers cannot.
+	int counts[4] = {1, 4, 8};
+	size_t count_total = 3;
+	if(shared->cpu_count > 8)
+		counts[count_total++] = shared->cpu_count;
+	// Only the directories the largest run uses are made.
+	int most = counts[count_total - 1];
 	mkdir("/tmp", 01777);
 	char path[64];
-	for(int i = 0; i < SCALING_MOST; i++) {
+	for(int i = 0; i < most; i++) {
 		snprintf(path, sizeof(path), "/tmp/posix-bench-scaling-%d", i);
 		if(mkdir(path, 0755) != 0 && errno != EEXIST)
 			fail(path);
@@ -1304,11 +1318,10 @@ static void scaling(void) {
 		close(fd);
 	}
 	printf("posix-bench: open/close scaling on %d CPUs\n", shared->cpu_count);
-	static const int counts[] = {1, 4, 8};
 	for(int threads = 1; threads >= 0; threads--)
-		for(size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c++)
+		for(size_t c = 0; c < count_total; c++)
 			scaling_run(shared, counts[c], threads);
-	for(int i = 0; i < SCALING_MOST; i++)
+	for(int i = 0; i < most; i++)
 		close(shared->dirs[i]);
 	munmap(shared, sizeof(*shared));
 }
