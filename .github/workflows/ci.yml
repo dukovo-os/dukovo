@@ -530,17 +530,23 @@ jobs:
 
   # The wheels ob builds from the recipes in wheels/ (ADR 0915): built and
   # checked against the platform's policy, for a pull request that changes
-  # what they are made from. The boot tests wait for this job, and the
-  # python-wheels test installs what it left in the cache it restores (the
-  # cache is named by the ports' key and by the files the wheels are built
-  # from), building only what that lacks.
+  # what they are made from. The ports of Python applications, whose
+  # packages come from the wheels (ADR 0932), are built here too, after
+  # them, and only here: the Ports job leaves them out, as building the
+  # wheels there would take it past its time (ADR 0934). The boot tests
+  # wait for this job, and the python-wheels test installs what it left in
+  # the cache it restores, as the tests of the applications install their
+  # bundles (the cache is named by the ports' key and by the files the
+  # wheels and the applications' bundles are made from), building only
+  # what that lacks.
   wheels:
     name: Wheels
     needs: [scope, ports]
     if: needs.scope.outputs.wheels == 'true' && needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # The ports' fallback (75 minutes, below) and the wheels' own build, of
-    # which gRPC's core and NumPy are the longest (about 30 minutes each).
+    # The ports' fallback (75 minutes, below), the wheels' own build, of
+    # which gRPC's core and NumPy are the longest (about 30 minutes each),
+    # and the Python applications' ports.
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -571,28 +577,56 @@ jobs:
 
       # The crates a package in Rust is built from are in target/wheels/cargo,
       # fetched once by `ob wheels` with each package's Cargo.lock (ADR 0915).
+      # Each Python application's port is kept with the wheels it holds: its
+      # stamp, its install list and its folder in out/ports, which holds
+      # what its bundle is packed from, and the bundle,
+      # out/bundles/ID-VERSION.dkv. The boot job restores the same paths;
+      # ports.rs's tests check that each port with a [python] is among them.
       - name: Restore the wheels
         uses: actions/cache@v4
         with:
           path: |
             out/wheels
             target/wheels/cargo
+            out/ports/open-webui.stamp
+            out/ports/open-webui.files
+            out/ports/open-webui
+            out/bundles/*webui*.dkv
           # A change to a recipe finds the wheels of the run before: each
           # wheel's stamp says whether it is still what its recipe and ports
-          # make, and `ob wheels` builds only the others.
+          # make, and `ob wheels` builds only the others; likewise each
+          # application's port, by its stamp and the wheels it holds.
           restore-keys: |
             wheels-${{ needs.ports.outputs.key }}-
             wheels-
-          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**', 'tools/xtask/src/repro.rs', 'tools/xtask/src/rustc_wrapper.rs') }}
+          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**', 'tools/xtask/src/repro.rs', 'tools/xtask/src/rustc_wrapper.rs', 'ports/open-webui/**', 'tools/xtask/src/python_packages.rs', 'tools/xtask/src/python_packages/**', 'tools/xtask/src/ports.rs', 'tools/xtask/src/npm.rs', 'tools/xtask/src/bundles.rs', 'tools/xtask/src/bundles/**', 'tools/xtask/src/licenses.rs', 'userspace/programs/dkv/**', 'userspace/programs/manifest/**') }}
+
+      # What the Python applications' ports fetch, which the Ports job,
+      # leaving them out, does not: their sources, the npm packages of a
+      # page, the files a recipe downloads and the wheels PyPI gives. Only
+      # this job builds them, so only it keeps these; npm/ and downloads/
+      # hold the other ports' as well, which the ports' cache brought.
+      - name: Cache the Python applications' sources
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/ports/sources/open-webui-*
+            target/ports/sources/npm
+            target/ports/sources/downloads
+            target/ports/sources/pypi
+          key: python-apps-sources-${{ hashFiles('ports/open-webui/**') }}
+          restore-keys: python-apps-sources-
 
       # No ./ob setup: its ./ob doctor asks for the boot tests' packages,
       # which this job does not install; it needs only the toolchain, as
       # the Ports workflow does.
 
-      - name: ./ob ports
+      # The ports as the Ports job builds them, should its cache not have
+      # restored: without the Python applications', which need the wheels.
+      - name: ./ob ports --no-python-apps
         if: steps.ports.outputs.cache-hit != 'true'
         timeout-minutes: 75
-        run: ./ob ports
+        run: ./ob ports --no-python-apps
 
       - name: ./ob wheels
         run: ./ob wheels
@@ -602,6 +636,13 @@ jobs:
           for wheel in out/wheels/*/*.whl; do
             ./ob wheels check "$wheel"
           done
+
+      # The Python applications' ports, on the wheels just built, each
+      # packed into its bundle; every other port is up to date, and each
+      # bundle is packed again with them.
+      - name: ./ob ports
+        timeout-minutes: 60
+        run: ./ob ports
 
       - name: Upload the wheels
         uses: actions/upload-artifact@v4
@@ -744,16 +785,22 @@ jobs:
 
       # The wheels the python-wheels test installs, which the wheels job
       # built for this run when it ran; the test fails, saying so, when it
-      # finds one missing or stale, and builds none. The paths are the wheels
-      # job's: a cache is found only by the key and the paths it was saved
-      # with.
+      # finds one missing or stale, and builds none. With them come the
+      # Python applications' ports and bundles, which no other job builds
+      # (ADR 0934): their tests install the bundles packed there. The paths
+      # are the wheels job's: a cache is found only by the key and the paths
+      # it was saved with.
       - name: Restore the wheels
         uses: actions/cache/restore@v4
         with:
           path: |
             out/wheels
             target/wheels/cargo
-          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**', 'tools/xtask/src/repro.rs', 'tools/xtask/src/rustc_wrapper.rs') }}
+            out/ports/open-webui.stamp
+            out/ports/open-webui.files
+            out/ports/open-webui
+            out/bundles/*webui*.dkv
+          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**', 'tools/xtask/src/repro.rs', 'tools/xtask/src/rustc_wrapper.rs', 'ports/open-webui/**', 'tools/xtask/src/python_packages.rs', 'tools/xtask/src/python_packages/**', 'tools/xtask/src/ports.rs', 'tools/xtask/src/npm.rs', 'tools/xtask/src/bundles.rs', 'tools/xtask/src/bundles/**', 'tools/xtask/src/licenses.rs', 'userspace/programs/dkv/**', 'userspace/programs/manifest/**') }}
 
       # A pull request's shard starts from main's newest build of the
       # kernel and programs (ADR 0928).
@@ -769,11 +816,12 @@ jobs:
       # 0920), and the tests pack the catalog's bundles only for a shard
       # that installs them. Should another cache restore instead, or
       # none, the ports build here, in as long as the Ports job's build
-      # takes, which must not count against the shard's timeout.
-      - name: ./ob ports
+      # takes, which must not count against the shard's timeout; without
+      # the Python applications', as there, which come with the wheels.
+      - name: ./ob ports --no-python-apps
         if: steps.ports.outputs.cache-hit != 'true'
         timeout-minutes: 75
-        run: ./ob ports
+        run: ./ob ports --no-python-apps
 
       # The system the tests boot, built before them so that the build,
       # some 13 minutes from nothing and about one from main's build,
@@ -1076,8 +1124,14 @@ jobs:
             # the ports whose static libraries python3 links), or the code and
             # the policy that build, check and write them: ob's wheels, its
             # ELF reader, its ports, its rustc wrapper and its CRC, and dkv's
-            # zip and base64.
-            echo "wheels=$(needs '^(wheels/|ports/(python|python3\.12|libffi|openssl|zlib|xz|zstd|bzip2|libedit|ncurses|sqlite|mlibc|llvm-runtimes|rust-std|rust-crates|maturin|libxml2|libxslt|libjpeg-turbo|freetype|libwebp|libyaml|abseil-cpp|re2|postgresql)/|tools/xtask/src/(wheels(\.rs|/)|elf/|ports\.rs|repro\.rs|rustc_wrapper\.rs|image\.rs)|userspace/programs/dkv/src/(zip|base64)\.rs)')"
+            # zip and base64. So are the ports of Python applications, which
+            # the job builds on them (ADR 0934), for a change to one of them,
+            # to the code that installs their packages or packs their
+            # bundles (ob's bundles, licenses and npm, dkv and the manifest),
+            # or to the boot test of one: the bundles exist only in a run
+            # whose wheels job built them, or in the cache of an earlier run
+            # whose key, which names all of this, is the same.
+            echo "wheels=$(needs '^(wheels/|ports/(python|python3\.12|libffi|openssl|zlib|xz|zstd|bzip2|libedit|ncurses|sqlite|mlibc|llvm-runtimes|rust-std|rust-crates|maturin|libxml2|libxslt|libjpeg-turbo|freetype|libwebp|libyaml|abseil-cpp|re2|postgresql|open-webui)/|tools/xtask/src/(wheels(\.rs|/)|python_packages(\.rs|/)|bundles(\.rs|/)|elf/|ports\.rs|npm\.rs|licenses\.rs|repro\.rs|rustc_wrapper\.rs|image\.rs|test/cases/open-webui\.rs)|userspace/programs/(dkv|manifest)/)')"
             # VirtualBox boots the cloud image: cloud-setup, the guest
             # agent, the image, and the drivers VirtualBox's machine uses.
             echo "virtualbox=$(needs '^(userspace/programs/systools/src/(cloud|guest_agent)|userspace/defaults/spark/services/(cloud-setup|guest-agent)\.toml|tools/xtask/src/image\.rs|tools/virtualbox/|kernel/drivers/(ahci|intel)/)')"

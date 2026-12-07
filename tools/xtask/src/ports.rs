@@ -2186,22 +2186,44 @@ pub fn fetch_source(ctx: &Ctx, recipe: &Recipe) -> Result<Option<PathBuf>> {
     })
 }
 
-/// Builds every port that changed, in order, and returns them all.
+/// Whether a build of the ports takes those with a `[python]`, the bundles
+/// of Python applications (ADR 0932). Their packages come from the wheels
+/// in `out/wheels`, which `./ob wheels` builds on the other ports, so such
+/// a port is built only after both (ADR 0934); no image and no other port
+/// needs one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PythonApps {
+    /// Built with the others, as `./ob ports` and `./ob catalog sign` build
+    /// them: one whose wheels are not built fails, saying to run `./ob
+    /// wheels` first.
+    Built,
+    /// Left out, with every port that needs one: nothing of theirs is
+    /// fetched, built, packed or removed. `./ob ports --no-python-apps`, and
+    /// every build of the ports that a command makes on its way to
+    /// something else, none of which builds the wheels.
+    LeftOut,
+}
+
+/// Builds every port that changed, in order, and returns them all but the
+/// Python applications' ([`PythonApps::LeftOut`]): what the commands that
+/// build on the ports need, `./ob build` first among them.
 pub fn build_all(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
-    build_ports(ctx, rebuild, false)
+    build_ports(ctx, rebuild, false, PythonApps::LeftOut)
 }
 
-/// Builds every port that changed, as [`build_all`] does, and packs the
-/// bundles of the ports the catalog carries into out/bundles (ADR 0370).
-pub fn build_and_pack(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
-    build_ports(ctx, rebuild, true)
+/// Builds every port that changed, as [`build_all`] does, the Python
+/// applications' too when `apps` says so, and packs the bundles of the
+/// ports the catalog carries into out/bundles (ADR 0370).
+pub fn build_and_pack(ctx: &Ctx, rebuild: &[String], apps: PythonApps) -> Result<Ports> {
+    build_ports(ctx, rebuild, true, apps)
 }
 
-fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
+fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool, apps: PythonApps) -> Result<Ports> {
     let toolchain = find_toolchain(ctx)?;
     toolchain.write(ctx)?;
     let recipes = recipes(ctx)?;
-    let again = with_dependents(&recipes, rebuild)?;
+    let left_out = left_out(&recipes, apps);
+    let again = rebuilt(&recipes, rebuild, &left_out)?;
     if !rebuild.is_empty() {
         let brought: Vec<&str> = again
             .iter()
@@ -2221,6 +2243,15 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
     uninstall_gone(ctx, &recipes, &mut lists)?;
     let mut ports = Vec::new();
     for (recipe, dir) in recipes {
+        if left_out.contains(&recipe.name) {
+            let why = if recipe.python.is_some() {
+                "as a Python application's"
+            } else {
+                "as it needs a Python application's port"
+            };
+            step(&format!("Port {} {} is left out, {why}", recipe.name, recipe.version));
+            continue;
+        }
         let source = fetch_source(ctx, &recipe)?;
         let mut extras = Vec::new();
         for extra in &recipe.extra {
@@ -2308,20 +2339,75 @@ fn stamps(
 }
 
 /// `./ob ports stamps`: each port's name and the stamp `./ob ports` would
-/// build it to, one port a line, without fetching or building anything.
-/// CI names its cache of the built ports by them (ADR 0920), so that a run
-/// whose stamps a cache already holds builds nothing.
+/// build it to, one port a line, without fetching or building anything;
+/// with [`PythonApps::LeftOut`], only the ports `./ob ports
+/// --no-python-apps` builds. CI names its cache of the built ports by them
+/// (ADR 0920), so that a run whose stamps a cache already holds builds
+/// nothing, and its Ports job leaves the Python applications out of both
+/// (ADR 0934).
 ///
 /// # Errors
 ///
 /// When the toolchain is missing or a port's files cannot be read.
-pub fn print_stamps(ctx: &Ctx) -> Result<()> {
+pub fn print_stamps(ctx: &Ctx, apps: PythonApps) -> Result<()> {
     let toolchain = find_toolchain(ctx)?;
     toolchain.write(ctx)?;
-    for (name, stamp) in stamps(ctx, &toolchain, &recipes(ctx)?)? {
+    for (name, stamp) in taken_stamps(ctx, &toolchain, &recipes(ctx)?, apps)? {
         println!("{name} {stamp:016x}");
     }
     Ok(())
+}
+
+/// The stamps of the ports of `recipes` that a build with `apps` takes, by
+/// name: those [`left_out`] does not name.
+fn taken_stamps(
+    ctx: &Ctx,
+    toolchain: &Toolchain,
+    recipes: &[(Recipe, PathBuf)],
+    apps: PythonApps,
+) -> Result<BTreeMap<String, u64>> {
+    let left_out = left_out(recipes, apps);
+    let mut stamps = stamps(ctx, toolchain, recipes)?;
+    stamps.retain(|name, _| !left_out.contains(name));
+    Ok(stamps)
+}
+
+/// The ports of `recipes`, in the order they build, that a build with
+/// `apps` leaves out: none, or each with a `[python]` and each that needs
+/// one of those, directly or through others.
+fn left_out(recipes: &[(Recipe, PathBuf)], apps: PythonApps) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if apps == PythonApps::Built {
+        return out;
+    }
+    for (recipe, _) in recipes {
+        if recipe.python.is_some() || recipe.depends.iter().any(|dep| out.contains(dep)) {
+            out.insert(recipe.name.clone());
+        }
+    }
+    out
+}
+
+/// What [`with_dependents`] gives for `rebuild`, less the ports a build
+/// leaves out ([`left_out`]), which `rebuild` must not name.
+///
+/// # Errors
+///
+/// If `rebuild` names something that is not a port, or one left out.
+fn rebuilt(
+    recipes: &[(Recipe, PathBuf)],
+    rebuild: &[String],
+    left_out: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    if let Some(name) = rebuild.iter().find(|name| left_out.contains(*name)) {
+        return Err(Error::new(format!(
+            "port {name} is left out with the Python applications' ports"
+        ))
+        .hint("build it with `./ob ports`, after `./ob wheels`"));
+    }
+    let mut again = with_dependents(recipes, rebuild)?;
+    again.retain(|name| !left_out.contains(name));
+    Ok(again)
 }
 
 /// The ports `rebuild` names and every port that needs one of them,
@@ -3821,6 +3907,164 @@ mod tests {
         assert_ne!(after["zlib"], before["zlib"], "zlib needs libc");
         assert_eq!(after["tzdata"], before["tzdata"], "tzdata needs nothing that changed");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn without_python_apps_their_ports_are_left_out_of_the_stamps_and_the_build() {
+        let root = scratch("python-apps");
+        let ctx = test_ctx(&root);
+        let toolchain = Toolchain::bare(root.join("out/toolchain"));
+        for dir in [toolchain.bin(), toolchain.dir.join("meson"), toolchain.autotools()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::create_dir_all(toolchain.cmake()).unwrap();
+        std::fs::create_dir_all(root.join("out/sysroot/system/include/radix")).unwrap();
+        let recipe = |name: &str, depends: &str, extra: &str| -> (Recipe, PathBuf) {
+            let text = format!(
+                "name = \"{name}\"\nversion = \"1\"\nsummary = \"{name}\"\nlicense = \"MIT\"\n\
+                 homepage = \"https://x\"\ndepends = [{depends}]\n[source]\n\
+                 git = \"https://x/{name}.git\"\n\
+                 commit = \"0123456789012345678901234567890123456789\"\n{extra}"
+            );
+            let dir = root.join("ports").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("recipe.toml"), &text).unwrap();
+            (toml::from_str(&text).unwrap(), dir)
+        };
+        let app = "[python]\nline = \"3.12\"\nlock = \"requirements.lock\"\n";
+        // In build order: the application after its Python, a plugin of it
+        // after the application, and a port that needs neither.
+        let recipes = [
+            recipe("libc", "", ""),
+            recipe("python3.12", "\"libc\"", ""),
+            recipe("webui", "\"python3.12\"", app),
+            recipe("webui-plugin", "\"webui\"", ""),
+            recipe("zlib", "\"libc\"", ""),
+        ];
+        assert!(left_out(&recipes, PythonApps::Built).is_empty());
+        let out = left_out(&recipes, PythonApps::LeftOut);
+        assert_eq!(out.iter().map(String::as_str).collect::<Vec<_>>(), ["webui", "webui-plugin"]);
+        let all = taken_stamps(&ctx, &toolchain, &recipes, PythonApps::Built).unwrap();
+        assert_eq!(all, stamps(&ctx, &toolchain, &recipes).unwrap());
+        let taken = taken_stamps(&ctx, &toolchain, &recipes, PythonApps::LeftOut).unwrap();
+        assert_eq!(taken.keys().collect::<Vec<_>>(), ["libc", "python3.12", "zlib"]);
+        // The ports both lists hold have the same stamps in each, so that the
+        // ports built without the applications are those a build with them
+        // finds up to date.
+        for (name, stamp) in &taken {
+            assert_eq!(all[name], *stamp, "{name}");
+        }
+        // What the build takes again: a change to the Python the
+        // application needs builds it again only when it is not left out,
+        // and the application cannot be asked for by name when it is.
+        let again = |rebuild: &str, apps| {
+            rebuilt(&recipes, &[rebuild.to_string()], &left_out(&recipes, apps))
+                .map(|again| again.into_iter().collect::<Vec<_>>())
+        };
+        assert_eq!(
+            again("python3.12", PythonApps::Built).unwrap(),
+            ["python3.12", "webui", "webui-plugin"]
+        );
+        assert_eq!(again("python3.12", PythonApps::LeftOut).unwrap(), ["python3.12"]);
+        assert_eq!(again("webui", PythonApps::Built).unwrap(), ["webui", "webui-plugin"]);
+        let err = again("webui", PythonApps::LeftOut).unwrap_err();
+        assert!(err.to_string().contains("port webui is left out"), "{err}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Whether `name` matches `pattern`, whose `*` stands for any run of
+    /// characters, as a path of actions/cache does within a folder.
+    fn glob_matches(pattern: &str, name: &str) -> bool {
+        match pattern.split_once('*') {
+            None => pattern == name,
+            Some((head, rest)) => name.strip_prefix(head).is_some_and(|tail| {
+                (0..=tail.len())
+                    .any(|at| tail.is_char_boundary(at) && glob_matches(rest, &tail[at..]))
+            }),
+        }
+    }
+
+    /// CI builds the ports of Python applications in ci.yml's wheels job
+    /// alone, after the wheels, and keeps each with them in that job's cache,
+    /// which the boot job restores with the same paths and key, as a cache
+    /// is found only by both (ADR 0934). A change to such a port runs the
+    /// job and names another cache. Every other job that builds the ports
+    /// builds no wheels, and leaves them out.
+    #[test]
+    fn ci_builds_the_python_applications_in_the_wheels_job_alone() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+        // The wheels job's step that restores and saves the cache, and the
+        // boot job's that restores it.
+        let steps: Vec<(Vec<&str>, &str)> = ci
+            .split("- name: Restore the wheels\n")
+            .skip(1)
+            .map(|step| {
+                let paths = step.split("path: |\n").nth(1).unwrap_or_default();
+                let paths = paths
+                    .lines()
+                    .map(str::trim)
+                    .take_while(|line| {
+                        !line.is_empty() && !line.starts_with('#') && !line.contains(':')
+                    })
+                    .collect();
+                let key = step.lines().map(str::trim).find(|line| line.starts_with("key: "));
+                (paths, key.unwrap_or_default())
+            })
+            .collect();
+        assert_eq!(steps.len(), 2, "ci.yml has a step to restore the wheels in two jobs");
+        assert_eq!(steps[0], steps[1], "the wheels job saves the cache the boot job restores");
+        let (paths, key) = &steps[0];
+        assert!(paths.contains(&"out/wheels"), "{paths:?}");
+        let scope = ci.lines().find(|line| line.contains("echo \"wheels=$(needs '")).unwrap();
+        let scoped = scope.split("ports/(").nth(1).unwrap().split(")/").next().unwrap();
+        let ctx = test_ctx(&root);
+        let recipes = recipes(&ctx).unwrap();
+        for (recipe, _) in recipes.iter().filter(|(recipe, _)| recipe.python.is_some()) {
+            let name = &recipe.name;
+            for path in [format!("out/ports/{name}.stamp"), format!("out/ports/{name}.files")] {
+                assert!(paths.contains(&path.as_str()), "the wheels' cache lacks {path}");
+            }
+            assert!(paths.contains(&format!("out/ports/{name}").as_str()), "{name}'s folder");
+            if let Some(bundle) = &recipe.bundle {
+                let file = format!("{}-{}.{}", bundle.id, recipe.version, dkv::EXTENSION);
+                assert!(
+                    paths.iter().any(|path| path
+                        .strip_prefix("out/bundles/")
+                        .is_some_and(|pattern| glob_matches(pattern, &file))),
+                    "the wheels' cache lacks out/bundles/{file}"
+                );
+            }
+            assert!(key.contains(&format!("'ports/{name}/**'")), "the key does not name {name}");
+            assert!(scoped.split('|').any(|port| port == name), "{name} does not run the job");
+        }
+        // Every `./ob ports` that builds, or prints the stamps, in a workflow
+        // or an action leaves the applications out, but the wheels job's.
+        let mut files = Vec::new();
+        for folder in [".github/workflows", ".github/actions"] {
+            list_files(&root.join(folder), &mut files).unwrap();
+        }
+        let mut building = Vec::new();
+        for file in files.iter().filter(|file| file.extension().is_some_and(|e| e == "yml")) {
+            let text = std::fs::read_to_string(file).unwrap();
+            for line in text.lines().map(str::trim) {
+                let line = line.strip_prefix("run: ").unwrap_or(line);
+                let Some(command) = line.strip_prefix("./ob ") else { continue };
+                let mut words = command.split_whitespace().skip_while(|w| w.starts_with("--"));
+                if words.next() != Some("ports") {
+                    continue;
+                }
+                let words: Vec<&str> = words.collect();
+                if matches!(words.first(), Some(&("outdated" | "audit"))) {
+                    continue;
+                }
+                if !words.contains(&"--no-python-apps") {
+                    building.push(format!("{}: {line}", file.display()));
+                }
+            }
+        }
+        assert_eq!(building.len(), 1, "{building:?}");
+        assert!(building[0].contains("ci.yml: ./ob ports"), "{building:?}");
     }
 
     #[test]
