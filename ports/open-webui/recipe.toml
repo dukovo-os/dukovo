@@ -115,6 +115,10 @@ itsdangerous = "BSD-3-Clause"
 # qrcode's License field says "BSD" and its classifiers add "Other/
 # Proprietary License"; its LICENSE is the text of the BSD-3-Clause license.
 qrcode = "BSD-3-Clause"
+# python-dateutil's License field says "Dual License" and its classifiers
+# name the BSD and Apache licenses; its LICENSE puts the contributions since
+# 2017-12-01 under Apache-2.0 and all of the code under BSD-3-Clause.
+python-dateutil = "Apache-2.0 AND BSD-3-Clause"
 
 # The fonts in Open WebUI's static/assets/fonts, which its source carries
 # without their notices: Inter 3.019 and Vazirmatn 33.003, as their name
