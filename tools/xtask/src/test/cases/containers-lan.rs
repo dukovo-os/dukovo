@@ -27,9 +27,11 @@
 //! l3s are refused with their reasons, and a network made by alice is
 //! refused when a container is put on it. A container that is made again
 //! with another MAC address is seen on the LAN with it, from its first frame.
-//! In a macvlan network with `--ipam-driver dhcp`, a container has an address
-//! from QEMU's DHCP server, 192.168.77.16 or above, reaches the router, and
-//! gives it back when it stops: the next container has the same one.
+//! In a macvlan network with `--ipam-driver dhcp` and no subnet, a container
+//! has an address from QEMU's DHCP server, one of 192.168.77.16 to .30,
+//! reaches the router, and gives it back when it stops: the hub's dump holds
+//! its DHCPRELEASE for the address its DHCPACK gave. QEMU's server takes no
+//! release, so a second container would not be given the same address.
 //!
 //! The script runs in phases, and between them the test reads the hub's
 //! dump. Every wait is bounded and every command runs under `timeout`. Each
@@ -77,7 +79,7 @@ const QEMU: &[&str] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-lan",
-    about: "A container has an address of its own on the LAN (ADR 0944), on QEMU's hub joining an e1000e and a user network: in a macvlan network two containers fetch the host's page through the router, reach each other, and the machine reaches them; a network of the mode private has containers that fetch the page and not each other; a given MAC address is the one the LAN sees; ipvlan l2 containers reach the router and each other and the LAN sees the card's MAC address for them, and one of l3 reaches the router through the machine; a container with an IPv6 address reaches the user network's fd77::2; the modes passthru and l3s are refused with their reasons and a network made by alice is refused with missing_rights; a container made again with another MAC address is seen with it; with --ipam-driver dhcp a container takes an address of QEMU's DHCP server, reaches the router and gives the address back when it stops",
+    about: "A container has an address of its own on the LAN (ADR 0944), on QEMU's hub joining an e1000e and a user network: in a macvlan network two containers fetch the host's page through the router, reach each other, and the machine reaches them; a network of the mode private has containers that fetch the page and not each other; a given MAC address is the one the LAN sees; ipvlan l2 containers reach the router and each other and the LAN sees the card's MAC address for them, and one of l3 reaches the router through the machine; a container with an IPv6 address reaches the user network's fd77::2; the modes passthru and l3s are refused with their reasons and a network made by alice is refused with missing_rights; a container made again with another MAC address is seen with it; with --ipam-driver dhcp a container takes an address of QEMU's DHCP server, reaches the router and sends a DHCPRELEASE for it when it stops",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -197,14 +199,14 @@ refusals)
 	refused l3s "the ipvlan mode l3s is not available"
 	run alice-load podman load -i "$disk/busybox.tar"
 	check alice-load "^Loaded image: $busybox\$" "$out/alice-load.out"
+	# Podman writes the network as netavark would; the kernel refuses its
+	# segment when the first container joins, as a segment on the
+	# machine's LAN needs the control right of the machine's network.
 	run alice-net podman network create -d macvlan -o parent=$card --subnet $subnet --gateway $gateway lanalice
-	if [ "$code" = 0 ]; then
-		run alice-run podman run --rm --network lanalice $busybox true
-		refused alice-run missing_rights
-		run alice-net-rm podman network rm lanalice
-	else
-		refused alice-net missing_rights
-	fi
+	exits alice-net 0
+	run alice-run podman run --rm --network lanalice $busybox true
+	refused alice-run "making the network lan[0-9a-f]{12}: missing_rights"
+	run alice-net-rm podman network rm lanalice
 	;;
 restart)
 	# 9. The container is made again with another MAC address, and the LAN
@@ -215,26 +217,22 @@ restart)
 	fetch a-again a "$page" "$page_text"
 	;;
 dhcp)
-	# 10. The address of a container comes from the LAN's DHCP server and
-	# goes back to it when the container stops.
-	lan landhcp -d macvlan --ipam-driver dhcp
-	for n in 1 2; do
-		run "dhcp$n-start" $rp run -d --name "dhcp$n" --network landhcp $busybox sh -c "mkdir -p /www && echo page-dhcp$n > /www/index.html && exec httpd -f -p 80 -h /www"
-		exits "dhcp$n-start" 0
-		waits "dhcp$n-address" 60 sh -c "$rp exec dhcp$n ip -o -4 addr show eth0 | awk '{ print \$4 }' | cut -d/ -f1 | grep -E '^192[.]168[.]77[.]'"
-		leased=$(sed -n 1p "$out/dhcp$n-address.out")
-		matches "dhcp$n-lease" '^192\.168\.77\.(1[5-9]|[2-9][0-9])$' "$leased"
-		eval "lease$n=$leased"
-		fetch "dhcp$n-host" "dhcp$n" "$page" "$page_text"
-		if [ "$n" = 1 ]; then
-			run dhcp1-stop $rp stop -t 3 dhcp1
-			exits dhcp1-stop 0
-			run dhcp1-rm $rp rm dhcp1
-			exits dhcp1-rm 0
-		fi
-	done
-	equals dhcp-released "$lease1" "$lease2"
-	run clean-containers $rp rm -f -i a b c d e f g h i dhcp2
+	# 10. The address of a container comes from the LAN's DHCP server, which
+	# gives the machine 192.168.77.15 and the next of its 16 to each new
+	# MAC address, and the container gives it back when it stops: the test
+	# finds the DHCPRELEASE in the hub's dump, since QEMU's server takes
+	# no release and keeps each address for its MAC address. The network
+	# names no subnet: the lease gives the prefix and the router.
+	run net-landhcp $rp network create -d macvlan -o parent=$card --ipam-driver dhcp landhcp
+	exits net-landhcp 0
+	run dhcp-start $rp run -d --name dhcp1 --network landhcp $busybox sh -c "mkdir -p /www && echo page-dhcp1 > /www/index.html && exec httpd -f -p 80 -h /www"
+	exits dhcp-start 0
+	waits dhcp-address 60 sh -c "$rp exec dhcp1 ip -o -4 addr show eth0 | awk '{ print \$4 }' | cut -d/ -f1 | grep -E '^192[.]168[.]77[.]'"
+	matches dhcp-lease '^192\.168\.77\.(1[6-9]|2[0-9]|30)$' "$(sed -n 1p "$out/dhcp-address.out")"
+	fetch dhcp-host dhcp1 "$page" "$page_text"
+	run dhcp-stop $rp stop -t 3 dhcp1
+	exits dhcp-stop 0
+	run clean-containers $rp rm -f -i a b c d e f g h i dhcp1
 	run clean-networks $rp network rm -f lan lanp lanv lanl3 lan6 landhcp
 	;;
 esac
@@ -283,37 +281,132 @@ fn serve_page() -> Result<u16, String> {
     Ok(port)
 }
 
-/// The IPv4 addresses and MAC addresses of the frames in the hub's dump, in
-/// the order they were seen: the sender of an ARP message with the address it
-/// says, and the source of an IPv4 packet.
-fn senders(dump: &[u8]) -> Vec<(String, String)> {
-    let mac = |bytes: &[u8]| {
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(":")
-    };
-    let ip = |bytes: &[u8]| bytes.iter().map(u8::to_string).collect::<Vec<_>>().join(".");
-    let mut seen = Vec::new();
-    // A pcap file: a 24-byte header, then each frame after a 16-byte one
-    // whose third word is its length.
+/// The hub's dump, `<case>.pcap` in the test's folder, which QEMU writes as
+/// the frames pass.
+fn dump(vm: &Vm) -> Result<Vec<u8>, String> {
+    let path = vm.dir().join(format!("{}.pcap", CASE.name));
+    std::fs::read(&path).map_err(|err| format!("reading {}: {err}", path.display()))
+}
+
+/// The frames of a pcap file: a 24-byte header, then each frame after a
+/// 16-byte one whose third word is its length.
+fn frames(dump: &[u8]) -> Vec<&[u8]> {
+    let mut frames = Vec::new();
     let mut at = 24;
     while at + 16 <= dump.len() {
         let length =
             u32::from_le_bytes([dump[at + 8], dump[at + 9], dump[at + 10], dump[at + 11]]) as usize;
-        let frame = &dump[at + 16..(at + 16 + length).min(dump.len())];
+        frames.push(&dump[at + 16..(at + 16 + length).min(dump.len())]);
         at += 16 + length;
-        if frame.len() < 14 {
-            continue;
-        }
+    }
+    frames
+}
+
+/// `bytes` as a MAC address is written, `02:42:c0:a8:4d:34`.
+fn mac(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(":")
+}
+
+/// `bytes` as an IPv4 address is written.
+fn ipv4(bytes: &[u8]) -> String {
+    bytes.iter().map(u8::to_string).collect::<Vec<_>>().join(".")
+}
+
+/// The IPv4 addresses and MAC addresses of the frames in the hub's dump, in
+/// the order they were seen: the sender of an ARP message with the address it
+/// says, and the source of an IPv4 packet.
+fn senders(dump: &[u8]) -> Vec<(String, String)> {
+    let mut seen = Vec::new();
+    for frame in frames(dump).into_iter().filter(|frame| frame.len() >= 14) {
         match u16::from_be_bytes([frame[12], frame[13]]) {
             // ARP: the sender's hardware and protocol addresses, unless it
             // is a probe, whose sender address is 0.0.0.0.
             0x0806 if frame.len() >= 42 && frame[28..32] != [0, 0, 0, 0] => {
-                seen.push((mac(&frame[22..28]), ip(&frame[28..32])));
+                seen.push((mac(&frame[22..28]), ipv4(&frame[28..32])));
             }
-            0x0800 if frame.len() >= 34 => seen.push((mac(&frame[6..12]), ip(&frame[26..30]))),
+            0x0800 if frame.len() >= 34 => seen.push((mac(&frame[6..12]), ipv4(&frame[26..30]))),
             _ => {}
         }
     }
     seen
+}
+
+/// A DHCP message of the hub's dump (RFC 2131): its type (option 53), the
+/// client's hardware address, `ciaddr` and `yiaddr`.
+#[derive(Debug, PartialEq)]
+struct Dhcp {
+    kind: u8,
+    client: String,
+    ciaddr: String,
+    yiaddr: String,
+}
+
+/// DHCP's message types of the leases the test reads.
+const DHCPACK: u8 = 5;
+const DHCPRELEASE: u8 = 7;
+
+/// The DHCP messages of the hub's dump, in the order they were seen: the
+/// UDP datagrams to or from port 67 in IPv4 frames, whose BOOTP message has
+/// the magic cookie and a message type.
+fn dhcp_messages(dump: &[u8]) -> Vec<Dhcp> {
+    let mut messages = Vec::new();
+    for frame in frames(dump) {
+        if frame.len() < 34 || frame[12..14] != [0x08, 0x00] || frame[23] != 17 {
+            continue;
+        }
+        let udp = 14 + usize::from(frame[14] & 0x0f) * 4;
+        let Some(ports) = frame.get(udp..udp + 4) else { continue };
+        if ports[..2] != [0, 67] && ports[2..] != [0, 67] {
+            continue;
+        }
+        let Some(bootp) = frame.get(udp + 8..) else { continue };
+        if bootp.len() < 240 || bootp[236..240] != [99, 130, 83, 99] {
+            continue;
+        }
+        let mut at = 240;
+        let mut kind = None;
+        while at < bootp.len() && bootp[at] != 255 {
+            if bootp[at] == 0 {
+                at += 1;
+                continue;
+            }
+            let Some(&length) = bootp.get(at + 1) else { break };
+            if bootp[at] == 53 && length == 1 {
+                kind = bootp.get(at + 2).copied();
+            }
+            at += 2 + usize::from(length);
+        }
+        if let Some(kind) = kind {
+            messages.push(Dhcp {
+                kind,
+                client: mac(&bootp[28..34]),
+                ciaddr: ipv4(&bootp[12..16]),
+                yiaddr: ipv4(&bootp[16..20]),
+            });
+        }
+    }
+    messages
+}
+
+/// The first lease the LAN's server gave a container, the client's MAC
+/// address and the address, was given back: the dump holds a DHCPRELEASE
+/// from that client for that address.
+fn the_lease_was_given_back(dump: &[u8]) -> Result<(), String> {
+    let messages = dhcp_messages(dump);
+    let Some(lease) = messages.iter().find(|m| m.kind == DHCPACK && m.client != CARD_MAC) else {
+        return Err("the hub's dump has no DHCPACK for a container".into());
+    };
+    let released = messages.iter().any(|m| {
+        m.kind == DHCPRELEASE && m.client == lease.client && m.ciaddr == lease.yiaddr
+    });
+    if released {
+        Ok(())
+    } else {
+        Err(format!(
+            "no DHCPRELEASE from {} for {}, which the server gave it",
+            lease.client, lease.yiaddr
+        ))
+    }
 }
 
 /// The MAC addresses the LAN saw for `address`, each once, in the order
@@ -331,10 +424,7 @@ fn macs_of(seen: &[(String, String)], address: &str) -> Vec<String> {
 /// What the LAN saw for each of `wanted`, an address and the one MAC address
 /// it was seen with, as the hub's dump says.
 fn the_lan_saw(vm: &Vm, wanted: &[(&str, &str)]) -> Result<(), String> {
-    let path = vm.dir().join(format!("{}.pcap", CASE.name));
-    let dump =
-        std::fs::read(&path).map_err(|err| format!("reading {}: {err}", path.display()))?;
-    let seen = senders(&dump);
+    let seen = senders(&dump(vm)?);
     let mut wrong = Vec::new();
     for (address, mac) in wanted {
         let macs = macs_of(&seen, address);
@@ -354,10 +444,7 @@ fn is_made_up(mac: &str) -> bool {
 /// The container `a` has a MAC address of its own: not the card's, and made
 /// up as the kernel makes one.
 fn a_has_a_mac_of_its_own(vm: &Vm) -> Result<(), String> {
-    let path = vm.dir().join(format!("{}.pcap", CASE.name));
-    let dump =
-        std::fs::read(&path).map_err(|err| format!("reading {}: {err}", path.display()))?;
-    let macs = macs_of(&senders(&dump), "192.168.77.50");
+    let macs = macs_of(&senders(&dump(vm)?), "192.168.77.50");
     match macs.as_slice() {
         [one] if one != CARD_MAC && is_made_up(one) => Ok(()),
         other => Err(format!("192.168.77.50 was seen with {other:?}, one made-up MAC was wanted")),
@@ -402,6 +489,7 @@ fn containers_lan(vm: &mut Vm, case: &Case) -> Result<(), String> {
     failed.extend(the_lan_saw(vm, &[("192.168.77.52", STATIC_MAC)]).err());
     failed.extend(last_mac_of_a_is_new(vm).err());
     failed.extend(phase(vm, port, "dhcp")?);
+    failed.extend(dump(vm).and_then(|dump| the_lease_was_given_back(&dump)).err());
     if !failed.is_empty() {
         return Err(format!("containers-lan: not every step passed: {}", failed.join(" | ")));
     }
@@ -411,10 +499,7 @@ fn containers_lan(vm: &mut Vm, case: &Case) -> Result<(), String> {
 /// After the container is made again, the last MAC address the LAN saw for
 /// its address is the new one: its first frames, the gratuitous ARP, say it.
 fn last_mac_of_a_is_new(vm: &Vm) -> Result<(), String> {
-    let path = vm.dir().join(format!("{}.pcap", CASE.name));
-    let dump =
-        std::fs::read(&path).map_err(|err| format!("reading {}: {err}", path.display()))?;
-    let seen = senders(&dump);
+    let seen = senders(&dump(vm)?);
     match seen.iter().rev().find(|(_, ip)| ip == "192.168.77.50") {
         Some((mac, _)) if mac == NEW_MAC => Ok(()),
         other => Err(format!("the last MAC address seen for 192.168.77.50 is {other:?}, not {NEW_MAC}")),
@@ -488,6 +573,59 @@ mod tests {
         assert_eq!(seen.last().unwrap().0, NEW_MAC);
     }
 
+    /// A DHCP message of `kind` between `client`, at `ciaddr`, and the
+    /// server, which gives `yiaddr`, in a frame from `from`: IPv4 and UDP
+    /// with a header of `options` words, then BOOTP with its magic cookie, a
+    /// pad and option 53.
+    fn dhcp(from: [u8; 6], client: [u8; 6], kind: u8, ciaddr: [u8; 4], yiaddr: [u8; 4], options: u8) -> Vec<u8> {
+        let mut body = vec![0x45 + options, 0, 0, 0, 0, 0, 0, 0, 64, 17, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255];
+        body.extend(vec![0u8; usize::from(options) * 4]);
+        body.extend([0, 68, 0, 67, 0, 0, 0, 0]);
+        let mut bootp = vec![0u8; 240];
+        bootp[0] = 1;
+        bootp[12..16].copy_from_slice(&ciaddr);
+        bootp[16..20].copy_from_slice(&yiaddr);
+        bootp[28..34].copy_from_slice(&client);
+        bootp[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        bootp.extend([0, 53, 1, kind, 255]);
+        body.extend(bootp);
+        frame(from, 0x0800, &body)
+    }
+
+    #[test]
+    fn the_dump_says_whether_the_first_lease_of_a_container_was_given_back() {
+        let card = [0x52, 0x54, 0x00, 0x12, 0x34, 0x77];
+        let router = [0x52, 0x55, 0xc0, 0xa8, 0x4d, 0x01];
+        let one = [0x02, 0x42, 0xc0, 0xa8, 0x4d, 0x40];
+        let none = [0; 4];
+        let card_ack = dhcp(router, card, DHCPACK, none, [192, 168, 77, 15], 0);
+        let ack = dhcp(router, one, DHCPACK, none, [192, 168, 77, 16], 0);
+        // A header with options moves the UDP header along.
+        let release = dhcp(one, one, DHCPRELEASE, [192, 168, 77, 16], none, 1);
+        let messages = dhcp_messages(&pcap(&[card_ack.clone(), ack.clone(), release.clone()]));
+        assert_eq!(messages.len(), 3);
+        assert_eq!(
+            messages[2],
+            Dhcp {
+                kind: DHCPRELEASE,
+                client: "02:42:c0:a8:4d:40".into(),
+                ciaddr: "192.168.77.16".into(),
+                yiaddr: "0.0.0.0".into(),
+            }
+        );
+        assert_eq!(the_lease_was_given_back(&pcap(&[card_ack.clone(), ack.clone(), release])), Ok(()));
+        // The card's lease is the machine's, and a release of another address
+        // is not this one's.
+        let wrong = dhcp(one, one, DHCPRELEASE, [192, 168, 77, 17], none, 0);
+        let err = the_lease_was_given_back(&pcap(&[card_ack.clone(), ack, wrong])).unwrap_err();
+        assert!(err.contains("02:42:c0:a8:4d:40") && err.contains("192.168.77.16"), "{err}");
+        assert!(the_lease_was_given_back(&pcap(&[card_ack])).is_err());
+        // Other UDP and other frames are no DHCP messages.
+        let mut dns = dhcp(one, one, DHCPRELEASE, none, none, 0);
+        dns[14 + 20..14 + 24].copy_from_slice(&[0, 53, 0, 53]);
+        assert!(dhcp_messages(&pcap(&[dns, arp(one, [192, 168, 77, 16]), vec![0; 20]])).is_empty());
+    }
+
     #[test]
     fn a_made_up_mac_is_local_and_unicast() {
         assert!(is_made_up("02:42:c0:a8:4d:34") && is_made_up("52:54:00:12:34:77"));
@@ -526,7 +664,11 @@ mod tests {
         assert!(SCRIPT.contains("-o mode=private") && SCRIPT.contains("-o mode=l3"));
         assert!(SCRIPT.contains("the macvlan mode passthru is not available"));
         assert!(SCRIPT.contains("the ipvlan mode l3s is not available"));
-        assert!(SCRIPT.contains("--ipam-driver dhcp"));
+        // hull-network refuses a DHCP network that names a subnet.
+        let dhcp = SCRIPT.lines().find(|line| line.contains("--ipam-driver dhcp")).unwrap();
+        assert!(!dhcp.contains("--subnet") && !dhcp.contains("lan landhcp"), "{dhcp}");
+        let create = include_str!("../../../../../userspace/programs/systools/src/hull_network/create.rs");
+        assert!(create.contains("ipam driver dhcp set but subnets are"));
     }
 
     #[test]
@@ -545,6 +687,13 @@ mod tests {
         let options = include_str!("../../../../../userspace/programs/systools/src/hull_network/options.rs");
         assert!(options.contains("the macvlan mode passthru is not available"));
         assert!(options.contains("the ipvlan mode l3s is not available"));
+        // alice's container: the kernel's refusal of the segment, named by
+        // the network's first 12 hexadecimal digits, in hull's words.
+        let kernel = include_str!("../../../../../userspace/programs/systools/src/hull/assemble/kernel.rs");
+        assert!(kernel.contains(r#"format!("making the network {}", spec.name)"#));
+        let setup = include_str!("../../../../../userspace/programs/systools/src/hull_network/setup.rs");
+        assert!(setup.contains(r#"format!("lan{}", &id[..id.len().min(12)])"#));
+        assert!(SCRIPT.contains(r#"refused alice-run "making the network lan[0-9a-f]{12}: missing_rights""#));
     }
 
     #[test]
