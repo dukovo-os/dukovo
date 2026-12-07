@@ -955,7 +955,7 @@ impl UserMode for Arch {
         start: u64,
         end: u64,
         write: bool,
-        each: &mut dyn FnMut(u64) -> bool,
+        each: &mut impl FnMut(u64) -> bool,
     ) {
         space.space().frames(start, end.min(user::USER_TOP), write, each);
     }
@@ -965,7 +965,7 @@ impl UserMode for Arch {
         start: u64,
         end: u64,
         forget: bool,
-        each: &mut dyn FnMut(u64, Scanned) -> bool,
+        each: &mut impl FnMut(u64, Scanned) -> bool,
     ) {
         space.space().scan(start, end, forget, each);
     }
@@ -1001,7 +1001,7 @@ impl UserMode for Arch {
         space.space().swapped(virt)
     }
 
-    fn clear_swapped(space: &Self::Space, start: u64, end: u64, each: &mut dyn FnMut(u64)) {
+    fn clear_swapped(space: &Self::Space, start: u64, end: u64, each: &mut impl FnMut(u64)) {
         space.space().clear_swapped(start, end.min(user::USER_TOP), each);
     }
 
@@ -1045,8 +1045,8 @@ impl UserMode for Arch {
         space: &Self::Space,
         start: u64,
         end: u64,
-        decide: &mut dyn FnMut(u64, u64, Option<UserAccess>) -> PageEdit,
-        released: &mut dyn FnMut(u64),
+        decide: &mut impl FnMut(u64, u64, Option<UserAccess>) -> PageEdit,
+        released: &mut impl FnMut(u64),
     ) {
         let end = end.min(user::USER_TOP);
         if start >= end {
@@ -1069,11 +1069,7 @@ impl UserMode for Arch {
         to: &Self::Space,
         start: u64,
         end: u64,
-        decide: &mut dyn FnMut(
-            u64,
-            u64,
-            Option<UserAccess>,
-        ) -> (PageEdit, Option<Option<UserAccess>>),
+        decide: &mut impl FnMut(u64, u64, Option<UserAccess>) -> (PageEdit, Option<Option<UserAccess>>),
     ) -> Result<(), u64> {
         let end = end.min(user::USER_TOP);
         if start >= end {

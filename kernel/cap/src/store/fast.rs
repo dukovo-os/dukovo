@@ -251,7 +251,7 @@ impl<A: Allocator + Clone, K: Located> SpaceView<'_, A, K> {
     pub fn delete(
         &mut self,
         at: SlotRef,
-        released: &mut dyn FnMut(Released, Option<K>),
+        released: &mut impl FnMut(Released, Option<K>),
     ) -> Result<Fast<()>, CapError> {
         let Fast::Done(held) = self.take_out(at)? else { return Ok(Fast::Linked) };
         if let Some(id) = held {

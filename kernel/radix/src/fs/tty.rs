@@ -948,7 +948,7 @@ impl Node for Entry {
         Kind::CharDevice
     }
 
-    fn open(&self) -> radix_vfs::Result<Option<NodeRef>> {
+    fn open(&self, _want: u16) -> radix_vfs::Result<Option<NodeRef>> {
         if self.tty.state.lock().locked || self.tty.masters.load(Ordering::Acquire) == 0 {
             return Err(radix_vfs::Error::Io);
         }
@@ -972,7 +972,7 @@ impl Node for Ptmx {
         Kind::CharDevice
     }
 
-    fn open(&self) -> radix_vfs::Result<Option<NodeRef>> {
+    fn open(&self, _want: u16) -> radix_vfs::Result<Option<NodeRef>> {
         let tty = make()?;
         // Without its master, nothing would ever take the terminal's
         // `/devices/pts/N` away, and its number with it.
@@ -996,7 +996,7 @@ impl Node for Current {
         Kind::CharDevice
     }
 
-    fn open(&self) -> radix_vfs::Result<Option<NodeRef>> {
+    fn open(&self, _want: u16) -> radix_vfs::Result<Option<NodeRef>> {
         let thread = sched::current().ok_or(radix_vfs::Error::NoDevice)?;
         let user = thread.user().ok_or(radix_vfs::Error::NoDevice)?;
         let tty = controlling(&user.process).ok_or(radix_vfs::Error::NoDevice)?;

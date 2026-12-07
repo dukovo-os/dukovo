@@ -603,20 +603,24 @@ impl Frames {
             return Err(AllocError);
         }
         let flags = self.user_policy(flags, owner);
-        let local = platform.map_or(0, |p| p.cpu_node(p.current_cpu())).min(self.nodes() - 1);
-        let origin = match flags.node {
-            NodePolicy::Local => local,
+        let local = || platform.map_or(0, |p| p.cpu_node(p.current_cpu())).min(self.nodes() - 1);
+        // A local allocation's node is the running CPU's, which its cache
+        // knows: it is asked of the platform only when the cache cannot
+        // serve. One within a domain's nodes is the nearest of them.
+        let wanted = match flags.node {
+            NodePolicy::Local => None,
             NodePolicy::Prefer(node) | NodePolicy::Only(node) => {
-                usize::from(node).min(self.nodes() - 1)
+                Some(usize::from(node).min(self.nodes() - 1))
             }
-            NodePolicy::Within(mask) => match self.nearest_within(local, mask) {
-                Some(node) => node,
+            NodePolicy::Within(mask) => match self.nearest_within(local(), mask) {
+                Some(node) => Some(node),
                 None => {
                     self.failures.fetch_add(1, Ordering::Relaxed);
                     return Err(AllocError);
                 }
             },
         };
+        let origin = || wanted.unwrap_or_else(local);
         // Empty the CPUs' caches once, reclaim once, then the out-of-memory
         // hook up to OOM_ATTEMPTS times, each followed by another try: a
         // hook that freed memory is never asked again before that memory
@@ -625,21 +629,23 @@ impl Frames {
         loop {
             let cached = match platform {
                 Some(platform) if order == 0 && flags.zone == ZoneLimit::Any => sequential
-                    .then(|| self.take_run(platform, origin, owner, tag))
+                    .then(|| self.take_run(platform, wanted, owner, tag))
                     .flatten()
-                    .or_else(|| self.take_cached(platform, origin, owner, tag)),
+                    .or_else(|| self.take_cached(platform, wanted, owner, tag)),
                 _ => None,
             };
-            if let Some(pfn) = cached.or_else(|| self.try_zones(origin, order, flags, owner, tag)) {
+            if let Some(pfn) = cached.or_else(|| self.try_zones(origin(), order, flags, owner, tag))
+            {
                 self.owner_pages[owner as usize].fetch_add(1 << order, Ordering::Relaxed);
                 let phys = pfn << PAGE_SHIFT;
-                if let (true, Some(platform)) = (flags.zero, platform) {
+                if flags.zero && platform.is_some() {
                     // SAFETY: the block was just taken from a free list, so
-                    // nothing else uses it, and the platform's direct map
+                    // nothing else uses it, and the platform's direct map,
+                    // which `direct_map` keeps once the platform is found,
                     // maps every managed frame writable (`Platform`).
                     #[allow(unsafe_code)]
                     unsafe {
-                        crate::raw::zero(platform.direct_map() + phys as usize, PAGE_SIZE << order);
+                        crate::raw::zero(self.direct_map() + phys as usize, PAGE_SIZE << order);
                     };
                 }
                 return Ok(phys);
@@ -740,18 +746,19 @@ impl Frames {
     }
 
     /// A frame from this CPU's cache, which takes a batch from its zone
-    /// first if it is empty, for an allocation from node `origin`.
+    /// first if it is empty, for an allocation from node `origin` (`None`:
+    /// this CPU's).
     fn take_cached(
         &self,
         platform: &dyn Platform,
-        origin: usize,
+        origin: Option<usize>,
         owner: Owner,
         tag: u8,
     ) -> Option<u64> {
-        let _irqs = NoInterrupts::new(Some(platform));
-        let mut cache = self.cpus.get(platform.current_cpu())?.cache.lock();
-        let zone = self.cache_zone(&mut cache, platform)?;
-        if zone / KINDS != origin {
+        let (_irqs, cpu) = NoInterrupts::enter(platform);
+        let mut cache = self.cpus.get(cpu)?.cache.lock();
+        let zone = self.cache_zone(&mut cache, platform, cpu)?;
+        if origin.is_some_and(|origin| zone / KINDS != origin) {
             return None;
         }
         if cache.len == 0 {
@@ -772,19 +779,19 @@ impl Frames {
 
     /// The next frame of this CPU's run, which takes a free block of
     /// [`RUN_ORDER`] from its zone first if it is used up, for an
-    /// allocation from node `origin`; `None` if no such block is free
-    /// above the zone's floors.
+    /// allocation from node `origin` (`None`: this CPU's); `None` if no
+    /// such block is free above the zone's floors.
     fn take_run(
         &self,
         platform: &dyn Platform,
-        origin: usize,
+        origin: Option<usize>,
         owner: Owner,
         tag: u8,
     ) -> Option<u64> {
-        let _irqs = NoInterrupts::new(Some(platform));
-        let mut cache = self.cpus.get(platform.current_cpu())?.cache.lock();
-        let zone = self.cache_zone(&mut cache, platform)?;
-        if zone / KINDS != origin {
+        let (_irqs, cpu) = NoInterrupts::enter(platform);
+        let mut cache = self.cpus.get(cpu)?.cache.lock();
+        let zone = self.cache_zone(&mut cache, platform, cpu)?;
+        if origin.is_some_and(|origin| zone / KINDS != origin) {
             return None;
         }
         if cache.run == cache.run_end {
@@ -818,11 +825,11 @@ impl Frames {
     /// The zone of a CPU's cache, chosen when the CPU first uses it: its
     /// node's `Normal` zone, or its `Dma32` zone if that is all the node
     /// has, as a local allocation tries first.
-    fn cache_zone(&self, cache: &mut Cached, platform: &dyn Platform) -> Option<usize> {
+    fn cache_zone(&self, cache: &mut Cached, platform: &dyn Platform, cpu: usize) -> Option<usize> {
         if let Some(zone) = cache.zone {
             return zone;
         }
-        let node = platform.cpu_node(platform.current_cpu()).min(self.nodes() - 1);
+        let node = platform.cpu_node(cpu).min(self.nodes() - 1);
         let zone = [ZoneKind::Normal, ZoneKind::Dma32]
             .into_iter()
             .map(|kind| node * KINDS + kind.index())
@@ -891,10 +898,10 @@ impl Frames {
     /// the frame is not such an allocated frame (which the zone then
     /// reports).
     fn free_cached(&self, platform: &dyn Platform, zone: usize, pfn: u64, owner: Owner) -> bool {
-        let _irqs = NoInterrupts::new(Some(platform));
-        let Some(cpu) = self.cpus.get(platform.current_cpu()) else { return false };
+        let (_irqs, here) = NoInterrupts::enter(platform);
+        let Some(cpu) = self.cpus.get(here) else { return false };
         let mut cache = cpu.cache.lock();
-        if self.cache_zone(&mut cache, platform) != Some(zone) {
+        if self.cache_zone(&mut cache, platform, here) != Some(zone) {
             return false;
         }
         let Some(info) = self.record(pfn) else { return false };

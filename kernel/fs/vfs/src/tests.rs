@@ -154,7 +154,8 @@ fn a_file_whose_pages_are_kept_takes_no_writer() {
     let writes = OpenFlags { want: want::WRITE, ..OpenFlags::default() };
     let reads = OpenFlags { want: want::READ, ..OpenFlags::default() };
     let cut = OpenFlags { truncate: true, ..OpenFlags::default() };
-    let (file, writer) = vfs.open_file(&K, &root, "prog", writes).unwrap();
+    let (file, kind, writer) = vfs.open_file(&K, &root, "prog", writes).unwrap();
+    assert_eq!(kind, Kind::File);
     let access = file.node.write_access().unwrap();
     assert!(writer.is_some());
     // A handle may write it, so no pages are kept.
@@ -170,14 +171,14 @@ fn a_file_whose_pages_are_kept_takes_no_writer() {
     assert_eq!(vfs.open_file(&K, &root, "prog", writes).err(), Some(Error::TextBusy));
     assert_eq!(vfs.open(&K, &root, "prog", cut).err(), Some(Error::TextBusy));
     assert_eq!(read_all(&file.node), b"code");
-    let (_, reader) = vfs.open_file(&K, &root, "prog", reads).unwrap();
+    let (_, _, reader) = vfs.open_file(&K, &root, "prog", reads).unwrap();
     assert!(reader.is_none());
     vfs.rename(&K, &root, "prog", &K, &root, "old").unwrap();
     access.allow_writes();
     assert_eq!(vfs.open_file(&K, &root, "old", writes).err(), Some(Error::TextBusy));
     access.allow_writes();
     assert!(!access.denied());
-    let (_, writer) = vfs.open_file(&K, &root, "old", cut).unwrap();
+    let (_, _, writer) = vfs.open_file(&K, &root, "old", cut).unwrap();
     assert!(writer.is_some());
     assert_eq!(read_all(&file.node), b"");
     // A directory has no count.
@@ -1097,6 +1098,29 @@ fn sockets_have_names() {
     vfs.remove(&K, &root, "f").unwrap();
     drop(named);
     assert_eq!(fs.info().free_files, 1);
+}
+
+#[test]
+fn a_socket_is_never_opened_whether_or_not_its_filesystem_is_asked() {
+    let vfs = vfs();
+    let root = vfs.root();
+    // tmpfs's opens ask it nothing; a filesystem that does not say so is
+    // asked at each.
+    assert!(root.mount.quiet_opens());
+    let asked: FsRef = mem::arc(Unsyncable(tmpfs(1 << 20))).unwrap();
+    vfs.make_directory(&K, &root, "asked", DIR).unwrap();
+    vfs.mount(&K, &root, "asked", asked, "asked", false).unwrap();
+    assert!(!vfs.resolve(&K, &root, "asked").unwrap().mount.quiet_opens());
+    for dir in ["", "asked/"] {
+        let binding: crate::SocketBinding = mem::arc(7u32).unwrap();
+        let socket = format!("{dir}s");
+        vfs.make_socket(&K, &root, &socket, binding, Access::default_for(Kind::Socket)).unwrap();
+        assert_eq!(vfs.open(&K, &root, &socket, OpenFlags::default()).err(), Some(Error::NoDevice));
+        write(&vfs, &root, &format!("{dir}f"), b"x").unwrap();
+        let (at, kind, _) =
+            vfs.open_file(&K, &root, &format!("{dir}f"), OpenFlags::default()).unwrap();
+        assert_eq!((at.node.kind(), kind), (Kind::File, Kind::File));
+    }
 }
 
 #[test]

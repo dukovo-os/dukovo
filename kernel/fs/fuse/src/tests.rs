@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::thread;
 
 use radix_vfs::mem::KArc;
-use radix_vfs::{Access, Error, FileSystem, Kind, NodeRef, Slice, SliceMut};
+use radix_vfs::{Access, Error, FileSystem, Kind, NodeRef, Slice, SliceMut, want};
 
 use crate::abi::{self, Attr, Entry, InHeader, OutHeader, Reader, Writer, errno, op};
 use crate::{Caller, Connection, DeviceError, FuseFs, Hooks, Wake};
@@ -457,6 +457,25 @@ fn a_listed_name_that_is_a_path_fails_the_listing() {
         m.nodes.get_mut(&abi::ROOT).unwrap().children.insert(b"../out".to_vec(), id);
     }
     assert_eq!(fs.root().list(0, &mut |_, _, _| true).err(), Some(Error::Io));
+    drop(fs);
+    server.join().unwrap();
+}
+
+#[test]
+fn an_open_asks_the_program_to_open_a_file_once_for_each_way_and_a_directory_never() {
+    let (fs, mem, server) = mounted(31, 4096);
+    let dir = fs.root().create("docs", Kind::Directory, Access { mode: 0o755, ..RW }).unwrap();
+    // CREATE opened the file to write, which the node keeps.
+    let file = dir.create("note", Kind::File, RW).unwrap();
+    let opens = || mem.lock().unwrap().seen.iter().filter(|&&o| o == op::OPEN).count();
+    let before = opens();
+    assert!(dir.open(want::READ).unwrap().is_none());
+    assert_eq!(opens(), before);
+    assert!(file.open(want::READ | want::WRITE).unwrap().is_none());
+    assert_eq!(opens(), before + 1);
+    assert!(file.open(want::READ).unwrap().is_none());
+    assert_eq!(opens(), before + 1);
+    drop((file, dir));
     drop(fs);
     server.join().unwrap();
 }

@@ -417,7 +417,14 @@ impl Who<'_> {
     /// Through a mapped capability the mapped gate checks it then against
     /// what the node shows ([`owners::InsideWho::check`]).
     pub fn check(&self, node: &dyn Node, want: u16) -> Result<()> {
-        self.check_real(node, want)?;
+        self.check_as(node, node.kind(), want)
+    }
+
+    /// [`Who::check`] for a node of `kind`, which the caller has from
+    /// its walk: what a node is, asked of it again, is one more call
+    /// through its table on every open (ADR 1010).
+    pub fn check_as(&self, node: &dyn Node, kind: Kind, want: u16) -> Result<()> {
+        self.check_real(node, kind, want)?;
         match &self.inside {
             Some(inside) => inside.check(node, want),
             None => Ok(()),
@@ -425,8 +432,7 @@ impl Who<'_> {
     }
 
     /// The real half of [`Who::check`]: the name's.
-    fn check_real(&self, node: &dyn Node, want: u16) -> Result<()> {
-        let kind = node.kind();
+    fn check_real(&self, node: &dyn Node, kind: Kind, want: u16) -> Result<()> {
         if self.bypass && (want & want::EXECUTE == 0 || kind == Kind::Directory) {
             return Ok(());
         }
@@ -490,7 +496,7 @@ impl Who<'_> {
             if given {
                 return Err(Error::NotPermitted);
             }
-            self.check_real(node, want::WRITE)?;
+            self.check_real(node, node.kind(), want::WRITE)?;
         }
         match &self.inside {
             Some(inside) => inside.may_set_times(node, given),
@@ -741,25 +747,33 @@ pub trait Node: Send + Sync + Any {
         None
     }
 
-    /// The node a new handle to it uses: `None` for itself (the caller
-    /// keeps the reference it has), or for a generated file a snapshot of
-    /// its contents taken now, which reads see unchanged.
-    fn open(&self) -> Result<Option<NodeRef>> {
+    /// Told that it is being opened to do what `want` says, as [`want`]'s
+    /// read and write bits, before a handle to it is made, and before an
+    /// open that cuts a file cuts it: the node the handle uses, which is of
+    /// the same kind. `None` for itself (the caller keeps the reference it
+    /// has), by default; for a generated file, a snapshot of its contents
+    /// taken now, which reads see unchanged. A filesystem that a program
+    /// serves opens its own file now, so that the program's refusal fails
+    /// the open, as on Linux, rather than the first read or write, and
+    /// leaves a file to be cut as it was. One method, not two: an open
+    /// calls it through the node's table, unless its filesystem says that
+    /// it need not ([`FileSystem::quiet_opens`], ADR 1010).
+    fn open(&self, _want: u16) -> Result<Option<NodeRef>> {
         Ok(None)
-    }
-
-    /// Told that a file is being opened to do what `want` says, as
-    /// [`want`]'s read and write bits, before a handle to it is made: a
-    /// filesystem that a program serves opens its own file now, so that
-    /// the program's refusal fails the open, as on Linux, rather than the
-    /// first read or write. Nothing, by default.
-    fn opening(&self, _want: u16) -> Result<()> {
-        Ok(())
     }
 
     /// The entry `name` of a directory.
     fn lookup(&self, _name: &str) -> Result<NodeRef> {
         Err(Error::NotDirectory)
+    }
+
+    /// [`Node::lookup`], with the entry's kind: what a walk asks of each
+    /// name, in one call through the node's table rather than two (ADR
+    /// 1010). A filesystem that has the kind at hand says so here.
+    fn lookup_kind(&self, name: &str) -> Result<(NodeRef, Kind)> {
+        let node = self.lookup(name)?;
+        let kind = node.kind();
+        Ok((node, kind))
     }
 
     /// Who it belongs to and its permission bits. A filesystem that keeps
@@ -1449,6 +1463,12 @@ pub trait FileSystem: Send + Sync {
     /// removed while open frees its clusters on the disk then, so FAT
     /// says no, as does any filesystem that does not say.
     fn light_drops(&self) -> bool {
+        false
+    }
+    /// Whether its nodes keep [`Node::open`]'s default, which asks nothing,
+    /// so that an open of one need not call it (ADR 1010). Any
+    /// filesystem that does not say is asked at every open.
+    fn quiet_opens(&self) -> bool {
         false
     }
 }

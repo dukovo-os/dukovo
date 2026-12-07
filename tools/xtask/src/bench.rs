@@ -183,13 +183,13 @@ pub const BUDGETS: &[(&str, u64)] = &[
     ("file_open_close", 4_400),                // 3,966, with the CPU's protections (ADR 0791)
     ("file_stat", 2_100),                      // 1,829, with the thunks (ADR 0793)
     ("file_read_4k", 5_400),                   // 4,896
-    ("file_write_4k", 6_000),                  // 5,416, with the thunks (ADR 0793)
+    ("file_write_4k", 6_000),                  // 5,368, the cache's write made for tmpfs (ADR 1010)
     ("endpoint_call_same_cpu", 6_200),         // 5,549
     ("notification_pingpong_same_cpu", 6_200), // 5,566
     ("channel_roundtrip_same_cpu", 5_100),     // 4,587
     ("ring_roundtrip_same_cpu", 9_400),        // 8,489
-    ("posix_fork_wait", 190_000),              // 165,940, with norandmaps and the thunks (ADR 0793)
-    ("posix_fork_exec_wait", 540_000),         // 482,259, with the thunks (ADR 0793)
+    ("posix_fork_wait", 180_000),              // 156,936, page walks calling directly (ADR 1010)
+    ("posix_fork_exec_wait", 500_000),         // 449,015, page walks calling directly (ADR 1010)
     ("posix_pipe_mib", 2_500_000),             // 2,188,725
     ("posix_signal", 6_400),                   // 5,738, with the thunks (ADR 0793)
     ("posix_poll", 1_300),                     // 1,092

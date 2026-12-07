@@ -368,7 +368,7 @@ impl AddressSpace {
         start: u64,
         end: u64,
         forget: bool,
-        each: &mut dyn FnMut(u64, Scanned) -> bool,
+        each: &mut impl FnMut(u64, Scanned) -> bool,
     ) {
         let _guard = self.lock.lock();
         let end = end.min(USER_END);
@@ -468,7 +468,7 @@ impl AddressSpace {
 
     /// Takes every swapped-out page from `start` to `end` out of the
     /// tables, giving `each` its slot, with the tables' lock held.
-    pub fn clear_swapped(&self, start: u64, end: u64, each: &mut dyn FnMut(u64)) {
+    pub fn clear_swapped(&self, start: u64, end: u64, each: &mut impl FnMut(u64)) {
         let _guard = self.lock.lock();
         let end = end.min(USER_END);
         if start < end {
@@ -486,7 +486,7 @@ impl AddressSpace {
     /// Calls `each` with the frame of every page from `start` to `end`,
     /// in order, while the page is mapped (writable too if `write`) and
     /// `each` returns `true`: one walk of the tables, with their lock held.
-    pub fn frames(&self, start: u64, end: u64, write: bool, each: &mut dyn FnMut(u64) -> bool) {
+    pub fn frames(&self, start: u64, end: u64, write: bool, each: &mut impl FnMut(u64) -> bool) {
         let _guard = self.lock.lock();
         let end = end.min(USER_END);
         let mut virt = start & !(PAGE - 1);
@@ -609,8 +609,8 @@ impl AddressSpace {
         &self,
         start: u64,
         end: u64,
-        decide: &mut dyn FnMut(u64, u64, Option<Access>) -> Edit,
-        released: &mut dyn FnMut(u64),
+        decide: &mut impl FnMut(u64, u64, Option<Access>) -> Edit,
+        released: &mut impl FnMut(u64),
     ) {
         assert!(start <= end && end <= USER_END, "editing {start:#x}-{end:#x}");
         if start == end {
@@ -634,7 +634,7 @@ impl AddressSpace {
         to: &AddressSpace,
         start: u64,
         end: u64,
-        decide: &mut dyn FnMut(u64, u64, Option<Access>) -> (Edit, Option<Option<Access>>),
+        decide: &mut impl FnMut(u64, u64, Option<Access>) -> Decision,
     ) -> Result<(), u64> {
         assert!(start <= end && end <= USER_END, "copying {start:#x}-{end:#x}");
         assert!(!core::ptr::eq(self, to), "copying an address space into itself");
@@ -913,12 +913,13 @@ impl AddressSpace {
 /// the copy's target gets for the same frame, if any.
 type Decision = (Edit, Option<Option<Access>>);
 
-/// The state of one [`AddressSpace::edit`] or [`AddressSpace::copy_into`].
-struct Walk<'a> {
+/// The state of one [`AddressSpace::edit`] or [`AddressSpace::copy_into`],
+/// whose callbacks it calls directly, for each entry.
+struct Walk<'a, D, R> {
     start: u64,
     end: u64,
-    decide: &'a mut dyn FnMut(u64, u64, Option<Access>) -> Decision,
-    released: &'a mut dyn FnMut(u64),
+    decide: &'a mut D,
+    released: &'a mut R,
     /// The space a copy gives entries to, whose lock the walk holds.
     to: Option<&'a AddressSpace>,
     /// Where a copy stopped, for want of a page table in `to`.
@@ -1010,7 +1011,7 @@ fn leaves_of(
     base: u64,
     start: u64,
     end: u64,
-    each: &mut dyn FnMut(u64, &AtomicU64) -> bool,
+    each: &mut impl FnMut(u64, &AtomicU64) -> bool,
 ) -> bool {
     let span = 1u64 << (12 + 9 * (level - 1));
     let first = ((start.max(base) - base) / span) as usize;
@@ -1047,7 +1048,7 @@ fn held_leaves_of(
     base: u64,
     start: u64,
     end: u64,
-    each: &mut dyn FnMut(u64, &AtomicU64),
+    each: &mut impl FnMut(u64, &AtomicU64),
 ) {
     let span = 1u64 << (12 + 9 * (level - 1));
     let first = ((start.max(base) - base) / span) as usize;
@@ -1135,14 +1136,18 @@ fn page_entry(root: u64, virt: u64) -> Option<u64> {
     Some(frame | (entry & !(ADDRESS | LARGE)))
 }
 
-impl<'a> Walk<'a> {
+impl<'a, D, R> Walk<'a, D, R>
+where
+    D: FnMut(u64, u64, Option<Access>) -> Decision,
+    R: FnMut(u64),
+{
     fn new(
         start: u64,
         end: u64,
-        decide: &'a mut dyn FnMut(u64, u64, Option<Access>) -> Decision,
-        released: &'a mut dyn FnMut(u64),
+        decide: &'a mut D,
+        released: &'a mut R,
         to: Option<&'a AddressSpace>,
-    ) -> Walk<'a> {
+    ) -> Self {
         Walk {
             start,
             end,
