@@ -7,14 +7,18 @@
 //! and since ADR 0476 a thread limit, a disk I/O weight and rates, and
 //! what its threads read from disks and wrote to them. Since ADR 0630 the
 //! write right divides a domain (`create`, `create_process`) without
-//! changing it, as each person's sessions do in `people/NAME`.
+//! changing it, as each person's sessions do in `people/NAME`. Since ADR
+//! 0940 a domain has a CPU quota (`set_cpu`) and counts its CPU time
+//! (`cpu_usage`), and since ADR 0941 `set_frozen` freezes it
+//! (`super::hold`), as Hull's `pause` freezes a container.
 
 use radix_abi::errors::Kernel;
 use radix_abi::resource_domain::{
-    self as abi, CreateArgs, CreateProcessArgs, InfoArgs, InfoResults, IoArgs, IoResults, NAME_MAX,
-    NO_LIMIT, NO_THREAD_LIMIT, OomClass as AbiClass, ProcessesArgs, SetIoArgs, SetLimitArgs,
-    SetThreadsArgs, SetWeightArgs, ShareNamespaceArgs, StopArgs, StopResults, UsageArgs,
-    UsageResults,
+    self as abi, CpuArgs, CpuResults, CpuUsageArgs, CpuUsageResults, CreateArgs, CreateProcessArgs,
+    FreezingArgs, FreezingResults, InfoArgs, InfoResults, IoArgs, IoResults, NAME_MAX, NO_LIMIT,
+    NO_QUOTA, NO_THREAD_LIMIT, OomClass as AbiClass, ProcessesArgs, SetCpuArgs, SetFrozenArgs,
+    SetFrozenResults, SetIoArgs, SetLimitArgs, SetThreadsArgs, SetWeightArgs, ShareNamespaceArgs,
+    StopArgs, StopResults, UsageArgs, UsageResults,
 };
 use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
@@ -22,10 +26,10 @@ use radix_klog::info;
 use radix_vfs::mount::{Location, Mount};
 
 use super::methods::{Answer, answer};
-use super::{Result, UserRef, cap_error, error};
-use crate::domains::{DomainError, DomainRef, IoRates, OomClass, Settings};
+use super::{Result, UserRef, cap_error, error, hold};
+use crate::domains::{CpuSettings, DomainError, DomainRef, IoRates, OomClass, Settings};
 use crate::fs::FileObject;
-use crate::{Arch, caps, oom};
+use crate::{Arch, caps, oom, sched};
 
 fn class_of(class: AbiClass) -> OomClass {
     match class {
@@ -222,6 +226,72 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
                 write_iops,
             };
             answer(label, IoResults::WORDS, results.encode())
+        }
+        abi::SET_CPU => {
+            let a = SetCpuArgs::decode(args)?;
+            let domain = domain(user, slot, Rights::CONTROL)?;
+            let settings = CpuSettings {
+                quota_ns: (a.quota_ns != NO_QUOTA).then_some(a.quota_ns),
+                period_ns: a.period_ns,
+                burst_ns: a.burst_ns,
+                idle: a.idle,
+            };
+            let runs = domain.set_cpu(settings).map_err(|_| error(Kernel::InvalidArgument))?;
+            if runs {
+                hold::release(&domain);
+            }
+            answer(label, 0, [0; 8])
+        }
+        abi::CPU => {
+            CpuArgs::decode(args)?;
+            let domain = domain(user, slot, Rights::READ)?;
+            let settings = domain.cpu_settings();
+            let results = CpuResults {
+                quota_ns: settings.quota_ns.unwrap_or(NO_QUOTA),
+                period_ns: settings.period_ns,
+                burst_ns: settings.burst_ns,
+                idle: settings.idle,
+                weight: domain.weight(),
+            };
+            answer(label, CpuResults::WORDS, results.encode())
+        }
+        abi::CPU_USAGE => {
+            CpuUsageArgs::decode(args)?;
+            let domain = domain(user, slot, Rights::READ)?;
+            let (user_ns, system_ns) = sched::domain_cpu_times(&domain);
+            let counts = domain.quota_counts();
+            let results = CpuUsageResults {
+                user_ns,
+                system_ns,
+                periods: counts.periods,
+                throttled_periods: counts.throttled_periods,
+                throttled_ns: counts.throttled_ns,
+                bursts: counts.bursts,
+                burst_ns: counts.burst_ns,
+            };
+            answer(label, CpuUsageResults::WORDS, results.encode())
+        }
+        abi::SET_FROZEN => {
+            let a = SetFrozenArgs::decode(args)?;
+            let domain = domain(user, slot, Rights::CONTROL)?;
+            let all_held = if a.frozen {
+                hold::freeze(&domain, a.wait_ns).map_err(|_| error(Kernel::Interrupted))?
+            } else {
+                hold::thaw(&domain);
+                true
+            };
+            answer(label, SetFrozenResults::WORDS, SetFrozenResults { all_held }.encode())
+        }
+        abi::FREEZING => {
+            FreezingArgs::decode(args)?;
+            let domain = domain(user, slot, Rights::READ)?;
+            let (asked, effective) = domain.frozen();
+            let frozen = effective && hold::all_frozen(&domain);
+            answer(
+                label,
+                FreezingResults::WORDS,
+                FreezingResults { asked, effective, frozen }.encode(),
+            )
         }
         _ => Err(error(Kernel::NoSuchMethod)),
     }

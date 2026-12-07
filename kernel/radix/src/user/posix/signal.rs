@@ -690,6 +690,12 @@ pub fn deliver(me: &ThreadRef, user: &UserRef) -> bool {
         if me.should_stop() {
             return false;
         }
+        // A thread held while stopped for job control, then continued,
+        // runs no handler until the hold ends (ADR 0941).
+        if me.is_held() {
+            crate::user::hold::park(me);
+            continue;
+        }
         let step = {
             let mut posix = process.posix.lock();
             let mut signals = user.signals.lock();

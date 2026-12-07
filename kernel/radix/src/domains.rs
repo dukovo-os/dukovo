@@ -32,6 +32,19 @@
 //!   serves the domains whose requests wait for it in proportion to their
 //!   weights, flattened along the tree ([`Domain::flat_io_weight`]), as
 //!   `io.weight` shares a disk out;
+//! - a CPU quota (ADR 0940), as Linux's `cpu.max` and `cpu.max.burst`:
+//!   at most a quota of CPU time in each period for its threads and those
+//!   of the domains below it together ([`radix_sched::bandwidth`]); a CPU
+//!   running one of their threads takes grants of the time
+//!   (`sched::queue`), and once the time is spent the domain is
+//!   *throttled* and its threads wait on their way back to user mode
+//!   (`user::hold`) until the period ends. It may also be *idle*, sharing
+//!   the CPUs as Linux's SCHED_IDLE does ([`Domain::share_weight`]);
+//! - a freeze (ADR 0941), as Linux's `cgroup.freeze`: its threads and
+//!   those of the domains below it run no user code until it is thawed
+//!   (`user::hold`);
+//! - the CPU time its threads and those of the domains below it have used,
+//!   those that have ended included ([`Domain::add_ended`]);
 //! - an out-of-memory class, [`OomClass`]: when the machine as a whole runs
 //!   out of memory, `oom` stops whole domains, apps first and services
 //!   next, and never `system` ones, which hold the trusted computing base;
@@ -52,12 +65,15 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use radix_block::share::Rate;
 use radix_cap::ObjectId;
 use radix_mm::{Flags, HEAP, Kmalloc};
-use radix_sched::{DOMAIN_WEIGHT_DEFAULT, DOMAIN_WEIGHT_MAX};
+use radix_sched::bandwidth::{
+    Bandwidth, Counts, PERIOD_DEFAULT_NS, PERIOD_MAX_NS, PERIOD_MIN_NS, Quota, QuotaError,
+};
+use radix_sched::{DOMAIN_WEIGHT_DEFAULT, DOMAIN_WEIGHT_MAX, NICE_0_WEIGHT};
 use radix_sync::{Once, SpinLock};
 
 use crate::sched::Name;
@@ -297,6 +313,23 @@ pub struct Domain {
     /// Its rates, as [`IoRates`] lists them, `None` for none: what each
     /// allows and has been taken of it.
     io_rates: SpinLock<[Option<Rate>; 4]>,
+    /// What holds its threads, and those of the domains below it, back
+    /// from user mode (ADR 0941): [`FROZEN`], its own setting, and
+    /// [`THROTTLED`], its quota spent. Threads held wait on its address
+    /// ([`Domain::hold_key`]).
+    hold: AtomicU8,
+    /// Its CPU settings, and its quota with what is left of it (ADR 0940).
+    cpu: SpinLock<Cpu>,
+    /// Whether it has a quota, as `cpu` says: read at every switch to one
+    /// of its threads while any domain has one ([`QUOTAS`]).
+    capped: AtomicBool,
+    /// Whether it shares the CPUs as Linux's SCHED_IDLE does, as `cpu`
+    /// says: read whenever a run queue works out its shares.
+    idle: AtomicBool,
+    /// The CPU time its threads used in user mode and in the kernel, of
+    /// those that have ended, its own and those of the domains below it.
+    ended_user_ns: AtomicU64,
+    ended_system_ns: AtomicU64,
 }
 
 /// How many domains have a disk I/O weight other than the default: while
@@ -306,6 +339,53 @@ static WEIGHTED: AtomicU32 = AtomicU32::new(0);
 /// How many domains have a disk I/O rate: while none has, requests take
 /// nothing from any.
 static RATED: AtomicU32 = AtomicU32::new(0);
+
+/// How many domains have a CPU quota: while none has, a switch takes no
+/// grants and looks at no domain.
+static QUOTAS: AtomicU32 = AtomicU32::new(0);
+
+/// A domain's CPU settings, as radix-resource-domain(2)'s `set_cpu` last
+/// gave them (ADR 0940).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CpuSettings {
+    /// Its quota each period; `None` for none.
+    pub quota_ns: Option<u64>,
+    /// The period, kept while it has no quota, as Linux's `cpu.max` keeps
+    /// the period of "max 50000".
+    pub period_ns: u64,
+    /// What of a period's unused quota carries over, kept likewise.
+    pub burst_ns: u64,
+    /// Whether it shares the CPUs as Linux's SCHED_IDLE does.
+    pub idle: bool,
+}
+
+impl CpuSettings {
+    /// No quota, the default period, not idle.
+    const fn new() -> CpuSettings {
+        CpuSettings { quota_ns: None, period_ns: PERIOD_DEFAULT_NS, burst_ns: 0, idle: false }
+    }
+
+    /// The quota they give, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`QuotaError`] for a period, quota or burst outside Linux's limits.
+    /// The period is checked with no quota too, as Linux's `cpu.max`
+    /// checks it.
+    pub fn quota(&self) -> Result<Option<Quota>, QuotaError> {
+        match self.quota_ns {
+            Some(quota_ns) => Quota::new(quota_ns, self.period_ns, self.burst_ns).map(Some),
+            None if (PERIOD_MIN_NS..=PERIOD_MAX_NS).contains(&self.period_ns) => Ok(None),
+            None => Err(QuotaError::Period),
+        }
+    }
+}
+
+/// A domain's CPU settings and its quota's pool, under one lock.
+struct Cpu {
+    settings: CpuSettings,
+    bandwidth: Bandwidth,
+}
 
 /// Whether a domain has a disk I/O weight other than the default.
 pub fn io_weighted() -> bool {
@@ -340,6 +420,7 @@ impl Drop for Domain {
         }
         recount(&WEIGHTED, *self.io_weight.get_mut() != IO_WEIGHT_DEFAULT, false);
         recount(&RATED, self.io_rates.get_mut().iter().any(Option::is_some), false);
+        recount(&QUOTAS, *self.capped.get_mut(), false);
     }
 }
 
@@ -348,6 +429,24 @@ const STOPPING: u64 = 1 << 32;
 
 /// The bits of [`Domain`]'s state that count its threads.
 const THREAD_COUNT: u64 = STOPPING - 1;
+
+/// The bit of [`Domain`]'s hold that says it is frozen by its own setting
+/// ([`Domain::set_frozen`]).
+const FROZEN: u8 = 1;
+
+/// The bit of [`Domain`]'s hold that says its CPU quota is spent for the
+/// period ([`Domain::take_grant`]).
+const THROTTLED: u8 = 2;
+
+/// What a domain's CPU weight is multiplied by in its share
+/// ([`Domain::share_weight`]), so that an idle domain's share can be a
+/// small part of a default one's.
+pub const SHARE_SCALE: u64 = NICE_0_WEIGHT;
+
+/// The share of an idle domain: 3 against a default domain's 1024, as a
+/// SCHED_IDLE thread weighs against a nice-0 one, and as Linux's
+/// `cpu.idle` weighs a cgroup.
+const IDLE_SHARE: u64 = DOMAIN_WEIGHT_DEFAULT as u64 * SHARE_SCALE * 3 / NICE_0_WEIGHT;
 
 impl Domain {
     /// Its number, unique for as long as the kernel runs.
@@ -741,6 +840,171 @@ impl Domain {
         core::ptr::from_ref::<Domain>(self) as usize
     }
 
+    /// Whether its threads are held back from user mode now: it or a
+    /// domain above it is frozen (ADR 0941), or throttled for its quota
+    /// with the period not yet over (ADR 0940). At most [`MAX_DEPTH`]
+    /// loads more than the domain's own, for each new thread and each way
+    /// back to user mode that finds the thread held; a throttled domain
+    /// whose period has ended is refilled here.
+    pub fn holds_thread(&self) -> bool {
+        self.chain().any(|domain| {
+            let hold = domain.hold.load(Ordering::Acquire);
+            hold & FROZEN != 0 || (hold & THROTTLED != 0 && domain.still_throttled())
+        })
+    }
+
+    /// When the hold of its threads may end by itself: the earliest end of
+    /// a period of a throttled domain of its chain, or `None` while one is
+    /// frozen, as only a thaw ends that.
+    pub fn hold_deadline(&self) -> Option<u64> {
+        let mut deadline = None;
+        for domain in self.chain() {
+            let hold = domain.hold.load(Ordering::Acquire);
+            if hold & FROZEN != 0 {
+                return None;
+            }
+            if hold & THROTTLED != 0 {
+                let end = domain.cpu.lock_irq().bandwidth.period_end_ns();
+                deadline = Some(deadline.map_or(end, |at: u64| at.min(end)));
+            }
+        }
+        deadline
+    }
+
+    /// Whether it is still throttled: refills it if its period has ended,
+    /// and takes the mark away if that gave it time.
+    fn still_throttled(&self) -> bool {
+        let mut cpu = self.cpu.lock_irq();
+        if cpu.bandwidth.refill(crate::sched::now_ns()) {
+            self.hold.fetch_and(!THROTTLED, Ordering::AcqRel);
+            return false;
+        }
+        true
+    }
+
+    /// Takes a grant of its quota for a CPU that ran `overrun_ns` past the
+    /// last one (`sched::queue`). Returns the grant, 0 when the quota is
+    /// spent, which throttles it, or `None` if it has no quota.
+    pub fn take_grant(&self, now: u64, overrun_ns: u64) -> Option<u64> {
+        let grant = self.cpu.lock_irq().bandwidth.take(now, overrun_ns)?;
+        if grant == 0 {
+            self.hold.fetch_or(THROTTLED, Ordering::AcqRel);
+        }
+        Some(grant)
+    }
+
+    /// Gives back `left_ns` of a grant a CPU did not use.
+    pub fn give_back(&self, left_ns: u64) {
+        if left_ns > 0 {
+            self.cpu.lock_irq().bandwidth.give_back(left_ns);
+        }
+    }
+
+    /// Whether it or a domain above it has a CPU quota, so that a CPU
+    /// running one of its fair threads takes grants. One load while no
+    /// domain has a quota.
+    pub fn limited(&self) -> bool {
+        QUOTAS.load(Ordering::Relaxed) > 0
+            && self.chain().any(|domain| domain.capped.load(Ordering::Relaxed))
+    }
+
+    /// Whether it has a CPU quota of its own.
+    pub fn capped(&self) -> bool {
+        self.capped.load(Ordering::Relaxed)
+    }
+
+    /// Gives it the CPU settings `settings` (radix-resource-domain(2)'s
+    /// `set_cpu`): a quota or none, and idle or not. Returns whether its
+    /// threads may run on, unthrottled: the caller then wakes those its
+    /// throttle held (`user::hold::release`).
+    ///
+    /// # Errors
+    ///
+    /// [`QuotaError`] for settings outside Linux's limits; nothing changes.
+    pub fn set_cpu(&self, settings: CpuSettings) -> Result<bool, QuotaError> {
+        let quota = settings.quota()?;
+        let mut cpu = self.cpu.lock_irq();
+        cpu.settings = settings;
+        cpu.bandwidth.set(quota, crate::sched::now_ns());
+        self.idle.store(settings.idle, Ordering::Relaxed);
+        let was = self.capped.swap(quota.is_some(), Ordering::Relaxed);
+        recount(&QUOTAS, was, quota.is_some());
+        if cpu.bandwidth.throttled() {
+            return Ok(false);
+        }
+        self.hold.fetch_and(!THROTTLED, Ordering::AcqRel);
+        Ok(true)
+    }
+
+    /// Its CPU settings, as [`Domain::set_cpu`] last gave them.
+    pub fn cpu_settings(&self) -> CpuSettings {
+        self.cpu.lock_irq().settings
+    }
+
+    /// What its quota has done: the periods it ran in, those it was
+    /// throttled in and for how long, and its bursts.
+    pub fn quota_counts(&self) -> Counts {
+        self.cpu.lock_irq().bandwidth.counts(crate::sched::now_ns())
+    }
+
+    /// Its weight in the shares of a run queue (`sched::queue`): its CPU
+    /// weight times [`SHARE_SCALE`], or [`IDLE_SHARE`] while it is idle.
+    pub fn share_weight(&self) -> u64 {
+        if self.idle.load(Ordering::Relaxed) {
+            IDLE_SHARE
+        } else {
+            u64::from(self.weight()) * SHARE_SCALE
+        }
+    }
+
+    /// Adds the CPU time of a thread of it that has ended to it and every
+    /// domain above it. `sched` calls it with the thread registry locked,
+    /// in the same hold that marks the thread gone from the domain, so
+    /// that [`crate::sched::domain_cpu_times`] counts each thread once.
+    pub(crate) fn add_ended(&self, user_ns: u64, system_ns: u64) {
+        for domain in self.chain() {
+            domain.ended_user_ns.fetch_add(user_ns, Ordering::Relaxed);
+            domain.ended_system_ns.fetch_add(system_ns, Ordering::Relaxed);
+        }
+    }
+
+    /// The CPU time of its threads, and those of the domains below it,
+    /// that have ended: in user mode and in the kernel.
+    pub(crate) fn ended(&self) -> (u64, u64) {
+        (self.ended_user_ns.load(Ordering::Relaxed), self.ended_system_ns.load(Ordering::Relaxed))
+    }
+
+    /// Whether it is frozen by its own setting (`asked`), and by its own
+    /// or one above it (`effective`), as Linux's `cgroup.freeze` and
+    /// `cgroup.events` show a cgroup's.
+    pub fn frozen(&self) -> (bool, bool) {
+        let frozen = |domain: &Domain| domain.hold.load(Ordering::Acquire) & FROZEN != 0;
+        (frozen(self), self.chain().any(frozen))
+    }
+
+    /// Freezes it, or with `frozen` false thaws it: only the mark, which
+    /// `user::hold` sets and takes away with the rest of a freeze. Returns
+    /// whether it was frozen.
+    pub(crate) fn set_frozen(&self, frozen: bool) -> bool {
+        let before = if frozen {
+            self.hold.fetch_or(FROZEN, Ordering::AcqRel)
+        } else {
+            self.hold.fetch_and(!FROZEN, Ordering::AcqRel)
+        };
+        before & FROZEN != 0
+    }
+
+    /// What its held threads wait on (`sched::wait`), woken when the hold
+    /// ends ([`Domain::holds_thread`]).
+    pub fn hold_key(&self) -> usize {
+        core::ptr::from_ref(&self.hold) as usize
+    }
+
+    /// It and the domains above it, nearest first.
+    fn chain(&self) -> impl Iterator<Item = &Domain> {
+        core::iter::successors(Some(self), |domain| domain.parent.as_deref())
+    }
+
     /// Marks it stopping (or not): from the out-of-memory policy, counted
     /// in [`Domain::oom_stops`], or from its holder's `stop`; and not, from
     /// its supervisor once it has restarted it. A domain without threads
@@ -822,6 +1086,12 @@ fn new_domain(
         disk: DiskCounts::default(),
         io_weight: AtomicU32::new(IO_WEIGHT_DEFAULT),
         io_rates: SpinLock::new([None; 4]),
+        hold: AtomicU8::new(0),
+        cpu: SpinLock::new(Cpu { settings: CpuSettings::new(), bandwidth: Bandwidth::default() }),
+        capped: AtomicBool::new(false),
+        idle: AtomicBool::new(false),
+        ended_user_ns: AtomicU64::new(0),
+        ended_system_ns: AtomicU64::new(0),
     }
 }
 

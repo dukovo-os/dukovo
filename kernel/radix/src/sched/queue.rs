@@ -24,9 +24,24 @@
 //! punishes no one. The weights are scaled so that they add up to 1024 per
 //! queued thread, as if every thread were at nice 0.
 //!
-//! References to threads ([`ThreadRef`]) dropped here are never the last:
-//! the registry holds every thread until the reaper frees it, in thread
-//! context.
+//! A domain that is idle (ADR 0940) shares as Linux's SCHED_IDLE does:
+//! [`Domain::share_weight`] gives it 3 against a default domain's 1024.
+//!
+//! # CPU quotas
+//!
+//! While the running thread is a fair thread of a domain with a CPU quota,
+//! or below one (ADR 0940), the queue holds a [`Grant`] of each such
+//! domain's time ([`Domain::take_grant`]): [`Rq::charge`] takes the time
+//! the thread runs from each, takes another grant when one runs out, and
+//! marks the thread held when a domain's quota is spent; it then waits on
+//! its way back to user mode (`user::hold`). [`Rq::slice_end`] ends the
+//! slice when the smallest grant does, so that a thread alone on its CPU
+//! still meets its quota. A switch to a thread of another domain gives
+//! back what is left ([`Rq::switch_grant`]).
+//!
+//! References to threads ([`ThreadRef`]) and domains ([`DomainRef`])
+//! dropped here are never the last: the registry holds every thread until
+//! the reaper frees it, in thread context, and each thread its domain.
 
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -38,7 +53,7 @@ use radix_sched::{
 };
 
 use super::thread::{FAIR, NOT_QUEUED, Policy, REAL_TIME, State, Thread, ThreadRef};
-use crate::domains::Domain;
+use crate::domains::{self, Domain, DomainRef, SHARE_SCALE};
 
 /// The shortest time the kernel lets a fair thread run before it looks
 /// again, so a thread at its deadline is not interrupted at once.
@@ -103,6 +118,55 @@ pub(super) struct Rq {
     pub(super) switches: u64,
     /// Threads pulled here by balancing, by level.
     pub(super) pulled: [u64; Level::ALL.len()],
+    /// What it holds of the CPU quotas of the running thread's domains.
+    grant: Grant,
+}
+
+/// What a CPU holds of the CPU quotas of its running thread's domains.
+#[derive(Default)]
+struct Grant {
+    /// The domain of the thread the grants were taken for.
+    for_domain: Option<DomainRef>,
+    /// Each domain of its chain that has a quota, nearest first, and the
+    /// nanoseconds left of what it granted. The root has none.
+    held: [Option<(DomainRef, u64)>; domains::MAX_DEPTH as usize],
+}
+
+impl Grant {
+    /// Gives back what is left of every grant, and holds none.
+    fn give_back(&mut self) {
+        self.for_domain = None;
+        for (domain, left) in self.held.iter_mut().filter_map(Option::take) {
+            domain.give_back(left);
+        }
+    }
+
+    /// Takes the time the running thread ran from each grant, and a new
+    /// grant for each that ran out. Returns whether a quota is spent.
+    fn charge(&mut self, now: u64, ran_ns: u64) -> bool {
+        let mut spent = false;
+        for held in &mut self.held {
+            let Some((domain, left)) = held else { continue };
+            if ran_ns < *left {
+                *left -= ran_ns;
+                continue;
+            }
+            match domain.take_grant(now, ran_ns - *left) {
+                Some(grant) => {
+                    *left = grant;
+                    spent |= grant == 0;
+                }
+                // Its quota was taken away meanwhile.
+                None => *held = None,
+            }
+        }
+        spent
+    }
+
+    /// The least left of the grants, if one is held and not spent.
+    fn least_left(&self) -> Option<u64> {
+        self.held.iter().flatten().map(|&(_, left)| left).filter(|&left| left > 0).min()
+    }
 }
 
 impl Rq {
@@ -127,6 +191,7 @@ impl Rq {
             clock_ns: now,
             switches: 0,
             pulled: [0; Level::ALL.len()],
+            grant: Grant::default(),
         })
     }
 
@@ -226,6 +291,9 @@ impl Rq {
         self.clock_ns = now;
         let current = &self.current;
         super::bump(&current.stats.runtime_ns, delta);
+        if self.grant.for_domain.is_some() && self.grant.charge(now, delta) {
+            current.set_held();
+        }
         if self.idling() {
             return false;
         }
@@ -296,12 +364,13 @@ impl Rq {
     }
 
     /// When the CPU should next look at the running thread: the end of its
-    /// fair slice or round-robin quantum, if others wait for it.
+    /// fair slice or round-robin quantum, if others wait for it, or of the
+    /// least of its grants.
     pub(super) fn slice_end(&self, now: u64) -> u64 {
         if self.idling() {
             return u64::MAX;
         }
-        match self.current.queued.load(Ordering::Relaxed) {
+        let slice_end = match self.current.queued.load(Ordering::Relaxed) {
             FAIR if self.fair.len() > 1 => {
                 let left = self.fair.running_left_ns().unwrap_or_else(super::slice_ns);
                 now.saturating_add(left.max(MIN_SLICE_NS))
@@ -310,6 +379,40 @@ impl Rq {
                 now.saturating_add(self.current.quantum_left_ns.load(Ordering::Relaxed))
             }
             _ => u64::MAX,
+        };
+        match self.grant.least_left() {
+            Some(left) => slice_end.min(now.saturating_add(left)),
+            None => slice_end,
+        }
+    }
+
+    /// Makes the grants fit `next`, the thread the CPU switches to: kept
+    /// for another thread of the same domain, else given back, and taken
+    /// for each capped domain of `next`'s chain if it is a fair thread.
+    /// A domain whose quota is spent marks `next` held, so that it waits
+    /// on its way back to user mode. Real-time threads take no grants, as
+    /// Linux's `cpu.max` holds only fair tasks.
+    pub(super) fn switch_grant(&mut self, next: &ThreadRef, now: u64) {
+        let domain = next.domain();
+        match &self.grant.for_domain {
+            Some(held) if DomainRef::ptr_eq(held, domain) => return,
+            Some(_) => self.grant.give_back(),
+            None => {}
+        }
+        if next.queued.load(Ordering::Relaxed) != FAIR || !domain.limited() {
+            return;
+        }
+        let capped = core::iter::successors(Some(domain), |d| d.parent()).filter(|d| d.capped());
+        let mut spent = false;
+        for (held, capped) in self.grant.held.iter_mut().zip(capped) {
+            if let Some(grant) = capped.take_grant(now, 0) {
+                *held = Some((capped.clone(), grant));
+                spent |= grant == 0;
+            }
+        }
+        self.grant.for_domain = Some(domain.clone());
+        if spent {
+            next.set_held();
         }
     }
 
@@ -482,7 +585,7 @@ impl Shares {
             self.full = true;
             return None;
         }
-        let weight = u64::from(domain.weight());
+        let weight = domain.share_weight();
         self.nodes[self.len] = Node { key, parent, weight, own: 0, children: 0 };
         if let Some(parent) = parent {
             self.nodes[parent].children += weight;
@@ -503,7 +606,7 @@ impl Shares {
         let found = self.find(core::ptr::from_ref::<Domain>(domain) as usize);
         let (Some(index), false) = (found, self.full) else { return base };
         let node = &self.nodes[index];
-        let default = u128::from(DOMAIN_WEIGHT_DEFAULT);
+        let default = u128::from(u64::from(DOMAIN_WEIGHT_DEFAULT) * SHARE_SCALE);
         // Its own threads' part of the domain: one child of the default
         // weight among its child domains.
         let mut num = default * u128::from(base);
@@ -514,6 +617,13 @@ impl Shares {
             let own_part = if above.own > 0 { default } else { 0 };
             num *= u128::from(self.nodes[at].weight);
             den *= u128::from(above.children) + own_part;
+            // A deep chain of heavy domains would overflow: `num` is at
+            // most `den`, so keeping `den` within 96 bits keeps both, and
+            // drops only bits far below those that make the ratio.
+            if den >> 96 != 0 {
+                num >>= 32;
+                den >>= 32;
+            }
             at = parent;
         }
         mul_div_unsigned(scale, num, den.max(1)).clamp(2, u128::from(u32::MAX)) as u64

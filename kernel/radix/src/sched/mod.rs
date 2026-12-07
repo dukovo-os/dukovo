@@ -72,7 +72,7 @@ use radix_sched::{
 use radix_sync::{Mutex, Once, SpinLock, SpinLockGuard};
 
 use crate::Arch;
-use crate::domains::{self, DomainError, DomainRef, JoinError};
+use crate::domains::{self, Domain, DomainError, DomainRef, JoinError};
 use crate::percpu::{PerCpu, Slot};
 pub use balance::rank_cores;
 pub use hooks::{lockdep_last_problem, lockdep_reports, set_lockdep_expecting, write_lockdep};
@@ -629,6 +629,12 @@ fn make_thread(
     if thread.domain().is_stopping() {
         thread.request_stop();
     }
+    // As for a stop: a freeze marks its domain first, then walks the
+    // registry (`user::hold::freeze`). The thread waits before its first
+    // instruction in user mode.
+    if thread.domain().holds_thread() {
+        thread.set_held();
+    }
     Ok(thread)
 }
 
@@ -1116,9 +1122,17 @@ fn place_woken(
 /// on until some unrelated interrupt came to that CPU. Works from
 /// interrupt handlers.
 pub fn interrupt(thread: &ThreadRef) {
-    if wake(thread) {
-        return;
+    if !wake(thread) {
+        interrupt_running(thread);
     }
+}
+
+/// The half of [`interrupt`] that leaves a blocked thread blocked: if
+/// `thread` is running on another CPU, interrupts that CPU, so that the
+/// thread looks at its flags on its way back to user mode. For a hold
+/// (`user::hold`), which a thread in a call meets only once the call is
+/// done. Takes no lock, so it may be called with the registry held.
+pub fn interrupt_running(thread: &ThreadRef) {
     // The caller set the stop or the mark before this fence, and a CPU
     // switching to the thread stores `current` before the switch's locked
     // compare-and-exchange of the thread's `on_cpu` word, which comes
@@ -1789,6 +1803,7 @@ fn reschedule(mut why: Switch) {
     let next = rq.pick();
     let switching = !ThreadRef::ptr_eq(&next, &me);
     if switching {
+        rq.switch_grant(&next, now);
         if why == Switch::Preempt && !idled {
             bump(&slot.preemptions, 1);
         }
@@ -2307,6 +2322,23 @@ pub(super) fn is_running(token: usize) -> bool {
 pub(super) fn registry_find(token: usize) -> Option<ThreadRef> {
     let registry = REGISTRY.lock_irq();
     registry.as_ref()?.iter().find(|t| t.token() == token).cloned()
+}
+
+/// The CPU time the threads of `domain`, and of the domains below it,
+/// have used, in user mode and in the kernel, those that have ended
+/// included (ADR 0940): never less than it was. Walks every thread, for
+/// reports, not hot paths.
+pub fn domain_cpu_times(domain: &Domain) -> (u64, u64) {
+    let registry = REGISTRY.lock_irq();
+    let (mut user_ns, mut system_ns) = domain.ended();
+    for thread in registry.iter().flatten() {
+        if !thread.has_left() && thread.domain().is_within(domain) {
+            let (user, system) = thread.cpu_times();
+            user_ns += user;
+            system_ns += system;
+        }
+    }
+    (user_ns, system_ns)
 }
 
 /// Calls `f` on every thread. `f` runs with the registry locked and

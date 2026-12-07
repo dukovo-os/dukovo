@@ -6,13 +6,13 @@
 //!
 //! A space has a loopback of its own, 127.0.0.1/8 and ::1, in a stack of
 //! its own, and tables of ports of its own: a port a socket of the space
-//! holds is free to every other space and to the machine. A space has at
-//! most one place on a segment, a small network of a person's own, named,
-//! which has the addresses of the spaces on it and its gateway's:
-//! members reach one another by those addresses, never through the
-//! machine's cards or its firewall. The default segment is 10.88.0.0/16
-//! and fd00:88::/64, its gateway the first host of each. A space on none
-//! has its loopback alone.
+//! holds is free to every other space and to the machine. A space has
+//! places on up to PLACES_MAX segments (since version 3, ADR 0943), each a
+//! link of its own, `eth0`, `eth1` and so on: a segment is a small
+//! network of a person's own, named, which has the addresses of the spaces
+//! on it and its gateway's, and members reach one another by those
+//! addresses, never through the machine's cards or its firewall. A space on
+//! none has its loopback alone.
 //!
 //! A space is made from a network capability (radix-network(2)'s
 //! `make_space`), and keeps that capability's rights and ports as what its
@@ -27,6 +27,18 @@
 //! address, the first card's, for any other port, so that a service bound
 //! to every address or to the card answers, and one bound to 127.0.0.1
 //! alone does not.
+//!
+//! A socket's packets leave through the place whose prefix holds their
+//! destination; else through a place's static route (`set_routes`), the
+//! longest prefix first and then the lowest metric; else through the
+//! default route of the place with the lowest metric that has one and a
+//! way out. A segment made internal (radix-network(2)'s `make_segment`)
+//! has no way out, and a place may have no default route; with no route,
+//! sending fails with unreachable (ENETUNREACH). A place on a macvlan or
+//! ipvlan segment (ADR 0944) is on the network of one of the machine's
+//! interfaces, with an address of its own there: its packets go out of
+//! that interface, past the machine's firewall, and its default route is
+//! the network's router.
 //!
 //! A segment may have a name server, as a Podman network has aardvark-dns
 //! at its gateway: a space that joined it with `serve_names`, whose place
@@ -60,6 +72,12 @@ module network_space;
 
 /// How many addresses a SpaceLink lists.
 const LINK_ADDRESSES: u32 = 4;
+/// The most places a space has (since version 3).
+const PLACES_MAX: u32 = 8;
+/// The most static routes through one place (since version 3).
+const ROUTES_MAX: u32 = 16;
+/// The longest name of a place's link, in bytes (since version 3).
+const LINK_NAME_MAX: u32 = 15;
 /// The longest name of a segment, in bytes.
 const SEGMENT_NAME_MAX: u32 = 15;
 
@@ -71,8 +89,8 @@ enum SpaceProtocol: u32 {
     udp = 2;
 }
 
-/// What `info` writes: the space's place on its segment, as it is. All of
-/// it is zero for a space on none.
+/// What `info` writes: the space's first place, as it is. All of it is
+/// zero for a space on no segment.
 struct SpaceInfo {
     /// Its IPv4 address on the segment, in network byte order.
     v4: [u8; 4];
@@ -115,11 +133,11 @@ struct SpaceAddress {
     reserved: [u8; 6];
 }
 
-/// What `links` writes for each of the space's links, `lo` and, for a
-/// space with a place on a segment, `eth0`: as `ip link` and `ip addr`
-/// show them.
+/// What `links` writes for each of the space's links, `lo` and a link
+/// for each of its places: as `ip link` and `ip addr` show them.
 struct SpaceLink {
-    /// Its number, as Linux numbers them: 1 for `lo`, 2 for `eth0`.
+    /// Its number, as Linux numbers them: 1 for `lo`, then each place's
+    /// one more than the highest the space has given.
     index: u32;
     /// SpaceLinkFlags.
     flags: u32;
@@ -131,7 +149,7 @@ struct SpaceLink {
     /// Its name, 15 bytes at most, then zeros.
     name: [u8; 16];
     /// Its first address: `lo` has 127.0.0.1/8, ::1/128 and those given
-    /// it; `eth0` the place's two.
+    /// it; a place's link the place's two.
     first: SpaceAddress;
     /// Its second.
     second: SpaceAddress;
@@ -141,11 +159,120 @@ struct SpaceLink {
     fourth: SpaceAddress;
 }
 
-/// A network space. `info` and `links` need the read right; `socket`
-/// the send or the receive right; joining and leaving a segment,
-/// publishing, and changing links, addresses and settings the control
-/// right.
-interface network_space = 0x003a version 2 {
+/// The flags of a place (since version 3).
+flags PlaceFlags: u32 {
+    /// The place gives the space no default route.
+    no_default_route = 0;
+}
+
+/// What `join_place` reads: the place a space takes on a segment.
+struct PlaceRequest {
+    /// The metric of its default route, as `ip route` shows it.
+    metric: u32;
+    /// PlaceFlags.
+    flags: u32;
+    /// The name of its link, `name_len` bytes of it, then zeros.
+    name: [u8; 16];
+    /// The IPv4 address it takes, if `has_v4`, in network byte order.
+    v4: [u8; 4];
+    /// The IPv6 address it takes, if `has_v6`.
+    v6: [u8; 16];
+    /// On a macvlan segment, the MAC address of its link, if `has_mac`: a
+    /// unicast one.
+    mac: [u8; 6];
+    /// The length of `name`.
+    name_len: u8;
+    /// Whether `v4` is given: else the next free host of the prefix, or on
+    /// a segment made with the dhcp flag none until `set_place_address`.
+    has_v4: u8;
+    /// Whether `v6` is given: else the next free host of the prefix.
+    has_v6: u8;
+    /// Whether `mac` is given: else one made at random, locally
+    /// administered, as Linux makes a macvlan link's.
+    has_mac: u8;
+    /// Zero.
+    reserved: [u8; 2];
+}
+
+/// What `places` writes for each of the space's places.
+struct SpacePlace {
+    /// The bytes its link has received, as Linux's `/proc/net/dev`
+    /// counts them.
+    rx_bytes: u64;
+    /// The packets its link has received.
+    rx_packets: u64;
+    /// The packets that came in broken: too long, or with a bad header.
+    rx_errors: u64;
+    /// The packets that came in and were dropped: a full queue, or no
+    /// socket to take them.
+    rx_dropped: u64;
+    /// The bytes its link has sent.
+    tx_bytes: u64;
+    /// The packets its link has sent.
+    tx_packets: u64;
+    /// The packets it could not send: no route out of the segment, or a
+    /// card that refused them.
+    tx_errors: u64;
+    /// The packets it dropped before sending: a full queue.
+    tx_dropped: u64;
+    /// Its link's number.
+    index: u32;
+    /// The segment's kind, radix-network(2)'s SegmentKind.
+    kind: u32;
+    /// PlaceFlags.
+    flags: u32;
+    /// The metric of its default route.
+    metric: u32;
+    /// Its link's MTU.
+    mtu: u32;
+    /// How many SpaceRoute records of its static routes follow the
+    /// SpacePlace records.
+    routes: u32;
+    /// Its link's name, then zeros.
+    name: [u8; 16];
+    /// The segment's name, then zeros.
+    segment: [u8; 16];
+    /// Its IPv4 address, zeros for none yet.
+    v4: [u8; 4];
+    /// The IPv4 gateway's.
+    v4_gateway: [u8; 4];
+    /// Its IPv6 address.
+    v6: [u8; 16];
+    /// The IPv6 gateway's.
+    v6_gateway: [u8; 16];
+    /// Its link's MAC address; zeros on a loopback segment.
+    mac: [u8; 6];
+    /// The length of the IPv4 prefix.
+    v4_prefix: u8;
+    /// The length of the IPv6 prefix.
+    v6_prefix: u8;
+}
+
+/// A static route through a place.
+struct SpaceRoute {
+    /// The prefix it reaches, in network byte order: an IPv4 one in the
+    /// first 4 bytes, the rest zero.
+    to: [u8; 16];
+    /// The next hop, on the place's segment.
+    via: [u8; 16];
+    /// Its metric.
+    metric: u32;
+    /// The number of the place's link it goes through; `set_routes` takes
+    /// it from its own `index` and ignores this.
+    index: u32;
+    /// The length of the prefix.
+    prefix: u8;
+    /// Its version of IP: 4 or 6.
+    version: u8;
+    /// Zero.
+    reserved: [u8; 6];
+}
+
+/// A network space. `info`, `links` and `places` need the read right;
+/// `socket` the send or the receive right; joining and leaving segments,
+/// publishing, and changing links, addresses, routes and settings the
+/// control right.
+interface network_space = 0x003a version 3 {
     kind = network_space;
     /// Makes a socket of `family` and `kind` in slot `to`, with `flags`,
     /// in this space: the same as radix-network(2)'s `socket`, which this
@@ -169,28 +296,31 @@ interface network_space = 0x003a version 2 {
     /// Writes a SpaceInfo to `buffer` if it holds one, as much as fits,
     /// and returns the space's id, which a Linux program's
     /// `/proc/<n>/ns/net` shows; whether its loopback is up; and whether
-    /// it has a place on a segment. Needs the read right. (Since Phase 18,
-    /// ADR 0638.)
+    /// it has a place on a segment, the first of which the SpaceInfo
+    /// gives. Needs the read right. (Since Phase 18, ADR 0638.)
     method info = 4 (buffer: out bytes) -> (id: u64, up: bool, has_place: bool)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, bad_address];
     /// Gives the space a place on the segment in slot `segment`, a
     /// capability from radix-network(2)'s `open_segment`: `v4` is the IPv4
     /// address it takes there, 4 bytes, and `v6` the IPv6 one, 16 bytes,
-    /// each the next free host of the segment's prefix if empty. A segment
-    /// holds at most 1024 spaces at once, as many as the ports of a Linux
-    /// bridge. Fails with exists if the space
-    /// has a place, occupied if an address is taken or is the gateway's,
-    /// invalid_argument for one that is not a host of the prefix or a
-    /// length that is neither 0 nor the address's, no_room if the segment
-    /// has no free host or 1024 spaces, and wrong_kind if `segment` is a
-    /// space and not a segment's capability. Needs the control right on
-    /// both. (Since Phase 18, ADR 0638.)
+    /// each the next free host of the segment's prefix if empty. Since
+    /// version 3 it is `join_place` with the link name `eth` and the
+    /// lowest number no link of the space has (`eth0` for its first), and
+    /// the metric 100 and that number. A segment holds at most 1024 spaces
+    /// at once, as many as the ports of a Linux bridge. Fails with exists
+    /// if the space is on the segment already, occupied if an address is
+    /// taken or is the gateway's, invalid_argument for one that is not a
+    /// host of the prefix or a length that is neither 0 nor the address's,
+    /// no_room if the segment has no free host or 1024 spaces or the space
+    /// has PLACES_MAX places, and wrong_kind if `segment` is a space and
+    /// not a segment's capability. Needs the control right on both.
+    /// (Since Phase 18, ADR 0638.)
     method join_segment = 5 (segment: slot, v4: in bytes, v6: in bytes) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, exists, occupied,
                 invalid_argument, no_room, no_memory, bad_address];
-    /// Takes the space off its segment, and its place's addresses with
-    /// it. Its sockets that listen or are bound to a port let go of the
-    /// segment, so that what comes there to those addresses, port 53 of
+    /// Takes the space off every segment it is on, as `leave_place` does
+    /// for each place. Its sockets that listen or are bound to a port let
+    /// go of the segment, so that what comes there to those addresses, port 53 of
     /// the gateway's among them, is for whichever space takes them next; a
     /// connection, and a datagram socket the kernel bound when it sent or
     /// connected, keep what they have there until they are closed. Does
@@ -234,15 +364,16 @@ interface network_space = 0x003a version 2 {
     /// Brings the link numbered `index` up or down: `lo` only, which
     /// starts down in a space an `unshare` made, as Linux's does, and up in
     /// one `make_space` made. Fails with no_device for another number
-    /// and not_supported for `eth0`, which the segment gives. Needs the
-    /// control right. (Since Phase 18, ADR 0638.)
+    /// and not_supported for a place's link, which its segment gives.
+    /// Needs the control right. (Since Phase 18, ADR 0638.)
     method set_link = 10 (index: u32, up: bool) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, no_device, not_supported];
     /// Adds (`add`) or takes away an address of the link numbered
     /// `index`, `address` 4 bytes for IPv4 or 16 for IPv6, with a prefix
     /// of `prefix` bits: `lo` alone, at most LINK_ADDRESSES with its own
-    /// two. Fails with no_device for another number, not_supported for
-    /// `eth0`, whose addresses the segment gives, occupied for an address
+    /// two. Fails with no_device for another number, not_supported for a
+    /// place's link, whose addresses its segment gives (see
+    /// `set_place_address`), occupied for an address
     /// it has, not_found for one it has not, invalid_argument for a prefix
     /// that is too long or an address that is not a unicast one, and
     /// no_room for more than it holds. Needs the control right. (Since
@@ -261,7 +392,8 @@ interface network_space = 0x003a version 2 {
     /// the control right may bind in the space, 0 at first, so that every
     /// one may) and `ip_local_port_range` (the first and last of the ports
     /// the kernel picks, 49152 to 65535 at first). Writes the text the
-    /// setting has now to `text`, as much as fits, and returns its length. Fails with not_found for another name, and
+    /// setting has now to `text`, as much as fits, and returns its
+    /// length. Fails with not_found for another name, and
     /// invalid_argument for a value it does not take. Reading needs the
     /// read right, changing the control right. (Since Phase 18, ADR
     /// 0638.)
@@ -287,9 +419,72 @@ interface network_space = 0x003a version 2 {
     /// goes to the machine's resolver again. Fails with missing_rights
     /// unless the space's user is the segment's, so that only a person's
     /// own space answers the names asked on their segment; exists if the
-    /// space has a place, occupied if the segment has a name server, and
+    /// space is on the segment already, occupied if the segment has a
+    /// name server, no_room if the space has PLACES_MAX places, and
     /// wrong_kind if `segment` is a space and not a segment's capability.
     /// Needs the control right on both. (Since Phase 18, ADR 0643.)
     method serve_names = 13 (segment: slot) -> ()
-        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, exists, occupied];
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, exists, occupied,
+                no_room];
+    /// Gives the space a place on the segment in slot `segment`, a
+    /// capability from radix-network(2)'s `open_segment` or
+    /// `make_segment`, as `place`, a PlaceRequest, asks, and returns the
+    /// number of its link. The link is up at once. Its default route goes
+    /// to the segment's gateway, or on a macvlan or ipvlan segment the
+    /// network's router, unless `place` has no_default_route; a segment
+    /// made internal gives none. On an ipvlan segment the link has the
+    /// parent interface's MAC address. Fails as `join_segment` does, and
+    /// with exists for a link name the space has, invalid_argument for a
+    /// name that is empty or longer than LINK_NAME_MAX, has a `/`, a space
+    /// or a NUL, or is `lo`, a MAC address on a segment of another kind
+    /// or one that is not unicast, a flag it does not know, or reserved
+    /// bytes that are not zero, and occupied for a MAC address another
+    /// member has. Needs the control right on both. (Since version 3, ADR
+    /// 0943.)
+    method join_place = 14 (segment: slot, place: in bytes) -> (index: u32)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, exists, occupied,
+                invalid_argument, no_room, no_memory, bad_address];
+    /// Takes away the place whose link is numbered `index`, with its
+    /// addresses and routes, as `leave_segment` says for its sockets.
+    /// Fails with not_found if the space has no place of that number.
+    /// Needs the control right. (Since version 3, ADR 0943.)
+    method leave_place = 15 (index: u32) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_found];
+    /// Sets the static routes through the place numbered `index` to the
+    /// SpaceRoute records in `routes`, at most ROUTES_MAX, in place of
+    /// those it had: none for an empty `routes`. A route's next hop is on
+    /// the place's segment: its gateway on a loopback segment, any host of
+    /// the place's prefix on a macvlan or ipvlan one. Fails with not_found
+    /// if the space has no place of that number, invalid_argument for a
+    /// version that is neither 4 nor 6, a prefix too long or with bits set
+    /// past its length, another next hop, a partial record or reserved
+    /// bytes that are not zero, and no_room for more than ROUTES_MAX.
+    /// Needs the control right. (Since version 3, ADR 0943.)
+    method set_routes = 16 (index: u32, routes: in bytes) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_found,
+                invalid_argument, no_room, no_memory, bad_address];
+    /// Writes a SpacePlace for each of the space's places to `buffer`, by
+    /// the number of its link, then a SpaceRoute for each of their static
+    /// routes, those of the first place first, as many as it holds, and
+    /// returns how many places the space has. Needs the read right. (Since
+    /// version 3, ADR 0943.)
+    method places = 17 (buffer: out bytes) -> (count: u32)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, bad_address];
+    /// Sets the IPv4 address of the place numbered `index`, 4 bytes, with
+    /// a prefix of `prefix` bits and the gateway `gateway`, 4 bytes, as a
+    /// DHCP lease gives them, or with `address` empty takes them away: on
+    /// a macvlan segment made with the dhcp flag alone (radix-network(2)'s
+    /// SegmentFlags). Until the place has an address it sends and takes
+    /// DHCP (UDP ports 67 and 68) and ARP alone, and what a socket sends
+    /// elsewhere through it fails with unreachable. Fails with not_found
+    /// if the space has no place of that number, not_supported for a place
+    /// on another segment, occupied for an address another member has,
+    /// and invalid_argument for an address that is not a unicast host of
+    /// the prefix, a prefix that is 0 or above 30, or a gateway outside it
+    /// or the address itself. Needs the control right. (Since version 3,
+    /// ADR 0944.)
+    method set_place_address = 18 (index: u32, address: in bytes, prefix: u32,
+                                   gateway: in bytes) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_found,
+                not_supported, occupied, invalid_argument, bad_address];
 }

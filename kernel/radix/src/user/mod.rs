@@ -52,6 +52,7 @@ pub mod device;
 mod domain;
 pub(crate) mod files;
 mod firewall;
+mod hold;
 pub(crate) mod host;
 pub mod init;
 mod ipc;
@@ -457,28 +458,30 @@ pub extern "Rust" fn radix_user_return() {
 }
 
 /// On the way back to user mode, from a system call, an interrupt or a
-/// fault, with interrupts masked: a thread asked to stop ends here, and
-/// one with signals to take takes them (`posix::signal::deliver`).
+/// fault, with interrupts masked: a thread asked to stop ends here, one
+/// its domain holds back waits (`hold::park`), and one with signals to
+/// take takes them (`posix::signal::deliver`).
 #[inline(always)]
 fn on_return() {
     let Some(me) = sched::running() else { return };
-    if me.interrupted() {
+    if me.flags() != 0 {
         returning_interrupted(&me);
     }
 }
 
-/// [`on_return`] for a thread with a signal to take or a stop to make:
-/// kept out of line, so that every other return skips its frame.
+/// [`on_return`] for a thread with a stop to make, a hold to wait out or
+/// a signal to take: kept out of line, so that every other return skips
+/// its frame.
 ///
-/// It takes them with interrupts on, then looks again with interrupts
-/// masked, as they stay until user mode: a stop or a signal sent after
-/// that look interrupts this CPU in user mode (`sched::interrupt`), where
-/// the next way back takes it, but one sent while interrupts were on may
-/// have interrupted this CPU here, to no effect. One handler's frame is
-/// made on each way back; a signal still to take after it is taken on the
-/// handler's own way back, which an interrupt of this CPU to itself brings
-/// before the handler's first instruction, so the handlers nest as
-/// Linux's do.
+/// It does them with interrupts on, then looks again with interrupts
+/// masked, as they stay until user mode: a stop, hold or signal that comes
+/// after that look interrupts this CPU in user mode (`sched::interrupt`,
+/// `sched::interrupt_running`), where the next way back takes it, but one
+/// that came while interrupts were on may have interrupted this CPU here,
+/// to no effect. One handler's frame is made on each way back; a signal
+/// still to take after it, or a hold, is taken on the handler's own way
+/// back, which an interrupt of this CPU to itself brings before the
+/// handler's first instruction, so the handlers nest as Linux's do.
 #[cold]
 #[inline(never)]
 fn returning_interrupted(me: &ThreadRef) {
@@ -490,13 +493,16 @@ fn returning_interrupted(me: &ThreadRef) {
         exit_current(user.clone(), EXIT_STOPPED, Ending::Stop);
     }
     loop {
+        if me.is_held() {
+            hold::park(me);
+        }
         let handler = posix::signal::deliver(me, user);
         if me.should_stop() {
             note_domain_stop(me, user);
             exit_current(user.clone(), EXIT_STOPPED, Ending::Stop);
         }
         Arch::disable_interrupts();
-        if !me.should_stop() && !me.is_signalled() {
+        if me.flags() == 0 {
             return;
         }
         if !me.should_stop() && handler {
