@@ -86,8 +86,13 @@ has a *net* folder of *dev*, *route*, *tcp*, *udp*, *tcp6*, *udp6*,
 *if_inet6* and *ipv6_route*, in Linux's formats. They are the kernel's
 _/processes/_*n*_/net_ files of the network space that process is in
 (*radix-proc*(5), ADR 0638): a process in a network space of its own shows
-its *lo* and *eth0* and its own sockets, and one in none shows the
-machine's, as _/processes/net_ does.
+its *lo*, a line for each of its places (*eth0*, *eth1* and so on, up to
+eight, ADR 0943) and its own sockets, and one in none shows the machine's,
+as _/processes/net_ does. A place's line of *dev* counts the bytes and
+packets its sockets sent and received, the errors and the drops, and
+*route* and *ipv6_route* list each place's network, its default route
+with the metric the network gave it and each static route, so that two
+networks show two defaults with two metrics.
 
 _/proc/sys/net/ipv4_ has four files, *ip_forward*, *ping_group_range*,
 *ip_unprivileged_port_start* and *ip_local_port_range*, that are the
@@ -121,7 +126,10 @@ reads no score.
 _devices/system/cpu_ (*online*, *possible*, *present*, *kernel_max*, and
 each processor's folder with its topology and, where known, its frequency),
 _class/net_ (each interface's *address*, *mtu*, *operstate*, *ifindex*,
-*flags*, *type* and *carrier*), _fs/cgroup_, a read-only version 2
+*flags*, *type* and *carrier*, and in *statistics* its *rx_bytes*,
+*rx_packets*, *rx_errors*, *rx_dropped* and the four *tx_* ones; for a
+process in a network space the interfaces are the space's, below),
+_fs/cgroup_, a read-only version 2
 hierarchy of one group whose *cgroup.controllers* name *cpu memory
 pids* and whose limits say *max* (a container's is its resource domain,
 below), and _kernel/mm/transparent_hugepage/enabled_.
@@ -183,13 +191,17 @@ the processes the view lists:
 [[ *File*
 :[ *Contents*
 |  *cgroup.controllers*, *cgroup.subtree_control*
-:  *cpu io memory pids*
+:  *cpuset cpu io memory pids*
 |  *cgroup.procs*, *cgroup.threads*
 :  the container's processes and threads, by their numbers in its space
 |  *cgroup.type*
 :  *domain*
 |  *cgroup.events*
-:  *populated* (1 while the container has a process) and *frozen 0*
+:  *populated* (1 while the container has a process) and *frozen* (1 while
+   every thread of the container waits because it is paused, else 0)
+|  *cgroup.freeze*
+:  1 once *hull pause* has asked for the container to be paused, else 0;
+   read-only, as the container is paused from outside
 |  *cgroup.stat*
 :  no descendants
 |  *memory.current*, *memory.peak*
@@ -204,8 +216,22 @@ the processes the view lists:
    linuxd's own four threads
 |  *cpu.weight*
 :  the domain's CPU weight
+|  *cpu.max*
+:  the quota and the period in microseconds, *max* for a domain with no
+   quota (*max 100000*)
+|  *cpu.max.burst*
+:  the burst in microseconds
+|  *cpu.idle*
+:  1 for a domain that runs only where no other wants the CPU, else 0
 |  *cpu.stat*
-:  *usage_usec*, *user_usec* and *system_usec* of the processes' threads
+:  *usage_usec*, *user_usec* and *system_usec* of the domain's threads,
+   those that ended too; and while the domain has a quota, *nr_periods*,
+   *nr_throttled*, *throttled_usec*, *nr_bursts* and *burst_usec*
+|  *cpuset.cpus*, *cpuset.mems*
+:  the CPUs and memory nodes the domain was given, as lists (*0-3*,
+   *0,2*); empty while it was given none
+|  *cpuset.cpus.effective*, *cpuset.mems.effective*
+:  those its threads may use
 |  *io.weight*
 :  *default* and the disk I/O weight
 |  *io.max*
@@ -216,8 +242,8 @@ the processes the view lists:
    written, and nothing before it has used a disk
 
 Writing any of them is refused (EACCES), even by the container's root:
-limits change from outside, with *hull update*. *cpu.max* and *cpuset.\**
-are absent, as the kernel has no CPU quota and no CPU sets.
+limits change from outside, with *hull update*, and the container is
+paused and resumed with *hull pause* and *hull resume*.
 
 # NETLINK
 
@@ -242,10 +268,18 @@ of the process that opened it. The kernel puts a capability to the space in
 linuxd's slot when the socket is made (*radix-linux-call*(2)'s
 *network_space*), with the control right if the program held CAP_NET_ADMIN
 in its user map, and the socket keeps it. The interfaces and their
-addresses are the space's *links*, *lo* and, with a place on a segment,
-*eth0*, and the routes are the *net/route* and *net/ipv6_route* of a
-process in it (*radix-proc*(5)). A program in no space has the machine's,
-from _/kernel/class/net_ and _/processes/net_.
+addresses are the space's *links*, *lo* and a link for each place it has
+on a segment, *eth0*, *eth1* and so on, each with the number, MTU,
+addresses and counters the kernel gives it, and for a place on a LAN
+segment (ADR 0944) its MAC address, and the routes are the *net/route*
+and *net/ipv6_route* of a process in it (*radix-proc*(5)): each place's
+network, its default route and each static route, in the main table, with
+the metric the route has, as *ip route* shows them (two defaults with
+metrics 100 and 101 for a container on two networks). A place on a
+loopback segment has no MAC address. A link keeps its number for as long
+as the space lives, and a place that leaves takes its number with it. A
+program in no space has the machine's, from _/kernel/class/net_ and
+_/processes/net_.
 
 *Changes.* A program that held CAP_NET_ADMIN when it made the socket may
 change its space with:
@@ -262,7 +296,8 @@ request to change from a program that had no CAP_NET_ADMIN; EINVAL for a
 message that is short, an address of the wrong length, a prefix that is too
 long or an address that is not a unicast one, and for a request that names
 no interface; ENODEV for an interface the space has not; EOPNOTSUPP for
-any change to *eth0*, whose addresses and state the segment gives, for a
+any change to a place's link (*eth0*, *eth1*), whose addresses and state
+the segment gives, for a
 family that is neither IPv4 nor IPv6, for *RTM_NEWLINK* without *IFF_UP* in
 its change mask (an MTU, a name), and for every other request to change
 (*RTM_SETLINK*, *RTM_NEWROUTE* and the rest); EEXIST for an address the
@@ -291,7 +326,7 @@ being taken as a NUL, and has the whole record back with the answer in it:
   for a program that did not hold CAP_NET_ADMIN in its user map and for one
   in no space, whether or not the flags would change and before the
   interface is looked for, as Linux checks it first, and EOPNOTSUPP for
-  *eth0*.
+  a place's link (*eth0*, *eth1*).
 
 The others are ENODEV for an interface that the links do not have, EFAULT
 for a record that is not wholly in the program's memory, EBADF for a

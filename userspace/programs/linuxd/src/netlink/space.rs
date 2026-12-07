@@ -17,14 +17,18 @@
 //! [`Space`] is what linuxd asks of the capability (radix-network-space(2)):
 //! [`KernelSpace`] calls the kernel, and the host's tests give one that
 //! keeps its links in memory. [`SpaceMachine`] is the [`Machine`] of a
-//! space: its interfaces and addresses from `links`, its routes from the
-//! `net/route` and `net/ipv6_route` files of a process in it
-//! (radix-proc(5)'s `/processes/<n>/net`), which the kernel keeps for
-//! the space the process is in.
+//! space: its interfaces and addresses from `links`, each place's MAC
+//! address and counters from `places`, `lo`'s counters and its routes from
+//! the `net/dev`, `net/route` and `net/ipv6_route` files of a process in
+//! it (radix-proc(5)'s `/processes/<n>/net`), which the kernel keeps for
+//! the space the process is in. A space has up to eight places, `eth0` to
+//! `eth7` by default, and every one is a link with its own number, MTU,
+//! addresses and routes.
 //!
-//! When a program sees an interface or an address it should not, read
-//! the space's `links` with `radix-network-space(2)` from a program that
-//! holds it, and compare them with the records [`parse_links`] reads.
+//! When a program sees an interface, an address or a counter it should
+//! not, read the space's `links` and `places` with
+//! `radix-network-space(2)` from a program that holds it, and compare them
+//! with the records [`parse_links`] and [`parse_places`] read.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -33,9 +37,11 @@ use std::sync::{Arc, Weak};
 
 use radix_abi::capability::{self, Rights};
 use radix_abi::errors::{File, Kernel};
-use radix_abi::network_space::{self, SpaceAddress, SpaceLink as Record, SpaceLinkFlags};
+use radix_abi::network_space::{
+    self, SpaceAddress, SpaceLink as Record, SpaceLinkFlags, SpacePlace as PlaceRecord,
+};
 
-use super::machine::{self, Address, Link, Machine, Route};
+use super::machine::{self, Address, Link, Machine, Route, Stats};
 use crate::sys::{SYS, errno_of, slot_of};
 
 /// One link of a space, as `links` lists it.
@@ -55,11 +61,27 @@ pub struct SpaceLink {
     pub addresses: Vec<(IpAddr, u8)>,
 }
 
+/// What `places` says of a place that `links` does not: its link's MAC
+/// address and what the link has counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpacePlace {
+    /// The number of its link.
+    pub index: u32,
+    /// Its link's MAC address; all zeros on a loopback segment, which has
+    /// no link layer.
+    pub mac: [u8; 6],
+    /// What its sockets have sent and received.
+    pub stats: Stats,
+}
+
 /// What linuxd asks of a network space; every error is the errno a
 /// netlink request or a file fails with.
 pub trait Space: Send + Sync {
-    /// The space's links.
+    /// The space's links: `lo` and one for each place.
     fn links(&self) -> Result<Vec<SpaceLink>, i32>;
+
+    /// The space's places, by the number of their links.
+    fn places(&self) -> Result<Vec<SpacePlace>, i32>;
 
     /// Brings link `index` up or down: `lo` only.
     fn set_link(&self, index: u32, up: bool) -> Result<(), i32>;
@@ -79,8 +101,12 @@ pub trait Space: Send + Sync {
     fn id(&self) -> u64;
 }
 
-/// How many links a space lists: `lo` and `eth0`, with room for more.
-const LINKS_MAX: usize = 4;
+/// How many links a space lists: `lo` and a link for each of the most
+/// places it has.
+const LINKS_MAX: usize = 1 + network_space::PLACES_MAX as usize;
+
+/// How many places a space lists.
+const PLACES_MAX: usize = network_space::PLACES_MAX as usize;
 
 /// The longest text a setting has: the kernel's buffer for it is 48
 /// bytes.
@@ -132,6 +158,16 @@ impl Space for KernelSpace {
         let listed = network_space::links(&SYS, self.slot(), &mut bytes).map_err(errno_of_space)?;
         let count = usize::try_from(listed.count).unwrap_or(LINKS_MAX).min(LINKS_MAX);
         Ok(parse_links(&bytes[..count * Record::SIZE]))
+    }
+
+    fn places(&self) -> Result<Vec<SpacePlace>, i32> {
+        // The static routes that follow the places in the kernel's answer
+        // are left out by a buffer of the places' size.
+        let mut bytes = [0u8; PlaceRecord::SIZE * PLACES_MAX];
+        let listed =
+            network_space::places(&SYS, self.slot(), &mut bytes).map_err(errno_of_space)?;
+        let count = usize::try_from(listed.count).unwrap_or(PLACES_MAX).min(PLACES_MAX);
+        Ok(parse_places(&bytes[..count * PlaceRecord::SIZE]))
     }
 
     fn set_link(&self, index: u32, up: bool) -> Result<(), i32> {
@@ -246,6 +282,38 @@ pub fn parse_links(bytes: &[u8]) -> Vec<SpaceLink> {
         .collect()
 }
 
+/// The places of the records `places` wrote, each of `SpacePlace::SIZE`
+/// bytes: those that are whole.
+pub fn parse_places(bytes: &[u8]) -> Vec<SpacePlace> {
+    bytes
+        .as_chunks::<{ PlaceRecord::SIZE }>()
+        .0
+        .iter()
+        .map(|record| {
+            let word =
+                |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap_or_default());
+            let counter =
+                |at: usize| u64::from_le_bytes(record[at..at + 8].try_into().unwrap_or_default());
+            let mac = &record[PlaceRecord::OFFSET_MAC..PlaceRecord::OFFSET_MAC + 6];
+            SpacePlace {
+                index: word(PlaceRecord::OFFSET_INDEX),
+                mac: mac.try_into().unwrap_or_default(),
+                stats: Stats {
+                    rx_bytes: counter(PlaceRecord::OFFSET_RX_BYTES),
+                    rx_packets: counter(PlaceRecord::OFFSET_RX_PACKETS),
+                    rx_errors: counter(PlaceRecord::OFFSET_RX_ERRORS),
+                    rx_dropped: counter(PlaceRecord::OFFSET_RX_DROPPED),
+                    tx_bytes: counter(PlaceRecord::OFFSET_TX_BYTES),
+                    tx_packets: counter(PlaceRecord::OFFSET_TX_PACKETS),
+                    tx_errors: counter(PlaceRecord::OFFSET_TX_ERRORS),
+                    tx_dropped: counter(PlaceRecord::OFFSET_TX_DROPPED),
+                    ..Stats::default()
+                },
+            }
+        })
+        .collect()
+}
+
 /// The address and prefix length of a `SpaceAddress` record; none for a
 /// version that is neither 4 nor 6, or a prefix longer than the address.
 fn parse_address(record: &[u8]) -> Option<(IpAddr, u8)> {
@@ -274,35 +342,72 @@ impl<'a> SpaceMachine<'a> {
         SpaceMachine { space, routes: net.into() }
     }
 
-    /// The space's links as the kernel lists them now. A space that
-    /// cannot be asked has none to list, as a machine with no files has
-    /// none.
-    fn listed(&self) -> Vec<SpaceLink> {
-        self.space.links().unwrap_or_default()
+    /// The space's links as the kernel lists them now, each with the
+    /// interface netlink shows for it.
+    fn listed(&self) -> Vec<(SpaceLink, Link)> {
+        space_links(self.space, self.loopback_stats())
     }
+
+    /// What `lo` has counted, from the `net/dev` of a process in the
+    /// space.
+    fn loopback_stats(&self) -> Stats {
+        let text = std::fs::read_to_string(self.routes.join("dev")).unwrap_or_default();
+        loopback_stats(&text)
+    }
+}
+
+/// What `lo` has counted, from the text of a `net/dev` of a process in
+/// the space: `links` does not carry it.
+pub fn loopback_stats(dev: &str) -> Stats {
+    machine::parse_stats(dev).get("lo").copied().unwrap_or_default()
 }
 
 impl Machine for SpaceMachine<'_> {
     fn links(&self) -> Vec<Link> {
-        self.listed().iter().map(machine::link_of_space).collect()
+        self.listed().into_iter().map(|(_, link)| link).collect()
     }
 
     fn addresses(&self) -> Vec<Address> {
-        self.listed()
-            .iter()
-            .flat_map(|listed| machine::addresses_of_space(&machine::link_of_space(listed), listed))
-            .collect()
+        addresses_of(&self.listed())
     }
 
     fn routes(&self) -> Vec<Route> {
-        let links = self.links();
-        let addresses = self.addresses();
+        let listed = self.listed();
+        let addresses = addresses_of(&listed);
+        let links: Vec<Link> = listed.into_iter().map(|(_, link)| link).collect();
         let ipv4 = std::fs::read_to_string(self.routes.join("route")).unwrap_or_default();
         let ipv6 = std::fs::read_to_string(self.routes.join("ipv6_route")).unwrap_or_default();
         let mut routes = machine::parse_routes(&ipv4, &links, &addresses);
         routes.extend(machine::parse_ipv6_routes(&ipv6, &links));
         routes
     }
+}
+
+/// The links of `space` as the kernel lists them now, each with the
+/// interface netlink shows for it; `loopback` is what `lo` has counted,
+/// which `links` does not say. A space that cannot be asked has none to
+/// list, as a machine with no files has none; one whose places cannot be
+/// asked shows its cards without their MAC addresses and counters.
+pub fn space_links(space: &dyn Space, loopback: Stats) -> Vec<(SpaceLink, Link)> {
+    let places = space.places().unwrap_or_default();
+    space
+        .links()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|listed| {
+            let place = places.iter().find(|place| place.index == listed.index);
+            let mut link = machine::link_of_space(&listed, place);
+            if listed.loopback {
+                link.stats = loopback;
+            }
+            (listed, link)
+        })
+        .collect()
+}
+
+/// The addresses of every link in `listed`, in the order of the links.
+fn addresses_of(listed: &[(SpaceLink, Link)]) -> Vec<Address> {
+    listed.iter().flat_map(|(listed, link)| machine::addresses_of_space(link, listed)).collect()
 }
 
 /// A space in memory, for the host's tests: its links, what it was
@@ -322,6 +427,8 @@ pub struct FakeSpace {
 pub struct FakeState {
     /// Its links.
     pub links: Vec<SpaceLink>,
+    /// What `places` says of its cards.
+    pub places: Vec<SpacePlace>,
     /// The calls that changed it, as text.
     pub calls: Vec<String>,
     /// The settings and their text.
@@ -368,6 +475,7 @@ impl FakeSpace {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             state: std::sync::Mutex::new(FakeState {
                 links: vec![lo, eth0],
+                places: vec![SpacePlace { index: 2, ..SpacePlace::default() }],
                 calls: Vec::new(),
                 settings: settings
                     .iter()
@@ -384,6 +492,33 @@ impl FakeSpace {
         self
     }
 
+    /// The same space with a card more: link number `index`, called
+    /// `name`, with the addresses `addresses`, MTU 1500, the MAC address
+    /// `mac` (zeros for a loopback segment's) and the counters `stats`.
+    #[must_use]
+    pub fn with_card(
+        self,
+        index: u32,
+        name: &str,
+        addresses: &[(IpAddr, u8)],
+        mac: [u8; 6],
+        stats: Stats,
+    ) -> FakeSpace {
+        {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.links.push(SpaceLink {
+                index,
+                up: true,
+                loopback: false,
+                mtu: 1500,
+                name: name.into(),
+                addresses: addresses.to_vec(),
+            });
+            state.places.push(SpacePlace { index, mac, stats });
+        }
+        self
+    }
+
     /// The calls that changed it so far.
     pub fn calls(&self) -> Vec<String> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).calls.clone()
@@ -394,6 +529,10 @@ impl FakeSpace {
 impl Space for FakeSpace {
     fn links(&self) -> Result<Vec<SpaceLink>, i32> {
         Ok(self.state.lock().unwrap().links.clone())
+    }
+
+    fn places(&self) -> Result<Vec<SpacePlace>, i32> {
+        Ok(self.state.lock().unwrap().places.clone())
     }
 
     fn set_link(&self, index: u32, up: bool) -> Result<(), i32> {
@@ -575,6 +714,136 @@ mod tests {
         assert_eq!(parse_links(&bytes)[0].name, "x".repeat(16));
     }
 
+    /// A `SpacePlace` record as the kernel writes it.
+    fn place_record(index: u32, mac: [u8; 6], counters: [u64; 8]) -> Vec<u8> {
+        let mut bytes = vec![0u8; PlaceRecord::SIZE];
+        let offsets = [
+            PlaceRecord::OFFSET_RX_BYTES,
+            PlaceRecord::OFFSET_RX_PACKETS,
+            PlaceRecord::OFFSET_RX_ERRORS,
+            PlaceRecord::OFFSET_RX_DROPPED,
+            PlaceRecord::OFFSET_TX_BYTES,
+            PlaceRecord::OFFSET_TX_PACKETS,
+            PlaceRecord::OFFSET_TX_ERRORS,
+            PlaceRecord::OFFSET_TX_DROPPED,
+        ];
+        for (at, count) in offsets.into_iter().zip(counters) {
+            bytes[at..at + 8].copy_from_slice(&count.to_le_bytes());
+        }
+        bytes[PlaceRecord::OFFSET_INDEX..][..4].copy_from_slice(&index.to_le_bytes());
+        bytes[PlaceRecord::OFFSET_MAC..][..6].copy_from_slice(&mac);
+        bytes
+    }
+
+    #[test]
+    fn the_records_of_places_are_read_with_their_mac_addresses_and_counters() {
+        let mut bytes = place_record(2, [0; 6], [0; 8]);
+        bytes.extend_from_slice(&place_record(5, [2, 0, 0, 0, 0, 9], [1, 2, 3, 4, 5, 6, 7, 8]));
+        // Bytes that do not make a whole record are no place.
+        bytes.extend_from_slice(&[1, 2, 3]);
+        let places = parse_places(&bytes);
+        assert_eq!(places.len(), 2);
+        assert_eq!(
+            (places[0].index, places[0].mac, places[0].stats),
+            (2, [0; 6], Stats::default())
+        );
+        assert_eq!((places[1].index, places[1].mac), (5, [2, 0, 0, 0, 0, 9]));
+        let stats = places[1].stats;
+        assert_eq!(
+            (stats.rx_bytes, stats.rx_packets, stats.rx_errors, stats.rx_dropped),
+            (1, 2, 3, 4)
+        );
+        assert_eq!(
+            (stats.tx_bytes, stats.tx_packets, stats.tx_errors, stats.tx_dropped),
+            (5, 6, 7, 8)
+        );
+        assert!(parse_places(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_space_of_eight_places_lists_nine_links() {
+        let mut space = FakeSpace::new(true);
+        for number in 1..8u32 {
+            space =
+                space.with_card(2 + number, &format!("eth{number}"), &[], [0; 6], Stats::default());
+        }
+        let machine = SpaceMachine::new(&space, "/nowhere");
+        let names: Vec<String> = machine.links().into_iter().map(|link| link.name).collect();
+        assert_eq!(names, ["lo", "eth0", "eth1", "eth2", "eth3", "eth4", "eth5", "eth6", "eth7"]);
+    }
+
+    #[test]
+    fn a_place_has_the_mac_address_and_counters_its_link_has_and_lo_those_of_the_dev_file() {
+        let folder = std::env::temp_dir().join(format!("linuxd-space-dev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("dev"),
+            "Inter-|   Receive\n face |bytes\n\
+             \x20   lo:      90       9    0    0    0     0          0         0       90       9    0    0    0     0       0          0\n",
+        )
+        .unwrap();
+        let space = FakeSpace::new(true).with_card(
+            5,
+            "eth1",
+            &[],
+            [2, 0, 0, 0, 0, 9],
+            Stats { rx_bytes: 100, tx_packets: 7, ..Stats::default() },
+        );
+        let links = SpaceMachine::new(&space, &folder).links();
+        assert_eq!((links[0].stats.rx_bytes, links[0].stats.tx_packets), (90, 9));
+        // eth0 is on a loopback segment: no address, no counts.
+        assert_eq!((links[1].address.is_empty(), links[1].stats), (true, Stats::default()));
+        assert_eq!(links[2].address, [2, 0, 0, 0, 0, 9]);
+        assert_eq!(links[2].broadcast, [0xff; 6]);
+        assert_eq!((links[2].stats.rx_bytes, links[2].stats.tx_packets), (100, 7));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_space_whose_places_cannot_be_asked_still_lists_its_links() {
+        struct NoPlaces(FakeSpace);
+        impl Space for NoPlaces {
+            fn links(&self) -> Result<Vec<SpaceLink>, i32> {
+                self.0.links()
+            }
+            fn places(&self) -> Result<Vec<SpacePlace>, i32> {
+                Err(libc::EIO)
+            }
+            fn set_link(&self, index: u32, up: bool) -> Result<(), i32> {
+                self.0.set_link(index, up)
+            }
+            fn address(
+                &self,
+                index: u32,
+                add: bool,
+                address: IpAddr,
+                prefix: u8,
+            ) -> Result<(), i32> {
+                self.0.address(index, add, address, prefix)
+            }
+            fn setting(&self, name: &str, value: Option<&str>) -> Result<String, i32> {
+                self.0.setting(name, value)
+            }
+            fn control(&self) -> bool {
+                self.0.control()
+            }
+            fn id(&self) -> u64 {
+                self.0.id()
+            }
+        }
+        let space = NoPlaces(FakeSpace::new(true).with_card(
+            3,
+            "eth1",
+            &[],
+            [2, 0, 0, 0, 0, 9],
+            Stats::default(),
+        ));
+        let links = SpaceMachine::new(&space, "/nowhere").links();
+        assert_eq!(links.len(), 3);
+        assert!(links[2].address.is_empty());
+    }
+
     #[test]
     fn a_spaces_interfaces_have_the_flags_linux_shows_them_with() {
         let space = FakeSpace::new(true);
@@ -655,6 +924,9 @@ mod tests {
         struct Gone;
         impl Space for Gone {
             fn links(&self) -> Result<Vec<SpaceLink>, i32> {
+                Err(libc::EIO)
+            }
+            fn places(&self) -> Result<Vec<SpacePlace>, i32> {
                 Err(libc::EIO)
             }
             fn set_link(&self, _: u32, _: bool) -> Result<(), i32> {

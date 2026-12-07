@@ -30,8 +30,10 @@
 //!
 //! A program in a network space (ADR 0638) has the space's network, not
 //! the machine's: a socket keeps the space of the process that made it
-//! (`space`), lists its `lo` and `eth0` from the space's `links`, and its
-//! routes from the `net/route` and `net/ipv6_route` of a process in it.
+//! (`space`), lists its `lo` and a link for each place (`eth0`, `eth1`,
+//! and so on) from the space's `links` and `places`, and its routes, with
+//! their metrics, from the `net/route` and `net/ipv6_route` of a process
+//! in it.
 //! A program that had CAP_NET_ADMIN when it made the socket may also add
 //! and take away an address of `lo` (RTM_NEWADDR, RTM_DELADDR) and bring
 //! `lo` up or down (RTM_NEWLINK with IFF_UP), through the space; any
@@ -44,7 +46,7 @@
 //! When a program reads the interfaces wrongly, run `ip -j addr` and
 //! `ip route` from a Linux sandbox and compare them with
 //! `/kernel/class/net` and `/processes/net/route`, or in a network space
-//! with the space's `links` and `/processes/<n>/net/route`: the answers
+//! with the space's `links`, `places` and `/processes/<n>/net/route`: the answers
 //! are made from those alone. The host tests of this module cover the calls
 //! of glibc's getifaddrs and Go's `syscall.NetlinkRIB`; the boot test
 //! `linux-view` covers them on Dukovo.
