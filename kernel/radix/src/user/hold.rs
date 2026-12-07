@@ -73,7 +73,9 @@ pub(super) fn park(me: &ThreadRef) {
             // A freeze: until no domain at or above is frozen, as a thaw
             // wakes the threads no other freeze holds (`release`).
             None => {
-                wait::wait_until(domain.hold_key(), HELD, || !domain.frozen().1 || me.should_stop())
+                wait::wait_until(domain.hold_key(), HELD, || {
+                    !domain.frozen().1 || me.should_stop()
+                });
             }
             // A throttle: until the marks go or the period ends. Whether it
             // ended in time or not, the loop looks again.
