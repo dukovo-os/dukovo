@@ -133,8 +133,9 @@ pub const KEEPER_LINUXD: u32 = 7;
 pub const KEEPER_IPC: u32 = 8;
 pub const KEEPER_CGROUP: u32 = 9;
 
-/// The metric of the default route of a container's first network; each
-/// later network's is one more (ADR 0943).
+/// The metric of the default route of a container's place `eth0` on a
+/// network of Hull's own; `ethN`'s is N more, as the kernel's
+/// `join_segment` gives them (ADR 0943).
 pub const FIRST_METRIC: u32 = 100;
 
 /// The program the keeper is: systools, by this name.
@@ -851,25 +852,26 @@ pub fn unpublish_ports(sys: &mut dyn Spaces, space: u32, ports: &[Publish]) -> R
     first.map_or(Ok(()), Err)
 }
 
-/// `hull network connect`: the space in `space` takes one more place, on
-/// the network `join` names, at the address it gives or the next free
-/// host, as the next `ethN` it has no link of.
+/// `hull network connect`: the space in `space` of the container `id`
+/// takes one more place, on the network `join` names, at the address it
+/// gives or the next free host, as the first `ethN` it has no link of,
+/// with the metric 100 and N.
 ///
 /// # Errors
 ///
-/// That the space is on the network already or has all its places, or the
-/// step that failed.
-pub fn connect(sys: &mut dyn System, space: u32, join: &Join) -> Result<(), String> {
+/// That the space is on the network already, in Podman's words, or has
+/// all its places, or the step that failed.
+pub fn connect(sys: &mut dyn System, space: u32, id: &str, join: &Join) -> Result<(), String> {
     let links = sys.places(space)?;
-    if links.iter().any(|link| link.segment == join.network.name) {
+    let name = &join.network.name;
+    if links.iter().any(|link| &link.segment == name) {
         return Err(format!(
-            "the container is on the network {} already: disconnect it first",
-            join.network.name
+            "container {id} is already connected to network {name}: network is already connected"
         ));
     }
-    let name = places::free_name(&links).ok_or_else(|| {
+    let number = places::free_number(&links).ok_or_else(|| {
         format!(
-            "the container is on {} networks already, which is as many as it takes",
+            "container {id} is on {} networks, which is as many as a network space takes",
             links.len()
         )
     })?;
@@ -879,9 +881,14 @@ pub fn connect(sys: &mut dyn System, space: u32, join: &Join) -> Result<(), Stri
         Some(IpAddr::V6(address)) => (None, Some(address)),
         None => (None, None),
     };
-    let metric = FIRST_METRIC + u32::try_from(links.len()).unwrap_or(0);
-    let place = PlaceSpec { name, metric, v4, v6, ..PlaceSpec::default() };
-    let segment = sys.open_segment(&join.network.name, &prefixes)?;
+    let place = PlaceSpec {
+        name: format!("eth{number}"),
+        metric: FIRST_METRIC + number,
+        v4,
+        v6,
+        ..PlaceSpec::default()
+    };
+    let segment = sys.open_segment(name, &prefixes)?;
     let joined = sys.join_place(space, segment, &place);
     sys.close(segment);
     joined.map(drop)
@@ -939,18 +946,19 @@ pub fn network_space_is_gone(why: &str) -> bool {
     })
 }
 
-/// `hull network disconnect`: the space leaves the network `name`, and
-/// stays on the others.
+/// `hull network disconnect`: the space in `space` of the container `id`
+/// leaves the network `name`, and stays on the others.
 ///
 /// # Errors
 ///
-/// That the space is not on the network, or the step that failed.
-pub fn disconnect(sys: &mut dyn System, space: u32, name: &str) -> Result<(), String> {
+/// That the space is not on the network, in Podman's words, or the step
+/// that failed.
+pub fn disconnect(sys: &mut dyn System, space: u32, id: &str, name: &str) -> Result<(), String> {
     let links = sys.places(space)?;
     let link = links
         .iter()
         .find(|link| link.segment == name)
-        .ok_or_else(|| format!("the container is not on the network {name}"))?;
+        .ok_or_else(|| format!("container {id} is not connected to network {name}"))?;
     sys.leave_place(space, link.index)
 }
 

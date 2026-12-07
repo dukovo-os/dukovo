@@ -9,11 +9,11 @@
 //! machine, named by the network's interface name, whose gateway is the
 //! prefix's first host. A `macvlan` or `ipvlan` network is a segment on
 //! the machine's LAN, on the interface its `parent` names: its prefix and
-//! gateway are the LAN's, so they are asked for, where a bridge network
-//! is given the next free prefix. The address assignment is Podman's
-//! host-local one, or on a macvlan network the LAN's DHCP server. Nothing
-//! that asks for more than that (a second subnet of one family, a bridge
-//! option no segment has) is taken.
+//! router are the LAN's, so they are given and never taken from a pool.
+//! The address assignment is Podman's host-local one, or on a macvlan
+//! network the LAN's DHCP server, which netavark chooses for a LAN network
+//! given no subnet. Nothing that asks for more than that (a second subnet
+//! of one family, a bridge option no segment has) is taken.
 
 use std::net::{IpAddr, Ipv6Addr};
 
@@ -51,7 +51,7 @@ pub fn create(
     if network.driver.is_empty() {
         network.driver = "bridge".into();
     }
-    take_options(&mut network)?;
+    take_options(&mut network);
     let settings = options::settings(&network)?;
     let check = options.check_used_subnets;
     match settings.driver {
@@ -70,10 +70,12 @@ pub fn create(
             // Podman answers a network name only on a bridge network.
             network.dns_enabled = false;
             parent(&mut network, default_parent)?;
-            lan_subnets(&mut network)?;
         }
     }
     address_assignment(&mut network, settings.driver)?;
+    if matches!(settings.driver, Driver::Lan(_)) {
+        lan_subnets(&mut network)?;
+    }
     options::check_routes(&network, settings.driver)?;
     if !network.network_dns_servers.is_empty() && !network.dns_enabled {
         return Err("cannot set NetworkDNSServers if DNS is not enabled for the network".into());
@@ -119,9 +121,9 @@ fn interface(network: &mut Network, used: &Used, prefix: Option<&str>) -> Result
 }
 
 /// Takes the options that are no segment option: the name Docker's
-/// option gives a bridge, a LAN network's parent interface, and the routes
-/// the option `routes` lists, which join those of the network.
-fn take_options(network: &mut Network) -> Result<(), String> {
+/// option gives a bridge, and a LAN network's parent interface, which
+/// Podman takes out itself before it asks.
+fn take_options(network: &mut Network) {
     if network.driver == "bridge"
         && let Some(name) = network.options.remove(DOCKER_BRIDGE_NAME)
     {
@@ -132,12 +134,6 @@ fn take_options(network: &mut Network) -> Result<(), String> {
     {
         network.network_interface = Some(name);
     }
-    if let Some(list) = network.options.remove("routes") {
-        for text in list.split(';').filter(|text| !text.trim().is_empty()) {
-            network.routes.push(options::parse_route(text)?);
-        }
-    }
-    Ok(())
 }
 
 /// The interface a LAN network is on: the one it names, else the machine's
@@ -158,31 +154,48 @@ fn parent(
     Ok(())
 }
 
+/// The address assignment of `network`, as netavark's `create` chooses it:
+/// `host-local` for a bridge network; for a LAN network, the one asked
+/// for, else `dhcp` when it names no subnet and `host-local` when it does.
 fn address_assignment(network: &mut Network, driver: Driver) -> Result<(), String> {
-    let name = network.ipam_options.get("driver").cloned().unwrap_or_default();
-    let keep = match (name.as_str(), driver) {
-        ("" | "host-local", _) => "host-local",
-        ("dhcp", Driver::Lan(Lan::Macvlan(_))) => "dhcp",
-        ("dhcp", Driver::Lan(Lan::Ipvlan(_))) => {
-            return Err("the ipam driver dhcp is not available for ipvlan networks: the DHCP \
-                        server cannot tell the containers apart, as they share one MAC address; \
-                        use a macvlan network"
-                .into());
-        }
-        ("dhcp", Driver::Bridge) => {
-            return Err("the ipam driver dhcp is available for macvlan networks only: a bridge \
-                        network takes the addresses Podman's host-local assignment gives"
-                .into());
-        }
-        ("none", _) => {
+    let asked = network.ipam_options.get("driver").cloned().unwrap_or_default();
+    let lan = matches!(driver, Driver::Lan(_));
+    let keep = match asked.as_str() {
+        "" if lan && network.subnets.is_empty() => "dhcp",
+        "" | "host-local" => "host-local",
+        "dhcp" => "dhcp",
+        "none" => {
             return Err("the ipam driver none is not available: a container on a segment has \
                         an address"
                 .into());
         }
-        (other, _) => return Err(format!("Unsupported ipam driver: {other}")),
+        other => return Err(format!("Unsupported ipam driver: {other}")),
     };
-    network.ipam_options.insert("driver".into(), keep.into());
-    Ok(())
+    match (keep, driver) {
+        ("dhcp", Driver::Bridge) => Err("the ipam driver dhcp is available for macvlan networks \
+                                         only: a bridge network takes the addresses Podman's \
+                                         host-local assignment gives"
+            .into()),
+        ("dhcp", Driver::Lan(Lan::Ipvlan(_))) => Err("ipam driver dhcp is not supported with \
+                                                      ipvlan: the DHCP server cannot tell the \
+                                                      containers apart, as they share one MAC \
+                                                      address; use a macvlan network"
+            .into()),
+        ("dhcp", _) if !network.subnets.is_empty() => Err("ipam driver dhcp set but subnets are \
+                                                           set: the LAN's DHCP server gives each \
+                                                           container its address and prefix"
+            .into()),
+        ("host-local", Driver::Lan(_)) if network.subnets.is_empty() => Err(format!(
+            "{} driver needs at least one subnet specified when the host-local ipam driver is \
+             set: a LAN has no default subnet, as in --subnet 192.168.1.0/24 --gateway \
+             192.168.1.1",
+            driver.name()
+        )),
+        _ => {
+            network.ipam_options.insert("driver".into(), keep.into());
+            Ok(())
+        }
+    }
 }
 
 /// The first subnet of `pools` not in the prefixes `used` holds, if the
@@ -290,14 +303,14 @@ fn subnets(
     Ok(())
 }
 
-/// The prefixes of a LAN network, which are the LAN's: given, never taken
-/// from a pool or checked against the machine's own, since a container on
-/// the LAN is on the machine's prefix. The IPv4 gateway is the LAN's
-/// router, which only a network whose addresses come from DHCP may leave
-/// out, as the lease names it.
+/// The prefixes of a LAN network with the address assignment checked
+/// already, which are the LAN's: given, never taken from a pool or checked
+/// against the machine's own, since a container on the LAN is on the
+/// machine's prefix. Each gateway is the LAN's router, and a subnet without
+/// one gives its containers no default route, as netavark's do. A network
+/// on DHCP has no subnet: the lease gives the IPv4 prefix and router.
 fn lan_subnets(network: &mut Network) -> Result<(), String> {
     let driver = network.driver.clone();
-    let dhcp = network.ipam_options.get("driver").is_some_and(|name| name == "dhcp");
     let v4 = network.subnets.iter().filter(|subnet| subnet.subnet.address.is_ipv4()).count();
     let v6 = network.subnets.len() - v4;
     if v4 > 1 || v6 > 1 {
@@ -305,16 +318,10 @@ fn lan_subnets(network: &mut Network) -> Result<(), String> {
                     more prefixes than that"
             .into());
     }
-    if v4 == 0 {
-        return Err(format!(
-            "a {driver} network needs a subnet, the LAN's: there is no default one, as in \
-             --subnet 192.168.1.0/24 --gateway 192.168.1.1"
-        ));
-    }
     if v6 == 0 && network.ipv6_enabled {
         return Err(format!(
-            "a {driver} network with IPv6 needs an IPv6 subnet, the LAN's: there is no default \
-             one"
+            "a {driver} network with IPv6 needs an IPv6 subnet, the LAN's: a container on the \
+             LAN does not take the router's advertisements, and there is no default one"
         ));
     }
     for subnet in &mut network.subnets {
@@ -326,17 +333,10 @@ fn lan_subnets(network: &mut Network) -> Result<(), String> {
                 prefix_v6(&cidr.to_string()).map(drop)?;
             }
         }
-        match subnet.gateway {
-            Some(gateway) if !cidr.contains(gateway) || gateway == cidr.network() => {
-                return Err(format!("gateway {gateway} is not a host of subnet {cidr}"));
-            }
-            None if cidr.address.is_ipv4() && !dhcp => {
-                return Err(format!(
-                    "a {driver} network needs a gateway, the LAN's router: there is no default \
-                     one, as in --gateway 192.168.1.1"
-                ));
-            }
-            _ => {}
+        if let Some(gateway) = subnet.gateway
+            && (!cidr.contains(gateway) || gateway == cidr.network())
+        {
+            return Err(format!("gateway {gateway} is not a host of subnet {cidr}"));
         }
         if let Some(range) = &subnet.lease_range {
             for text in [&range.start_ip, &range.end_ip].into_iter().flatten() {

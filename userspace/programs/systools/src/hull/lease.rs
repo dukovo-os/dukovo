@@ -5,10 +5,12 @@
 //! network whose addresses a DHCP server gives (`--ipam-driver dhcp`).
 //!
 //! The state machine is netd's [`Client`](crate::dhcp::Client); this module
-//! gives it the container's socket and the container's clock and turns
-//! what it decides into [`Change`]s of the place's address, which the
-//! keeper makes with `set_place_address`. It does no I/O of its own beyond
-//! the [`Wire`], so that the tests drive it with a fake socket and clock.
+//! gives it the place's socket and the keeper's clock and turns what it
+//! decides into [`Change`]s of the place's address, which the keeper makes
+//! with `set_place_address`. It does no I/O of its own beyond the [`Wire`],
+//! so that the tests drive it with a fake socket and clock. The keeper's
+//! log (`hull keeper: eth1: ...`) says what the kernel refused of a lease;
+//! a lease that never comes fails the container's start.
 //!
 //! The lease's DNS servers go to the container's resolv.conf, which
 //! [`resolv_with`] edits: the lines it added before are taken out and the
@@ -18,6 +20,7 @@
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
+use super::places::Link;
 use crate::dhcp::{Action, Client};
 
 /// How long a start waits for the first lease of each network.
@@ -46,29 +49,29 @@ pub enum Change {
 /// One place's DHCP client with its socket.
 #[derive(Debug)]
 pub struct Lessee<W> {
-    /// The network, as the segment is named, and the place's interface
-    /// name and index in the container's space.
-    pub segment: String,
-    pub interface: String,
+    /// The place's link number, which `set_place_address` names it by.
     pub index: u32,
+    /// Its link's name: `eth1`.
+    pub interface: String,
+    /// The segment it is on.
+    pub segment: String,
     client: Client,
     wire: W,
     servers: Vec<Ipv4Addr>,
 }
 
 impl<W: Wire> Lessee<W> {
-    /// A client for the place whose card has `mac`, which asks at once
-    /// and names the container `host_name`; `seed` makes its numbers.
-    pub fn new(
-        (segment, interface, index): (String, String, u32),
-        wire: W,
-        mac: [u8; 6],
-        host_name: &str,
-        seed: u64,
-        now: Instant,
-    ) -> Lessee<W> {
-        let client = Client::new(mac, seed, now).with_host_name(host_name);
-        Lessee { segment, interface, index, client, wire, servers: Vec::new() }
+    /// A client for the place `link`, by its MAC address, which asks at
+    /// once and names the container `host_name`; `seed` makes its numbers.
+    pub fn new(link: &Link, wire: W, host_name: &str, seed: u64, now: Instant) -> Lessee<W> {
+        Lessee {
+            index: link.index,
+            interface: link.name.clone(),
+            segment: link.segment.clone(),
+            client: Client::new(link.mac, seed, now).with_host_name(host_name),
+            wire,
+            servers: Vec::new(),
+        }
     }
 
     /// The socket.
@@ -134,12 +137,13 @@ impl<W: Wire> Lessee<W> {
 }
 
 /// Polls `lessees` until each has a lease, or [`FIRST_LEASE`] has gone by
-/// since the first look. `apply` makes each change of lessee number `i`;
-/// `pause` waits a little for a message.
+/// since the first look. `apply` makes each change of a lessee, by its
+/// number in `lessees`; `pause` waits a little for a message.
 ///
 /// # Errors
 ///
-/// What `apply` says, and "no DHCP lease for NETWORK within 10 s".
+/// What `apply` says, and "no DHCP lease for eth1 on SEGMENT within 10 s"
+/// for the first place that has none.
 pub fn first_leases<W: Wire>(
     lessees: &mut [Lessee<W>],
     clock: &mut dyn FnMut() -> Instant,
@@ -157,7 +161,8 @@ pub fn first_leases<W: Wire>(
         let Some(waiting) = lessees.iter().find(|lessee| !lessee.bound()) else { return Ok(()) };
         if now.saturating_duration_since(began) >= FIRST_LEASE {
             return Err(format!(
-                "no DHCP lease for {} within {} s",
+                "no DHCP lease for {} on {} within {} s",
+                waiting.interface,
                 waiting.segment,
                 FIRST_LEASE.as_secs()
             ));
@@ -276,7 +281,14 @@ mod tests {
     }
 
     fn lessee(fake: &Fake, now: Instant) -> Lessee<Fake> {
-        Lessee::new(("wan".into(), "eth0".into(), 2), fake.clone(), MAC, "web", 7, now)
+        let link = Link {
+            index: 2,
+            name: "eth0".into(),
+            segment: "wan".into(),
+            mac: MAC,
+            ..Link::default()
+        };
+        Lessee::new(&link, fake.clone(), "web", 7, now)
     }
 
     fn secs(n: u64) -> Duration {
@@ -410,7 +422,7 @@ mod tests {
         let (now, mut clock, mut pause) = clock_and_pause(start);
         let why =
             first_leases(&mut lessees, &mut clock, &mut pause, &mut |_, _| Ok(())).unwrap_err();
-        assert_eq!(why, "no DHCP lease for wan within 10 s");
+        assert_eq!(why, "no DHCP lease for eth0 on wan within 10 s");
         assert_eq!(now.get(), start + secs(10));
         assert_eq!(fake.last().1, DhcpMessageType::Discover);
     }

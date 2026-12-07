@@ -657,14 +657,16 @@ mod running {
     use std::fs;
     use std::io;
     use std::net::{Ipv4Addr, SocketAddr};
-    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
+    use radix_abi::capability::{self, Rights};
     use radix_abi::{file, resource_domain, startup};
     use socket2::Socket;
+    use sysapi::kernel::new_descriptor;
     use sysapi::poll::{PollFd, poll};
     use sysapi::space::{Space, Udp};
 
@@ -686,7 +688,7 @@ mod running {
     use crate::hull::stats;
     use crate::hull::top;
     use crate::sys::{SYS, slot_of, status_name};
-    use crate::util::{Fail, fail};
+    use crate::util::{self, Fail, fail};
 
     /// How long the keeper waits between looks when nothing happens.
     const TICK: Duration = Duration::from_secs(1);
@@ -740,20 +742,20 @@ mod running {
         cgroup: Option<OwnedFd>,
         /// The processes `exec` started, which are the keeper's children.
         sessions: Vec<Session>,
-        /// The DHCP clients of the places that have their addresses from
-        /// a server, and the DNS servers they put in resolv.conf.
-        leases: Vec<Lessee<UdpWire>>,
-        leased_dns: Vec<Ipv4Addr>,
-        /// The container's space as sockets are made in it, once one is.
-        space: Option<Space>,
+        /// The DHCP clients of its places, once it has started in a
+        /// network space of its own.
+        leases: Option<Leases>,
         /// The descriptors linuxd is started from, kept open.
         _held: Vec<OwnedFd>,
         done: bool,
     }
 
-    /// The port a DHCP server listens on, and a client.
+    /// The port a DHCP server listens on, and a client's.
     const DHCP_SERVER: u16 = 67;
     const DHCP_CLIENT: u16 = 68;
+    /// The longest DHCP message a client takes: an Ethernet frame's
+    /// payload, as netd's.
+    const DHCP_MESSAGE_MAX: usize = 1500;
 
     /// A place's DHCP socket, made in the container's space.
     struct UdpWire(Udp);
@@ -765,13 +767,226 @@ mod running {
         }
 
         fn receive(&mut self) -> Option<Vec<u8>> {
-            let mut look = [PollFd::new(self.0.as_fd(), libc::POLLIN)];
-            if poll(&mut look, Some(Duration::ZERO)).ok()? == 0 {
-                return None;
+            let mut buffer = [0; DHCP_MESSAGE_MAX];
+            match sysapi::net::receive_now(&self.0, &mut buffer) {
+                Ok(count) => Some(buffer[..count].to_vec()),
+                Err(error) => {
+                    if error.kind() != io::ErrorKind::WouldBlock {
+                        eprintln!("hull keeper: reading a DHCP answer: {error}");
+                    }
+                    None
+                }
             }
-            let mut buffer = [0; 1500];
-            let (count, _) = self.0.receive_from(&mut buffer).ok()?;
-            Some(buffer[..count].to_vec())
+        }
+    }
+
+    /// The DHCP clients of the places of a container's own network space
+    /// whose addresses a LAN's DHCP server gives (macvlan networks with
+    /// `--ipam-driver dhcp`, ADR 0944), with what they need of the plan.
+    ///
+    /// Podman puts a running container on one more network through
+    /// hull-network, which has no way to the keeper, so each turn looks at
+    /// the space's places for one that waits for an address.
+    struct Leases {
+        /// The container's space, as sockets are made in it.
+        space: Space,
+        /// The file the container reads as /etc/resolv.conf, if any.
+        resolv: Option<PathBuf>,
+        /// The host name the clients give the servers.
+        host_name: String,
+        clients: Vec<Lessee<UdpWire>>,
+        /// The DNS servers of the leases that resolv.conf holds.
+        servers: Vec<Ipv4Addr>,
+        /// The places whose client could not be started, which are not
+        /// tried again: the failure is in the log once.
+        refused: Vec<u32>,
+    }
+
+    impl Leases {
+        /// The clients of the container `id` with `plan`, none yet; nothing
+        /// for a container on the person's own network or in another
+        /// process's space, whose places are not its own.
+        ///
+        /// # Errors
+        ///
+        /// A capability to the space that cannot be had for its sockets.
+        fn of(plan: &plan::Plan, id: &str) -> Result<Option<Leases>, String> {
+            if network::changeable(&plan.network).is_err() {
+                return Ok(None);
+            }
+            // The space is in a slot of the keeper's own, which is no
+            // descriptor; its sockets are made through a copy that is one.
+            let space =
+                new_descriptor(|to| capability::derive(&SYS, KEEPER_SPACE, to, Rights::ALL, 0))
+                    .map_err(|status| {
+                        format!("the container's network space: {}", status_name(status.0))
+                    })?;
+            let resolv = plan
+                .mounts
+                .iter()
+                .find(|mount| mount.destination == "/etc/resolv.conf")
+                .map(|mount| PathBuf::from(&mount.source));
+            // Podman names a container with no host name of its own by
+            // its short ID.
+            let host_name = plan.hostname.clone().unwrap_or_else(|| id.chars().take(12).collect());
+            Ok(Some(Leases {
+                space: Space::new(space),
+                resolv,
+                host_name,
+                clients: Vec::new(),
+                servers: Vec::new(),
+                refused: Vec::new(),
+            }))
+        }
+
+        /// Starts a client for each place of a DHCP segment that has no
+        /// address and no client, and drops those of places that are gone.
+        /// With `wait`, as the container starts, the new clients have
+        /// [`lease::FIRST_LEASE`] to get their first leases.
+        ///
+        /// # Errors
+        ///
+        /// The places that cannot be read, and with `wait` a socket that
+        /// cannot be made or a lease that does not come.
+        fn adopt(&mut self, kernel: &mut Kernel, wait: bool) -> Result<(), String> {
+            let links = kernel.places(KEEPER_SPACE)?;
+            let there = |index: u32| links.iter().any(|link| link.index == index);
+            let held = self.clients.len();
+            self.clients.retain(|client| there(client.index));
+            self.refused.retain(|&index| there(index));
+            let first = self.clients.len();
+            // A place on a macvlan segment is without an address only on a
+            // segment whose addresses come by DHCP, until a lease.
+            let waiting = links.iter().filter(|link| link.macvlan && link.v4.is_none());
+            for link in waiting {
+                let index = link.index;
+                if self.refused.contains(&index) || self.clients.iter().any(|c| c.index == index) {
+                    continue;
+                }
+                let local = SocketAddr::from((Ipv4Addr::UNSPECIFIED, DHCP_CLIENT));
+                match self.space.udp_on_link(&link.name, local) {
+                    Ok(udp) => {
+                        let wire = UdpWire(udp);
+                        let client =
+                            Lessee::new(link, wire, &self.host_name, seed(), Instant::now());
+                        self.clients.push(client);
+                    }
+                    Err(error) => {
+                        let why = format!("the DHCP socket of {}: {error}", link.name);
+                        if wait {
+                            self.clients.truncate(first);
+                            return Err(why);
+                        }
+                        eprintln!("hull keeper: {why}");
+                        self.refused.push(index);
+                    }
+                }
+            }
+            if wait && self.clients.len() > first {
+                let indexes: Vec<u32> = self.clients[first..].iter().map(|c| c.index).collect();
+                let got = lease::first_leases(
+                    &mut self.clients[first..],
+                    &mut Instant::now,
+                    &mut || std::thread::sleep(Duration::from_millis(50)),
+                    &mut |number, change| set_address(kernel, indexes[number], change),
+                );
+                if let Err(why) = got {
+                    // The leases some of them have go back with them.
+                    let now = Instant::now();
+                    for client in &mut self.clients[first..] {
+                        for change in client.release(now) {
+                            report(set_address(kernel, client.index, &change), &client.interface);
+                        }
+                    }
+                    self.clients.truncate(first);
+                    return Err(why);
+                }
+            }
+            if wait || first != held {
+                self.write_servers();
+            }
+            Ok(())
+        }
+
+        /// What each client has to do now: the messages that came and its
+        /// timers, and the addresses and resolv.conf that follow.
+        fn turn(&mut self, kernel: &mut Kernel) {
+            if let Err(why) = self.adopt(kernel, false) {
+                eprintln!("hull keeper: looking for places that take DHCP: {why}");
+            }
+            let now = Instant::now();
+            let mut changed = false;
+            for client in &mut self.clients {
+                for change in client.poll(now) {
+                    changed = true;
+                    report(set_address(kernel, client.index, &change), &client.interface);
+                }
+            }
+            if changed {
+                self.write_servers();
+            }
+        }
+
+        /// Gives back the leases of the places on `segment`, or of every
+        /// place for none, and drops their clients.
+        fn release(&mut self, segment: Option<&str>) {
+            let now = Instant::now();
+            let picked = |client: &Lessee<UdpWire>| segment.is_none_or(|s| client.segment == s);
+            for client in self.clients.iter_mut().filter(|client| picked(client)) {
+                // The place is left next, or ends with the container: the
+                // address it keeps until then is of no matter.
+                let _ = client.release(now);
+            }
+            self.clients.retain(|client| !picked(client));
+            self.write_servers();
+        }
+
+        /// Puts the DNS servers of the leases in resolv.conf in place of
+        /// those it had put there, when they have changed. It is called
+        /// when a lease or a client changes, so that a file that cannot be
+        /// written is said once for each change.
+        fn write_servers(&mut self) {
+            let mut servers: Vec<Ipv4Addr> = Vec::new();
+            for server in self.clients.iter().flat_map(Lessee::servers) {
+                if !servers.contains(server) {
+                    servers.push(*server);
+                }
+            }
+            if servers == self.servers {
+                return;
+            }
+            let Some(path) = &self.resolv else { return };
+            let written = fs::read_to_string(path).and_then(|text| {
+                fs::write(path, lease::resolv_with(&text, &self.servers, &servers))
+            });
+            match written {
+                Ok(()) => self.servers = servers,
+                Err(error) => eprintln!("hull keeper: {}: {error}", path.display()),
+            }
+        }
+
+        /// The sockets each turn waits on.
+        fn sockets(&self) -> impl Iterator<Item = BorrowedFd<'_>> {
+            self.clients.iter().map(|client| client.wire().0.as_fd())
+        }
+
+        /// How long until a client has something to do without a message.
+        fn wait(&self, now: Instant) -> Option<Duration> {
+            self.clients.iter().map(|client| client.next().saturating_duration_since(now)).min()
+        }
+    }
+
+    /// A number from the kernel's random source, else from the clock, for
+    /// a client's transaction numbers and waits, as netd's.
+    fn seed() -> u64 {
+        sysapi::random::bytes::<8>().map_or_else(|_| util::now_ns(), u64::from_ne_bytes)
+    }
+
+    /// Says on the keeper's log what the kernel refused of a lease of the
+    /// place `interface`: the client goes on, and asks again in its time.
+    fn report(result: Result<(), String>, interface: &str) {
+        if let Err(why) = result {
+            eprintln!("hull keeper: {interface}: {why}");
         }
     }
 
@@ -847,9 +1062,7 @@ mod running {
             ipc,
             cgroup,
             sessions: Vec::new(),
-            leases: Vec::new(),
-            leased_dns: Vec::new(),
-            space: None,
+            leases: None,
             _held: fds,
             done: false,
         };
@@ -858,7 +1071,9 @@ mod running {
             keeper.turn(&listener);
         }
         let _ = fs::remove_file(&path);
-        keeper.release_leases(|_| true);
+        if let Some(leases) = &mut keeper.leases {
+            leases.release(None);
+        }
         keeper.end_sessions();
         eprintln!("hull keeper: done");
         Ok(0)
@@ -877,23 +1092,21 @@ mod running {
                 let caller = session.caller.as_ref().map(AsFd::as_fd);
                 fds.push(PollFd::optional(caller, libc::POLLIN));
             }
-            for lessee in &self.leases {
-                fds.push(PollFd::new(lessee.wire().0.as_fd(), libc::POLLIN));
+            let mut wait = TICK;
+            if let Some(leases) = &self.leases {
+                fds.extend(leases.sockets().map(|fd| PollFd::new(fd, libc::POLLIN)));
+                // A client that is due is served at once, but never in a
+                // loop that has not let the clock move.
+                let due = leases.wait(Instant::now()).unwrap_or(TICK);
+                wait = due.clamp(Duration::from_millis(10), TICK);
             }
-            let now = Instant::now();
-            let wait = self
-                .leases
-                .iter()
-                .map(|lessee| lessee.next().saturating_duration_since(now))
-                .fold(TICK, Duration::min)
-                .max(Duration::from_millis(10));
             if poll(&mut fds, Some(wait)).is_err() {
                 return;
             }
             let ready: Vec<bool> = fds.iter().map(|fd| fd.revents() != 0).collect();
             drop(fds);
-            if self.started {
-                self.lease_turn();
+            if let Some(leases) = &mut self.leases {
+                leases.turn(&mut self.kernel);
             }
             if ready[1] {
                 eprintln!("hull keeper: process 1 has ended; stopping what is left of it");
@@ -1037,159 +1250,26 @@ mod running {
         /// Puts the container's space on the network `join` names.
         fn connect(&mut self, join: &Join) -> Result<(), String> {
             let space = self.own_space()?;
-            assemble::connect(&mut self.kernel, space, join)
+            let id = self.id();
+            assemble::connect(&mut self.kernel, space, &id, join)
         }
 
-        /// Takes the container's space off the network `name`.
+        /// Takes the container's space off the network `name`, with the
+        /// lease of its place there given back first.
         fn disconnect(&mut self, name: &str) -> Result<(), String> {
             let space = self.own_space()?;
-            self.release_leases(|lessee| lessee.segment == name);
-            assemble::disconnect(&mut self.kernel, space, name)
+            if let Some(leases) = &mut self.leases {
+                leases.release(Some(name));
+            }
+            let id = self.id();
+            assemble::disconnect(&mut self.kernel, space, &id, name)
         }
 
-        /// The container's space, as sockets are made in it.
-        fn sockets(&mut self) -> Result<Space, String> {
-            if let Some(space) = &self.space {
-                return Ok(space.clone());
-            }
-            let fd = sysapi::fd::handed_down(KEEPER_SPACE.cast_signed())
-                .map_err(|error| format!("the container's space: {error}"))?;
-            let space = Space::new(fd);
-            self.space = Some(space.clone());
-            Ok(space)
-        }
-
-        /// Starts a DHCP client for each place of a macvlan network that
-        /// has no address and no client yet, and drops those of places that
-        /// are gone: a network joined by `podman network connect` has its
-        /// place made by hull-network, not by the keeper. With `wait`, the
-        /// new clients have [`lease::FIRST_LEASE`] to get their first lease.
-        ///
-        /// # Errors
-        ///
-        /// A socket that cannot be made, or the lease that does not come.
-        fn adopt_leases(&mut self, wait: bool) -> Result<(), String> {
-            let plan = self.plan()?;
-            if plan.network == Network::Host {
-                return Ok(());
-            }
-            let links = self.kernel.places(KEEPER_SPACE)?;
-            let before = self.leases.len();
-            self.leases.retain(|lessee| links.iter().any(|link| link.index == lessee.index));
-            if self.leases.len() != before {
-                self.sync_resolv(&plan);
-            }
-            let host = plan.hostname.clone().unwrap_or_else(|| {
-                let id = self.dir.file_name().map(|name| name.to_string_lossy().into_owned());
-                id.unwrap_or_default().chars().take(12).collect()
-            });
-            let first = self.leases.len();
-            let mut indexes = Vec::new();
-            for link in &links {
-                let new = link.macvlan
-                    && link.v4.is_none()
-                    && !self.leases.iter().any(|lessee| lessee.index == link.index);
-                if !new {
-                    continue;
-                }
-                let space = self.sockets()?;
-                let udp = space
-                    .udp(SocketAddr::from((Ipv4Addr::UNSPECIFIED, DHCP_CLIENT)))
-                    .map_err(|error| format!("the DHCP socket of {}: {error}", link.name))?;
-                sysapi::net::bind_to_device(&udp, &link.name)
-                    .map_err(|error| format!("the DHCP socket of {}: {error}", link.name))?;
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |since| since.as_nanos() as u64);
-                let [a, b, c, d, e, f] = link.mac;
-                let seed = nanos ^ u64::from_be_bytes([0, 0, a, b, c, d, e, f]);
-                let name = (link.segment.clone(), link.name.clone(), link.index);
-                self.leases.push(Lessee::new(
-                    name,
-                    UdpWire(udp),
-                    link.mac,
-                    &host,
-                    seed,
-                    Instant::now(),
-                ));
-                indexes.push(link.index);
-            }
-            if self.leases.len() == first {
-                return Ok(());
-            }
-            if wait {
-                let kernel = &mut self.kernel;
-                let result = lease::first_leases(
-                    &mut self.leases[first..],
-                    &mut Instant::now,
-                    &mut || std::thread::sleep(Duration::from_millis(50)),
-                    &mut |number, change| set_address(kernel, indexes[number], change),
-                );
-                if let Err(why) = result {
-                    self.leases.truncate(first);
-                    return Err(why);
-                }
-                self.sync_resolv(&plan);
-            }
-            Ok(())
-        }
-
-        /// What each client has to do now, and the resolv.conf that follows.
-        fn lease_turn(&mut self) {
-            let _ = self.adopt_leases(false);
-            let now = Instant::now();
-            let mut changed = false;
-            for lessee in &mut self.leases {
-                for change in lessee.poll(now) {
-                    changed = true;
-                    if let Err(why) = set_address(&mut self.kernel, lessee.index, &change) {
-                        eprintln!("hull keeper: {}: {why}", lessee.interface);
-                    }
-                }
-            }
-            if changed && let Ok(plan) = self.plan() {
-                self.sync_resolv(&plan);
-            }
-        }
-
-        /// Gives back the leases of the clients `which` picks, and drops them.
-        fn release_leases(&mut self, which: impl Fn(&Lessee<UdpWire>) -> bool) {
-            let now = Instant::now();
-            for lessee in self.leases.iter_mut().filter(|lessee| which(lessee)) {
-                // The place goes with the container or the network, so the
-                // address need not be taken off it.
-                let _ = lessee.release(now);
-            }
-            self.leases.retain(|lessee| !which(lessee));
-            if let Ok(plan) = self.plan() {
-                self.sync_resolv(&plan);
-            }
-        }
-
-        /// Puts the DNS servers the leases name in the container's
-        /// resolv.conf in place of those it had put there, when they
-        /// have changed.
-        fn sync_resolv(&mut self, plan: &plan::Plan) {
-            let mut now: Vec<Ipv4Addr> = Vec::new();
-            for server in self.leases.iter().flat_map(Lessee::servers) {
-                if !now.contains(server) {
-                    now.push(*server);
-                }
-            }
-            if now == self.leased_dns {
-                return;
-            }
-            let Some(mount) =
-                plan.mounts.iter().find(|mount| mount.destination == "/etc/resolv.conf")
-            else {
-                return;
-            };
-            let text = fs::read_to_string(&mount.source).unwrap_or_default();
-            let new = lease::resolv_with(&text, &self.leased_dns, &now);
-            match fs::write(&mount.source, new) {
-                Ok(()) => self.leased_dns = now,
-                Err(error) => eprintln!("hull keeper: {}: {error}", mount.source),
-            }
+        /// The container's ID: its state folder's name.
+        fn id(&self) -> String {
+            self.dir
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
         }
 
         /// Publishes the machine's port `port.host` to the container's.
@@ -1315,7 +1395,11 @@ mod running {
             }
             let first = self.first.ok_or("process 1 has not been made")?;
             // A container's network is up before its program runs.
-            self.adopt_leases(true)?;
+            let mut leases = Leases::of(&self.plan()?, &self.id())?;
+            if let Some(leases) = &mut leases {
+                leases.adopt(&mut self.kernel, true)?;
+            }
+            self.leases = leases;
             let path = self.dir.join(PROGRAM);
             let text = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
             let program: Program = serde_json::from_slice(&text)
@@ -1447,7 +1531,6 @@ mod running {
         }
     }
 
-    /// Sets the domain's limits that `limits` has.
     /// Gives place `index` the address `change` says, or none.
     fn set_address(kernel: &mut Kernel, index: u32, change: &Change) -> Result<(), String> {
         let lease = match *change {
@@ -1457,6 +1540,7 @@ mod running {
         kernel.set_place_address(KEEPER_SPACE, index, lease)
     }
 
+    /// Sets the domain's limits that `limits` has.
     fn update(kernel: &mut Kernel, limits: &Limits) -> Result<(), String> {
         let domain = startup::SLOT_DOMAIN;
         let said = |what: &'static str| {

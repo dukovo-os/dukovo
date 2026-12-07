@@ -23,7 +23,7 @@ use super::{Command, create, parse, run};
 use crate::args::Args;
 use crate::hull::assemble::{Failed, Spaces};
 use crate::hull::network::Prefixes;
-use crate::hull::places::{Link, PlaceSpec, Route, SegmentSpec};
+use crate::hull::places::{Lan, Link, PlaceSpec, Route, SegmentSpec};
 use crate::hull::plan::{Protocol, Publish};
 use crate::hull_dns::files::Entry;
 
@@ -150,7 +150,7 @@ impl Spaces for Fake {
             index,
             name: place.name.clone(),
             segment: spec.name,
-            lan: spec.lan.is_some(),
+            macvlan: matches!(spec.lan, Some(Lan::Macvlan(_))),
             v4,
             v6: place.v6,
             mac,
@@ -410,13 +410,6 @@ fn a_bridge_network_takes_internal_mtu_metric_routes_and_the_options_that_change
                        "subnets": [{"subnet": "10.89.5.0/24"}]});
     let network = made(&podman_network(&route), &nothing_used(), true).unwrap();
     assert_eq!(network["routes"][0]["destination"], "10.1.0.0/16");
-    // `-o routes` is the same route, in netavark's DEST,GATEWAY[,METRIC].
-    let given = json!({"options": {"routes": "10.1.0.0/16,10.89.5.1,7;10.2.0.0/16,10.89.5.1"},
-                       "subnets": [{"subnet": "10.89.5.0/24"}]});
-    let network = made(&podman_network(&given), &nothing_used(), true).unwrap();
-    assert_eq!(network["routes"].as_array().unwrap().len(), 2);
-    assert_eq!(network["routes"][1]["gateway"], "10.89.5.1");
-    assert!(network.get("options").is_none());
 }
 
 #[test]
@@ -430,7 +423,10 @@ fn a_bridge_network_refuses_the_options_it_cannot_have_in_netavarks_words() {
     assert!(refused(json!({"mode": "private"})).contains("bridge is its only mode"));
     assert!(refused(json!({"isolate": "x"})).contains("invalid isolate"));
     assert!(refused(json!({"no_default_route": "1"})).contains("true or false"));
-    assert!(refused(json!({"routes": "10.1.0.0/16"})).contains("DEST,GATEWAY[,METRIC]"));
+    // Routes come from Podman's --route, and netavark has no option of
+    // that name.
+    let option = refused(json!({"routes": "10.1.0.0/16,10.89.5.1"}));
+    assert!(option.contains("the bridge option routes is not available"), "{option}");
     let routed = |extra: Value| made(&podman_network(&extra), &nothing_used(), true).unwrap_err();
     let outside = json!({"routes": [{"destination": "10.1.0.0/16", "gateway": "10.99.0.1"}]});
     assert!(routed(outside).contains("in none of the network's subnets"));
@@ -476,10 +472,18 @@ fn a_lan_network_is_on_the_parent_with_the_lans_prefix_and_no_name_server() {
         lan("macvlan", &json!({"network_interface": "net0.7"})).unwrap()["network_interface"],
         "net0.7"
     );
-    // DHCP on a macvlan network leaves the gateway to the lease.
-    let dhcp = json!({"ipam_options": {"driver": "dhcp"},
-                      "subnets": [{"subnet": "192.168.77.0/24"}]});
-    assert_eq!(lan("macvlan", &dhcp).unwrap()["ipam_options"], json!({"driver": "dhcp"}));
+    // A subnet with no gateway gives its containers no default route, as
+    // netavark's.
+    let no_gateway = json!({"subnets": [{"subnet": "192.168.77.0/24"}]});
+    assert_eq!(lan("macvlan", &no_gateway).unwrap()["ipam_options"]["driver"], "host-local");
+    // A macvlan network with no subnet takes its addresses from the LAN's
+    // DHCP server, asked for or not, as netavark chooses.
+    for asked in [json!({}), json!({"driver": "dhcp"})] {
+        let dhcp = json!({"ipam_options": asked, "subnets": []});
+        let network = lan("macvlan", &dhcp).unwrap();
+        assert_eq!(network["ipam_options"], json!({"driver": "dhcp"}));
+        assert!(network.get("subnets").is_none(), "{network}");
+    }
 }
 
 #[test]
@@ -490,16 +494,29 @@ fn a_lan_network_refuses_what_netavark_or_dukovo_cannot_give_it_and_says_why() {
     assert!(mode("ipvlan", "l3s").contains("ipvlan mode l3s is not available"));
     assert!(mode("macvlan", "l3").contains("invalid macvlan mode"));
     assert!(mode("ipvlan", "private").contains("invalid ipvlan mode"));
-    let dhcp = json!({"ipam_options": {"driver": "dhcp"}});
-    let why = refused("ipvlan", dhcp);
-    assert!(why.contains("DHCP server cannot tell the containers apart"), "{why}");
+    // An ipvlan network with no subnet would be on DHCP too, which it
+    // cannot be.
+    for dhcp in [json!({"ipam_options": {"driver": "dhcp"}, "subnets": []}), json!({"subnets": []})]
+    {
+        let why = refused("ipvlan", dhcp);
+        assert!(why.starts_with("ipam driver dhcp is not supported with ipvlan"), "{why}");
+        assert!(why.contains("DHCP server cannot tell the containers apart"), "{why}");
+    }
+    let both = refused("macvlan", json!({"ipam_options": {"driver": "dhcp"}}));
+    assert!(both.starts_with("ipam driver dhcp set but subnets are set"), "{both}");
     assert!(refused("macvlan", json!({"internal": true})).contains("no internal form"));
     assert!(refused("macvlan", json!({"options": {"vlan": "7"}})).contains("VLAN interface"));
-    // The LAN's prefix and router are asked for.
-    let bare = json!({"subnets": []});
-    assert!(refused("macvlan", bare).contains("needs a subnet"));
-    let no_gateway = json!({"subnets": [{"subnet": "192.168.77.0/24"}]});
-    assert!(refused("macvlan", no_gateway).contains("needs a gateway"));
+    // The LAN's prefix is given for host-local addresses: there is no
+    // default one.
+    let bare = json!({"ipam_options": {"driver": "host-local"}, "subnets": []});
+    let why = refused("macvlan", bare);
+    assert!(
+        why.starts_with(
+            "macvlan driver needs at least one subnet specified when the host-local ipam driver \
+             is set"
+        ),
+        "{why}"
+    );
     let outside = json!({"subnets": [{"subnet": "192.168.77.0/24", "gateway": "192.168.78.1"}]});
     assert!(refused("ipvlan", outside).contains("is not a host of subnet"));
     let v6 = json!({"ipv6_enabled": true});
@@ -832,7 +849,11 @@ fn a_container_that_is_on_a_segment_already_is_refused_before_anything_changes()
     sys.links = vec![Link { segment: "podman1".into(), name: "eth0".into(), ..Link::default() }];
     let why = setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&setup_input(&json!({}))))
         .unwrap_err();
-    assert!(why.contains("on the network lab already"), "{why}");
+    assert_eq!(
+        why,
+        "container ABCDEF0123456789 is already connected to network lab: network is already \
+         connected"
+    );
     assert_eq!(lines(&log), ["namespace_of 9", "places", "close"]);
     // A link of the name, on another segment, is taken as well.
     let (log, mut sys, _) = rig();
@@ -1205,8 +1226,8 @@ fn setup_puts_the_container_on_each_network_in_the_order_of_its_interfaces() {
     assert_eq!(status["lab"]["interfaces"]["eth0"]["subnets"][0]["ipnet"], "10.89.1.7/24");
     assert_eq!(status["other"]["interfaces"]["eth1"]["subnets"][0]["ipnet"], "10.90.1.5/24");
     assert_eq!(status["other"]["dns_server_ips"], json!(["10.90.1.1"]));
-    // eth0 first, whatever the order of the options, with the metrics 100
-    // and 101.
+    // eth0 first, whatever the order of the options, and netavark's metric
+    // for each, which is 100 for every bridge network.
     let calls = lines(&log);
     assert_eq!(
         calls[..9],
@@ -1217,7 +1238,7 @@ fn setup_puts_the_container_on_each_network_in_the_order_of_its_interfaces() {
             "join_place eth0 metric=100 v4=Some(10.89.1.7) v6=None mac=None",
             "close",
             "make_segment podman2 lan=None internal=false dhcp=false mtu=0 parent=\"\" v4=Some((10.90.1.0, 24)) gw=None",
-            "join_place eth1 metric=101 v4=Some(10.90.1.5) v6=None mac=None",
+            "join_place eth1 metric=100 v4=Some(10.90.1.5) v6=None mac=None",
             "close",
             "places",
         ]
@@ -1229,7 +1250,7 @@ fn setup_puts_the_container_on_each_network_in_the_order_of_its_interfaces() {
 }
 
 #[test]
-fn a_network_set_up_later_takes_the_next_metric_and_leaves_the_first_alone() {
+fn a_network_set_up_later_has_the_same_metric_and_leaves_the_first_alone() {
     // `podman network connect`: the options hold the new network alone.
     let (log, mut sys, _) = rig();
     sys.links = vec![its_link()];
@@ -1239,7 +1260,7 @@ fn a_network_set_up_later_takes_the_next_metric_and_leaves_the_first_alone() {
     setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&value.to_string())).unwrap();
     assert!(
         lines(&log)
-            .contains(&"join_place eth1 metric=101 v4=Some(10.90.1.5) v6=None mac=None".to_owned())
+            .contains(&"join_place eth1 metric=100 v4=Some(10.90.1.5) v6=None mac=None".to_owned())
     );
     assert_eq!(sys.links.len(), 2);
     assert_eq!(sys.links[0], its_link());
@@ -1326,7 +1347,7 @@ fn a_macvlan_network_gets_its_fixed_mac_address_and_no_published_ports() {
             "places",
             "make_segment lan0123456789ab lan=Some(Macvlan(Private)) internal=false dhcp=false \
          mtu=1400 parent=\"net0\" v4=Some((192.168.77.0, 24)) gw=Some(192.168.77.1)",
-            "join_place eth0 metric=100 v4=Some(192.168.77.50) v6=None mac=Some([2, 66, 192, 168, 77, 52])",
+            "join_place eth0 metric=99 v4=Some(192.168.77.50) v6=None mac=Some([2, 66, 192, 168, 77, 52])",
             "close",
             "places",
             "close",
@@ -1348,16 +1369,14 @@ fn an_ipvlan_network_has_the_parents_mac_and_a_mode_of_its_own() {
 #[test]
 fn a_dhcp_network_joins_with_no_ipv4_address_and_answers_with_none() {
     let (log, mut sys, _) = rig();
-    let info = wan_network(&json!({
-        "ipam_options": {"driver": "dhcp"},
-        "subnets": [{"subnet": "192.168.77.0/24"}]
-    }));
+    // As `create` leaves it: no subnet, which each lease gives.
+    let info = wan_network(&json!({"ipam_options": {"driver": "dhcp"}, "subnets": []}));
     let network = json!({"name": "wan", "static_ips": [], "interface_name": "eth0"});
     let input = lan_input(&info, &network);
     let got = setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&input)).unwrap();
     let calls = lines(&log);
-    assert!(calls[2].contains("dhcp=true") && calls[2].ends_with("gw=None"), "{calls:?}");
-    assert_eq!(calls[3], "join_place eth0 metric=100 v4=None v6=None mac=None");
+    assert!(calls[2].contains("dhcp=true") && calls[2].ends_with("v4=None gw=None"), "{calls:?}");
+    assert_eq!(calls[3], "join_place eth0 metric=99 v4=None v6=None mac=None");
     // A MAC address the kernel made, and no address yet.
     let status = serde_json::to_value(&got).unwrap();
     assert_eq!(status["wan"]["interfaces"]["eth0"]["subnets"], json!([]));
@@ -1412,7 +1431,11 @@ fn a_lan_network_with_other_networks_still_publishes_the_ports_once() {
         {"name": "wan", "static_ips": ["192.168.77.50"], "interface_name": "eth1"}
     ]);
     setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&value.to_string())).unwrap();
-    assert_eq!(lines(&log).iter().filter(|line| line.starts_with("publish ")).count(), 3);
+    let calls = lines(&log);
+    assert_eq!(calls.iter().filter(|line| line.starts_with("publish ")).count(), 3);
+    // The LAN's default route wins over the bridge's, as with netavark.
+    assert!(calls.iter().any(|line| line.starts_with("join_place eth0 metric=100 ")));
+    assert!(calls.iter().any(|line| line.starts_with("join_place eth1 metric=99 ")));
 }
 
 #[test]

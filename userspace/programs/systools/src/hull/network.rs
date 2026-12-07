@@ -489,20 +489,8 @@ fn connect(root: &Path, name: &str, id: &str, ip: Option<&str>) -> Result<i32, F
 }
 
 fn disconnect(root: &Path, name: &str, id: &str) -> Result<i32, Fail> {
-    let container = Container::new(root, id)?;
-    // The keeper takes away the place on the network that is named, and
-    // none on another.
-    let places = places_of(container.dir());
-    if places.is_empty() {
-        return Err(fail(format!("container {id} is on no network")));
-    }
-    if !places.iter().any(|place| place.segment == name) {
-        let on: Vec<&str> = places.iter().map(|place| place.segment.as_str()).collect();
-        return Err(fail(format!(
-            "container {id} is on the network {}, not {name}",
-            on.join(" and ")
-        )));
-    }
+    // The keeper takes away the place on the network named and no other,
+    // and refuses a container that is not on it.
     tell(root, id, &Request::Disconnect(name.to_string()))?;
     Ok(0)
 }

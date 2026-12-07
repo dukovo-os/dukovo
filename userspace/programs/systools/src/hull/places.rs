@@ -207,9 +207,8 @@ pub struct Link {
     pub name: String,
     /// The segment's name.
     pub segment: String,
-    /// Whether the segment is on the machine's LAN.
-    pub lan: bool,
-    /// Whether it is a macvlan one.
+    /// Whether the segment is a macvlan one, on which each place has a MAC
+    /// address of its own.
     pub macvlan: bool,
     /// The metric of its default route.
     pub metric: u32,
@@ -273,7 +272,6 @@ fn link_of(record: &[u8]) -> Link {
         index: u32_at(record, SpacePlace::OFFSET_INDEX),
         name: text_at(record, SpacePlace::OFFSET_NAME),
         segment: text_at(record, SpacePlace::OFFSET_SEGMENT),
-        lan: kind != SegmentKind::Loopback as u32,
         macvlan: kind == SegmentKind::Macvlan as u32,
         metric: u32_at(record, SpacePlace::OFFSET_METRIC),
         no_default_route: flags & PlaceFlags::NO_DEFAULT_ROUTE.0 != 0,
@@ -317,13 +315,15 @@ fn route_of(record: &[u8]) -> Route {
     }
 }
 
-/// The lowest `ethN` that no link of `links` is called, for a container
-/// that joins one more network without naming its interface.
+/// The lowest number N for which no link of `links` is called `ethN`, for
+/// a container that joins one more network without naming its interface,
+/// as Podman names them; none once the space has all its places.
 #[must_use]
-pub fn free_name(links: &[Link]) -> Option<String> {
-    (0..PLACES_MAX)
-        .map(|number| format!("eth{number}"))
-        .find(|name| !links.iter().any(|link| &link.name == name))
+pub fn free_number(links: &[Link]) -> Option<u32> {
+    if links.len() >= PLACES_MAX {
+        return None;
+    }
+    (0..).find(|number| !links.iter().any(|link| link.name == format!("eth{number}")))
 }
 
 /// The address as the 16 bytes a record keeps: an IPv4 one in the first
@@ -429,7 +429,7 @@ mod tests {
         assert_eq!(first.v4, Some(Ipv4Addr::new(192, 168, 77, 50)));
         assert_eq!(first.v4_gateway, Some(Ipv4Addr::new(192, 168, 77, 1)));
         assert_eq!((first.v4_prefix, first.metric, first.mtu), (24, 101, 1400));
-        assert!(first.no_default_route && first.lan && first.macvlan);
+        assert!(first.no_default_route && first.macvlan);
         assert_eq!(first.mac, [2, 0x42, 0xc0, 0xa8, 0x4d, 0x34]);
         assert_eq!(first.routes, routes);
         assert_eq!(first.counters.rx_bytes, 1_000_000);
@@ -516,10 +516,14 @@ mod tests {
     }
 
     #[test]
-    fn the_next_free_interface_name_is_the_lowest_not_taken() {
+    fn the_next_free_interface_number_is_the_lowest_not_taken() {
         let mut links = parse(&record(2, "eth0", "a", [10, 0, 0, 2], 0), 1).unwrap();
         links.extend(parse(&record(5, "eth2", "b", [10, 1, 0, 2], 0), 1).unwrap());
-        assert_eq!(free_name(&links).as_deref(), Some("eth1"));
-        assert_eq!(free_name(&[]).as_deref(), Some("eth0"));
+        assert_eq!(free_number(&links), Some(1));
+        assert_eq!(free_number(&[]), Some(0));
+        // A space with every place has none, whatever the names are.
+        let full: Vec<Link> =
+            (0..8).map(|n| Link { name: format!("lan{n}"), ..Link::default() }).collect();
+        assert_eq!(free_number(&full), None);
     }
 }
