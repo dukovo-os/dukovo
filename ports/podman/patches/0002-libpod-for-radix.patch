@@ -18,7 +18,8 @@ for FreeBSD are copied to _radix.go with the changes Radix needs:
 - podman top and pod top list the container's processes from hull ps
   --format figures, which libpod/runtimetop formats as psgo does, with
   the names of users and groups from the container's /etc/passwd and
-  /etc/group; anything that is not a psgo descriptor runs the image's ps;
+  /etc/group; in podman top, groups and hgroups, which the figures do
+  not hold, and anything that is not a psgo descriptor run the image's ps;
 - the container's monitor keeps its health check timer, which systemd
   keeps on Linux (healthcheck_radix.go): Podman names the command that
   runs one check on the monitor's command line, and sets, starts and
@@ -888,10 +889,10 @@ index 0000000..d0438bb
 +}
 diff --git a/libpod/container_top_radix.go b/libpod/container_top_radix.go
 new file mode 100644
-index 0000000..6262a5e
+index 0000000..fbce27c
 --- /dev/null
 +++ b/libpod/container_top_radix.go
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,255 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -926,11 +927,8 @@ index 0000000..6262a5e
 +		return nil, errors.New("top can only be used on running containers")
 +	}
 +
-+	if len(strings.Join(descriptors, "")) == 0 {
-+		descriptors = runtimetop.DefaultDescriptors
-+	}
-+
-+	// Also support comma-separated input.
++	// Also support comma-separated input. No descriptor at all is psgo's
++	// default ones (runtimetop.Table).
 +	psgoDescriptors := splitDescriptors(descriptors)
 +	if allKnownDescriptors(psgoDescriptors) {
 +		return c.processTable(psgoDescriptors)
@@ -1091,6 +1089,7 @@ index 0000000..6262a5e
 +	return names
 +}
 +
++// groupNames is userNames for a group file.
 +func groupNames(path string) map[uint32]string {
 +	names := map[uint32]string{}
 +	groups, err := user.ParseGroupFile(path)
@@ -2024,10 +2023,10 @@ index 78660c0..d99fa60 100644
  
 diff --git a/libpod/pod_top_radix.go b/libpod/pod_top_radix.go
 new file mode 100644
-index 0000000..ff3989e
+index 0000000..061258c
 --- /dev/null
 +++ b/libpod/pod_top_radix.go
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,72 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -2049,11 +2048,6 @@ index 0000000..ff3989e
 +//
 +// For more details, please refer to github.com/containers/psgo.
 +func (p *Pod) GetPodPidInformation(descriptors []string) ([]string, error) {
-+	// Default to 'ps -ef' compatible descriptors
-+	if len(strings.Join(descriptors, "")) == 0 {
-+		descriptors = runtimetop.DefaultDescriptors
-+	}
-+
 +	running := make([]*Container, 0)
 +	ctrsInPod, err := p.AllContainers()
 +	if err != nil {
@@ -2072,7 +2066,8 @@ index 0000000..ff3989e
 +		}
 +	}
 +
-+	// Also support comma-separated input.
++	// Also support comma-separated input. No descriptor at all is psgo's
++	// default ones (runtimetop.Table).
 +	psDescriptors := []string{}
 +	for _, d := range descriptors {
 +		for s := range strings.SplitSeq(d, ",") {
@@ -2542,10 +2537,10 @@ index 0000000..2ba2d30
 +}
 diff --git a/libpod/runtimetop/runtimetop.go b/libpod/runtimetop/runtimetop.go
 new file mode 100644
-index 0000000..1d5daa7
+index 0000000..1d02d36
 --- /dev/null
 +++ b/libpod/runtimetop/runtimetop.go
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,345 @@
 +// Package runtimetop reads the lines that an OCI runtime prints for the
 +// processes of a running container with `ps --format figures ID` (hull(1)),
 +// and formats them as psgo does for `podman top`. It builds on every
@@ -2574,8 +2569,9 @@ index 0000000..1d5daa7
 +// ErrUnknownDescriptor is returned for a descriptor that is not psgo's.
 +var ErrUnknownDescriptor = errors.New("unknown descriptor")
 +
-+// DefaultDescriptors is psgo's `ps -ef` compatible default format.
-+var DefaultDescriptors = []string{"user", "pid", "ppid", "pcpu", "etime", "tty", "time", "args"}
++// defaultDescriptors is psgo's `ps -ef` compatible default format, which
++// Table takes when it is given no descriptor.
++var defaultDescriptors = []string{"user", "pid", "ppid", "pcpu", "etime", "tty", "time", "args"}
 +
 +// Process is one line of figures: a process of the container.
 +type Process struct {
@@ -2631,11 +2627,15 @@ index 0000000..1d5daa7
 +	format func(*Process, *Context) string
 +}
 +
++// descriptors are psgo's, in its order, but for groups and hgroups: a line
++// of figures has no supplementary groups, so those two go to the image's
++// ps as any other word does.
 +var descriptors = []descriptor{
 +	{"%C", "pcpu", "%CPU", processPCPU},
 +	{"%G", "group", "GROUP", func(p *Process, c *Context) string { return named(c.Groups, p.GID) }},
 +	{"%P", "ppid", "PPID", func(p *Process, _ *Context) string { return strconv.FormatUint(p.PPID, 10) }},
 +	{"%U", "user", "USER", func(p *Process, c *Context) string { return named(c.Users, p.UID) }},
++	{"", "uid", "UID", func(p *Process, _ *Context) string { return strconv.FormatUint(uint64(p.UID), 10) }},
 +	{"%a", "args", "COMMAND", processArgs},
 +	{"%c", "comm", "COMMAND", func(p *Process, _ *Context) string { return p.Comm }},
 +	{"%g", "rgroup", "RGROUP", func(p *Process, c *Context) string { return named(c.Groups, p.RealGID) }},
@@ -2653,10 +2653,12 @@ index 0000000..1d5daa7
 +	{"", "capeff", "EFFECTIVE CAPS", func(p *Process, _ *Context) string { return capabilityNames(p.Capabilities[2]) }},
 +	{"", "capbnd", "BOUNDING CAPS", func(p *Process, _ *Context) string { return capabilityNames(p.Capabilities[3]) }},
 +	{"", "seccomp", "SECCOMP", processSeccomp},
-+	// Dukovo has no security labels.
-+	{"", "label", "LABEL", func(*Process, *Context) string { return "-" }},
++	// psgo prints "?" where the system has no security labels, as Dukovo
++	// has none.
++	{"", "label", "LABEL", func(*Process, *Context) string { return "?" }},
 +	{"", "hpid", "HPID", func(p *Process, _ *Context) string { return strconv.FormatUint(p.HostPID, 10) }},
 +	{"", "huser", "HUSER", func(p *Process, c *Context) string { return named(c.HostUsers, p.HostUID) }},
++	{"", "huid", "HUID", func(p *Process, _ *Context) string { return strconv.FormatUint(uint64(p.HostUID), 10) }},
 +	{"", "hgroup", "HGROUP", func(p *Process, c *Context) string { return named(c.HostGroups, p.HostGID) }},
 +	{"", "rss", "RSS", func(p *Process, _ *Context) string { return strconv.FormatUint(p.RSSKiB, 10) }},
 +	{"", "state", "STATE", func(p *Process, _ *Context) string { return p.State }},
@@ -2779,8 +2781,11 @@ index 0000000..1d5daa7
 +
 +// Table formats the processes under the descriptors as psgo does: a
 +// header line, then a line for each process, with the columns separated by
-+// tabs.
++// tabs. No descriptor stands for psgo's default ones.
 +func Table(processes []Process, names []string, context *Context) ([]string, error) {
++	if len(names) == 0 {
++		names = defaultDescriptors
++	}
 +	chosen := make([]descriptor, 0, len(names))
 +	for _, name := range names {
 +		d, ok := find(name)
@@ -2883,7 +2888,7 @@ index 0000000..1d5daa7
 +}
 diff --git a/libpod/runtimetop/runtimetop_test.go b/libpod/runtimetop/runtimetop_test.go
 new file mode 100644
-index 0000000..7d08579
+index 0000000..fcbb786
 --- /dev/null
 +++ b/libpod/runtimetop/runtimetop_test.go
 @@ -0,0 +1,140 @@
@@ -2893,6 +2898,7 @@ index 0000000..7d08579
 +	"errors"
 +	"strings"
 +	"testing"
++	"time"
 +)
 +
 +// figuresFixture is the line `hull ps --format figures web` prints for a
@@ -2959,16 +2965,19 @@ index 0000000..7d08579
 +}
 +
 +func TestTableFormatsTheDefaultDescriptorsAsPsgoDoes(t *testing.T) {
-+	lines, err := Table([]Process{fixtureProcess(t)}, DefaultDescriptors, testContext)
-+	if err != nil {
-+		t.Fatal(err)
-+	}
 +	want := []string{
 +		"USER\tPID\tPPID\t%CPU\tELAPSED\tTTY\tTIME\tCOMMAND",
 +		"daemon\t3\t1\t15.000\t10s\tpts/3\t1s\tsh -c echo hi",
 +	}
-+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
-+		t.Errorf("got %q, want %q", lines, want)
++	// No descriptor at all stands for the default ones, as in psgo.
++	for _, names := range [][]string{defaultDescriptors, nil} {
++		lines, err := Table([]Process{fixtureProcess(t)}, names, testContext)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if strings.Join(lines, "\n") != strings.Join(want, "\n") {
++			t.Errorf("%q: got %q, want %q", names, lines, want)
++		}
 +	}
 +}
 +
@@ -2976,25 +2985,20 @@ index 0000000..7d08579
 +	p := fixtureProcess(t)
 +	for name, want := range map[string]string{
 +		"group": "staff", "ruser": "0", "rgroup": "0", "huser": "alice", "hgroup": "1000",
++		"uid": "5", "huid": "1000",
 +		"hpid": "212", "pgid": "3", "nice": "-5", "rss": "800", "vsz": "4096", "state": "S",
-+		"comm": "sh", "label": "-", "seccomp": "filter", "capamb": "CHOWN",
++		"comm": "sh", "label": "?", "seccomp": "filter", "capamb": "CHOWN",
 +		"capinh": "none", "%P": "1", "%y": "pts/3",
 +		"capeff": "AUDIT_WRITE,CHOWN,DAC_OVERRIDE,FOWNER,FSETID,KILL,MKNOD,NET_BIND_SERVICE,NET_RAW,SETFCAP,SETGID,SETPCAP,SETUID,SYS_CHROOT",
-+		"stime":  "2023-11-14 22:13:22 +0000 UTC",
++		// BootNS and StartedNS: 1,700,000,002 seconds since 1970, shown in
++		// the machine's zone as psgo shows it.
++		"stime": time.Unix(1_700_000_002, 0).String(),
 +	} {
 +		lines, err := Table([]Process{p}, []string{name}, testContext)
 +		if err != nil {
 +			t.Fatalf("%s: %v", name, err)
 +		}
-+		got := lines[1]
-+		if name == "stime" {
-+			// The zone is the machine's; the instant is what the test pins.
-+			if !strings.HasPrefix(got, "2023-11-14 ") {
-+				t.Errorf("stime %q", got)
-+			}
-+			continue
-+		}
-+		if got != want {
++		if got := lines[1]; got != want {
 +			t.Errorf("%s: got %q, want %q", name, got, want)
 +		}
 +	}
@@ -3023,7 +3027,8 @@ index 0000000..7d08579
 +	if !errors.Is(err, ErrUnknownDescriptor) {
 +		t.Errorf("got %v", err)
 +	}
-+	if Known("-ef") || !Known("pcpu") || !Known("%C") || len(Descriptors()) != 28 {
++	// psgo's 32 but groups and hgroups, which the image's ps answers.
++	if Known("-ef") || Known("groups") || !Known("pcpu") || !Known("%C") || len(Descriptors()) != 30 {
 +		t.Error("Known or Descriptors is wrong")
 +	}
 +}
@@ -3099,10 +3104,10 @@ index 1faac57..820c6e9 100644
  
 diff --git a/libpod/stats_radix.go b/libpod/stats_radix.go
 new file mode 100644
-index 0000000..ef7735a
+index 0000000..6c8acd5
 --- /dev/null
 +++ b/libpod/stats_radix.go
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,175 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -3259,22 +3264,24 @@ index 0000000..ef7735a
 +	if spec == nil || spec.Linux == nil || spec.Linux.Resources == nil || spec.Linux.Resources.CPU == nil || spec.Linux.Resources.CPU.Cpus == "" {
 +		return runtime.NumCPU(), nil
 +	}
-+	count := 0
-+	for part := range strings.SplitSeq(spec.Linux.Resources.CPU.Cpus, ",") {
++	cpus := spec.Linux.Resources.CPU.Cpus
++	// A CPU the list names twice (0-3,2) is one CPU of the set.
++	set := map[int]bool{}
++	for part := range strings.SplitSeq(cpus, ",") {
 +		first, last, isRange := strings.Cut(strings.TrimSpace(part), "-")
-+		low, err := strconv.Atoi(first)
-+		if err != nil {
-+			return -1, fmt.Errorf("the CPU set %q of container %s: %w", spec.Linux.Resources.CPU.Cpus, container.Name(), err)
++		if !isRange {
++			last = first
 +		}
-+		high := low
-+		if isRange {
-+			if high, err = strconv.Atoi(last); err != nil || high < low {
-+				return -1, fmt.Errorf("the CPU set %q of container %s is not a list of CPUs", spec.Linux.Resources.CPU.Cpus, container.Name())
-+			}
++		low, lowErr := strconv.Atoi(first)
++		high, highErr := strconv.Atoi(last)
++		if lowErr != nil || highErr != nil || high < low {
++			return -1, fmt.Errorf("the CPU set %q of container %s is not a list of CPUs", cpus, container.Name())
 +		}
-+		count += high - low + 1
++		for cpu := low; cpu <= high; cpu++ {
++			set[cpu] = true
++		}
 +	}
-+	return count, nil
++	return len(set), nil
 +}
 diff --git a/libpod/storage.go b/libpod/storage.go
 index 145bcdd..f7086b1 100644
