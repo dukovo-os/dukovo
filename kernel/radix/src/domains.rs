@@ -881,6 +881,13 @@ impl Domain {
         })
     }
 
+    /// Whether it or a domain above it is marked frozen or throttled: the
+    /// marks alone, with no refill, for a parked thread's wait to look at
+    /// (`user::hold::park`), which may only read.
+    pub fn marks_hold(&self) -> bool {
+        self.chain().any(|domain| domain.hold.load(Ordering::Acquire) & (FROZEN | THROTTLED) != 0)
+    }
+
     /// When the hold of its threads may end by itself: the earliest end of
     /// a period of a throttled domain of its chain, or `None` while one is
     /// frozen, as only a thaw ends that.
@@ -1022,8 +1029,9 @@ impl Domain {
         before & FROZEN != 0
     }
 
-    /// What its held threads wait on (`sched::wait`), woken when the hold
-    /// ends ([`Domain::holds_thread`]).
+    /// What its held threads wait on (`sched::wait`): a thaw, or a quota
+    /// that gives them time again, wakes those no freeze holds
+    /// (`user::hold::release`).
     pub fn hold_key(&self) -> usize {
         core::ptr::from_ref(&self.hold) as usize
     }

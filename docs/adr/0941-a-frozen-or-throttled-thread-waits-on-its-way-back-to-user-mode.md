@@ -39,12 +39,16 @@ cgroup v2 freezer traps tasks on their way to user mode.
   `THROTTLED` (ADR 0940). A thread is held back while any domain of its
   chain has either bit (`Domain::holds_thread`, at most five loads, and a
   lazy refill for a throttled domain whose period has ended).
-- **A parked thread waits on its domain's `hold_key`** until no domain at
-  or above its own holds it or it is asked to stop. For a throttle the
-  wait has a deadline, the period's end (`Domain::hold_deadline`), when it
-  refills the quota and looks again; for a freeze it has none. On leaving
-  the park it clears HELD, issues a full barrier, and looks at its domains
-  again; if one holds it now, it sets HELD and waits once more.
+- **A parked thread waits on its domain's `hold_key`** while a domain at
+  or above its own holds it, until it is asked to stop. While a freeze
+  holds it, the wait has no deadline and ends once no domain of its chain
+  is frozen. While only a throttle holds it, the wait ends once no domain
+  of its chain is marked (`Domain::marks_hold`) or at the period's end
+  (`Domain::hold_deadline`), when the thread refills the quota and looks
+  again. A wait's condition only reads, as `sched::wait::wait_until`
+  requires; the refill is in the loop around the wait. On leaving the
+  park the thread clears HELD, issues a full barrier, and looks at its
+  domains again; if one holds it now, it sets HELD and waits once more.
 - **A freeze** (`set_frozen(true, wait_ns)`, `user::hold::freeze`) sets
   `FROZEN` on the domain, walks the registry and sets HELD on each thread
   within the domain, interrupting the ones that run on other CPUs
@@ -64,12 +68,15 @@ cgroup v2 freezer traps tasks on their way to user mode.
   its domain freezes stays blocked: the call is not ended with EINTR and
   not restarted. If the call ends while frozen, the thread finishes it in
   the kernel and parks on its way out.
-- **A thaw wakes only the threads nothing else holds.**
-  `user::hold::release` clears `FROZEN`, then walks the threads within the
-  domain and wakes each parked thread that no hold keeps now. A thread
-  held by a frozen domain above stays asleep: waking it would let a
+- **A thaw wakes the threads no other freeze holds.** `user::hold::thaw`
+  clears `FROZEN`, then `user::hold::release` walks the threads within the
+  domain and wakes each parked thread that no frozen domain holds now. A
+  thread held by a frozen domain above stays asleep: waking it would let a
   child's freeze and thaw, repeated, keep the parent's freeze from ever
-  being reported.
+  being reported. A thread a throttle still holds is woken all the same:
+  it parked while frozen, with no deadline, and waits on with its
+  period's end as one. A `set_cpu` that gives a throttled domain time
+  again wakes the same threads.
 - **A stop wins.** A thread asked to stop (SIGKILL, `hull kill`, a
   domain's `stop`, the out-of-memory policy) leaves the park at once, as
   `request_stop` wakes it. Other signals stay pending until the thaw, and
@@ -93,32 +100,39 @@ cgroup v2 freezer traps tasks on their way to user mode.
 
 `kernel/radix/tla/Hold.tla` models threads in a child and a parent
 domain, one more thread the child may make, a freezer for each domain and,
-with `Throttles`, quota exhaustion and refill. A thread is unborn,
-registered, in user mode, in the kernel, at the boundary, waiting, parked,
-woken, rechecking or dead. The model checks `FrozenStill` (a freeze
-reported done means no thread under it is in user mode) and
-`ParkedIsHeld` as invariants, and `FreezeEnds`, `NoneLeftParked` and
-`StopEnds` as properties. `Hold.cfg` and `HoldThrottle.cfg` check all of
-them in CI. `HoldDeep.cfg`'s invariants hold in all of its 4,800,022
-states, which its run with every property also reaches with none broken;
-the check of the properties over them takes hours more and has not been
-run to its end. Fairness is weak on every thread step, interrupt
-delivery and refill, and strong on `Report`, which the 1 ms poll gives.
+with `Throttles`, quota exhaustion, the period's end, and `set_cpu`
+giving a throttled domain time again. A thread is unborn, registered, in
+user mode, in the kernel, at the boundary, waiting, woken (at the park's
+look), parking (at its wait's condition), parked, rechecking or dead; a
+parked thread waits with a deadline or with none. The model checks
+`FrozenStill` (a freeze reported done means no thread under it is in user
+mode) and `ParkedIsHeld` as invariants, and `FreezeEnds`,
+`NoneLeftParked` and `StopEnds` as properties. `Hold.cfg` and
+`HoldThrottle.cfg` check all of them in CI. `HoldDeep.cfg`'s invariants
+hold in all of its 48,046,796 states; the check of its properties over
+them takes more memory and hours than a run by hand has had, and has not
+been run to its end. Fairness is weak on every thread step, interrupt
+delivery and the period's end, and strong on `Report`, which the 1 ms
+poll gives.
 
 | Configuration | Threads | Throttles | Distinct states |
 | --- | --- | --- | --- |
-| `Hold.cfg` (CI) | `a` in the child, `c` unborn | no | 27,564 |
-| `HoldThrottle.cfg` (CI) | `a` in the child, `b` in the parent | yes | 67,926 |
-| `HoldDeep.cfg` (by hand, before a push and when the model changes) | `a` in the child, `b` in the parent, `c` unborn | yes | 4,800,022 |
+| `Hold.cfg` (CI) | `a` in the child, `c` unborn | no | 34,728 |
+| `HoldThrottle.cfg` (CI) | `a` in the child, `b` in the parent | yes | 334,716 |
+| `HoldDeep.cfg` (by hand, when the model changes) | `a` in the child, `b` in the parent, `c` unborn | yes | 48,046,796 |
 
 Each rule is needed. With the look at the domains after clearing HELD
 taken out, TLC breaks `FrozenStill` in 19 states (a freeze marks between
 the check and the clear); with the check of a new thread once it is in
-the registry taken out, `FrozenStill` breaks in 10 (the walk misses a
+the registry taken out, `FrozenStill` breaks in 12 (the walk misses a
 thread being made); with the interrupt of a running thread taken out,
-`FreezeEnds` breaks in 11 (a thread spinning in user mode is never
-stopped); and with a thaw that wakes every parked thread, `FreezeEnds`
-breaks, as above.
+`FreezeEnds` breaks in 5 (a thread spinning in user mode is never
+stopped); with a thaw that wakes every parked thread, `FreezeEnds` breaks
+in 24 (a child frozen and thawed in a loop starves the parent's report);
+and with a thaw that wakes only the threads nothing holds,
+`HoldThrottle.cfg` breaks `ParkedIsHeld` in 12 (a thread parks while its
+domain is frozen and its parent throttled; the thaw leaves it asleep, and
+the parent's next period does not end a wait that has no deadline).
 
 ## Linux, and where Dukovo differs
 

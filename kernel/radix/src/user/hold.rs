@@ -9,13 +9,15 @@
 //!
 //! A held thread runs no user code. Its way back to user mode
 //! (`super::on_return`) finds its HELD mark and parks here: it waits on
-//! its domain's [`Domain::hold_key`] until no domain at or above its own
-//! holds it, or it is asked to stop; for a throttle, until the period
-//! ends ([`Domain::hold_deadline`]), when it refills the quota and looks
-//! again. A thread blocked in a call when its
-//! domain is frozen stays blocked, and finishes the call before it parks,
-//! so no call fails with EINTR for a freeze; signals other than SIGKILL
-//! stay pending until the thaw.
+//! its domain's [`Domain::hold_key`] while a domain at or above its own
+//! holds it, until it is asked to stop. A freeze holds it until a thaw
+//! wakes it; a throttle until the period ends ([`Domain::hold_deadline`]),
+//! when it refills the quota and looks again. A thaw that leaves it
+//! throttled wakes it all the same, so that it waits on with the period's
+//! end as its deadline, which it had none of while frozen. A thread
+//! blocked in a call when its domain is frozen stays blocked, and finishes
+//! the call before it parks, so no call fails with EINTR for a freeze;
+//! signals other than SIGKILL stay pending until the thaw.
 //!
 //! A freeze marks the domain first, then marks each thread within it and
 //! interrupts those running on other CPUs; a thread made meanwhile is
@@ -23,10 +25,11 @@
 //! thread is in the registry the freeze walks. A thread that leaves its
 //! park clears its mark and looks at its domains again, so a freeze that
 //! marks the domain in between holds it all the same. `Hold.tla` in
-//! `kernel/radix/tla` checks these orders, and that a thaw wakes only
-//! the threads no other hold keeps, so that a domain below a frozen one,
+//! `kernel/radix/tla` checks these orders; that a thaw wakes only the
+//! threads no other freeze keeps, so that a domain below a frozen one,
 //! frozen and thawed in a loop, cannot keep the frozen one from being
-//! reported frozen.
+//! reported frozen; and that a thread a thaw leaves throttled is not left
+//! parked once its period ends.
 //!
 //! A parked thread shows as sleeping, its wait `held`, in
 //! `/processes/PID/threads`; the `containers-pause` boot test covers
@@ -64,12 +67,20 @@ pub(super) fn park(me: &ThreadRef) {
             me.set_held();
             continue;
         }
-        let released = || !domain.holds_thread() || me.should_stop();
+        // A wait's condition may only read, so it looks at the marks; the
+        // loop's `holds_thread` refills a quota whose period has ended.
         match domain.hold_deadline() {
-            None => wait::wait_until(domain.hold_key(), HELD, released),
+            // A freeze: until no domain at or above is frozen, as a thaw
+            // wakes the threads no other freeze holds (`release`).
+            None => {
+                wait::wait_until(domain.hold_key(), HELD, || !domain.frozen().1 || me.should_stop())
+            }
+            // A throttle: until the marks go or the period ends. Whether it
+            // ended in time or not, the loop looks again.
             Some(deadline) => {
-                // Whether it ended in time or not, the loop looks again.
-                wait::wait_until_or_timeout(domain.hold_key(), HELD, deadline, released);
+                wait::wait_until_or_timeout(domain.hold_key(), HELD, deadline, || {
+                    !domain.marks_hold() || me.should_stop()
+                });
             }
         }
     }
@@ -113,10 +124,12 @@ pub(super) fn thaw(domain: &DomainRef) {
     release(domain);
 }
 
-/// Wakes the parked threads within `domain` that no hold keeps now, and
+/// Wakes the parked threads within `domain` that no freeze holds now, and
 /// only those: a thread a frozen domain above still holds stays asleep.
-/// A thread on its way to park is woken too, so its wait ends at once;
-/// one held in another wait is left to finish its call.
+/// One a throttle holds looks again and waits on with its period's end as
+/// the deadline, which it had none of if it parked while frozen. A thread
+/// on its way to park is woken too, so its wait ends at once; one held in
+/// another wait is left to finish its call.
 pub(super) fn release(domain: &Domain) {
     sched::for_each_thread(|thread| {
         if !thread.is_held() || !thread.domain().is_within(domain) {
@@ -125,7 +138,7 @@ pub(super) fn release(domain: &Domain) {
         if matches!(thread.run(), Run::Blocked(reason) if reason != HELD) {
             return;
         }
-        if !thread.domain().holds_thread() {
+        if !thread.domain().frozen().1 {
             sched::wake(thread);
         }
     });

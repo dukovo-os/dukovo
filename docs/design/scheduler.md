@@ -635,8 +635,12 @@ then waits there, holding no kernel lock (`user::hold::park`):
    barrier, and looks at the domains again; if one holds it now it sets
    HELD again and waits. The order matters: a freeze marks the domain
    first and the thread second.
-3. Otherwise it waits on its domain's hold key until no domain holds it,
-   with the end of the period as a deadline when only a throttle holds it.
+3. Otherwise it waits on its domain's hold key. While a freeze holds it,
+   the wait has no deadline and ends once no domain of its chain is
+   frozen; while only a throttle holds it, the wait ends once no domain is
+   marked or at the period's end, its deadline. The wait's condition only
+   reads the marks, as `wait_until` requires; the refill of a quota whose
+   period has ended is step 2's look.
 
 `returning_interrupted` checks a stop, then the hold, then signals;
 `deliver` checks the hold at the top of each pass, so a thread continued
@@ -657,38 +661,45 @@ registry the freeze walks. A wait is never ended by a hold: a thread
 blocked in a call stays blocked, with no EINTR and no restart, and if its
 call ends while frozen it finishes the call and parks on its way out.
 
-**Thawing.** `user::hold::release` clears `FROZEN`, then wakes each parked
-thread within the domain that no hold keeps now. A thread held by a frozen
-domain above stays asleep.
+**Thawing.** `user::hold::thaw` clears `FROZEN`, then `user::hold::release`
+wakes each parked thread within the domain that no frozen domain holds now.
+A thread held by a frozen domain above stays asleep. A thread a throttle
+still holds is woken all the same, as it parked with no deadline while
+frozen, and waits on with its period's end as one. A `set_cpu` that gives a
+throttled domain time again wakes the same threads.
 
 **The TLA+ model.** `kernel/radix/tla/Hold.tla` models threads in a child
 and a parent domain, one more the child may make, a freezer for each domain
-and, with `Throttles`, quota exhaustion and refill. A thread is unborn,
-registered, in user mode, in the kernel, at the boundary, waiting, parked,
-woken, rechecking or dead. `FrozenStill` (a freeze reported done means no
-thread under it is in user mode) and `ParkedIsHeld` are invariants;
-`FreezeEnds`, `NoneLeftParked` and `StopEnds` are properties. Fairness is
-weak on every thread step, interrupt delivery and refill, and strong on
-`Report`, which the freezer's 1 ms poll gives.
+and, with `Throttles`, quota exhaustion, the period's end, and `set_cpu`
+giving a throttled domain time again. A thread is unborn, registered, in
+user mode, in the kernel, at the boundary, waiting, woken (at the park's
+look), parking (at its wait's condition), parked, rechecking or dead; a
+parked thread waits with a deadline or with none. `FrozenStill` (a freeze
+reported done means no thread under it is in user mode) and `ParkedIsHeld`
+are invariants; `FreezeEnds`, `NoneLeftParked` and `StopEnds` are
+properties. Fairness is weak on every thread step, interrupt delivery and
+the period's end, and strong on `Report`, which the freezer's 1 ms poll
+gives.
 
 | Configuration | Threads | Throttles | Distinct states |
 | --- | --- | --- | --- |
-| `Hold.cfg` (`ob test tla`) | `a` in the child, `c` unborn | no | 27,564 |
-| `HoldThrottle.cfg` (`ob test tla`) | `a` in the child, `b` in the parent | yes | 67,926 |
-| `HoldDeep.cfg` (by hand, before a push and when the model changes) | `a` in the child, `b` in the parent, `c` unborn | yes | 4,800,022 |
+| `Hold.cfg` (`ob test tla`) | `a` in the child, `c` unborn | no | 34,728 |
+| `HoldThrottle.cfg` (`ob test tla`) | `a` in the child, `b` in the parent | yes | 334,716 |
+| `HoldDeep.cfg` (by hand, when the model changes) | `a` in the child, `b` in the parent, `c` unborn | yes | 48,046,796 |
 
-`HoldDeep.cfg`'s invariants hold in all of its 4,800,022 states, which its
-run with every property also reaches with none broken; the check of the
-properties over them takes hours more and has not been run to its end.
+`HoldDeep.cfg`'s invariants hold in all of its 48,046,796 states; the check
+of its properties over them takes more memory and hours than a run by hand
+has had, and has not been run to its end.
 
 Each rule of the code is needed. Taking one out breaks the model:
 
 | Rule taken out | Broken | Trace |
 | --- | --- | --- |
 | The look at the domains again after clearing HELD | `FrozenStill` | 19 states: a freeze marks between the check and the clear |
-| The check of a new thread once it is in the registry | `FrozenStill` | 10 states: the walk misses a thread being made |
-| The interrupt of a running thread when it is marked | `FreezeEnds` | 11 states: a thread spinning in user mode is never stopped |
-| A thaw that wakes every parked thread below it | `FreezeEnds` | A child frozen and thawed in a loop starves the parent's report |
+| The check of a new thread once it is in the registry | `FrozenStill` | 12 states: the walk misses a thread being made |
+| The interrupt of a running thread when it is marked | `FreezeEnds` | 5 states: a thread spinning in user mode is never stopped |
+| A thaw that wakes no parked thread a frozen domain above holds (it wakes every one) | `FreezeEnds` | 24 states: a child frozen and thawed in a loop starves the parent's report |
+| A thaw that wakes a thread a throttle still holds (it wakes only those nothing holds) | `ParkedIsHeld` (`HoldThrottle.cfg`) | 12 states: a thread parks while frozen, its parent throttled; the thaw leaves it asleep, and the parent's next period does not end a wait with no deadline |
 
 ## CPU sets and memory nodes
 
