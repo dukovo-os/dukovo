@@ -1,0 +1,71 @@
+SPDX-FileCopyrightText: 2023 Open WebUI Inc. and contributors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: LicenseRef-Open-WebUI
+
+The packages the page builds with, and no others
+
+The page's build needs Vite, SvelteKit's static adapter, Svelte, Tailwind
+and the packages the page imports. package.json keeps those and drops
+Cypress, ESLint, Prettier, svelte-check, Vitest, the translations
+parser, Sass, the types of Three.js, and the adapters for Node and for
+a host chosen at build time, none of which the build runs. Cypress and
+its install script are the largest of them. undici went with the proxy
+settings of prepare-pyodide.js (patch 0002).
+
+diff --git a/package.json b/package.json
+index 28cc043..68a54d5 100644
+--- a/package.json
++++ b/package.json
+@@ -28,35 +28,19 @@
+ 		"pyodide:fetch": "node scripts/prepare-pyodide.js"
+ 	},
+ 	"devDependencies": {
+-		"@sveltejs/adapter-auto": "3.2.2",
+ 		"@sveltejs/adapter-static": "^3.0.2",
+ 		"@sveltejs/kit": "^2.5.27",
+ 		"@sveltejs/vite-plugin-svelte": "^4.0.0",
+ 		"@tailwindcss/container-queries": "^0.1.1",
+ 		"@tailwindcss/postcss": "^4.0.0",
+ 		"@tailwindcss/typography": "^0.5.13",
+-		"@types/three": "0.186.0",
+-		"@typescript-eslint/eslint-plugin": "^8.31.1",
+-		"@typescript-eslint/parser": "^8.31.1",
+-		"@xmldom/xmldom": "^0.8.15",
+-		"cypress": "^13.15.0",
+-		"eslint": "^8.56.0",
+-		"eslint-config-prettier": "^9.1.0",
+-		"eslint-plugin-cypress": "^3.4.0",
+-		"eslint-plugin-svelte": "^2.45.1",
+-		"i18next-parser": "^9.0.1",
+ 		"postcss": "^8.4.31",
+-		"prettier": "^3.3.3",
+-		"prettier-plugin-svelte": "^3.2.6",
+-		"sass-embedded": "^1.81.0",
+ 		"svelte": "^5.53.10",
+-		"svelte-check": "^4.0.0",
+ 		"svelte-confetti": "^2.3.2",
+ 		"tailwindcss": "^4.0.0",
+ 		"tslib": "^2.4.1",
+ 		"typescript": "^5.5.4",
+-		"vite": "^5.4.21",
+-		"vitest": "^1.6.1"
++		"vite": "^5.4.21"
+ 	},
+ 	"type": "module",
+ 	"dependencies": {
+@@ -75,7 +59,6 @@
+ 		"@pixiv/three-vrm": "3.5.5",
+ 		"@pixiv/three-vrm-animation": "3.5.5",
+ 		"@pyscript/core": "^0.4.32",
+-		"@sveltejs/adapter-node": "^2.0.0",
+ 		"@sveltejs/svelte-virtual-list": "^3.0.1",
+ 		"@tiptap/core": "^3.0.7",
+ 		"@tiptap/extension-bubble-menu": "^3.0.7",
+@@ -161,7 +144,6 @@
+ 		"tippy.js": "^6.3.7",
+ 		"turndown": "^7.2.5",
+ 		"turndown-plugin-gfm": "^1.0.2",
+-		"undici": "^7.28.0",
+ 		"uuid": "^11.1.1",
+ 		"vega": "^6.2.0",
+ 		"vega-lite": "^6.4.1",

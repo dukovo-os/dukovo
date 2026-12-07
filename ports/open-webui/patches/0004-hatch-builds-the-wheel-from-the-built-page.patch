@@ -1,0 +1,43 @@
+SPDX-FileCopyrightText: 2023 Open WebUI Inc. and contributors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: LicenseRef-Open-WebUI
+
+The wheel takes the built page as it is
+
+hatch_build.py ran npm install and npm run build as the wheel was built,
+with the network. The port builds the page first, offline, into
+build/ (build.sh), and the wheel takes that folder, as pyproject.toml's
+force-include says. The hook now only checks that the page is there.
+
+diff --git a/hatch_build.py b/hatch_build.py
+index 4565377..23ba56b 100644
+--- a/hatch_build.py
++++ b/hatch_build.py
+@@ -1,7 +1,5 @@
+ # noqa: INP001
+-import os
+-import shutil
+-import subprocess
++from pathlib import Path
+ from sys import stderr
+ 
+ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
+@@ -10,15 +8,6 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
+ class CustomBuildHook(BuildHookInterface):
+     def initialize(self, version, build_data):
+         super().initialize(version, build_data)
+-        stderr.write('>>> Building Open Webui frontend\n')
+-        npm = shutil.which('npm')
+-        if npm is None:
+-            raise RuntimeError('NodeJS `npm` is required for building Open Webui but it was not found')
+-        stderr.write('### npm install\n')
+-        os.environ.setdefault('ONNXRUNTIME_NODE_INSTALL_CUDA', 'skip')
+-        subprocess.run([npm, 'install', '--force'], check=True)  # noqa: S603
+-        stderr.write('\n### npm run build\n')
+-        node_options = os.environ.get('NODE_OPTIONS', '')
+-        if '--max-old-space-size' not in node_options:
+-            os.environ['NODE_OPTIONS'] = f'{node_options} --max-old-space-size=8192'.strip()
+-        subprocess.run([npm, 'run', 'build'], check=True)  # noqa: S603
++        stderr.write('>>> Using the built Open Webui frontend\n')
++        if not Path(self.root, 'build', 'index.html').is_file():
++            raise RuntimeError('The built frontend, build/index.html, is missing')
