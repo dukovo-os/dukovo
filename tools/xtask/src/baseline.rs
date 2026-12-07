@@ -5,10 +5,13 @@
 //!
 //! The baseline used to be the CI runner's own kernel, so each Ubuntu
 //! kernel update moved the bar with no change of ours: tmpfs open+close
-//! went from 0.87 to 1.04 of Linux that way. Now it is one release of
-//! Ubuntu's Azure kernel, the flavour CI's runners boot, pinned by the
-//! SHA-256 of its packages as Ubuntu's archive index lists them. `ob
-//! bench` fetches them once into `.cache/linux-baseline`, unpacks them
+//! went from 0.87 to 1.04 of Linux that way. Now it is one release of the
+//! kernel a default install of Ubuntu 26.04 LTS boots, its generic
+//! flavour (ADR 1000), pinned by the SHA-256 of its packages as Ubuntu's
+//! archive index lists them. The same kernel is the Linux that CI's
+//! virtual machine runs, that the lab's machines boot as their Linux twin,
+//! and that dukovo.org's performance page compares with. `ob bench`
+//! fetches the packages once into `.cache/linux-baseline`, unpacks them
 //! without installing them and runs `depmod` on the copy, which Ubuntu's
 //! package leaves to its installer, so that the Btrfs module and those it
 //! needs can be found. Moving to a newer release is a change of its own
@@ -21,19 +24,22 @@ use crate::process::{self, step};
 use crate::{Ctx, Error, Result};
 
 /// The pinned kernel's release, as `uname -r` gives it.
-pub const RELEASE: &str = "7.0.0-1017-azure";
+pub const RELEASE: &str = "7.0.0-48-generic";
 
 /// Its packages' version.
-const VERSION: &str = "7.0.0-1017.17~24.04.1";
+const VERSION: &str = "7.0.0-48.48";
 
 /// Where in the archive its packages are.
-const POOL: &str = "pool/main/l/linux-azure-7.0";
+const POOL: &str = "pool/main/l/linux";
 
 /// Its packages, each with its SHA-256: the kernel, and its modules
-/// (Btrfs is one).
+/// (Btrfs is one). The kernel is the unsigned build of the one a default
+/// install boots: the signed package holds the same kernel with a
+/// signature for Secure Boot, which neither a virtual machine nor the lab
+/// checks.
 const PACKAGES: &[(&str, &str)] = &[
-    ("linux-image-unsigned", "da9c219855948b8d697634d279bbe66064e004c6ad79113071354fbb67fe4bdc"),
-    ("linux-modules", "19ad1d32c0138b6ef90257f211e80490d3aaf322ba5c3c2910fdfbfb1f20da6d"),
+    ("linux-image-unsigned", "c995ae110306d1f771496210556af90885080bb851d1b9943d5cead7390eb4cd"),
+    ("linux-modules", "0f87d62c2a7204e4e27e7b7f7a3915d39b920fc1fac145fc315564b2d3a0f39b"),
 ];
 
 /// Ubuntu's archive, then a mirror of it. Superseded kernels stay in the
@@ -101,12 +107,27 @@ pub fn fetch(ctx: &Ctx) -> Result<Baseline> {
         step(&format!("Unpacking {name} {RELEASE}, the Linux baseline"));
         process::run(ctx, Command::new(&dpkg_deb).arg("-x").arg(&deb).arg(&partial))?;
     }
+    merge_usr(&partial)?;
     process::run(ctx, Command::new(depmod).arg("-b").arg(&partial).arg(RELEASE))?;
     std::fs::rename(&partial, &dir)
         .map_err(|err| Error::new(format!("moving it to {}: {err}", dir.display())))?;
     std::fs::write(&done, VERSION)
         .map_err(|err| Error::new(format!("writing {}: {err}", done.display())))?;
     Ok(baseline)
+}
+
+/// Links `lib` to `usr/lib` in the unpacked packages at `root`, as a
+/// merged-`/usr` system such as Ubuntu 26.04 does, when the modules
+/// package put its modules in `usr/lib/modules` and nothing is in `lib`.
+/// The host's `depmod -b` and [`Baseline::modules`] look for them in
+/// `lib/modules`.
+fn merge_usr(root: &Path) -> Result<()> {
+    let lib = root.join("lib");
+    if lib.exists() || !root.join("usr/lib/modules").is_dir() {
+        return Ok(());
+    }
+    std::os::unix::fs::symlink("usr/lib", &lib)
+        .map_err(|err| Error::new(format!("linking {} to usr/lib: {err}", lib.display())))
 }
 
 /// Downloads the package `name` to `deb`, from the first of [`ARCHIVES`]
@@ -141,15 +162,27 @@ mod tests {
 
     #[test]
     fn the_packages_are_of_the_pinned_release() {
-        let release = RELEASE.strip_suffix("-azure").unwrap();
+        let release = RELEASE.strip_suffix("-generic").unwrap();
         assert!(VERSION.starts_with(&format!("{release}.")));
         assert_eq!(
             deb_name("linux-modules"),
-            "linux-modules-7.0.0-1017-azure_7.0.0-1017.17~24.04.1_amd64.deb"
+            "linux-modules-7.0.0-48-generic_7.0.0-48.48_amd64.deb"
         );
         for (_, sha256) in PACKAGES {
             assert_eq!(sha256.len(), 64);
             assert!(sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
         }
+    }
+
+    #[test]
+    fn modules_under_usr_are_found_in_lib() {
+        let root = std::env::temp_dir().join(format!("ob-merge-usr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("usr/lib/modules/7.0.0-48-generic")).unwrap();
+        merge_usr(&root).unwrap();
+        assert!(root.join("lib/modules/7.0.0-48-generic").is_dir());
+        // A second call, or packages that already have `lib`, change nothing.
+        merge_usr(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -388,7 +388,7 @@ rows = ["posix_fork_wait", "posix_fork_exec_wait"]
 Linux's numbers come from the machine's Linux twin, booted once a run
 (on a real machine, before the boot of the first test that measures)
 from a kit that `./ob lab` builds in `out/lab-linux`: the same Linux
-kernel `./ob bench` holds Radix to (ADR 0290) and an initramfs whose
+kernel `./ob bench` holds Radix to (ADRs 0290 and 1000) and an initramfs whose
 first program is `tools/linux-bench`, running the same POSIX benchmarks
 built from the same file. So the lab and CI measure against the same
 Linux, and the lab adds the machines CI cannot: each real machine in

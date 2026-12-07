@@ -2045,12 +2045,12 @@ _target/userspace/_).
 	*--linux-kernel* _file_
 		The Linux kernel to boot instead of the baseline. Without it,
 		*ob* uses *OB_LINUX_KERNEL*, else the pinned baseline: one
-		release of Ubuntu's Azure kernel, the flavour CI's runners boot,
-		named in _tools/xtask/src/baseline.rs_. *ob* fetches its two
-		packages once into _.cache/linux-baseline_, checks their SHA-256
-		and unpacks them there with *dpkg-deb* and *depmod*, without
-		installing them, so that every machine and every run holds Radix
-		to the same Linux (ADR 0290).
+		release of the generic kernel that a default install of Ubuntu
+		26.04 LTS boots, named in _tools/xtask/src/baseline.rs_. *ob*
+		fetches its two packages once into _.cache/linux-baseline_,
+		checks their SHA-256 and unpacks them there with *dpkg-deb* and
+		*depmod*, without installing them, so that every machine and
+		every run holds Radix to the same Linux (ADRs 0290 and 1000).
 
 	*--runs* _n_
 		Measure Radix and the Linux virtual machine in turn _n_ times

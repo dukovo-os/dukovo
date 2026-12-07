@@ -124,8 +124,10 @@ C program on both systems, fork, exec, pipes, signals, `poll` and
 futexes (ADR 0106) on Radix and the closest operations of Linux in a
 virtual machine set up the same way, and writes a report to
 `out/bench/report.md` (ADR 0039). It needs KVM. The Linux it boots is
-one pinned release of Ubuntu's kernel, which it fetches once into
-`.cache/linux-baseline` (ADR 0290); `--linux-kernel` boots another. It
+one pinned release of the generic kernel that a default install of
+Ubuntu 26.04 LTS boots, which it fetches once into
+`.cache/linux-baseline` (ADRs 0290 and 1000); `--linux-kernel` boots
+another. It
 measures both systems three times in turn and keeps each operation's
 fastest run (ADR 0046). CI runs it with `--gate` on every merge, every
 night on main and on every pull request whose changes reach what it

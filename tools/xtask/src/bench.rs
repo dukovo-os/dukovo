@@ -1560,9 +1560,10 @@ pub(crate) fn linux_init(
 
 /// The modules Linux needs for the benchmarks' disks and disc, where the
 /// kernel has them as modules rather than built in: Btrfs's, to mount the
-/// Btrfs disk, the SD host's and the MMC block driver's, to read the SD
-/// card, and AHCI's and the SCSI CD driver's, to read the DVD drive.
-const LINUX_MODULES: [&str; 5] = ["btrfs", "sdhci-pci", "mmc_block", "ahci", "sr_mod"];
+/// Btrfs disk, NVMe's, for the NVMe disk, the SD host's and the MMC block
+/// driver's, to read the SD card, and AHCI's and the SCSI CD driver's, to
+/// read the DVD drive.
+const LINUX_MODULES: [&str; 6] = ["btrfs", "nvme", "sdhci-pci", "mmc_block", "ahci", "sr_mod"];
 
 /// The modules the Linux kernel `kernel` loads for `names` (for the
 /// benchmarks, [`LINUX_MODULES`]), in the order they load: each it does
