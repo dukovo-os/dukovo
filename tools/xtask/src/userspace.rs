@@ -1556,6 +1556,59 @@ mod tests {
         }
     }
 
+    /// Cargo for Radix gives the programs' build each crate the ports
+    /// patch whose name their Cargo.lock holds (`Toolchain::write`), and
+    /// Cargo writes a patch the build does not use into Cargo.lock as
+    /// `[[patch.unused]]`. A lock that differs from that changes in every
+    /// build, and the build CI saves for pull requests then describes no
+    /// commit (ADR 0928): getrandom 0.3.4, patched for the wheels, did.
+    #[test]
+    fn the_programs_cargo_lock_holds_every_patch_cargo_for_radix_gives_them() {
+        let lock: toml::Value =
+            toml::from_str(include_str!("../../../userspace/programs/Cargo.lock")).unwrap();
+        let entries = |list: Option<&toml::Value>| -> Vec<(String, String, bool)> {
+            let list = list.and_then(toml::Value::as_array).cloned().unwrap_or_default();
+            list.iter()
+                .map(|entry| {
+                    let field = |key: &str| entry.get(key).and_then(toml::Value::as_str);
+                    let name = field("name").unwrap().to_string();
+                    (name, field("version").unwrap().to_string(), field("source").is_some())
+                })
+                .collect()
+        };
+        let packages = entries(lock.get("package"));
+        let unused = entries(lock.get("patch").and_then(|patch| patch.get("unused")));
+        let mut patched = Vec::new();
+        for text in [
+            include_str!("../../../ports/rust-crates/recipe.toml"),
+            include_str!("../../../ports/rust-std/recipe.toml"),
+        ] {
+            let recipe: ports::Recipe = toml::from_str(text).unwrap();
+            patched.extend(recipe.crates.into_iter().map(|c| (c.name, c.version)));
+        }
+        let named = |name: &str| packages.iter().chain(&unused).any(|(n, _, _)| n == name);
+        for (name, version) in &patched {
+            if !named(name) {
+                continue;
+            }
+            let used =
+                packages.iter().any(|(n, v, registry)| (n, v) == (name, version) && !registry);
+            let listed = unused.iter().any(|(n, v, _)| (n, v) == (name, version));
+            assert!(
+                used != listed,
+                "userspace/programs/Cargo.lock must either use {name} {version}, which the ports \
+                 patch, or list it under [[patch.unused]], not both or neither"
+            );
+        }
+        for (name, version, _) in &unused {
+            assert!(
+                patched.iter().any(|(n, v)| (n, v) == (name, version)),
+                "userspace/programs/Cargo.lock lists {name} {version} under [[patch.unused]], \
+                 which no port patches"
+            );
+        }
+    }
+
     #[test]
     fn systools_has_the_feature_the_lab_build_turns_on() {
         let (package, feature) = LAB_FEATURE.split_once('/').unwrap();
