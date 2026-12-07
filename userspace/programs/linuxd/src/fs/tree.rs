@@ -153,11 +153,10 @@ impl<K: Kernel> Tree<K> {
     }
 
     /// Whether this linuxd shows `node`: a container's files only in a
-    /// container, and the machine's CPU quota only outside one.
+    /// container.
     fn shown(&self, node: Node) -> bool {
         let inside = self.container.is_some();
         match node {
-            Node::Fixed(Fixed::CgroupCpuMax) => !inside,
             Node::Fixed(fixed) => {
                 inside || !matches!(fixed.what(), What::Generated(Generated::Cgroup(_)))
             }
@@ -762,17 +761,18 @@ impl<K: Kernel> Tree<K> {
     }
 
     /// The container's processes and their threads, by their numbers in
-    /// its space, with their CPU times. A process that ends meanwhile is
-    /// left out.
+    /// its space. A process that ends meanwhile is left out.
     fn members(&self) -> Result<Members, Errno> {
         let mut members = Members::default();
         for (pid, machine) in self.processes()? {
             let Ok(pid32) = u32::try_from(pid) else { continue };
-            let status = self.read(&format!("/processes/{machine}/status"));
-            let (Ok(status), Ok(threads)) = (status, self.threads(pid32)) else { continue };
+            let gone = self.read(&format!("/processes/{machine}/status")).is_err();
+            let Ok(threads) = self.threads(pid32) else { continue };
+            if gone {
+                continue;
+            }
             members.processes.push(pid);
             members.threads.extend(threads.iter().map(|thread| thread.number));
-            members.cpu.add_status(&status);
         }
         members.threads.sort_unstable();
         Ok(members)

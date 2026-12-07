@@ -248,6 +248,20 @@ fixed_nodes! {
         is What::Generated(Generated::Cgroup(CgroupFile::CpuWeight));
     CgroupCpuStat: "cpu.stat" in SysFsCgroup
         is What::Generated(Generated::Cgroup(CgroupFile::CpuStat));
+    CgroupCpuMaxBurst: "cpu.max.burst" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpuMaxBurst));
+    CgroupCpuIdle: "cpu.idle" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpuIdle));
+    CgroupFreeze: "cgroup.freeze" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::Freeze));
+    CgroupCpusetCpus: "cpuset.cpus" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpusetCpus));
+    CgroupCpusetCpusEffective: "cpuset.cpus.effective" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpusetCpusEffective));
+    CgroupCpusetMems: "cpuset.mems" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpusetMems));
+    CgroupCpusetMemsEffective: "cpuset.mems.effective" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpusetMemsEffective));
     CgroupIoWeight: "io.weight" in SysFsCgroup
         is What::Generated(Generated::Cgroup(CgroupFile::IoWeight));
     CgroupIoMax: "io.max" in SysFsCgroup
@@ -278,12 +292,13 @@ impl Fixed {
 
     /// The cgroup file the node is, in a container, where the node is one
     /// of `/sys/fs/cgroup`'s that a container's domain has figures for.
-    /// `cpu.max` is not: the kernel has no CPU quota.
+    /// The machine's constant files of the same names are its own.
     pub fn cgroup_file(self) -> Option<CgroupFile> {
         match self {
             Fixed::CgroupControllers => Some(CgroupFile::Controllers),
             Fixed::CgroupMemoryMax => Some(CgroupFile::MemoryMax),
             Fixed::CgroupPidsMax => Some(CgroupFile::PidsMax),
+            Fixed::CgroupCpuMax => Some(CgroupFile::CpuMax),
             Fixed::CgroupMemoryCurrent => Some(CgroupFile::MemoryCurrent),
             fixed => match fixed.what() {
                 What::Generated(Generated::Cgroup(file)) => Some(file),
