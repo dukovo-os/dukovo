@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# python-xxhash, the xxHash hashes, whose C module builds the xxHash library
+# of its sdist.
+name = "xxhash"
+version = "4.0.2"
+license = "BSD-2-Clause"
+homepage = "https://github.com/ifduyue/python-xxhash"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["xxhash", "xxhash._xxhash"]
+smoke = 'xxhash.xxh64(b"").hexdigest() == "ef46db3751d8e999" and xxhash.xxh32_intdigest(b"") == 46947589'
+
+[source]
+url = "https://files.pythonhosted.org/packages/39/e6/ed6c428055ffd3f9299db3ec8671fd78b70c24173c040b8faafb6348ebbb/xxhash-4.0.2.tar.gz"
+sha256 = "af3d1b3cfa5280e84d8968e9f30c9eca75781db4915eb6d6acb0dd4fc93e0f47"
+epoch = 1792389608

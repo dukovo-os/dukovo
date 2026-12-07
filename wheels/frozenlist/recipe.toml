@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# frozenlist, lists that can be frozen, with its module made by Cython.
+name = "frozenlist"
+version = "1.8.0"
+license = "Apache-2.0"
+homepage = "https://github.com/aio-libs/frozenlist"
+backend = "setuptools"
+in_tree_backend = "pep517_backend.hooks"
+pythons = ["3.12", "3.15"]
+imports = ["frozenlist", "frozenlist._frozenlist"]
+smoke = '(lambda items: (items.freeze(), tuple(items) == (1, 2) and items.frozen)[1])(frozenlist.FrozenList([1, 2]))'
+
+[source]
+url = "https://files.pythonhosted.org/packages/2d/f5/c831fac6cc817d26fd54c7eaccd04ef7e0288806943f7cc5bbf69f3ac1f0/frozenlist-1.8.0.tar.gz"
+sha256 = "3ede829ed8d842f6cd48fc7081d7a41001a56f1f38603f9d49bf3020d59a31ad"
+epoch = 1759729097

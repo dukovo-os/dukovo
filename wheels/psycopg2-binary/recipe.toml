@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# psycopg2 for PostgreSQL, from the sdist of psycopg2-binary, the name Open
+# WebUI's lock asks for, which PyPI builds with a libpq of its own: here it
+# links libpq.a of the postgresql port and OpenSSL's static libraries, so
+# that the wheel needs no libpq (its link does not export them). psycopg2 is
+# under the LGPL, so the catalog publishes its sdist beside the wheel (ADR
+# 0916).
+name = "psycopg2-binary"
+version = "2.9.12"
+license = "LGPL-3.0-or-later AND LicenseRef-psycopg2-OpenSSL-exception"
+# psycopg2's own exception, which lets it link OpenSSL (its LICENSE file, which
+# the wheel holds): no exception of the SPDX list has this text.
+license_texts = { "LicenseRef-psycopg2-OpenSSL-exception" = "In addition, as a special exception, the copyright holders give permission to link this program with the OpenSSL library (or with modified versions of OpenSSL that use the same license as OpenSSL), and distribute linked combinations including the two. You must obey the GNU Lesser General Public License in all respects for all of the code used other than OpenSSL." }
+homepage = "https://www.psycopg.org"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+links = ["postgresql", "openssl"]
+imports = ["psycopg2", "psycopg2._psycopg", "psycopg2.extensions", "psycopg2.extras", "psycopg2.pool"]
+smoke = '''psycopg2.__libpq_version__ >= 140000 and psycopg2.extensions.adapt("it's").getquoted() == b"'it''s'"'''
+
+[env]
+LDFLAGS = "-Wl,--exclude-libs,ALL -lpgcommon_shlib -lpgport_shlib -lssl -lcrypto"
+
+[source]
+url = "https://files.pythonhosted.org/packages/2a/60/a3624f79acea344c16fbef3a94d28b89a8042ddfb8f3e4ca83f538671409/psycopg2_binary-2.9.12.tar.gz"
+sha256 = "5ac9444edc768c02a6b6a591f070b8aae28ff3a99be57560ac996001580f294c"
+epoch = 1776764434

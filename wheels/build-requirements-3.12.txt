@@ -6,12 +6,13 @@
 # they ask of the build. Pinned by version and by the SHA-256 of one pure
 # Python wheel each, so that pip installs with --require-hashes, no
 # dependencies of its own and nothing built from source; the second run
-# of a build needs no network. The one exception to "pure" is maturin's
-# wheel, the build machine's (x86-64 Linux): it is here for its Python front
-# end only, which the build tool asks for. The program a build runs comes
-# from the toolchain's port, patched for Dukovo, and ob removes PyPI's from
-# the environment (ADR 0914). cffi, which a package that generates C with it
-# builds with, joins when a recipe needs it.
+# of a build needs no network. The two exceptions to "pure" are wheels of
+# the build machine's (x86-64 Linux): maturin's, which is here for its Python
+# front end only, which the build tool asks for, as the program a build runs
+# comes from the toolchain's port, patched for Dukovo, and ob removes PyPI's
+# from the environment (ADR 0914); and cffi's, which a package that generates
+# C with it, out of line, runs on the build machine, as cryptography's and
+# brotlicffi's builds do (ADR 0915).
 #
 # Raise a version here and the check of the first recipe that uses it
 # says whether it still builds; the wheels' stamps count this file.
@@ -81,3 +82,18 @@ flit_core==4.2.0 \
 
 maturin==1.16.0 \
     --hash=sha256:837db2f4d93d4899c3ac393fb3cc9eebf35b6002336e5d574f4a4fb6c49fe283
+
+poetry-core==2.5.0 \
+    --hash=sha256:98ee465b66f7e14bb9fbe68fb5e00d0cff184f036993ec94610ae4b5612f3add
+
+hatch-vcs==0.5.0 \
+    --hash=sha256:b49677dbdc597460cc22d01b27ab3696f5e16a21ecf2700fb01bc28e1f2a04a7
+
+hatch-fancy-pypi-readme==25.1.0 \
+    --hash=sha256:ce0134c40d63d874ac48f48ccc678b8f3b62b8e50e9318520d2bffc752eedaf3
+
+expandvars==1.1.2 \
+    --hash=sha256:d1652fe4e61914f5b88ada93aaedb396446f55ae4621de45c8cb9f66e5712526
+
+cffi==2.1.1 \
+    --hash=sha256:c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf

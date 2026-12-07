@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# anyio, the async library that pycrdt and watchfiles import: a wheel of
+# Python alone for every line (ADR 0915), at the version of Open WebUI's
+# lock. It asks for idna and typing-extensions, whose recipes are beside it.
+name = "anyio"
+version = "4.16.0"
+license = "MIT"
+homepage = "https://github.com/agronholm/anyio"
+backend = "setuptools"
+pure = true
+pythons = ["3.15"]
+imports = ["anyio"]
+smoke = "__import__('asyncio').run(anyio.sleep(0)) is None"
+
+[source]
+url = "https://files.pythonhosted.org/packages/a1/98/7e457a3b014976887a050561955c0b76e1e7e2d6e27b78ecef2ef80518f2/anyio-4.16.0.tar.gz"
+sha256 = "59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb"
+epoch = 1793532007

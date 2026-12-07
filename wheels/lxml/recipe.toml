@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# lxml, XML and HTML through libxml2 and libxslt, the ports' static
+# libraries, which its modules link, so that the wheel needs no libxml2 of
+# its own. Cython makes the modules; pkg-config finds the libraries in the
+# sysroot.
+name = "lxml"
+version = "6.1.1"
+license = "BSD-3-Clause AND MIT"
+homepage = "https://lxml.de"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+links = ["libxml2", "libxslt", "zlib"]
+imports = ["lxml", "lxml.etree", "lxml.objectify", "lxml.builder", "lxml.sax", "lxml.html", "lxml.html.diff"]
+smoke = '''lxml.etree.fromstring("<a><b>1</b></a>").findtext("b") == "1" and str(lxml.etree.XSLT(lxml.etree.fromstring('<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(//b)"/></xsl:template></xsl:stylesheet>'))(lxml.etree.fromstring("<a><b/><b/></a>"))) == "2"'''
+
+[source]
+url = "https://files.pythonhosted.org/packages/05/3b/aab6728cae887456f409b4d75e8a01856e4f04bd510de38052a47768b680/lxml-6.1.1.tar.gz"
+sha256 = "ba96ae44888e0185281e937633a743ea90d5a196c6000f82565ebb0580012d40"
+epoch = 1779131946

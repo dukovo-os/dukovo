@@ -1,0 +1,19 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+cryptography asks maturin to build with `--locked`. The build moves the
+crates of Cargo.lock to those the ports patch for Radix, which changes the
+lock (ADR 0915), and Cargo refuses to do that with `--locked`; the patch
+takes the setting away. The crates still are those of the lock, fetched
+before the build.
+
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -108,7 +108,6 @@
+ python-packages = ["cryptography"]
+ manifest-path = "src/rust/Cargo.toml"
+ module-name = "cryptography.hazmat.bindings._rust"
+-locked = true
+ sdist-generator = "git"
+ include = [
+     { path = "CHANGELOG.rst", format = "sdist" },

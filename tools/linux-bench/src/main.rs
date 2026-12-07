@@ -56,12 +56,14 @@
 //! `/dev/nvme0n1`, for their disk benchmarks, with `--disc` the
 //! optical drive at that device, for their disc benchmarks, and with
 //! `--sd` the SD card at that device, for their SD card benchmarks, each
-//! once it shows up (the AHCI controller's ports are probed after its
-//! module loads, and an SD card is set up after the SD host's driver
+//! once it shows up (the NVMe and AHCI controllers are probed after their
+//! modules load, and an SD card is set up after the SD host's driver
 //! loads). They time TCP and UDP over
 //! the loopback interface too, which process 1 brings up first, as a
 //! booting system does, and `git status` with the git given with
-//! `--git`, or at `/git` as process 1 (ADR 0294).
+//! `--git`, or at `/git` as process 1 (ADR 0294). As process 1 with
+//! `linux-bench.scaling` on the kernel command line, as the lab's kit
+//! has it, it then runs their open/close scaling benchmark too.
 //!
 //! As process 1 it also runs `/server-bench` (`userspace/posix/serverbench.c`,
 //! built for Linux, with the servers it runs under `/applications`) when
@@ -125,6 +127,13 @@ use sysapi::{fd, fs, random, terminal, volatile};
 /// `--` would reach init.
 const CLOCK_WORD: &str = "linux-bench.clock=base";
 
+/// The kernel command line word that has process 1 also run the POSIX
+/// benchmarks' open/close scaling benchmark, after the rest of them: the
+/// rows of dukovo.org's "Using every core", which the lab's kit measures
+/// on its machines (ADR 1001). `ob bench`'s virtual machine leaves it
+/// out, as `ob bench --scaling` boots a machine of its own for them.
+const SCALING_WORD: &str = "linux-bench.scaling";
+
 /// Where Linux keeps the CPUs' frequency policies, one folder each.
 const CPUFREQ: &str = "/sys/devices/system/cpu/cpufreq";
 
@@ -150,9 +159,10 @@ const SERVERS: [&str; 4] = ["nginx", "php", "valkey", "postgresql"];
 const DISK: &str = "/dev/vda";
 const NVME: &str = "/dev/nvme0n1";
 
-/// How long an optical drive given with `--disc`, or an SD card given
-/// with `--sd`, may take to show up: the AHCI module probes its ports in
-/// the background, and the SD host's driver sets a card up after it loads.
+/// How long the NVMe disk, an optical drive given with `--disc`, or an SD
+/// card given with `--sd`, may take to show up: the NVMe and AHCI modules
+/// probe their devices in the background, and the SD host's driver sets a
+/// card up after it loads.
 const DRIVE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The virtual machine's Btrfs disk, for the POSIX benchmarks' Btrfs
@@ -215,9 +225,7 @@ fn main() {
         load_modules();
         report_cpu_frequency();
         report_idle();
-        if std::fs::read_to_string("/proc/cmdline")
-            .is_ok_and(|line| line.split_whitespace().any(|word| word == CLOCK_WORD))
-        {
+        if on_command_line(CLOCK_WORD) {
             hold_clock();
         }
     }
@@ -297,13 +305,13 @@ fn main() {
     }
     let posix = posix.or_else(|| (std::process::id() == 1).then(|| PathBuf::from(POSIX_BENCH)));
     if let Some(program) = posix {
-        let mut disks: Vec<(&str, &Path)> = if std::process::id() == 1 {
-            vec![("--disk", Path::new(DISK)), ("--nvme", Path::new(NVME))]
-        } else {
-            Vec::new()
-        };
+        let mut disks: Vec<(&str, &Path)> =
+            if std::process::id() == 1 { vec![("--disk", Path::new(DISK))] } else { Vec::new() };
+        // The NVMe driver, like the SD card's and the drive's, may be a
+        // module, whose disk appears a while after it loads.
+        let nvme = (std::process::id() == 1).then(|| PathBuf::from(NVME));
         let given = Instant::now();
-        for (flag, drive) in [("--sd", &sd), ("--disc", &disc)] {
+        for (flag, drive) in [("--nvme", &nvme), ("--sd", &sd), ("--disc", &disc)] {
             if let Some(drive) = drive {
                 while !drive.exists() && given.elapsed() < DRIVE_WAIT {
                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -336,6 +344,9 @@ fn main() {
             disks.push(("--git", git.as_path()));
         }
         posix_bench(&program, &cpus, &disks, network);
+        if std::process::id() == 1 && on_command_line(SCALING_WORD) {
+            scaling_bench(&program, &cpus);
+        }
     }
 
     if std::process::id() == 1 {
@@ -1181,6 +1192,25 @@ fn posix_bench(program: &Path, cpus: &[usize], disks: &[(&str, &Path)], network:
         Ok(status) => eprintln!("linux-bench: {} failed: {status}", program.display()),
         Err(err) => eprintln!("linux-bench: cannot run {}: {err}", program.display()),
     }
+}
+
+/// Runs the POSIX benchmarks' open/close scaling benchmark on every CPU
+/// of `cpus`: 1, 4 and 8 workers, and a worker for each CPU when there
+/// are more than 8.
+fn scaling_bench(program: &Path, cpus: &[usize]) {
+    allow(cpus);
+    std::io::stdout().flush().ok();
+    match std::process::Command::new(program).arg("--scaling").status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => eprintln!("linux-bench: {} --scaling failed: {status}", program.display()),
+        Err(err) => eprintln!("linux-bench: cannot run {}: {err}", program.display()),
+    }
+}
+
+/// Whether the kernel's command line has `word`, as process 1 reads it.
+fn on_command_line(word: &str) -> bool {
+    std::fs::read_to_string("/proc/cmdline")
+        .is_ok_and(|line| line.split_whitespace().any(|given| given == word))
 }
 
 /// Runs the server benchmarks at [`SERVER_BENCH`] on every CPU of `cpus`,

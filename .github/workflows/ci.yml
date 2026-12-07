@@ -539,7 +539,9 @@ jobs:
     needs: [scope, ports]
     if: needs.scope.outputs.wheels == 'true' && needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    # The ports' fallback (120 minutes, below) and the wheels' own build, of
+    # which gRPC's core and NumPy are the longest (about 30 minutes each).
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v4
 
@@ -575,7 +577,13 @@ jobs:
           path: |
             out/wheels
             target/wheels/cargo
-          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**') }}
+          # A change to a recipe finds the wheels of the run before: each
+          # wheel's stamp says whether it is still what its recipe and ports
+          # make, and `ob wheels` builds only the others.
+          restore-keys: |
+            wheels-${{ needs.ports.outputs.key }}-
+            wheels-
+          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**', 'tools/xtask/src/repro.rs', 'tools/xtask/src/rustc_wrapper.rs') }}
 
       # No ./ob setup: its ./ob doctor asks for the boot tests' packages,
       # which this job does not install; it needs only the toolchain, as
@@ -735,16 +743,17 @@ jobs:
           restore-keys: ${{ needs.ports.outputs.prefix }}
 
       # The wheels the python-wheels test installs, which the wheels job
-      # built for this run when it ran; the test builds what this lacks.
-      # The paths are the wheels job's: a cache is found only by the key and
-      # the paths it was saved with.
+      # built for this run when it ran; the test fails, saying so, when it
+      # finds one missing or stale, and builds none. The paths are the wheels
+      # job's: a cache is found only by the key and the paths it was saved
+      # with.
       - name: Restore the wheels
         uses: actions/cache/restore@v4
         with:
           path: |
             out/wheels
             target/wheels/cargo
-          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**') }}
+          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**', 'tools/xtask/src/repro.rs', 'tools/xtask/src/rustc_wrapper.rs') }}
 
       # A pull request's shard starts from main's newest build of the
       # kernel and programs (ADR 0928).
@@ -1068,7 +1077,7 @@ jobs:
             # the policy that build, check and write them: ob's wheels, its
             # ELF reader, its ports, its rustc wrapper and its CRC, and dkv's
             # zip and base64.
-            echo "wheels=$(needs '^(wheels/|ports/(python|python3\.12|libffi|openssl|zlib|xz|zstd|bzip2|libedit|ncurses|sqlite|mlibc|llvm-runtimes|rust-std|rust-crates|maturin)/|tools/xtask/src/(wheels(\.rs|/)|elf/|ports\.rs|rustc_wrapper\.rs|image\.rs)|userspace/programs/dkv/src/(zip|base64)\.rs)')"
+            echo "wheels=$(needs '^(wheels/|ports/(python|python3\.12|libffi|openssl|zlib|xz|zstd|bzip2|libedit|ncurses|sqlite|mlibc|llvm-runtimes|rust-std|rust-crates|maturin|libxml2|libxslt|libjpeg-turbo|freetype|libwebp|libyaml|abseil-cpp|re2|postgresql)/|tools/xtask/src/(wheels(\.rs|/)|elf/|ports\.rs|repro\.rs|rustc_wrapper\.rs|image\.rs)|userspace/programs/dkv/src/(zip|base64)\.rs)')"
             # VirtualBox boots the cloud image: cloud-setup, the guest
             # agent, the image, and the drivers VirtualBox's machine uses.
             echo "virtualbox=$(needs '^(userspace/programs/systools/src/(cloud|guest_agent)|userspace/defaults/spark/services/(cloud-setup|guest-agent)\.toml|tools/xtask/src/image\.rs|tools/virtualbox/|kernel/drivers/(ahci|intel)/)')"

@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Pillow, images in Python, which links JPEG (libjpeg-turbo), zlib, FreeType
+# and WebP, the ports' static libraries, found through pkg-config. TIFF,
+# LittleCMS, OpenJPEG, libimagequant, Raqm and AVIF are left out.
+name = "pillow"
+version = "13.0.0"
+license = "MIT-CMU"
+homepage = "https://python-pillow.github.io"
+backend = "setuptools"
+in_tree_backend = "backend"
+pythons = ["3.12", "3.15"]
+links = ["libjpeg-turbo", "zlib", "freetype", "libwebp"]
+config_settings = ["platform-guessing=disable", "jpeg=enable", "zlib=enable", "freetype=enable", "webp=enable", "tiff=disable", "lcms=disable", "jpeg2000=disable", "imagequant=disable", "raqm=disable", "xcb=disable", "avif=disable"]
+imports = ["PIL", "PIL.Image", "PIL.ImageFont", "PIL.features", "PIL._imaging", "PIL._imagingft", "PIL._imagingmath", "PIL._imagingmorph", "PIL._webp"]
+smoke = 'all(PIL.features.check(name) for name in ("jpg", "zlib", "freetype2", "webp")) and all((lambda buf: (PIL.Image.new("RGB", (8, 8), "red").save(buf, kind), buf.seek(0), PIL.Image.open(buf).getpixel((0, 0)))[2])(__import__("io").BytesIO())[0] > 200 for kind in ("PNG", "JPEG", "WEBP"))'
+
+[env]
+LDFLAGS = "-lz -lsharpyuv"
+
+[source]
+url = "https://files.pythonhosted.org/packages/ce/a4/9cc30690a394a8305e8be4c9036aa16d0dfddadd09079860b582f562496d/pillow-13.0.0.tar.gz"
+sha256 = "cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510"
+epoch = 1792189089

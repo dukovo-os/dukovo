@@ -1,0 +1,42 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+The build runs pg_config for where PostgreSQL's libraries and headers are,
+which a build for Radix cannot do with the postgresql port's. radix-pg-config
+answers for the sysroot, where the port installs libpq.a and its headers
+and which the compilers search; the recipe gives the flags that link what
+libpq.a needs.
+
+diff --git a/build_backend/psycopg_build_ext.py b/build_backend/psycopg_build_ext.py
+--- a/build_backend/psycopg_build_ext.py
++++ b/build_backend/psycopg_build_ext.py
+@@ -17,7 +17,8 @@ log = logging.getLogger(__name__)
+ 
+ 
+ def get_config(what: str) -> str:
+-    pg_config = "pg_config"
++    # The one of the build for Radix, which answers for the sysroot.
++    pg_config = os.path.join(os.path.dirname(os.path.abspath(__file__)), "radix-pg-config")
+     try:
+         out = sp.run([pg_config, f"--{what}"], stdout=sp.PIPE, check=True)
+     except Exception as e:
+diff --git a/build_backend/radix-pg-config b/build_backend/radix-pg-config
+new file mode 100755
+--- /dev/null
++++ b/build_backend/radix-pg-config
+@@ -0,0 +1,15 @@
++#!/bin/sh
++# SPDX-FileCopyrightText: 2026 The Dukovo contributors
++# SPDX-License-Identifier: Apache-2.0 OR MIT
++
++# What setup.py asks pg_config of the PostgreSQL it builds against, answered
++# for a build for Radix, which cannot run the pg_config of the postgresql
++# port: its libpq.a and its headers are in the sysroot, which the compilers
++# of the build search, and the flags to link what libpq.a needs are the
++# recipe's.
++case "$1" in
++--libdir) echo /system/libraries ;;
++--includedir | --includedir-server) echo /system/include ;;
++--ldflags | --cppflags) ;;
++*) exit 1 ;;
++esac

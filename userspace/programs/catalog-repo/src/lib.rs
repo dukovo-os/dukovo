@@ -3094,6 +3094,87 @@ mod tests {
     }
 
     #[test]
+    fn the_patches_of_a_copyleft_wheel_are_signed_beside_its_sdist_and_leave_with_it() {
+        let dir = scratch("python-patches");
+        let rg = bundle(&dir, "org.dukovo.ripgrep", "14.1.1", b"rg");
+        let (repo, store, both, _) = catalog_of(&dir, &[rg]);
+        let (wheels, sources) = (dir.join("wheels"), dir.join("wheels/sources"));
+        python::tests::wheel(&wheels, "psycopg", "3.2.1", "LGPL-3.0-only", b"p");
+        python::tests::wheel(&wheels, "markupsafe", "3.0.4", "BSD-3-Clause", b"m");
+        // The list says a wheel under a permissive license has patches too:
+        // none is published for it, nor for a wheel that lists none.
+        python::tests::patches(&wheels, "markupsafe", "3.0.4", b"not offered");
+        let patches = python::tests::patches(&wheels, "psycopg", "3.2.1", b"patches");
+        let path = "python/sources/psycopg-3.2.1.dukovo-patches.tar";
+        let python = repo.python_changes(Some(&wheels), Some(&sources), &[], false, 182).unwrap();
+        let added: Vec<&String> = python.added.keys().collect();
+        assert_eq!(
+            added,
+            [
+                "python/markupsafe-3.0.4-py3-none-any.whl",
+                "python/psycopg-3.2.1-py3-none-any.whl",
+                path,
+                "python/sources/psycopg-3.2.1.tar.gz",
+            ]
+        );
+        let changes = Changes { python, ..Changes::default() };
+        assert!(changes.lines().contains(&format!(
+            "+ {path} (Dukovo's patches to the sdist of psycopg 3.2.1, 7 bytes)"
+        )));
+        let counted = counting_signers(&dir);
+        assert_eq!(repo.sign_targets(&changes, &[], &store, &counted, 182), Ok(2));
+        let signed = repo.python().unwrap().unwrap().signed;
+        assert_eq!(
+            signed.signed.targets[path].custom,
+            Some(json!({ "project": "psycopg", "version": "3.2.1" }))
+        );
+        let stored = std::fs::read(store.join(path)).unwrap();
+        assert_eq!(stored, b"patches");
+        python::check_role(&signed.signed).unwrap();
+
+        // Built again with other patches, it stays as signed.
+        python::tests::patches(&wheels, "psycopg", "3.2.1", b"other patches");
+        let again = repo.python_changes(Some(&wheels), Some(&sources), &[], false, 182).unwrap();
+        assert!(!again.signs());
+        assert_eq!(again.rebuilt.len(), 1);
+        assert_eq!(again.rebuilt[0].path, path);
+        std::fs::write(&patches, "patches").unwrap();
+        python::tests::patches(&wheels, "psycopg", "3.2.1", b"patches");
+
+        // Neither the sdist nor the patches leave while the other or the
+        // wheel stays; all three leave together, for good.
+        let wheel = "python/psycopg-3.2.1-py3-none-any.whl".to_string();
+        let sdist = "python/sources/psycopg-3.2.1.tar.gz".to_string();
+        for alone in
+            [vec![path.to_string()], vec![sdist.clone()], vec![sdist.clone(), wheel.clone()]]
+        {
+            let err = repo.python_changes(None, None, &alone, false, 182).unwrap_err();
+            assert!(err.contains("which stays"), "{err}");
+        }
+        let all = [wheel, sdist, path.to_string()];
+        let python = repo.python_changes(None, None, &all, false, 182).unwrap();
+        assert_eq!(python.removed.len(), 3);
+        let changes = Changes { python, ..Changes::default() };
+        repo.sign_targets(&changes, &[], &store, &both, 182).unwrap();
+        assert_eq!(repo.python().unwrap().unwrap().signed.signed.targets.len(), 1);
+        assert!(repo.python_removed().unwrap().contains_key(path));
+        // A path taken out is not signed again as other bytes or the same.
+        let python = repo.python_changes(Some(&wheels), Some(&sources), &[], false, 182).unwrap();
+        assert!(python.added.is_empty());
+        assert!(python.rebuilt.iter().any(|r| r.path == path && r.taken_out));
+
+        // A copyleft wheel whose patches are missing from `sources` is not
+        // signed without them.
+        std::fs::remove_file(&patches).unwrap();
+        python::tests::wheel(&wheels, "psycopg", "3.2.2", "LGPL-3.0-only", b"p2");
+        python::tests::patches(&wheels, "psycopg", "3.2.2", b"x");
+        std::fs::remove_file(sources.join("psycopg-3.2.2.dukovo-patches.tar")).unwrap();
+        let err = repo.python_changes(Some(&wheels), Some(&sources), &[], false, 182).unwrap_err();
+        assert!(err.contains("writes it"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_renewal_signs_the_python_role_again_as_it_is() {
         let dir = scratch("python-renew");
         let (repo, store, both, _) = catalog_with_wheels(&dir, &[("markupsafe", "BSD-3-Clause")]);

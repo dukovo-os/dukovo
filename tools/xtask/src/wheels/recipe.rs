@@ -20,6 +20,7 @@ pub enum Backend {
     ScikitBuildCore,
     Hatchling,
     FlitCore,
+    PoetryCore,
 }
 
 impl Backend {
@@ -28,19 +29,20 @@ impl Backend {
         // A module path may be followed by an object: `a.b:c`.
         let module = build_backend.split(':').next().unwrap_or_default().trim();
         Some(match module {
-            "setuptools.build_meta" | "setuptools.build_meta:__legacy__" => Backend::Setuptools,
+            "setuptools.build_meta" => Backend::Setuptools,
             "mesonpy" => Backend::MesonPython,
             "maturin" => Backend::Maturin,
             "scikit_build_core.build" => Backend::ScikitBuildCore,
             "hatchling.build" => Backend::Hatchling,
             "flit_core.buildapi" => Backend::FlitCore,
+            "poetry.core.masonry.api" => Backend::PoetryCore,
             _ => return None,
         })
     }
 }
 
 /// Where the project's sdist is.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
     /// The sdist's address, on files.pythonhosted.org.
@@ -52,7 +54,25 @@ pub struct Source {
     pub epoch: u64,
 }
 
-#[derive(Debug, Deserialize)]
+/// Another version of the recipe's project, built from its own sdist with
+/// everything else of the recipe: a project that a set of pinned versions
+/// needs at a version other than the newest, as Open WebUI's lock names
+/// pydantic-core 2.46.4 where the recipe builds 2.50.5.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Also {
+    pub version: String,
+    /// The lines of Python this version is built for. With neither this nor
+    /// `abi3`, the recipe's own are taken.
+    #[serde(default)]
+    pub pythons: Vec<String>,
+    /// The line that builds this version once for the stable ABI.
+    #[serde(default)]
+    pub abi3: Option<String>,
+    pub source: Source,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
     /// The project's normalized name (PEP 503): the folder's too.
@@ -60,9 +80,21 @@ pub struct Recipe {
     pub version: String,
     /// SPDX license expression.
     pub license: String,
+    /// The text of each `LicenseRef-` license of the expression, which the
+    /// SBOM carries as the license's text.
+    #[serde(default)]
+    pub license_texts: BTreeMap<String, String>,
     pub homepage: String,
     pub source: Source,
     pub backend: Backend,
+    /// The backend the sdist keeps in its own tree (`backend-path` in its
+    /// `pyproject.toml`, and `build-backend` naming a module of it), which
+    /// only calls setuptools' after it has set a few things up: its
+    /// `build-backend`, for a recipe whose `backend` is `setuptools`. A
+    /// name the sdist does not give is refused, so that no other project is
+    /// built by a backend that was not looked at.
+    #[serde(default)]
+    pub in_tree_backend: Option<String>,
     /// The lines of Python the project is built for, one wheel each.
     #[serde(default)]
     pub pythons: Vec<String>,
@@ -88,12 +120,26 @@ pub struct Recipe {
     /// that option.
     #[serde(default)]
     pub config_settings: Vec<String>,
+    /// For a project in Rust whose `Cargo.lock` is not at the top of the
+    /// sdist: the folder that has it (`src/_bcrypt`), where its crates are
+    /// fetched from.
+    #[serde(default = "top")]
+    pub crates: String,
     /// Modules the boot test imports.
     pub imports: Vec<String>,
     /// A line of Python that must hold after the imports, in the boot
     /// test.
     #[serde(default)]
     pub smoke: Option<String>,
+    /// Further versions of the project, each its own wheel for each of its
+    /// lines. [`Recipe::versions`] gives each as a recipe of its own.
+    #[serde(default)]
+    pub also: Vec<Also>,
+}
+
+/// The sdist's top folder, where a package in Rust has its `Cargo.lock`.
+fn top() -> String {
+    ".".to_string()
 }
 
 /// The lines of Python the wheels build for, as the python ports' series.
@@ -171,6 +217,46 @@ fn normalized(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// Whether an sdist's address and SHA-256 can be right.
+fn source_is_right(source: &Source) -> Result<(), String> {
+    let hex = |sum: &str| sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit());
+    if !hex(&source.sha256) || source.sha256.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err("source.sha256 is not 64 lowercase hexadecimal digits".into());
+    }
+    if !source.url.starts_with("https://files.pythonhosted.org/") {
+        return Err("source.url is not on https://files.pythonhosted.org/".into());
+    }
+    Ok(())
+}
+
+/// Whether the lines a recipe (or one of its versions) names are lines the
+/// ports build, each once, and either `pythons` or `abi3`.
+fn lines_are_right(
+    pythons: &[String],
+    abi3: Option<&String>,
+    pure: bool,
+    links: &[String],
+) -> Result<(), String> {
+    match (abi3, pythons.is_empty()) {
+        (Some(_), false) => return Err("a recipe has pythons or abi3, not both".into()),
+        (None, true) => return Err("a recipe needs pythons, or abi3".into()),
+        _ => {}
+    }
+    if pure && (abi3.is_some() || !links.is_empty()) {
+        return Err("a pure Python recipe has no abi3 and links no port".into());
+    }
+    for line in pythons.iter().chain(abi3) {
+        if !LINES.contains(&line.as_str()) {
+            return Err(format!("`{line}` is no line of Python the ports build ({LINES:?})"));
+        }
+    }
+    let seen: BTreeSet<&String> = pythons.iter().collect();
+    if seen.len() != pythons.len() {
+        return Err("pythons names a line twice".into());
+    }
+    Ok(())
+}
+
 impl Recipe {
     /// The recipe in `text`, for the project in the folder `folder`.
     ///
@@ -188,31 +274,26 @@ impl Recipe {
                 recipe.name
             ));
         }
-        let hex = |sum: &str| sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit());
-        if !hex(&recipe.source.sha256)
-            || recipe.source.sha256.bytes().any(|b| b.is_ascii_uppercase())
-        {
-            return Err("source.sha256 is not 64 lowercase hexadecimal digits".into());
-        }
-        if !recipe.source.url.starts_with("https://files.pythonhosted.org/") {
-            return Err("source.url is not on https://files.pythonhosted.org/".into());
-        }
-        match (&recipe.abi3, recipe.pythons.is_empty()) {
-            (Some(_), false) => return Err("a recipe has pythons or abi3, not both".into()),
-            (None, true) => return Err("a recipe needs pythons, or abi3".into()),
-            _ => {}
-        }
-        if recipe.pure && (recipe.abi3.is_some() || !recipe.links.is_empty()) {
-            return Err("a pure Python recipe has no abi3 and links no port".into());
-        }
-        for line in recipe.pythons.iter().chain(&recipe.abi3) {
-            if !LINES.contains(&line.as_str()) {
-                return Err(format!("`{line}` is no line of Python the ports build ({LINES:?})"));
+        source_is_right(&recipe.source)?;
+        lines_are_right(&recipe.pythons, recipe.abi3.as_ref(), recipe.pure, &recipe.links)?;
+        let mut versions = BTreeSet::from([recipe.version.as_str()]);
+        for also in &recipe.also {
+            if !versions.insert(also.version.as_str()) {
+                return Err(format!("version {} is named twice", also.version));
             }
-        }
-        let seen: BTreeSet<&String> = recipe.pythons.iter().collect();
-        if seen.len() != recipe.pythons.len() {
-            return Err("pythons names a line twice".into());
+            if !version_text(&also.version) {
+                return Err(format!(
+                    "also version `{}` is not written as PEP 440 writes versions",
+                    also.version
+                ));
+            }
+            source_is_right(&also.source)?;
+            if !also.pythons.is_empty() || also.abi3.is_some() {
+                if recipe.pure {
+                    return Err("a pure Python recipe's other versions take its lines".into());
+                }
+                lines_are_right(&also.pythons, also.abi3.as_ref(), false, &recipe.links)?;
+            }
         }
         if let Some(name) = recipe.env.keys().find(|name| reserved(name)) {
             return Err(format!(
@@ -223,11 +304,30 @@ impl Recipe {
         if recipe.config_settings.iter().any(|setting| !setting.contains('=')) {
             return Err("config_settings are `name=value`, as python -m build takes them".into());
         }
+        let crates = Path::new(&recipe.crates);
+        if crates.is_absolute()
+            || crates.components().any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            return Err("crates is a folder inside the sdist".into());
+        }
+        if recipe.crates != "." && recipe.backend != Backend::Maturin {
+            return Err("crates is for a package in Rust, which maturin builds".into());
+        }
         if recipe.imports.is_empty() {
             return Err("imports names no module for the boot test".into());
         }
         if recipe.license.trim().is_empty() {
             return Err("license cannot be empty".into());
+        }
+        for id in
+            recipe.license.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+        {
+            if id.starts_with("LicenseRef-") && !recipe.license_texts.contains_key(id) {
+                return Err(format!("license names {id}, and license_texts has no text for it"));
+            }
+        }
+        if recipe.in_tree_backend.is_some() && recipe.backend != Backend::Setuptools {
+            return Err("in_tree_backend is for a recipe whose backend is setuptools".into());
         }
         if !version_text(&recipe.version) {
             return Err(format!(
@@ -252,6 +352,25 @@ impl Recipe {
             .map_err(|err| format!("reading {}: {err}", file.display()))?;
         let folder = dir.file_name().and_then(|name| name.to_str()).unwrap_or_default();
         Recipe::parse(&text, folder).map_err(|err| format!("{}: {err}", file.display()))
+    }
+
+    /// The recipe as one recipe for each version it builds: itself, then each
+    /// of its `also` versions with that version's sdist and lines (the
+    /// recipe's own when it names none) and everything else the same.
+    pub fn versions(&self) -> Vec<Recipe> {
+        let mut found = vec![Recipe { also: Vec::new(), ..self.clone() }];
+        for also in &self.also {
+            let own_lines = !also.pythons.is_empty() || also.abi3.is_some();
+            found.push(Recipe {
+                version: also.version.clone(),
+                source: also.source.clone(),
+                pythons: if own_lines { also.pythons.clone() } else { self.pythons.clone() },
+                abi3: if own_lines { also.abi3.clone() } else { self.abi3.clone() },
+                also: Vec::new(),
+                ..self.clone()
+            });
+        }
+        found
     }
 
     /// The lines of Python it is built with: its own, or the one that
@@ -325,6 +444,19 @@ mod tests {
     }
 
     #[test]
+    fn a_license_that_is_no_spdx_license_needs_its_text() {
+        let with = |license: &str, extra: &str| {
+            parse(
+                &text(extra)
+                    .replace("license = \"BSD-3-Clause\"", &format!("license = \"{license}\"")),
+            )
+        };
+        assert!(with("LGPL-3.0-or-later AND LicenseRef-x", "").is_err());
+        let texts = "license_texts = { \"LicenseRef-x\" = \"Its text.\" }";
+        assert!(with("LGPL-3.0-or-later AND LicenseRef-x", texts).is_ok());
+    }
+
+    #[test]
     fn a_recipe_parses() {
         let recipe =
             parse(&text("links = [\"libffi\"]\nenv = { A = \"1\" }\nsmoke = \"1 == 1\"")).unwrap();
@@ -369,12 +501,86 @@ mod tests {
         assert!(parse(&text("config_settings = [\"setup-args=-Dx=1\"]")).is_ok());
         assert!(parse(&text("config_settings = [\"setup-args\"]")).is_err());
         assert!(parse(&text("smoke = \"a\\nb\"")).is_err());
+        assert!(parse(&text("crates = \"src/_x\"")).unwrap_err().contains("maturin"));
+        let rust = |extra: &str| text(extra).replace("\"setuptools\"", "\"maturin\"");
+        assert_eq!(parse(&rust("crates = \"src/_x\"")).unwrap().crates, "src/_x");
+        assert_eq!(parse(&rust("")).unwrap().crates, ".");
+        assert!(parse(&rust("crates = \"../x\"")).is_err());
+        assert!(parse(&rust("crates = \"/x\"")).is_err());
         assert!(parse(&text("colour = \"red\"")).is_err());
         assert!(Recipe::parse(&text(""), "other").is_err());
         assert!(parse(&text("pure = true\nlinks = [\"libffi\"]")).is_err());
         assert!(parse(&text("pure = true")).unwrap().pure);
         let abi3 = text("").replace("pythons = [\"3.12\", \"3.15\"]", "abi3 = \"3.12\"");
         assert_eq!(parse(&abi3).unwrap().built_with(), ["3.12"]);
+    }
+
+    #[test]
+    fn other_versions_of_a_project_are_recipes_of_their_own() {
+        let also = |lines: &str| {
+            format!(
+                "[[also]]\nversion = \"3.0.3\"\n{lines}\nsource = {{ url = \
+                 \"https://files.pythonhosted.org/packages/y/markupsafe-3.0.3.tar.gz\", \
+                 sha256 = \"{}\", epoch = 1758000000 }}\n",
+                "a".repeat(64)
+            )
+        };
+        // The recipe's own `[source]` table follows the keys that come first,
+        // so the other versions go after the sdist's table.
+        let with = |lines: &str| format!("{}\n{}", text(""), also(lines));
+        let recipe = parse(&with("pythons = [\"3.12\"]")).unwrap();
+        let all = recipe.versions();
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[0].version.as_str(), all[0].built_with()), ("3.0.4", vec!["3.12", "3.15"]));
+        assert_eq!((all[1].version.as_str(), all[1].built_with()), ("3.0.3", vec!["3.12"]));
+        assert!(all[1].source.url.ends_with("markupsafe-3.0.3.tar.gz"));
+        assert_eq!(all[1].source.epoch, 1_758_000_000);
+        assert_eq!(all[1].name, "markupsafe");
+        assert!(all.iter().all(|one| one.also.is_empty()));
+        // With no lines of its own a version takes the recipe's.
+        assert_eq!(parse(&with("")).unwrap().versions()[1].built_with(), ["3.12", "3.15"]);
+        let stable = parse(&with("abi3 = \"3.15\"")).unwrap().versions();
+        assert_eq!(stable[1].built_with(), ["3.15"]);
+        assert!(stable[1].abi3.is_some() && stable[0].abi3.is_none());
+        // A recipe with none is its own only version.
+        assert_eq!(parse(&text("")).unwrap().versions().len(), 1);
+    }
+
+    #[test]
+    fn what_cannot_be_another_version_is_refused() {
+        let also = |version: &str, sum: &str, extra: &str| {
+            format!(
+                "{}\n[[also]]\nversion = \"{version}\"\n{extra}\nsource = {{ url = \
+                 \"https://files.pythonhosted.org/x.tar.gz\", sha256 = \"{sum}\", \
+                 epoch = 1 }}\n",
+                text("")
+            )
+        };
+        let sum = "a".repeat(64);
+        assert!(parse(&also("3.0.3", &sum, "")).is_ok());
+        let err = parse(&also("3.0.4", &sum, "")).unwrap_err();
+        assert!(err.contains("named twice"), "{err}");
+        let twice = format!(
+            "{}\n[[also]]\nversion = \"3.0.3\"\nsource = {{ url = \
+            \"https://files.pythonhosted.org/x.tar.gz\", sha256 = \"{sum}\", epoch = 1 }}\n",
+            also("3.0.3", &sum, "")
+        );
+        assert!(parse(&twice).unwrap_err().contains("named twice"));
+        let err = parse(&also("../3", &sum, "")).unwrap_err();
+        assert!(err.contains("PEP 440"), "{err}");
+        let err = parse(&also("3.0.3", &sum[1..], "")).unwrap_err();
+        assert!(err.contains("64 lowercase"), "{err}");
+        let err = parse(&also("3.0.3", &sum, "pythons = [\"3.11\"]")).unwrap_err();
+        assert!(err.contains("no line of Python"), "{err}");
+        let err = parse(&also("3.0.3", &sum, "pythons = [\"3.12\"]\nabi3 = \"3.12\"")).unwrap_err();
+        assert!(err.contains("not both"), "{err}");
+        assert!(parse(&also("3.0.3", &sum, "colour = \"red\"")).is_err());
+        let pure = text("pure = true");
+        let pure = format!(
+            "{pure}\n[[also]]\nversion = \"3.0.3\"\npythons = [\"3.12\"]\n\
+            source = {{ url = \"https://files.pythonhosted.org/x.tar.gz\", sha256 = \"{sum}\", epoch = 1 }}\n"
+        );
+        assert!(parse(&pure).unwrap_err().contains("pure"));
     }
 
     #[test]
@@ -390,6 +596,10 @@ mod tests {
             assert_eq!(Backend::named(name), Some(backend));
         }
         assert_eq!(Backend::named("pdm.backend"), None);
+        // The backends that sdists keep in their own trees are named by the
+        // recipes that build them, never by this list.
+        assert_eq!(Backend::named("backend"), None);
+        assert_eq!(Backend::named("cython_backend"), None);
     }
 
     #[test]

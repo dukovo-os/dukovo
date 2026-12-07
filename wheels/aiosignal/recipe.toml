@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# aiosignal, lists of callbacks for asyncio, which aiohttp needs: Python
+# alone.
+name = "aiosignal"
+version = "1.4.0"
+license = "Apache-2.0"
+homepage = "https://github.com/aio-libs/aiosignal"
+backend = "setuptools"
+pure = true
+pythons = ["3.15"]
+imports = ["aiosignal"]
+smoke = 'aiosignal.Signal is not None'
+
+[source]
+url = "https://files.pythonhosted.org/packages/61/62/06741b579156360248d1ec624842ad0edf697050bbaf7c3e46394e106ad1/aiosignal-1.4.0.tar.gz"
+sha256 = "f47eecd9468083c2029cc99945502cb7708b082c232f9aca65da147157b251c7"
+epoch = 1751583283

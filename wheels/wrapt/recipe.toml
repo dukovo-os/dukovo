@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# wrapt, decorators and proxies, whose C module makes the wrappers fast.
+name = "wrapt"
+version = "2.5.2"
+license = "BSD-2-Clause"
+homepage = "https://github.com/GrahamDumpleton/wrapt"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["wrapt", "wrapt._wrappers"]
+smoke = 'wrapt._wrappers.ObjectProxy(41) + 1 == 42 and wrapt.ObjectProxy(41) + 1 == 42'
+
+[source]
+url = "https://files.pythonhosted.org/packages/9c/b0/f752d19e1e83ab8bd64aeccfde32ff086aee3ef08520f7340b69a8d0a4d2/wrapt-2.5.2.tar.gz"
+sha256 = "551cb49e88b3722faad780303833bc4fa70685fb1773270fb98b40d39d9fddbf"
+epoch = 1793315199

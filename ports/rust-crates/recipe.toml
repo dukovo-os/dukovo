@@ -78,6 +78,12 @@ sha256 = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
 license = "MIT OR BSD-3-Clause"
 
 [[crate]]
+name = "mac_address"
+version = "1.1.8"
+sha256 = "c0aeb26bf5e836cc1c341c8106051b573f1766dfa05aa87f0b98be5e51b02303"
+license = "MIT OR Apache-2.0"
+
+[[crate]]
 name = "mio"
 version = "1.2.4"
 sha256 = "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"

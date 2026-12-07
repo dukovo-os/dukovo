@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# websockets, with the C speedups that mask and compare frames.
+name = "websockets"
+version = "17.4"
+license = "BSD-3-Clause"
+homepage = "https://github.com/python-websockets/websockets"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["websockets", "websockets.speedups"]
+smoke = 'websockets.speedups.apply_mask(b"abcd", b"\x00\x01\x02\x03") == b"acag"'
+
+[source]
+url = "https://files.pythonhosted.org/packages/75/79/590c5f0cc7d1661195aeefccb0e342b79f4c77d368d526d028821a390332/websockets-17.4.tar.gz"
+sha256 = "09d3939b70df0c8ad2da145ebd50978bccaee1d565e838b0e7921a34d38571eb"
+epoch = 1793373035

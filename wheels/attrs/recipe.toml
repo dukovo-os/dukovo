@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# attrs, classes without boilerplate, which aiohttp needs: Python alone.
+# hatch-vcs takes the version from the sdist's PKG-INFO.
+name = "attrs"
+version = "26.1.0"
+license = "MIT"
+homepage = "https://www.attrs.org"
+backend = "hatchling"
+pure = true
+pythons = ["3.15"]
+imports = ["attr", "attrs"]
+smoke = 'attrs.fields(attrs.make_class("Point", ["x", "y"]))[0].name == "x"'
+
+[source]
+url = "https://files.pythonhosted.org/packages/9a/8e/82a0fe20a541c03148528be8cac2408564a6c9a0cc7e9171802bc1d26985/attrs-26.1.0.tar.gz"
+sha256 = "d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32"
+epoch = 1773930145

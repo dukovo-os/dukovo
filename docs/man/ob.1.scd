@@ -218,8 +218,8 @@ _target/userspace/_).
 	own host Pythons, their target data and the toolchain.
 
 	*--list*
-		List the recipes, their versions and the lines of Python they are
-		built for.
+		List the recipes, each version of each, and the lines of Python they
+		are built for.
 
 	*check* _file.whl_
 		Check a wheel that exists against the platform's policy: the
@@ -1912,7 +1912,7 @@ _target/userspace/_).
 	*--lab-password* _file_
 		The lab's password, as *image --lab* takes it.
 
-*bench* [*--gate* [*--defer-close*]] [*--linux-kernel* _file_] [*--runs* _n_] [*--no-linux*] [*--instructions*] [*--shell*] [*--scaling*] [*--from* _file_] [*--summary* _file_] [*--debug* | *--release*] | *--affected* _commit_
+*bench* [*--gate* [*--defer-close*]] [*--public* _file_] [*--linux-kernel* _file_] [*--runs* _n_] [*--no-linux*] [*--instructions*] [*--shell*] [*--scaling*] [*--from* _file_] [*--summary* _file_] [*--debug* | *--release*] | *--affected* _commit_
 	Measure what system calls, IPC round trips, context switches, fresh
 	pages, TLB shootdowns, memory copies, files and POSIX calls cost on
 	Radix, next to Linux.
@@ -2045,17 +2045,30 @@ _target/userspace/_).
 	*--linux-kernel* _file_
 		The Linux kernel to boot instead of the baseline. Without it,
 		*ob* uses *OB_LINUX_KERNEL*, else the pinned baseline: one
-		release of Ubuntu's Azure kernel, the flavour CI's runners boot,
-		named in _tools/xtask/src/baseline.rs_. *ob* fetches its two
-		packages once into _.cache/linux-baseline_, checks their SHA-256
-		and unpacks them there with *dpkg-deb* and *depmod*, without
-		installing them, so that every machine and every run holds Radix
-		to the same Linux (ADR 0290).
+		release of the generic kernel that a default install of Ubuntu
+		26.04 LTS boots, named in _tools/xtask/src/baseline.rs_. *ob*
+		fetches its two packages once into _.cache/linux-baseline_,
+		checks their SHA-256 and unpacks them there with *dpkg-deb* and
+		*depmod*, without installing them, so that every machine and
+		every run holds Radix to the same Linux (ADRs 0290 and 1000).
 
 	*--runs* _n_
 		Measure Radix and the Linux virtual machine in turn _n_ times
 		instead of three, keeping each operation's fastest run. Without
 		KVM there is always one run.
+
+	*--public* _file_
+		Measure for dukovo.org's performance page and write the result
+		file to _file_, in the format of _docs/performance/README.md_.
+		Each run boots every machine but the containers' and is kept
+		whole, both sides of it, nine runs unless *--runs* says otherwise;
+		no run is measured again because a row is slower. A run whose two
+		sides took more than 2% apart for one CPU cycle ran at different
+		clocks, and is named in the file with the reason and replaced by
+		another, up to twice the runs in all, after which *bench* fails.
+		The report then shows the kept runs alone. It needs KVM and the
+		pinned Linux, so it takes no *--gate*, *--linux-kernel* or
+		*OB_LINUX_KERNEL* (ADR 1001).
 
 	*--no-linux*
 		Skip both Linux baselines.
@@ -2251,7 +2264,12 @@ _target/userspace/_).
 	_out/wheels/wheels.json_ lists that the catalog does not, into the
 	targets role *python*, which the targets delegate to their own keys,
 	with the sdists in _target/wheels/sources/_ that a package under a
-	license of the GPL's family publishes beside its wheels. A batch that
+	license of the GPL's family publishes beside its wheels, and, when
+	its recipe has patches, one file of them beside each sdist,
+	_python/sources/STEM.dukovo-patches.tar_, signed in the same role
+	(ADR 0934): the sdist alone is not the Corresponding Source of the
+	wheel Dukovo built from it. It leaves with the sdist and the wheel,
+	as the sdist does. A batch that
 	changes them signs _catalog/metadata/python.json_ too, with the same
 	YubiKey in the same session (*tools/yubikey-piv.py sign* _SERIAL_
 	*--messages 2*): one PIN, and a second touch. A wheel built again as
@@ -3022,6 +3040,21 @@ _recipe.toml_
 	*[npm-licenses]*: the license of a package the output holds whose
 	_package.json_ names none, by the package's name, each with a
 	comment above it that says where the license is stated;
+	for a bundle of a Python application, its *[python]*: the *line* of
+	Python (_3.12_), the *lock*, a requirements file that pins every file
+	of every project by its SHA-256, as *uv pip compile* writes it with
+	its options *--universal* and *--generate-hashes*, found in the
+	port's directory or else in its source, the projects Dukovo builds as other
+	projects of the same version (*replace*, as _psycopg-binary =
+	"psycopg-c"_), the projects it does without (*leave-out*, each with a
+	comment above it that says why), and *interpreter = true* when the
+	bundle carries the line's interpreter and standard library (the port
+	*depends* on the python port of the line, which is named
+	_python_ and the line, as _python3.12_; ADR 0934); and its
+	*[python-licenses]*: the license of a distribution whose metadata
+	names none that *ob* can read, by the project's normalized name, each
+	with a comment above it that says where the license is stated; an
+	entry for a distribution whose metadata states a license is an error;
 	the ports it *depends* on; whether it belongs to the
 	*toolchain*, so that what it installs is only used to build and
 	never reaches an image; the files of the sysroot it puts in the boot
@@ -3153,7 +3186,19 @@ For a port with *[npm]*, each package _npm-packages.json_ lists, and
 each of its *generators*, is a component, with the license its
 _package.json_ gives or *[npm-licenses]* states, and the license and
 notice files at the top of its tarball; a package the lock does not
-have, or whose license is not known, fails the bundle. It then signs the folder and packs it into
+have, or whose license is not known, fails the bundle. For a port with
+*[python]*, each distribution in its site-packages is a component, with
+the license its *License-Expression*, else its *License* where that is
+an SPDX expression or a name *ob* knows, else its one license
+classifier gives, or else *[python-licenses]* states (a wheel of Dukovo's
+whose metadata names none has the license of its recipe in _wheels/_;
+the classifiers that do not say which license, as _Apache Software
+License_, name none), with the package URL of PyPI that advisories name it
+by, and the files of its _.dist-info_ folder that hold licenses or
+notices; a distribution whose license is none of these fails the bundle.
+The ports a wheel of Dukovo's links statically (*links* in its recipe) are
+components too, with the compiler-rt builtins, as for a bundle's
+*links*. It then signs the folder and packs it into
 _out/bundles/ID-VERSION.dkv_ with the code *bundle*(1) packs with. The
 key is the file *OB_BUNDLE_KEY* names, or the build's own,
 _out/bundles/build.key_, made the first time; Dukovo trusts neither, and
@@ -3331,10 +3376,23 @@ _recipe.toml_
 	them; *config_settings*, options for the backend, each as
 	*python -m build* takes it after *-C* (*setup-args=-Dname=value*
 	gives meson-python's Meson an option); *imports*, the modules the *python-wheels* boot test imports; and
-	*smoke*, one line of Python that must hold after them.
+	*smoke*, one line of Python that must hold after them; *crates*, for a
+	package in Rust whose _Cargo.lock_ is not at the top of the sdist, the
+	folder that has it; and *[[also]]* tables, each another *version* of the
+	project with its own *[source]* (and its own *pythons* or *abi3*, if
+	they differ), built with everything else of the recipe as a wheel of
+	its own: Open WebUI's lock pins versions older than the newest;
+	*in_tree_backend*, for an sdist that keeps its backend in its own tree
+	(*backend-path*), the *build-backend* it names, built as setuptools;
+	and *license_texts*, the text of each *LicenseRef-* license of
+	*license*, which the SBOM carries.
 
 _patches/_
-	Patches to the sdist's source, applied in order of name as a port's are.
+	Patches to the sdist's source, applied in order of name as a port's are,
+	before the backend is checked against _pyproject.toml_ (a patch may
+	give a package the backend that *ob* builds with). The files of
+	_patches/VERSION/_, when the folder is there, apply after them to that
+	version only (for a recipe with *[[also]]* versions).
 
 _wheels/build-requirements-<line>.txt_ holds what each line's build
 environment installs from PyPI: every requirement pinned by version and by
@@ -3374,7 +3432,16 @@ moved to target-lexicon 0.13.5, the version the rust-crates port patches
 for Radix (ADR 0914), and its crates are fetched, as the lock names them,
 into _target/wheels/cargo_, which CI may keep; the build itself is
 offline. Run *ports* first for these two as well: they need the maturin and
-llvm-runtimes ports.
+llvm-runtimes ports. A recipe that *links* a port is given the port's
+headers and libraries (*-I* and *-L*) from its _for-bundles_ folder, where
+it has one, else from the sysroot's _system_ folder, with
+*-Wl,--exclude-libs,ALL* so that the module does not export the symbols of
+the static libraries it holds; the wheel gets the port's license files in
+_licenses/PORT/_ of its _.dist-info_. For *openssl* in a package in Rust
+the build is given *OPENSSL_STATIC*, *OPENSSL_DIR*, *OPENSSL_INCLUDE_DIR*
+and *OPENSSL_LIB_DIR*. A wheel for the stable ABI is named, and says in its
+_WHEEL_, the line of its recipe, though maturin tags it for the oldest
+Python its crate supports; any other tag of such a wheel is refused.
 
 Each compiled file of the wheel is then read as the dynamic linker reads
 it, from its program headers and its dynamic segment (a file that cannot be
@@ -3400,7 +3467,73 @@ project, version, line, license, sdist and ports, and
 _out/wheels/wheels.spdx_, an SPDX 2.3 document that says each wheel was made
 from its sdist and links its ports. A wheel of a recipe that has gone, or of
 an earlier version, is removed. The sdists are in
-_target/wheels/sources_.
+_target/wheels/sources_. For a recipe under a license of the GPL's family that
+has patches, *wheels* also writes them there as _STEM.dukovo-patches.tar_ (STEM
+is the sdist's name without its extension), a POSIX tar of the patches in the
+order they are applied, each named by its path in the recipe's _patches/_
+folder, with mode 0644, no owner and time 0, so that the same patches are the
+same bytes. _wheels.json_ names it (*patches*, *patches_sha256*), and the
+_wheels.spdx_ comment of the wheel, and the license manifest of each bundle
+that installs the wheel, give where the catalog publishes it, with the sdist's
+address as the download location.
+
+# PYTHON PACKAGES
+
+A port whose recipe has *[python]* (see *PORTS*) is the bundle of a Python
+application, and *ob* installs the packages it runs on into the bundle's
+_lib/python<line>/site-packages_ before the port's _build.sh_ runs (ADR
+0934). The wheels it uses are those of *ob wheels*, so run *wheels* after
+the python ports and before this port. *ob*
+
+- reads the lock and keeps the lines whose environment markers hold on
+  Radix: *sys_platform* is _radix_, *os_name* _posix_, *platform_machine*
+  _x86_64_, *platform_system* _Dukovo_, *implementation_name* _cpython_,
+  *platform_python_implementation* _CPython_, and the version of Python is
+  the line's; the markers are evaluated by the *packaging* that the build
+  Python's *pip* carries. Two lines of a project that both hold are an
+  error; a project in *leave-out* is dropped;
+- takes the wheel of each project that has a recipe in _wheels/_ from
+  _out/wheels/LINE_, at the version the lock pins, as the project named by
+  *replace* when it names one; another version, or a recipe whose wheel is
+  not built, is an error, and so is a wheel whose bytes are not the
+  SHA-256 that _wheels.json_ records or that the lock does not pin, as the
+  wheel's own hash or the source distribution's it was built from (the
+  error says how to make the lock again; a *replace*d project is not
+  checked against the lock, which pins another project's files);
+- takes the wheel of every other project from PyPI, once, into
+  _target/ports/sources/pypi_ (CI keeps it with the other sources): the
+  file of the pinned version that is of Python alone (_py3-none-any_,
+  or for a line up to this one) and whose SHA-256 the lock holds, found
+  through PyPI's JSON API and checked against that hash; a project with
+  only compiled wheels or only a source distribution on PyPI is not built;
+- names every project that cannot be had, with the reason, in one error,
+  before it installs anything;
+- installs the wheels with the pip of the line's build environment
+  (_out/wheels/env/LINE_), offline, from the wheels alone and each checked
+  against its SHA-256 (*-I --isolated --no-deps --no-index
+  --require-hashes --only-binary=:all:*, for the platform of Dukovo and
+  the line, with no *PIP_* variable of the caller's);
+- with *interpreter = true*, copies _bin/python3_ and the standard library
+  of the line from the python port's bundle, without its test suite and its
+  own _site-packages_ (the port must *depend* on that python port).
+
+*build.sh* then runs with *PORT_PYTHON*, the environment's Python, and
+*PORT_SITE_PACKAGES*, and may add to the site-packages. Afterwards *ob*
+removes the programs, headers and other files of a wheel's *data* scheme
+that *pip* wrote beside the library (the first lines of programs name the
+build machine's Python), with their lines of _RECORD_, and each
+_direct_url.json_, which names the checkout a wheel was installed from;
+checks every ELF file in the
+site-packages as *ob wheels check* checks a wheel, each as the file of its
+distribution (a compiled file that no _RECORD_ lists, or in a wheel of
+Python alone, is refused); compiles the library's files with
+*--invalidation-mode unchecked-hash*, in one process so that the bytes
+are the same on every run, for the path they have once the bundle is
+installed; and lists the distributions and their licenses for the
+bundle's SBOM (see *PORTS*). A port is built again when a wheel of
+Dukovo's it holds is not the one in _out/wheels_, and when the build
+requirements of the line, the recipes in _wheels/_ or the policy and its
+check change.
 
 # ENVIRONMENT
 

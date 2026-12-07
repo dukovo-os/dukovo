@@ -47,10 +47,14 @@ mod manuals;
 mod memtest;
 mod npm;
 mod patched;
+mod performance;
+#[cfg(test)]
+mod performance_rows;
 mod personality;
 mod pin;
 mod ports;
 mod process;
+mod python_packages;
 mod qemu;
 mod redteam;
 mod release;

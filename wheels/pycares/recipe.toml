@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# pycares, the asynchronous name resolver c-ares in Python: its cffi module
+# builds the c-ares of its sdist, which has no configuration for Radix, so
+# the build gives it one, and its event thread waits with poll, as Python on
+# Radix does. Channel() keeps the lookup order it is given alive until c-ares
+# has copied it (patch 0003).
+name = "pycares"
+version = "4.11.0"
+license = "MIT"
+homepage = "https://github.com/saghul/pycares"
+backend = "setuptools"
+pythons = ["3.12", "3.15"]
+imports = ["pycares", "pycares._cares"]
+smoke = '(lambda socket, event, got: (lambda channel: (channel.getaddrinfo("localhost", None, lambda result, error: (got.append((result, error)), event.set()), family=socket.AF_INET), event.wait(10), channel.close(), (len(got) == 1 and got[0][1] is None and any(node.addr[0] == b"127.0.0.1" for node in got[0][0].nodes)) or print("pycares answered", got))[3])(pycares.Channel(event_thread=True, lookups="f", servers=["127.0.0.1"])))(__import__("socket"), __import__("threading").Event(), [])'
+
+[source]
+url = "https://files.pythonhosted.org/packages/8d/ad/9d1e96486d2eb5a2672c4d9a2dd372d015b8d7a332c6ac2722c4c8e6bbbf/pycares-4.11.0.tar.gz"
+sha256 = "c863d9003ca0ce7df26429007859afd2a621d3276ed9fef154a9123db9252557"
+epoch = 1757431101
