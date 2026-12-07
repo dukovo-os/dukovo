@@ -34,6 +34,11 @@ on:
         type: string
         default: ""
   workflow_dispatch:
+    inputs:
+      public:
+        description: Measure for dukovo.org's performance page instead of the gate
+        type: boolean
+        default: false
   schedule:
     - cron: "23 4 * * *"
 
@@ -64,6 +69,7 @@ jobs:
       # another runner and decides (ADR 0559).
       - name: ./ob bench
         id: gate
+        if: ${{ !inputs.public }}
         run: |
           ./ob bench --gate --defer-close --summary "$GITHUB_STEP_SUMMARY"
           if [ -s out/bench/close.txt ]; then
@@ -71,22 +77,33 @@ jobs:
             echo "close=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # The numbers for dukovo.org's performance page (ADR 1001): nine
+      # runs of both systems, every run kept whole, the page takes each
+      # side's median and range from them. There is no gate and no
+      # second runner: a public run never measures again to win, so a row
+      # slower than Linux is published as it came out. Only a run whose
+      # two sides ran at different clocks is thrown away, and the file
+      # names it. Nothing else runs in this mode.
+      - name: ./ob bench --public
+        if: ${{ inputs.public }}
+        run: ./ob bench --public out/bench/public.json --runs 9
+
       # How open and close scale with 1, 4 and 8 workers at once on 4
       # CPUs, next to Linux: every row held to Linux's time, as the
       # operations above are (ADR 0409).
       - name: ./ob bench --scaling --gate
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.public }}
         run: ./ob bench --scaling --gate --summary "$GITHUB_STEP_SUMMARY"
 
       # The lab's net boot of real machines, end to end in QEMU (ADR
       # 0429): the disk writer runs on the pinned Linux restored above,
       # and this job has KVM.
       - name: ./ob test lab-writer
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.public }}
         run: ./ob test lab-writer
 
       - name: Upload the benchmark numbers
-        if: always()
+        if: ${{ always() && !inputs.public }}
         uses: actions/upload-artifact@v4
         with:
           name: benchmarks
@@ -101,6 +118,17 @@ jobs:
             out/bench-scaling/boot-scaling-radix.log
             out/bench-scaling/boot-scaling-linux.log
             out/lab-writer-check/serial-*.log
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Upload the numbers for the performance page
+        if: ${{ always() && inputs.public }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-vm
+          path: |
+            out/bench/public.json
+            out/bench/report.md
           if-no-files-found: ignore
           retention-days: 90
 

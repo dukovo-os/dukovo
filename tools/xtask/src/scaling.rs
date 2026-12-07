@@ -6,11 +6,12 @@
 //! machine, with [`CPUS`] CPUs.
 //!
 //! The POSIX benchmarks' C program (`userspace/posix/bench.c`) runs with
-//! `--scaling`: 1, 4 and 8 workers, threads of one process and then
-//! processes of their own, open and close a file each, in a directory
-//! each, on a tmpfs, all at once. Nothing a worker opens is another's,
-//! so what they share is the kernel's own state: on Radix the
-//! capability store, which one lock guards; on Linux the descriptor
+//! `--scaling`: 1, 4 and 8 workers (and a worker for each CPU on a
+//! machine with more than 8, not one with [`CPUS`]), threads of one
+//! process and then processes of their own, open and close a file each,
+//! in a directory each, on a tmpfs, all at once. Nothing a worker opens
+//! is another's, so what they share is the kernel's own state: on Radix
+//! the capability store, which one lock guards; on Linux the descriptor
 //! table, which threads share and processes do not. Each row is the
 //! time from the moment the workers are let go together until the last
 //! of them is done, per open and close (ADR 0416); a kernel that shares
@@ -42,7 +43,9 @@ const CPUS: u32 = 4;
 /// again, and a run takes half a minute.
 const MORE_RUNS: u32 = 6;
 
-/// The workers of each row, as the C program runs them.
+/// The workers of each row this gate holds, as the C program runs them on
+/// [`CPUS`] CPUs. Rows for other counts, which it prints on a machine with
+/// more than 8 CPUs, are not looked up.
 const WORKERS: [u32; 3] = [1, 4, 8];
 
 /// Spark's command line: the POSIX benchmarks with `--scaling` only.
@@ -440,6 +443,22 @@ mod tests {
         assert_eq!(over_gate(&missing, &linux), ["posix_open_close_threads_1 (not measured)"]);
         // No Linux, no gate.
         assert!(check_gate(&linux, &[], 3).is_err());
+    }
+
+    #[test]
+    fn a_row_for_another_worker_count_changes_neither_gate_nor_report() {
+        let mut text = String::new();
+        for row in rows() {
+            let _ = writeln!(text, "BENCH name={row} ns=600 iterations=1000");
+        }
+        let plain = bench::parse(&text);
+        let _ = writeln!(text, "BENCH name={} ns=9000 iterations=1000", name(true, 64));
+        let _ = writeln!(text, "BENCH name={} ns=9000 iterations=1000", name(false, 64));
+        let extra = bench::parse(&text);
+        assert!(extra.len() > plain.len());
+        assert!(over_gate(&extra, &plain).is_empty());
+        assert!(check_gate(&extra, &plain, 3).is_ok());
+        assert!(!counts_report(&bench::parse_counts(&text)).contains("64"));
     }
 
     #[test]

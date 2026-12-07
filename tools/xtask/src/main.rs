@@ -47,6 +47,9 @@ mod manuals;
 mod memtest;
 mod npm;
 mod patched;
+mod performance;
+#[cfg(test)]
+mod performance_rows;
 mod personality;
 mod pin;
 mod ports;

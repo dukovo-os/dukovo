@@ -1,0 +1,509 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The rows dukovo.org's performance page shows, and those it leaves out
+# with the reason (ADR 1001). Every row that `ob bench` measures on both
+# Radix and Linux in the virtual machine is in one of the two lists; a
+# unit test in tools/xtask fails when one is in neither.
+#
+# A row's `name` is its name on Dukovo's side. `per` says what the time is
+# for: "operation" or "MiB". The two names ending in `*` stand for
+# the scaling rows of `ob bench --scaling`, one for each worker count.
+
+# Starting programs
+
+[[row]]
+name = "posix_fork_wait"
+category = "Starting programs"
+title = "Process made and waited for"
+how = "fork, _exit, waitpid"
+per = "operation"
+
+[[row]]
+name = "posix_fork_exec_wait"
+category = "Starting programs"
+title = "Program run and waited for"
+how = "fork, execv, waitpid"
+per = "operation"
+
+[[row]]
+name = "posix_git_status"
+category = "Starting programs"
+title = "Status of a repository of 1,000 files, none changed"
+how = "git status, the same git release on both"
+per = "operation"
+
+# Talking between programs
+
+[[row]]
+name = "posix_signal"
+category = "Talking between programs"
+title = "Signal sent to itself and handled"
+how = "kill, handler, return"
+per = "operation"
+
+[[row]]
+name = "posix_pipe_mib"
+category = "Talking between programs"
+title = "Data through a pipe"
+how = "64 KiB writes, two processes, one CPU"
+per = "MiB"
+
+[[row]]
+name = "posix_poll"
+category = "Talking between programs"
+title = "Wait on a pipe that has data"
+how = "poll on one pipe"
+per = "operation"
+
+[[row]]
+name = "posix_poll_idle"
+category = "Talking between programs"
+title = "Wait on 1,001 pipes, one of them ready"
+how = "poll on 1,001 pipes"
+per = "operation"
+
+[[row]]
+name = "posix_futex_same_cpu"
+category = "Talking between programs"
+title = "Wake and wait between two threads, one CPU"
+how = "futex semaphores, each way"
+per = "operation"
+
+[[row]]
+name = "posix_futex_cross_cpu"
+category = "Talking between programs"
+title = "Wake and wait between two threads, two CPUs"
+how = "futex semaphores, each way"
+per = "operation"
+
+[[row]]
+name = "posix_futex_asleep_cross_cpu"
+category = "Talking between programs"
+title = "Wake of a thread asleep on another CPU"
+how = "futex semaphores, each way, less the 5 µs each thread holds the turn"
+per = "operation"
+
+[[row]]
+name = "posix_futex_shared_same_cpu"
+category = "Talking between programs"
+title = "Wake and wait between two processes, one CPU"
+how = "futex semaphores in shared memory, each way"
+per = "operation"
+
+[[row]]
+name = "posix_futex_shared_cross_cpu"
+category = "Talking between programs"
+title = "Wake and wait between two processes, two CPUs"
+how = "futex semaphores in shared memory, each way"
+per = "operation"
+
+# Network on the same machine
+
+[[row]]
+name = "posix_tcp_connect"
+category = "Network on the same machine"
+title = "TCP connection made, taken and closed"
+how = "connect, accept, close, loopback"
+per = "operation"
+
+[[row]]
+name = "posix_tcp_roundtrip_same_cpu"
+category = "Network on the same machine"
+title = "A byte there and back over TCP, one CPU"
+how = "two processes, loopback"
+per = "operation"
+
+[[row]]
+name = "posix_tcp_roundtrip_cross_cpu"
+category = "Network on the same machine"
+title = "A byte there and back over TCP, two CPUs"
+how = "two processes, loopback"
+per = "operation"
+
+[[row]]
+name = "posix_udp_roundtrip_same_cpu"
+category = "Network on the same machine"
+title = "A datagram there and back over UDP, one CPU"
+how = "two processes, loopback"
+per = "operation"
+
+[[row]]
+name = "posix_udp_roundtrip_cross_cpu"
+category = "Network on the same machine"
+title = "A datagram there and back over UDP, two CPUs"
+how = "two processes, loopback"
+per = "operation"
+
+[[row]]
+name = "posix_tcp_mib"
+category = "Network on the same machine"
+title = "Data through a TCP connection"
+how = "64 KiB writes, two processes, one CPU, loopback"
+per = "MiB"
+
+# Disks
+
+[[row]]
+name = "posix_disk_read_4k"
+category = "Disks"
+title = "4 KiB read raw from a virtio disk"
+how = "pread, O_DIRECT"
+per = "operation"
+
+[[row]]
+name = "posix_disk_write_4k"
+category = "Disks"
+title = "4 KiB written raw to a virtio disk"
+how = "pwrite, O_DIRECT"
+per = "operation"
+
+[[row]]
+name = "posix_disk_read_64k"
+category = "Disks"
+title = "64 KiB read raw from a virtio disk"
+how = "pread, O_DIRECT"
+per = "operation"
+
+[[row]]
+name = "posix_disk_write_64k"
+category = "Disks"
+title = "64 KiB written raw to a virtio disk"
+how = "pwrite, O_DIRECT"
+per = "operation"
+
+[[row]]
+name = "posix_disk_read_mib"
+category = "Disks"
+title = "1 MiB read raw from a virtio disk"
+how = "pread, O_DIRECT"
+per = "MiB"
+
+[[row]]
+name = "posix_disk_write_mib"
+category = "Disks"
+title = "1 MiB written raw to a virtio disk"
+how = "pwrite, O_DIRECT"
+per = "MiB"
+
+[[row]]
+name = "posix_nvme_read_4k"
+category = "Disks"
+title = "4 KiB read raw from an NVMe disk"
+how = "pread, O_DIRECT"
+per = "operation"
+
+[[row]]
+name = "posix_nvme_write_4k"
+category = "Disks"
+title = "4 KiB written raw to an NVMe disk"
+how = "pwrite, O_DIRECT"
+per = "operation"
+
+[[row]]
+name = "posix_nvme_read_64k"
+category = "Disks"
+title = "64 KiB read raw from an NVMe disk"
+how = "pread, O_DIRECT"
+per = "operation"
+
+[[row]]
+name = "posix_nvme_write_64k"
+category = "Disks"
+title = "64 KiB written raw to an NVMe disk"
+how = "pwrite, O_DIRECT"
+per = "operation"
+
+[[row]]
+name = "posix_nvme_read_mib"
+category = "Disks"
+title = "1 MiB read raw from an NVMe disk"
+how = "pread, O_DIRECT"
+per = "MiB"
+
+[[row]]
+name = "posix_nvme_write_mib"
+category = "Disks"
+title = "1 MiB written raw to an NVMe disk"
+how = "pwrite, O_DIRECT"
+per = "MiB"
+
+[[row]]
+name = "posix_sd_read_4k"
+category = "Disks"
+title = "4 KiB read raw from an SD card"
+how = "pread, O_DIRECT, a card in a PCI SD reader"
+per = "operation"
+
+[[row]]
+name = "posix_sd_write_4k"
+category = "Disks"
+title = "4 KiB written raw to an SD card"
+how = "pwrite, O_DIRECT, a card in a PCI SD reader"
+per = "operation"
+
+[[row]]
+name = "posix_sd_read_64k"
+category = "Disks"
+title = "64 KiB read raw from an SD card"
+how = "pread, O_DIRECT, a card in a PCI SD reader"
+per = "operation"
+
+[[row]]
+name = "posix_sd_write_64k"
+category = "Disks"
+title = "64 KiB written raw to an SD card"
+how = "pwrite, O_DIRECT, a card in a PCI SD reader"
+per = "operation"
+
+[[row]]
+name = "posix_sd_read_mib"
+category = "Disks"
+title = "1 MiB read raw from an SD card"
+how = "pread, O_DIRECT, a card in a PCI SD reader"
+per = "MiB"
+
+[[row]]
+name = "posix_sd_write_mib"
+category = "Disks"
+title = "1 MiB written raw to an SD card"
+how = "pwrite, O_DIRECT, a card in a PCI SD reader"
+per = "MiB"
+
+[[row]]
+name = "posix_disc_read_64k"
+category = "Disks"
+title = "64 KiB read raw from a DVD"
+how = "pread, O_DIRECT, a DVD drive on AHCI"
+per = "operation"
+
+[[row]]
+name = "posix_disc_read_mib"
+category = "Disks"
+title = "1 MiB read raw from a DVD"
+how = "pread, O_DIRECT, a DVD drive on AHCI"
+per = "MiB"
+
+# Files on Btrfs
+
+[[row]]
+name = "posix_btrfs_read_mib"
+category = "Files on Btrfs"
+title = "A 1 MiB file read, its checksums checked"
+how = "virtio disk, 1 MiB file"
+per = "MiB"
+
+[[row]]
+name = "posix_btrfs_read_zstd_mib"
+category = "Files on Btrfs"
+title = "A 1 MiB text file read and uncompressed"
+how = "virtio disk, zstd"
+per = "MiB"
+
+[[row]]
+name = "posix_btrfs_create"
+category = "Files on Btrfs"
+title = "File made, 4 KiB written, closed and removed"
+how = "not synced"
+per = "operation"
+
+[[row]]
+name = "posix_btrfs_fsync"
+category = "Files on Btrfs"
+title = "4 KiB written over a file and made durable"
+how = "write, fsync"
+per = "operation"
+
+[[row]]
+name = "posix_btrfs_write_zstd_mib"
+category = "Files on Btrfs"
+title = "A 1 MiB text file written, compressed and synced"
+how = "zstd, 32 files synced together"
+per = "MiB"
+
+# Running Linux programs
+
+[[row]]
+name = "lx_syscall_null"
+category = "Running Linux programs"
+title = "System call, entry and exit only"
+how = "getppid"
+per = "operation"
+
+[[row]]
+name = "lx_clone_thread"
+category = "Running Linux programs"
+title = "Thread made and joined"
+how = "clone, exit, futex wake"
+per = "operation"
+
+[[row]]
+name = "lx_fork_exec_wait"
+category = "Running Linux programs"
+title = "Program run and waited for"
+how = "fork, execve, wait4"
+per = "operation"
+
+[[row]]
+name = "lx_epoll_wait"
+category = "Running Linux programs"
+title = "Wait on 1,001 pipes, one of them ready"
+how = "epoll_wait"
+per = "operation"
+
+[[row]]
+name = "lx_futex_wake"
+category = "Running Linux programs"
+title = "Futex wake with no waiter"
+how = "FUTEX_WAKE"
+per = "operation"
+
+[[row]]
+name = "lx_clock_gettime"
+category = "Running Linux programs"
+title = "Monotonic clock read"
+how = "clock_gettime through the vDSO"
+per = "operation"
+
+[[row]]
+name = "lx_forwarded_null"
+category = "Running Linux programs"
+title = "A call Dukovo answers outside its kernel"
+how = "personality(0xffffffff), which Linux answers in its kernel"
+per = "operation"
+
+[[row]]
+name = "lx_seccomp_null"
+category = "Running Linux programs"
+title = "System call under Podman's seccomp profile"
+how = "getppid, always allowed"
+per = "operation"
+
+[[row]]
+name = "lx_seccomp_filtered"
+category = "Running Linux programs"
+title = "A call whose argument Podman's seccomp profile checks"
+how = "personality"
+per = "operation"
+
+# Using every core
+
+[[row]]
+name = "posix_open_close_threads_*"
+category = "Using every core"
+title = "File opened and closed by many threads at once"
+how = "one thread and file per worker"
+per = "operation"
+
+[[row]]
+name = "posix_open_close_processes_*"
+category = "Using every core"
+title = "File opened and closed by many processes at once"
+how = "one process and file per worker"
+per = "operation"
+
+# Left out
+
+[[left_out]]
+name = "syscall_null"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "syscall_yield"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "cap_info"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "random_words"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "context_switch"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "fresh_page"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "tlb_local"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "tlb_shootdown"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "memory_copy"
+reason = "Both run the same instructions; it measures the memory, not the system"
+
+[[left_out]]
+name = "file_open_close"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "file_stat"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "file_read_4k"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "file_write_4k"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "endpoint_call_same_cpu"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "endpoint_call_cross_cpu"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "notification_pingpong_same_cpu"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "notification_pingpong_cross_cpu"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "channel_roundtrip_same_cpu"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "channel_roundtrip_cross_cpu"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "ring_roundtrip_same_cpu"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "ring_roundtrip_cross_cpu"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "syscall_null_parallel"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "cap_info_parallel"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "random_words_parallel"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "endpoint_call_parallel"
+reason = "Dukovo's own interface against Linux's nearest call: different programs on each side"
+
+[[left_out]]
+name = "posix_events_idle"
+reason = "kqueue on Dukovo against epoll on Linux: the same program, but different calls; lx_epoll_wait compares epoll with epoll"
