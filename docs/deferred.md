@@ -137,12 +137,12 @@ machine with AMT, an AMD machine and a laptop; see
 | Rescue resetting the settings to their defaults (ADR 0460) | Putting back the settings from before the last update covers a bad update | A need |
 | Each slot's release list kept beside it, so that `sysupdate check` reads none of the slot's files (ADR 0466) | A check reads the running slot's files whose size matches a wanted one, as a stage does | A need |
 | The three cloud canaries (ADRs 0456, 0533) | The reference machine and the lab machines are the canaries: each reports every hour, and one that fails or goes quiet holds the waves | Buying the cloud machines, before 1.0.0-beta.1 |
-| Firmware that drivers load for their cards, in firmware sets, with a per-device check that the driver loaded it (ADR 0468) | Sets hold CPU microcode only; no driver Dukovo has loads firmware yet | A port: the first driver that needs firmware (Wi-Fi, release 1.11) |
+| Firmware that drivers load for their cards, in firmware sets, with a per-device check that the driver loaded it (ADR 0468) | Sets hold CPU microcode only; no driver Dukovo has loads firmware yet | A port: the first driver that needs firmware (Wi-Fi, Phase 30) |
 | Disks other than the root's in the health check's device record (ADR 0468) | Data disks, USB disks and discs come and go with their owner, so a missing one says nothing of the update | A need |
 | A summary of the last starts on the EFI system partition, for a root Rescue cannot mount (ADRs 0500, 0501) | Rescue reads the root's records, and says how many starts the boot menu counted as not seen through | A need |
 | A boot test that starts Repair startup from the install stick's menu entry, on the hotkey R, and one of a repair that finds the partition readable, with only GRUB or its menu gone (ADR 0503) | The `repair-startup` boot test runs the repair from the live system's shell, on a partition whose FAT is overwritten with zeros, and restarts from the stick in place; the entry and the readable case have unit tests, and the lab test waits too (Lab machines and harness) | When the boot tests gain a third boot |
 | How far a start got before Spark, in the kernel or mounting the root, written as it is reached (ADR 0503) | Spark marks the starts that reached their services; Rescue tells the rest from the boot menu's count | A need, with the starts' summary on the EFI system partition |
-| Rescue, Repair startup and the memory test unlocking an encrypted root with its recovery key or passphrase (ADR 0501) | No root is encrypted yet | Disk encryption, release 1.2 |
+| Rescue, Repair startup and the memory test unlocking an encrypted root with its recovery key or passphrase (ADR 0501) | No root is encrypted yet | Disk encryption, Phase 21 |
 | Unattended updates limited to security fixes, and the security advisories each update fixes, shown by `update` (ADR 0502) | Unattended updates take every release, through the waves; the release notes name fixes | The channel listing advisories per release, 16b |
 | Pinning the system so that no newer version is taken (ADR 0502) | `update hold` skips one version and `update later` puts a reminder off | A need |
 | SFTP in Rescue, to copy files off over the network (ADR 0540) | Rescue's menu copies the users' and shared files to another disk, and its shell is there over SSH; the only session over SSH is the menu, so that no program that faces the network reads the root's files, and sshd refuses SFTP, commands and forwarding there | A need, after the outside security review of SSH into Rescue (16e) |
@@ -160,7 +160,7 @@ machine with AMT, an AMD machine and a laptop; see
 | `BTRFS_IOC_GET_SUBVOL_INFO` on a descriptor of a file that is not a folder (ADR 0461) | The C library asks a folder's `subvolume` method; `ls` and `snap` ask of folders | A need |
 | Backups encrypted to post-quantum recipients as well as X25519 (ADR 0463) | The age crate's release with them needs another version of `ml-kem` than the one the build already locks | A port: an age release on the locked `ml-kem` |
 | Backups to servers that offer SFTP alone, without a shell (ADRs 0463 and 0465) | The server runs `find`, `cat`, `dd`, `mv` and `rm` over SSH, as any POSIX server can, for streams and restic repositories alike | A need |
-| Backup keys in the system key store in place of files readable by root alone (ADR 0463) | The key store comes later | Release 1.2 |
+| Backup keys in the system key store in place of files readable by root alone (ADR 0463) | The key store comes later | Phase 21 |
 | Restoring a whole machine from the installer, for a computer with no Dukovo on it yet (ADR 0464) | `backup restore --machine` runs on an installed system, so a fresh install comes first | A decision: the installer's restore screen |
 | Tags checked when Linux's `age` and `btrfs receive` restore a backup (ADR 0464) | The tag is an HMAC-SHA256 beside each file; Linux's tools read the backup without it | A need |
 | Checking who wrote a backup with another of its keys, not the recovery key (ADR 0464) | The tag key comes from the destination's own key; other recipients restore with `--unchecked` | A need |
@@ -228,11 +228,11 @@ machine with AMT, an AMD machine and a laptop; see
 | A per-person view of the Services page | Spark runs no services for a person, only the system's | A need |
 | The rest of network(5) from the Networking page: IPv6 choices, temporary addresses, the DHCP server and its reservations | `network set` leaves those keys as they are | A need |
 | The rest of a kernel crash dump sent with a problem report, with the person's consent (ADRs 0483, 0531) | A report of a kernel panic holds the dump's `== Panic` section, the report and backtrace the consoles showed; the sections with the kernel's stacks, threads and locks hold what the kernel held, secrets too, and stay on the machine | A need |
-| Tests of displays in `hardware check`: colours and patterns that show dead or stuck pixels, and the backlight (ADR 0488) | A test draws on the screen and needs the person to look at it, which takes the window manager (windowd) | Release 1.1, with the window manager |
+| Tests of displays in `hardware check`: colors and patterns that show dead or stuck pixels, and the backlight (ADR 0488) | A test draws on the screen and needs the person to look at it, which takes the window manager (windowd) | Phase 20, with the window manager |
 | `hardware check` saying that a network link is slower than the card and its partner both offer, HW-151 (ADR 0488) | The kernel shows a card's current speed and duplex alone, not the speeds the card offers or its partner does, so a cable that makes a link negotiate down looks like a slow port | A driver that reports what the card and its partner offer |
 | `hardware check` counting a card's receive errors, HW-153, on a driver that does (ADR 0488) | The check reads `rx_errors` of each card, which the kernel gives as 0 for every card, since its drivers count only the frames they drop | Drivers that count frames with a bad checksum or length |
 | A panic of a program that no service runs, in a problem report (ADR 0531) | reportd finds a panic in the log lines that services write; a command or an app that panics prints to its terminal and leaves no record | A need |
-| Attachments to a problem report, such as a screenshot or a file (ADR 0531) | A report is text, and the server takes text alone | A need, and for screenshots the window manager (release 1.1) |
+| Attachments to a problem report, such as a screenshot or a file (ADR 0531) | A report is text, and the server takes text alone | A need, and for screenshots the window manager (Phase 20) |
 | The status of a sent report checked with the update check, and the update notes saying that an update "fixes a problem you reported" (ADR 0531) | `report status` asks the server when it is run; updated does not ask it | 16b, with the reports server |
 | The Report a problem page saying that the reports server keeps no IP address and deletes reports after a year (ADR 0531) | The page says what is sent and where, and the privacy chapter states the server's rules; no report desk exists that the page could state them for, and reportd only sends | 16b, with the reports server |
 | Outbound rules that limit reportd to its server (ADR 0531) | reportd may reach any address, as its service file gives the network whole; the firewall's rules do not name a service | A need, with the firewall's rules per service |
@@ -258,12 +258,12 @@ machine with AMT, an AMD machine and a laptop; see
 | Item | Why it waits | Waits on |
 | --- | --- | --- |
 | An interface's multicast groups: radix-sysfs does not show the groups an interface has joined, so Go's `net.Interface.MulticastAddrs` lists none, and Go's interface tests name Radix among the systems that list none (ADR 0355) | No program found that reads them | Need |
-| cgo on Dukovo itself: the bundle's `go` builds with `CGO_ENABLED=0`, so a package with C code builds only with `ob` on the build machine (ADRs 0356, 0357) | Dukovo has no C compiler for `go` to call | Release 1.17 of the roadmap (Clang) |
+| cgo on Dukovo itself: the bundle's `go` builds with `CGO_ENABLED=0`, so a package with C code builds only with `ob` on the build machine (ADRs 0356, 0357) | Dukovo has no C compiler for `go` to call | Phase 36 of the roadmap (Clang) |
 | Go's race detector, `go build -race` and `go test -race` (ADR 0357) | No race runtime for Radix | An upstream race runtime for Radix, or a port of it |
 | `go build` as fast as on Linux, held in `ob bench` | The bench's Linux machine has no Go toolchain to compare with | A Go toolchain in the bench's Linux machine |
 | Go's build modes `c-archive`, `c-shared`, `shared` and `plugin` (ADR 0357) | Go's table of platforms does not enable them for Radix, and Dukovo loads no library at run time for Go code | Need |
 | File watching in Go programs: fsnotify has no backend for Radix, so micro and lazygit do not see a file another program changes until they are asked to look again (ADR 0600) | Radix's kqueue has no `EVFILT_VNODE`, and Radix has no inotify (ADR 0353) | Need |
-| A clipboard for micro and lazygit: their clipboard modules take their "unsupported" paths (ADR 0600) | Dukovo has no display server | Release 1.1 of the roadmap (windowd) |
+| A clipboard for micro and lazygit: their clipboard modules take their "unsupported" paths (ADR 0600) | Dukovo has no display server | Phase 20 of the roadmap (windowd) |
 | Caddy as a choice of the admin app's Websites and of `website(8)`, beside nginx (ADR 0601) | nginx serves them (ADR 0491) | Need |
 | HTTP/3 from Caddy's service, over a UDP socket on port 443 that Spark holds and Caddy binds as `fdgram/N` (ADR 0601) | Spark's UDP sockets are not yet tried with Caddy | Need |
 | Zero-copy file transfers in Go programs (`sendfile`, `splice`, `copy_file_range`): `io.Copy` between files and sockets reads and writes through a buffer (ADR 0350) | The C library has none of them | Need |
@@ -309,9 +309,9 @@ machine with AMT, an AMD machine and a laptop; see
 | Linux programs: `/proc/self/exe` opens the program again by its path, so a file replaced since the program started opens as the new one, and opening `/proc/self/fd/<n>` shares the descriptor's open file description (its offset and status flags), as `dup` does, where Linux makes a new one for a regular file (ADR 0620) | The kernel keeps the program's path, not its node; a new description needs the descriptor's node opened again with its path's rights | A need: a program that depends on either |
 | Linux programs: linuxd's netlink sockets send no events, so joining a multicast group changes nothing and a program that waits for a change of the network waits for ever; a request that would change the network is refused (ADR 0621) | Events need the kernel to tell linuxd of changes to interfaces, addresses and routes, and a receive that waits (a FUSE poll of the socket's file) | A need: a program that follows the network's changes |
 | Linux programs: linuxd's `/proc` is read-only (`/proc/sys` cannot be written), `environ` is empty, `limits` shows the kernel's defaults rather than the process's own, `/proc/stat`'s `processes` counts the processes there are rather than those made since start, a gone process's files answer ENOENT rather than ESRCH, and, outside a container, the cgroup files under `/sys/fs/cgroup` show no limits (ADR 0621; a container's show its domain's, ADR 0635) | The kernel keeps no environment and no per-process limits table in `/processes`; a `linux run`'s linuxd does not read its domain's limits | A need |
-| Linux programs: `linux run` asks to let a program read a path among its arguments only at a terminal (ADR 0622) | The graphical session has no prompt for it yet | The desktop's portals (release 1.7) |
-| A bundle of files alone: manifest.json(5) names at least one program, so `org.dukovo.linux-base`, which holds libraries only, carries a program, `linux-base`, that says what the bundle is (ADR 0622) | Letting a manifest name none changes the format the catalog and the installer check | When a second bundle of files alone is wanted, such as a runtime of the SDK (release 1.5) |
-| Linux programs that need libraries beyond the Linux base (glibc, the C++ runtime, zlib, zstd, xz, bzip2, libffi, expat, libuuid, libcrypt), such as GTK, Qt or a distribution's OpenSSL, do not find them (ADR 0622) | The base is kept small for servers' programs | Release 1.15 (Linux desktop apps) |
+| Linux programs: `linux run` asks to let a program read a path among its arguments only at a terminal (ADR 0622) | The graphical session has no prompt for it yet | The desktop's portals (Phase 26) |
+| A bundle of files alone: manifest.json(5) names at least one program, so `org.dukovo.linux-base`, which holds libraries only, carries a program, `linux-base`, that says what the bundle is (ADR 0622) | Letting a manifest name none changes the format the catalog and the installer check | When a second bundle of files alone is wanted, such as a runtime of the SDK (Phase 24) |
+| Linux programs that need libraries beyond the Linux base (glibc, the C++ runtime, zlib, zstd, xz, bzip2, libffi, expat, libuuid, libcrypt), such as GTK, Qt or a distribution's OpenSSL, do not find them (ADR 0622) | The base is kept small for servers' programs | Phase 34 (Linux desktop apps) |
 | Linux programs: linuxd serves no `/proc/config.gz`, so a program that reads which options the kernel was built with, as LTP's cases do before they start (those of eventfd and pidfd among them), finds none | The options a Linux kernel offering what the table offers would be built with need choosing, and keeping true as the table grows | Phase 18: working down the Linux suite's skips (ADR 0628) |
 | Linux programs: `uname` names Linux 6.1 (`6.1.0-dukovo`), so a program that asks for a later Linux before it uses that Linux's calls goes without them | The release named is one whose calls the table has; a later one is named as the table gains its calls | Phase 18: working down the Linux suite's skips (ADR 0628) |
 | Linux programs: `listen`, and `bind` to a port the program names, are EACCES under `linux run`, which gives a program the outbound and local networks and not `network.listen` (ADR 0622) | A person's Linux program that serves needs a way to be given the ports it may take, as a bundle's manifest names them | Phase 18: working down the Linux suite's skips (ADR 0628) |
@@ -441,21 +441,21 @@ These come from finished work; the releases themselves are in the
 
 | Item | Why it waits | Waits on |
 | --- | --- | --- |
-| The graphical sign-in, its startup-trouble menu and its elevate prompt; the version on the graphical sign-in (ADRs 0251, 0253, 0254, 0261) | Need the window manager, and come with its lock screen | Release 1.3 |
-| The Precision Touchpad's reports (fingers, scrolling, gestures), touchpad sleep and wake (ADR 0235) | The desktop reads them | Release 1.3 |
-| The lid lock, brightness keys and sleep; the sleep button; wake events (ADRs 0142, 0201) | Power management with the desktop | Release 1.3 |
-| Mouse selection in the consoles, and fonts beyond Spleen's (ADR 0100) | Console polish | Release 1.1 or a need |
-| Console layouts whose letters are not Latin, with a second group (ADR 0149) | Needs group switching in the consoles | Release 1.31 (languages) or a need |
-| A sound server that mixes, as the one player (ADR 0320) | Full audio | Release 1.13 |
-| Version 2 of the bundle manifest: `entries`, `actions` and `display` (ADR 0221) | Desktop integration | Releases 1.3 and 1.4 |
-| The Trash for deleted bundle data; installing by dropping a file into `~/applications` (ADR 0223) | The file manager | Release 1.7 |
-| Optional permissions asked through the desktop's portals (ADR 0224) | Portals | Release 1.7 |
-| Secrets sealed by the TPM (ADR 0217) | TPM support | Release 1.2 |
-| Password reset with the recovery key once disks are encrypted (ADR 0253) | Disk encryption | Release 1.2 |
-| Bundle signing keys with passwords (ADR 0222) | Key store | Release 1.2 |
-| zellij | Needs Wasmtime | Release 1.19 |
+| The graphical sign-in, its startup-trouble menu and its elevate prompt; the version on the graphical sign-in (ADRs 0251, 0253, 0254, 0261) | Need the window manager, and come with its lock screen | Phase 22 |
+| The Precision Touchpad's reports (fingers, scrolling, gestures), touchpad sleep and wake (ADR 0235) | The desktop reads them | Phase 22 |
+| The lid lock, brightness keys and sleep; the sleep button; wake events (ADRs 0142, 0201) | Power management with the desktop | Phase 22 |
+| Mouse selection in the consoles, and fonts beyond Spleen's (ADR 0100) | Console polish | Phase 20 or a need |
+| Console layouts whose letters are not Latin, with a second group (ADR 0149) | Needs group switching in the consoles | Phase 50 (languages) or a need |
+| A sound server that mixes, as the one player (ADR 0320) | Full audio | Phase 32 |
+| Version 2 of the bundle manifest: `entries`, `actions` and `display` (ADR 0221) | Desktop integration | Phases 22 and 23 |
+| The Trash for deleted bundle data; installing by dropping a file into `~/applications` (ADR 0223) | The file manager | Phase 26 |
+| Optional permissions asked through the desktop's portals (ADR 0224) | Portals | Phase 26 |
+| Secrets sealed by the TPM (ADR 0217) | TPM support | Phase 21 |
+| Password reset with the recovery key once disks are encrypted (ADR 0253) | Disk encryption | Phase 21 |
+| Bundle signing keys with passwords (ADR 0222) | Key store | Phase 21 |
+| zellij | Needs Wasmtime | Phase 38 |
 | Ogg Opus and Vorbis for music CDs (ADR 0447) | Needs the media service's libopus port | The media service |
-| Crash dumps of all the kernel's memory, which a post-mortem tool reads with the kernel's symbols (ADR 0483) | The text dump holds the state a person reads without a tool; a dump of memory is as large as the RAM and needs somewhere to be written from the panic path | Release 1.27 |
+| Crash dumps of all the kernel's memory, which a post-mortem tool reads with the kernel's symbols (ADR 0483) | The text dump holds the state a person reads without a tool; a dump of memory is as large as the RAM and needs somewhere to be written from the panic path | Phase 46 |
 
 ## Waiting on a port, an upstream or a description
 

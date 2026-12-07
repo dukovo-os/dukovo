@@ -114,8 +114,8 @@ and `go clean -modcache` the module cache.
 ## cgo
 
 cgo, which lets a Go program call C, is off on Dukovo: `go env
-CGO_ENABLED` says `0`. Dukovo has no C compiler yet; one comes with
-release 1.17 of the [roadmap](https://github.com/dukovo-os/dukovo/blob/main/docs/roadmap.md), with Clang. Until then
+CGO_ENABLED` says `0`. Dukovo has no C compiler yet; one comes in a
+later release, as the [roadmap](https://github.com/dukovo-os/dukovo/blob/main/docs/roadmap.md) sets out, with Clang. Until then
 a package that needs C does not build on Dukovo. A program with C code
 is built on a build machine with `ob`, which links it with Clang and
 lld, and the result runs on Dukovo as any program does (ADR 0357).
