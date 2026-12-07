@@ -98,11 +98,12 @@ pub const TCP_CARRIED_ROW: &str = "ct_tcp_carried";
 pub const PODMAN_RUN_ROW: &str = "ct_podman_run";
 pub const NGINX_ROW: &str = "ct_nginx";
 pub const FREEZE_ROW: &str = "ct_freeze";
-pub const LAN_TCP_ROW: &str = "ct_lan_tcp";
-/// A pipe round trip across two CPUs of a container whose domain has a
-/// quota of four CPUs, which design section 10 holds within 5 percent of
-/// the same without a quota; Dukovo's side only, as Linux's `pipe round
-/// trip` rows are the virtual machine's.
+/// A pipe round trip between CPUs 0 and 1 (`pingpong pipes`) in a container
+/// whose domain has a quota of four CPUs, which never throttles it: what a
+/// switch between threads of a limited domain costs. The runner's side is
+/// the same program with no quota. Design section 10's target is within 5
+/// percent of Dukovo's `pipe_roundtrip_cross_cpu`, the same round trip
+/// without a domain's quota, which the report shows in its own row.
 pub const SWITCH_LIMITED_ROW: &str = "sched_switch_limited";
 
 /// The shell script of the container of `ct_freeze`, which makes 64 busy
@@ -576,7 +577,7 @@ fn tcp_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
     }
     numbers.extend(carried.map(|ns| tcp_measurement(TCP_CARRIED_ROW, ns)));
     // The same pipe round trip as `sched_switch_limited`, on two CPUs of
-    // the runner without a quota: what the row is held to.
+    // the runner without a quota: the row's Linux side.
     let pipes = Command::new("timeout")
         .args(["-k", "5", TCP_SECONDS])
         .arg(&program)
@@ -591,10 +592,6 @@ fn tcp_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
         ns,
         iterations: SWITCH_ROUNDS,
     }));
-    eprintln!(
-        "    ct_lan_tcp needs a macvlan network on the runner's card, which only root can make, so \
-         it is measured on Dukovo alone."
-    );
     Ok(numbers)
 }
 
@@ -951,7 +948,7 @@ fn measure_exec(runtime: &Path, bundle: &Path) -> Option<f64> {
 }
 
 /// The average nanoseconds of `pause` and then `resume` of a container of
-/// [`FREEZE_TASKS`] busy processes over [`ROUNDS`] rounds, which is created
+/// 64 busy processes ([`FREEZE_SCRIPT`]) over [`ROUNDS`] rounds, which is created
 /// and started first and killed and deleted last. Only where the runner has
 /// cgroup v2, as crun has no pause on cgroup v1; `None` there, or if any of
 /// it fails (a rootless runtime has no cgroup to freeze).
@@ -972,6 +969,8 @@ fn measure_freeze(runtime: &Path, bundle: &Path) -> Option<f64> {
         let all = (0..ROUNDS).all(|_| ok(run(&["pause", id])) && ok(run(&["resume", id])));
         all.then(|| began.elapsed().as_nanos() as f64 / ROUNDS as f64)
     });
+    // Cleanup: a container that was never made, or has gone, fails these,
+    // and the number does not depend on them.
     let _ = run(&["kill", id, "KILL"]);
     let _ = run(&["delete", "--force", id]);
     number.flatten()

@@ -1335,8 +1335,6 @@ static void scaling(void) {
 //   sched_switch_limited
 //                    `pingpong pipes` in a container whose CPU quota is
 //                    four CPUs: a byte through two pipes between two CPUs
-//   ct_lan_tcp       not measured here: a macvlan network is made by root,
-//                    and this program runs as alice
 //   ct_podman_run    `podman run --rm` of busybox's `true`, CT_ROUNDS
 //                    times after one that is not counted
 //   ct_nginx         `serverbench --http` against nginx in a container,
@@ -1799,8 +1797,8 @@ static void ct_hull_rows(void) {
 	char why[400];
 	if(ct_unpack(why, sizeof(why)) != 0) {
 		for(const char *const *row = (const char *const[]){"ct_start", "ct_exec", "ct_freeze",
-		                                                  "sched_switch_limited", "ct_lan_tcp",
-		                                                  "ct_tcp_segment", "ct_tcp_carried", NULL};
+		                                                  "sched_switch_limited", "ct_tcp_segment",
+		                                                  "ct_tcp_carried", NULL};
 		    *row; row++)
 			ct_why(*row, "%s", why);
 		return;
@@ -1826,7 +1824,6 @@ static void ct_hull_rows(void) {
 		ct_client("sched_switch_limited", limited);
 	else
 		ct_why("sched_switch_limited", "%s", limited ? "the disk has no pingpong" : why);
-	ct_why("ct_lan_tcp", "a macvlan network is made by root and this program runs as alice");
 	char *server = ct_bundle("server", why, sizeof(why));
 	char *segment_client = server ? ct_bundle("client", why, sizeof(why)) : NULL;
 	char *carried_client = segment_client ? ct_bundle("carried", why, sizeof(why)) : NULL;
