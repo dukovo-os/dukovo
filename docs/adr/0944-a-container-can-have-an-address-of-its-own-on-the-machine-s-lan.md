@@ -131,8 +131,10 @@ through netavark's `dhcp-proxy`.
   | Broadcom | Three extra address registers, then promiscuous |
 - **Hull and Podman.** `hull-network create` takes the drivers `macvlan`
   and `ipvlan` with `parent` (by default the interface of the machine's
-  default route, as netavark picks), `mode`, `mtu`, the subnet and gateway
-  (which these drivers need: no default subnet) and the IPAM driver `dhcp`;
+  default route, as netavark picks), `mode`, `mtu`, and either a subnet
+  and gateway, which Podman's host-local assignment needs as a LAN has no
+  default subnet, or the IPAM driver `dhcp` with no subnet, which a macvlan
+  network given no subnet gets, as netavark chooses;
   `setup` takes a static MAC for macvlan, and publishing on these networks
   is skipped with netavark's warning text. LAN networks have no name
   server, as Podman gives DNS to bridge networks only, and `hull-network`
@@ -182,8 +184,9 @@ these ways:
   static MAC, ipvlan `l2` and `l3`, IPv6, the refusals, a restart's new
   MAC, and DHCP. Host tests cover the demux, `ipvlan_target` and the
   Intel address programming.
-- The bench row `ct_lan_tcp` times a TCP stream to a container on a macvlan
-  network against one through a loopback segment (`Gate::Yet`).
+- No bench row times a LAN container yet: a macvlan network needs the
+  control right, and the benchmarks' program runs as alice.
+  `docs/deferred.md` has the row.
 - The row for Podman's networks keeps the `none` address assignment, more
   than one subnet of a family, and the `vlan` option. Rows for router
   advertisements on a LAN port, macvlan `passthru`, ipvlan `l3s`, the

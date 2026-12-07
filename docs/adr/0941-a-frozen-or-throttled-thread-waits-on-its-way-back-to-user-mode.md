@@ -98,14 +98,17 @@ registered, in user mode, in the kernel, at the boundary, waiting, parked,
 woken, rechecking or dead. The model checks `FrozenStill` (a freeze
 reported done means no thread under it is in user mode) and
 `ParkedIsHeld` as invariants, and `FreezeEnds`, `NoneLeftParked` and
-`StopEnds` as properties. Fairness is weak on every thread step, interrupt
+`StopEnds` as properties. `Hold.cfg` and `HoldThrottle.cfg` check all of
+them in CI. `HoldDeep.cfg`'s invariants hold in all of its states; its run
+with every property takes hours and found no error in the first 2.38
+million states. Fairness is weak on every thread step, interrupt
 delivery and refill, and strong on `Report`, which the 1 ms poll gives.
 
 | Configuration | Threads | Throttles | Distinct states |
 | --- | --- | --- | --- |
 | `Hold.cfg` (CI) | `a` in the child, `c` unborn | no | 27,564 |
 | `HoldThrottle.cfg` (CI) | `a` in the child, `b` in the parent | yes | 67,926 |
-| `HoldDeep.cfg` (before a push and when the model changes) | `a`, `b`, `c` unborn | yes | about 4.8 million |
+| `HoldDeep.cfg` (by hand, before a push and when the model changes) | `a` in the child, `b` in the parent, `c` unborn | yes | about 4.8 million with the invariants alone |
 
 Each rule is needed. With the look at the domains after clearing HELD
 taken out, TLC breaks `FrozenStill` in 19 states (a freeze marks between
@@ -146,7 +149,7 @@ these ways:
 - A thread that is held while it is still in the kernel finishes what it is
   doing there first; under a quota that time is charged to the pool.
 - The bench row `ct_freeze` times `hull pause` of a container of 64 busy
-  threads and `hull resume`; `sched_switch_limited` times the switch path
+  processes and `hull resume`; `sched_switch_limited` times the switch path
   in a capped domain. Both are `Gate::Yet`.
 - The boot case `containers-pause` covers freezing, no EINTR, a read that
   gets its data while frozen, SIGKILL, signals that wait, a fork storm, 64
