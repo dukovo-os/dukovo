@@ -46,7 +46,7 @@ const SBOM: &str = "wheels.spdx";
 /// The release of Dukovo the build tells the backends it runs on:
 /// `os.uname().release`, with the first two numbers of the wheel
 /// platform's tag.
-const RELEASE: &str = "1.0";
+pub(crate) const RELEASE: &str = "1.0";
 
 /// The sysconfig data's name in the Radix build of Python.
 const SYSCONFIGDATA: &str = "_sysconfigdata__radix_x86_64-radix";
@@ -148,11 +148,11 @@ fn list(ctx: &Ctx) -> Result<()> {
 }
 
 /// One line of Python as the python port built it.
-struct Python {
+pub(crate) struct Python {
     /// `3.15`.
-    line: String,
+    pub(crate) line: String,
     /// The port: `python`, or `python3.12`.
-    port: String,
+    pub(crate) port: String,
     /// The port's folder in `out/ports`.
     info: PathBuf,
 }
@@ -160,7 +160,7 @@ struct Python {
 impl Python {
     /// The port that builds `line`: the one with a bundle whose `series`
     /// is the line.
-    fn of(ctx: &Ctx, line: &str) -> Result<Python> {
+    pub(crate) fn of(ctx: &Ctx, line: &str) -> Result<Python> {
         let found = ports::recipes(ctx)?
             .into_iter()
             .find(|(recipe, _)| {
@@ -176,12 +176,12 @@ impl Python {
 
     /// The build machine's Python of this line, installed by the port's
     /// build.sh.
-    fn build_python(&self) -> PathBuf {
+    pub(crate) fn build_python(&self) -> PathBuf {
         self.info.join("build-python/bin/python3")
     }
 
     /// The interpreter for Radix, whose exported symbols a module may use.
-    fn target_python(&self) -> PathBuf {
+    pub(crate) fn target_python(&self) -> PathBuf {
         self.info.join("bundle/bin/python3")
     }
 
@@ -202,7 +202,7 @@ impl Python {
 
     /// Fails, saying what to build, if something the wheels need is not
     /// there.
-    fn check_built(&self) -> Result<()> {
+    pub(crate) fn check_built(&self) -> Result<()> {
         for path in [
             self.build_python(),
             self.target_python(),
@@ -224,7 +224,7 @@ impl Python {
 
 /// The platform's policy with the symbols of each library read from the
 /// build's own files.
-fn load_policy(ctx: &Ctx) -> Result<Policy> {
+pub(crate) fn load_policy(ctx: &Ctx) -> Result<Policy> {
     Policy::parse(check::DUKOVO_1_0)
         .and_then(|policy| {
             policy.with_exports(|name, path| {
@@ -243,7 +243,7 @@ fn load_policy(ctx: &Ctx) -> Result<Policy> {
 
 /// The interpreter's exported symbols, and for an abi3 wheel the stable
 /// ABI's of `abi3` (`3.12`).
-fn load_python(python: &Python, abi3: Option<&str>) -> Result<PythonExports> {
+pub(crate) fn load_python(python: &Python, abi3: Option<&str>) -> Result<PythonExports> {
     let program = python.target_python();
     let bytes = std::fs::read(&program).context(|| format!("reading {}", program.display()))?;
     let all = check::exports(&bytes)
@@ -259,7 +259,7 @@ fn load_python(python: &Python, abi3: Option<&str>) -> Result<PythonExports> {
 }
 
 /// Whether `bytes` start as an ELF file does.
-fn is_elf(bytes: &[u8]) -> bool {
+pub(crate) fn is_elf(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x7fELF")
 }
 
@@ -1171,7 +1171,7 @@ pub fn backend_of(
 
 /// The virtual environment of the build Python of `python`'s line, made
 /// again when its requirements, its Python or its scripts changed.
-fn ensure_env(ctx: &Ctx, python: &Python) -> Result<PathBuf> {
+pub(crate) fn ensure_env(ctx: &Ctx, python: &Python) -> Result<PathBuf> {
     let env = ctx.out.join(OUT).join("env").join(&python.line);
     let requirements =
         ctx.root.join(FOLDER).join(format!("build-requirements-{}.txt", python.line));
