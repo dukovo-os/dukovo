@@ -118,6 +118,94 @@ path = "ports/open-webui/notices/Twemoji-COPYRIGHT"
 SPDX-FileCopyrightText = "2019 Twitter, Inc and other contributors"
 SPDX-License-Identifier = "CC-BY-4.0"
 
+# The notices of the five Python distributions of Open WebUI's bundle whose
+# wheels hold no license file, kept as their projects' repositories have them
+# at the version the lock pins (ADR 0934). starlette-compress's repository
+# has none; the file there is Dukovo's note of what its pyproject.toml says.
+[[annotations]]
+path = "ports/open-webui/notices/langchain-core-LICENSE"
+SPDX-FileCopyrightText = "LangChain, Inc."
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "ports/open-webui/notices/langchain-text-splitters-LICENSE"
+SPDX-FileCopyrightText = "LangChain, Inc."
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "ports/open-webui/notices/loguru-LICENSE"
+SPDX-FileCopyrightText = "2017 Delgan and the loguru contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "ports/open-webui/notices/opentelemetry-python-contrib-LICENSE"
+SPDX-FileCopyrightText = "The OpenTelemetry Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "ports/open-webui/notices/starlette-compress-NOTICE"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The notices of what Pyodide's pyodide.asm.wasm holds, each the project's
+# own file at its release, and upstream's list of the licenses of the Rust
+# crates of Open WebUI's encryption module (ports/open-webui/recipe.toml,
+# ADR 0934).
+[[annotations]]
+path = "ports/open-webui/notices/Pyodide-CPython-LICENSE"
+SPDX-FileCopyrightText = "2001 Python Software Foundation"
+SPDX-License-Identifier = "Python-2.0"
+
+[[annotations]]
+path = "ports/open-webui/notices/Pyodide-zlib-LICENSE"
+SPDX-FileCopyrightText = "Jean-loup Gailly and Mark Adler"
+SPDX-License-Identifier = "Zlib"
+
+[[annotations]]
+path = "ports/open-webui/notices/Pyodide-bzip2-LICENSE"
+SPDX-FileCopyrightText = "1996 Julian R Seward"
+SPDX-License-Identifier = "bzip2-1.0.6"
+
+[[annotations]]
+path = "ports/open-webui/notices/Pyodide-liblzma-COPYING.0BSD"
+SPDX-FileCopyrightText = "The XZ Utils authors and contributors"
+SPDX-License-Identifier = "0BSD"
+
+[[annotations]]
+path = "ports/open-webui/notices/Pyodide-expat-COPYING"
+SPDX-FileCopyrightText = "The Expat maintainers"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "ports/open-webui/notices/Pyodide-libffi-LICENSE"
+SPDX-FileCopyrightText = "Anthony Green and others"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "ports/open-webui/notices/Pyodide-SQLite-NOTICE"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+[[annotations]]
+path = "ports/open-webui/notices/Pyodide-Emscripten-LICENSE"
+SPDX-FileCopyrightText = "The Emscripten Authors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "ports/open-webui/notices/Pyodide-musl-COPYRIGHT"
+SPDX-FileCopyrightText = "2005 Rich Felker, et al."
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "ports/open-webui/notices/Pyodide-LLVM-LICENSE.TXT"
+SPDX-FileCopyrightText = "LLVM Project contributors"
+SPDX-License-Identifier = "Apache-2.0 WITH LLVM-exception"
+
+[[annotations]]
+path = "ports/open-webui/notices/Encryption-THIRD_PARTY_LICENSES.txt"
+SPDX-FileCopyrightText = "2023 Open WebUI Inc. and contributors"
+SPDX-License-Identifier = "LicenseRef-Open-WebUI"
+
 # npm's lock of the packages Open WebUI's page is built from, which npm
 # writes from Open WebUI's package.json as ports/open-webui/update-lock.sh
 # patches it (ADR 0933). JSON has no comments.

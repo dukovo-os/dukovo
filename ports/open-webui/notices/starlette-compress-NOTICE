@@ -1,0 +1,12 @@
+starlette-compress 1.7.1, by Kamil Monicz (Zaczero), from the repository
+https://github.com/Zaczero/pkgs at the tag starlette-compress/1.7.1
+(commit 2f77508c7dd5ca538e21bc673123f81bcc281a8a), folder
+starlette-compress.
+
+The repository holds no license file. The project's pyproject.toml says
+
+    license = "0BSD"
+
+and its README says "Zero-Clause BSD - public domain dedication". The
+text of that license, from the SPDX License List, is in the texts of this
+bundle's licenses as 0BSD.

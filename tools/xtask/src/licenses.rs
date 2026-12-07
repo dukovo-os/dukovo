@@ -392,6 +392,18 @@ pub fn install(ctx: &Ctx, staging: &Path, extras: &Extras<'_>) -> Result<String>
 /// and ask that their notices go with them; and an npm package, the
 /// virtual list of Svelte, under a license of its own (`LIL`) that permits
 /// every use and asks that its text go with copies.
+/// Open WebUI's bundle (ADR 0934) carries its Python packages, whose
+/// licenses are those of the packages: the LGPL 3.0 for the PostgreSQL
+/// drivers psycopg and psycopg2, ldap3 and psycopg-c, which are libraries
+/// the application only imports, so that the terms stay with those files:
+/// their sources are the sdists the bundle's SBOM names with their SHA-256
+/// (the catalog publishes them beside the wheels, ADR 0916), and psycopg2's
+/// exception lets it link OpenSSL; MIT-0, cffi's, which asks for nothing;
+/// and EPL-2.0, asyncssh's other choice beside the GPL, whose text goes
+/// with it. Open WebUI's page also holds the DejaVu fonts of matplotlib
+/// under the Bitstream Vera license, which lets them be bundled with
+/// software if their notice goes with them and they are not sold alone, and
+/// SciPy's Qhull under its own permissive license.
 const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "Artistic-2.0",
     "BlueOak-1.0.0",
@@ -420,6 +432,12 @@ const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "CNRI-Python",
     "MIT-CMU",
     "LicenseRef-LIL",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
+    "LicenseRef-psycopg2-OpenSSL-exception",
+    "MIT-0",
+    "Bitstream-Vera",
+    "Qhull",
 ];
 
 /// What a bundle says of its licenses (ADR 0370): every component of the
