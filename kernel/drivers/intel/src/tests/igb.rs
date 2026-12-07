@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::vec::Vec;
 
 use radix_hw::{Mmio, Registers};
-use radix_nic::{Error, Nic};
+use radix_nic::{Error, Filtered, Nic, Receive};
 
-use super::{alloc, no_delay, read_mem, u64_at, write_mem};
+use super::{alloc, entry, macs, no_delay, read_mem, u64_at, write_mem};
 use crate::Card as Running;
 use crate::Interrupt;
 use crate::igb::{self, Mac};
@@ -27,6 +27,8 @@ pub const EECD: usize = 0x0010;
 pub const CTRL_EXT: usize = 0x0018;
 pub const MDIC: usize = 0x0020;
 pub const RCTL: usize = 0x0100;
+/// RCTL's bit that takes every unicast frame.
+const UPE: u32 = 1 << 3;
 pub const TCTL: usize = 0x0400;
 pub const EEMNGCTL: usize = 0x1010;
 pub const GPIE: usize = 0x1514;
@@ -392,4 +394,26 @@ fn identifies_the_family() {
     // Fiber and SerDes.
     assert_eq!(igb::identify(0x10e6), None);
     assert_eq!(igb::identify(0x1536), None);
+}
+
+/// An 82576 has 24 receive addresses, those past 16 at 0x54e0 (ADR 0944).
+#[test]
+fn an_82576_takes_23_more_addresses() {
+    let card = Card::new();
+    let mut igb = start(&card, Interrupt::Polled).unwrap();
+    let read = |at| card.reg(at);
+    let extra = macs(23);
+    assert_eq!(igb.set_receive(Receive::Extra(&extra)).unwrap(), Filtered::Exact);
+    for (n, mac) in extra.iter().enumerate().take(15) {
+        assert_eq!(entry(read, 0x5400 + 8 * (n + 1)), Some(*mac), "entry {}", n + 1);
+    }
+    for (n, mac) in extra.iter().enumerate().skip(15) {
+        assert_eq!(entry(read, 0x54e0 + 8 * (n - 15)), Some(*mac), "entry {}", n + 1);
+    }
+    assert_eq!(card.reg(RCTL) & UPE, 0);
+    assert_eq!(igb.set_receive(Receive::Extra(&macs(24))).unwrap(), Filtered::Promiscuous);
+    assert_ne!(card.reg(RCTL) & UPE, 0);
+    assert_eq!(entry(read, 0x54e0), None);
+    assert_eq!(igb.set_receive(Receive::Own).unwrap(), Filtered::Exact);
+    assert_eq!(card.reg(RCTL) & UPE, 0);
 }

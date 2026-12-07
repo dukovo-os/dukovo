@@ -46,7 +46,7 @@ mod shared;
 
 use radix_hw::{Dma, Mmio};
 pub use radix_nic::Interrupt;
-use radix_nic::{Error, Info, Link, Nic};
+use radix_nic::{Error, Filtered, Info, Link, Nic, Receive};
 
 use crate::rings::Rings;
 
@@ -154,6 +154,9 @@ pub struct Card {
     /// What the chips in the chipset keep, which they stop through and
     /// watch their link with.
     pch: Option<pch::Pch>,
+    /// Where its family keeps the addresses it takes besides its own: none
+    /// on a chip in the chipset, whose management engine shares them.
+    filters: Option<&'static shared::Filters>,
     /// Whether it was stopped.
     stopped: bool,
 }
@@ -176,7 +179,7 @@ impl Card {
             receive_slots: (receive - 1) as u16,
             transmit_slots: (transmit - 1) as u16,
         };
-        Card { regs, rings, info, interrupt, ops, pch: None, stopped: false }
+        Card { regs, rings, info, interrupt, ops, pch: None, filters: None, stopped: false }
     }
 }
 
@@ -234,6 +237,11 @@ impl Nic for Card {
 
     fn dropped(&self) -> u64 {
         self.rings.dropped()
+    }
+
+    fn set_receive(&mut self, receive: Receive<'_>) -> Result<Filtered, Error> {
+        let filters = self.filters.ok_or(Error::Unsupported("extra addresses"))?;
+        Ok(shared::set_receive(&self.regs, filters, receive))
     }
 
     fn stop(&mut self) {

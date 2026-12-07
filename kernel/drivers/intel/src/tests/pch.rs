@@ -14,7 +14,7 @@ use std::vec::Vec;
 
 use radix_hw::pci::{Address, CONFIG_SIZE, Function};
 use radix_hw::{Mmio, Registers};
-use radix_nic::{Error, Nic};
+use radix_nic::{Error, Filtered, Nic, Receive};
 
 use super::{alloc, no_delay, read_mem, u64_at, write_mem};
 use crate::pch::{self, Mac, Platform};
@@ -1283,4 +1283,20 @@ fn a_panther_lake_i219_turns_dynamic_power_gating_off() {
     let fake = Fake::new(Setup::new(Mac::Mtp));
     start(&fake, Interrupt::Polled).unwrap();
     assert_ne!(fake.reg(CTRL_EXT) & CTRL_EXT_DPG_EN, 0);
+}
+
+#[test]
+fn an_i219_takes_every_unicast_frame_for_more_addresses() {
+    let fake = Fake::new(Setup::new(Mac::Spt));
+    let mut card = start(&fake, Interrupt::Polled).unwrap();
+    const UPE: u32 = 1 << 3;
+    let extra = [[0x02, 0, 0, 0, 0, 1]];
+    assert_eq!(card.set_receive(Receive::Extra(&extra)).unwrap(), Filtered::Promiscuous);
+    assert_ne!(fake.reg(RCTL) & UPE, 0);
+    assert_eq!(fake.reg(RAL0 + 8), 0, "the ME's entries are left alone");
+    assert_eq!(card.set_receive(Receive::Own).unwrap(), Filtered::Exact);
+    assert_eq!(fake.reg(RCTL) & UPE, 0);
+    assert_eq!(card.set_receive(Receive::All).unwrap(), Filtered::Exact);
+    assert_ne!(fake.reg(RCTL) & UPE, 0);
+    assert_ne!(fake.reg(RCTL) & (1 << 1), 0, "still receiving");
 }

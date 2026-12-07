@@ -81,7 +81,10 @@ pub fn start(
     alloc: &mut dyn FnMut(usize) -> Option<Dma>,
     delay: &mut dyn FnMut(u32),
 ) -> Result<Card, Error> {
-    igb::start_family(&IGC, model, true, regs, interrupt, fallback_mac, alloc, delay)
+    let mut card =
+        igb::start_family(&IGC, model, true, regs, interrupt, fallback_mac, alloc, delay)?;
+    card.filters = Some(&igb::IGC_FILTERS);
+    Ok(card)
 }
 
 fn halt(regs: &Mmio) {

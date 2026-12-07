@@ -153,7 +153,10 @@ pub fn start(
 ) -> Result<Card, Error> {
     // The I210 and I211 have one port, whose firmware says so as port 0's.
     let single_port = matches!(mac, Mac::I210 | Mac::I211);
-    start_family(&IGB, model, single_port, regs, interrupt, fallback_mac, alloc, delay)
+    let mut card =
+        start_family(&IGB, model, single_port, regs, interrupt, fallback_mac, alloc, delay)?;
+    card.filters = Some(mac.filters());
+    Ok(card)
 }
 
 /// Resets a card of `family`, a `model`, and sets it running: see
@@ -218,6 +221,38 @@ pub(crate) fn start_family(
     }
     Ok(Card::new(model, address, regs, rings, interrupt, family.ops))
 }
+
+/// How many receive addresses each card has, as Intel's shared code
+/// counts them (`E1000_RAR_ENTRIES_82576` and the others): their entries
+/// past the first 16 are at 0x54e0 ([`shared::ral`]).
+static FILTERS_16: shared::Filters = filters(16);
+static FILTERS_24: shared::Filters = filters(24);
+static FILTERS_32: shared::Filters = filters(32);
+
+/// The family's receive addresses, `entries` of them, and RCTL.UPE past
+/// them.
+const fn filters(entries: usize) -> shared::Filters {
+    shared::Filters {
+        entries,
+        ral: shared::ral,
+        pool: None,
+        promiscuous: (reg::RCTL, shared::rctl::UPE),
+    }
+}
+
+impl Mac {
+    /// Its receive addresses.
+    fn filters(self) -> &'static shared::Filters {
+        match self {
+            Mac::I82576 | Mac::I82580 => &FILTERS_24,
+            Mac::I350 => &FILTERS_32,
+            Mac::I210 | Mac::I211 => &FILTERS_16,
+        }
+    }
+}
+
+/// The igc family's: 16 (`IGC_RAR_ENTRIES`).
+pub(crate) static IGC_FILTERS: shared::Filters = filters(16);
 
 static OPS: Ops = Ops { icr: reg::ICR, link: shared::link, halt };
 

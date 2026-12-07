@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::vec::Vec;
 
 use radix_hw::{Mmio, Registers};
-use radix_nic::{Error, Nic};
+use radix_nic::{Error, Filtered, Nic, Receive};
 
-use super::{alloc, no_delay, read_mem, u64_at, write_mem};
+use super::{alloc, entry, macs, no_delay, read_mem, u64_at, write_mem};
 use crate::Card as Running;
 use crate::Interrupt;
 use crate::ixgbe::{self, Mac};
@@ -393,4 +393,27 @@ fn identifies_the_family() {
     // The 82598, and the X550EM's, which set their links up otherwise.
     assert_eq!(ixgbe::identify(0x10c6), None);
     assert_eq!(ixgbe::identify(0x15ad), None);
+}
+
+/// An 82599 has 128 receive addresses, those past 16 at 0xa200, each in
+/// pool 0; past them FCTRL.UPE takes every unicast frame (ADR 0944).
+#[test]
+fn an_82599_takes_127_more_addresses_in_pool_0() {
+    let card = Card::new(Mac::I82599);
+    let mut ix = start(&card, Interrupt::Polled).unwrap();
+    let read = |at| card.reg(at);
+    let extra = macs(127);
+    assert_eq!(ix.set_receive(Receive::Extra(&extra)).unwrap(), Filtered::Exact);
+    assert_eq!(entry(read, 0x5400 + 8), Some(extra[0]));
+    assert_eq!(entry(read, 0xa200 + 8 * 16), Some(extra[15]));
+    assert_eq!(entry(read, 0xa200 + 8 * 127), Some(extra[126]));
+    assert_eq!(card.reg(0xa600 + 8 * 127), 1, "in pool 0");
+    assert_eq!(card.reg(FCTRL) & (1 << 9), 0);
+    assert_eq!(ix.set_receive(Receive::Extra(&macs(128))).unwrap(), Filtered::Promiscuous);
+    assert_ne!(card.reg(FCTRL) & (1 << 9), 0);
+    assert_ne!(card.reg(FCTRL) & (1 << 10), 0, "broadcasts still taken");
+    assert_eq!(entry(read, 0xa200 + 8 * 16), None);
+    assert_eq!(card.reg(0xa600 + 8 * 16), 0);
+    assert_eq!(ix.set_receive(Receive::Own).unwrap(), Filtered::Exact);
+    assert_eq!(card.reg(FCTRL) & (1 << 9), 0);
 }

@@ -9,12 +9,12 @@
 use std::sync::Arc;
 
 use radix_hw::Mmio;
-use radix_nic::{Error, Nic};
+use radix_nic::{Error, Filtered, Nic, Receive};
 
 use super::igb::{
     CTRL_EXT, Card, DRV_LOAD, IVAR0, QUEUE_ENABLE, RXDCTL, SIZE, SW_FW_SYNC, TXDCTL, Variant, frame,
 };
-use super::{alloc, no_delay};
+use super::{alloc, entry, macs, no_delay};
 use crate::Card as Running;
 use crate::Interrupt;
 use crate::igc::{self, Mac};
@@ -84,4 +84,20 @@ fn identifies_the_family() {
     assert_eq!(igc::identify(0x15fd), None);
     assert_eq!(igc::identify(0x125f), None);
     assert_eq!(igc::identify(0x1533), None);
+}
+
+/// An I225 has 16 receive addresses (ADR 0944).
+#[test]
+fn an_i225_takes_15_more_addresses() {
+    let card = Card::of(I225);
+    let mut igc = start(&card, Interrupt::Polled).unwrap();
+    let read = |at| card.reg(at);
+    let extra = macs(15);
+    assert_eq!(igc.set_receive(Receive::Extra(&extra)).unwrap(), Filtered::Exact);
+    assert_eq!(entry(read, 0x5400 + 8 * 15), Some(extra[14]));
+    assert_eq!(card.reg(0x0100) & (1 << 3), 0);
+    assert_eq!(igc.set_receive(Receive::Extra(&macs(16))).unwrap(), Filtered::Promiscuous);
+    assert_ne!(card.reg(0x0100) & (1 << 3), 0);
+    assert_eq!(igc.set_receive(Receive::All).unwrap(), Filtered::Exact);
+    assert_ne!(card.reg(0x0100) & (1 << 3), 0);
 }
