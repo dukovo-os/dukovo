@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The wheels `ob wheels` builds (ADR 0915) install and run on Dukovo,
-//! with each line of Python they are built for. A disk holds the .dkv files
+//! with each line of Python they are built for. Dukovo's root is on a disk
+//! grown to 3 GiB, as both lines with every wheel need more room than an
+//! image's root has. A second disk holds the .dkv files
 //! of Python's two lines, 3.15 and 3.12 (ADR 0917), every wheel of the
 //! recipes in wheels/ that either line takes, as `./ob wheels` built them
 //! (the test builds what is not built), and a script. Alice installs both
@@ -63,9 +65,18 @@ const CHECKS_SECONDS: u64 = 600;
 /// Dukovo's root on a copy of the test image, and the disk of Python's
 /// bundles, the wheels and the script.
 const DISKS: &[Disk] = &[
-    Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
-    Disk { fat: PYTHON_WHEELS_FILES, ..bundle_files_disk(320 * 1024, LABEL) },
+    Disk {
+        label: image::ROOT_LABEL,
+        kib: ROOM_KIB,
+        ..btrfs_disk(Bus::Virtio, 512, ROOT_ROOM, root_checked)
+    },
+    Disk { fat: PYTHON_WHEELS_FILES, ..bundle_files_disk(512 * 1024, LABEL) },
 ];
+
+/// The room after the root the image makes, which is 512 MiB: with it the
+/// root has 3 GiB, for both lines and every wheel each installs, some
+/// 1 GiB once unpacked.
+const ROOM_KIB: u64 = 2560 * 1024;
 
 /// The test.
 pub const CASE: Case = Case {
@@ -236,6 +247,13 @@ fn python_wheels(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
+    // The root grows over the disk's room, in use: its partition, then its
+    // Btrfs, named by a folder on it.
+    unlock(vm)?;
+    answer_prompt(vm, "$", "clear; elevate rdisk --grow /devices/vda")?;
+    vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 3 GiB."])?;
+    answer_prompt(vm, "$", "clear; elevate device resize max /system/settings")?;
+    vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
     // For herself, in ~/applications: both lines, each a bundle of its own.
     for (line, file) in LINES {
         succeeds(
