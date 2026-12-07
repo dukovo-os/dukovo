@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -1429,5 +1430,276 @@ fn a_write_on_the_file_of_a_socket_in_a_space_reads_the_space_with_its_makers_ro
     assert_eq!(session.netlinks.write(id, &go_request(RTM_GETROUTE, 3, 2)), Ok(17));
     let first = session.netlinks.read(id, 4096).unwrap();
     assert_eq!(type_of(&first), RTM_NEWROUTE);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The MAC address of the LAN card in `three_places`.
+const LAN_MAC: [u8; 6] = [0x02, 0x42, 0xc0, 0xa8, 0x01, 0x32];
+
+/// What eth2 of `three_places` has counted.
+fn lan_stats() -> Stats {
+    Stats {
+        rx_bytes: 1_048_576,
+        rx_packets: 800,
+        rx_errors: 1,
+        rx_dropped: 2,
+        tx_bytes: 4096,
+        tx_packets: 40,
+        tx_errors: 3,
+        tx_dropped: 4,
+        ..Stats::default()
+    }
+}
+
+/// A container on two bridge networks and a LAN: `eth0` (link 2) and `eth1`
+/// (link 3) on loopback segments, which have no MAC address, and `eth2`
+/// (link 5, as if a place had left before it joined) on a LAN segment.
+fn three_places() -> FakeSpace {
+    let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
+    let v6 =
+        |segment: u16, host: u16| IpAddr::V6(Ipv6Addr::new(0xfd00, segment, 0, 0, 0, 0, 0, host));
+    let space = FakeSpace::new(true);
+    {
+        let mut state = space.state.lock().unwrap();
+        state.links.retain(|link| link.loopback);
+        state.places.clear();
+    }
+    space
+        .with_card(
+            2,
+            "eth0",
+            &[(v4(10, 89, 0, 2), 24), (v6(0x89, 2), 64)],
+            [0; 6],
+            Stats::default(),
+        )
+        .with_card(
+            3,
+            "eth1",
+            &[(v4(10, 90, 0, 2), 24), (v6(0x90, 2), 64)],
+            [0; 6],
+            Stats::default(),
+        )
+        .with_card(5, "eth2", &[(v4(192, 168, 1, 50), 24)], LAN_MAC, lan_stats())
+}
+
+/// The files of a process in `three_places`: each place's network, the
+/// default routes of `eth0` and `eth1` with metrics 100 and 101 (the LAN
+/// place has none), and a static route `172.20.0.0/16 via 10.90.0.1 dev
+/// eth1 metric 5`.
+fn processes_with_three_places(name: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("linuxd-space-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let net = folder.join(PROCESS.to_string()).join("net");
+    std::fs::create_dir_all(&net).unwrap();
+    std::fs::write(
+        net.join("route"),
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+         eth0\t0000590A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n\
+         eth0\t00000000\t0100590A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n\
+         eth1\t00005A0A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n\
+         eth1\t00000000\t01005A0A\t0003\t0\t0\t101\t00000000\t0\t0\t0\n\
+         eth1\t000014AC\t01005A0A\t0003\t0\t0\t5\t0000FFFF\t0\t0\t0\n\
+         eth2\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        net.join("ipv6_route"),
+        "fd000089000000000000000000000000 40 00000000000000000000000000000000 00 \
+         00000000000000000000000000000000 00000100 00000000 00000000 00000001     eth0\n\
+         00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
+         fd000089000000000000000000000001 00000064 00000000 00000000 00000003     eth0\n\
+         fd000090000000000000000000000000 40 00000000000000000000000000000000 00 \
+         00000000000000000000000000000000 00000100 00000000 00000000 00000001     eth1\n\
+         00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
+         fd000090000000000000000000000001 00000065 00000000 00000000 00000003     eth1\n",
+    )
+    .unwrap();
+    folder
+}
+
+/// The value of attribute `kind` after the first `skip` bytes of a
+/// message's payload.
+fn attribute_of(message: &[u8], skip: usize, kind: u16) -> Option<Vec<u8>> {
+    wire::attributes(&message[HEADER + skip..])
+        .find(|&(found, _)| found == kind)
+        .map(|(_, value)| value.to_vec())
+}
+
+/// The number of the interface in an RTM_NEWLINK or RTM_NEWADDR.
+fn interface_of(message: &[u8]) -> u32 {
+    u32::from_ne_bytes(message[HEADER + 4..HEADER + 8].try_into().unwrap())
+}
+
+/// A route of a list as `ip route` writes it: `DEST/LEN via GW dev N
+/// metric M`, with `default` for a prefix of length 0 and no `metric` for
+/// a route that has none.
+fn route_text(message: &[u8]) -> String {
+    let (family, prefix) = (message[HEADER], message[HEADER + 1]);
+    let show = |bytes: Vec<u8>| match family {
+        2 => Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]).to_string(),
+        _ => Ipv6Addr::from(<[u8; 16]>::try_from(bytes).unwrap()).to_string(),
+    };
+    let found = |kind| attribute_of(message, 12, kind);
+    let mut text = match found(1) {
+        Some(destination) => format!("{}/{prefix}", show(destination)),
+        None => "default".to_string(),
+    };
+    if let Some(gateway) = found(5) {
+        text += &format!(" via {}", show(gateway));
+    }
+    let device = u32::from_ne_bytes(found(4).unwrap().try_into().unwrap());
+    text += &format!(" dev {device}");
+    if let Some(metric) = found(6) {
+        text += &format!(" metric {}", u32::from_ne_bytes(metric.try_into().unwrap()));
+    }
+    text
+}
+
+#[test]
+fn a_dump_of_a_space_of_three_places_lists_each_with_its_number_mtu_and_mac() {
+    let space = Arc::new(three_places());
+    let folder = processes_with_three_places("links-three");
+    let mut session = Session::in_space(&space, &folder);
+    let fd = session.route_socket();
+    session.send(fd, &glibc_request(RTM_GETLINK, 1)).unwrap();
+    let links = session.list(fd, 4096);
+    assert_eq!(names(&links), ["lo", "eth0", "eth1", "eth2"]);
+    let numbers: Vec<u32> = links.iter().map(|link| interface_of(link)).collect();
+    assert_eq!(numbers, [1, 2, 3, 5]);
+    let mtus: Vec<Vec<u8>> = links.iter().map(|link| attribute_of(link, 16, 4).unwrap()).collect();
+    assert_eq!(mtus[0], 65536u32.to_ne_bytes());
+    assert!(mtus[1..].iter().all(|mtu| *mtu == 1500u32.to_ne_bytes()));
+    // A place on a loopback segment has no MAC address and no broadcast
+    // one; the LAN place has both.
+    assert_eq!(attribute_of(&links[1], 16, 1), None);
+    assert_eq!(attribute_of(&links[2], 16, 1), None);
+    assert_eq!(attribute_of(&links[3], 16, 1), Some(LAN_MAC.to_vec()));
+    assert_eq!(attribute_of(&links[3], 16, 2), Some(vec![0xff; 6]));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn one_place_of_a_space_is_asked_for_by_name_and_by_number() {
+    let space = Arc::new(three_places());
+    let folder = processes_with_three_places("link-one");
+    let mut session = Session::in_space(&space, &folder);
+    let fd = session.route_socket();
+    let mut by_name = vec![0u8; 16];
+    by_name.extend_from_slice(&[9, 0, 3, 0, b'e', b't', b'h', b'2', 0, 0, 0, 0]);
+    session.send(fd, &request(RTM_GETLINK, NLM_F_REQUEST, 2, &by_name)).unwrap();
+    let link = session.receive(fd, 4096, 0).unwrap().bytes;
+    assert_eq!((link_name(&link), interface_of(&link)), ("eth2".into(), 5));
+    assert_eq!(attribute_of(&link, 16, 1), Some(LAN_MAC.to_vec()));
+    let mut body = vec![0u8; 16];
+    body[4..8].copy_from_slice(&3i32.to_ne_bytes());
+    session.send(fd, &request(RTM_GETLINK, NLM_F_REQUEST, 3, &body)).unwrap();
+    let link = session.receive(fd, 4096, 0).unwrap().bytes;
+    assert_eq!(link_name(&link), "eth1");
+    // Link 4 was never a place of this space.
+    body[4..8].copy_from_slice(&4i32.to_ne_bytes());
+    session.send(fd, &request(RTM_GETLINK, NLM_F_REQUEST, 4, &body)).unwrap();
+    assert_eq!(error_of(&session.receive(fd, 4096, 0).unwrap().bytes), -libc::ENODEV);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_links_counters_in_a_space_are_those_of_its_place() {
+    let space = Arc::new(three_places());
+    let folder = processes_with_three_places("link-counters");
+    let mut session = Session::in_space(&space, &folder);
+    let fd = session.route_socket();
+    session.send(fd, &glibc_request(RTM_GETLINK, 1)).unwrap();
+    let links = session.list(fd, 4096);
+    // `struct rtnl_link_stats64` starts with the received packets, the sent
+    // packets, then the received and sent bytes.
+    let counters = attribute_of(&links[3], 16, 23).unwrap();
+    let word = |at: usize| u64::from_ne_bytes(counters[at * 8..at * 8 + 8].try_into().unwrap());
+    assert_eq!((word(0), word(1), word(2), word(3)), (800, 40, 1_048_576, 4096));
+    let counters = attribute_of(&links[1], 16, 23).unwrap();
+    assert!(counters.iter().all(|&byte| byte == 0));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_dump_of_addresses_of_a_space_of_three_places_has_each_places_own() {
+    let space = Arc::new(three_places());
+    let folder = processes_with_three_places("addresses-three");
+    let mut session = Session::in_space(&space, &folder);
+    let fd = session.route_socket();
+    session.send(fd, &go_request(RTM_GETADDR, 1, 2)).unwrap();
+    let addresses = session.list(fd, 4096);
+    let shown: Vec<(u32, u8, Vec<u8>)> = addresses
+        .iter()
+        .map(|address| {
+            let label = attribute_of(address, 8, 3).unwrap();
+            (interface_of(address), address[HEADER + 1], label)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (1, 8, b"lo\0".to_vec()),
+            (2, 24, b"eth0\0".to_vec()),
+            (3, 24, b"eth1\0".to_vec()),
+            (5, 24, b"eth2\0".to_vec()),
+        ]
+    );
+    let first = attribute_of(&addresses[1], 8, 1).unwrap();
+    assert_eq!(first, [10, 89, 0, 2]);
+    session.send(fd, &go_request(RTM_GETADDR, 2, 10)).unwrap();
+    let addresses = session.list(fd, 4096);
+    let on: Vec<u32> = addresses.iter().map(|address| interface_of(address)).collect();
+    assert_eq!(on, [1, 2, 3]);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_dump_of_routes_of_a_space_of_three_places_shows_the_metrics_ip_route_does() {
+    let space = Arc::new(three_places());
+    let folder = processes_with_three_places("routes-three");
+    let mut session = Session::in_space(&space, &folder);
+    let fd = session.route_socket();
+    session.send(fd, &go_request(RTM_GETROUTE, 1, 2)).unwrap();
+    let routes: Vec<String> = session.list(fd, 4096).iter().map(|r| route_text(r)).collect();
+    assert_eq!(
+        routes,
+        [
+            "10.89.0.0/24 dev 2",
+            "default via 10.89.0.1 dev 2 metric 100",
+            "10.90.0.0/24 dev 3",
+            "default via 10.90.0.1 dev 3 metric 101",
+            "172.20.0.0/16 via 10.90.0.1 dev 3 metric 5",
+            "192.168.1.0/24 dev 5",
+        ]
+    );
+    session.send(fd, &go_request(RTM_GETROUTE, 2, 10)).unwrap();
+    let routes: Vec<String> = session.list(fd, 4096).iter().map(|r| route_text(r)).collect();
+    assert_eq!(
+        routes,
+        [
+            "fd00:89::/64 dev 2 metric 256",
+            "default via fd00:89::1 dev 2 metric 100",
+            "fd00:90::/64 dev 3 metric 256",
+            "default via fd00:90::1 dev 3 metric 101",
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn the_routes_of_a_space_are_in_the_main_table_and_each_connected_one_has_its_places_source() {
+    let space = Arc::new(three_places());
+    let folder = processes_with_three_places("routes-table");
+    let mut session = Session::in_space(&space, &folder);
+    let fd = session.route_socket();
+    session.send(fd, &go_request(RTM_GETROUTE, 1, 2)).unwrap();
+    let routes = session.list(fd, 4096);
+    assert!(routes.iter().all(|route| route[HEADER + 4] == 254));
+    let sources: Vec<Option<Vec<u8>>> =
+        routes.iter().map(|route| attribute_of(route, 12, 7)).collect();
+    assert_eq!(sources[0], Some(vec![10, 89, 0, 2]));
+    assert_eq!(sources[1], None);
+    assert_eq!(sources[2], Some(vec![10, 90, 0, 2]));
+    assert_eq!(sources[5], Some(vec![192, 168, 1, 50]));
     let _ = std::fs::remove_dir_all(&folder);
 }

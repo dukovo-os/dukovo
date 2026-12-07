@@ -20,7 +20,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 
-use super::space::SpaceLink;
+use super::space::{SpaceLink, SpacePlace};
 
 /// IFF_UP, IFF_BROADCAST, IFF_LOOPBACK, IFF_RUNNING, IFF_MULTICAST and
 /// IFF_LOWER_UP, the interface flags this module reads or adds.
@@ -338,7 +338,7 @@ fn parse_mac(text: &str) -> Vec<u8> {
 }
 
 /// The counters of each interface in `/processes/net/dev`, by name.
-pub(super) fn parse_stats(text: &str) -> HashMap<String, Stats> {
+pub fn parse_stats(text: &str) -> HashMap<String, Stats> {
     let mut counters = HashMap::new();
     for line in text.lines() {
         // The two header lines have no `name:` that a line of numbers
@@ -476,10 +476,12 @@ fn ipv6_address(link: &Link, address: Ipv6Addr, prefix_len: u8) -> Address {
 /// The interface a network space's `link` is, with the flags Linux shows
 /// for `lo` and for an Ethernet card: a loopback is up and runs with an
 /// unknown operating state, a card that is up is up in that state, and
-/// one that is down has no `RUNNING` or `LOWER_UP` flag. The space keeps
-/// no hardware address for its card and no counters, so they are left
-/// empty; `lo` has the all-zero address Linux gives it.
-pub(super) fn link_of_space(link: &SpaceLink) -> Link {
+/// one that is down has no `RUNNING` or `LOWER_UP` flag. `lo` has the
+/// all-zero address Linux gives it. A card has the MAC address and the
+/// counters of its `place`, and no address at all if its segment has no
+/// link layer (a loopback segment's MAC is all zeros); `lo`'s counters
+/// are not in `links` and are left empty.
+pub(super) fn link_of_space(link: &SpaceLink, place: Option<&SpacePlace>) -> Link {
     let mut flags = if link.loopback { IFF_LOOPBACK } else { IFF_BROADCAST | IFF_MULTICAST };
     let operstate = match (link.up, link.loopback) {
         (false, _) => IF_OPER_DOWN,
@@ -489,17 +491,21 @@ pub(super) fn link_of_space(link: &SpaceLink) -> Link {
     if link.up {
         flags |= IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
     }
-    let zeros = if link.loopback { vec![0; 6] } else { Vec::new() };
+    let (address, broadcast) = match place {
+        _ if link.loopback => (vec![0; 6], vec![0; 6]),
+        Some(place) if place.mac != [0; 6] => (place.mac.to_vec(), vec![0xff; 6]),
+        _ => (Vec::new(), Vec::new()),
+    };
     Link {
         index: link.index,
         name: link.name.clone(),
         kind: if link.loopback { ARPHRD_LOOPBACK } else { ARPHRD_ETHER },
         flags,
         mtu: link.mtu,
-        address: zeros.clone(),
-        broadcast: zeros,
+        address,
+        broadcast,
         operstate,
-        stats: Stats::default(),
+        stats: place.map_or_default(|place| place.stats),
     }
 }
 
