@@ -317,9 +317,12 @@ static void signal_delivery(uint64_t rounds) {
 		fail("signal delivery");
 }
 
-// A chain of additions, each waiting for the one before, so one clock
-// cycle each on any x86-64 processor: the time of one is the processor's
-// clock cycle, which says how fast each system runs it. The settle pause
+// A chain of additions of a register, each waiting for the one before, so
+// one clock cycle each on any x86-64 processor: the time of one is the
+// processor's clock cycle, which says how fast each system runs it. The
+// register matters: Intel's cores from Golden Cove on fold a chain of
+// additions of a constant as they rename it, several in a cycle, so its
+// time would say nothing of the clock (ADR 1002). The settle pause
 // lets the clock fall, and a processor whose energy preference is the
 // default takes tens of milliseconds to climb back, so a row that starts
 // right after the pause reads the clock it starts at, while one that
@@ -330,16 +333,16 @@ static void signal_delivery(uint64_t rounds) {
 static void clock_row(const char *name, unsigned warm_ms, uint64_t rounds) {
 #ifdef __x86_64__
 	settle();
-	uint64_t x = 0, warmed = 0;
+	uint64_t x = 0, warmed = 0, one = 1;
 	uint64_t end = now_ns() + (uint64_t)warm_ms * 1000000u;
 	while(warm_ms && now_ns() < end) {
 		for(int i = 0; i < 100000; i++)
-			__asm__ volatile(".rept 100\n\taddq $1, %0\n\t.endr" : "+r"(x));
+			__asm__ volatile(".rept 100\n\taddq %1, %0\n\t.endr" : "+r"(x) : "r"(one));
 		warmed += 100000;
 	}
 	struct mark started = mark_now();
 	for(uint64_t i = 0; i < rounds; i++)
-		__asm__ volatile(".rept 100\n\taddq $1, %0\n\t.endr" : "+r"(x));
+		__asm__ volatile(".rept 100\n\taddq %1, %0\n\t.endr" : "+r"(x) : "r"(one));
 	report(name, started, rounds * 100);
 	if(x != (warmed + rounds) * 100)
 		fail(name);
