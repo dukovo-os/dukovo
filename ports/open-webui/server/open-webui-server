@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# open-webui-server: Open WebUI's service and the command that makes its
+# administrator (open_webui_server.py), run by the bundle's python3, beside
+# this script wherever the bundle is.
+exec "${0%/*}/python3" -I "${0%/*}/../lib/open-webui-server/open_webui_server.py" "$@"
