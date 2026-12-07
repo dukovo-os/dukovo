@@ -106,8 +106,8 @@ when the nodes change. It differs in these ways:
   page-cache pages the group owns. `unmoved_pages` counts the pages the
   last walk left on other nodes, those pinned for a device among them.
 - **No CPU hot-unplug path.** No CPU goes offline today, so nothing places
-  a domain's threads again when one does; the next \`set_cpus\` or
-  \`set_affinity\` does. A set that names a CPU that is not online is taken
+  a domain's threads again when one does; the next `set_cpus` or
+  `set_affinity` does. A set that names a CPU that is not online is taken
   and used once it is, as on Linux.
 - **Kernel memory is not confined**, as on Linux.
 
