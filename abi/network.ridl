@@ -526,7 +526,8 @@ interface network = 0x000f version 9 {
     /// live segment does not have is invalid_argument. A segment is found
     /// by its owner's name alone: another person's of the same name is
     /// not this one. A segment goes with its last member and capability.
-    /// Needs the control right. (Since version 8, ADR 0638.)
+    /// Needs the send right or the receive right. (Since version 8, ADR
+    /// 0638.)
     method open_segment = 12 (name: in bytes, v4: in bytes, v6: in bytes, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, invalid_argument,
                 no_memory, bad_address];
@@ -539,7 +540,9 @@ interface network = 0x000f version 9 {
     /// macvlan or ipvlan segment is on the machine's interface `parent`, a
     /// card, a VLAN or a bridge, and its members are on that interface's
     /// network, past the machine's firewall, as Linux's are (ADR 0944);
-    /// making one needs the control right. Its prefixes are the network's,
+    /// making one needs the control right, which a capability may hold
+    /// alone, as Spark's for `admin.network` does, and any other segment
+    /// the send right or the receive right. Its prefixes are the network's,
     /// and its gateways the network's routers: the IPv4 prefix must be
     /// given unless the dhcp flag is, when it must be 0, the IPv6 one may
     /// be 0 for none, and a gateway that is not a host of its prefix is

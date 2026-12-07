@@ -140,10 +140,19 @@ fetch() {
 	waits "$1" 60 $rp exec "$2" wget -q -T 5 -O - "$3"
 	check "$1-page" "^$4\$" "$out/$1.out"
 }
-# unreachable STEP CONTAINER URL: the container fetches nothing from URL.
+# unreachable STEP CONTAINER URL: the container fetches nothing from URL:
+# wget runs in it and fails, with a status below timeout's 124 and
+# Podman's own from 125, so that a container that is not running does not
+# pass for one that is cut off.
 unreachable() {
 	run "$1" $rp exec "$2" wget -q -T 3 -O - "$3"
-	if [ "$code" != 0 ]; then pass "$1" "exit $code: $(grep -v '^exit-status' "$out/$1.out" | tail -n 1)"; else fail "$1" "fetched $(head -n 1 "$out/$1.out")"; fi
+	if [ "$code" = 0 ]; then
+		fail "$1" "fetched $(head -n 1 "$out/$1.out")"
+	elif [ "$code" -lt 124 ]; then
+		pass "$1" "exit $code: $(grep -v '^exit-status' "$out/$1.out" | tail -n 1)"
+	else
+		fail "$1" "wget did not run, exit $code: $(grep -v '^exit-status' "$out/$1.out" | tail -n 1)"
+	fi
 }
 case "$phase" in
 bridge)

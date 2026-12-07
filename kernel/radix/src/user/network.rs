@@ -222,19 +222,23 @@ pub fn method(
         abi::MAKE_SEGMENT => {
             let a = MakeSegmentArgs::decode(args)?;
             cap.check(ObjectKind::Network, Rights::NONE).map_err(cap_error)?;
-            let rights = cap.rights();
-            if !rights.contains(Rights::SEND) && !rights.contains(Rights::RECEIVE) {
-                return Err(Kernel::MissingRights.status(u32::from(Rights::SEND.bits())));
-            }
             let mut bytes = [0u8; SegmentOptions::SIZE];
             copy_in(&mut bytes, a.options.address, a.options.len)?;
             let asked = segment_options(&bytes)?;
             let (lan, mtu) = if asked.kind == SegmentKind::Loopback {
+                // A segment of the person's own: anyone who uses the
+                // network, to send or to listen.
+                let rights = cap.rights();
+                if !rights.contains(Rights::SEND) && !rights.contains(Rights::RECEIVE) {
+                    return Err(Kernel::MissingRights.status(u32::from(Rights::SEND.bits())));
+                }
                 let mtu = if asked.mtu == 0 { net::SEGMENT_MTU as u32 } else { asked.mtu };
                 (None, mtu)
             } else {
                 // A segment on the machine's network passes its firewall:
-                // the control right, as for the machine's links.
+                // the control right, as for the machine's links, which a
+                // capability of its own carries (Spark's `admin.network`,
+                // with neither the send right nor the receive one).
                 cap.check(ObjectKind::Network, Rights::CONTROL).map_err(cap_error)?;
                 let (lan, mtu) = lan_made(&asked)?;
                 (Some(lan), mtu)
