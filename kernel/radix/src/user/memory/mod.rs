@@ -42,6 +42,10 @@
 //! every space that maps it where it may not be written (ADR 0563,
 //! [`program`]).
 //!
+//! When a resource domain's memory nodes change, the `migrate` thread
+//! moves the pages of its spaces' private anonymous memory to them
+//! (ADR 0942, [`migrate`]).
+//!
 //! Lock order: the capability store, then a frame's zeroing step, then its
 //! list of address spaces, then an address space's regions, then a shared
 //! mapping's pages or a file's kept pages (then the architecture's
@@ -49,6 +53,7 @@
 
 mod anon;
 pub mod futex;
+pub mod migrate;
 mod program;
 
 use alloc::sync::{Arc, Weak};
@@ -236,6 +241,9 @@ pub struct SpaceObject {
     /// An address in its first thread's stack, for `/processes/<n>/maps`;
     /// 0 for none known.
     stack: AtomicU64,
+    /// How many of its pages of anonymous memory the last walk that moved
+    /// them to its domain's memory nodes left on others ([`migrate`]).
+    unmoved: AtomicU64,
 }
 
 /// A region as `/processes/<n>/maps` shows it ([`SpaceObject::each_mapping`]).
@@ -437,6 +445,7 @@ impl SpaceObject {
             running: AtomicBool::new(false),
             vdso: AtomicU64::new(0),
             stack: AtomicU64::new(0),
+            unmoved: AtomicU64::new(0),
         };
         let space = Arc::try_new_in(space, kmalloc()).ok()?;
         let mut spaces = SPACES.lock();

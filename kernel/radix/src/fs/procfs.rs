@@ -23,7 +23,9 @@
 //! - `/processes/mounts`: one line per mount, `source /path kind rw|ro`, with
 //!   the filesystem's label if it has one; a space, tab, newline or
 //!   backslash in a field is written as Linux writes it, `\040` and so on;
-//! - `/processes/meminfo`: memory in KiB, in all, free, and by owner;
+//! - `/processes/meminfo`: memory in KiB, in all, free, by owner, and in
+//!   all and free on each NUMA node (`node0_total`, `node0_free`, ...;
+//!   ADR 0942);
 //! - `/processes/stat`: what each CPU has done, the threads ready to run and
 //!   waiting for a disk, and what the disks have read and written;
 //! - `/processes/loadavg`: the load averages;
@@ -878,7 +880,15 @@ fn meminfo(text: &mut Text) -> fmt::Result {
     writeln!(text, "swap_total: {} KiB", kib(slots))?;
     writeln!(text, "swap_free: {} KiB", kib(slots.saturating_sub(used)))?;
     // Memory that went bad (ADR 0168), as Linux's HardwareCorrupted.
-    writeln!(text, "hardware_corrupted: {} KiB", kib(FRAMES.retired_pages()))
+    writeln!(text, "hardware_corrupted: {} KiB", kib(FRAMES.retired_pages()))?;
+    // Each node's, as Linux's /sys/devices/system/node/nodeN/meminfo,
+    // to see where a domain's memory nodes put its pages (ADR 0942).
+    for node in 0..FRAMES.nodes() {
+        let (total, free) = FRAMES.node_pages(node);
+        writeln!(text, "node{node}_total: {} KiB", kib(total))?;
+        writeln!(text, "node{node}_free: {} KiB", kib(free))?;
+    }
+    Ok(())
 }
 
 /// `/processes/swaps`: the swap areas on, as Linux's `/proc/swaps`.

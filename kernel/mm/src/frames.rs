@@ -9,7 +9,14 @@
 //! behind its own lock. An allocation walks the zones in fallback order:
 //! the preferred node's `Normal` zone, then its `Dma32` zone, then the
 //! other nodes nearest first (ACPI SLIT distances), unless the flags ask
-//! for one node only or for `Dma32` memory.
+//! for one node only, for a set of nodes or for `Dma32` memory.
+//!
+//! A user page (anonymous memory and the page cache) asked for from the
+//! local node goes to the nodes the user-nodes hook names instead, when it
+//! names fewer than all: the memory nodes of the running thread's resource
+//! domain (ADR 0942). The hook sits here rather than at each call site
+//! because the page cache's frames are allocated below the kernel crate,
+//! which alone knows domains.
 //!
 //! Two floors protect zones from running dry:
 //!
@@ -308,6 +315,9 @@ pub struct Frames {
     failures: AtomicU64,
     reclaim: Once<fn()>,
     oom: Once<fn(u32) -> bool>,
+    /// The nodes a user page may come from, a bit each
+    /// ([`Frames::set_user_nodes`]).
+    user_nodes: Once<fn() -> u8>,
     oom_calls: AtomicU64,
     /// Whether any `Normal` zone has memory.
     has_normal: AtomicBool,
@@ -340,6 +350,7 @@ impl Frames {
             failures: AtomicU64::new(0),
             reclaim: Once::new(),
             oom: Once::new(),
+            user_nodes: Once::new(),
             oom_calls: AtomicU64::new(0),
             has_normal: AtomicBool::new(false),
             cpus: [const { CpuFrames::new() }; MAX_CPUS],
@@ -506,6 +517,16 @@ impl Frames {
         let _ = self.oom.set(oom);
     }
 
+    /// Registers the function that gives, as a mask, the nodes a user page
+    /// ([`Owner::Anon`] or [`Owner::PageCache`]) allocated for the caller
+    /// may come from when the flags ask for the local node: such an
+    /// allocation becomes [`NodePolicy::Within`] that mask, unless it has
+    /// every bit set. It runs on every user page allocation, so it must be
+    /// cheap, and it must not allocate, sleep or take a lock.
+    pub fn set_user_nodes(&self, nodes: fn() -> u8) {
+        let _ = self.user_nodes.set(nodes);
+    }
+
     /// How many times the out-of-memory hook has run.
     pub fn oom_calls(&self) -> u64 {
         self.oom_calls.load(Ordering::Relaxed)
@@ -581,11 +602,21 @@ impl Frames {
         if flags.zero && platform.is_none() {
             return Err(AllocError);
         }
+        let flags = self.user_policy(flags, owner);
+        let local = platform.map_or(0, |p| p.cpu_node(p.current_cpu())).min(self.nodes() - 1);
         let origin = match flags.node {
-            NodePolicy::Local => platform.map_or(0, |p| p.cpu_node(p.current_cpu())),
-            NodePolicy::Prefer(node) | NodePolicy::Only(node) => usize::from(node),
-        }
-        .min(self.nodes() - 1);
+            NodePolicy::Local => local,
+            NodePolicy::Prefer(node) | NodePolicy::Only(node) => {
+                usize::from(node).min(self.nodes() - 1)
+            }
+            NodePolicy::Within(mask) => match self.nearest_within(local, mask) {
+                Some(node) => node,
+                None => {
+                    self.failures.fetch_add(1, Ordering::Relaxed);
+                    return Err(AllocError);
+                }
+            },
+        };
         // Empty the CPUs' caches once, reclaim once, then the out-of-memory
         // hook up to OOM_ATTEMPTS times, each followed by another try: a
         // hook that freed memory is never asked again before that memory
@@ -641,6 +672,28 @@ impl Frames {
         Err(AllocError)
     }
 
+    /// `flags` with the user-nodes hook's mask for a user page asked for
+    /// from the local node ([`Frames::set_user_nodes`]).
+    fn user_policy(&self, flags: Flags, owner: Owner) -> Flags {
+        if flags.node != NodePolicy::Local || !matches!(owner, Owner::Anon | Owner::PageCache) {
+            return flags;
+        }
+        match self.user_nodes.get().map(|nodes| nodes()) {
+            Some(mask) if mask != u8::MAX => flags.within_nodes(mask),
+            _ => flags,
+        }
+    }
+
+    /// The first node of `local`'s fallback order that `mask` holds: `local`
+    /// itself if it does, else the nearest that it does; `None` if it holds
+    /// no node the machine has.
+    fn nearest_within(&self, local: usize, mask: u8) -> Option<usize> {
+        self.fallback[local][..self.nodes()]
+            .iter()
+            .map(|node| usize::from(node.load(Ordering::Relaxed)))
+            .find(|&node| mask & (1 << node) != 0)
+    }
+
     /// Tries each zone in fallback order.
     fn try_zones(
         &self,
@@ -650,13 +703,20 @@ impl Frames {
         owner: Owner,
         tag: u8,
     ) -> Option<u64> {
-        let nodes = if let NodePolicy::Only(_) = flags.node { 1 } else { self.nodes() };
+        let (nodes, mask) = match flags.node {
+            NodePolicy::Only(_) => (1, u8::MAX),
+            NodePolicy::Within(mask) => (self.nodes(), mask),
+            NodePolicy::Local | NodePolicy::Prefer(_) => (self.nodes(), u8::MAX),
+        };
         let kinds: &[ZoneKind] = match flags.zone {
             ZoneLimit::Any => &[ZoneKind::Normal, ZoneKind::Dma32],
             ZoneLimit::Dma32 => &[ZoneKind::Dma32],
         };
         for rank in 0..nodes {
             let node = usize::from(self.fallback[origin][rank].load(Ordering::Relaxed));
+            if mask & (1 << node) == 0 {
+                continue;
+            }
             for &kind in kinds {
                 let zone = &self.zones[node * KINDS + kind.index()];
                 let mut floor = match flags.context {
@@ -1042,6 +1102,20 @@ impl Frames {
         self.zones.iter().map(|zone| zone.buddy.lock().managed_pages()).sum()
     }
 
+    /// Frames the zones of `node` manage, and those of them free (CPUs'
+    /// caches included); zeros for a node past [`MAX_NODES`].
+    pub fn node_pages(&self, node: usize) -> (u64, u64) {
+        let zones = self.zones.get(node * KINDS..(node + 1) * KINDS).unwrap_or(&[]);
+        zones.iter().fold((0, 0), |(managed, free), zone| {
+            let _irqs = NoInterrupts::new(self.platform());
+            let buddy = zone.buddy.lock();
+            (
+                managed + buddy.managed_pages(),
+                free + buddy.free_pages() + zone.cached.load(Ordering::Relaxed),
+            )
+        })
+    }
+
     /// Frames allocated to `owner`.
     pub fn owner_pages(&self, owner: Owner) -> u64 {
         self.owner_pages[owner as usize].load(Ordering::Relaxed)
@@ -1212,6 +1286,102 @@ mod tests {
         }
         assert_eq!(frames.owner_pages(Owner::Kernel), 0);
         frames.check().unwrap();
+    }
+
+    /// Three nodes, 64 frames each above 4 GiB, node 2 nearer node 1 than
+    /// node 0 is; CPU 0 is on node 0.
+    fn three_nodes() -> &'static Frames {
+        let frames: &'static Frames = Box::leak(Box::new(Frames::new()));
+        frames.set_platform(HostPlatform::leak(3, 0));
+        frames.set_topology(3, |a, b| match (a.min(b), a.max(b)) {
+            (a, b) if a == b => 10,
+            (0, 1) => 20,
+            (0, 2) => 30,
+            _ => 15,
+        });
+        for node in 0..3 {
+            let base = DMA32_END_PFN + node as u64 * 1024;
+            frames.add_region(node, Region { base, pages: records(64) }).unwrap();
+            frames.release(base << PAGE_SHIFT, (base + 64) << PAGE_SHIFT);
+        }
+        frames.start();
+        frames
+    }
+
+    #[test]
+    fn within_takes_the_local_node_or_the_nearest_of_the_set() {
+        let frames = three_nodes();
+        let flags = Flags::ATOMIC;
+        let local = frames.alloc(0, flags.within_nodes(0b111), Owner::Kernel).unwrap();
+        assert_eq!(frames.node_of(local), Some(0));
+        let nearest = frames.alloc(0, flags.within_nodes(0b110), Owner::Kernel).unwrap();
+        assert_eq!(frames.node_of(nearest), Some(1), "node 1 is nearer node 0 than node 2");
+        let far = frames.alloc(0, flags.within_nodes(0b100), Owner::Kernel).unwrap();
+        assert_eq!(frames.node_of(far), Some(2));
+        for phys in [local, nearest, far] {
+            frames.free(phys, 0, Owner::Kernel).unwrap();
+        }
+        frames.check().unwrap();
+    }
+
+    #[test]
+    fn within_never_falls_back_outside_the_set() {
+        let frames = three_nodes();
+        let flags = Flags::ATOMIC.within_nodes(0b010);
+        let taken: Vec<u64> =
+            core::iter::from_fn(|| frames.alloc(0, flags, Owner::Kernel).ok()).collect();
+        assert_eq!(taken.len(), 64, "all of node 1, and nothing more");
+        assert!(taken.iter().all(|&phys| frames.node_of(phys) == Some(1)));
+        assert_eq!(frames.node_pages(1), (64, 0));
+        assert_eq!(frames.node_pages(0), (64, 64));
+        // Nodes 0 and 2 still have memory a plain allocation takes.
+        let other = frames.alloc(0, Flags::ATOMIC, Owner::Kernel).unwrap();
+        assert_eq!(frames.node_of(other), Some(0));
+        for phys in taken.into_iter().chain([other]) {
+            frames.free(phys, 0, Owner::Kernel).unwrap();
+        }
+        frames.check().unwrap();
+    }
+
+    #[test]
+    fn within_a_set_of_no_node_fails() {
+        let frames = three_nodes();
+        let failures = frames.failures();
+        for mask in [0, 0b1000, 0b1111_1000] {
+            assert!(frames.alloc(0, Flags::ATOMIC.within_nodes(mask), Owner::Kernel).is_err());
+        }
+        assert_eq!(frames.failures(), failures + 3);
+        assert_eq!(frames.owner_pages(Owner::Kernel), 0);
+    }
+
+    #[test]
+    fn the_user_nodes_hook_places_user_pages_only() {
+        let frames = three_nodes();
+        frames.set_user_nodes(|| 0b100);
+        let anon = frames.alloc(0, Flags::MAY_SLEEP, Owner::Anon).unwrap();
+        let cache = frames.alloc_sequential(Flags::MAY_SLEEP, Owner::PageCache).unwrap();
+        // Kernel memory, and a user page whose caller chose a node, stay as
+        // asked.
+        let kernel = frames.alloc(0, Flags::MAY_SLEEP, Owner::Kernel).unwrap();
+        let chosen = frames.alloc(0, Flags::MAY_SLEEP.prefer_node(1), Owner::Anon).unwrap();
+        assert_eq!(frames.node_of(anon), Some(2));
+        assert_eq!(frames.node_of(cache), Some(2));
+        assert_eq!(frames.node_of(kernel), Some(0));
+        assert_eq!(frames.node_of(chosen), Some(1));
+        frames.free(anon, 0, Owner::Anon).unwrap();
+        frames.free(cache, 0, Owner::PageCache).unwrap();
+        frames.free(kernel, 0, Owner::Kernel).unwrap();
+        frames.free(chosen, 0, Owner::Anon).unwrap();
+        frames.check().unwrap();
+    }
+
+    #[test]
+    fn a_user_nodes_hook_naming_every_node_changes_nothing() {
+        let frames = three_nodes();
+        frames.set_user_nodes(|| u8::MAX);
+        let anon = frames.alloc(0, Flags::MAY_SLEEP, Owner::Anon).unwrap();
+        assert_eq!(frames.node_of(anon), Some(0));
+        frames.free(anon, 0, Owner::Anon).unwrap();
     }
 
     #[test]

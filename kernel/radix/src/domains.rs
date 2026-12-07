@@ -43,6 +43,16 @@
 //! - a freeze (ADR 0941), as Linux's `cgroup.freeze`: its threads and
 //!   those of the domains below it run no user code until it is thawed
 //!   (`user::hold`);
+//! - CPUs and memory nodes (ADR 0942), as Linux's `cpuset.cpus` and
+//!   `cpuset.mems`: its own, none for its parent's, narrow those in effect
+//!   above it ([`Domain::effective_cpus`], [`Domain::effective_nodes`]);
+//!   its threads run on the CPUs they asked for among them, or on all of
+//!   them if they asked for none of them (`sched::place`), and take user
+//!   pages from its nodes (`Frames::set_user_nodes`), where a change moves
+//!   the pages they have already (`user::memory::migrate`). What is in
+//!   effect is worked out from a domain's own chain whenever it is asked
+//!   for, never kept, so that a domain gone from the table, whose threads
+//!   live on, follows a change above it as any other does;
 //! - the CPU time its threads and those of the domains below it have used,
 //!   those that have ended included ([`Domain::add_ended`]);
 //! - an out-of-memory class, [`OomClass`]: when the machine as a whole runs
@@ -69,11 +79,12 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use radix_block::share::Rate;
 use radix_cap::ObjectId;
-use radix_mm::{Flags, HEAP, Kmalloc};
+use radix_mm::{FRAMES, Flags, HEAP, Kmalloc, MAX_NODES};
 use radix_sched::bandwidth::{
     Bandwidth, Counts, PERIOD_DEFAULT_NS, PERIOD_MAX_NS, PERIOD_MIN_NS, Quota, QuotaError,
 };
-use radix_sched::{DOMAIN_WEIGHT_DEFAULT, DOMAIN_WEIGHT_MAX, NICE_0_WEIGHT};
+use radix_sched::cpuset::{WORDS, narrow_mask};
+use radix_sched::{CpuSet, DOMAIN_WEIGHT_DEFAULT, DOMAIN_WEIGHT_MAX, NICE_0_WEIGHT};
 use radix_sync::{Once, SpinLock};
 
 use crate::sched::Name;
@@ -330,7 +341,22 @@ pub struct Domain {
     /// those that have ended, its own and those of the domains below it.
     ended_user_ns: AtomicU64,
     ended_system_ns: AtomicU64,
+    /// The CPUs it asked for (ADR 0942), none for its parent's. Written
+    /// with `cpu` locked, read without a lock: a read racing a change may
+    /// find a mix of the two sets, and the threads placed by it are placed
+    /// again once the change is whole (`sched::place_within`).
+    cpus: [AtomicU64; WORDS],
+    /// The memory nodes it asked for, a bit each; 0 for its parent's.
+    nodes: AtomicU8,
 }
+
+/// How many domains have CPUs of their own: while none has, every
+/// thread's domain allows every CPU, with no domain looked at.
+static CPU_SETS: AtomicU32 = AtomicU32::new(0);
+
+/// How many domains have memory nodes of their own: while none has, a user
+/// page comes from any node, with no domain looked at.
+static NODE_SETS: AtomicU32 = AtomicU32::new(0);
 
 /// How many domains have a disk I/O weight other than the default: while
 /// none has, the disks serve requests in the order they come.
@@ -421,6 +447,8 @@ impl Drop for Domain {
         recount(&WEIGHTED, *self.io_weight.get_mut() != IO_WEIGHT_DEFAULT, false);
         recount(&RATED, self.io_rates.get_mut().iter().any(Option::is_some), false);
         recount(&QUOTAS, *self.capped.get_mut(), false);
+        recount(&CPU_SETS, self.cpus.iter_mut().any(|word| *word.get_mut() != 0), false);
+        recount(&NODE_SETS, *self.nodes.get_mut() != 0, false);
     }
 }
 
@@ -1005,6 +1033,82 @@ impl Domain {
         core::iter::successors(Some(self), |domain| domain.parent.as_deref())
     }
 
+    /// It and the domains above it, the root first.
+    fn chain_from_root(&self) -> impl Iterator<Item = &Domain> {
+        let mut chain = [None; MAX_DEPTH as usize + 1];
+        for (slot, domain) in chain.iter_mut().zip(self.chain()) {
+            *slot = Some(domain);
+        }
+        chain.into_iter().rev().flatten()
+    }
+
+    /// Gives it the CPUs `cpus` and the memory nodes `nodes`, a bit each,
+    /// that its threads and those of the domains below it run on and take
+    /// memory from (radix-resource-domain(2)'s `set_cpus`, ADR 0942): an
+    /// empty set and 0 for its parent's. CPUs that are offline are taken,
+    /// as Linux takes them, and count once they are online. The root keeps
+    /// every CPU and node, as Linux's root cgroup has no `cpuset.cpus`, so
+    /// the kernel's threads bound to a CPU stay there. Returns whether its
+    /// nodes changed. The caller then places its threads again
+    /// (`sched::place_within`), and has their pages moved if the nodes
+    /// changed (`user::memory::migrate`).
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidArgument`] for the root, or for a node at or
+    /// past [`MAX_NODES`] (a [`CpuSet`] holds no CPU the kernel cannot
+    /// have); nothing changes.
+    pub fn set_cpus(&self, cpus: &CpuSet, nodes: u64) -> Result<bool, DomainError> {
+        let nodes = u8::try_from(nodes)
+            .ok()
+            .filter(|nodes| self.depth > 0 && u32::from(*nodes) >> MAX_NODES == 0)
+            .ok_or(DomainError::InvalidArgument)?;
+        // The lock keeps two changes from mixing their words.
+        let _cpu = self.cpu.lock_irq();
+        let had = self.own_cpus().0;
+        for (word, value) in self.cpus.iter().zip(cpus.words()) {
+            word.store(value, Ordering::Relaxed);
+        }
+        recount(&CPU_SETS, !had.is_empty(), !cpus.is_empty());
+        let had = self.nodes.swap(nodes, Ordering::Relaxed);
+        recount(&NODE_SETS, had != 0, nodes != 0);
+        Ok(had != nodes)
+    }
+
+    /// The CPUs and memory nodes it asked for ([`Domain::set_cpus`]): none
+    /// and 0 for its parent's.
+    pub fn own_cpus(&self) -> (CpuSet, u8) {
+        let cpus = CpuSet::from_words(self.cpus.each_ref().map(|w| w.load(Ordering::Relaxed)));
+        (cpus, self.nodes.load(Ordering::Relaxed))
+    }
+
+    /// The CPUs its threads may run on, of those in `online` (ADR 0942):
+    /// from all of `online` at the root, each domain's own CPUs down its
+    /// chain narrow those above ([`CpuSet::narrow`]), as Linux works out
+    /// `cpuset.cpus.effective`. Never empty while `online` is not. No lock
+    /// is taken, and none of the domains is read while no domain has CPUs
+    /// of its own.
+    pub fn effective_cpus(&self, online: &CpuSet) -> CpuSet {
+        if CPU_SETS.load(Ordering::Relaxed) == 0 {
+            return *online;
+        }
+        self.chain_from_root().fold(*online, |above, domain| domain.own_cpus().0.narrow(&above))
+    }
+
+    /// The memory nodes its threads take user pages from, a bit each, of
+    /// the machine's ([`present_nodes`]), worked out as
+    /// [`Domain::effective_cpus`] works out CPUs. Never 0.
+    pub fn effective_nodes(&self) -> u8 {
+        let present = present_nodes();
+        if NODE_SETS.load(Ordering::Relaxed) == 0 {
+            return present;
+        }
+        self.chain_from_root().fold(present, |above, domain| {
+            let own = domain.nodes.load(Ordering::Relaxed);
+            narrow_mask(u64::from(own), u64::from(above)) as u8
+        })
+    }
+
     /// Marks it stopping (or not): from the out-of-memory policy, counted
     /// in [`Domain::oom_stops`], or from its holder's `stop`; and not, from
     /// its supervisor once it has restarted it. A domain without threads
@@ -1032,8 +1136,10 @@ fn kmalloc() -> Kmalloc {
     HEAP.with(Flags::MAY_SLEEP)
 }
 
-/// Makes the root domain. Call once, before the scheduler starts.
+/// Makes the root domain, and has user pages come from the memory nodes
+/// of their thread's domain. Call once, before the scheduler starts.
 pub fn init() {
+    FRAMES.set_user_nodes(user_nodes);
     let mut list = Vec::new_in(kmalloc());
     let root = Arc::try_new_in(
         new_domain(Name::new("system"), None, 0, Settings::new(OomClass::System), None),
@@ -1092,7 +1198,41 @@ fn new_domain(
         idle: AtomicBool::new(false),
         ended_user_ns: AtomicU64::new(0),
         ended_system_ns: AtomicU64::new(0),
+        cpus: [const { AtomicU64::new(0) }; WORDS],
+        nodes: AtomicU8::new(0),
     }
+}
+
+/// The machine's memory nodes, a bit each.
+pub fn present_nodes() -> u8 {
+    ((1u32 << FRAMES.nodes().min(MAX_NODES)) - 1) as u8
+}
+
+/// The memory nodes a user page allocated now may come from, a bit each
+/// (`Frames::set_user_nodes`): those of the running thread's domain, or
+/// all bits (any node) when those are all the machine's. A few loads, no
+/// lock.
+fn user_nodes() -> u8 {
+    if !any_nodes_set() {
+        return u8::MAX;
+    }
+    let Some(me) = crate::sched::running() else { return u8::MAX };
+    match me.domain().effective_nodes() {
+        nodes if nodes == present_nodes() => u8::MAX,
+        nodes => nodes,
+    }
+}
+
+/// Whether any domain has CPUs of its own: until one has, every thread
+/// may run on every CPU it asked for.
+pub fn any_cpus_set() -> bool {
+    CPU_SETS.load(Ordering::Relaxed) > 0
+}
+
+/// Whether any domain has memory nodes of its own: until one has, every
+/// user page may come from any node.
+pub fn any_nodes_set() -> bool {
+    NODE_SETS.load(Ordering::Relaxed) > 0
 }
 
 /// The root domain, `system`.

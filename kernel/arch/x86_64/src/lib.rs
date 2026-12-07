@@ -982,6 +982,10 @@ impl UserMode for Arch {
         virt < user::USER_TOP && space.space().swap_out(virt, phys, slot, false)
     }
 
+    fn migrate_page(space: &Self::Space, virt: u64, from: u64, to: u64) -> bool {
+        virt < user::USER_TOP && space.space().migrate(virt, from, to)
+    }
+
     fn set_swapped(space: &Self::Space, virt: u64, slot: u64) -> Result<(), MapPageError> {
         assert!(
             (user::USER_START..user::USER_TOP).contains(&virt),

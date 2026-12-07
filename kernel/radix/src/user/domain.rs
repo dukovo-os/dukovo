@@ -10,23 +10,29 @@
 //! changing it, as each person's sessions do in `people/NAME`. Since ADR
 //! 0940 a domain has a CPU quota (`set_cpu`) and counts its CPU time
 //! (`cpu_usage`), and since ADR 0941 `set_frozen` freezes it
-//! (`super::hold`), as Hull's `pause` freezes a container.
+//! (`super::hold`), as Hull's `pause` freezes a container. Since ADR 0942
+//! `set_cpus` gives it CPUs and memory nodes: its threads are placed again
+//! at once (`sched::place_within`) and its pages moved after the call
+//! (`super::memory::migrate`).
 
+use radix_abi::UserBuffer;
 use radix_abi::errors::Kernel;
 use radix_abi::resource_domain::{
-    self as abi, CpuArgs, CpuResults, CpuUsageArgs, CpuUsageResults, CreateArgs, CreateProcessArgs,
-    FreezingArgs, FreezingResults, InfoArgs, InfoResults, IoArgs, IoResults, NAME_MAX, NO_LIMIT,
-    NO_QUOTA, NO_THREAD_LIMIT, OomClass as AbiClass, ProcessesArgs, SetCpuArgs, SetFrozenArgs,
-    SetFrozenResults, SetIoArgs, SetLimitArgs, SetThreadsArgs, SetWeightArgs, ShareNamespaceArgs,
-    StopArgs, StopResults, UsageArgs, UsageResults,
+    self as abi, CpuArgs, CpuResults, CpuUsageArgs, CpuUsageResults, CpusArgs, CpusResults,
+    CreateArgs, CreateProcessArgs, FreezingArgs, FreezingResults, InfoArgs, InfoResults, IoArgs,
+    IoResults, NAME_MAX, NO_LIMIT, NO_QUOTA, NO_THREAD_LIMIT, OomClass as AbiClass, ProcessesArgs,
+    SetCpuArgs, SetCpusArgs, SetFrozenArgs, SetFrozenResults, SetIoArgs, SetLimitArgs,
+    SetThreadsArgs, SetWeightArgs, ShareNamespaceArgs, StopArgs, StopResults, UsageArgs,
+    UsageResults,
 };
 use radix_cap::{ObjectKind, Rights, SlotRef};
-use radix_hal::UserMode;
+use radix_hal::{MAX_CPUS, UserMode};
 use radix_klog::info;
+use radix_sched::CpuSet;
 use radix_vfs::mount::{Location, Mount};
 
 use super::methods::{Answer, answer};
-use super::{Result, UserRef, cap_error, error, hold};
+use super::{Result, UserRef, cap_error, error, hold, memory};
 use crate::domains::{CpuSettings, DomainError, DomainRef, IoRates, OomClass, Settings};
 use crate::fs::FileObject;
 use crate::{Arch, caps, oom, sched};
@@ -45,6 +51,65 @@ fn abi_class(class: OomClass) -> AbiClass {
         OomClass::Service => AbiClass::Service,
         OomClass::System => AbiClass::System,
     }
+}
+
+/// The bytes of a CPU mask: a bit for each CPU the kernel can have.
+const MASK_BYTES: usize = MAX_CPUS / 8;
+
+/// The longest CPU mask a domain takes: 32,768 CPUs, more than Linux's
+/// most (8,192), so that checking the bytes past the kernel's CPUs is
+/// bounded.
+const MASK_MAX: u64 = 4096;
+
+/// The CPU mask in `cpus`, as radix-process(2)'s `set_affinity` takes one,
+/// but for a CPU the kernel cannot have, which fails with invalid_argument
+/// (argument `arg`) rather than being left out: a domain's CPUs are
+/// checked, as Linux checks `cpuset.cpus`.
+fn read_mask(cpus: UserBuffer, arg: u32) -> Result<CpuSet> {
+    if cpus.len > MASK_MAX {
+        return Err(Kernel::InvalidArgument.status(arg));
+    }
+    if !radix_ipc::range::user_bytes(cpus.address, cpus.len) {
+        return Err(error(Kernel::BadAddress));
+    }
+    let mut bytes = [0u8; MASK_BYTES];
+    let len = (cpus.len as usize).min(MASK_BYTES);
+    if !Arch::copy_from_user(&mut bytes[..len], cpus.address) {
+        return Err(error(Kernel::BadAddress));
+    }
+    let mut past = [0u8; 64];
+    let mut at = len as u64;
+    while at < cpus.len {
+        let n = ((cpus.len - at) as usize).min(past.len());
+        if !Arch::copy_from_user(&mut past[..n], cpus.address + at) {
+            return Err(error(Kernel::BadAddress));
+        }
+        if past[..n].iter().any(|&byte| byte != 0) {
+            return Err(Kernel::InvalidArgument.status(arg));
+        }
+        at += n as u64;
+    }
+    Ok(CpuSet::from_words(core::array::from_fn(|i| {
+        u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap_or([0; 8]))
+    })))
+}
+
+/// Copies `set` to `to` as radix-process(2)'s `affinity` copies a mask: a
+/// smaller buffer fails with invalid_argument (argument `arg`).
+fn write_mask(to: UserBuffer, set: &CpuSet, arg: u32) -> Result<()> {
+    if to.len < MASK_BYTES as u64 {
+        return Err(Kernel::InvalidArgument.status(arg));
+    }
+    let mut bytes = [0u8; MASK_BYTES];
+    for (chunk, word) in bytes.chunks_mut(8).zip(set.words()) {
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    if !radix_ipc::range::user_bytes(to.address, MASK_BYTES as u64)
+        || !Arch::copy_to_user(to.address, &bytes)
+    {
+        return Err(error(Kernel::BadAddress));
+    }
+    Ok(())
 }
 
 /// The domain the capability in `slot` names, if it has `needs` on it.
@@ -270,6 +335,32 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
                 burst_ns: counts.burst_ns,
             };
             answer(label, CpuUsageResults::WORDS, results.encode())
+        }
+        abi::SET_CPUS => {
+            let a = SetCpusArgs::decode(args)?;
+            let domain = domain(user, slot, Rights::CONTROL)?;
+            let cpus = read_mask(a.cpus, 0)?;
+            let nodes_changed =
+                domain.set_cpus(&cpus, a.nodes).map_err(|_| Kernel::InvalidArgument.status(1))?;
+            sched::place_within(&domain);
+            if nodes_changed {
+                memory::migrate::request(&domain);
+            }
+            answer(label, 0, [0; 8])
+        }
+        abi::CPUS => {
+            let a = CpusArgs::decode(args)?;
+            let domain = domain(user, slot, Rights::READ)?;
+            let (own, nodes) = domain.own_cpus();
+            write_mask(a.cpus, &own, 0)?;
+            write_mask(a.effective, &domain.effective_cpus(&sched::online()), 1)?;
+            let results = CpusResults {
+                size: MASK_BYTES as u64,
+                nodes: nodes.into(),
+                effective_nodes: domain.effective_nodes().into(),
+                unmoved_pages: memory::migrate::unmoved_pages(&domain),
+            };
+            answer(label, CpusResults::WORDS, results.encode())
         }
         abi::SET_FROZEN => {
             let a = SetFrozenArgs::decode(args)?;

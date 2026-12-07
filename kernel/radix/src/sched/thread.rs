@@ -252,6 +252,8 @@ pub(super) struct State {
     /// The real-time priority lent by the most urgent thread waiting for a
     /// mutex it holds (priority inheritance); 0 for none.
     pub(super) boost: u8,
+    /// Where it may run: those of the CPUs it asked for that its domain
+    /// has, or all its domain's if it has none of them (`sched::place`).
     pub(super) affinity: CpuSet,
     /// The service the fair class owes it (its lag, in nanoseconds of
     /// running at nice 0), kept while it is off the fair queues.
@@ -357,6 +359,10 @@ pub struct Thread {
     left: AtomicBool,
     /// Where it may run.
     allowed: [AtomicU64; WORDS],
+    /// The CPUs it asked for (`set_affinity`, or its maker's), all at
+    /// first (ADR 0942): written with its lock held. Out of [`State`],
+    /// which a wake-up's cache lines have no room left in for it.
+    requested: [AtomicU64; WORDS],
     pub(super) stats: Stats,
     name: NameCell,
     /// Its CPU time as [`Thread::cpu_times`] last split it.
@@ -389,6 +395,7 @@ impl Thread {
         entry: fn(usize),
         arg: usize,
         policy: Policy,
+        requested: CpuSet,
         affinity: CpuSet,
         domain: DomainRef,
         charged: u64,
@@ -413,6 +420,7 @@ impl Thread {
             round_robin: AtomicBool::new(false),
             weight: AtomicU64::new(policy.weight()),
             allowed: affinity.words().map(AtomicU64::new),
+            requested: requested.words().map(AtomicU64::new),
             quantum_left_ns: AtomicU64::new(radix_sched::RR_QUANTUM_NS),
             blocked_on: AtomicUsize::new(0),
             reaped: AtomicBool::new(false),
@@ -652,9 +660,23 @@ impl Thread {
         })
     }
 
-    /// The CPUs it may run on, as `set_affinity` last set them.
+    /// The CPUs it may run on: those it asked for among its domain's
+    /// (ADR 0942).
     pub fn cpu_mask(&self) -> CpuSet {
         self.allowed()
+    }
+
+    /// The CPUs it asked for, which [`Thread::cpu_mask`] narrows to its
+    /// domain's: what the threads it makes ask for too.
+    pub fn requested_cpus(&self) -> CpuSet {
+        CpuSet::from_words(self.requested.each_ref().map(|w| w.load(Ordering::Relaxed)))
+    }
+
+    /// Sets what it asked for; with its lock held.
+    pub(super) fn set_requested(&self, set: &CpuSet) {
+        for (word, value) in self.requested.iter().zip(set.words()) {
+            word.store(value, Ordering::Relaxed);
+        }
     }
 
     /// Where it may run, from the copy a run queue reads.

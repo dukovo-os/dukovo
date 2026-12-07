@@ -350,6 +350,9 @@ impl fmt::Display for SpawnError {
 pub struct Options {
     policy: Policy,
     affinity: Option<CpuSet>,
+    /// Whether `affinity` is passed on from the maker, and so runs on the
+    /// domain's CPUs if it names none of them, rather than failing.
+    inherited: bool,
     domain: Option<DomainRef>,
     stack_pages: usize,
     user: Option<crate::user::UserRef>,
@@ -365,6 +368,7 @@ impl Options {
         Options {
             policy: Policy::DEFAULT,
             affinity: None,
+            inherited: false,
             domain: None,
             stack_pages: STACK_PAGES,
             user: None,
@@ -402,9 +406,21 @@ impl Options {
         self
     }
 
-    /// Only on these CPUs.
+    /// Only on these CPUs: [`spawn`] fails with [`SpawnError::NoCpu`] if
+    /// none of them is an online CPU of its domain.
     pub fn affinity(mut self, cpus: CpuSet) -> Options {
         self.affinity = Some(cpus);
+        self.inherited = false;
+        self
+    }
+
+    /// Asking for these CPUs, as the thread making it asked for them
+    /// ([`Thread::requested_cpus`]): it runs on those of them its domain
+    /// has, or on all its domain's CPUs if it has none of them (ADR 0942),
+    /// as a process forked into another cgroup does on Linux.
+    pub fn inherit_affinity(mut self, cpus: CpuSet) -> Options {
+        self.affinity = Some(cpus);
+        self.inherited = true;
         self
     }
 
@@ -496,6 +512,7 @@ pub fn init(lockdep: Option<bool>) {
             0,
             Policy::DEFAULT,
             CpuSet::single(cpu),
+            CpuSet::single(cpu),
             domains::root(),
             0,
             None,
@@ -577,6 +594,7 @@ fn idle_thread(cpu: usize, context: Context) -> Option<ThreadRef> {
         cpu,
         Policy::Fair { nice: 19 },
         CpuSet::single(cpu),
+        CpuSet::single(cpu),
         domains::root(),
         0,
         None,
@@ -600,6 +618,7 @@ fn make_thread(
     entry: fn(usize),
     arg: usize,
     policy: Policy,
+    requested: CpuSet,
     affinity: CpuSet,
     domain: DomainRef,
     charged: u64,
@@ -616,7 +635,8 @@ fn make_thread(
             JoinError::TooManyThreads => SpawnError::TooManyThreads,
         });
     }
-    let thread = Thread::new(id, name, context, entry, arg, policy, affinity, domain, charged);
+    let thread =
+        Thread::new(id, name, context, entry, arg, policy, requested, affinity, domain, charged);
     let thread = Arc::try_new_in(thread, kmalloc()).map_err(|_| SpawnError::NoMemory)?;
     {
         let mut registry = REGISTRY.lock_irq();
@@ -634,6 +654,12 @@ fn make_thread(
     // instruction in user mode.
     if thread.domain().holds_thread() {
         thread.set_held();
+    }
+    // As for a stop: a change of the domain's CPUs stores them first, then
+    // walks the registry (`place_within`), which may have missed it.
+    if domains::any_cpus_set() {
+        let online = online();
+        place(&thread, &mut thread.state.lock_irq(), &online);
     }
     Ok(thread)
 }
@@ -785,11 +811,13 @@ pub fn spawn(
     if !options.policy.is_valid() {
         return Err(SpawnError::InvalidPolicy);
     }
-    let allowed = options.affinity.unwrap_or(CpuSet::first(MAX_CPUS)).and(&online());
-    if allowed.is_empty() {
+    let domain = options.domain.unwrap_or_else(domains::root);
+    let requested = options.affinity.unwrap_or(CpuSet::first(MAX_CPUS));
+    let cpus = domain.effective_cpus(&online());
+    if cpus.is_empty() || !options.inherited && requested.and(&cpus).is_empty() {
         return Err(SpawnError::NoCpu);
     }
-    let domain = options.domain.unwrap_or_else(domains::root);
+    let allowed = requested.narrow(&cpus);
     if domain.is_stopping() {
         return Err(SpawnError::Stopping);
     }
@@ -810,6 +838,7 @@ pub fn spawn(
             entry,
             arg,
             options.policy,
+            requested,
             allowed,
             domain.clone(),
             charged,
@@ -1475,42 +1504,73 @@ pub fn set_policy(thread: &ThreadRef, policy: Policy) -> Result<(), SpawnError> 
     Ok(())
 }
 
-/// Changes where `thread` may run. If it is queued on a CPU it may no
-/// longer use, it moves; if it runs there, it moves at its next switch.
+/// Has `thread` ask for the CPUs `cpus` (`sched_setaffinity`): it runs
+/// on those of them its domain has ([`place`]). Fails with
+/// [`SpawnError::NoCpu`] if its domain has none of them online, as Linux
+/// fails a mask with no CPU of the task's cpuset.
 pub fn set_affinity(thread: &ThreadRef, cpus: CpuSet) -> Result<(), SpawnError> {
-    let allowed = cpus.and(&online());
-    if allowed.is_empty() {
+    let online = online();
+    if cpus.and(&thread.domain().effective_cpus(&online)).is_empty() {
         return Err(SpawnError::NoCpu);
     }
     let mut state = thread.state.lock_irq();
+    thread.set_requested(&cpus);
+    place(thread, &mut state, &online);
+    Ok(())
+}
+
+/// Places every thread of `domain` and of the domains below it again,
+/// after their CPUs changed (ADR 0942), as [`set_affinity`] places one:
+/// a walk of the registry, so a domain gone from the domain table is
+/// reached through its threads. A thread made meanwhile places itself
+/// once it is in the registry (`make_thread`).
+pub fn place_within(domain: &Domain) {
+    let online = online();
+    let registry = REGISTRY.lock_irq();
+    for thread in registry.iter().flatten().filter(|t| t.domain().is_within(domain)) {
+        place(thread, &mut thread.state.lock_irq(), &online);
+    }
+}
+
+/// Works out where `thread` may run, of the CPUs `online`: those it asked
+/// for that its domain has, or all its domain's if it asked for none of
+/// them ([`CpuSet::narrow`], ADR 0942). If it is queued on a CPU it may no
+/// longer use, it moves; if it runs there, it moves at its next switch.
+/// With its lock held (`state`).
+fn place(thread: &ThreadRef, state: &mut State, online: &CpuSet) {
+    let allowed = thread.requested_cpus().narrow(&thread.domain().effective_cpus(online));
+    if allowed.is_empty() {
+        // No CPU is online yet: it keeps what it has.
+        return;
+    }
     state.affinity = allowed;
     thread.set_allowed(&allowed);
     if state.run != Run::Ready {
-        return Ok(());
+        return;
     }
     loop {
         let cpu = thread.cpu.load(Ordering::Relaxed);
         if allowed.contains(cpu) {
-            return Ok(());
+            return;
         }
         let slot = CPUS.get(cpu);
         let mut guard = slot.rq.lock();
         if thread.cpu.load(Ordering::Relaxed) != cpu {
             continue;
         }
-        let Some(rq) = guard.as_mut() else { return Ok(()) };
+        let Some(rq) = guard.as_mut() else { return };
         if ThreadRef::ptr_eq(&rq.current, thread) {
             drop(guard);
             kick(cpu);
-            return Ok(());
+            return;
         }
         if let Some(lag) = rq.dequeue(thread) {
             state.lag_ns = lag;
             slot.publish(rq);
             drop(guard);
-            enqueue_ready(thread, &mut state, false);
+            enqueue_ready(thread, state, false);
         }
-        return Ok(());
+        return;
     }
 }
 
