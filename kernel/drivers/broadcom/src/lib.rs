@@ -218,6 +218,9 @@ struct Chip {
     tagged: bool,
     /// Whether the board is Dell's.
     dell: bool,
+    /// Whether the board's management firmware (ASF) runs, as the
+    /// bootcode found it in the NVRAM.
+    asf: bool,
 }
 
 impl Chip {
@@ -390,6 +393,7 @@ pub fn start(
         ape: None,
         tagged: false,
         dell: function.subsystem_vendor_id() == DELL,
+        asf: false,
     };
     if chip.bcm571x() {
         // The PHY is the function's, after its number: copper at 1 to 4,
@@ -421,11 +425,15 @@ pub fn start(
         ape.tell(State::Unload, delay);
     }
     init::chip_init(&regs, &chip);
-    if chip.read_memory(reg::sram::DATA_SIG) == reg::sram::DATA_SIG_MAGIC
-        && chip.read_memory(reg::sram::DATA_CFG) & reg::sram::HWCFG_MEDIA == reg::sram::MEDIA_FIBER
-    {
+    let config = if chip.read_memory(reg::sram::DATA_SIG) == reg::sram::DATA_SIG_MAGIC {
+        chip.read_memory(reg::sram::DATA_CFG)
+    } else {
+        0
+    };
+    if config & reg::sram::HWCFG_MEDIA == reg::sram::MEDIA_FIBER {
         return Err(Error::Unsupported("copper: its port is fibre"));
     }
+    chip.asf = config & reg::sram::HWCFG_ASF != 0;
     let mac = read_mac(&regs, &chip).unwrap_or(fallback_mac);
 
     // As its bge_init_locked(): reset again, the driver started.
@@ -648,7 +656,7 @@ impl Nic for Card {
     }
 
     fn set_receive(&mut self, receive: Receive<'_>) -> Result<Filtered, Error> {
-        Ok(init::set_receive(&self.regs, receive))
+        Ok(init::set_receive(&self.regs, &self.chip, receive))
     }
 }
 
