@@ -139,10 +139,12 @@ pub const ORPHAN_NS: u64 = 60_000_000_000;
 /// other interfaces (ADR 0333), a tunnel's through its program (ADR
 /// 0339), a network space's LAN port's through its parent (ADR 0944), or
 /// the loopback link.
-#[expect(clippy::large_enum_variant, reason = "each is made once, in its interface's place")]
 pub enum Card {
+    /// On the heap, as a `radix-nic` card is: its three queues make it a
+    /// few KiB, which every move of the card would copy through the boot
+    /// CPU's stack.
     Virtio {
-        net: Net,
+        net: Box<Net, Kmalloc>,
         vector: Option<u32>,
     },
     /// `vector` is its own interrupt's; a card `woken` by another's
@@ -1953,12 +1955,10 @@ fn start(function: &Function, index: usize) -> Result<(), Failure> {
         Some(vector)
     });
     let entry = if interrupt.is_some() { 0 } else { NO_VECTOR };
-    let mut alloc = |pages: usize| <Arch as Devices>::alloc_dma(function.address(), pages, false);
-    let net = Net::new(transport, entry, fallback_mac(), &mut alloc).map_err(|err| {
+    let net = new_net(function, transport, entry).inspect_err(|_| {
         if let Some(vector) = interrupt {
             <Arch as Devices>::free_interrupt(vector);
         }
-        Failure::Card(err)
     })?;
     // From here a failure drops the card, which stops it.
     let info = net.info();
@@ -1970,6 +1970,22 @@ fn start(function: &Function, index: usize) -> Result<(), Failure> {
         None => about.how.write_str("polled"),
     };
     attach(&function.address(), index, Card::Virtio { net, vector: interrupt }, &about)
+}
+
+/// Starts the virtio network card `function` through `transport`, its
+/// queues' interrupts on MSI-X entry `entry`, onto the heap. Never inlined:
+/// the card is built in a frame of its own, which is let go before its
+/// stack is built (ADR 0058).
+#[inline(never)]
+fn new_net(
+    function: &Function,
+    transport: Transport,
+    entry: u16,
+) -> Result<Box<Net, Kmalloc>, Failure> {
+    let mut alloc = |pages: usize| <Arch as Devices>::alloc_dma(function.address(), pages, false);
+    let net = Net::new(transport, entry, fallback_mac(), &mut alloc).map_err(Failure::Card)?;
+    // No room drops the card, which stops it.
+    Box::try_new_in(net, kmalloc()).map_err(|_| Failure::Other("out of memory"))
 }
 
 /// The registers of `function`'s BAR `bar`, mapped.

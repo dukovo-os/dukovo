@@ -46,6 +46,11 @@ const ALLOWED: &[(&str, &str)] = &[
         "radix::net::bind",
         "sets up a network card and its stack at boot, on the boot CPU's 64 KiB stack",
     ),
+    (
+        "radix::net::new_net",
+        "starts a virtio network card and moves it onto the heap for radix::net::bind, at boot, \
+         on the boot CPU's 64 KiB stack",
+    ),
     ("radix::net::bind_card", "sets up a network card at boot, on the boot CPU's 64 KiB stack"),
     ("radix_ena::start", "sets up an ENA card for radix::net::bind_card, at boot"),
     (
