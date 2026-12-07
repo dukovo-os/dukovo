@@ -17,8 +17,24 @@
 //! each machine was heard from, for [`AGEING_NS`] after it was last
 //! heard, as Linux's bridges do; [`forward`] says where a frame goes.
 //!
+//! A LAN port (ADR 0944), a container's link on the machine's network
+//! through one of its interfaces, is told apart from the others there by
+//! its MAC address (macvlan) or by its IP addresses (ipvlan, whose ports
+//! share their parent's MAC address): [`ipvlan_target`] says which address
+//! a frame is for, and [`announce_v4`] and [`announce_v6`] make the
+//! gratuitous ARP and the unsolicited neighbor advertisement a port sends
+//! when it joins, so that the network's caches learn where its addresses
+//! are now.
+//!
 //! These are the kernel's to call while it holds one stack's lock: none
 //! takes a lock of its own.
+
+use smoltcp::phy::ChecksumCapabilities;
+use smoltcp::wire::{
+    ArpOperation, ArpPacket, ArpRepr, EthernetAddress, EthernetFrame, EthernetProtocol,
+    EthernetRepr, Icmpv6Packet, Icmpv6Repr, IpAddress, IpProtocol, Ipv4Address, Ipv6Address,
+    Ipv6Packet, Ipv6Repr, NdiscNeighborFlags, NdiscRepr,
+};
 
 use crate::FRAME;
 
@@ -90,6 +106,127 @@ pub fn addresses(frame: &[u8]) -> Option<([u8; 6], [u8; 6])> {
 /// rather than one.
 pub fn is_group(mac: [u8; 6]) -> bool {
     mac[0] & 1 != 0
+}
+
+/// The bytes of an Ethernet header: the two addresses and the type.
+const HEADER: usize = ADDRESSES + 2;
+
+/// Ethernet's types of IPv4, ARP and IPv6 packets.
+const IPV4: [u8; 2] = [0x08, 0x00];
+const ARP: [u8; 2] = [0x08, 0x06];
+const IPV6: [u8; 2] = [0x86, 0xdd];
+
+/// ICMPv6's neighbor solicitation and advertisement.
+const NEIGHBOR_SOLICIT: u8 = 135;
+const NEIGHBOR_ADVERT: u8 = 136;
+
+/// The address an ipvlan frame is sorted by, and whether it is neighbor
+/// resolution's, ARP or IPv6 neighbor discovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// The address.
+    pub address: IpAddress,
+    /// Whether the frame asks or tells where the address is: ARP, or a
+    /// neighbor solicitation or advertisement.
+    pub neighbor: bool,
+}
+
+/// The address `frame`, untagged, is for, as Linux's ipvlan sorts frames
+/// among its ports: an IPv4 or IPv6 packet's destination, the address an
+/// ARP request or reply is about, or the target of a neighbor solicitation
+/// or advertisement, whose destination is a multicast group. `None` for a
+/// frame of another type, or one too short for it.
+pub fn ipvlan_target(frame: &[u8]) -> Option<Target> {
+    let kind = frame.get(ADDRESSES..HEADER)?;
+    let body = &frame[HEADER..];
+    let ipv4 = |at: usize| -> Option<IpAddress> {
+        let octets: [u8; 4] = body.get(at..at + 4)?.try_into().ok()?;
+        Some(IpAddress::Ipv4(Ipv4Address::from(octets)))
+    };
+    let ipv6 = |at: usize| -> Option<IpAddress> {
+        let octets: [u8; 16] = body.get(at..at + 16)?.try_into().ok()?;
+        Some(IpAddress::Ipv6(Ipv6Address::from(octets)))
+    };
+    if kind == IPV4 {
+        return Some(Target { address: ipv4(16)?, neighbor: false });
+    }
+    if kind == ARP {
+        // Ethernet's 6-byte addresses and IPv4's 4-byte ones: the target's
+        // IPv4 address follows the sender's two and the target's MAC.
+        if body.get(..6)? != [0, 1, 0x08, 0x00, 6, 4] {
+            return None;
+        }
+        return Some(Target { address: ipv4(24)?, neighbor: true });
+    }
+    if kind == IPV6 {
+        let next = *body.get(6)?;
+        let icmp = body.get(40).copied();
+        if next == 58 && matches!(icmp, Some(NEIGHBOR_SOLICIT | NEIGHBOR_ADVERT)) {
+            return Some(Target { address: ipv6(48)?, neighbor: true });
+        }
+        return Some(Target { address: ipv6(24)?, neighbor: false });
+    }
+    None
+}
+
+/// Writes into `out` the gratuitous ARP request of the machine at `mac`
+/// that has `ip`, to every machine of the network, as `arping -U` sends
+/// it: its length, or `None` if `out` is too short.
+pub fn announce_v4(mac: [u8; 6], ip: Ipv4Address, out: &mut [u8]) -> Option<usize> {
+    let arp = ArpRepr::EthernetIpv4 {
+        operation: ArpOperation::Request,
+        source_hardware_addr: EthernetAddress(mac),
+        source_protocol_addr: ip,
+        target_hardware_addr: EthernetAddress([0; 6]),
+        target_protocol_addr: ip,
+    };
+    let len = HEADER + arp.buffer_len();
+    let out = out.get_mut(..len)?;
+    let mut frame = EthernetFrame::new_unchecked(&mut *out);
+    let ethernet = EthernetRepr {
+        src_addr: EthernetAddress(mac),
+        dst_addr: EthernetAddress::BROADCAST,
+        ethertype: EthernetProtocol::Arp,
+    };
+    ethernet.emit(&mut frame);
+    arp.emit(&mut ArpPacket::new_unchecked(frame.payload_mut()));
+    Some(len)
+}
+
+/// Writes into `out` the unsolicited neighbor advertisement of the machine
+/// at `mac` that has `ip`, to every node of the link, with the override
+/// flag, as RFC 4861 7.2.6 has a node send one when its link-layer address
+/// changes: its length, or `None` if `out` is too short.
+pub fn announce_v6(mac: [u8; 6], ip: Ipv6Address, out: &mut [u8]) -> Option<usize> {
+    let all_nodes = Ipv6Address::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
+    let advert = Icmpv6Repr::Ndisc(NdiscRepr::NeighborAdvert {
+        flags: NdiscNeighborFlags::OVERRIDE,
+        target_addr: ip,
+        lladdr: Some(EthernetAddress(mac).into()),
+    });
+    let header = Ipv6Repr {
+        src_addr: ip,
+        dst_addr: all_nodes,
+        next_header: IpProtocol::Icmpv6,
+        payload_len: advert.buffer_len(),
+        // Neighbor discovery's messages are refused with any other.
+        hop_limit: 255,
+    };
+    let len = HEADER + header.buffer_len() + advert.buffer_len();
+    let out = out.get_mut(..len)?;
+    let mut frame = EthernetFrame::new_unchecked(&mut *out);
+    let ethernet = EthernetRepr {
+        src_addr: EthernetAddress(mac),
+        // 33:33 and the group's last four bytes, as RFC 2464 maps it.
+        dst_addr: EthernetAddress([0x33, 0x33, 0, 0, 0, 1]),
+        ethertype: EthernetProtocol::Ipv6,
+    };
+    ethernet.emit(&mut frame);
+    let mut packet = Ipv6Packet::new_unchecked(frame.payload_mut());
+    header.emit(&mut packet);
+    let mut icmp = Icmpv6Packet::new_unchecked(packet.payload_mut());
+    advert.emit(&ip, &all_nodes, &mut icmp, &ChecksumCapabilities::default());
+    Some(len)
 }
 
 /// How long a bridge remembers where it heard a machine, as Linux's
@@ -310,6 +447,91 @@ mod tests {
         assert_eq!(fdb.find(B, AGEING_NS), Some(1));
         fdb.forget(1);
         assert_eq!(fdb.find(B, 10), None);
+    }
+
+    /// A frame of `kind` from A to B with `body`.
+    fn typed(kind: [u8; 2], body: &[u8]) -> Vec<u8> {
+        let mut out = B.to_vec();
+        out.extend_from_slice(&A);
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn ipvlan_sorts_by_the_address_a_frame_is_for() {
+        let v4 = Ipv4Address::new(192, 168, 77, 50);
+        let v6 = Ipv6Address::new(0xfd77, 0, 0, 0, 0, 0, 0, 0x50);
+        let packet = IpAddress::Ipv4(v4);
+        // An IPv4 packet: its destination, the last 4 of its 20 bytes.
+        let mut header = [0u8; 20];
+        header[0] = 0x45;
+        header[16..20].copy_from_slice(&v4.octets());
+        let target = ipvlan_target(&typed(IPV4, &header)).unwrap();
+        assert_eq!(target, Target { address: packet, neighbor: false });
+        // An ARP request for it: the address asked about.
+        let mut arp = [0u8; 64];
+        let arp_len = announce_v4(A, v4, &mut arp).unwrap();
+        let target = ipvlan_target(&arp[..arp_len]).unwrap();
+        assert_eq!(target, Target { address: packet, neighbor: true });
+        // An IPv6 packet: its destination; a neighbor advertisement, its
+        // target, though it goes to every node.
+        let mut header = [0u8; 48];
+        header[0] = 0x60;
+        header[6] = 17;
+        header[24..40].copy_from_slice(&v6.octets());
+        let target = ipvlan_target(&typed(IPV6, &header)).unwrap();
+        assert_eq!(target, Target { address: IpAddress::Ipv6(v6), neighbor: false });
+        let mut advert = [0u8; 128];
+        let len = announce_v6(A, v6, &mut advert).unwrap();
+        let target = ipvlan_target(&advert[..len]).unwrap();
+        assert_eq!(target, Target { address: IpAddress::Ipv6(v6), neighbor: true });
+        // A neighbor solicitation names its target likewise.
+        advert[HEADER + 40] = NEIGHBOR_SOLICIT;
+        assert_eq!(ipvlan_target(&advert[..len]).unwrap().address, IpAddress::Ipv6(v6));
+        // Another type, an ARP of other addresses, or too short: none.
+        assert_eq!(ipvlan_target(&typed([0x88, 0xcc], &header)), None);
+        arp[HEADER + 4] = 8;
+        assert_eq!(ipvlan_target(&arp[..arp_len]), None);
+        assert_eq!(ipvlan_target(&typed(IPV4, &[0x45; 19])), None);
+        assert_eq!(ipvlan_target(&A), None);
+    }
+
+    #[test]
+    fn a_port_announces_its_addresses_as_linux_does() {
+        let v4 = Ipv4Address::new(192, 168, 77, 50);
+        let mut out = [0u8; 128];
+        let len = announce_v4(A, v4, &mut out).unwrap();
+        let frame = EthernetFrame::new_checked(&out[..len]).unwrap();
+        assert_eq!(frame.dst_addr(), EthernetAddress::BROADCAST);
+        let arp = ArpRepr::parse(&ArpPacket::new_checked(frame.payload()).unwrap()).unwrap();
+        let ArpRepr::EthernetIpv4 { operation, source_protocol_addr, target_protocol_addr, .. } =
+            arp
+        else {
+            panic!("not an Ethernet and IPv4 ARP: {arp:?}")
+        };
+        assert_eq!(operation, ArpOperation::Request);
+        assert_eq!((source_protocol_addr, target_protocol_addr), (v4, v4));
+        let v6 = Ipv6Address::new(0xfd77, 0, 0, 0, 0, 0, 0, 0x50);
+        let len = announce_v6(A, v6, &mut out).unwrap();
+        let frame = EthernetFrame::new_checked(&out[..len]).unwrap();
+        assert_eq!(frame.dst_addr(), EthernetAddress([0x33, 0x33, 0, 0, 0, 1]));
+        let packet = Ipv6Packet::new_checked(frame.payload()).unwrap();
+        let header = Ipv6Repr::parse(&packet).unwrap();
+        assert_eq!((header.src_addr, header.hop_limit), (v6, 255));
+        let icmp = Icmpv6Packet::new_checked(packet.payload()).unwrap();
+        let checks = ChecksumCapabilities::default();
+        let advert = Icmpv6Repr::parse(&header.src_addr, &header.dst_addr, &icmp, &checks);
+        let Ok(Icmpv6Repr::Ndisc(NdiscRepr::NeighborAdvert { flags, target_addr, lladdr })) =
+            advert
+        else {
+            panic!("not a neighbor advertisement: {advert:?}")
+        };
+        assert_eq!((flags, target_addr), (NdiscNeighborFlags::OVERRIDE, v6));
+        assert_eq!(lladdr, Some(EthernetAddress(A).into()));
+        // Too short to write.
+        assert_eq!(announce_v4(A, v4, &mut out[..41]), None);
+        assert_eq!(announce_v6(A, v6, &mut out[..85]), None);
     }
 
     #[test]

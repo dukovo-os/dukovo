@@ -89,6 +89,8 @@ mod tests6;
 #[cfg(test)]
 mod tests_full;
 #[cfg(test)]
+mod tests_lan;
+#[cfg(test)]
 mod tests_multicast;
 #[cfg(test)]
 mod tests_neighbours;
@@ -205,6 +207,15 @@ pub struct Hooks {
     /// Whether to let `packet` in at `now_ns`: one from another machine
     /// that answers no datagram the interface sent.
     pub admit: fn(number: usize, packet: &filter::Inbound, now_ns: u64) -> bool,
+    /// Takes `frame`, which the interface's own stack sends, if it is for
+    /// an interface above it, a LAN port (ADR 0944), rather than for the
+    /// link: true if it did, and the link does not send it.
+    pub divert: fn(number: usize, frame: &[u8]) -> bool,
+    /// Copies the next frame an interface above it sent to the interface
+    /// itself, a LAN port's to the machine (ADR 0944), into `frame`: its
+    /// length, or `None` when none waits. The stack takes it as one its
+    /// link received, past the firewall, which it passes through.
+    pub inward: fn(number: usize, frame: &mut [u8]) -> Option<usize>,
 }
 
 /// Who hears the ICMP and ICMPv6 errors an interface receives about
@@ -255,6 +266,11 @@ impl Tap {
 
 /// The most addresses an interface has, as smoltcp keeps them.
 const ADDRESSES: usize = 16;
+
+/// The most static routes an interface has besides its two default ones:
+/// a network space's place's (ADR 0943), whose routes smoltcp keeps in a
+/// table of 32.
+pub const STATIC_ROUTES: usize = 16;
 
 /// What a poll needs to hear errors: who hears them, the addresses they
 /// must come to, and whether their checksums are checked.
@@ -497,6 +513,8 @@ enum Sending<'a, L: Link> {
         /// The datagrams sent lately, which this one joins, at `now`.
         flows: Option<(&'a RefCell<filter::Flows>, u64)>,
         tap: Option<&'a Tap>,
+        /// What may take the frame for an interface above the link.
+        hooks: Option<Hooks>,
     },
     InPlace {
         link: &'a mut Loopback,
@@ -548,7 +566,7 @@ fn counted_write<R>(
 impl<L: Link> phy::TxToken for Sending<'_, L> {
     fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
         match self {
-            Sending::Copied { link, buffer, counted, flows, tap } => {
+            Sending::Copied { link, buffer, counted, flows, tap, hooks } => {
                 // smoltcp asks for no more than the capabilities' largest
                 // frame, which is no longer than the buffer. Were it to ask
                 // for more, a frame cut short would be wrong: it is
@@ -557,7 +575,8 @@ impl<L: Link> phy::TxToken for Sending<'_, L> {
                 let fits = len <= room;
                 let frame = &mut buffer[..len.min(room)];
                 let result = f(frame);
-                if fits && link.send(frame) {
+                let diverted = fits && hooks.is_some_and(|hooks| (hooks.divert)(hooks.number, frame));
+                if diverted || (fits && link.send(frame)) {
                     counted.sent(len);
                     Tap::saw(tap, frame, link.medium(), true);
                     if let Some((flows, now)) = flows {
@@ -598,7 +617,13 @@ impl<L: Link> phy::Device for Phy<'_, L> {
             return Some((Received::InPlace(packet, counted, self.hearing, self.tap), answer));
         }
         let len = loop {
-            let len = self.link.receive(self.receive)?;
+            // What a LAN port sent the machine comes first: it is sorted
+            // already, and goes through the firewall alone.
+            let inward = self.hooks.and_then(|hooks| (hooks.inward)(hooks.number, self.receive));
+            let len = match inward {
+                Some(len) => len,
+                None => self.link.receive(self.receive)?,
+            };
             let len = len.min(self.receive.len());
             counted.received(len);
             let frame = &self.receive[..len];
@@ -607,9 +632,11 @@ impl<L: Link> phy::Device for Phy<'_, L> {
             let medium = self.link.medium();
             Tap::saw(self.tap, frame, medium, false);
             let Some(hooks) = self.hooks else { break len };
-            // A VLAN's or a bridge's, or one the firewall keeps out, goes
-            // no further. A tunnel's packets are for its stack alone.
-            if medium == Medium::Ethernet && (hooks.sift)(hooks.number, frame) {
+            // A VLAN's, a bridge's or a LAN port's, or one the firewall
+            // keeps out, goes no further. A tunnel's packets are for its
+            // stack alone.
+            if medium == Medium::Ethernet && inward.is_none() && (hooks.sift)(hooks.number, frame)
+            {
                 continue;
             }
             let Some(packet) = filter::inbound(frame, medium) else { break len };
@@ -628,9 +655,9 @@ impl<L: Link> phy::Device for Phy<'_, L> {
             hearing.hear(&self.receive[..len], self.link.medium(), counted);
         }
         let flows = self.flows.map(|flows| (flows, self.now));
-        let tap = self.tap;
+        let (tap, hooks) = (self.tap, self.hooks);
         let sending =
-            Sending::Copied { link: self.link, buffer: self.transmit, counted, flows, tap };
+            Sending::Copied { link: self.link, buffer: self.transmit, counted, flows, tap, hooks };
         Some((Received::Copied(&self.receive[..len]), sending))
     }
 
@@ -646,8 +673,9 @@ impl<L: Link> phy::Device for Phy<'_, L> {
         }
         if self.link.can_send() {
             let flows = self.flows.map(|flows| (flows, self.now));
-            let tap = self.tap;
-            Some(Sending::Copied { link: self.link, buffer: self.transmit, counted, flows, tap })
+            let (tap, hooks) = (self.tap, self.hooks);
+            let buffer = &mut *self.transmit;
+            Some(Sending::Copied { link: self.link, buffer, counted, flows, tap, hooks })
         } else {
             None
         }
@@ -784,6 +812,42 @@ impl<L: Link> Stack<L> {
             // The table has room for a default route once it is removed.
             let _ = routes.add_default_ipv4_route(gateway);
         }
+    }
+
+    /// Gives the interface `routes`, each a prefix and the router it goes
+    /// through, in place of the static routes it had, keeping its default
+    /// ones: as many as fit with them ([`STATIC_ROUTES`]), and none of a
+    /// prefix of 0 bits, which the default routes are. The longest prefix
+    /// that holds an address wins, and among routes of one length the
+    /// first in `routes`.
+    pub fn set_static_routes(&mut self, routes: &[(IpCidr, IpAddress)]) {
+        let mut kept = [None; STATIC_ROUTES];
+        let routes = routes.iter().filter(|(cidr, _)| cidr.prefix_len() > 0);
+        for (slot, &route) in kept.iter_mut().zip(routes) {
+            *slot = Some(route);
+        }
+        self.iface.routes_mut().update(|table| {
+            table.retain(|route| route.cidr.prefix_len() == 0);
+            // smoltcp takes the last of the longest prefixes that hold an
+            // address: the list is put in from its end.
+            for (cidr, via_router) in kept.into_iter().rev().flatten() {
+                let route = smoltcp::iface::Route {
+                    cidr,
+                    via_router,
+                    preferred_until: None,
+                    expires_at: None,
+                };
+                if table.push(route).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// Forgets every neighbor's MAC address, so that each is asked again:
+    /// one may have moved to another (ADR 0944).
+    pub fn forget_neighbors(&mut self) {
+        self.iface.flush_neighbor_cache();
     }
 
     /// The interface's IPv4 address, with its prefix, if it has one: the
@@ -1096,7 +1160,13 @@ impl<L: Link> Stack<L> {
         }
         if self.ipv6.enabled() && self.link.medium() == Medium::Ethernet {
             let (link, counted, tap) = (&mut self.link, &self.counted, self.tap.as_ref());
+            let hooks = self.hooks;
             self.ipv6.poll(now_ns, &mut |frame| {
+                if hooks.is_some_and(|hooks| (hooks.divert)(hooks.number, frame)) {
+                    counted.sent(frame.len());
+                    Tap::saw(tap, frame, Medium::Ethernet, true);
+                    return true;
+                }
                 // One the card has no room for is not lost: IPv6 sends it
                 // at its next poll, as smoltcp does what it could not
                 // send (ADR 0418).

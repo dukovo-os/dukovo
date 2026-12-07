@@ -24,7 +24,9 @@ radix-bpf = { path = "../lib/bpf" }
 # is, in the kernel patch's integer arithmetic, or Reno, which the
 # kernel setting `net.congestion` chooses (ADR 0476). IPv6 without smoltcp's
 # SLAAC, which makes only addresses from the MAC address: the stack makes
-# its own (ADR 0331), 16 addresses at most, the kernel patch's.
+# its own (ADR 0331), 16 addresses at most, the kernel patch's. Routes: a
+# network space's place's 16 static ones and the two default ones (ADR
+# 0943) in smoltcp's table of 32.
 # Multicast: an interface joins the groups its sockets join, telling the
 # routers with IGMP and MLD, 64 at most with the solicited-node groups of
 # its addresses (ADR 0336); ICMP sockets are programs' ping sockets too.
@@ -45,6 +47,7 @@ smoltcp = { version = "0.14.0", default-features = false, features = [
     "auto-icmp-echo-reply",
     "iface-max-addr-count-16",
     "iface-max-multicast-group-count-64",
+    "iface-max-route-count-32",
     "iface-neighbor-cache-count-64",
 ] }
 # smoltcp's buffers' storage, which a socket's buffers come back as (ADR
