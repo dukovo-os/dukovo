@@ -992,14 +992,15 @@ pub(crate) mod tests {
             let port = first.local_addr().unwrap().port();
             // The same port, again, is refused.
             assert!(listener(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).is_err());
-            // A machine with no IPv6 has nothing to try.
-            if let Ok(six) = listener(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))) {
-                let six_port = six.local_addr().unwrap().port();
-                // The IPv6 socket takes no IPv4 connection, which the
-                // IPv4 one does.
-                assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, six_port)).await.is_err());
-            }
             assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_ok());
+            // The IPv6 socket takes no IPv4 connection, so the IPv4
+            // address can have its port too. The socket says so itself: an
+            // IPv4 connection to its port could reach another test's IPv4
+            // socket, as each family numbers its ports apart. A machine
+            // with no IPv6 has nothing to try.
+            if let Ok(six) = listener(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))) {
+                assert!(SockRef::from(&six).only_v6().unwrap());
+            }
         });
     }
 

@@ -56,8 +56,8 @@
 //! `/dev/nvme0n1`, for their disk benchmarks, with `--disc` the
 //! optical drive at that device, for their disc benchmarks, and with
 //! `--sd` the SD card at that device, for their SD card benchmarks, each
-//! once it shows up (the AHCI controller's ports are probed after its
-//! module loads, and an SD card is set up after the SD host's driver
+//! once it shows up (the NVMe and AHCI controllers are probed after their
+//! modules load, and an SD card is set up after the SD host's driver
 //! loads). They time TCP and UDP over
 //! the loopback interface too, which process 1 brings up first, as a
 //! booting system does, and `git status` with the git given with
@@ -150,9 +150,10 @@ const SERVERS: [&str; 4] = ["nginx", "php", "valkey", "postgresql"];
 const DISK: &str = "/dev/vda";
 const NVME: &str = "/dev/nvme0n1";
 
-/// How long an optical drive given with `--disc`, or an SD card given
-/// with `--sd`, may take to show up: the AHCI module probes its ports in
-/// the background, and the SD host's driver sets a card up after it loads.
+/// How long the NVMe disk, an optical drive given with `--disc`, or an SD
+/// card given with `--sd`, may take to show up: the NVMe and AHCI modules
+/// probe their devices in the background, and the SD host's driver sets a
+/// card up after it loads.
 const DRIVE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The virtual machine's Btrfs disk, for the POSIX benchmarks' Btrfs
@@ -297,13 +298,13 @@ fn main() {
     }
     let posix = posix.or_else(|| (std::process::id() == 1).then(|| PathBuf::from(POSIX_BENCH)));
     if let Some(program) = posix {
-        let mut disks: Vec<(&str, &Path)> = if std::process::id() == 1 {
-            vec![("--disk", Path::new(DISK)), ("--nvme", Path::new(NVME))]
-        } else {
-            Vec::new()
-        };
+        let mut disks: Vec<(&str, &Path)> =
+            if std::process::id() == 1 { vec![("--disk", Path::new(DISK))] } else { Vec::new() };
+        // The NVMe driver, like the SD card's and the drive's, may be a
+        // module, whose disk appears a while after it loads.
+        let nvme = (std::process::id() == 1).then(|| PathBuf::from(NVME));
         let given = Instant::now();
-        for (flag, drive) in [("--sd", &sd), ("--disc", &disc)] {
+        for (flag, drive) in [("--nvme", &nvme), ("--sd", &sd), ("--disc", &disc)] {
             if let Some(drive) = drive {
                 while !drive.exists() && given.elapsed() < DRIVE_WAIT {
                     std::thread::sleep(std::time::Duration::from_millis(100));

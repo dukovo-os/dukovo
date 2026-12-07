@@ -1,0 +1,22 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+setup_cares.py chooses c-ares's event methods by what the select module of
+the Python that runs it has, which in a cross build is the build machine's:
+Linux's, with epoll, which c-ares's event thread takes first. Python on
+Radix waits with poll and leaves epoll out (ports/python/build.sh) until a
+boot test runs asyncio over it, and c-ares's event thread does the same.
+
+--- a/setup_cares.py
++++ b/setup_cares.py
+@@ -181,7 +181,9 @@
+                 self.compiler.define_macro('HAVE_SYS_EVENT_H', 1)
+                 self.compiler.define_macro('HAVE_SYS_TIME_H', 1)
+                 self.compiler.define_macro('HAVE_FCNTL_H', 1)
+-            if hasattr(select, 'epoll'):
++            # The build machine's select module is Linux's: on Radix, c-ares
++            # waits with poll, as Python there does.
++            if hasattr(select, 'epoll') and sys.platform != 'radix':
+                 sources += ['deps/c-ares/src/lib/event/ares_event_epoll.c']
+                 self.compiler.define_macro('HAVE_EPOLL', 1)
+                 self.compiler.define_macro('HAVE_SYS_EPOLL_H', 1)

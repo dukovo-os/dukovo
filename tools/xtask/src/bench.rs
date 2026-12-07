@@ -60,7 +60,7 @@ use crate::config::{Firmware, Media};
 use crate::process::{self, step};
 use crate::qemu::{self, DirectBoot, Machine, Serial};
 use crate::test::{self, Built, TestImage};
-use crate::{Args, Context, Ctx, Result, VERSION, baseline, kernel, pin, userspace};
+use crate::{Args, Context, Ctx, Result, VERSION, baseline, kernel, performance, pin, userspace};
 
 /// The kernel command line of the benchmark boot.
 const CMDLINE: &str = "qemu-exit selftest=bench";
@@ -109,7 +109,7 @@ pub(crate) const LINUX_CMDLINE: &str = "console=ttyS0 panic=-1 quiet";
 
 /// What both virtual machines get.
 pub(crate) const VM_MEMORY: &str = "1G";
-const VM_CPUS: u32 = 2;
+pub(crate) const VM_CPUS: u32 = 2;
 
 /// The most time Radix may take for an operation, as a share of what
 /// Linux takes in the same virtual machine, before `--gate` fails: parity
@@ -662,20 +662,40 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let instructions = args.flag("--instructions");
     let gate = args.flag("--gate");
     let defer_close = args.flag("--defer-close");
-    let runs = match args.value("--runs")? {
-        Some(value) => value.parse::<u32>().ok().filter(|&runs| runs > 0).ok_or_else(|| {
-            crate::Error::new(format!("--runs takes a number of runs, not `{value}`"))
-        })?,
-        None if instructions => 1,
-        None => RUNS,
-    };
+    let runs = args.value("--runs")?;
     let summary = args.value("--summary")?;
+    let public = args.value("--public")?;
     let given_kernel = args.value("--linux-kernel")?;
     let from = args.value("--from")?;
     let shell = args.flag("--shell");
     let scaling = args.flag("--scaling");
     let profile = args.profile(&ctx.config)?;
     args.finish()?;
+    let runs = match runs {
+        Some(value) => value.parse::<u32>().ok().filter(|&runs| runs > 0).ok_or_else(|| {
+            crate::Error::new(format!("--runs takes a number of runs, not `{value}`"))
+        })?,
+        None if instructions => 1,
+        None if public.is_some() => performance::PUBLIC_RUNS,
+        None => RUNS,
+    };
+    if public.is_some()
+        && (gate
+            || defer_close
+            || instructions
+            || shell
+            || scaling
+            || from.is_some()
+            || !linux
+            || given_kernel.is_some()
+            || std::env::var_os("OB_LINUX_KERNEL").is_some())
+    {
+        crate::bail!(
+            "--public measures for dukovo.org against the pinned Linux, keeping every run and \
+             measuring none again to win, so it takes only --runs and --summary, and no \
+             OB_LINUX_KERNEL (ADR 1001)"
+        );
+    }
     if defer_close && (!gate || instructions || shell || scaling || from.is_some()) {
         crate::bail!(
             "--defer-close hands a close timing gate on to another runner, so it takes --gate \
@@ -739,6 +759,11 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
              emulator, not the kernel. One run only."
         );
     }
+    if public.is_some() && !kvm {
+        crate::bail!(
+            "--public publishes timings, and without KVM QEMU's emulator is what they would time"
+        );
+    }
     let runs = if kvm { runs } else { 1 };
     let posix_linux = if linux { Some(posix_for_linux(ctx, &dir)?) } else { None };
     let git_linux = if linux { Some(git_for_linux(ctx)?) } else { None };
@@ -793,6 +818,9 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         linux_vm: Vec::new(),
         linux_host: Vec::new(),
     };
+    if let Some(path) = &public {
+        return publish(&timing, &mut numbers, runs, path, summary.as_deref());
+    }
     for run in 1..=runs {
         let of = if runs > 1 { format!(", run {run} of {runs}") } else { String::new() };
         let boots: &[Boot] = if run == 1 { &Boot::FIRST_RUN } else { &Boot::EVERY_RUN };
@@ -822,17 +850,7 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         numbers.linux_host.extend(crate::bench_containers::host_numbers(ctx, &dir)?);
     }
 
-    let report = report(ctx, &numbers, kvm);
-    let markdown = dir.join("report.md");
-    let json = dir.join("results.json");
-    std::fs::write(&markdown, &report).context(|| format!("writing {}", markdown.display()))?;
-    std::fs::write(&json, results_json(ctx, &numbers, kvm))
-        .context(|| format!("writing {}", json.display()))?;
-    if let Some(path) = summary {
-        append(&path, &report)?;
-    }
-    eprintln!("\n{report}");
-    step(&format!("Benchmark report in {} and {}", ctx.display(&markdown), ctx.display(&json)));
+    write_reports(ctx, &dir, &numbers, kvm, summary.as_deref())?;
     if gate {
         if defer_close && hand_on_close(ctx, &numbers, &close_list)? {
             return Ok(());
@@ -843,6 +861,85 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
              or faster, at every operation",
         );
     }
+    Ok(())
+}
+
+/// Writes the report of `numbers` to `out/bench/report.md` and
+/// `results.json`, appends it to `summary` when given, and shows it.
+fn write_reports(
+    ctx: &Ctx,
+    dir: &Path,
+    numbers: &Numbers,
+    kvm: bool,
+    summary: Option<&str>,
+) -> Result<()> {
+    let report = report(ctx, numbers, kvm);
+    let markdown = dir.join("report.md");
+    let json = dir.join("results.json");
+    std::fs::write(&markdown, &report).context(|| format!("writing {}", markdown.display()))?;
+    std::fs::write(&json, results_json(ctx, numbers, kvm))
+        .context(|| format!("writing {}", json.display()))?;
+    if let Some(path) = summary {
+        append(path, &report)?;
+    }
+    eprintln!("\n{report}");
+    step(&format!("Benchmark report in {} and {}", ctx.display(&markdown), ctx.display(&json)));
+    Ok(())
+}
+
+/// `--public PATH`: measures until `runs` runs are kept, each booting
+/// every machine but the containers' (whose rows compare with the
+/// runner's own Linux, not the virtual machine's). A run whose two sides
+/// ran at different clocks is not kept, and another is measured in its
+/// place, up to twice `runs` in all; no run is measured again for any
+/// other reason. Then it writes the result file to `path` and the usual
+/// report, both from the kept runs alone (ADR 1001).
+fn publish(
+    timing: &Timing,
+    numbers: &mut Numbers,
+    runs: u32,
+    path: &str,
+    summary: Option<&str>,
+) -> Result<()> {
+    let most = runs.saturating_mul(2);
+    let mut kept = Vec::new();
+    let mut discarded: Vec<performance::Discarded> = Vec::new();
+    let mut measured = 0;
+    while kept.len() < runs as usize {
+        if measured == most {
+            let last = discarded.last().map_or("", |run| run.reason.as_str());
+            crate::bail!(
+                "only {} of {most} runs had both sides at one clock, and {runs} are needed: the \
+                 host would not hold its clock still (last: {last})",
+                kept.len()
+            );
+        }
+        measured += 1;
+        let of = format!(", run {measured}, {} of {runs} kept so far", kept.len());
+        let run = timing.run(numbers, &Boot::EVERY_RUN, &of)?;
+        match performance::clock_mismatch(&run) {
+            Some(reason) => {
+                eprintln!("    Run {measured} is not kept: {reason}.");
+                discarded.push(performance::Discarded { run: measured, reason });
+            }
+            None => kept.push(run),
+        }
+    }
+    // The report shows the kept runs alone, each side's fastest of them.
+    numbers.radix.clear();
+    numbers.linux_vm.clear();
+    for run in &kept {
+        keep_best(&mut numbers.radix, run.radix.clone());
+        keep_best(&mut numbers.linux_vm, run.linux.clone());
+    }
+    numbers.runs = runs;
+    let result = performance::vm_result(timing.ctx, &kept, &discarded)?;
+    std::fs::write(path, result).context(|| format!("writing {path}"))?;
+    write_reports(timing.ctx, timing.dir, numbers, timing.kvm, summary)?;
+    step(&format!(
+        "Result file for dukovo.org in {path}: {runs} runs kept, {} not kept for their clocks",
+        discarded.len()
+    ));
     Ok(())
 }
 
@@ -919,10 +1016,12 @@ impl Timing<'_> {
     /// side. A row's Linux number counts only from a run that booted the
     /// row's machine on Radix's side too, so both sides of a row have had
     /// as many runs (ADR 0926).
-    fn run(&self, numbers: &mut Numbers, boots: &[Boot], of: &str) -> Result<()> {
+    fn run(&self, numbers: &mut Numbers, boots: &[Boot], of: &str) -> Result<performance::Run> {
         let mut counts = Vec::new();
+        let mut whole = performance::Run { radix: Vec::new(), linux: Vec::new() };
         for &boot in boots {
             let measured = self.radix(boot, &mut counts, of)?;
+            whole.radix.extend(measured.iter().cloned());
             numbers.keep_radix(boot, measured);
         }
         if let Some((kernel, initrd)) = self.vm {
@@ -934,6 +1033,7 @@ impl Timing<'_> {
             let (mut linux, linux_counts) =
                 linux_vm_numbers(self.ctx, self.dir, kernel, initrd, self.btrfs)?;
             linux.retain(|measured| numbers.measured_in(&measured.name, boots));
+            whole.linux.extend(linux.iter().cloned());
             keep_best(&mut numbers.linux_vm, linux);
             counts.extend(linux_counts);
         }
@@ -941,7 +1041,7 @@ impl Timing<'_> {
             numbers.counts = counts;
         }
         numbers.runs += 1;
-        Ok(())
+        Ok(whole)
     }
 
     /// Boots `boot` and returns what it measured, adding the kernel's
@@ -1183,6 +1283,14 @@ impl Numbers {
             .and_then(|row| self.machine_of(row.radix))
             .is_none_or(|boot| boots.contains(&boot))
     }
+}
+
+/// Each row that Linux in the virtual machine measures too, as the names of
+/// its operation on Radix's side and on Linux's: what a public result file
+/// holds (ADR 1001), and what `docs/performance/rows.toml` must account
+/// for, row by row.
+pub(crate) fn vm_pairs() -> impl Iterator<Item = (&'static str, &'static str)> {
+    ROWS.iter().filter(|row| !row.host).filter_map(|row| Some((row.radix, row.linux?.0)))
 }
 
 /// Radix's time for a row as a share of Linux's in the virtual machine, or
@@ -1560,9 +1668,10 @@ pub(crate) fn linux_init(
 
 /// The modules Linux needs for the benchmarks' disks and disc, where the
 /// kernel has them as modules rather than built in: Btrfs's, to mount the
-/// Btrfs disk, the SD host's and the MMC block driver's, to read the SD
-/// card, and AHCI's and the SCSI CD driver's, to read the DVD drive.
-const LINUX_MODULES: [&str; 5] = ["btrfs", "sdhci-pci", "mmc_block", "ahci", "sr_mod"];
+/// Btrfs disk, NVMe's, for the NVMe disk, the SD host's and the MMC block
+/// driver's, to read the SD card, and AHCI's and the SCSI CD driver's, to
+/// read the DVD drive.
+const LINUX_MODULES: [&str; 6] = ["btrfs", "nvme", "sdhci-pci", "mmc_block", "ahci", "sr_mod"];
 
 /// The modules the Linux kernel `kernel` loads for `names` (for the
 /// benchmarks, [`LINUX_MODULES`]), in the order they load: each it does
@@ -2890,17 +2999,25 @@ mod tests {
         let mut image = vec![0u8; 0x1000];
         image[0x202..0x206].copy_from_slice(b"HdrS");
         image[0x20e..0x210].copy_from_slice(&0x0400u16.to_le_bytes());
-        image[0x600..0x612].copy_from_slice(b"7.0.0-1017-azure \0");
+        image[0x600..0x612].copy_from_slice(b"7.0.0-48-generic \0");
         let kernel = dir.join("vmlinuz");
         std::fs::write(&kernel, &image).unwrap();
         // The SCSI CD driver is built in, as in Ubuntu's kernels; Btrfs,
-        // the SD host's, the MMC block driver and AHCI are modules, which
-        // each need what loads first.
+        // NVMe, the SD host's, the MMC block driver and AHCI are modules,
+        // which each need what loads first. NVMe's lines are Ubuntu 26.04's.
         std::fs::write(dir.join("modules.builtin"), "kernel/drivers/scsi/sr_mod.ko\n").unwrap();
         std::fs::write(
             dir.join("modules.dep"),
             "kernel/crypto/xor.ko.zst:\n\
              kernel/fs/btrfs/btrfs.ko.zst: kernel/crypto/xor.ko.zst\n\
+             kernel/crypto/hkdf.ko.zst:\n\
+             kernel/drivers/nvme/common/nvme-auth.ko.zst: kernel/crypto/hkdf.ko.zst\n\
+             kernel/drivers/nvme/common/nvme-keyring.ko.zst:\n\
+             kernel/drivers/nvme/host/nvme-core.ko.zst: kernel/drivers/nvme/common/nvme-keyring.ko.zst \
+             kernel/drivers/nvme/common/nvme-auth.ko.zst kernel/crypto/hkdf.ko.zst\n\
+             kernel/drivers/nvme/host/nvme.ko.zst: kernel/drivers/nvme/host/nvme-core.ko.zst \
+             kernel/drivers/nvme/common/nvme-keyring.ko.zst kernel/drivers/nvme/common/nvme-auth.ko.zst \
+             kernel/crypto/hkdf.ko.zst\n\
              kernel/drivers/mmc/host/sdhci.ko.zst:\n\
              kernel/drivers/mmc/host/sdhci-pci.ko.zst: kernel/drivers/mmc/host/sdhci.ko.zst\n\
              kernel/drivers/misc/rpmb-core.ko.zst:\n\
@@ -2914,7 +3031,8 @@ mod tests {
         let all_built_in = {
             std::fs::write(
                 dir.join("modules.builtin"),
-                "kernel/fs/btrfs/btrfs.ko\nkernel/drivers/mmc/host/sdhci-pci.ko\n\
+                "kernel/fs/btrfs/btrfs.ko\nkernel/drivers/nvme/host/nvme.ko\n\
+                 kernel/drivers/mmc/host/sdhci-pci.ko\n\
                  kernel/drivers/mmc/core/mmc_block.ko\nkernel/drivers/ata/ahci.ko\n\
                  kernel/drivers/scsi/sr_mod.ko\n",
             )
@@ -2932,6 +3050,11 @@ mod tests {
             [
                 "kernel/crypto/xor.ko.zst",
                 "kernel/fs/btrfs/btrfs.ko.zst",
+                "kernel/drivers/nvme/common/nvme-keyring.ko.zst",
+                "kernel/crypto/hkdf.ko.zst",
+                "kernel/drivers/nvme/common/nvme-auth.ko.zst",
+                "kernel/drivers/nvme/host/nvme-core.ko.zst",
+                "kernel/drivers/nvme/host/nvme.ko.zst",
                 "kernel/drivers/mmc/host/sdhci.ko.zst",
                 "kernel/drivers/mmc/host/sdhci-pci.ko.zst",
                 "kernel/drivers/misc/rpmb-core.ko.zst",
