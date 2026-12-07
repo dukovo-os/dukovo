@@ -192,6 +192,11 @@ fn samples(runs: &[Run], name: &str, side: fn(&Run) -> &[Measurement]) -> Vec<f6
 /// machines: the kept `runs`, the `discarded` ones, and every row that
 /// both sides measured in at least one kept run.
 pub(crate) fn vm_result(ctx: &Ctx, runs: &[Run], discarded: &[Discarded]) -> Result<String> {
+    let Some(cpu) = bench::host_cpu_model() else {
+        crate::bail!(
+            "/proc/cpuinfo names no CPU model, and a public result names the CPU it ran on"
+        );
+    };
     let rows = bench::vm_pairs()
         .map(|(name, linux_name)| Row {
             name,
@@ -207,7 +212,7 @@ pub(crate) fn vm_result(ctx: &Ctx, runs: &[Run], discarded: &[Discarded]) -> Res
         machine: Machine {
             label: "Cloud virtual machine",
             class: "vm",
-            cpu: bench::host_cpu(),
+            cpu: maker_name(&cpu),
             cpus: bench::VM_CPUS,
             memory: "1 GiB",
         },
@@ -250,6 +255,24 @@ fn ci_run_from(var: impl Fn(&str) -> Option<String>) -> Option<String> {
         var("GITHUB_REPOSITORY")?,
         var("GITHUB_RUN_ID")?
     ))
+}
+
+/// A CPU's model as its maker names it, from the name `/proc/cpuinfo`
+/// gives: without the trademark marks, the word "CPU", the clock Intel's
+/// older names end with, or what AMD's add after the model (graphics,
+/// cores). "Intel(R) Core(TM) i5-6500 CPU @ 3.20GHz" is "Intel Core
+/// i5-6500", the way the lab's machines are named.
+fn maker_name(model: &str) -> String {
+    let unmarked = ["(R)", "(r)", "(TM)", "(tm)"]
+        .iter()
+        .fold(model.to_string(), |name, mark| name.replace(mark, ""));
+    let before_clock = unmarked.split(" @ ").next().unwrap_or_default();
+    let words: Vec<&str> = before_clock.split_whitespace().filter(|word| *word != "CPU").collect();
+    let end = words
+        .iter()
+        .position(|word| matches!(*word, "with" | "w/" | "Processor") || word.ends_with("-Core"))
+        .unwrap_or(words.len());
+    if end == 0 { model.trim().to_string() } else { words[..end].join(" ") }
 }
 
 /// Today's date in UTC, as YYYY-MM-DD.
@@ -323,6 +346,23 @@ mod tests {
         runs.push(Run { radix: vec![measured(CYCLE_ROW, 0.4)], linux: vec![] });
         assert_eq!(samples(&runs, "posix_fork_wait", radix), [30.0, 10.0]);
         assert_eq!(samples(&runs, "posix_fork_wait", linux), [40.0, 20.0]);
+    }
+
+    #[test]
+    fn a_cpu_is_named_as_its_maker_names_it() {
+        let cases = [
+            ("Intel(R) Core(TM) i5-6500 CPU @ 3.20GHz", "Intel Core i5-6500"),
+            ("Intel(R) Xeon(R) 6975P-C", "Intel Xeon 6975P-C"),
+            ("Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz", "Intel Xeon E5-2680 v4"),
+            ("13th Gen Intel(R) Core(TM) i9-13900K", "13th Gen Intel Core i9-13900K"),
+            ("AMD EPYC 7763 64-Core Processor", "AMD EPYC 7763"),
+            ("AMD Ryzen 5 PRO 5650GE with Radeon Graphics", "AMD Ryzen 5 PRO 5650GE"),
+            ("AMD Ryzen 7 7840U w/ Radeon  780M Graphics", "AMD Ryzen 7 7840U"),
+            ("Processor", "Processor"),
+        ];
+        for (model, name) in cases {
+            assert_eq!(maker_name(model), name, "{model}");
+        }
     }
 
     #[test]

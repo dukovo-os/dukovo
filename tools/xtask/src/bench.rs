@@ -2306,14 +2306,15 @@ pub(crate) fn commit(ctx: &Ctx) -> String {
 
 /// The host CPU's name, from /proc/cpuinfo.
 pub(crate) fn host_cpu() -> String {
-    std::fs::read_to_string("/proc/cpuinfo")
-        .ok()
-        .and_then(|info| {
-            info.lines()
-                .find_map(|line| line.strip_prefix("model name")?.split_once(':'))
-                .map(|(_, name)| name.trim().to_string())
-        })
-        .unwrap_or_else(|| "an unknown CPU".into())
+    host_cpu_model().unwrap_or_else(|| "an unknown CPU".into())
+}
+
+/// The host CPU's model as /proc/cpuinfo names it, when it does.
+pub(crate) fn host_cpu_model() -> Option<String> {
+    let info = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    info.lines()
+        .find_map(|line| line.strip_prefix("model name")?.split_once(':'))
+        .map(|(_, name)| name.trim().to_string())
 }
 
 fn host_kernel() -> String {
