@@ -1175,10 +1175,12 @@ static void postgresql_rows(void) {
 	traced_pgbench_pass("server_postgresql_tpcb", argv, 0, PGBENCH_TPCB_PER_CLIENT);
 }
 
-// A chain of additions, each waiting for the one before, so one clock
-// cycle each on any x86-64 processor: the time of one is the processor's
-// clock cycle, which says how fast each system runs it. As bench.c's row
-// of the same name, the chain first runs for 250 ms, so that a processor
+// A chain of additions of a register, each waiting for the one before, so
+// one clock cycle each on any x86-64 processor: the time of one is the
+// processor's clock cycle, which says how fast each system runs it. A
+// constant would not do on Intel's cores from Golden Cove on, which fold
+// a chain of them as they rename it (ADR 1002). As bench.c's row of the
+// same name, the chain first runs for 250 ms, so that a processor
 // that lets its clock fall when idle has climbed back to the clock the
 // rows run at; the lab compares the two systems' clocks from it before
 // it compares any row (ADR 0557).
@@ -1196,18 +1198,18 @@ static void postgresql_rows(void) {
 
 static void cpu_cycle(uint64_t rounds) {
 #ifdef __x86_64__
-	uint64_t x = 0, warmed = 0;
+	uint64_t x = 0, warmed = 0, one = 1;
 	uint64_t warm_until = now_ns() + 250 * 1000000ull;
 	while(now_ns() < warm_until) {
 		for(int i = 0; i < 100000; i++)
-			__asm__ volatile(".rept 100\n\taddq $1, %0\n\t.endr" : "+r"(x));
+			__asm__ volatile(".rept 100\n\taddq %1, %0\n\t.endr" : "+r"(x) : "r"(one));
 		warmed += 100000;
 	}
 	uint64_t per_slice = rounds / CLOCK_SLICES, fastest = UINT64_MAX;
 	for(int slice = 0; slice < CLOCK_SLICES; slice++) {
 		uint64_t started = now_ns();
 		for(uint64_t i = 0; i < per_slice; i++)
-			__asm__ volatile(".rept 100\n\taddq $1, %0\n\t.endr" : "+r"(x));
+			__asm__ volatile(".rept 100\n\taddq %1, %0\n\t.endr" : "+r"(x) : "r"(one));
 		uint64_t took = now_ns() - started;
 		if(took < fastest)
 			fastest = took;
