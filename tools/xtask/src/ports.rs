@@ -3969,6 +3969,9 @@ mod tests {
         }
         std::fs::create_dir_all(toolchain.cmake()).unwrap();
         std::fs::create_dir_all(root.join("out/sysroot/system/include/radix")).unwrap();
+        // The line's build requirements, which an application's stamp holds.
+        std::fs::create_dir_all(root.join("wheels")).unwrap();
+        std::fs::write(root.join("wheels/build-requirements-3.12.txt"), "pip==1\n").unwrap();
         let recipe = |name: &str, depends: &str, extra: &str| -> (Recipe, PathBuf) {
             let text = format!(
                 "name = \"{name}\"\nversion = \"1\"\nsummary = \"{name}\"\nlicense = \"MIT\"\n\

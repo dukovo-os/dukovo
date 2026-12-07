@@ -1619,6 +1619,7 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
             download: download.url.clone(),
             sha256: Some(download.sha256.clone()),
             notices: download_notices(ctx, download)?,
+            purl: None,
             comment: format!(
                 "A file downloaded and built into {} {} by ports/{} of Dukovo.",
                 recipe.name, recipe.version, recipe.name

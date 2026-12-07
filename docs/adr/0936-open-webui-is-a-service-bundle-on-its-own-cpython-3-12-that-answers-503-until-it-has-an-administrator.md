@@ -113,6 +113,19 @@ Ollama should do.
 - **The data folder holds** the database (SQLite), uploads, cache, the
   secret key and the writable copy of the static files, and the
   bundle's `[bundle.data]` has backups keep settings and data.
+- **It is built after the wheels.** A port with `[python]` is built on
+  the wheels, which are built on the other ports, so it comes after both.
+  `ob ports --no-python-apps` and `ob ports stamps --no-python-apps`
+  leave out such ports and those that need them; CI's Ports job builds
+  and names its cache that way, as the wheels would take it past its 120
+  minutes, and every command that builds the ports on its way leaves them
+  out. `ob ports` builds them, and without the wheels fails saying to run
+  `ob wheels` first. CI's wheels job builds them after the wheels and
+  keeps each one's stamp, install list, folder and bundle in its cache,
+  whose key also names the port and the code that installs and packs it;
+  the boot job restores that cache, and the `open-webui` test runs only
+  for the paths that run the wheels job. `ob catalog sign` builds the
+  other ports, then the wheels, then these.
 - **The boot test `open-webui`** installs both bundles on a root grown to
   3 GiB, enables the services, and checks the 503 (the sign-in's too),
   the administrator made from standard input, a sign-in through
@@ -125,8 +138,9 @@ Ollama should do.
 
 - Open WebUI is installable beside Ollama in two commands and one
   password, and a fresh install reaches nothing but Ollama on 127.0.0.1.
-- The bundle is large: 600 MiB or so installed (a .dkv file of 226 MB), most of it the page with
-  Pyodide's packages and the Python packages.
+- The bundle is large: about 600 MiB installed, from a .dkv file of
+  226 MB, most of it the page with Pyodide's packages and the Python
+  packages.
 - The first start's time on Radix is a number only a run shows; the
   service's 120 seconds are a guess, and the test allows 300.
 - Updating Open WebUI means a new lock (ADR 0934, `update-lock.sh` for the

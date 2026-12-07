@@ -51,6 +51,7 @@ use crate::process::{self, step};
 use crate::wheels::{self, Entry, check};
 use crate::{Context, Ctx, Error, Result, bail};
 use lock::Requirement;
+pub use lock::normalize;
 
 /// The scripts that evaluate the markers, which a port's stamp holds with
 /// the code that reads the lock and installs it.
