@@ -22,6 +22,12 @@
 //! a program touches them, and a fault on one while the kernel copies to
 //! or from user memory runs the user page handler, which may make the
 //! page, before the copy gives up.
+//!
+//! A walk of a space's pages takes what it calls for each page as a
+//! generic closure, never a `dyn` one, so that the call is direct: on a
+//! CPU without enhanced IBRS every indirect call goes through a retpoline,
+//! and one for each page cost a `fork` and its exit some 670 of them
+//! (ADR 1010).
 
 use core::fmt;
 
@@ -314,7 +320,7 @@ pub trait UserMode: crate::Threads {
         start: u64,
         end: u64,
         write: bool,
-        each: &mut dyn FnMut(u64) -> bool,
+        each: &mut impl FnMut(u64) -> bool,
     );
 
     /// Points the page at `virt` at the frame at `phys` with `access`
@@ -363,8 +369,8 @@ pub trait UserMode: crate::Threads {
         space: &Self::Space,
         start: u64,
         end: u64,
-        decide: &mut dyn FnMut(u64, u64, Option<UserAccess>) -> PageEdit,
-        released: &mut dyn FnMut(u64),
+        decide: &mut impl FnMut(u64, u64, Option<UserAccess>) -> PageEdit,
+        released: &mut impl FnMut(u64),
     );
 
     /// Like [`UserMode::edit_pages`] over `from`, and gives `to` an entry
@@ -378,11 +384,7 @@ pub trait UserMode: crate::Threads {
         to: &Self::Space,
         start: u64,
         end: u64,
-        decide: &mut dyn FnMut(
-            u64,
-            u64,
-            Option<UserAccess>,
-        ) -> (PageEdit, Option<Option<UserAccess>>),
+        decide: &mut impl FnMut(u64, u64, Option<UserAccess>) -> (PageEdit, Option<Option<UserAccess>>),
     ) -> Result<(), u64>;
 
     /// Moves the entries of the `pages` pages from `from` to the same
@@ -406,7 +408,7 @@ pub trait UserMode: crate::Threads {
         start: u64,
         end: u64,
         forget: bool,
-        each: &mut dyn FnMut(u64, Scanned) -> bool,
+        each: &mut impl FnMut(u64, Scanned) -> bool,
     );
 
     /// Swaps the page at `virt` out to swap slot `slot` (below 2^40): if it
@@ -438,7 +440,7 @@ pub trait UserMode: crate::Threads {
 
     /// Takes every swapped-out page from `start` to `end` out of `space`,
     /// giving `each` its slot; `each` must not sleep.
-    fn clear_swapped(space: &Self::Space, start: u64, end: u64, each: &mut dyn FnMut(u64));
+    fn clear_swapped(space: &Self::Space, start: u64, end: u64, each: &mut impl FnMut(u64));
 
     /// Frees the page tables of `space` that map nothing: all of them
     /// once every page is cleared. Their memory goes back from the CPU

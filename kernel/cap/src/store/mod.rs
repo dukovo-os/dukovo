@@ -743,11 +743,12 @@ impl<A: Allocator + Clone, K: Located> Capabilities<A, K> {
     /// goes too and `released` hears of it. One with no relatives goes
     /// with only its space's lock, held only to take it out of its slot
     /// (ADR 0405): its object's count is given back, and `released` runs,
-    /// once the lock has gone.
+    /// once the lock has gone. That path calls `released` directly, not
+    /// through a `dyn`, as every close of a handle takes it (ADR 1010).
     pub fn delete(
         &self,
         at: SlotRef,
-        released: &mut dyn FnMut(Released, Option<K>),
+        released: &mut impl FnMut(Released, Option<K>),
     ) -> Result<(), CapError> {
         match self.in_space(at.space, |view| view.take_out(at))?? {
             Fast::Done(Some(id)) => self.objects.release(id, &mut Indexes::Cpu, released),

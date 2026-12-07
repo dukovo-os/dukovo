@@ -167,6 +167,14 @@ go (`FileSystem::light_drops`: tmpfs, the boot archive and the generated
 trees) is dropped at once instead (`fs::release`). Only its node can go
 with it: no mount is unmounted while a handle holds a place on it.
 
+Opening a tmpfs file by name calls through a table once, for the
+directory's `lookup_kind`, which gives the entry with its kind: the
+walk hands the kind on to the permission check and the open, and the
+mount keeps what its filesystem says once (`light_drops`,
+`quiet_opens`), so that the open and the close ask nothing more of it.
+On a processor whose indirect calls go through a retpoline, each such
+call costs some 13 to 22 ns (ADR 1010).
+
 ## The page cache
 
 A file's data lives in its `FileCache`: its size, and the pages of it in

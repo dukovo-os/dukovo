@@ -529,15 +529,18 @@ impl Node for FuseNode {
     /// Opens the program's file to read or to write as the open asks, if
     /// the node has none open so yet: the program refuses it now, as
     /// Linux's FUSE sends `OPEN` with open(2), not at the first read or
-    /// write.
-    fn opening(&self, asked: u16) -> Result<()> {
+    /// write. A directory is listed through the node, and opens nothing.
+    fn open(&self, asked: u16) -> Result<Option<NodeRef>> {
+        if self.kind != Kind::File {
+            return Ok(None);
+        }
         if asked & want::READ != 0 {
             self.file(false)?;
         }
         if asked & want::WRITE != 0 {
             self.file(true)?;
         }
-        Ok(())
+        Ok(None)
     }
 
     fn stat(&self) -> Stat {

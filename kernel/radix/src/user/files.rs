@@ -944,8 +944,7 @@ pub(super) fn directory_call(
                 truncate: a.flags.contains(OpenFlags::TRUNCATE),
                 directory: a.flags.contains(OpenFlags::DIRECTORY),
                 no_follow: a.flags.contains(OpenFlags::NO_FOLLOW),
-                want: if asked.contains(Rights::READ) { want::READ } else { 0 }
-                    | if asked.contains(Rights::WRITE) { want::WRITE } else { 0 },
+                want: want_of(asked),
             };
             let mut who = who(&me, found.cap.rights(), dir)?;
             if flags.create.is_some() {
@@ -957,9 +956,8 @@ pub(super) fn directory_call(
             } else {
                 None
             };
-            let (mut at, mut writer) =
+            let (mut at, kind, mut writer) =
                 vfs()?.open_file(&who, &dir.at, path.as_str()?, flags).map_err(fs::status)?;
-            let kind = at.node.kind();
             let description = Description {
                 append: a.flags.contains(OpenFlags::APPEND),
                 non_blocking: a.flags.contains(OpenFlags::NON_BLOCKING),
@@ -4552,9 +4550,16 @@ fn stands_for(
         Kind::Socket => Err(no_device()),
         _ => {
             let device = fs::devfs::by_number(kind, at.node.stat().device).ok_or_else(no_device)?;
-            Ok(Some(device.open().map_err(fs::status)?.unwrap_or(device)))
+            Ok(Some(device.open(want_of(rights)).map_err(fs::status)?.unwrap_or(device)))
         }
     }
+}
+
+/// The read and write bits of [`want`] that `rights` give an open.
+fn want_of(rights: Rights) -> u16 {
+    let read = if rights.contains(Rights::READ) { want::READ } else { 0 };
+    let write = if rights.contains(Rights::WRITE) { want::WRITE } else { 0 };
+    read | write
 }
 
 /// A filesystem error as a status, with what a filesystem does not do

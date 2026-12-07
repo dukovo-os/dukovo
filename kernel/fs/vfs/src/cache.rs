@@ -413,7 +413,13 @@ impl FileCache {
     /// bytes written. A fault partway through keeps what was written. The
     /// pages of a file on a disk that it leaves dirty, clean before, are
     /// told of once it is done ([`crate::set_dirtied`]).
-    pub fn write(&self, offset: u64, data: &dyn In, backing: &dyn Backing) -> Result<usize> {
+    ///
+    /// It is made for each filesystem's backing, unlike the cache's other
+    /// calls: a small write asks the backing its largest size and whether
+    /// it is on a disk, which are then direct calls, and constants for
+    /// tmpfs, rather than calls through a table, which cost a retpoline
+    /// each on a CPU that needs them (ADR 1010).
+    pub fn write<B: Backing>(&self, offset: u64, data: &dyn In, backing: &B) -> Result<usize> {
         let mut dirtied = 0;
         let written = self.write_counting(offset, data, backing, &mut dirtied);
         if backing.persistent() {
@@ -424,18 +430,19 @@ impl FileCache {
 
     /// [`FileCache::write`], counting in `dirtied` the pages it leaves
     /// dirty that were clean.
-    fn write_counting(
+    fn write_counting<B: Backing>(
         &self,
         offset: u64,
         data: &dyn In,
-        backing: &dyn Backing,
+        backing: &B,
         dirtied: &mut u64,
     ) -> Result<usize> {
         let _writing = self.writing.lock();
         let mut offset = offset;
+        let len = data.len();
         let mut done = 0;
         loop {
-            let (wrote, copied) = self.write_from(&mut offset, data, done, backing, dirtied);
+            let (wrote, copied) = self.write_from(&mut offset, data, len, done, backing, dirtied);
             done += wrote;
             let made = match copied {
                 Ok(Copied::All(total)) => return Ok(total),
@@ -448,24 +455,25 @@ impl FileCache {
         }
     }
 
-    /// [`FileCache::write`] under the lock, of `data` from `from` bytes on;
-    /// returns the bytes it wrote, with how far it got or what failed, and
-    /// counts in `dirtied` the pages it made dirty. `offset` is where
-    /// `data` starts in the file, [`APPEND`] until the first call makes it
-    /// the end.
-    fn write_from(
+    /// [`FileCache::write`] under the lock, of `data`, which is `len`
+    /// bytes long, from `from` bytes on; returns the bytes it wrote, with
+    /// how far it got or what failed, and counts in `dirtied` the pages it
+    /// made dirty. `offset` is where `data` starts in the file, [`APPEND`]
+    /// until the first call makes it the end.
+    fn write_from<B: Backing>(
         &self,
         offset: &mut u64,
         data: &dyn In,
+        len: usize,
         from: usize,
-        backing: &dyn Backing,
+        backing: &B,
         dirtied: &mut u64,
     ) -> (usize, Result<Copied>) {
         let mut state = self.state.lock();
         if *offset == APPEND {
             *offset = state.size;
         }
-        if data.len() == from {
+        if len == from {
             return (0, Ok(Copied::All(from)));
         }
         // As on Linux, a write that would pass the largest size the
@@ -476,7 +484,7 @@ impl FileCache {
             Some(start) if start < max => start,
             _ => return (0, Err(Error::TooBig)),
         };
-        let len = (data.len() - from).min(usize::try_from(max - start).unwrap_or(usize::MAX));
+        let len = (len - from).min(usize::try_from(max - start).unwrap_or(usize::MAX));
         let end = start + len as u64;
         if end > state.size {
             if let Err(err) = backing.reserve(end) {

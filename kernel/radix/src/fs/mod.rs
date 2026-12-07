@@ -766,7 +766,7 @@ pub fn release(file: FileRef) {
     // Its close is told to the watches of its file, which takes locks
     // and memory: later too.
     let tells = file.flags.load(Ordering::Relaxed) & OPEN_TOLD != 0 && notify::watched();
-    if file.at.mount.fs.light_drops() && file.tty_handle().is_none() && !tells {
+    if file.at.mount.light_drops() && file.tty_handle().is_none() && !tells {
         drop(file);
     } else {
         defer_drop(file);

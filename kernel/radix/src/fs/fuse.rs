@@ -98,7 +98,7 @@ impl Node for Fuse {
         Access { owner: 0, group: 0, mode: 0o666 }
     }
 
-    fn open(&self) -> radix_vfs::Result<Option<NodeRef>> {
+    fn open(&self, _want: u16) -> radix_vfs::Result<Option<NodeRef>> {
         let channel: NodeRef =
             radix_vfs::mem::arc(Channel { id: next_id(), conn: Connection::new()? })?;
         Ok(Some(channel))

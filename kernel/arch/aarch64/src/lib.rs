@@ -502,9 +502,9 @@ impl UserMode for Arch {
         0
     }
 
-    fn frames(_: &Space, _: u64, _: u64, _: bool, _: &mut dyn FnMut(u64) -> bool) {}
+    fn frames(_: &Space, _: u64, _: u64, _: bool, _: &mut impl FnMut(u64) -> bool) {}
 
-    fn scan(_: &Space, _: u64, _: u64, _: bool, _: &mut dyn FnMut(u64, Scanned) -> bool) {}
+    fn scan(_: &Space, _: u64, _: u64, _: bool, _: &mut impl FnMut(u64, Scanned) -> bool) {}
 
     fn swap_out(_: &Space, _: u64, _: u64, _: u64) -> bool {
         false
@@ -522,14 +522,14 @@ impl UserMode for Arch {
         None
     }
 
-    fn clear_swapped(_: &Space, _: u64, _: u64, _: &mut dyn FnMut(u64)) {}
+    fn clear_swapped(_: &Space, _: u64, _: u64, _: &mut impl FnMut(u64)) {}
 
     fn edit_pages(
         _: &Space,
         _: u64,
         _: u64,
-        _: &mut dyn FnMut(u64, u64, Option<UserAccess>) -> PageEdit,
-        _: &mut dyn FnMut(u64),
+        _: &mut impl FnMut(u64, u64, Option<UserAccess>) -> PageEdit,
+        _: &mut impl FnMut(u64),
     ) {
     }
 
@@ -538,7 +538,7 @@ impl UserMode for Arch {
         _: &Space,
         _: u64,
         _: u64,
-        _: &mut dyn FnMut(u64, u64, Option<UserAccess>) -> (PageEdit, Option<Option<UserAccess>>),
+        _: &mut impl FnMut(u64, u64, Option<UserAccess>) -> (PageEdit, Option<Option<UserAccess>>),
     ) -> Result<(), u64> {
         Ok(())
     }

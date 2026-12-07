@@ -270,7 +270,7 @@ type Names = RcuMap<Named, Alloc>;
 /// Exact under the directory's lock, which every change to its names
 /// holds.
 fn seq_of(names: &Names, name: &str) -> Option<u64> {
-    names.get(name.as_bytes()).map(|named| named.seq)
+    names.get_with(name.as_bytes(), |named| named.seq)
 }
 
 enum Body {
@@ -360,6 +360,10 @@ impl FileSystem for Tmpfs {
     }
 
     fn light_drops(&self) -> bool {
+        true
+    }
+
+    fn quiet_opens(&self) -> bool {
         true
     }
 
@@ -480,6 +484,16 @@ impl TmpNode {
             Body::Dir(_, names) => Ok(names),
             _ => Err(Error::NotDirectory),
         }
+    }
+
+    /// A directory's entry `name`. Without the directory's lock: one
+    /// lookup, in a read section, which takes a reference to the node
+    /// where the entry is rather than copying the entry's weak one first.
+    /// A node that is gone by the upgrade lost its name after the lookup,
+    /// as with an unlink that wins the race on Linux.
+    fn find(&self, name: &str) -> Result<KArc<TmpNode>> {
+        let node = self.names()?.get_with(name.as_bytes(), |named| named.node.upgrade());
+        node.flatten().ok_or(Error::NotFound)
     }
 
     fn file(&self) -> Result<(&FileCache, Charge<'_>)> {
@@ -686,20 +700,14 @@ impl Node for TmpNode {
         }
     }
 
-    // A socket's name is connected through, never opened (ENXIO).
-    fn open(&self) -> Result<Option<NodeRef>> {
-        match self.body {
-            Body::Socket { .. } => Err(Error::NoDevice),
-            _ => Ok(None),
-        }
+    fn lookup(&self, name: &str) -> Result<NodeRef> {
+        Ok(self.find(name)?)
     }
 
-    fn lookup(&self, name: &str) -> Result<NodeRef> {
-        // Without the directory's lock: one lookup, in a read section. A
-        // node that is gone by the upgrade lost its name after the lookup,
-        // as with an unlink that wins the race on Linux.
-        let node = self.names()?.get(name.as_bytes()).and_then(|named| named.node.upgrade());
-        Ok(node.ok_or(Error::NotFound)?)
+    fn lookup_kind(&self, name: &str) -> Result<(NodeRef, Kind)> {
+        let node = self.find(name)?;
+        let kind = node.kind();
+        Ok((node, kind))
     }
 
     fn access(&self) -> Access {
