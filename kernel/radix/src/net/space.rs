@@ -1864,12 +1864,17 @@ impl NetworkSpace {
     }
 
     /// Whether one of its places is on `interface`, a segment's stack, at
-    /// `address`.
+    /// `address`; with none, whether `interface` is a LAN place's own stack,
+    /// where a socket at any address is the place's DHCP client's
+    /// (`waits_for_lease`), which keeps it once the lease has come.
     pub fn holds(&self, interface: &InterfaceRef, address: Option<IpAddress>) -> bool {
-        let Some(address) = address else { return false };
         let places = self.places.lock();
         places.list.iter().any(|place| {
-            interface.is(&place.interface) && subnet::own_on_segment(address, place.v4, place.v6)
+            interface.is(&place.interface)
+                && match address {
+                    Some(address) => subnet::own_on_segment(address, place.v4, place.v6),
+                    None => place.lan.is_some(),
+                }
         })
     }
 
