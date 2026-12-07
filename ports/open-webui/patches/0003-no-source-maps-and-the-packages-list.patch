@@ -1,0 +1,45 @@
+SPDX-FileCopyrightText: 2023 Open WebUI Inc. and contributors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: LicenseRef-Open-WebUI
+
+No source maps, and a list of the npm packages the build holds
+
+The bundle lists every npm package whose files the page holds, with its
+license (ADR 0904). shipped-packages.js, which build.sh puts beside
+vite.config.ts, is a plugin that writes them to the file
+SHIPPED_PACKAGES names. Source maps are left out, as upstream's slim
+image leaves them out: the page does not need them to run.
+
+diff --git a/vite.config.ts b/vite.config.ts
+index fc52082..2c100e9 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -2,6 +2,9 @@ import { sveltekit } from '@sveltejs/kit/vite';
+ import { defineConfig } from 'vite';
+ import { resolveBuildInfo } from './scripts/build-info.js';
+ 
++// The port's plugin, which build.sh puts beside this file.
++import { shippedPackages } from './shipped-packages.js';
++
+ import { viteStaticCopy } from 'vite-plugin-static-copy';
+ 
+ const backendTarget = process.env.WEBUI_BACKEND_URL || 'http://localhost:8080';
+@@ -13,6 +16,9 @@ export default defineConfig({
+ 	},
+ 	plugins: [
+ 		sveltekit(),
++		// The npm packages whose files the build holds, for the bundle's
++		// licenses ($PORT_INFO/npm-packages.json).
++		shippedPackages(process.env.SHIPPED_PACKAGES),
+ 		viteStaticCopy({
+ 			targets: [
+ 				{ src: 'node_modules/chart.js/dist/chart.umd.min.js', dest: 'visualizations' },
+@@ -46,7 +52,7 @@ export default defineConfig({
+ 	},
+ 	build: {
+ 		target: 'es2022',
+-		sourcemap: true
++		sourcemap: false
+ 	},
+ 	optimizeDeps: {
+ 		esbuildOptions: { target: 'es2022' }
