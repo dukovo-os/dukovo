@@ -59,12 +59,6 @@ impl List {
         List(numbers.into_iter().collect())
     }
 
-    /// Whether the list has no number.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// Whether every number of the list is in `other`.
     #[must_use]
     pub fn is_within(&self, other: &List) -> bool {
@@ -83,26 +77,11 @@ impl List {
         mask
     }
 
-    /// The list read from a kernel CPU mask.
-    #[must_use]
-    pub fn from_mask(mask: &[u8]) -> List {
-        let numbers = mask.iter().enumerate().flat_map(|(at, byte)| {
-            (0..8u32).filter(move |bit| byte & (1 << bit) != 0).map(move |bit| at as u32 * 8 + bit)
-        });
-        List::of(numbers)
-    }
-
     /// The list as the memory nodes word `set_cpus` takes: bit n for node
     /// n. A node above 63 has no bit; the machine check refuses it first.
     #[must_use]
     pub fn nodes_word(&self) -> u64 {
         self.0.iter().filter(|&&node| node < 64).fold(0, |word, node| word | (1 << node))
-    }
-
-    /// The list read from a nodes word.
-    #[must_use]
-    pub fn from_nodes_word(word: u64) -> List {
-        List::of((0..64).filter(|node| word & (1 << node) != 0))
     }
 }
 
@@ -271,22 +250,19 @@ mod tests {
     }
 
     #[test]
-    fn a_list_goes_to_the_kernels_mask_and_back() {
+    fn a_list_goes_to_the_kernels_mask() {
         assert_eq!(list("0,2").mask(), [0b101]);
         assert_eq!(list("1,3").mask(), [0b1010]);
         assert_eq!(list("8").mask(), [0, 1]);
         assert_eq!(list("0-9").mask(), [0xff, 0b11]);
         assert_eq!(List::default().mask(), Vec::<u8>::new());
-        assert_eq!(List::from_mask(&[0xff, 0b11]), list("0-9"));
-        assert_eq!(List::from_mask(&[0, 0]), List::default());
     }
 
     #[test]
-    fn nodes_go_to_a_word_with_a_bit_each_and_back() {
+    fn nodes_go_to_a_word_with_a_bit_each() {
         assert_eq!(list("0,1").nodes_word(), 0b11);
         assert_eq!(list("5").nodes_word(), 0b10_0000);
         assert_eq!(List::default().nodes_word(), 0);
-        assert_eq!(List::from_nodes_word(0b101), list("0,2"));
     }
 
     #[test]

@@ -27,8 +27,6 @@ pub const ROUTES_MAX: usize = radix_abi::network_space::ROUTES_MAX as usize;
 /// The bytes `places` is given room for: every place and every route.
 pub const BUFFER_BYTES: usize =
     PLACES_MAX * SpacePlace::SIZE + PLACES_MAX * ROUTES_MAX * SpaceRoute::SIZE;
-/// The longest name of a link: the kernel's `LINK_NAME_MAX`.
-pub const LINK_NAME_MAX: usize = radix_abi::network_space::LINK_NAME_MAX as usize;
 
 /// What a LAN segment is on the interface it is made on, with its mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

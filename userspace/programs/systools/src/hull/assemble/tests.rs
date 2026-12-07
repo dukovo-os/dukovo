@@ -99,9 +99,6 @@ impl Spaces for Fake {
     ) -> Result<(), Failed> {
         self.call(format!("join_segment {space} {segment} {v4:?} {v6:?}"))
     }
-    fn leave_segment(&mut self, space: u32) -> Result<(), Failed> {
-        self.call(format!("leave_segment {space}"))
-    }
     fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
         if let Some(allowed) = &mut self.publishes_allowed {
             if *allowed == 0 {

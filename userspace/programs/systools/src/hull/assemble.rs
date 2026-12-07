@@ -171,8 +171,6 @@ pub trait Spaces {
         v4: &[u8],
         v6: &[u8],
     ) -> Result<(), Failed>;
-    /// `network_space leave_segment`.
-    fn leave_segment(&mut self, space: u32) -> Result<(), Failed>;
     /// `network_space publish`.
     fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed>;
     /// `network_space unpublish`.

@@ -253,10 +253,6 @@ impl Spaces for Kernel {
             .map_err(failed("joining its network"))
     }
 
-    fn leave_segment(&mut self, space: u32) -> Result<(), Failed> {
-        network_space::leave_segment(&SYS, space).map_err(failed("leaving its network"))
-    }
-
     fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
         // The family, 4 or 6, then 16 bytes of the address; empty for all.
         let address: Vec<u8> = match port.address {
