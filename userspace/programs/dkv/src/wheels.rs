@@ -37,6 +37,12 @@ pub const PREFIX: &str = "python/";
 /// What the target path of a package's sdist is before its file name.
 pub const SOURCES: &str = "python/sources/";
 
+/// What the name of the patches Dukovo applies to a package's sdist ends
+/// with, after the sdist's stem: published beside the sdist under
+/// [`SOURCES`] when a package under a license of the GPL's family is built
+/// with patches (ADR 0934).
+pub const PATCHES_SUFFIX: &str = ".dukovo-patches.tar";
+
 /// A wheel's extension.
 pub const EXTENSION: &str = ".whl";
 

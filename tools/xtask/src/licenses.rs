@@ -1701,8 +1701,14 @@ fn python_packages(
             sha256: package.sha256,
             notices: package.notices.iter().map(|file| staging.join(file)).collect(),
             comment: format!(
-                "A Python package, installed into {} {} by ports/{} of Dukovo.",
-                recipe.name, recipe.version, recipe.name
+                "A Python package, installed into {} {} by ports/{} of Dukovo.{}",
+                recipe.name,
+                recipe.version,
+                recipe.name,
+                package.patches.as_deref().map_or_else(String::new, |name| format!(
+                    " {}",
+                    crate::wheels::patches_note(name, package.patches_sha256.as_deref())
+                ))
             ),
         });
     }
@@ -3427,6 +3433,8 @@ mod tests {
                 sha256: Some("ab".repeat(32)),
                 purl: "pkg:pypi/cryptography@46.0.1".into(),
                 links: vec!["openssl".into()],
+                patches: None,
+                patches_sha256: None,
             },
             crate::python_packages::Listed {
                 name: "Pure_Thing".into(),
@@ -3437,6 +3445,20 @@ mod tests {
                 sha256: None,
                 purl: "pkg:pypi/pure-thing@1.0%2Blocal".into(),
                 links: Vec::new(),
+                patches: None,
+                patches_sha256: None,
+            },
+            crate::python_packages::Listed {
+                name: "psycopg-c".into(),
+                version: "3.2.1".into(),
+                license: "LGPL-3.0-only".into(),
+                notices: Vec::new(),
+                download: "https://files.pythonhosted.org/packages/p/psycopg_c-3.2.1.tar.gz".into(),
+                sha256: Some("ab".repeat(32)),
+                purl: "pkg:pypi/psycopg-c@3.2.1".into(),
+                links: Vec::new(),
+                patches: Some("psycopg_c-3.2.1.dukovo-patches.tar".into()),
+                patches_sha256: Some("cd".repeat(32)),
             },
         ];
         std::fs::write(info.join("python-packages.json"), serde_json::to_string(&listed).unwrap())
@@ -3449,15 +3471,26 @@ mod tests {
         let mut packages = Vec::new();
         python_packages(&ctx, &ports, app, &mut packages).unwrap();
         let names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["cryptography", "Pure_Thing", "openssl", "compiler-rt-builtins"]);
+        assert_eq!(
+            names,
+            ["cryptography", "Pure_Thing", "psycopg-c", "openssl", "compiler-rt-builtins"]
+        );
+        // The patches of the one under the LGPL are named beside its sdist,
+        // and only its.
+        assert!(packages[2].comment.contains(&format!(
+            "{}python/sources/psycopg_c-3.2.1.dukovo-patches.tar (SHA-256 {})",
+            crate::catalog::URL,
+            "cd".repeat(32)
+        )));
+        assert!(!packages[0].comment.contains("patches"));
         // The purl is the distribution's, not guessed from where the
         // wheel's sources are.
         assert_eq!(packages[0].purl().as_deref(), Some("pkg:pypi/cryptography@46.0.1"));
         assert_eq!(packages[1].purl().as_deref(), Some("pkg:pypi/pure-thing@1.0%2Blocal"));
-        assert_eq!(packages[2].purl(), None);
+        assert_eq!(packages[3].purl(), None);
         // A second pass adds nothing.
         python_packages(&ctx, &ports, app, &mut packages).unwrap();
-        assert_eq!(packages.len(), 4);
+        assert_eq!(packages.len(), 5);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

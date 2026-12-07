@@ -7,7 +7,9 @@
 //! `python/FILE.whl`, whose custom fields say its project, version, tags
 //! and the versions of Python it takes ([`dkv::wheels`]); a package under
 //! a license of the GPL's family publishes the sdist it was built from
-//! beside it, as `python/sources/FILE`.
+//! beside it, as `python/sources/FILE`, and the patches Dukovo applies to
+//! it, when it does, as the one file `python/sources/STEM.dukovo-patches.tar`
+//! (ADR 0934): the sdist alone is not the wheel's Corresponding Source.
 //!
 //! The role is signed with the targets, by the same YubiKey in one call:
 //! one PIN, and two touches, as the keys ask for one each signature. Both
@@ -104,7 +106,9 @@ impl Python {
                 custom["project"].as_str().unwrap_or("?"),
                 custom["version"].as_str().unwrap_or("?"),
             );
-            let what = if path.starts_with(wheels::SOURCES) {
+            let what = if path.ends_with(wheels::PATCHES_SUFFIX) {
+                format!("Dukovo's patches to the sdist of {project} {version}")
+            } else if path.starts_with(wheels::SOURCES) {
                 format!("sdist of {project} {version}")
             } else {
                 let python = custom["requires_python"]
@@ -148,6 +152,9 @@ struct Built {
     license: String,
     sdist: String,
     sdist_sha256: String,
+    /// The file of Dukovo's patches to the sdist and its SHA-256, when the
+    /// wheel has some and its license is of the GPL's family.
+    patches: Option<(String, String)>,
 }
 
 /// The wheels `wheels.json` in `dir` lists, each in `dir/LINE/`; none when
@@ -174,7 +181,14 @@ fn read_built(dir: &Path) -> Result<Vec<Built>, String> {
         if !wheels::is_file_name(&file) || !is_python_line(&python) {
             return Err(named(format!("{file} of Python {python} cannot name a file")));
         }
+        let optional = |key: &str| entry[key].as_str().map(str::to_string);
+        let patches = match (optional("patches"), optional("patches_sha256")) {
+            (Some(name), Some(sha256)) => Some((name, sha256)),
+            (None, None) => None,
+            _ => return Err(named(format!("{file} has only one of patches and patches_sha256"))),
+        };
         built.push(Built {
+            patches,
             path: dir.join(&python).join(&file),
             sha256: text("sha256")?,
             size: entry["size"].as_u64().ok_or_else(|| named(format!("{file} has no size")))?,
@@ -248,6 +262,42 @@ fn source_target(sources: &Path, built: &Built) -> Result<(String, Value, PathBu
     info["custom"] =
         json!({ "project": wheels::normalize(&built.project), "version": built.version });
     Ok((path, info, file))
+}
+
+/// The target of the patches `built` was built with, `python/sources/FILE`,
+/// what the role lists for it, and its file in `sources`, where `ob wheels`
+/// wrote it; none when there are none. It is the sdist's custom, and so is
+/// kept and taken out as the sdist is.
+fn patches_target(
+    sources: &Path,
+    built: &Built,
+) -> Result<Option<(String, Value, PathBuf)>, String> {
+    let Some((name, sha256)) = &built.patches else {
+        return Ok(None);
+    };
+    let sdist = built.sdist.rsplit('/').next().unwrap_or_default();
+    let stem = sdist.split_once(".tar").map_or(sdist, |(stem, _)| stem);
+    let stem = stem.strip_suffix(".zip").unwrap_or(stem);
+    if !wheels::is_file_name(name)
+        || !name.ends_with(wheels::PATCHES_SUFFIX)
+        || !name.starts_with(stem)
+    {
+        return Err(format!("{}: {name:?} is not the name of its sdist's patches", built.file));
+    }
+    let file = sources.join(name);
+    let data = std::fs::read(&file)
+        .map_err(|e| format!("{}: {e} (`./ob wheels` writes it)", file.display()))?;
+    if sha256_of_data(&data) != *sha256 {
+        return Err(format!(
+            "{}: not the patches {LIST} lists for {}: run `./ob wheels` again",
+            file.display(),
+            built.file
+        ));
+    }
+    let mut info = repo::file_info(&data);
+    info["custom"] =
+        json!({ "project": wheels::normalize(&built.project), "version": built.version });
+    Ok(Some((format!("{}{name}", wheels::SOURCES), info, file)))
 }
 
 /// The targets of the role in `bytes`, as their JSON, to sign again with
@@ -405,6 +455,9 @@ impl Repo {
                 ))?;
                 let (path, info, file) = source_target(sources, &built)?;
                 consider(path, info, file);
+                if let Some((path, info, file)) = patches_target(sources, &built)? {
+                    consider(path, info, file);
+                }
             }
         }
         for path in remove {
@@ -414,14 +467,15 @@ impl Repo {
             changes.removed.push(path.clone());
         }
         changes.removed.sort();
-        // An sdist stays while a wheel built from it does.
+        // An sdist stays while a wheel built from it does, and with its
+        // patches, which are its sdist's custom: each leaves with the rest.
         for path in changes.removed.iter().filter(|p| p.starts_with(wheels::SOURCES)) {
             let of = |custom: Option<&Value>| {
                 custom.map(|c| (c["project"].clone(), c["version"].clone()))
             };
             let source = of(listed[path].custom.as_ref());
             let kept = listed.iter().find(|(other, target)| {
-                !other.starts_with(wheels::SOURCES)
+                *other != path
                     && !changes.removed.contains(other)
                     && of(target.custom.as_ref()) == source
             });
@@ -540,6 +594,59 @@ pub(crate) mod tests {
         }));
         std::fs::write(&list, serde_json::to_vec_pretty(&index).unwrap()).unwrap();
         path
+    }
+
+    /// Lists in `dir/wheels.json` that the wheel of `project` `version` is
+    /// built with patches, whose file `data` is in `dir/sources/`, named as
+    /// `ob wheels` names it; its path.
+    pub(crate) fn patches(dir: &Path, project: &str, version: &str, data: &[u8]) -> PathBuf {
+        let name = format!("{project}-{version}{}", wheels::PATCHES_SUFFIX);
+        let path = dir.join("sources").join(&name);
+        std::fs::write(&path, data).unwrap();
+        let list = dir.join(LIST);
+        let mut index: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+        for entry in index["wheels"].as_array_mut().unwrap() {
+            if entry["project"] == project && entry["version"] == version {
+                entry["patches"] = name.clone().into();
+                entry["patches_sha256"] = sha256_of_data(data).into();
+            }
+        }
+        std::fs::write(&list, serde_json::to_vec_pretty(&index).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_patches_of_a_wheel_are_a_target_beside_its_sdist_and_checked_as_listed() {
+        let dir = std::env::temp_dir().join(format!("catalog-repo-patches-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        wheel(&dir, "psycopg-c", "3.3.4", "LGPL-3.0-only", b"a");
+        // A wheel that lists none has none.
+        let built = read_built(&dir).unwrap();
+        assert!(patches_target(&dir.join("sources"), &built[0]).unwrap().is_none());
+        let file = patches(&dir, "psycopg-c", "3.3.4", b"the patches");
+        let built = read_built(&dir).unwrap();
+        let (path, info, found) = patches_target(&dir.join("sources"), &built[0]).unwrap().unwrap();
+        assert_eq!(path, "python/sources/psycopg-c-3.3.4.dukovo-patches.tar");
+        assert_eq!(found, file);
+        assert_eq!(info["custom"], json!({ "project": "psycopg-c", "version": "3.3.4" }));
+        wheels::Wheel::of(&path, Some(&info["custom"]), None).unwrap();
+        // Other bytes than those listed, and a missing file, are refused.
+        std::fs::write(&file, "changed").unwrap();
+        let err = patches_target(&dir.join("sources"), &built[0]).unwrap_err();
+        assert!(err.contains("run `./ob wheels` again"), "{err}");
+        std::fs::remove_file(&file).unwrap();
+        assert!(patches_target(&dir.join("sources"), &built[0]).unwrap_err().contains("writes it"));
+        // A name that is not its sdist's patches is refused, as is half a pair.
+        let mut other = read_built(&dir).unwrap().remove(0);
+        other.patches = Some(("evil.dukovo-patches.tar".into(), "ab".into()));
+        assert!(patches_target(&dir.join("sources"), &other).unwrap_err().contains("not the name"));
+        other.patches = Some(("psycopg-c-3.3.4.tar".into(), "ab".into()));
+        assert!(patches_target(&dir.join("sources"), &other).is_err());
+        let text = std::fs::read_to_string(dir.join(LIST)).unwrap();
+        std::fs::write(dir.join(LIST), text.replace("\"patches_sha256\"", "\"patches_sha\""))
+            .unwrap();
+        assert!(read_built(&dir).err().unwrap().contains("only one of"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

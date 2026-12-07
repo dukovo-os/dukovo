@@ -117,7 +117,9 @@ role of their own, `python`, which the targets delegate to the same keys
 (ADR 0916): `metadata/python.json` lists each wheel as
 `python/FILE.whl`, with its project, version, tags and the versions of
 Python it takes, and, for a package under a license of the GPL's family,
-the sdist it was built from as `python/sources/FILE`. `sign` signs the
+the sdist it was built from as `python/sources/FILE` and, when Dukovo
+patches it, the patches as `python/sources/STEM.dukovo-patches.tar` (ADR
+0934). `sign` signs the
 wheels `out/wheels/wheels.json` lists that the role does not, and their
 sdists from `target/wheels/sources/`. A wheel built again as other bytes
 is kept as signed, on a line that starts with `=`, as a bundle's version

@@ -312,6 +312,8 @@ mod tests {
             homepage: String::new(),
             sdist: String::new(),
             sdist_sha256: String::new(),
+            patches: None,
+            patches_sha256: None,
             links: Vec::new(),
             imports: imports.iter().map(ToString::to_string).collect(),
             smoke: smoke.map(ToString::to_string),
