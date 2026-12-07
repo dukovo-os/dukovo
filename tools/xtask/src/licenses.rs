@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -205,16 +206,31 @@ impl Package {
 
     /// Its package URL, by which advisories name it (ADR 0389): a crate's
     /// from crates.io, an npm package's from npm's registry (a scope's `@`
-    /// written `%40`), a Python package's from PyPI, and none for other
-    /// components.
+    /// written `%40`), a Python package's from PyPI or any wheel, whatever
+    /// host it came from, and none for other components.
     fn purl(&self) -> Option<String> {
         let version = self.version.replace('+', "%2B");
         if self.download.starts_with(CRATES_DOWNLOAD) {
             Some(format!("pkg:cargo/{}@{version}", self.name))
         } else if self.download.starts_with(crate::npm::REGISTRY) {
             Some(format!("pkg:npm/{}@{version}", self.name.replacen('@', "%40", 1)))
-        } else if self.download.starts_with(PYPI_FILES) {
-            Some(format!("pkg:pypi/{}@{version}", self.name))
+        } else if self.download.starts_with(PYPI_FILES)
+            || Path::new(url_path(&self.download))
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("whl"))
+        {
+            // PEP 503's name: lower case, runs of `-`, `_` and `.` as one `-`.
+            let mut name = String::new();
+            for c in self.name.chars().map(|c| c.to_ascii_lowercase()) {
+                if matches!(c, '-' | '_' | '.') {
+                    if !name.ends_with('-') {
+                        name.push('-');
+                    }
+                } else {
+                    name.push(c);
+                }
+            }
+            Some(format!("pkg:pypi/{name}@{version}"))
         } else {
             None
         }
@@ -224,6 +240,11 @@ impl Package {
 /// Where a crate from crates.io downloads from, the start of its
 /// [`Package::download`].
 const CRATES_DOWNLOAD: &str = "https://crates.io/api/v1/crates/";
+
+/// The path of `url`, without a query or a fragment.
+fn url_path(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
+}
 
 /// Where PyPI serves the files of its packages, the start of the
 /// [`Package::download`] of a Python package.
@@ -1431,19 +1452,25 @@ pub fn port_notices(recipe: &Recipe, source: &Path, dir: &Path) -> Vec<PathBuf> 
 /// The license and notice files of a downloaded file that is a Python
 /// wheel or another zip, which a wheel keeps in its `.dist-info` folder
 /// ([`UNPACK_DIST_INFO_NOTICES`]): unpacked once beside the file, each
-/// named by its path in the folder with the folders' `/` as `-`. A file of
-/// another kind has none.
+/// named by its path in the folder with the folders' `/` as `-`; two files
+/// whose names come out the same fail the unpacking. A file of another kind
+/// has none, as one whose `path` does not end in `.whl` or `.zip`.
 fn download_notices(ctx: &Ctx, download: &Download) -> Result<Vec<PathBuf>> {
-    let is_zip = Path::new(&download.url)
+    let is_zip = Path::new(&download.path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("whl") || ext.eq_ignore_ascii_case("zip"));
     if !is_zip {
         return Ok(Vec::new());
     }
     let file = ports::fetched_download(ctx, &download.sha256);
-    let dir = file.with_file_name(format!("{}.notices", download.sha256));
+    // The rules that choose the files are part of the folder's name, so
+    // that a change to them unpacks the notices again.
+    let mut hasher = DefaultHasher::new();
+    (UNPACK_DIST_INFO_NOTICES, NOTICE_PREFIXES).hash(&mut hasher);
+    let rules = format!("{:016x}", hasher.finish());
+    let dir = file.with_file_name(format!("{}.notices-{rules}", download.sha256));
     if !dir.is_dir() {
-        let partial = file.with_file_name(format!("{}.notices.partial", download.sha256));
+        let partial = file.with_file_name(format!("{}.notices-{rules}.partial", download.sha256));
         if partial.exists() {
             std::fs::remove_dir_all(&partial)
                 .context(|| format!("removing {}", partial.display()))?;
@@ -1480,7 +1507,10 @@ with zipfile.ZipFile(wheel) as z:
             continue
         listed = parts[1] in ('licenses', 'license_files') and len(parts) > 2
         if listed or (len(parts) == 2 and parts[1].upper().startswith(tuple(prefixes))):
-            with open(os.path.join(out, '-'.join(parts[1:])), 'wb') as f:
+            flat = '-'.join(parts[1:])
+            if os.path.exists(os.path.join(out, flat)):
+                sys.exit('two license files of the wheel are both named ' + flat)
+            with open(os.path.join(out, flat), 'wb') as f:
                 f.write(z.read(name))
 ";
 
@@ -1543,6 +1573,14 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
         });
     }
     for download in &recipe.downloads {
+        // One file at two paths is one component.
+        if packages.iter().any(|p| {
+            p.name == download.name
+                && p.version == download.version
+                && p.sha256.as_deref() == Some(download.sha256.as_str())
+        }) {
+            continue;
+        }
         packages.push(Package {
             name: download.name.clone(),
             version: download.version.clone(),
@@ -3057,6 +3095,124 @@ mod tests {
         assert_eq!(packages[1].purl(), None);
         assert!(packages[0].comment.contains("built into page 3.0"), "{}", packages[0].comment);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A wheel at `wheel` that holds the `files`, each a name and a text.
+    fn wheel_with(wheel: &Path, files: &[(&str, &str)]) {
+        let program = "import sys, zipfile\n\
+            with zipfile.ZipFile(sys.argv[1], 'w') as z:\n\
+            \tfor name, text in zip(sys.argv[2::2], sys.argv[3::2]):\n\
+            \t\tz.writestr(name, text)\n";
+        let mut cmd = Command::new("python3");
+        cmd.args(["-I", "-c", program]).arg(wheel);
+        for (name, text) in files {
+            cmd.arg(name).arg(text);
+        }
+        assert!(cmd.status().unwrap().success());
+    }
+
+    /// A port with one download, the wheel at `sha`, which is put in the
+    /// downloads' folder by `make`, at the recipe's `path`.
+    fn port_with_wheel(
+        root: &Path,
+        url: &str,
+        path: &str,
+        make: impl FnOnce(&Path),
+    ) -> (Ctx, Ports) {
+        let ctx = context(root);
+        let sha = "ef".repeat(32);
+        let wheel = ports::fetched_download(&ctx, &sha);
+        std::fs::create_dir_all(wheel.parent().unwrap()).unwrap();
+        make(&wheel);
+        let page = recipe(
+            "page",
+            "3.0",
+            "MIT",
+            &format!(
+                "[[download]]\nname = \"Some_Pkg.x\"\nversion = \"1.2\"\nlicense = \"MIT\"\n\
+                 url = \"{url}\"\nsha256 = \"{sha}\"\npath = \"{path}\"\n"
+            ),
+        );
+        let ports = Ports {
+            toolchain: Toolchain::bare(root.join("out/toolchain")),
+            ports: vec![port(page, root, None, vec![])],
+        };
+        (ctx, ports)
+    }
+
+    #[test]
+    fn any_wheel_has_a_pypi_purl_with_its_normalized_name_whatever_its_host() {
+        let root = scratch("download-purl");
+        let (ctx, ports) = port_with_wheel(
+            &root,
+            "https://cdn.jsdelivr.net/pyodide/v1/full/some_pkg.x-1.2-py3-none-any.whl?x=1#y",
+            "static/a.whl",
+            |wheel| wheel_with(wheel, &[("some_pkg.x-1.2.dist-info/METADATA", "Name: x")]),
+        );
+        let packages = listed(&ctx, &ports, "page").unwrap();
+        assert_eq!(packages[0].purl().as_deref(), Some("pkg:pypi/some-pkg-x@1.2"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_a_zip_by_its_path_in_the_source_not_by_a_query_in_its_url() {
+        let root = scratch("download-zip-by-path");
+        let (ctx, ports) =
+            port_with_wheel(&root, "https://example.org/get?file=a.zip", "a.zip", |zip| {
+                wheel_with(zip, &[("p-1.dist-info/COPYING", "Copying")]);
+            });
+        let packages = listed(&ctx, &ports, "page").unwrap();
+        assert_eq!(notice_names_of(&packages[0]), ["COPYING"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn two_license_files_that_flatten_to_one_name_fail_the_unpacking() {
+        let root = scratch("download-collision");
+        let (ctx, ports) = port_with_wheel(&root, "https://example.org/a.whl", "a.whl", |wheel| {
+            wheel_with(
+                wheel,
+                &[("p-1.dist-info/licenses/a-b", "one"), ("p-1.dist-info/licenses/a/b", "two")],
+            );
+        });
+        let err = format!("{:#?}", listed(&ctx, &ports, "page").unwrap_err());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(err.contains("both named") || err.contains("failed"), "{err}");
+    }
+
+    #[test]
+    fn the_notices_are_unpacked_once_and_a_file_listed_twice_is_one_package() {
+        let root = scratch("download-notices-cache");
+        let (ctx, mut ports) =
+            port_with_wheel(&root, "https://example.org/a.whl", "a.whl", |wheel| {
+                wheel_with(wheel, &[("p-1.dist-info/LICENSE", "MIT")]);
+            });
+        let first = listed(&ctx, &ports, "page").unwrap();
+        // The wheel is gone, so a second listing can only use the folder
+        // the first unpacked.
+        std::fs::remove_file(ports::fetched_download(&ctx, &"ef".repeat(32))).unwrap();
+        let second = listed(&ctx, &ports, "page").unwrap();
+        assert_eq!(notice_names_of(&first[0]), ["LICENSE"]);
+        assert_eq!(second[0].notices, first[0].notices);
+        assert!(first[0].notices[0].to_string_lossy().contains(".notices-"));
+
+        // The same file at a second path is the same component.
+        let again = recipe(
+            "page",
+            "3.0",
+            "MIT",
+            &format!(
+                "[[download]]\nname = \"Some_Pkg.x\"\nversion = \"1.2\"\nlicense = \"MIT\"\n\
+                 url = \"https://example.org/a.whl\"\nsha256 = \"{0}\"\npath = \"a.whl\"\n\
+                 [[download]]\nname = \"Some_Pkg.x\"\nversion = \"1.2\"\nlicense = \"MIT\"\n\
+                 url = \"https://example.org/a.whl\"\nsha256 = \"{0}\"\npath = \"b/a.whl\"\n",
+                "ef".repeat(32)
+            ),
+        );
+        ports.ports[0].recipe = again;
+        let deduped = listed(&ctx, &ports, "page").unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(deduped.len(), 1);
     }
 
     #[test]
