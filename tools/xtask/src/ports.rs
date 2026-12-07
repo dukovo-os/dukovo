@@ -362,7 +362,7 @@ impl Layer {
     /// `sha256sum` prints; none for a digest that is not one.
     pub fn sha256(&self) -> Option<&str> {
         let hex = self.digest.strip_prefix("sha256:")?;
-        (is_hex(hex, 64) && !hex.bytes().any(|b| b.is_ascii_uppercase())).then_some(hex)
+        is_hex(hex, 64).then_some(hex)
     }
 }
 
@@ -813,7 +813,10 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
         return Err(Error::new(format!("{what}: sha256 and mirrors go with url")));
     }
     if archive && !is_hex(&source.sha256, 64) {
-        return Err(Error::new(format!("{what}: `{}` is not a SHA-256", source.sha256)));
+        return Err(Error::new(format!(
+            "{what}: `{}` is not a SHA-256 in lower-case hexadecimal",
+            source.sha256
+        )));
     }
     for url in archive.then_some(&source.url).into_iter().chain(&source.mirrors) {
         if !url.starts_with("https://") || url.ends_with('/') {
@@ -1140,7 +1143,10 @@ fn downloads_problem(recipe: &Recipe) -> Option<String> {
             return Some(format!("{what}: `{}` is not an https:// URL of a file", download.url));
         }
         if !is_hex(&download.sha256, 64) {
-            return Some(format!("{what}: `{}` is not a SHA-256", download.sha256));
+            return Some(format!(
+                "{what}: `{}` is not a SHA-256 in lower-case hexadecimal",
+                download.sha256
+            ));
         }
         if !inside(&download.path) {
             return Some(format!("{what}: `{}` is not a path inside the source", download.path));
@@ -1234,9 +1240,11 @@ fn inside(path: &str) -> bool {
     !path.starts_with('/') && path.split('/').all(|part| !part.is_empty() && part != "..")
 }
 
-/// Whether `text` is `len` hexadecimal digits.
+/// Whether `text` is `len` hexadecimal digits in lower case, as `sha256sum`
+/// and git print them: a download is kept under its SHA-256, and a file
+/// named with capitals would not be found again.
 fn is_hex(text: &str, len: usize) -> bool {
-    text.len() == len && text.bytes().all(|b| b.is_ascii_hexdigit())
+    text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The host programs the toolchain is made of.
@@ -3190,6 +3198,21 @@ pub fn fetched_download(ctx: &Ctx, sha256: &str) -> PathBuf {
 /// already there that has it is used without the network. Returns where it
 /// is.
 pub fn fetch_download(ctx: &Ctx, download: &Download) -> Result<PathBuf> {
+    fetch_download_with(ctx, download, |partial| {
+        let mut cmd = Command::new("curl");
+        cmd.args(process::CURL_DOWNLOAD).arg("-o").arg(partial).arg(&download.url);
+        process::run(ctx, &mut cmd)
+    })
+}
+
+/// [`fetch_download`] with the way the file is got: `get` writes it to the
+/// path it is given. A file that does not have the SHA-256 is removed,
+/// and so is a cached file that does not have it, which is fetched again.
+fn fetch_download_with(
+    ctx: &Ctx,
+    download: &Download,
+    get: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
     let file = fetched_download(ctx, &download.sha256);
     if file.is_file() && process::sha256(ctx, &file)? == download.sha256 {
         return Ok(file);
@@ -3198,10 +3221,11 @@ pub fn fetch_download(ctx: &Ctx, download: &Download) -> Result<PathBuf> {
     let downloads = file.parent().expect("a download is in the downloads' folder");
     process::create_dir(downloads)?;
     let partial = downloads.join(format!("{}.partial", download.sha256));
-    let mut cmd = Command::new("curl");
-    cmd.args(process::CURL_DOWNLOAD).arg("-o").arg(&partial).arg(&download.url);
-    process::run(ctx, &mut cmd)?;
-    let sum = process::sha256(ctx, &partial)?;
+    let got = get(&partial);
+    let sum = got.and_then(|()| process::sha256(ctx, &partial));
+    let sum = sum.inspect_err(|_| {
+        let _ = std::fs::remove_file(&partial);
+    })?;
     if sum != download.sha256 {
         let _ = std::fs::remove_file(&partial);
         return Err(Error::new(format!(
@@ -3211,6 +3235,40 @@ pub fn fetch_download(ctx: &Ctx, download: &Download) -> Result<PathBuf> {
     }
     std::fs::rename(&partial, &file).context(|| format!("moving it to {}", file.display()))?;
     Ok(file)
+}
+
+/// Copies each of the recipe's downloads to its path in the source `src`.
+/// A folder of the source that is a link, as the unpacked release may have
+/// one, would take the copy outside it, so none of the existing parts of a
+/// path may be a link.
+fn copy_downloads(ctx: &Ctx, recipe: &Recipe, src: &Path) -> Result<()> {
+    for download in &recipe.downloads {
+        let to = src.join(&download.path);
+        let mut at = src.to_path_buf();
+        for part in download.path.split('/') {
+            at.push(part);
+            match std::fs::symlink_metadata(&at) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(Error::new(format!(
+                        "download {} goes to {}, which is a link in the source",
+                        download.name, download.path
+                    )));
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                Err(err) => {
+                    return Err(Error::new(format!("reading {}: {err}", at.display())));
+                }
+            }
+        }
+        if let Some(parent) = to.parent() {
+            process::create_dir(parent)?;
+        }
+        let from = fetched_download(ctx, &download.sha256);
+        std::fs::copy(&from, &to)
+            .context(|| format!("copying {} to the source", from.display()))?;
+    }
+    Ok(())
 }
 
 /// Go's module cache for the ports' programs in Go: the modules Go for
@@ -3583,15 +3641,7 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
     for (module, source) in recipe.modules.iter().zip(&port.modules) {
         copy_tree(ctx, source, &src.join(module.dir()))?;
     }
-    for download in &recipe.downloads {
-        let to = src.join(&download.path);
-        if let Some(parent) = to.parent() {
-            process::create_dir(parent)?;
-        }
-        let from = fetched_download(ctx, &download.sha256);
-        std::fs::copy(&from, &to)
-            .context(|| format!("copying {} to the source", from.display()))?;
-    }
+    copy_downloads(ctx, recipe, &src)?;
     apply_patches(ctx, dir, &src)?;
     // The lock, at the top of the patched source, and an npm cache that
     // holds every package of it, for an `npm ci` without the network.
@@ -4323,6 +4373,113 @@ mod tests {
         let found = fetch_download(&ctx, &recipe.downloads[0]);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(found.unwrap(), held);
+    }
+
+    /// A context whose folders are in a new folder of the temporary one.
+    fn download_ctx(name: &str) -> Ctx {
+        let root = std::env::temp_dir().join(format!("ob-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Ctx {
+            out: root.join("out"),
+            target: root.join("target"),
+            root,
+            config: crate::config::Config::default(),
+            verbose: false,
+        }
+    }
+
+    /// The SHA-256 of `bytes`, and a recipe with a download of that file.
+    fn download_of(ctx: &Ctx, bytes: &[u8], path: &str) -> Recipe {
+        let seed = ctx.root.join("seed");
+        std::fs::write(&seed, bytes).unwrap();
+        let sum = process::sha256(ctx, &seed).unwrap();
+        with_downloads(&format!(
+            "[[download]]\nname = \"a\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+             url = \"https://invalid.invalid/a.whl\"\nsha256 = \"{sum}\"\npath = \"{path}\"\n"
+        ))
+    }
+
+    #[test]
+    fn a_checksum_with_capitals_is_refused_for_archives_and_downloads() {
+        let upper = "0123456789ABCDEF".repeat(4);
+        let table = format!(
+            "[[download]]\nname = \"a\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+             url = \"https://x/a.whl\"\nsha256 = \"{upper}\"\npath = \"a\"\n"
+        );
+        let problem = downloads_problem(&with_downloads(&table)).unwrap();
+        assert!(problem.contains("lower-case"), "{problem}");
+        assert!(is_hex(&upper.to_ascii_lowercase(), 64) && !is_hex(&upper, 64));
+
+        let ctx = download_ctx("upper-archive");
+        let dir = ctx.root.join("ports/x");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("build.sh"), "#!/bin/sh\n").unwrap();
+        let archive = format!("[source]\nurl = \"https://x/x-1.tar.gz\"\nsha256 = \"{upper}\"\n");
+        let err = check(&ctx, &with_downloads(&archive), &dir).unwrap_err().to_string();
+        std::fs::remove_dir_all(&ctx.root).unwrap();
+        assert!(err.contains("lower-case"), "{err}");
+    }
+
+    #[test]
+    fn a_download_with_the_wrong_checksum_leaves_nothing_in_the_cache() {
+        let ctx = download_ctx("download-wrong");
+        let recipe = download_of(&ctx, b"the pinned file", "a.whl");
+        let got = fetch_download_with(&ctx, &recipe.downloads[0], |partial| {
+            std::fs::write(partial, b"another file").map_err(|e| Error::new(e.to_string()))
+        });
+        let held = fetched_download(&ctx, &recipe.downloads[0].sha256);
+        let partial = held.with_file_name(format!("{}.partial", recipe.downloads[0].sha256));
+        let (cached, left) = (held.exists(), partial.exists());
+        std::fs::remove_dir_all(&ctx.root).unwrap();
+        let err = got.unwrap_err().to_string();
+        assert!(err.contains("not the") && err.contains("the recipe pins"), "{err}");
+        assert!(!cached && !left);
+    }
+
+    #[test]
+    fn a_cached_download_that_is_corrupt_is_fetched_again() {
+        let ctx = download_ctx("download-corrupt");
+        let recipe = download_of(&ctx, b"the pinned file", "a.whl");
+        let held = fetched_download(&ctx, &recipe.downloads[0].sha256);
+        std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+        std::fs::write(&held, b"cut short").unwrap();
+        let mut fetched = 0;
+        let got = fetch_download_with(&ctx, &recipe.downloads[0], |partial| {
+            fetched += 1;
+            std::fs::write(partial, b"the pinned file").map_err(|e| Error::new(e.to_string()))
+        });
+        let text = std::fs::read(&held).unwrap();
+        std::fs::remove_dir_all(&ctx.root).unwrap();
+        assert_eq!(got.unwrap(), held);
+        assert_eq!((fetched, text.as_slice()), (1, b"the pinned file".as_slice()));
+    }
+
+    #[test]
+    fn downloads_are_copied_into_nested_paths_and_never_through_a_link() {
+        let ctx = download_ctx("download-copy");
+        let recipe = download_of(&ctx, b"wheel bytes", "static/pyodide/a.whl");
+        let held = fetched_download(&ctx, &recipe.downloads[0].sha256);
+        std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+        std::fs::write(&held, b"wheel bytes").unwrap();
+
+        let src = ctx.root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        copy_downloads(&ctx, &recipe, &src).unwrap();
+        let copied = std::fs::read(src.join("static/pyodide/a.whl")).unwrap();
+        assert_eq!(copied, b"wheel bytes");
+
+        // A folder of the source that is a link to somewhere else.
+        let src = ctx.root.join("linked");
+        let outside = ctx.root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::os::unix::fs::symlink(&outside, src.join("static")).unwrap();
+        let err = copy_downloads(&ctx, &recipe, &src).unwrap_err().to_string();
+        let escaped = outside.join("pyodide").exists();
+        std::fs::remove_dir_all(&ctx.root).unwrap();
+        assert!(err.contains("is a link in the source"), "{err}");
+        assert!(!escaped);
     }
 
     #[test]
