@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use radix_abi::resource_domain::{NO_QUOTA, PERIOD_DEFAULT_NS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -30,6 +31,7 @@ use super::config::{
     Capabilities, Config, Cpu, Device, Hooks, IdMapping, Linux, Memory, Mount, Process, Resources,
     Rlimit, Root, User,
 };
+use super::cpuset::Requested;
 
 /// The namespace types a `config.json` may name, in the order `hull
 /// features` lists them. `time` is refused by name, since the kernel has
@@ -255,6 +257,10 @@ fn invalid<T>(field: &str, problem: &str) -> Result<T, ConfigError> {
     Err(ConfigError(format!("config.json: '{field}' {problem}.")))
 }
 
+/// The fields of `linux.resources.cpu` Hull honors, which `hull features`
+/// lists; `realtimeRuntime` and `realtimePeriod` are refused.
+pub const CPU_FIELDS: [&str; 7] = ["shares", "quota", "period", "burst", "cpus", "mems", "idle"];
+
 /// The limits of the container's resource domain.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Limits {
@@ -264,8 +270,77 @@ pub struct Limits {
     pub memory_pages: Option<u64>,
     /// The most threads, from `pids.limit`. `None` is no limit.
     pub threads: Option<u64>,
+    /// The CPU time cap, idle class and CPU and node sets.
+    pub cpu: CpuLimits,
     /// The disk's weight and rates.
     pub io: IoLimits,
+}
+
+/// What `linux.resources.cpu` asks of the domain besides its weight
+/// (ADR 0940, ADR 0942). A field that is `None` is left as the domain has
+/// it: `update` changes only what it is given.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CpuLimits {
+    /// The nanoseconds of CPU time in a period, [`NO_QUOTA`] to take the
+    /// cap away, from `quota`.
+    pub quota_ns: Option<u64>,
+    /// The period in nanoseconds, from `period`.
+    pub period_ns: Option<u64>,
+    /// The nanoseconds of a period's unused quota kept for later periods,
+    /// from `burst`.
+    pub burst_ns: Option<u64>,
+    /// Whether the domain shares the CPUs as the idle class does, from
+    /// `idle`.
+    pub idle: Option<bool>,
+    /// The CPUs the domain runs on, from `cpus`.
+    pub cpus: Option<Requested>,
+    /// The memory nodes it takes memory from, from `mems`.
+    pub mems: Option<Requested>,
+}
+
+/// A domain's CPU time cap as `resource_domain set_cpu` takes it, whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuCap {
+    /// Nanoseconds a period, [`NO_QUOTA`] for no cap.
+    pub quota_ns: u64,
+    /// The period in nanoseconds.
+    pub period_ns: u64,
+    /// The unused nanoseconds of a period kept for later periods.
+    pub burst_ns: u64,
+    /// Whether the domain is in the idle class.
+    pub idle: bool,
+}
+
+impl Default for CpuCap {
+    /// The cap of a domain nothing was set on: none, in periods of 100 ms.
+    fn default() -> CpuCap {
+        CpuCap { quota_ns: NO_QUOTA, period_ns: PERIOD_DEFAULT_NS, burst_ns: 0, idle: false }
+    }
+}
+
+impl CpuLimits {
+    /// Whether these limits give any field of the cap.
+    #[must_use]
+    pub fn gives_cap(&self) -> bool {
+        self.quota_ns.is_some()
+            || self.period_ns.is_some()
+            || self.burst_ns.is_some()
+            || self.idle.is_some()
+    }
+
+    /// The cap to set on a domain that has `current`: what these limits
+    /// give over it. The kernel takes the cap's four fields together, and
+    /// a runtime that sets the quota and the idle class in two calls
+    /// expects each to leave the other alone.
+    #[must_use]
+    pub fn cap_over(&self, current: CpuCap) -> CpuCap {
+        CpuCap {
+            quota_ns: self.quota_ns.unwrap_or(current.quota_ns),
+            period_ns: self.period_ns.unwrap_or(current.period_ns),
+            burst_ns: self.burst_ns.unwrap_or(current.burst_ns),
+            idle: self.idle.unwrap_or(current.idle),
+        }
+    }
 }
 
 /// The domain's disk limits, each summed over the devices a file names:
@@ -1194,14 +1269,16 @@ fn is_label(label: &str) -> bool {
 ///
 /// If a field Hull cannot honor is set, or a limit is out of range.
 pub fn limits(resources: &Resources, notes: &mut Vec<String>) -> Result<Limits, ConfigError> {
+    let cpu = resources.cpu.as_ref().map(check_cpu).transpose()?;
     check_resources(resources)?;
     let mut limits = Limits::default();
     if let Some(memory) = &resources.memory {
         limits.memory_pages = memory_pages(memory, notes)?;
     }
-    if let Some(cpu) = &resources.cpu {
-        limits.cpu_weight = cpu.shares.filter(|&shares| shares > 0).map(cpu_weight);
+    if let Some(shares) = resources.cpu.as_ref().and_then(|cpu| cpu.shares) {
+        limits.cpu_weight = Some(shares).filter(|&shares| shares > 0).map(cpu_weight);
     }
+    limits.cpu = cpu.unwrap_or_default();
     if let Some(pids) = &resources.pids {
         limits.threads = match pids.limit {
             None | Some(-1) => None,
@@ -1231,9 +1308,6 @@ pub fn limits(resources: &Resources, notes: &mut Vec<String>) -> Result<Limits, 
 
 /// The refusals of `linux.resources`.
 fn check_resources(resources: &Resources) -> Result<(), ConfigError> {
-    if let Some(cpu) = &resources.cpu {
-        check_cpu(cpu)?;
-    }
     if resources.memory.as_ref().is_some_and(|memory| memory.disable_oom_killer == Some(true)) {
         return unsupported(
             "linux.resources.memory.disableOOMKiller",
@@ -1265,58 +1339,74 @@ fn check_resources(resources: &Resources) -> Result<(), ConfigError> {
     Ok(())
 }
 
-fn check_cpu(cpu: &Cpu) -> Result<(), ConfigError> {
+/// `linux.resources.cpu`'s CPU time cap, idle class and sets, in the
+/// terms of `resource_domain set_cpu` and `set_cpus`: microseconds become
+/// nanoseconds, and a period or quota of 0 is left as it is, as runc does.
+/// Whether a period or quota is in the kernel's range is the kernel's to
+/// say, so that `update` and Linux's `cpu.max` fail alike.
+fn check_cpu(cpu: &Cpu) -> Result<CpuLimits, ConfigError> {
     let base = "linux.resources.cpu";
-    if cpu.quota.is_some_and(|quota| quota > 0) {
-        return unsupported(
-            &format!("{base}.quota"),
-            "the kernel has no CPU quota, so a container's CPU time cannot be capped; weigh it \
-             against other containers with 'linux.resources.cpu.shares'",
-        );
-    }
-    if cpu.period.is_some_and(|period| period > 0) {
-        return unsupported(
-            &format!("{base}.period"),
-            "it goes with a CPU quota, which the kernel does not have",
-        );
-    }
-    if cpu.burst.is_some_and(|burst| burst > 0) {
-        return unsupported(
-            &format!("{base}.burst"),
-            "it goes with a CPU quota, which the kernel does not have",
-        );
-    }
     if cpu.realtime_runtime.is_some_and(|runtime| runtime > 0) {
-        return unsupported(
-            &format!("{base}.realtimeRuntime"),
-            "the kernel has no real-time CPU time for a container",
-        );
+        return unsupported(&format!("{base}.realtimeRuntime"), REALTIME);
     }
     if cpu.realtime_period.is_some_and(|period| period > 0) {
-        return unsupported(
-            &format!("{base}.realtimePeriod"),
-            "the kernel has no real-time CPU time for a container",
-        );
+        return unsupported(&format!("{base}.realtimePeriod"), REALTIME);
     }
-    if cpu.cpus.as_deref().is_some_and(|cpus| !cpus.is_empty()) {
-        return unsupported(
-            &format!("{base}.cpus"),
-            "the kernel has no CPU sets to pin a container to",
-        );
+    let quota_ns = match cpu.quota {
+        None | Some(0) => None,
+        Some(-1) => Some(NO_QUOTA),
+        Some(quota) => match u64::try_from(quota) {
+            Ok(quota) => Some(nanoseconds(&format!("{base}.quota"), quota)?),
+            Err(_) => {
+                return invalid(
+                    &format!("{base}.quota"),
+                    &format!("is {quota}, and the only negative value is -1, for no quota"),
+                );
+            }
+        },
+    };
+    let period_ns = match cpu.period {
+        None | Some(0) => None,
+        Some(period) => Some(nanoseconds(&format!("{base}.period"), period)?),
+    };
+    let burst_ns = match cpu.burst {
+        None => None,
+        Some(burst) => Some(nanoseconds(&format!("{base}.burst"), burst)?),
+    };
+    let idle = match cpu.idle {
+        None => None,
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        Some(idle) => {
+            return invalid(&format!("{base}.idle"), &format!("is {idle}, and it is 0 or 1"));
+        }
+    };
+    let list = |field: &str, text: &Option<String>| {
+        let given = text.as_deref().unwrap_or_default();
+        Requested::parse(given)
+            .or_else(|error| invalid(&format!("{base}.{field}"), &error.to_string()))
+    };
+    Ok(CpuLimits {
+        quota_ns,
+        period_ns,
+        burst_ns,
+        idle,
+        cpus: list("cpus", &cpu.cpus)?,
+        mems: list("mems", &cpu.mems)?,
+    })
+}
+
+/// Why `realtimeRuntime` and `realtimePeriod` are refused.
+const REALTIME: &str = "cgroup v2 has no real-time group budget, and the kernel has none for a \
+                        container";
+
+/// `microseconds` of a cap field as nanoseconds, which must stay below
+/// the number that means no cap.
+fn nanoseconds(field: &str, microseconds: u64) -> Result<u64, ConfigError> {
+    match microseconds.checked_mul(1000) {
+        Some(nanoseconds) if nanoseconds < NO_QUOTA => Ok(nanoseconds),
+        _ => invalid(field, &format!("is {microseconds} microseconds, which is too many")),
     }
-    if cpu.mems.as_deref().is_some_and(|mems| !mems.is_empty()) {
-        return unsupported(
-            &format!("{base}.mems"),
-            "the kernel has no memory nodes to pin a container to",
-        );
-    }
-    if cpu.idle.is_some_and(|idle| idle != 0) {
-        return unsupported(
-            &format!("{base}.idle"),
-            "the kernel has no idle class for a container's CPU time",
-        );
-    }
-    Ok(())
 }
 
 /// Whether a section the file may leave `{}`, `[]` or `null` says nothing.
@@ -1956,44 +2046,14 @@ mod tests {
     fn every_field_hull_cannot_honor_is_refused_by_name() {
         let table = [
             Refusal {
-                what: "cpu quota",
-                text: resources(r#"{"cpu": {"quota": 50000}}"#),
-                message: "config.json: 'linux.resources.cpu.quota' is set, and Hull cannot honor it: the kernel has no CPU quota, so a container's CPU time cannot be capped; weigh it against other containers with 'linux.resources.cpu.shares'.",
-            },
-            Refusal {
-                what: "cpu period",
-                text: resources(r#"{"cpu": {"period": 100000}}"#),
-                message: "config.json: 'linux.resources.cpu.period' is set, and Hull cannot honor it: it goes with a CPU quota, which the kernel does not have.",
-            },
-            Refusal {
-                what: "cpu burst",
-                text: resources(r#"{"cpu": {"burst": 5}}"#),
-                message: "config.json: 'linux.resources.cpu.burst' is set, and Hull cannot honor it: it goes with a CPU quota, which the kernel does not have.",
-            },
-            Refusal {
                 what: "real-time runtime",
                 text: resources(r#"{"cpu": {"realtimeRuntime": 950000}}"#),
-                message: "config.json: 'linux.resources.cpu.realtimeRuntime' is set, and Hull cannot honor it: the kernel has no real-time CPU time for a container.",
+                message: "config.json: 'linux.resources.cpu.realtimeRuntime' is set, and Hull cannot honor it: cgroup v2 has no real-time group budget, and the kernel has none for a container.",
             },
             Refusal {
                 what: "real-time period",
                 text: resources(r#"{"cpu": {"realtimePeriod": 1000000}}"#),
-                message: "config.json: 'linux.resources.cpu.realtimePeriod' is set, and Hull cannot honor it: the kernel has no real-time CPU time for a container.",
-            },
-            Refusal {
-                what: "cpu sets",
-                text: resources(r#"{"cpu": {"cpus": "0-1"}}"#),
-                message: "config.json: 'linux.resources.cpu.cpus' is set, and Hull cannot honor it: the kernel has no CPU sets to pin a container to.",
-            },
-            Refusal {
-                what: "memory nodes",
-                text: resources(r#"{"cpu": {"mems": "0"}}"#),
-                message: "config.json: 'linux.resources.cpu.mems' is set, and Hull cannot honor it: the kernel has no memory nodes to pin a container to.",
-            },
-            Refusal {
-                what: "cpu idle",
-                text: resources(r#"{"cpu": {"idle": 1}}"#),
-                message: "config.json: 'linux.resources.cpu.idle' is set, and Hull cannot honor it: the kernel has no idle class for a container's CPU time.",
+                message: "config.json: 'linux.resources.cpu.realtimePeriod' is set, and Hull cannot honor it: cgroup v2 has no real-time group budget, and the kernel has none for a container.",
             },
             Refusal {
                 what: "oom killer off",
@@ -2250,7 +2310,9 @@ mod tests {
                 "personality": {"domain": "LINUX"}, "mountLabel": "unconfined"}"#,
         );
         let plan = planned(&text).unwrap();
-        assert_eq!(plan.limits, Limits::default());
+        // An idle of 0 is a setting: it takes a domain out of the idle class.
+        let cpu = CpuLimits { idle: Some(false), ..CpuLimits::default() };
+        assert_eq!(plan.limits, Limits { cpu, ..Limits::default() });
         assert!(plan.notes.is_empty(), "{:?}", plan.notes);
     }
 
@@ -2690,6 +2752,7 @@ mod tests {
                 cpu_weight: Some(100),
                 memory_pages: Some(16384),
                 threads: Some(32),
+                cpu: CpuLimits::default(),
                 io: IoLimits {
                     weight: Some(1 + 490 * 9999 / 990),
                     read_bytes: Some(1500),
@@ -2718,6 +2781,163 @@ mod tests {
     fn a_pids_limit_of_zero_is_a_limit() {
         let plan = planned(&resources(r#"{"pids": {"limit": 0}}"#)).unwrap();
         assert_eq!(plan.limits.threads, Some(0));
+    }
+
+    fn cpu_limits(fragment: &str) -> CpuLimits {
+        planned(&resources(&format!(r#"{{"cpu": {fragment}}}"#))).unwrap().limits.cpu
+    }
+
+    fn cpu_refusal(fragment: &str) -> String {
+        planned(&resources(&format!(r#"{{"cpu": {fragment}}}"#))).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_quota_period_and_burst_in_microseconds_become_nanoseconds() {
+        let cpu = cpu_limits(r#"{"quota": 50000, "period": 100000, "burst": 20000}"#);
+        assert_eq!(
+            (cpu.quota_ns, cpu.period_ns, cpu.burst_ns, cpu.idle),
+            (Some(50_000_000), Some(100_000_000), Some(20_000_000), None)
+        );
+    }
+
+    #[test]
+    fn a_quota_of_minus_one_takes_the_cap_away_and_zero_or_none_leaves_it() {
+        assert_eq!(cpu_limits(r#"{"quota": -1}"#).quota_ns, Some(NO_QUOTA));
+        assert_eq!(cpu_limits(r#"{"quota": 0}"#).quota_ns, None);
+        assert_eq!(cpu_limits(r#"{"shares": 512}"#).quota_ns, None);
+        assert_eq!(cpu_limits(r#"{"period": 0}"#).period_ns, None);
+        assert_eq!(cpu_limits(r#"{"burst": 0}"#).burst_ns, Some(0));
+    }
+
+    #[test]
+    fn a_quota_the_kernel_would_refuse_for_its_range_is_the_kernels_to_refuse() {
+        let cpu = cpu_limits(r#"{"quota": 500, "period": 500, "burst": 9}"#);
+        assert_eq!((cpu.quota_ns, cpu.period_ns), (Some(500_000), Some(500_000)));
+        assert_eq!(cpu_limits(r#"{"period": 2000000}"#).period_ns, Some(2_000_000_000));
+    }
+
+    #[test]
+    fn a_quota_below_minus_one_or_too_large_to_count_in_nanoseconds_is_refused() {
+        assert_eq!(
+            cpu_refusal(r#"{"quota": -5}"#),
+            "config.json: 'linux.resources.cpu.quota' is -5, and the only negative value is -1, for no quota."
+        );
+        assert_eq!(
+            cpu_refusal(r#"{"quota": 9223372036854775807}"#),
+            "config.json: 'linux.resources.cpu.quota' is 9223372036854775807 microseconds, which is too many."
+        );
+        assert_eq!(
+            cpu_refusal(r#"{"period": 18446744073709551615}"#),
+            "config.json: 'linux.resources.cpu.period' is 18446744073709551615 microseconds, which is too many."
+        );
+        assert_eq!(
+            cpu_refusal(r#"{"burst": 18446744073709551615}"#),
+            "config.json: 'linux.resources.cpu.burst' is 18446744073709551615 microseconds, which is too many."
+        );
+    }
+
+    #[test]
+    fn idle_is_zero_or_one() {
+        assert_eq!(cpu_limits(r#"{"idle": 0}"#).idle, Some(false));
+        assert_eq!(cpu_limits(r#"{"idle": 1}"#).idle, Some(true));
+        assert_eq!(cpu_limits("{}").idle, None);
+        assert_eq!(
+            cpu_refusal(r#"{"idle": 2}"#),
+            "config.json: 'linux.resources.cpu.idle' is 2, and it is 0 or 1."
+        );
+        assert_eq!(
+            cpu_refusal(r#"{"idle": -1}"#),
+            "config.json: 'linux.resources.cpu.idle' is -1, and it is 0 or 1."
+        );
+    }
+
+    #[test]
+    fn real_time_budgets_stay_refused_with_the_reason_cgroup_v2_gives() {
+        let why =
+            "cgroup v2 has no real-time group budget, and the kernel has none for a container.";
+        assert_eq!(
+            cpu_refusal(r#"{"realtimeRuntime": 950000}"#),
+            format!(
+                "config.json: 'linux.resources.cpu.realtimeRuntime' is set, and Hull cannot honor it: {why}"
+            )
+        );
+        assert_eq!(
+            cpu_refusal(r#"{"realtimePeriod": 1000000}"#),
+            format!(
+                "config.json: 'linux.resources.cpu.realtimePeriod' is set, and Hull cannot honor it: {why}"
+            )
+        );
+        assert_eq!(
+            cpu_limits(r#"{"realtimeRuntime": 0, "realtimePeriod": 0}"#),
+            CpuLimits::default()
+        );
+        assert_eq!(cpu_limits(r#"{"realtimeRuntime": -1}"#), CpuLimits::default());
+    }
+
+    #[test]
+    fn cpus_and_mems_are_lists_and_empty_ones_leave_the_parents() {
+        let cpu = cpu_limits(r#"{"cpus": "5,0-2", "mems": "1"}"#);
+        let (cpus, mems) = (cpu.cpus.unwrap(), cpu.mems.unwrap());
+        assert_eq!((cpus.text.as_str(), cpus.list.to_string().as_str()), ("5,0-2", "0-2,5"));
+        assert_eq!(mems.list.nodes_word(), 0b10);
+        let none = cpu_limits(r#"{"cpus": "", "mems": ""}"#);
+        assert_eq!((none.cpus, none.mems), (None, None));
+        assert_eq!(
+            cpu_refusal(r#"{"cpus": "0-"}"#),
+            "config.json: 'linux.resources.cpu.cpus' is '0-', which is no list such as '0-2,5'."
+        );
+        assert_eq!(
+            cpu_refusal(r#"{"mems": "a"}"#),
+            "config.json: 'linux.resources.cpu.mems' is 'a', which is no list such as '0-2,5'."
+        );
+    }
+
+    #[test]
+    fn a_cap_over_the_domains_own_changes_only_what_is_given() {
+        let own = CpuCap { quota_ns: 50_000_000, period_ns: 200_000_000, burst_ns: 1, idle: false };
+        assert!(!CpuLimits::default().gives_cap());
+        let cpus_only = CpuLimits { cpus: Requested::parse("0").unwrap(), ..CpuLimits::default() };
+        assert!(!cpus_only.gives_cap());
+        let idle = CpuLimits { idle: Some(true), ..CpuLimits::default() };
+        assert!(idle.gives_cap());
+        assert_eq!(idle.cap_over(own), CpuCap { idle: true, ..own });
+        let quota = CpuLimits { quota_ns: Some(NO_QUOTA), ..CpuLimits::default() };
+        assert_eq!(quota.cap_over(own), CpuCap { quota_ns: NO_QUOTA, ..own });
+        let all = CpuLimits {
+            quota_ns: Some(3),
+            period_ns: Some(4),
+            burst_ns: Some(0),
+            idle: Some(true),
+            ..CpuLimits::default()
+        };
+        assert_eq!(
+            all.cap_over(own),
+            CpuCap { quota_ns: 3, period_ns: 4, burst_ns: 0, idle: true }
+        );
+    }
+
+    #[test]
+    fn every_field_features_lists_for_cpu_is_taken_and_the_real_time_ones_are_not() {
+        for field in CPU_FIELDS {
+            let value = match field {
+                "cpus" | "mems" => r#""0""#,
+                _ => "1",
+            };
+            let fragment = format!(r#"{{"{field}": {value}}}"#);
+            assert!(planned(&resources(&format!(r#"{{"cpu": {fragment}}}"#))).is_ok(), "{field}");
+        }
+        for field in ["realtimeRuntime", "realtimePeriod"] {
+            assert!(!CPU_FIELDS.contains(&field));
+        }
+    }
+
+    #[test]
+    fn a_domain_nothing_was_set_on_has_no_cap_in_periods_of_100_ms() {
+        let cap = CpuCap::default();
+        assert_eq!(
+            (cap.quota_ns, cap.period_ns, cap.burst_ns, cap.idle),
+            (NO_QUOTA, 100_000_000, 0, false)
+        );
     }
 
     #[test]

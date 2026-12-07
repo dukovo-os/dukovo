@@ -250,11 +250,18 @@ static void fork_exec_wait(const char *self, uint64_t rounds) {
 // What a pipe carries per write, and in all.
 #define PIPE_CHUNK (64 * 1024)
 #define PIPE_TOTAL (256u * 1024 * 1024)
+// Where the throughput rows' buffers start: on a page, as the kernel's
+// pipe and socket buffers do. The kernel copies a long run backward when
+// its destination is a little ahead of its source within a page (Zen's 4K
+// aliasing, ADR 0774), and QEMU counts each byte `rep movsb` moves as an
+// instruction, so a buffer that other data moved within its page changed
+// the rows' instruction counts by a third.
+#define PIPE_ALIGN 4096
 
 // A child writes PIPE_TOTAL bytes into a pipe, PIPE_CHUNK at a time, and
 // this process reads them, both on this CPU: the time per MiB.
 static void pipe_throughput(void) {
-	static char buffer[PIPE_CHUNK];
+	static _Alignas(PIPE_ALIGN) char buffer[PIPE_CHUNK];
 	int fds[2];
 	if(pipe(fds) != 0)
 		fail("pipe");
@@ -695,7 +702,7 @@ static void net_roundtrip(const char *name, int datagrams, int other, uint64_t r
 // time, and this process reads them, both on this CPU, as the pipe's
 // throughput is measured: the time per MiB.
 static void tcp_throughput(void) {
-	static char buffer[PIPE_CHUNK];
+	static _Alignas(PIPE_ALIGN) char buffer[PIPE_CHUNK];
 	unsigned short port;
 	int listening = bound(SOCK_STREAM, &port);
 	struct mark started = start();
@@ -1346,6 +1353,11 @@ static void scaling(void) {
 //   ct_tcp_carried   `pingpong` in a container timing CT_EXCHANGES
 //                    exchanges with this program's own server, which it
 //                    reaches at the segment's gateway
+//   ct_freeze        `hull pause` and `hull resume` of a container of 64
+//                    busy processes, CT_ROUNDS times
+//   sched_switch_limited
+//                    `pingpong pipes` in a container whose CPU quota is
+//                    four CPUs: a byte through two pipes between two CPUs
 //   ct_podman_run    `podman run --rm` of busybox's `true`, CT_ROUNDS
 //                    times after one that is not counted
 //   ct_nginx         `serverbench --http` against nginx in a container,
@@ -1367,6 +1379,15 @@ extern char **environ;
 #define CT_NGINX_PORT "18090"
 #define CT_WAIT_SECONDS 60
 #define CT_ARGUMENTS 32
+// How long one command of a container row may run, in seconds: Hull's and
+// Podman's take seconds, and the longest, a client's 20,000 exchanges, a
+// few. One still running then is stuck: the kernel log shows its
+// container's threads, twice CT_LOOK_SECONDS apart, and it is killed, so
+// that its row says why and the rows after it are measured all the same.
+#define CT_STEP_SECONDS 300
+#define CT_LOOK_SECONDS 2
+// The most lines of threads one look shows.
+#define CT_LOOK_LINES 24
 
 // The files of the disk: busybox's image as an OCI layout, the program of
 // the TCP rows, the OCI archives of the images named in `images`, nginx's
@@ -1509,6 +1530,11 @@ static pid_t ct_spawn(char *const argv[], int output) {
 	return error ? -1 : pid;
 }
 
+// The last command started, its program's name and the arguments after
+// its folders, which the kernel log names if it is stuck, and its number.
+static char ct_command[160];
+static pid_t ct_command_pid = -1;
+
 // Starts the program `first`, then `prefix`'s `count` arguments and the
 // NULL-ended `arguments`, with its output in the file `into`, or on the
 // null device if that is NULL. Gives its number, or -1.
@@ -1516,9 +1542,15 @@ static pid_t ct_vstart(const char *into, const char *const *prefix, size_t count
 	const char *argv[CT_ARGUMENTS];
 	for(size_t i = 0; i < count; i++)
 		argv[i] = prefix[i];
+	size_t given = count;
 	for(const char *argument; (argument = va_arg(arguments, const char *)) && count < CT_ARGUMENTS - 1;)
 		argv[count++] = argument;
 	argv[count] = NULL;
+	const char *name = strrchr(argv[0], '/');
+	int at = snprintf(ct_command, sizeof(ct_command), "%s", name ? name + 1 : argv[0]);
+	for(size_t i = given; i < count && at >= 0 && (size_t)at < sizeof(ct_command); i++)
+		at += snprintf(ct_command + at, sizeof(ct_command) - (size_t)at, " %s", argv[i]);
+	ct_command_pid = -1;
 	int output = -1;
 	if(into) {
 		output = open(into, O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -1528,15 +1560,100 @@ static pid_t ct_vstart(const char *into, const char *const *prefix, size_t count
 	pid_t pid = ct_spawn((char *const *)argv, output);
 	if(output >= 0)
 		close(output);
+	ct_command_pid = pid;
 	return pid;
 }
 
-// Waits for `pid` and gives its exit status, or -1 if it did not exit.
+// Whether the command `ct_wait` waits for has run for CT_STEP_SECONDS.
+static volatile sig_atomic_t ct_overdue;
+
+// Marks the wait overdue, which ends it with EINTR, and comes again a
+// little later in case the wait had not begun.
+static void ct_alarm(int signal) {
+	(void)signal;
+	ct_overdue = 1;
+	alarm(1);
+}
+
+// The value of `key` in a line of `/processes/N/threads`, `key=VALUE`
+// among words, or "-".
+static const char *ct_field(const char *line, const char *key) {
+	size_t length = strlen(key);
+	for(const char *at = line; (at = strstr(at, key)); at += length) {
+		if((at == line || at[-1] == ' ') && at[length] == '=') {
+			at += length + 1;
+			return ct_format("%.*s", (int)strcspn(at, " "), at);
+		}
+	}
+	return "-";
+}
+
+// Logs the threads of the processes in the containers' domains, those
+// below the person's own (`people/NAME/CONTAINER`, and below), as
+// `posix-bench: ct_stuck:` lines short enough for the kernel log's 200
+// bytes: what each waits for, the CPU it last ran on, its CPU time in
+// user mode and in the kernel, and its switches, voluntary and not.
+static void ct_show_threads(void) {
+	DIR *processes = opendir("/processes");
+	if(!processes)
+		return;
+	int shown = 0;
+	for(struct dirent *entry; shown < CT_LOOK_LINES && (entry = readdir(processes));) {
+		if(entry->d_name[0] < '0' || entry->d_name[0] > '9')
+			continue;
+		char *status = ct_read(ct_format("/processes/%s/status", entry->d_name));
+		char *domain = status ? strstr(status, "domain: people/") : NULL;
+		if(!domain)
+			continue;
+		domain += strlen("domain: people/");
+		domain[strcspn(domain, "\n")] = 0;
+		char *container = strchr(domain, '/');
+		if(!container)
+			continue;
+		char *threads = ct_read(ct_format("/processes/%s/threads", entry->d_name));
+		for(char *line = threads ? strtok(threads, "\n") : NULL; line && shown < CT_LOOK_LINES;
+		    line = strtok(NULL, "\n"), shown++) {
+			const char *waits = ct_field(line, "waits");
+			const char *doing = strcmp(waits, "-") != 0 ? ct_format("waits=%s", waits) : ct_field(line, "run");
+			ct_log("posix-bench: ct_stuck: %.23s %s/%s %s %s cpu=%s u=%s k=%s sw=%s/%s", container + 1,
+			       entry->d_name, ct_field(line, "number"), ct_field(line, "name"), doing, ct_field(line, "cpu"),
+			       ct_field(line, "user_ns"), ct_field(line, "system_ns"), ct_field(line, "voluntary_switches"),
+			       ct_field(line, "involuntary_switches"));
+		}
+	}
+	closedir(processes);
+	if(shown == 0)
+		ct_log("posix-bench: ct_stuck: no container's process is listed");
+}
+
+// Waits for `pid` and gives its exit status, or -1 if it did not exit or
+// ran for CT_STEP_SECONDS: then the kernel log names it and shows the
+// containers' threads, and it is killed.
 static int ct_wait(pid_t pid) {
+	struct sigaction action = {.sa_handler = ct_alarm};
+	sigemptyset(&action.sa_mask);
+	ct_overdue = 0;
+	if(sigaction(SIGALRM, &action, NULL) != 0)
+		fail("sigaction");
+	alarm(CT_STEP_SECONDS);
 	int status;
-	while(waitpid(pid, &status, 0) < 0)
-		if(errno != EINTR)
-			return -1;
+	pid_t done;
+	while((done = waitpid(pid, &status, 0)) < 0 && errno == EINTR && !ct_overdue)
+		;
+	alarm(0);
+	if(ct_overdue && done != pid) {
+		ct_log("posix-bench: ct_stuck: %s has run for %d s, and is killed",
+		       pid == ct_command_pid ? ct_command : ct_format("process %d", (int)pid), CT_STEP_SECONDS);
+		ct_show_threads();
+		sleep(CT_LOOK_SECONDS);
+		ct_show_threads();
+		kill(pid, SIGKILL);
+		while((done = waitpid(pid, &status, 0)) < 0 && errno == EINTR)
+			;
+		return -1;
+	}
+	if(done != pid)
+		return -1;
 	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
@@ -1685,6 +1802,27 @@ static void ct_exec(const char *bundle) {
 		ct_row("ct_exec", (double)(ended - began) / CT_ROUNDS, CT_ROUNDS);
 }
 
+// `ct_freeze`: the average of `hull pause` and then `hull resume` over
+// CT_ROUNDS rounds, of a container that is created and started first and
+// killed and deleted last.
+static void ct_freeze(const char *bundle) {
+	const char *id = "ob-bench-freeze";
+	int running = ct_hull(NULL, "create", "--bundle", bundle, id, NULL) == 0
+	              && ct_hull(NULL, "start", id, NULL) == 0;
+	int failed = !running;
+	uint64_t began = now_ns();
+	for(int round = 0; !failed && round < CT_ROUNDS; round++)
+		failed = ct_hull(NULL, "pause", id, NULL) != 0 || ct_hull(NULL, "resume", id, NULL) != 0;
+	uint64_t ended = now_ns();
+	ct_hull(NULL, "kill", id, "KILL", NULL);
+	ct_hull(NULL, "delete", "--force", id, NULL);
+	if(failed)
+		ct_why("ct_freeze", "%s", running ? "hull pause or hull resume failed in the running container"
+		                                  : "hull could not create and start the container");
+	else
+		ct_row("ct_freeze", (double)(ended - began) / CT_ROUNDS, CT_ROUNDS);
+}
+
 // The server of `ct_tcp_carried`, on this machine: a child that takes one
 // connection and answers each request of CT_EXCHANGE_BYTES bytes with as
 // many, as pingpong's server does, then exits. Gives its number, or -1.
@@ -1786,7 +1924,8 @@ static void ct_tcp_carried(const char *client) {
 static void ct_hull_rows(void) {
 	char why[400];
 	if(ct_unpack(why, sizeof(why)) != 0) {
-		for(const char *const *row = (const char *const[]){"ct_start", "ct_exec", "ct_tcp_segment",
+		for(const char *const *row = (const char *const[]){"ct_start", "ct_exec", "ct_freeze",
+		                                                  "sched_switch_limited", "ct_tcp_segment",
 		                                                  "ct_tcp_carried", NULL};
 		    *row; row++)
 			ct_why(*row, "%s", why);
@@ -1802,7 +1941,17 @@ static void ct_hull_rows(void) {
 		ct_exec(exec);
 	else
 		ct_why("ct_exec", "%s", why);
+	char *freeze = ct_bundle("freeze", why, sizeof(why));
+	if(freeze)
+		ct_freeze(freeze);
+	else
+		ct_why("ct_freeze", "%s", why);
 	char *program = ct_format("%s/%s", ct_dir, CT_PINGPONG);
+	char *limited = ct_bundle("limited", why, sizeof(why));
+	if(limited && access(program, F_OK) == 0)
+		ct_client("sched_switch_limited", limited);
+	else
+		ct_why("sched_switch_limited", "%s", limited ? "the disk has no pingpong" : why);
 	char *server = ct_bundle("server", why, sizeof(why));
 	char *segment_client = server ? ct_bundle("client", why, sizeof(why)) : NULL;
 	char *carried_client = segment_client ? ct_bundle("carried", why, sizeof(why)) : NULL;

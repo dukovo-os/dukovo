@@ -7,7 +7,7 @@
 //! chips this driver knows.
 
 use radix_hw::Mmio;
-use radix_nic::{Error, Interrupt, Link, wait_for};
+use radix_nic::{Error, Filtered, Interrupt, Link, Receive, wait_for};
 
 use crate::reg::{self, mac_mode, mode_ctl, pci, rcb, sram};
 use crate::rings::{BUFFER, Rings, SEND_RING, STD_RING};
@@ -432,8 +432,7 @@ pub fn run(
     delay: &mut dyn FnMut(u32),
 ) {
     regs.write32(reg::RX_MTU, RX_MTU);
-    regs.write32(reg::MAC_ADDR1_LO, u32::from(mac[0]) << 8 | u32::from(mac[1]));
-    regs.write32(reg::MAC_ADDR1_HI, u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]));
+    write_mac(regs, reg::MAC_ADDR1_LO, mac);
     // Not promiscuous; every multicast frame; VLAN tags kept in the
     // frames.
     let mode = regs.read32(reg::RX_MODE) & !reg::rx_mode::RX_PROMISC;
@@ -499,6 +498,39 @@ pub fn set_link(regs: &Mmio, link: Link, delay: &mut dyn FnMut(u32)) {
 fn stop_block(regs: &Mmio, at: usize, delay: &mut dyn FnMut(u32)) {
     clear(regs, at, reg::ENABLE);
     let _ = wait_for(delay, LOOKS * 100, 100, || regs.read32(at) & reg::ENABLE == 0);
+}
+
+/// Writes `mac` to the address register pair that starts at `low`: the
+/// first two bytes in the first register, the last four in the second.
+fn write_mac(regs: &Mmio, low: usize, mac: [u8; 6]) {
+    regs.write32(low, u32::from(mac[0]) << 8 | u32::from(mac[1]));
+    regs.write32(low + 4, u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]));
+}
+
+/// Changes which frames the MAC of `chip` takes besides those for the
+/// card's own address. The extra addresses go in `MAC_ADDR2` to
+/// `MAC_ADDR4` in order and the rest of those are cleared; more addresses
+/// than the registers, or every frame, turn promiscuous mode on. A board
+/// whose management firmware runs keeps `MAC_ADDR2` for it, as Linux's
+/// tg3 does (`TG3_UCAST_ADDR_IDX`): the firmware may take its own frames
+/// at an address there.
+pub fn set_receive(regs: &Mmio, chip: &Chip, receive: Receive<'_>) -> Filtered {
+    let extra: &[[u8; 6]] = match receive {
+        Receive::Own | Receive::All => &[],
+        Receive::Extra(macs) => macs,
+    };
+    let first = usize::from(chip.asf);
+    let room = reg::MAC_EXTRA_ADDRS - first;
+    for slot in 0..room {
+        let mac = extra.get(slot).copied().unwrap_or([0; 6]);
+        write_mac(regs, reg::MAC_ADDR2_LO + 8 * (first + slot), mac);
+    }
+    if receive == Receive::All || extra.len() > room {
+        set(regs, reg::RX_MODE, reg::rx_mode::RX_PROMISC);
+    } else {
+        clear(regs, reg::RX_MODE, reg::rx_mode::RX_PROMISC);
+    }
+    if extra.len() > room { Filtered::Promiscuous } else { Filtered::Exact }
 }
 
 /// Stops the chip as `bge_stop()` does: its interrupt masked, its

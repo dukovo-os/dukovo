@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::vec::Vec;
 
 use radix_hw::{Mmio, Registers};
-use radix_nic::{Error, Nic};
+use radix_nic::{Error, Filtered, Nic, Receive};
 
-use super::{alloc, no_delay, read_mem, u64_at, write_mem};
+use super::{alloc, entry, macs, no_delay, read_mem, u64_at, write_mem};
 use crate::Card as Running;
 use crate::Interrupt;
 use crate::em::{self, Mac};
@@ -26,6 +26,8 @@ const ICR: usize = 0x00c0;
 const IMS: usize = 0x00d0;
 const IMC: usize = 0x00d8;
 const RCTL: usize = 0x0100;
+/// RCTL's bit that takes every unicast frame.
+const UPE: u32 = 1 << 3;
 const TCTL: usize = 0x0400;
 const EXTCNF_CTRL: usize = 0x0f00;
 const RDBAL: usize = 0x2800;
@@ -428,4 +430,34 @@ fn a_stopped_card_does_nothing_more_and_is_stopped_once() {
     em.stop();
     drop(em);
     assert_eq!(card.state.lock().unwrap().resets, 3, "stopped once");
+}
+
+/// QEMU's e1000e is an 82574L: the macvlan ports on it fill entries 1 to
+/// 14 with Address Valid, and past them the card takes every unicast
+/// frame (ADR 0944).
+#[test]
+fn an_82574_takes_its_ports_addresses_then_every_frame() {
+    let card = Card::new(Mac::I82574, true);
+    let mut em = start(&card, Interrupt::Polled).unwrap();
+    let read = |at| card.reg(at);
+    let extra = macs(14);
+    assert_eq!(em.set_receive(Receive::Extra(&extra)).unwrap(), Filtered::Exact);
+    for (n, mac) in extra.iter().enumerate() {
+        assert_eq!(entry(read, RAL0 + 8 * (n + 1)), Some(*mac), "entry {}", n + 1);
+    }
+    assert_eq!(entry(read, RAL0), Some(MAC), "its own, in entry 0");
+    assert_eq!(card.reg(RCTL) & UPE, 0);
+    let two = macs(2);
+    assert_eq!(em.set_receive(Receive::Extra(&two)).unwrap(), Filtered::Exact);
+    assert_eq!(entry(read, RAL0 + 8 * 2), Some(two[1]));
+    assert_eq!(entry(read, RAL0 + 8 * 3), None, "the entries no port has are off");
+    assert_eq!(em.set_receive(Receive::Extra(&macs(15))).unwrap(), Filtered::Promiscuous);
+    assert_ne!(card.reg(RCTL) & UPE, 0);
+    assert_eq!(entry(read, RAL0 + 8), None);
+    assert_eq!(em.set_receive(Receive::Own).unwrap(), Filtered::Exact);
+    assert_eq!(card.reg(RCTL) & UPE, 0);
+    assert_eq!(em.set_receive(Receive::All).unwrap(), Filtered::Exact);
+    assert_ne!(card.reg(RCTL) & UPE, 0);
+    assert_ne!(card.reg(RCTL) & (1 << 1), 0, "still receiving");
+    assert_eq!(entry(read, RAL0), Some(MAC));
 }

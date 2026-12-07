@@ -52,6 +52,8 @@ pub const MODELS: &[(&str, &str)] = &[
     ("kernel/radix/tla/LightBorrow.tla", "LightBorrow.cfg"),
     ("kernel/radix/tla/Narrowing.tla", "Narrowing.cfg"),
     ("kernel/radix/tla/Narrowing.tla", "NarrowingSpaces.cfg"),
+    ("kernel/radix/tla/Hold.tla", "Hold.cfg"),
+    ("kernel/radix/tla/Hold.tla", "HoldThrottle.cfg"),
     ("userspace/programs/slots/tla/SlotState.tla", "SlotState.cfg"),
 ];
 

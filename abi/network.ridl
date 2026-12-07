@@ -50,6 +50,12 @@
 //! classic BPF filter picks, for tcpdump(8) and the rest of libpcap's
 //! programs, as Linux's packet sockets and the BSDs' BPF devices give
 //! them.
+//!
+//! Since version 9 a segment may be made with options (`make_segment`):
+//! one with no way out (internal), one whose links take a smaller MTU,
+//! and, with the control right, a macvlan or ipvlan segment, whose
+//! members are on the network of one of the machine's interfaces, each
+//! with an address of its own there (ADRs 0943, 0944).
 
 module network;
 
@@ -216,6 +222,94 @@ enum LinkKind: u32 {
     tunnel = 3;
 }
 
+/// What a segment is (since version 9, ADR 0944).
+enum SegmentKind: u32 {
+    /// A network inside the machine, as `open_segment` makes: its members
+    /// reach one another and, through its gateway, the machine.
+    loopback = 0;
+    /// Members on the network of one of the machine's interfaces, each
+    /// with a MAC address of its own, as Linux's macvlan links are.
+    macvlan = 1;
+    /// Members on the network of one of the machine's interfaces, all with
+    /// that interface's MAC address, told apart by their IP addresses, as
+    /// Linux's ipvlan links are.
+    ipvlan = 2;
+}
+
+/// How a macvlan segment's members reach one another (since version 9).
+enum MacvlanMode: u32 {
+    /// Directly, and the machine reaches them on the interface too.
+    bridge = 0;
+    /// Never: each reaches the interface's network alone.
+    private = 1;
+    /// Through the switch the interface is plugged into, which may send
+    /// their frames back.
+    vepa = 2;
+}
+
+/// How an ipvlan segment's members are reached (since version 9).
+enum IpvlanMode: u32 {
+    /// As machines of the interface's network: each answers ARP and
+    /// neighbor solicitations for its own addresses.
+    l2 = 0;
+    /// Through the machine, which routes what they send and what comes for
+    /// them; they send no broadcast.
+    l3 = 1;
+}
+
+/// The flags of SegmentOptions (since version 9).
+flags SegmentFlags: u32 {
+    /// No way out: members reach one another and port 53 of the gateway,
+    /// and nothing of the machine or beyond.
+    internal = 0;
+    /// A macvlan segment whose members take their IPv4 addresses from the
+    /// network's DHCP server, which radix-network-space(2)'s
+    /// `set_place_address` gives them.
+    dhcp = 1;
+}
+
+/// What `make_segment` reads: the segment's name, prefixes and options.
+struct SegmentOptions {
+    /// SegmentKind.
+    kind: u32;
+    /// A MacvlanMode or an IpvlanMode, as `kind` is; 0 for a loopback
+    /// segment.
+    mode: u32;
+    /// SegmentFlags.
+    flags: u32;
+    /// The MTU of its members' links; 0 for the kind's own: 1,500 on a
+    /// loopback segment, as an Ethernet's, which takes 1,280 to 65,520,
+    /// and on the others the interface's, or 1,500 if that is larger,
+    /// which is the most they take.
+    mtu: u32;
+    /// The segment's name, `name_len` bytes of it, then zeros.
+    name: [u8; 16];
+    /// For a macvlan or ipvlan segment, the name of the machine's
+    /// interface it is on, `parent_len` bytes of it, then zeros.
+    parent: [u8; 16];
+    /// An IPv4 address of its prefix, in network byte order.
+    v4: [u8; 4];
+    /// An IPv6 address of its prefix.
+    v6: [u8; 16];
+    /// For a macvlan or ipvlan segment, the network's IPv4 router, zeros
+    /// for none; a loopback segment's gateway is the first host of its
+    /// prefix, and this is zeros.
+    v4_gateway: [u8; 4];
+    /// The network's IPv6 router, as `v4_gateway` is.
+    v6_gateway: [u8; 16];
+    /// The length of `name`.
+    name_len: u8;
+    /// The length of `parent`.
+    parent_len: u8;
+    /// The length of the IPv4 prefix; 0 for the live segment's, or the
+    /// default's for a new loopback one.
+    v4_prefix: u8;
+    /// The length of the IPv6 prefix, as `v4_prefix` is.
+    v6_prefix: u8;
+    /// Zero.
+    reserved: [u8; 4];
+}
+
 /// The most bytes of each frame a packet capture keeps: libpcap's
 /// MAXIMUM_SNAPLEN, tcpdump(8)'s default snap length.
 const CAPTURE_SNAP_MAX: u64 = 262144;
@@ -287,7 +381,7 @@ struct CaptureCounts {
 
 /// A range of the network's ports, and the rights to connect out, to
 /// listen on them, and to set the interfaces up.
-interface network = 0x000f version 8 {
+interface network = 0x000f version 9 {
     kind = network;
     /// Makes a socket of `family` and `kind` in slot `to`, with `flags`:
     /// one that is neither bound nor connected (POSIX's `socket`). Needs
@@ -432,8 +526,35 @@ interface network = 0x000f version 8 {
     /// live segment does not have is invalid_argument. A segment is found
     /// by its owner's name alone: another person's of the same name is
     /// not this one. A segment goes with its last member and capability.
-    /// Needs the control right. (Since version 8, ADR 0638.)
+    /// Needs the send right or the receive right. (Since version 8, ADR
+    /// 0638.)
     method open_segment = 12 (name: in bytes, v4: in bytes, v6: in bytes, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, invalid_argument,
                 no_memory, bad_address];
+    /// Puts in slot `to` a capability, with every right, to the caller's
+    /// segment that `options` (a SegmentOptions) names, as open_segment
+    /// does, made with those options if it is new; a live segment must
+    /// have the same kind, mode, flags, MTU and parent, else
+    /// invalid_argument. An internal segment's members reach one another and
+    /// port 53 of its gateway, and nothing of the machine or beyond. A
+    /// macvlan or ipvlan segment is on the machine's interface `parent`, a
+    /// card, a VLAN or a bridge, and its members are on that interface's
+    /// network, past the machine's firewall, as Linux's are (ADR 0944);
+    /// making one needs the control right, which a capability may hold
+    /// alone, as Spark's for `admin.network` does, and any other segment
+    /// the send right or the receive right. Its prefixes are the network's,
+    /// and its gateways the network's routers: the IPv4 prefix must be
+    /// given unless the dhcp flag is, when it must be 0, the IPv6 one may
+    /// be 0 for none, and a gateway that is not a host of its prefix is
+    /// invalid_argument. Fails with no_device for a parent that is not
+    /// there, not_supported for `lo`, a tunnel or a member's link as a
+    /// parent and for a macvlan segment on a card whose driver cannot take
+    /// more than one MAC address, and invalid_argument for a mode its kind
+    /// does not have, no parent, the internal flag on a macvlan or ipvlan
+    /// segment, an MTU below 1,280 or above the parent's or 1,500, or the
+    /// dhcp flag on a segment that is not macvlan. (Since version 9, ADRs
+    /// 0943 and 0944.)
+    method make_segment = 13 (options: in bytes, to: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, invalid_argument,
+                no_device, not_supported, no_memory, bad_address];
 }

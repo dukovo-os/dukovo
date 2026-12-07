@@ -15,6 +15,8 @@ container's network is always made after Hull has created it
 (needPostConfigureNetNS), and the resource limits are Linux's, so that
 the pids limit of containers.conf is kept.
 
+The descriptors podman top takes are psgo's (pkg/util, from libpod/runtimetop).
+
 A person's container is on the person's default network, as root's
 containers are on root's (container_create.go): Radix has no pasta.
 It has the person's own id map: a user namespace of its own (--userns
@@ -1483,10 +1485,10 @@ index 0000000..3a9cb3b
 +}
 diff --git a/pkg/util/utils_radix.go b/pkg/util/utils_radix.go
 new file mode 100644
-index 0000000..ec5d74d
+index 0000000..6672370
 --- /dev/null
 +++ b/pkg/util/utils_radix.go
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,62 @@
 +//go:build radix
 +
 +package util
@@ -1497,32 +1499,16 @@ index 0000000..ec5d74d
 +
 +	spec "github.com/opencontainers/runtime-spec/specs-go"
 +	"github.com/opencontainers/runtime-tools/generate"
++	"go.podman.io/podman/v6/libpod/runtimetop"
 +	"golang.org/x/sys/unix"
 +)
 +
 +var errNotADevice = errors.New("not a device node")
 +
 +// GetContainerPidInformationDescriptors returns the format descriptors of
-+// podman top, which runs the ps of the container's image: the AIX format
-+// descriptors that Linux's ps supports.
++// podman top: psgo's, which Hull's figures give (libpod/runtimetop).
 +func GetContainerPidInformationDescriptors() ([]string, error) {
-+	return []string{
-+		"args",
-+		"comm",
-+		"etime",
-+		"group",
-+		"nice",
-+		"pcpu",
-+		"pgid",
-+		"pid",
-+		"ppid",
-+		"rgroup",
-+		"ruser",
-+		"time",
-+		"tty",
-+		"user",
-+		"vsz",
-+	}, nil
++	return runtimetop.Descriptors(), nil
 +}
 +
 +func AddPrivilegedDevices(_ *generate.Generator, _ bool) error {

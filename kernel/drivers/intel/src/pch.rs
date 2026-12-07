@@ -564,8 +564,20 @@ pub fn start(
     pch.on_link(link, delay);
     let mut card = Card::new(model.name, address, regs, rings, interrupt, &OPS);
     card.pch = Some(pch);
+    card.filters = Some(&FILTERS);
     Ok(card)
 }
+
+/// The receive addresses the driver fills: the card's own alone. The
+/// others (SHRA) may be the ME's, which locks them from the host as it
+/// will (FWSM.WLOCK_MAC), so the chip takes every unicast frame for more
+/// (ADR 0944) and the stack drops those that are no one's.
+static FILTERS: shared::Filters = shared::Filters {
+    entries: 1,
+    ral: shared::ral,
+    pool: None,
+    promiscuous: (reg::RCTL, rctl::UPE),
+};
 
 /// The chips stop through [`Pch::halt`]; this is for what [`Card`] asks
 /// of every family.

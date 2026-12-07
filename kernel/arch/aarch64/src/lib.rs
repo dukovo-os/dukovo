@@ -514,6 +514,10 @@ impl UserMode for Arch {
         false
     }
 
+    fn migrate_page(_: &Space, _: u64, _: u64, _: u64) -> bool {
+        false
+    }
+
     fn set_swapped(_: &Space, _: u64, _: u64) -> Result<(), MapPageError> {
         Err(MapPageError::NoMemory)
     }

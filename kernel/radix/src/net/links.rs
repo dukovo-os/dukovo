@@ -34,13 +34,23 @@
 //! A tunnel (ADR 0339) is made and taken away the same way, its stack on
 //! a thread of its own; its packets go through its program
 //! ([`super::tunnel`]), not through other interfaces.
+//!
+//! The LAN ports of network spaces (ADR 0944) are on interfaces' links by
+//! the same hooks, in a table of their own ([`lan`]).
+
+mod lan;
+
+pub use lan::{
+    Lan, LanMode, PortId, Wanted, add_port, announce, attach_port, filters_due, log_filter,
+    port_stack, remove_port, set_port_addresses,
+};
 
 use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use radix_klog::{TextBuf, info};
-use radix_mm::Kmalloc;
+use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_net::layer2::{self, FDB_ENTRIES, Fdb, Heard};
 use radix_net::{Hooks, TAGGED_FRAME};
 use radix_sync::Mutex;
@@ -181,6 +191,14 @@ struct State {
     fdb: [Option<Table>; MAX_INTERFACES],
     /// Frames lost because the interface's queue was full.
     lost: [u64; MAX_INTERFACES],
+    /// The LAN ports of every interface, by slot, grown with no lock held.
+    ports: Vec<Option<lan::Port>, Kmalloc>,
+    /// How each interface's frames are sorted among its ports.
+    demux: [Option<lan::Demux>; MAX_INTERFACES],
+    /// The frames each interface's ports send its own stack.
+    inward: [Option<Queue>; MAX_INTERFACES],
+    /// The serial of the last port made.
+    serial: u64,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -191,13 +209,17 @@ static STATE: Mutex<State> = Mutex::new(State {
     out: [const { None }; MAX_INTERFACES],
     fdb: [const { None }; MAX_INTERFACES],
     lost: [0; MAX_INTERFACES],
+    ports: Vec::new_in(HEAP.with(Flags::MAY_SLEEP)),
+    demux: [const { None }; MAX_INTERFACES],
+    inward: [const { None }; MAX_INTERFACES],
+    serial: 0,
 });
 
 /// The interfaces given frames since they were last woken, a bit each.
 static GIVEN: AtomicU32 = AtomicU32::new(0);
 
-/// Whether any bridge or VLAN was made: until one is, no frame is looked
-/// at on its way.
+/// Whether any bridge, VLAN or LAN port was made: until one is, no frame
+/// is looked at on its way.
 static ANY: AtomicBool = AtomicBool::new(false);
 
 impl State {
@@ -233,16 +255,22 @@ impl State {
     fn bridge_out(&mut self, bridge: usize, frame: &[u8], from: Option<usize>, now: u64) -> bool {
         let Some((to, source)) = layer2::addresses(frame) else { return false };
         let own = self.macs[bridge];
+        // A frame for a macvlan port on the bridge goes up, for the bridge's
+        // stack to hand it on.
+        let to_port = from.is_some() && self.is_port_mac(bridge, to);
         let Some(fdb) = self.fdb[bridge].as_mut() else { return false };
         if let Some(port) = from {
             fdb.learn(source, port, now);
         }
-        let forward = layer2::forward(fdb, own, to, from, now);
         let copy = |out: &mut [u8]| {
             let out = out.get_mut(..frame.len())?;
             out.copy_from_slice(frame);
             Some(frame.len())
         };
+        if to_port {
+            return self.give_up(bridge, copy);
+        }
+        let forward = layer2::forward(fdb, own, to, from, now);
         let mut went = false;
         if forward.up {
             went |= self.give_up(bridge, copy);
@@ -263,11 +291,18 @@ impl State {
 
 /// What interface `number`'s frames pass through.
 pub fn hooks(number: usize) -> Hooks {
-    Hooks { number, sift, next, admit: super::firewall::admit }
+    Hooks {
+        number,
+        sift,
+        next,
+        admit: super::firewall::admit,
+        divert: lan::divert,
+        inward: lan::inward,
+    }
 }
 
 /// Takes `frame`, which interface `number`'s link received, if it is for
-/// a VLAN on it or it is a bridge's port.
+/// a VLAN on it or one of its LAN ports alone, or it is a bridge's port.
 fn sift(number: usize, frame: &[u8]) -> bool {
     if !ANY.load(Ordering::Relaxed) {
         return false;
@@ -287,7 +322,7 @@ fn sift(number: usize, frame: &[u8]) -> bool {
             state.bridge_out(bridge, frame, Some(number), now);
             true
         }
-        None => false,
+        None => state.sift_ports(number, frame),
     }
 }
 
@@ -303,6 +338,7 @@ fn next(number: usize, frame: &mut [u8]) -> Option<usize> {
 /// Wakes the interfaces given frames since the last call: after a poll,
 /// once its stack's lock is let go.
 pub fn wake_given() {
+    lan::wake_ports();
     let given = GIVEN.swap(0, Ordering::Relaxed);
     if given == 0 {
         return;
@@ -360,7 +396,8 @@ pub enum LinkError {
     /// The name is empty, too long, or not one an interface can have.
     Name,
     /// An interface has the name, or the parent has a VLAN with the
-    /// number.
+    /// number; the interface has LAN ports, or another port the MAC
+    /// address.
     Taken,
     /// There is no such interface, or it is not one that can be a parent
     /// or a port or a bridge.
@@ -585,10 +622,21 @@ pub fn set_master(port: usize, bridge: Option<usize>) -> Result<(), LinkError> {
     let mac = interface.stack.lock().mac();
     let (was, first) = {
         let mut state = STATE.lock();
+        // A bridge's port hands every frame to the bridge: its LAN ports
+        // would hear nothing.
+        if bridge.is_some() && state.has_ports(port) {
+            return Err(LinkError::Taken);
+        }
         if state.out[port].is_none() {
             state.out[port] = queue;
         }
         let was = core::mem::replace(&mut state.master[port], bridge);
+        // A card that is a bridge's port takes every frame, as Linux puts
+        // it in promiscuous mode, and its own address's alone once it is
+        // none's.
+        if was != bridge {
+            state.filters_changed(port);
+        }
         if let Some(was) = was
             && let Some(fdb) = state.fdb[was].as_mut()
         {
@@ -643,6 +691,18 @@ pub fn remove(number: usize) -> Result<(), LinkError> {
         numbered(number).filter(|interface| !interface.gone()).ok_or(LinkError::NoDevice)?;
     if role(number).is_none() {
         return Err(LinkError::NotSupported);
+    }
+    // Its LAN ports' spaces, and those of the VLANs on it, leave their
+    // segments first.
+    {
+        let state = STATE.lock();
+        let on_it = |at: usize| match state.roles[at] {
+            Some(Role::Vlan { parent, .. }) => parent == number || at == number,
+            _ => at == number,
+        };
+        if (0..MAX_INTERFACES).any(|at| on_it(at) && state.has_ports(at)) {
+            return Err(LinkError::Taken);
+        }
     }
     // The VLANs on it go first.
     let vlans: Vec<usize, Kmalloc> = {

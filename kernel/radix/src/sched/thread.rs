@@ -252,6 +252,8 @@ pub(super) struct State {
     /// The real-time priority lent by the most urgent thread waiting for a
     /// mutex it holds (priority inheritance); 0 for none.
     pub(super) boost: u8,
+    /// Where it may run: those of the CPUs it asked for that its domain
+    /// has, or all its domain's if it has none of them (`sched::place`).
     pub(super) affinity: CpuSet,
     /// The service the fair class owes it (its lag, in nanoseconds of
     /// running at nice 0), kept while it is off the fair queues.
@@ -265,6 +267,15 @@ impl State {
         self.policy.rt_prio().max(self.boost)
     }
 }
+
+/// A bit of [`Thread`]'s flags: it has been asked to stop.
+const STOP: u8 = 1;
+/// A bit of [`Thread`]'s flags: it has a signal to take, or a stop to
+/// make for job control, on its way back to user mode (Phase 8).
+const SIGNALLED: u8 = 2;
+/// A bit of [`Thread`]'s flags: its domain, or one above it, holds it
+/// back from user mode (ADR 0941).
+const HELD: u8 = 4;
 
 /// Which queue a thread is on, in [`Thread::queued`].
 pub(super) const NOT_QUEUED: u8 = 0;
@@ -322,12 +333,9 @@ pub struct Thread {
     /// Whether it is round robin, while queued real-time.
     pub(super) round_robin: AtomicBool,
     // Seldom written, in what would be padding.
-    stop: AtomicBool,
-    /// Set while it has a signal to take, or a stop to make for job
-    /// control, on its way back to user mode (Phase 8): with `stop`, what
-    /// the return path and interruptible waits look at
-    /// ([`Thread::interrupted`]).
-    signalled: AtomicBool,
+    /// `STOP`, `SIGNALLED` and `HELD`: what its way back to user mode
+    /// looks at, with one load (`user::on_return`).
+    flags: AtomicU8,
     /// Set once the reaper is done with it.
     pub(super) reaped: AtomicBool,
     /// The CPU whose run queue it is on, or last ran on.
@@ -351,6 +359,10 @@ pub struct Thread {
     left: AtomicBool,
     /// Where it may run.
     allowed: [AtomicU64; WORDS],
+    /// The CPUs it asked for (`set_affinity`, or its maker's), all at
+    /// first (ADR 0942): written with its lock held. Out of [`State`],
+    /// which a wake-up's cache lines have no room left in for it.
+    requested: [AtomicU64; WORDS],
     pub(super) stats: Stats,
     name: NameCell,
     /// Its CPU time as [`Thread::cpu_times`] last split it.
@@ -383,6 +395,7 @@ impl Thread {
         entry: fn(usize),
         arg: usize,
         policy: Policy,
+        requested: CpuSet,
         affinity: CpuSet,
         domain: DomainRef,
         charged: u64,
@@ -398,8 +411,7 @@ impl Thread {
             wake_pending: AtomicBool::new(false),
             futex_woken: AtomicBool::new(false),
             handed_next: AtomicUsize::new(0),
-            stop: AtomicBool::new(false),
-            signalled: AtomicBool::new(false),
+            flags: AtomicU8::new(0),
             domain,
             charged,
             lockdep: RawSpinLock::new(Saved::new()),
@@ -408,6 +420,7 @@ impl Thread {
             round_robin: AtomicBool::new(false),
             weight: AtomicU64::new(policy.weight()),
             allowed: affinity.words().map(AtomicU64::new),
+            requested: requested.words().map(AtomicU64::new),
             quantum_left_ns: AtomicU64::new(radix_sched::RR_QUANTUM_NS),
             blocked_on: AtomicUsize::new(0),
             reaped: AtomicBool::new(false),
@@ -520,12 +533,12 @@ impl Thread {
     /// from an interrupt, which [`super::interrupt`] brings about at once.
     /// The out-of-memory policy and a process's end use it.
     pub fn request_stop(&self) {
-        self.stop.store(true, Ordering::Release);
+        self.flags.fetch_or(STOP, Ordering::AcqRel);
     }
 
     /// Whether it has been asked to stop.
     pub fn should_stop(&self) -> bool {
-        self.stop.load(Ordering::Acquire)
+        self.flags.load(Ordering::Acquire) & STOP != 0
     }
 
     /// Marks that it has a signal to take (or a stop to make for job
@@ -534,18 +547,50 @@ impl Thread {
     /// it is in ends as interrupted, and a thread running in user mode on
     /// another CPU comes into the kernel to take it.
     pub fn set_signalled(&self, signalled: bool) {
-        self.signalled.store(signalled, Ordering::Release);
+        if signalled {
+            self.flags.fetch_or(SIGNALLED, Ordering::AcqRel);
+        } else {
+            self.flags.fetch_and(!SIGNALLED, Ordering::AcqRel);
+        }
     }
 
     /// Whether it has a signal to take ([`Thread::set_signalled`]).
     pub fn is_signalled(&self) -> bool {
-        self.signalled.load(Ordering::Acquire)
+        self.flags.load(Ordering::Acquire) & SIGNALLED != 0
     }
 
     /// Whether a wait it is in should end early: it has been asked to stop,
-    /// or has a signal to take.
+    /// or has a signal to take. A hold does not end a wait: a thread held
+    /// in a call finishes it, and waits on its way out.
     pub fn interrupted(&self) -> bool {
-        self.should_stop() || self.is_signalled()
+        self.flags.load(Ordering::Acquire) & (STOP | SIGNALLED) != 0
+    }
+
+    /// Marks that its domain, or one above it, holds it back from user
+    /// mode: frozen, or out of CPU quota (ADR 0941). Whoever marks a
+    /// thread that may be running then interrupts it
+    /// ([`super::interrupt_running`]), so that it comes into the kernel
+    /// and waits there (`user::hold::park`).
+    pub fn set_held(&self) {
+        self.flags.fetch_or(HELD, Ordering::AcqRel);
+    }
+
+    /// Takes the mark of [`Thread::set_held`] away: only the thread
+    /// itself, in `user::hold::park`, which then looks at its domains
+    /// again, so that a hold set meanwhile is not lost.
+    pub fn clear_held(&self) {
+        self.flags.fetch_and(!HELD, Ordering::AcqRel);
+    }
+
+    /// Whether it is marked as held ([`Thread::set_held`]).
+    pub fn is_held(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & HELD != 0
+    }
+
+    /// Whether it is asked to stop, has a signal to take or is held, as
+    /// one load: none of them, the common way back to user mode, is 0.
+    pub fn flags(&self) -> u8 {
+        self.flags.load(Ordering::Acquire)
     }
 
     /// Gives its place among its domain's threads to a thread made to take
@@ -558,7 +603,7 @@ impl Thread {
         if self.domain.is_stopping() {
             return Err(JoinError::Stopping);
         }
-        if self.left.swap(true, Ordering::AcqRel) {
+        if !self.mark_left() {
             return self.domain.thread_joined();
         }
         Ok(())
@@ -567,10 +612,35 @@ impl Thread {
     /// Stops counting it among its domain's threads: when it exits, so a
     /// domain's thread count falls although others still hold references.
     pub(super) fn leave_domain(&self) {
-        if !self.left.swap(true, Ordering::AcqRel) && self.domain.thread_left() {
+        // The reaper drops exited threads, which have left, with the
+        // registry let go of; this look keeps such a drop from taking it.
+        if self.left.load(Ordering::Acquire) {
+            return;
+        }
+        if self.mark_left() && self.domain.thread_left() {
             // Its last thread: wake whoever waits for the domain to empty.
             super::wait::wake_all(self.domain.key());
         }
+    }
+
+    /// Marks it gone from its domain, once, and adds its CPU time to the
+    /// domain's time of ended threads, in one hold of the registry's lock,
+    /// so that [`super::domain_cpu_times`], which walks the registry under
+    /// it, counts the thread once: live or ended. Returns whether this
+    /// call marked it.
+    fn mark_left(&self) -> bool {
+        let _registry = super::REGISTRY.lock_irq();
+        if self.left.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let (user_ns, system_ns) = self.cpu_times();
+        self.domain.add_ended(user_ns, system_ns);
+        true
+    }
+
+    /// Whether it no longer counts among its domain's threads.
+    pub(super) fn has_left(&self) -> bool {
+        self.left.load(Ordering::Acquire)
     }
 
     /// Whether the reaper has finished with it: it has exited and no CPU
@@ -590,9 +660,23 @@ impl Thread {
         })
     }
 
-    /// The CPUs it may run on, as `set_affinity` last set them.
+    /// The CPUs it may run on: those it asked for among its domain's
+    /// (ADR 0942).
     pub fn cpu_mask(&self) -> CpuSet {
         self.allowed()
+    }
+
+    /// The CPUs it asked for, which [`Thread::cpu_mask`] narrows to its
+    /// domain's: what the threads it makes ask for too.
+    pub fn requested_cpus(&self) -> CpuSet {
+        CpuSet::from_words(self.requested.each_ref().map(|w| w.load(Ordering::Relaxed)))
+    }
+
+    /// Sets what it asked for; with its lock held.
+    pub(super) fn set_requested(&self, set: &CpuSet) {
+        for (word, value) in self.requested.iter().zip(set.words()) {
+            word.store(value, Ordering::Relaxed);
+        }
     }
 
     /// Where it may run, from the copy a run queue reads.

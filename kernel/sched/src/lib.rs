@@ -19,7 +19,8 @@
 //! - [`HaltPoll`]: how long an idle CPU polls before it halts, within the
 //!   bounds of a virtual CPU or of one that waits in hardware;
 //! - [`account`]: user and system time from the timer's samples, and the
-//!   load averages.
+//!   load averages;
+//! - [`bandwidth`]: a resource domain's CPU quota, its pool and grants.
 //!
 //! The queues never allocate on their own: the kernel grows them ahead of
 //! time, outside its locks. `docs/design/scheduler.md` describes the
@@ -37,6 +38,7 @@
 extern crate alloc;
 
 pub mod account;
+pub mod bandwidth;
 pub mod cpuset;
 pub mod fair;
 pub mod haltpoll;

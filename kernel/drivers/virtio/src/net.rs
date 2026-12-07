@@ -21,12 +21,20 @@
 //! copied into the slot of the descriptor that carries it; slots of
 //! frames the device has sent are taken back as more frames are sent.
 //!
-//! The driver asks for the card's MAC address and link status and
-//! nothing else: no checksum or segmentation offloads, no mergeable
-//! buffers, no control queue and no more queues than the first pair.
-//! Both queues raise the same MSI-X entry.
+//! The driver asks for the card's MAC address and link status, and for
+//! the control queue with its receive filtering commands when the card
+//! offers both (5.1.6.5.1): no checksum or segmentation offloads, no
+//! mergeable buffers and no more queues than the first pair. Both
+//! queues raise the same MSI-X entry; the control queue raises none,
+//! as its answers are polled for ([`Net::set_receive`]).
+//!
+//! A card without the receive filtering commands is not told to filter:
+//! virtio 1.2 leaves what such a card takes to the device, and the
+//! driver does not count on it taking every frame
+//! ([`Net::set_receive`]).
 
 use radix_hw::{Dma, device_barrier};
+use radix_nic::{Filtered, Receive};
 
 use crate::queue::{Buffer, Queue};
 use crate::{Error, Transport, feature as common_feature, status};
@@ -37,6 +45,10 @@ pub mod feature {
     pub const MAC: u64 = 1 << 5;
     /// The card says whether its link is up.
     pub const STATUS: u64 = 1 << 16;
+    /// The card has a control queue.
+    pub const CTRL_VQ: u64 = 1 << 17;
+    /// The card takes receive filtering commands on the control queue.
+    pub const CTRL_RX: u64 = 1 << 18;
 }
 
 /// The bytes of the header in front of every frame.
@@ -58,6 +70,36 @@ const CONFIG_STATUS: usize = 6;
 
 const RECEIVE: u16 = 0;
 const TRANSMIT: u16 = 1;
+/// The control queue's number with one pair of queues (5.1.2).
+const CONTROL: u16 = 2;
+
+/// The control queue's entries: commands go one at a time, each in two
+/// descriptors.
+const CONTROL_ENTRIES: u16 = 4;
+/// How many times the driver looks for a command's answer before it
+/// gives the card up as not answering. Each look reads the device's
+/// status too, as [`Transport::reset`] does for its million: a read of
+/// the device is a trip to the hypervisor, which takes about as long on
+/// any host, where a look at memory alone can take a few nanoseconds and
+/// end the wait before a device served by another thread has answered.
+const CONTROL_LOOKS: u32 = 1_000_000;
+/// Where in the control memory the answer goes: after the longest
+/// command.
+const CONTROL_ANSWER: usize = 2048;
+/// How many extra unicast addresses the MAC table takes, which is as many
+/// as QEMU's device keeps; more make the card take every frame.
+const MAC_TABLE_MAX: usize = 64;
+
+/// The control commands (5.1.6.5): a class and a command in it, then the
+/// command's data, and an answer byte.
+mod control {
+    pub const CLASS_RX: u8 = 0;
+    pub const RX_PROMISC: u8 = 0;
+    pub const RX_ALLMULTI: u8 = 1;
+    pub const CLASS_MAC: u8 = 1;
+    pub const MAC_TABLE_SET: u8 = 0;
+    pub const OK: u8 = 0;
+}
 
 /// What the card is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +128,19 @@ pub struct Net {
     info: Info,
     /// Frames received too short or too long, and dropped.
     dropped: u64,
+    /// The control queue, if the card has it with the receive filtering
+    /// commands.
+    control: Option<Control>,
+}
+
+/// The control queue and the memory its commands and answers go in.
+struct Control {
+    queue: Queue,
+    memory: Dma,
+    /// Whether the card did not answer a command, or said it needs a
+    /// reset: its buffers may still be in use, so no more commands are
+    /// sent.
+    broken: bool,
 }
 
 impl Net {
@@ -111,10 +166,15 @@ impl Net {
             transport.add_status(status::FAILED);
             return Err(Error::MissingFeature("virtio 1.0"));
         }
-        let wanted = feature::MAC
+        let mut wanted = feature::MAC
             | feature::STATUS
             | common_feature::EVENT_IDX
             | common_feature::ACCESS_PLATFORM;
+        // The commands are of no use without the queue they go on.
+        let filtering = feature::CTRL_VQ | feature::CTRL_RX;
+        if offered & filtering == filtering && transport.queues() > CONTROL {
+            wanted |= filtering;
+        }
         let features = common_feature::VERSION_1 | (offered & wanted);
         if let Err(err) = transport.set_driver_features(features) {
             transport.add_status(status::FAILED);
@@ -135,6 +195,27 @@ impl Net {
             Queue::new(&transport, RECEIVE, size, vector, features, (0, 0), alloc).map_err(fail)?;
         let transmit = Queue::new(&transport, TRANSMIT, size, vector, features, (0, 0), alloc)
             .map_err(fail)?;
+        let control = if features & feature::CTRL_RX != 0 {
+            let no_vector = crate::NO_VECTOR;
+            let mut queue = Queue::new(
+                &transport,
+                CONTROL,
+                CONTROL_ENTRIES,
+                no_vector,
+                features,
+                (0, 0),
+                alloc,
+            )
+            .map_err(fail)?;
+            queue.set_quiet(true);
+            let Some(memory) = alloc(1) else {
+                transport.reset();
+                return Err(Error::NoMemory);
+            };
+            Some(Control { queue, memory, broken: false })
+        } else {
+            None
+        };
         let slots = |queue: &Queue| (usize::from(queue.size()) * SLOT).div_ceil(4096);
         let Some(received) = alloc(slots(&receive)) else {
             transport.reset();
@@ -156,7 +237,7 @@ impl Net {
         };
         transport.add_status(status::DRIVER_OK);
         receive.notify();
-        Ok(Net { transport, receive, transmit, received, sending, info, dropped: 0 })
+        Ok(Net { transport, receive, transmit, received, sending, info, dropped: 0, control })
     }
 
     /// Hands the card the receive slot of the next free descriptor.
@@ -269,9 +350,103 @@ impl Net {
         self.receive.bad_entries().saturating_add(self.transmit.bad_entries())
     }
 
+    /// Changes which frames the card takes besides those for its own
+    /// address and broadcast.
+    ///
+    /// With the control queue, [`Receive::Own`] and [`Receive::Extra`]
+    /// send the MAC table with the extra addresses and no multicast
+    /// addresses, then turn all-multicast on and promiscuous mode off, so
+    /// that the card is [`Filtered::Exact`]; more than 64 addresses, and
+    /// [`Receive::All`], turn promiscuous mode on, and the first answers
+    /// [`Filtered::Promiscuous`].
+    ///
+    /// A card without the control queue and the filtering commands gets
+    /// no command: virtio 1.2 does not say what such a card takes, only
+    /// that the commands are best effort, so the driver does not count on
+    /// it taking every frame (QEMU's does, as it starts in promiscuous
+    /// mode, but another device need not).
+    ///
+    /// # Errors
+    ///
+    /// [`radix_nic::Error::Unsupported`] without the control queue;
+    /// [`radix_nic::Error::Timeout`] if the card does not answer within
+    /// [`CONTROL_LOOKS`] looks, and [`radix_nic::Error::Device`] if it
+    /// says it needs a reset meanwhile, after either of which it takes no
+    /// more commands; [`radix_nic::Error::Device`] if it answers that a
+    /// command failed.
+    pub fn set_receive(&mut self, receive: Receive<'_>) -> Result<Filtered, radix_nic::Error> {
+        let Some(queue) = &mut self.control else {
+            return Err(radix_nic::Error::Unsupported("receive filtering"));
+        };
+        let transport = &self.transport;
+        let extra: &[[u8; 6]] = if let Receive::Extra(macs) = receive { macs } else { &[] };
+        if receive == Receive::All || extra.len() > MAC_TABLE_MAX {
+            queue.send(transport, &[control::CLASS_RX, control::RX_PROMISC, 1])?;
+            return Ok(if receive == Receive::All {
+                Filtered::Exact
+            } else {
+                Filtered::Promiscuous
+            });
+        }
+        // The unicast table, then the empty multicast table, each a count
+        // and that many addresses (5.1.6.5.2).
+        let mut table = [0u8; 2 + 4 + 6 * MAC_TABLE_MAX + 4];
+        table[..2].copy_from_slice(&[control::CLASS_MAC, control::MAC_TABLE_SET]);
+        table[2..6].copy_from_slice(&(extra.len() as u32).to_le_bytes());
+        for (i, mac) in extra.iter().enumerate() {
+            table[6 + 6 * i..12 + 6 * i].copy_from_slice(mac);
+        }
+        // Promiscuous mode goes off last: until the table and every group
+        // are taken, the card drops no frame of an address asked for, and
+        // a command that fails leaves it taking more frames, not fewer.
+        queue.send(transport, &table[..6 + 6 * extra.len() + 4])?;
+        queue.send(transport, &[control::CLASS_RX, control::RX_ALLMULTI, 1])?;
+        queue.send(transport, &[control::CLASS_RX, control::RX_PROMISC, 0])?;
+        Ok(Filtered::Exact)
+    }
+
     /// Resets the card: it stops using every buffer it was given.
     pub fn reset(&self) {
         self.transport.reset();
+    }
+}
+
+impl Control {
+    /// Sends the command `bytes` (class, command and data) to the card
+    /// `transport` reaches and waits for its answer.
+    fn send(&mut self, transport: &Transport, bytes: &[u8]) -> Result<(), radix_nic::Error> {
+        if self.broken {
+            return Err(radix_nic::Error::Timeout("the control queue after no answer"));
+        }
+        self.memory.write(0, bytes);
+        self.memory.write8(CONTROL_ANSWER, !control::OK);
+        let phys = self.memory.phys();
+        let len = bytes.len() as u32;
+        let added = self.queue.add(2, |i| match i {
+            0 => Buffer { phys, len, device_writes: false },
+            _ => Buffer { phys: phys + CONTROL_ANSWER as u64, len: 1, device_writes: true },
+        });
+        if added.is_err() {
+            return Err(radix_nic::Error::Device("the control queue is full"));
+        }
+        self.queue.notify();
+        for _ in 0..CONTROL_LOOKS {
+            if self.queue.used().is_some() {
+                device_barrier();
+                if self.memory.read8(CONTROL_ANSWER) != control::OK {
+                    return Err(radix_nic::Error::Device("a receive filter command was refused"));
+                }
+                return Ok(());
+            }
+            if transport.status() & status::NEEDS_RESET != 0 {
+                break;
+            }
+        }
+        self.broken = true;
+        if transport.status() & status::NEEDS_RESET != 0 {
+            return Err(radix_nic::Error::Device("it needs a reset"));
+        }
+        Err(radix_nic::Error::Timeout("a receive filter command"))
     }
 }
 

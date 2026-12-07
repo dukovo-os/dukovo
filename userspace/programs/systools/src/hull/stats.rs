@@ -6,29 +6,37 @@
 //! container's resource domain keeps.
 //!
 //! The keeper holds the domain, so it reads the figures ([`Figures`]) and
-//! `events` asks it for them. The CPU time is the sum of what the domain's
-//! processes have used, without linuxd's own, which linuxd's `cpu.stat`
-//! leaves out too; both sum it with `sysapi::domain::CpuTime`.
+//! `events` asks it for them. The CPU time is the domain's own counter
+//! (`resource_domain cpu_usage`, ADR 0940), which keeps the time of
+//! processes that have ended, so the total never falls as Podman requires.
+//! It includes linuxd's time, which the counter cannot tell apart. While the
+//! domain has a CPU quota, the line has runc's `throttling` figures too.
 //!
-//! The sum covers the processes that are alive when it is made, so it falls
-//! when a process ends: the kernel keeps no counter that holds the time of
-//! processes that have ended. Podman reads a total that falls as a restart of
-//! the container, so a container that starts and ends short processes shows
-//! odd CPU figures in `podman stats`. docs/deferred.md lists the counter that
-//! would fix it.
-//!
-//! The statistics have no `network_interfaces`: a network space keeps no
-//! counters yet, and Podman shows 0 for a container that lists none.
+//! The line has runc's `network_interfaces`, one for each place of the
+//! container's network space, from the counters `places` gives; a container
+//! on no network, or on the host's, lists none, and Podman shows 0 for it.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use sysapi::domain::{CpuTime, PAGE_BYTES};
+use sysapi::domain::PAGE_BYTES;
 
 use radix_abi::resource_domain::{NO_LIMIT, NO_THREAD_LIMIT};
 
+use super::places::{Counters, Link};
+
+/// One interface of the container, as runc's `NetworkInterface`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interface {
+    /// Its name in the container: `eth0`.
+    pub name: String,
+    /// What it has received and sent.
+    #[serde(flatten)]
+    pub counters: Counters,
+}
+
 /// What the domain keeps, as the keeper reads it and sends it to `events`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Figures {
     /// The CPU time its processes ran in user mode, in nanoseconds.
     pub user_ns: u64,
@@ -48,48 +56,65 @@ pub struct Figures {
     pub read_bytes: u64,
     /// The bytes it has written to disks.
     pub written_bytes: u64,
-}
-
-/// The CPU time of the processes of a domain whose numbers are `names`, but
-/// the one numbered `skip` (linuxd, which linuxd's `cpu.stat` leaves out as
-/// well). `status_of` gives the `status` file of the process of a name, and
-/// `None` for a process that ended since the list was read.
-pub fn cpu_time<N: AsRef<str>>(
-    names: impl IntoIterator<Item = N>,
-    skip: u64,
-    mut status_of: impl FnMut(&str) -> Option<Vec<u8>>,
-) -> CpuTime {
-    let mut cpu = CpuTime::default();
-    for name in names {
-        let name = name.as_ref();
-        if name.parse() == Ok(skip) {
-            continue;
-        }
-        if let Some(status) = status_of(name) {
-            cpu.add_status(&status);
-        }
-    }
-    cpu
+    /// The periods its CPU quota applied in, 0 for a domain with none.
+    pub periods: u64,
+    /// The periods it was held back for its quota in.
+    pub throttled_periods: u64,
+    /// For how long it was held back in all, in nanoseconds.
+    pub throttled_ns: u64,
+    /// Its interfaces, which the keeper reads from the network space and
+    /// the domain does not know.
+    #[serde(default)]
+    pub interfaces: Vec<Interface>,
 }
 
 #[derive(Serialize)]
 struct Event<'a> {
     r#type: &'static str,
     id: &'a str,
-    data: Data,
+    data: Data<'a>,
 }
 
 #[derive(Serialize)]
-struct Data {
+struct Data<'a> {
     cpu: Cpu,
     memory: Memory,
     pids: Pids,
     blkio: Blkio,
+    #[serde(skip_serializing_if = "<[Interface]>::is_empty")]
+    network_interfaces: &'a [Interface],
 }
 
 #[derive(Serialize)]
 struct Cpu {
     usage: CpuUsage,
+    #[serde(skip_serializing_if = "Throttling::is_unset")]
+    throttling: Throttling,
+}
+
+/// runc's `throttling`: left out for a domain with no quota, and a count of
+/// 0 left out of it, as runc's `omitempty` leaves it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Throttling {
+    #[serde(skip_serializing_if = "is_zero")]
+    periods: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    throttled_periods: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    throttled_time: u64,
+}
+
+impl Throttling {
+    fn is_unset(&self) -> bool {
+        self.periods == 0
+    }
+}
+
+// serde's `skip_serializing_if` takes a function of a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Serialize)]
@@ -130,6 +155,15 @@ struct Transfer {
     value: u64,
 }
 
+/// The interfaces of the places of a container's network space.
+#[must_use]
+pub fn interfaces(links: &[Link]) -> Vec<Interface> {
+    links
+        .iter()
+        .map(|link| Interface { name: link.name.clone(), counters: link.counters })
+        .collect()
+}
+
 /// The line `events --stats` prints for container `id`, as runc's: a
 /// memory limit that is none is the largest number, as runc reads cgroup
 /// v2's `max`, and a thread limit that is none is 0, as runc writes it.
@@ -152,6 +186,11 @@ pub fn event(id: &str, figures: &Figures) -> serde_json::Result<String> {
                     user: figures.user_ns,
                     kernel: figures.system_ns,
                 },
+                throttling: Throttling {
+                    periods: figures.periods,
+                    throttled_periods: figures.throttled_periods,
+                    throttled_time: figures.throttled_ns,
+                },
             },
             memory: Memory {
                 usage: MemoryUsage {
@@ -168,6 +207,7 @@ pub fn event(id: &str, figures: &Figures) -> serde_json::Result<String> {
                     Transfer { op: "write", value: figures.written_bytes },
                 ],
             },
+            network_interfaces: &figures.interfaces,
         },
     };
     serde_json::to_string(&event)
@@ -188,6 +228,10 @@ mod tests {
             thread_limit: 64,
             read_bytes: 4096,
             written_bytes: 8192,
+            periods: 0,
+            throttled_periods: 0,
+            throttled_ns: 0,
+            interfaces: Vec::new(),
         }
     }
 
@@ -213,11 +257,64 @@ mod tests {
     }
 
     #[test]
-    fn the_line_leaves_out_the_network_interfaces() {
+    fn a_container_on_no_network_lists_no_interfaces() {
         let line: serde_json::Value =
             serde_json::from_str(&event("x", &Figures::default()).unwrap()).unwrap();
         assert!(line["data"].get("network_interfaces").is_none());
         assert_eq!(line["data"]["cpu"]["usage"]["total"], 0);
+    }
+
+    #[test]
+    fn the_interfaces_are_the_places_in_their_order() {
+        let counters = Counters { rx_bytes: 5, tx_packets: 2, ..Counters::default() };
+        let links = [
+            Link { name: "eth0".into(), counters, ..Link::default() },
+            Link { name: "eth1".into(), ..Link::default() },
+        ];
+        assert_eq!(
+            interfaces(&links),
+            [
+                Interface { name: "eth0".into(), counters },
+                Interface { name: "eth1".into(), counters: Counters::default() },
+            ]
+        );
+        assert_eq!(interfaces(&[]), []);
+    }
+
+    #[test]
+    fn each_interface_has_runcs_counters() {
+        let counters = Counters {
+            rx_bytes: 1000,
+            rx_packets: 10,
+            rx_errors: 1,
+            rx_dropped: 2,
+            tx_bytes: 2000,
+            tx_packets: 20,
+            tx_errors: 3,
+            tx_dropped: 4,
+        };
+        let two = Figures {
+            interfaces: vec![
+                Interface { name: "eth0".into(), counters },
+                Interface { name: "eth1".into(), counters: Counters::default() },
+            ],
+            ..figures()
+        };
+        let line: serde_json::Value = serde_json::from_str(&event("web", &two).unwrap()).unwrap();
+        assert_eq!(
+            line["data"]["network_interfaces"],
+            serde_json::json!([
+                {"name": "eth0", "rx_bytes": 1000, "rx_packets": 10, "rx_errors": 1,
+                 "rx_dropped": 2, "tx_bytes": 2000, "tx_packets": 20, "tx_errors": 3,
+                 "tx_dropped": 4},
+                {"name": "eth1", "rx_bytes": 0, "rx_packets": 0, "rx_errors": 0,
+                 "rx_dropped": 0, "tx_bytes": 0, "tx_packets": 0, "tx_errors": 0,
+                 "tx_dropped": 0}
+            ])
+        );
+        // They cross from the keeper to `events` with the rest.
+        let sent = serde_json::to_string(&two).unwrap();
+        assert_eq!(serde_json::from_str::<Figures>(&sent).unwrap(), two);
     }
 
     #[test]
@@ -236,17 +333,22 @@ mod tests {
     }
 
     #[test]
-    fn the_cpu_time_leaves_out_linuxd_and_the_processes_that_ended() {
-        let statuses = |name: &str| match name {
-            "7" => Some(b"user_ns: 100\nsystem_ns: 10\n".to_vec()),
-            "9" => Some(b"user_ns: 5000\nsystem_ns: 500\n".to_vec()),
-            "12" => Some(b"user_ns: 20\nsystem_ns: 2\n".to_vec()),
-            _ => None,
+    fn a_domain_with_a_quota_has_runcs_throttling_figures() {
+        let capped = Figures {
+            periods: 30,
+            throttled_periods: 20,
+            throttled_ns: 1_500_000_000,
+            ..figures()
         };
-        // Process 9 is linuxd; 13 has ended since the list was read.
-        let time = cpu_time(["7", "9", "12", "13"], 9, statuses);
-        assert_eq!(time, CpuTime { user_ns: 120, system_ns: 12 });
-        // A name that is no number is not the skipped one.
-        assert_eq!(cpu_time(["x"], 0, |_| Some(b"user_ns: 1\n".to_vec())).user_ns, 1);
+        let line: serde_json::Value =
+            serde_json::from_str(&event("web", &capped).unwrap()).unwrap();
+        assert_eq!(
+            line["data"]["cpu"]["throttling"],
+            serde_json::json!({"periods": 30, "throttledPeriods": 20, "throttledTime": 1_500_000_000u64})
+        );
+        let unthrottled = Figures { periods: 30, ..figures() };
+        let line: serde_json::Value =
+            serde_json::from_str(&event("web", &unthrottled).unwrap()).unwrap();
+        assert_eq!(line["data"]["cpu"]["throttling"], serde_json::json!({"periods": 30}));
     }
 }

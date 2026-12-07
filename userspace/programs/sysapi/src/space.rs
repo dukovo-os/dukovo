@@ -24,7 +24,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 
-use radix_abi::file::{self, SocketFlags};
+use radix_abi::file::{self, SocketFlags, SocketOption};
 use radix_abi::network::{Address, AddressFamily, SocketType};
 use radix_abi::network_space;
 use radix_abi::process::PipeFlags;
@@ -73,6 +73,28 @@ impl Space {
         Ok(Udp { socket, space: self.clone() })
     }
 
+    /// A datagram socket bound to `local` on the space's link numbered
+    /// `link` alone (its place's index, radix-network-space(2)'s
+    /// `places`), which may send to the broadcast address: a DHCP
+    /// client's, as netd makes one for each card. The link is set before
+    /// the port is bound, as the kernel then looks for the port among that
+    /// link's sockets alone, so that each place of a space has its own
+    /// client on port 68. It goes by number, as SO_BINDTODEVICE's name
+    /// would be looked up among the links of the program's own space, not
+    /// this one's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Space::udp`], and ENODEV for a link the space does not have.
+    pub fn udp_on_link(&self, link: u32, local: SocketAddr) -> io::Result<Udp> {
+        let socket = self.socket(local, SocketType::Datagram)?;
+        file::socket_option(&SYS, slot_of(&socket), SocketOption::BindToDevice, true, link.into())
+            .map_err(io_error)?;
+        crate::net::set_int_option(&socket, libc::SOL_SOCKET, libc::SO_BROADCAST, 1)?;
+        self.bind(&socket, local)?;
+        Ok(Udp { socket, space: self.clone() })
+    }
+
     /// A stream socket bound to `local`, listening with room for `backlog`
     /// connections that wait.
     ///
@@ -86,15 +108,22 @@ impl Space {
     }
 
     fn bound(&self, local: SocketAddr, kind: SocketType) -> io::Result<OwnedFd> {
+        let socket = self.socket(local, kind)?;
+        self.bind(&socket, local)?;
+        Ok(socket)
+    }
+
+    /// A socket of the space of the family of `local`, not yet bound.
+    fn socket(&self, local: SocketAddr, kind: SocketType) -> io::Result<OwnedFd> {
         let family = if local.is_ipv4() { AddressFamily::Ipv4 } else { AddressFamily::Ipv6 };
         let space = slot_of(&*self.0);
-        let socket = new_descriptor(|to| {
-            network_space::socket(&SYS, space, to, family, kind, PipeFlags::NONE)
-        })
-        .map_err(io_error)?;
-        file::bind_address(&SYS, slot_of(&socket), space, &address_bytes(local))
-            .map_err(io_error)?;
-        Ok(socket)
+        new_descriptor(|to| network_space::socket(&SYS, space, to, family, kind, PipeFlags::NONE))
+            .map_err(io_error)
+    }
+
+    fn bind(&self, socket: &OwnedFd, local: SocketAddr) -> io::Result<()> {
+        file::bind_address(&SYS, slot_of(socket), slot_of(&*self.0), &address_bytes(local))
+            .map_err(io_error)
     }
 }
 

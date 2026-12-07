@@ -44,6 +44,10 @@ use crate::util::{Fail, fail};
 pub const NOT_EXIST: &str = "container does not exist";
 /// What a command that needs a running container says of one that is not.
 pub const NOT_RUNNING: &str = "container not running";
+/// What `resume` says of a container that is not paused, as runc's does.
+pub const NOT_PAUSED: &str = "container not paused";
+/// What `exec` says of a container that is paused.
+pub const PAUSED: &str = "the container is paused";
 
 /// Where `--root` defaults to for root: Hull's state on the system's
 /// disk, which root alone may write in.
@@ -77,6 +81,10 @@ pub enum Status {
     Running,
     /// Process 1 has ended.
     Stopped,
+    /// The container's processes are frozen (`hull pause`). Only `state`
+    /// and `list` say it, from the domain's freezer; `state.json` never
+    /// holds it.
+    Paused,
 }
 
 impl std::fmt::Display for Status {
@@ -86,6 +94,7 @@ impl std::fmt::Display for Status {
             Status::Created => "created",
             Status::Running => "running",
             Status::Stopped => "stopped",
+            Status::Paused => "paused",
         })
     }
 }
@@ -388,7 +397,8 @@ pub struct Listing {
 
 /// Reads every container below `root`.
 ///
-/// `running` says whether a container's process 1 lives. A `root` that is
+/// `running` says whether a container's process 1 lives, and `paused`
+/// whether a container that does has its processes frozen. A `root` that is
 /// not there is no containers when it is the default (`root_given` is
 /// false), and an error when the person named it.
 ///
@@ -399,6 +409,7 @@ pub fn list(
     root: &Path,
     root_given: bool,
     running: impl Fn(&State) -> bool,
+    paused: impl Fn(&State) -> bool,
 ) -> Result<Listing, Fail> {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
@@ -418,7 +429,13 @@ pub fn list(
     for name in names {
         let state = Container::new(root, &name).and_then(|container| container.read());
         match state {
-            Ok(state) => listing.containers.push(state.shown(running(&state))),
+            Ok(state) => {
+                let mut shown = state.shown(running(&state));
+                if matches!(shown.status, Status::Created | Status::Running) && paused(&state) {
+                    shown.status = Status::Paused;
+                }
+                listing.containers.push(shown);
+            }
             Err(error) => {
                 listing.problems.push(format!("load container {name}: {}", error.message));
             }
@@ -702,7 +719,7 @@ mod tests {
     fn a_failed_create_leaves_no_container_for_list() {
         let scratch = Scratch::new("aborted");
         Container::new(&scratch.0, "half").unwrap().create().unwrap();
-        let listing = list(&scratch.0, true, |_| true).unwrap();
+        let listing = list(&scratch.0, true, |_| true, |_| false).unwrap();
         assert!(listing.containers.is_empty());
         assert_eq!(listing.problems, ["load container half: container does not exist"]);
     }
@@ -717,7 +734,7 @@ mod tests {
             container.write(&lock, &state(id, status)).unwrap();
         }
         fs::write(scratch.0.join("stray-file"), "").unwrap();
-        let listing = list(&scratch.0, true, |state| state.id == "b").unwrap();
+        let listing = list(&scratch.0, true, |state| state.id == "b", |_| false).unwrap();
         let seen: Vec<(&str, Status, u32)> =
             listing.containers.iter().map(|c| (c.id.as_str(), c.status, c.pid)).collect();
         assert_eq!(seen, [("a", Status::Stopped, 0), ("b", Status::Running, 4242)]);
@@ -725,11 +742,29 @@ mod tests {
     }
 
     #[test]
+    fn a_running_container_that_is_frozen_is_paused_and_one_that_ended_is_stopped() {
+        let scratch = Scratch::new("paused");
+        for (id, status) in [("a", Status::Running), ("b", Status::Running), ("c", Status::Created)]
+        {
+            let container = Container::new(&scratch.0, id).unwrap();
+            container.create().unwrap();
+            let lock = container.lock().unwrap();
+            container.write(&lock, &state(id, status)).unwrap();
+        }
+        let listing =
+            list(&scratch.0, true, |state| state.id != "b", |state| state.id != "a").unwrap();
+        let seen: Vec<(&str, Status)> =
+            listing.containers.iter().map(|c| (c.id.as_str(), c.status)).collect();
+        assert_eq!(seen, [("a", Status::Running), ("b", Status::Stopped), ("c", Status::Paused)]);
+        assert_eq!(Status::Paused.to_string(), "paused");
+    }
+
+    #[test]
     fn a_missing_default_root_is_no_containers_and_a_missing_named_root_is_an_error() {
         let scratch = Scratch::new("missing");
         let root = scratch.0.join("nothing");
-        assert_eq!(list(&root, false, |_| true).unwrap(), Listing::default());
-        let error = list(&root, true, |_| true).unwrap_err();
+        assert_eq!(list(&root, false, |_| true, |_| false).unwrap(), Listing::default());
+        let error = list(&root, true, |_| true, |_| false).unwrap_err();
         assert!(error.message.contains("No such file or directory"), "{}", error.message);
     }
 

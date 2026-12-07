@@ -7,8 +7,8 @@
 //! Hull takes the options runc takes where Podman and conmon read them,
 //! so that a runtime name in `containers.conf` is all Podman needs. An
 //! option or command Hull does not have fails with the usage lines, as
-//! the other tools do. `pause`, `resume`, `checkpoint`, `restore` and `ps`
-//! parse, and come back as [`Command::Refused`] with the reason to print.
+//! the other tools do. `checkpoint` and `restore` parse, and come back as
+//! [`Command::Refused`] with the reason to print.
 //! `--systemd-cgroup` is read and flagged in [`Global::systemd_cgroup`]
 //! for the caller to log that it is ignored: a domain has no systemd
 //! slice.
@@ -38,9 +38,13 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
   exec [--process FILE | ARGS...] [--detach] [--pid-file FILE]
        [--console-socket SOCK] [--tty] [--cwd DIR] [--env K=V]
        [--user UID[:GID]] [--preserve-fds N] ID
+  pause ID
+  resume ID
+  ps [--format table|json|figures] ID
   features
   update [--resources FILE | --memory N --pids-limit N --cpu-share N
-         --blkio-weight N] ID
+         --blkio-weight N --cpu-quota N --cpu-period N --cpu-burst N
+         --cpu-idle 0|1 --cpuset-cpus LIST --cpuset-mems LIST] ID
   list [--format table|json] [--quiet]
   spec [--rootless] [--bundle DIR]
   run [create's options] ID
@@ -60,15 +64,15 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
   network publish ID [ADDRESS:]HOST CONTAINER[/PROTO]
   network unpublish ID HOST[/PROTO]";
 
-/// Why `pause`, `resume`, `checkpoint`, `restore` and `ps` fail.
-pub const NOT_YET: &str = "Hull cannot pause or checkpoint a container yet";
+/// Why `checkpoint` and `restore` fail.
+pub const NOT_YET: &str = "Hull cannot checkpoint or restore a container yet";
 
 /// Why `events` without `--stats` fails.
 pub const STATS_ONLY: &str = "Hull gives a container's statistics only: use events --stats";
 
 /// The commands that parse and are refused, with the reason in
 /// [`NOT_YET`].
-const REFUSED: [&str; 5] = ["pause", "resume", "checkpoint", "restore", "ps"];
+const REFUSED: [&str; 2] = ["checkpoint", "restore"];
 
 /// A command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -208,6 +212,30 @@ pub struct Update {
     pub cpu_share: Option<u64>,
     /// `--blkio-weight`: 10 to 1,000.
     pub blkio_weight: Option<u16>,
+    /// `--cpu-quota`: microseconds of CPU time in a period, -1 for none.
+    pub cpu_quota: Option<i64>,
+    /// `--cpu-period`: the period in microseconds.
+    pub cpu_period: Option<u64>,
+    /// `--cpu-burst`: microseconds of unused quota kept for later periods.
+    pub cpu_burst: Option<u64>,
+    /// `--cpu-idle`: 1 for the idle class, 0 for the normal one.
+    pub cpu_idle: Option<i64>,
+    /// `--cpuset-cpus`: the CPUs, in Linux's list form.
+    pub cpuset_cpus: Option<String>,
+    /// `--cpuset-mems`: the memory nodes, in Linux's list form.
+    pub cpuset_mems: Option<String>,
+}
+
+/// How `ps` prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PsFormat {
+    /// `ps -ef`'s table.
+    Table,
+    /// The machine's process numbers, as a list.
+    Json,
+    /// A line of tab-separated figures for each process, for the Podman
+    /// port.
+    Figures,
 }
 
 /// How `list` prints.
@@ -337,6 +365,23 @@ pub enum Command {
     },
     /// `exec`.
     Exec(Exec),
+    /// `pause`: freeze the container's processes.
+    Pause {
+        /// The container's ID.
+        id: String,
+    },
+    /// `resume`: thaw them.
+    Resume {
+        /// The container's ID.
+        id: String,
+    },
+    /// `ps`: the container's processes.
+    Ps {
+        /// `--format`.
+        format: PsFormat,
+        /// The container's ID.
+        id: String,
+    },
     /// `features`.
     Features,
     /// `events --stats`: one line of the container's statistics.
@@ -448,6 +493,9 @@ fn command(word: &str, args: &mut Args) -> Result<Command, Fail> {
         "kill" => kill(args),
         "delete" => delete(args),
         "exec" => exec(args),
+        "pause" => Ok(Command::Pause { id: id_only(args)? }),
+        "resume" => Ok(Command::Resume { id: id_only(args)? }),
+        "ps" => ps(args),
         "features" => {
             no_arguments(args)?;
             Ok(Command::Features)
@@ -729,12 +777,42 @@ fn update(args: &mut Args) -> Result<Command, Fail> {
             Arg::Long(long) if long == "blkio-weight" => {
                 update.blkio_weight = Some(args.number()?);
             }
+            Arg::Long(long) if long == "cpu-quota" => update.cpu_quota = Some(args.number()?),
+            Arg::Long(long) if long == "cpu-period" => update.cpu_period = Some(args.number()?),
+            Arg::Long(long) if long == "cpu-burst" => update.cpu_burst = Some(args.number()?),
+            Arg::Long(long) if long == "cpu-idle" => update.cpu_idle = Some(args.number()?),
+            Arg::Long(long) if long == "cpuset-cpus" => update.cpuset_cpus = Some(args.text()?),
+            Arg::Long(long) if long == "cpuset-mems" => update.cpuset_mems = Some(args.text()?),
             Arg::Operand(operand) => operands.push(text(&operand)),
             other => return Err(mistake(args, &other)),
         }
     }
     update.id = one_id(operands)?;
     Ok(Command::Update(update))
+}
+
+/// `ps [--format table|json|figures] ID`.
+fn ps(args: &mut Args) -> Result<Command, Fail> {
+    let mut format = PsFormat::Table;
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Short('f') => format = ps_format(&args.text()?)?,
+            Arg::Long(long) if long == "format" => format = ps_format(&args.text()?)?,
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    Ok(Command::Ps { format, id: one_id(operands)? })
+}
+
+fn ps_format(value: &str) -> Result<PsFormat, Fail> {
+    match value {
+        "table" => Ok(PsFormat::Table),
+        "json" => Ok(PsFormat::Json),
+        "figures" => Ok(PsFormat::Figures),
+        _ => Err(wrong("invalid format option")),
+    }
 }
 
 fn list(args: &mut Args) -> Result<Command, Fail> {
@@ -1195,8 +1273,44 @@ mod tests {
                 pids_limit: Some(-1),
                 cpu_share: Some(512),
                 blkio_weight: Some(300),
+                ..Update::default()
             }
         );
+    }
+
+    #[test]
+    fn update_takes_the_cpu_quota_period_burst_idle_and_sets() {
+        let Command::Update(update) = command(&[
+            "update",
+            "--cpu-quota",
+            "-1",
+            "--cpu-period=50000",
+            "--cpu-burst",
+            "1000",
+            "--cpu-idle",
+            "1",
+            "--cpuset-cpus",
+            "0-2,5",
+            "--cpuset-mems=0",
+            "web",
+        ]) else {
+            panic!("not update");
+        };
+        assert_eq!(
+            update,
+            Update {
+                id: "web".into(),
+                cpu_quota: Some(-1),
+                cpu_period: Some(50_000),
+                cpu_burst: Some(1000),
+                cpu_idle: Some(1),
+                cpuset_cpus: Some("0-2,5".into()),
+                cpuset_mems: Some("0".into()),
+                ..Update::default()
+            }
+        );
+        assert!(parsed(&["update", "--cpu-period", "-1", "web"]).is_err());
+        assert!(parsed(&["update", "--cpu-quota", "many", "web"]).is_err());
     }
 
     #[test]
@@ -1348,14 +1462,37 @@ mod tests {
 
     #[test]
     fn the_commands_hull_lacks_parse_to_a_refusal_with_the_reason() {
-        for name in ["pause", "resume", "checkpoint", "restore", "ps"] {
+        for name in ["checkpoint", "restore"] {
             assert_eq!(
                 command(&[name, "--whatever", "web"]),
                 Command::Refused { command: name.into(), reason: NOT_YET },
                 "{name}"
             );
         }
-        assert_eq!(NOT_YET, "Hull cannot pause or checkpoint a container yet");
+        assert_eq!(NOT_YET, "Hull cannot checkpoint or restore a container yet");
+    }
+
+    #[test]
+    fn pause_and_resume_take_one_id() {
+        assert_eq!(command(&["pause", "web"]), Command::Pause { id: "web".into() });
+        assert_eq!(command(&["resume", "web"]), Command::Resume { id: "web".into() });
+        for name in ["pause", "resume"] {
+            assert!(parsed(&[name]).is_err());
+            assert!(parsed(&[name, "a", "b"]).is_err());
+            assert!(parsed(&[name, "--now", "a"]).is_err());
+        }
+    }
+
+    #[test]
+    fn ps_takes_a_format_and_an_id() {
+        let ps = |format, id: &str| Command::Ps { format, id: id.into() };
+        assert_eq!(command(&["ps", "web"]), ps(PsFormat::Table, "web"));
+        assert_eq!(command(&["ps", "--format", "json", "web"]), ps(PsFormat::Json, "web"));
+        assert_eq!(command(&["ps", "web", "-f", "figures"]), ps(PsFormat::Figures, "web"));
+        assert_eq!(command(&["ps", "--format=table", "web"]), ps(PsFormat::Table, "web"));
+        let bad = parsed(&["ps", "--format", "yaml", "web"]).unwrap_err();
+        assert!(bad.message.starts_with("invalid format option"), "{}", bad.message);
+        assert!(parsed(&["ps"]).is_err());
     }
 
     #[test]

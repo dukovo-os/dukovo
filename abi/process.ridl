@@ -773,15 +773,19 @@ interface process = 0x000a version 16 {
     /// Sets the CPUs thread `thread` may run on (0: the calling one; a
     /// process's number names its first thread), as `sched_setaffinity`
     /// does: `cpus` is a mask with bit n % 8 of byte n / 8 set for CPU n.
-    /// Bits past the kernel's CPUs are ignored; a mask without a CPU that
-    /// is online fails with invalid_argument. A thread starts with the
-    /// mask of the thread that made it. Changing another process's needs
-    /// what `kill` needs.
+    /// Bits past the kernel's CPUs are ignored. The CPUs of the thread's
+    /// resource domain narrow the mask (radix-resource-domain(2)'s
+    /// `set_cpus`): the thread runs on those of them the mask names, and a
+    /// mask with no online CPU of them fails with invalid_argument. A
+    /// thread starts with the mask the thread that made it asked for, on
+    /// all its domain's CPUs if that names none of them. Changing another
+    /// process's needs what `kill` needs.
     method set_affinity = 49 (thread: u64, cpus: in bytes) -> ()
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, bad_address,
                 no_such_process, not_permitted];
     /// Copies the mask of the CPUs thread `thread` may run on (0: the
-    /// calling one) to `cpus`, as `sched_getaffinity` does, and returns
+    /// calling one) to `cpus`, as `sched_getaffinity` does: the CPUs it
+    /// runs on, those it asked for among its resource domain's CPUs. Returns
     /// its size: the bytes of whole 64-bit words that hold a bit for
     /// every CPU the kernel can have. A smaller buffer fails with
     /// invalid_argument.

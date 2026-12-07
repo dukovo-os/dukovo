@@ -1300,9 +1300,10 @@ impl ProcessObject {
         if let Some(cpu) = cpu {
             options = options.pinned(cpu);
         } else if let Some(maker) = sched::current().filter(|maker| maker.user().is_some()) {
-            // A program's thread makes threads that may run where it may
-            // (`sched_setaffinity`), through `fork`, `exec` and `start`.
-            options = options.affinity(maker.cpu_mask());
+            // A program's thread makes threads that ask for the CPUs it
+            // asked for (`sched_setaffinity`), through `fork`, `exec` and
+            // `start`, narrowed to their own domain's (ADR 0942).
+            options = options.inherit_affinity(maker.requested_cpus());
         }
         // Its machine number: the process's, for the first thread and the
         // one `exec` starts, or a new one, which in a number space is taken

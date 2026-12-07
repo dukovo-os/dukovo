@@ -12,7 +12,8 @@ use radix_abi::startup;
 
 use super::layout::{Attach, Entry, Kind, Layout, Look, Source};
 use super::*;
-use crate::hull::network::{Definition, Join, Place};
+use crate::hull::network::{Definition, Join};
+use crate::hull::places::{Link, PlaceSpec, Route, SegmentSpec};
 use crate::hull::plan::{Ids, from_json};
 
 /// A system that records what it is asked.
@@ -24,12 +25,16 @@ struct Fake {
     failing: Option<&'static str>,
     /// The paths `open_program` finds.
     programs: BTreeSet<String>,
-    /// The place a space has on its segment, which `place` says.
-    place: Option<Place>,
+    /// The places a space has, which `places` says.
+    links: Vec<Link>,
     /// How many `publish` calls succeed before the next one fails.
     publishes_allowed: Option<usize>,
     /// The paths in a view that `attach_folder` finds a view's own folder.
     views_own: BTreeSet<String>,
+    /// The cap and the CPU mask and nodes word the domain has, which
+    /// `cpu_cap` and `cpu_sets` say.
+    cap: CpuCap,
+    sets: (Vec<u8>, u64),
 }
 
 impl Fake {
@@ -94,9 +99,6 @@ impl Spaces for Fake {
     ) -> Result<(), Failed> {
         self.call(format!("join_segment {space} {segment} {v4:?} {v6:?}"))
     }
-    fn leave_segment(&mut self, space: u32) -> Result<(), Failed> {
-        self.call(format!("leave_segment {space}"))
-    }
     fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
         if let Some(allowed) = &mut self.publishes_allowed {
             if *allowed == 0 {
@@ -116,9 +118,33 @@ impl Spaces for Fake {
     fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed> {
         self.call(format!("unpublish {space} {} {host}", protocol.name()))
     }
-    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed> {
-        self.call(format!("place {space}"))?;
-        Ok(self.place.clone())
+    fn make_segment(&mut self, spec: &SegmentSpec) -> Result<u32, Failed> {
+        self.make(format!("make_segment {}", spec.name))
+    }
+    fn join_place(&mut self, space: u32, segment: u32, place: &PlaceSpec) -> Result<u32, Failed> {
+        self.call(format!(
+            "join_place {space} {segment} {} {} {:?} {:?}",
+            place.name, place.metric, place.v4, place.v6
+        ))?;
+        Ok(1)
+    }
+    fn leave_place(&mut self, space: u32, index: u32) -> Result<(), Failed> {
+        self.call(format!("leave_place {space} {index}"))
+    }
+    fn set_routes(&mut self, space: u32, index: u32, routes: &[Route]) -> Result<(), Failed> {
+        self.call(format!("set_routes {space} {index} {}", routes.len()))
+    }
+    fn places(&mut self, space: u32) -> Result<Vec<Link>, Failed> {
+        self.call(format!("places {space}"))?;
+        Ok(self.links.clone())
+    }
+    fn set_place_address(
+        &mut self,
+        space: u32,
+        index: u32,
+        lease: Option<(std::net::Ipv4Addr, u8, Option<std::net::Ipv4Addr>)>,
+    ) -> Result<(), Failed> {
+        self.call(format!("set_place_address {space} {index} {lease:?}"))
     }
     fn close(&mut self, slot: u32) {
         self.calls.push(format!("close {slot}"));
@@ -140,6 +166,21 @@ impl System for Fake {
     }
     fn set_io(&mut self, domain: u32, weight: u32, rates: [u64; 4]) -> Result<(), Failed> {
         self.call(format!("set_io {domain} {weight} {rates:?}"))
+    }
+    fn set_cpu(&mut self, domain: u32, cap: CpuCap) -> Result<(), Failed> {
+        let CpuCap { quota_ns, period_ns, burst_ns, idle } = cap;
+        self.call(format!("set_cpu {domain} {quota_ns} {period_ns} {burst_ns} {idle}"))
+    }
+    fn cpu_cap(&mut self, domain: u32) -> Result<CpuCap, Failed> {
+        self.call(format!("cpu_cap {domain}"))?;
+        Ok(self.cap)
+    }
+    fn set_cpus(&mut self, domain: u32, cpus: &[u8], nodes: u64) -> Result<(), Failed> {
+        self.call(format!("set_cpus {domain} {cpus:?} {nodes}"))
+    }
+    fn cpu_sets(&mut self, domain: u32) -> Result<(Vec<u8>, u64), Failed> {
+        self.call(format!("cpu_sets {domain}"))?;
+        Ok(self.sets.clone())
     }
     fn processes(&mut self, domain: u32) -> Result<u32, Failed> {
         self.make(format!("processes {domain}"))
@@ -521,6 +562,79 @@ fn the_domain_is_named_for_the_id_cut_to_23_bytes_with_the_plans_limits() {
     assert_eq!(fake.calls[1], format!("set_threads 1000 {}", 32 + sysapi::domain::LINUXD_THREADS));
     let no = u64::MAX;
     assert_eq!(fake.calls[2], format!("set_io 1000 4950 [{no}, {no}, {no}, {no}]"));
+}
+
+/// The calls `create` makes for a plan whose `linux.resources` is `resources`.
+fn cpu_calls(resources: &str, fake: Fake) -> Vec<String> {
+    let linux =
+        ALL.replace(r#""namespaces""#, &format!(r#""resources": {resources}, "namespaces""#));
+    let (result, fake) = assembled_by(&plan_of(ROOT_SHELL, &linux, ""), fake, &Prefixes::default());
+    result.unwrap();
+    fake.calls.into_iter().filter(|call| call.contains("cpu")).collect()
+}
+
+#[test]
+fn a_cpu_cap_is_set_over_the_domains_own_after_its_io() {
+    let mut fake = Fake::new();
+    fake.cap = CpuCap { period_ns: 50_000_000, ..CpuCap::default() };
+    let calls = cpu_calls(r#"{"cpu": {"quota": 25000, "idle": 1}}"#, fake);
+    assert_eq!(calls, ["cpu_cap 1000", "set_cpu 1000 25000000 50000000 0 true"]);
+}
+
+#[test]
+fn a_cap_the_domain_has_already_is_not_set_again() {
+    // Podman writes an idle of 0 for every container.
+    let calls = cpu_calls(r#"{"cpu": {"idle": 0}}"#, Fake::new());
+    assert_eq!(calls, ["cpu_cap 1000"]);
+}
+
+#[test]
+fn a_plan_with_no_cpu_limits_asks_the_kernel_nothing_of_them() {
+    assert_eq!(
+        cpu_calls(r#"{"cpu": {"shares": 512}, "pids": {"limit": 3}}"#, Fake::new()),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn cpus_alone_keep_the_domains_nodes_and_mems_alone_keep_its_cpus() {
+    let mut fake = Fake::new();
+    fake.sets = (vec![0b11], 0b10);
+    let calls = cpu_calls(r#"{"cpu": {"cpus": "1,3"}}"#, fake);
+    assert_eq!(calls, ["cpu_sets 1000", "set_cpus 1000 [10] 2"]);
+    let mut fake = Fake::new();
+    fake.sets = (vec![0b11], 0b10);
+    let calls = cpu_calls(r#"{"cpu": {"mems": "0"}}"#, fake);
+    assert_eq!(calls, ["cpu_sets 1000", "set_cpus 1000 [3] 1"]);
+}
+
+#[test]
+fn a_domain_with_no_cpus_of_its_own_keeps_its_parents_when_only_nodes_are_set() {
+    let calls = cpu_calls(r#"{"cpu": {"mems": "1"}}"#, Fake::new());
+    assert_eq!(calls, ["cpu_sets 1000", "set_cpus 1000 [] 2"]);
+}
+
+#[test]
+fn the_cap_and_the_sets_are_both_set_when_both_are_given() {
+    let calls = cpu_calls(r#"{"cpu": {"quota": 25000, "cpus": "0", "mems": "0"}}"#, Fake::new());
+    assert_eq!(
+        calls,
+        [
+            "cpu_cap 1000",
+            "set_cpu 1000 25000000 100000000 0 false",
+            "cpu_sets 1000",
+            "set_cpus 1000 [1] 1",
+        ]
+    );
+}
+
+#[test]
+fn a_refused_cap_ends_the_assembly_with_the_kernels_words() {
+    let linux =
+        ALL.replace(r#""namespaces""#, r#""resources": {"cpu": {"quota": 500}}, "namespaces""#);
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), Some("set_cpu"));
+    assert_eq!(result.unwrap_err(), "set_cpu: refused");
+    assert!(!fake.has("make_number_space"), "{:#?}", fake.calls);
 }
 
 #[test]
@@ -1197,14 +1311,14 @@ fn the_container_view_and_linuxds_view_each_have_places_attached() {
 }
 
 #[test]
-fn connect_puts_a_space_that_is_on_no_segment_on_the_one_named() {
+fn connect_gives_the_space_one_more_place_on_the_network_named() {
     let mut fake = Fake::new();
     let network = Definition::new("lab", Some("10.89.0.0/24"), None).unwrap();
     let join = Join { network, ip: Some("10.89.0.7".parse().unwrap()) };
-    connect(&mut fake, 90, &join).unwrap();
-    assert!(fake.has("place 90"));
+    connect(&mut fake, 90, "c1", &join).unwrap();
+    assert!(fake.has("places 90"));
     let segment = fake.made("open_segment lab [10, 89, 0, 0, 24] []");
-    let joined = fake.at(&format!("join_segment 90 {segment} [10, 89, 0, 7] []"));
+    let joined = fake.at(&format!("join_place 90 {segment} eth0 100 Some(10.89.0.7) None"));
     assert!(joined < fake.at(&format!("close {segment}")));
     // An IPv6 address goes in the other slot, and none asks for the next
     // free host of each.
@@ -1213,29 +1327,78 @@ fn connect_puts_a_space_that_is_on_no_segment_on_the_one_named() {
     connect(
         &mut fake,
         90,
+        "c1",
         &Join { network: network.clone(), ip: Some("fd00:88::9".parse().unwrap()) },
     )
     .unwrap();
-    let v6 = "fd00:88::9".parse::<std::net::Ipv6Addr>().unwrap().octets();
-    assert!(fake.has(&format!("join_segment 90 1000 [] {v6:?}")));
+    assert!(fake.has("join_place 90 1000 eth0 100 None Some(fd00:88::9)"));
     let mut fake = Fake::new();
-    connect(&mut fake, 90, &Join { network, ip: None }).unwrap();
-    assert!(fake.has("join_segment 90 1000 [] []"));
+    connect(&mut fake, 90, "c1", &Join { network, ip: None }).unwrap();
+    assert!(fake.has("join_place 90 1000 eth0 100 None None"));
 }
 
 #[test]
-fn connect_to_a_space_already_on_a_segment_says_which_and_changes_nothing() {
+fn connect_takes_the_first_free_interface_with_the_metric_of_its_number() {
     let mut fake = Fake::new();
-    fake.place = Some(Place { segment: "default".into(), ipv4: None, ipv6: None });
+    fake.links = vec![
+        Link { index: 2, name: "eth0".into(), segment: "default".into(), ..Link::default() },
+        Link { index: 4, name: "eth2".into(), segment: "lab".into(), ..Link::default() },
+    ];
+    let network = Definition::new("other", Some("10.90.0.0/24"), None).unwrap();
+    connect(&mut fake, 90, "c1", &Join { network: network.clone(), ip: None }).unwrap();
+    // eth1's metric is the kernel's for eth1, as `join_segment` gives it.
+    assert!(fake.has("join_place 90 1000 eth1 101 None None"), "{:#?}", fake.calls);
+    let links = fake.links.clone();
+    let mut fake = Fake::new();
+    fake.links = links;
+    fake.links.push(Link { index: 5, name: "eth1".into(), ..Link::default() });
+    let other = Definition::new("third", Some("10.91.0.0/24"), None).unwrap();
+    connect(&mut fake, 90, "c1", &Join { network: other, ip: None }).unwrap();
+    assert!(fake.has("join_place 90 1000 eth3 103 None None"), "{:#?}", fake.calls);
+}
+
+#[test]
+fn connect_to_a_network_the_space_is_on_says_which_and_changes_nothing() {
+    let mut fake = Fake::new();
+    fake.links =
+        vec![Link { index: 2, name: "eth0".into(), segment: "default".into(), ..Link::default() }];
     let join = Join { network: Definition::default_network(), ip: None };
-    let refused = connect(&mut fake, 90, &join).unwrap_err();
-    assert_eq!(refused, "the container is on the network default already: disconnect it first");
-    assert!(!fake.has("open_segment") && !fake.has("join_segment"));
+    let refused = connect(&mut fake, 90, "c1", &join).unwrap_err();
+    assert_eq!(
+        refused,
+        "container c1 is already connected to network default: network is already connected"
+    );
+    assert!(!fake.has("open_segment") && !fake.has("join_place"));
 }
 
 #[test]
-fn disconnect_takes_the_space_off_its_segment() {
+fn connect_with_every_place_taken_says_so() {
     let mut fake = Fake::new();
-    disconnect(&mut fake, 90).unwrap();
-    assert_eq!(fake.calls, ["leave_segment 90"]);
+    fake.links = (0..8)
+        .map(|number| Link {
+            index: number + 2,
+            name: format!("eth{number}"),
+            segment: format!("net{number}"),
+            ..Link::default()
+        })
+        .collect();
+    let join = Join { network: Definition::default_network(), ip: None };
+    let refused = connect(&mut fake, 90, "c1", &join).unwrap_err();
+    assert_eq!(refused, "container c1 is on 8 networks, which is as many as a network space takes");
+    assert!(!fake.has("join_place"));
+}
+
+#[test]
+fn disconnect_takes_only_the_place_on_the_network_named() {
+    let mut fake = Fake::new();
+    fake.links = vec![
+        Link { index: 2, name: "eth0".into(), segment: "default".into(), ..Link::default() },
+        Link { index: 3, name: "eth1".into(), segment: "lab".into(), ..Link::default() },
+    ];
+    disconnect(&mut fake, 90, "c1", "lab").unwrap();
+    assert_eq!(fake.calls, ["places 90", "leave_place 90 3"]);
+    let mut fake = Fake::new();
+    let refused = disconnect(&mut fake, 90, "c1", "lab").unwrap_err();
+    assert_eq!(refused, "container c1 is not connected to network lab");
+    assert!(!fake.has("leave_place"));
 }

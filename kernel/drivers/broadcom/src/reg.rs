@@ -95,6 +95,12 @@ pub const MAC_STS: usize = 0x0404;
 pub const MAC_EVT_ENB: usize = 0x0408;
 pub const MAC_ADDR1_LO: usize = 0x0410;
 pub const MAC_ADDR1_HI: usize = 0x0414;
+/// The first of the three extra address register pairs, each 8 bytes
+/// after the one before.
+pub const MAC_ADDR2_LO: usize = 0x0418;
+/// How many extra addresses the MAC compares frames with: `MAC_ADDR2`
+/// to `MAC_ADDR4`.
+pub const MAC_EXTRA_ADDRS: usize = 3;
 pub const TX_RANDOM_BACKOFF: usize = 0x0438;
 pub const RX_MTU: usize = 0x043c;
 pub const MI_COMM: usize = 0x044c;
@@ -354,6 +360,9 @@ pub mod sram {
     pub const DATA_CFG: usize = 0x0b58;
     pub const HWCFG_MEDIA: u32 = 0x0000_0030;
     pub const MEDIA_FIBER: u32 = 0x0000_0020;
+    /// The board's management firmware (ASF) runs, and may hold the
+    /// MAC's second address registers.
+    pub const HWCFG_ASF: u32 = 0x0000_0080;
     /// The MAC address the bootcode read, under a signature.
     pub const MAC_ADDR_HIGH_MB: usize = 0x0c14;
     pub const MAC_ADDR_LOW_MB: usize = 0x0c18;

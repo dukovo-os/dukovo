@@ -97,6 +97,27 @@ pub const TCP_SEGMENT_ROW: &str = "ct_tcp_segment";
 pub const TCP_CARRIED_ROW: &str = "ct_tcp_carried";
 pub const PODMAN_RUN_ROW: &str = "ct_podman_run";
 pub const NGINX_ROW: &str = "ct_nginx";
+pub const FREEZE_ROW: &str = "ct_freeze";
+/// A pipe round trip between CPUs 0 and 1 (`pingpong pipes`) in a container
+/// whose domain has a quota of four CPUs, which never throttles it: what a
+/// switch between threads of a limited domain costs. The runner's side is
+/// the same program with no quota. Design section 10's target is within 5
+/// percent of Dukovo's `pipe_roundtrip_cross_cpu`, the same round trip
+/// without a domain's quota, which the report shows in its own row.
+pub const SWITCH_LIMITED_ROW: &str = "sched_switch_limited";
+
+/// The shell script of the container of `ct_freeze`, which makes 64 busy
+/// tasks: busybox's `sh` has no threads, so each is a process, on both sides.
+pub(crate) const FREEZE_SCRIPT: &str =
+    "i=0; while [ $i -lt 64 ]; do (while :; do :; done) & i=$((i+1)); done; wait";
+
+/// The CPU quota of the container of `sched_switch_limited`, in
+/// microseconds per period: four CPUs.
+pub(crate) const SWITCH_QUOTA: u64 = 400_000;
+pub(crate) const SWITCH_PERIOD: u64 = 100_000;
+
+/// How many round trips `sched_switch_limited` makes.
+pub(crate) const SWITCH_ROUNDS: u64 = 20_000;
 
 /// How many request and response pairs the TCP rows send on a connection,
 /// and the size of each: an exchange takes tens of microseconds.
@@ -263,7 +284,23 @@ pub(crate) fn radix_configs() -> Result<Vec<(&'static str, String)>> {
         ("server", text(true, pingpong(&["server", SEGMENT_FIRST, TCP_PORT]))?),
         ("client", text(true, pingpong(&["client", SEGMENT_FIRST, TCP_PORT, &exchanges]))?),
         ("carried", text(true, pingpong(&["client", SEGMENT_GATEWAY, TCP_PORT, &exchanges]))?),
+        ("freeze", text(false, busybox(&["sh", "-c", FREEZE_SCRIPT]))?),
+        ("limited", limited_config(&pingpong(&["pipes", &SWITCH_ROUNDS.to_string()]))?),
     ])
+}
+
+/// The `config.json` of the container of `sched_switch_limited`: on no
+/// segment, with the disk for `pingpong`, and with a CPU quota of
+/// [`SWITCH_QUOTA`] in each [`SWITCH_PERIOD`].
+fn limited_config(argv: &[String]) -> Result<String> {
+    let mut spec = radix_spec(true);
+    spec["annotations"] = serde_json::json!({});
+    if let Some(namespaces) = spec["linux"]["namespaces"].as_array_mut() {
+        namespaces.retain(|namespace| namespace["type"] != "network");
+    }
+    spec["linux"]["resources"] =
+        serde_json::json!({"cpu": {"quota": SWITCH_QUOTA, "period": SWITCH_PERIOD}});
+    with_argv(&print_config(&spec)?, argv)
 }
 
 /// The disk's file of the images' full names, `busybox NAME` and `nginx
@@ -307,6 +344,16 @@ fn runtime_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
     let exec = measure_exec(&runtime, &bundle);
     let mut numbers = vec![Measurement { name: START_ROW.into(), ns: started, iterations: ROUNDS }];
     numbers.extend(exec.map(|ns| Measurement { name: EXEC_ROW.into(), ns, iterations: ROUNDS }));
+    write_config(&runtime, &bundle, rootless, &["sh", "-c", FREEZE_SCRIPT])?;
+    let freeze = measure_freeze(&runtime, &bundle);
+    if freeze.is_none() {
+        eprintln!("    No cgroup v2 freezer for this runtime here, so no ct_freeze on Linux.");
+    }
+    numbers.extend(freeze.map(|ns| Measurement {
+        name: FREEZE_ROW.into(),
+        ns,
+        iterations: ROUNDS,
+    }));
     Ok(numbers)
 }
 
@@ -321,12 +368,65 @@ const PINGPONG: &str = r#"#define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+static void pin(int cpu) {
+	cpu_set_t set;
+	CPU_ZERO(&set);
+	CPU_SET(cpu, &set);
+	sched_setaffinity(0, sizeof set, &set);
+}
+
+/* A byte through two pipes between two processes on CPUs 0 and 1. Each
+ * closes the ends it does not use, so that the child reads the end of `up`
+ * once the parent closes its own, and the parent the end of `down` if the
+ * child ends first. */
+static int pipes(long rounds) {
+	int up[2], down[2];
+	char byte = 'x';
+	if (pipe(up) != 0 || pipe(down) != 0) {
+		return 1;
+	}
+	pid_t child = fork();
+	if (child < 0) {
+		return 1;
+	}
+	if (child == 0) {
+		close(up[1]);
+		close(down[0]);
+		pin(1);
+		while (read(up[0], &byte, 1) == 1) {
+			if (write(down[1], &byte, 1) != 1) {
+				break;
+			}
+		}
+		_exit(0);
+	}
+	close(up[0]);
+	close(down[1]);
+	pin(0);
+	struct timespec began, ended;
+	clock_gettime(CLOCK_MONOTONIC, &began);
+	for (long i = 0; i < rounds; i++) {
+		if (write(up[1], &byte, 1) != 1 || read(down[0], &byte, 1) != 1) {
+			return 1;
+		}
+	}
+	clock_gettime(CLOCK_MONOTONIC, &ended);
+	close(up[1]);
+	waitpid(child, NULL, 0);
+	double ns = (double)(ended.tv_sec - began.tv_sec) * 1e9
+		  + (double)(ended.tv_nsec - began.tv_nsec);
+	printf("ns_per_exchange %.1f\n", ns / (double)rounds);
+	return 0;
+}
 
 static int exchange(int fd, char *buffer, int writing) {
 	size_t done = 0;
@@ -350,6 +450,9 @@ static int address(struct sockaddr_in *to, const char *host, const char *port) {
 
 int main(int argc, char **argv) {
 	struct sockaddr_in to;
+	if (argc == 3 && strcmp(argv[1], "pipes") == 0) {
+		return pipes(atol(argv[2]));
+	}
 	char buffer[SIZE];
 	int one = 1;
 	if (argc == 4 && strcmp(argv[1], "server") == 0 && address(&to, argv[2], argv[3]) == 0) {
@@ -401,7 +504,7 @@ int main(int argc, char **argv) {
 		printf("ns_per_exchange %.1f\n", ns / (double)rounds);
 		return 0;
 	}
-	fprintf(stderr, "usage: pingpong server ADDRESS PORT | client ADDRESS PORT EXCHANGES\n");
+	fprintf(stderr, "usage: pingpong server ADDRESS PORT | client ADDRESS PORT EXCHANGES | pipes ROUNDS\n");
 	return 2;
 }
 "#;
@@ -483,6 +586,28 @@ fn tcp_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
         );
     }
     numbers.extend(carried.map(|ns| tcp_measurement(TCP_CARRIED_ROW, ns)));
+    // The same pipe round trip as `sched_switch_limited`, on two CPUs of
+    // the runner without a quota: the row's Linux side.
+    let pipes = Command::new("timeout")
+        .args(["-k", "5", TCP_SECONDS])
+        .arg(&program)
+        .args(["pipes", &SWITCH_ROUNDS.to_string()])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|said| said.status.success())
+        .and_then(|said| exchange_ns(&String::from_utf8_lossy(&said.stdout)));
+    if pipes.is_none() {
+        eprintln!(
+            "    pingpong pipes failed or ran past {TCP_SECONDS} s on this machine, so no \
+             {SWITCH_LIMITED_ROW} on Linux."
+        );
+    }
+    numbers.extend(pipes.map(|ns| Measurement {
+        name: SWITCH_LIMITED_ROW.into(),
+        ns,
+        iterations: SWITCH_ROUNDS,
+    }));
     Ok(numbers)
 }
 
@@ -838,6 +963,35 @@ fn measure_exec(runtime: &Path, bundle: &Path) -> Option<f64> {
     numbers.flatten()
 }
 
+/// The average nanoseconds of `pause` and then `resume` of a container of
+/// 64 busy processes ([`FREEZE_SCRIPT`]) over [`ROUNDS`] rounds, which is created
+/// and started first and killed and deleted last. Only where the runner has
+/// cgroup v2, as crun has no pause on cgroup v1; `None` there, or if any of
+/// it fails (a rootless runtime has no cgroup to freeze).
+fn measure_freeze(runtime: &Path, bundle: &Path) -> Option<f64> {
+    if !Path::new("/sys/fs/cgroup/cgroup.controllers").exists() {
+        return None;
+    }
+    let id = "ob-bench-freeze";
+    let run = |args: &[&str]| runtime_command(runtime, bundle).args(args).status().ok();
+    let ok = |status: Option<std::process::ExitStatus>| status.is_some_and(|s| s.success());
+    let created = {
+        let mut cmd = runtime_command(runtime, bundle);
+        cmd.args(["create", "--bundle"]).arg(bundle).arg(id);
+        ok(cmd.status().ok())
+    };
+    let number = (created && ok(run(&["start", id]))).then(|| {
+        let began = Instant::now();
+        let all = (0..ROUNDS).all(|_| ok(run(&["pause", id])) && ok(run(&["resume", id])));
+        all.then(|| began.elapsed().as_nanos() as f64 / ROUNDS as f64)
+    });
+    // Cleanup: a container that was never made, or has gone, fails these,
+    // and the number does not depend on them.
+    let _ = run(&["kill", id, "KILL"]);
+    let _ = run(&["delete", "--force", id]);
+    number.flatten()
+}
+
 /// Unpacks busybox's layer into `bundle/rootfs`, made anew.
 fn unpack_busybox(ctx: &Ctx, layer: &Path, bundle: &Path) -> Result<()> {
     let rootfs = bundle.join("rootfs");
@@ -907,6 +1061,36 @@ fn print_config(spec: &serde_json::Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `pingpong pipes` ends, and says how long a round trip took, on the
+    /// machine the tests run on: the row's program once never ended, its
+    /// child holding the write end it read the end of.
+    #[test]
+    fn the_pipe_round_trips_end_and_are_timed() {
+        let dir = std::env::temp_dir().join(format!("ob-bench-pingpong-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("pingpong.c");
+        std::fs::write(&source, PINGPONG).unwrap();
+        let program = dir.join("pingpong");
+        let built = Command::new("cc")
+            .args(["-std=c11", "-O2"])
+            .arg(format!("-DSIZE={EXCHANGE_BYTES}"))
+            .arg("-o")
+            .arg(&program)
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(built.success());
+        let said = Command::new("timeout")
+            .arg("30")
+            .arg(&program)
+            .args(["pipes", "200"])
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(said.status.success(), "{said:?}");
+        assert!(exchange_ns(&String::from_utf8_lossy(&said.stdout)).is_some_and(|ns| ns > 0.0));
+    }
 
     #[test]
     fn the_container_runs_busybox_with_the_program_given_and_no_terminal() {
@@ -1061,7 +1245,7 @@ mod tests {
     fn the_bundles_run_what_each_row_times() {
         let configs = radix_configs().unwrap();
         let names: Vec<&str> = configs.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, ["run", "exec", "server", "client", "carried"]);
+        assert_eq!(names, ["run", "exec", "server", "client", "carried", "freeze", "limited"]);
         let args = |name: &str| -> Vec<String> {
             let text = &configs.iter().find(|(file, _)| *file == name).unwrap().1;
             let config: serde_json::Value = serde_json::from_str(text).unwrap();
@@ -1072,6 +1256,14 @@ mod tests {
         assert_eq!(args("server"), ["/bench/pingpong", "server", "10.99.0.2", "7000"]);
         assert_eq!(args("client"), ["/bench/pingpong", "client", "10.99.0.2", "7000", "20000"]);
         assert_eq!(args("carried"), ["/bench/pingpong", "client", "10.99.0.1", "7000", "20000"]);
+        assert_eq!(args("freeze"), ["/bin/busybox", "sh", "-c", FREEZE_SCRIPT]);
+        assert_eq!(args("limited"), ["/bench/pingpong", "pipes", "20000"]);
+        assert!(FREEZE_SCRIPT.contains("-lt 64"));
+        let limited = &configs.iter().find(|(file, _)| *file == "limited").unwrap().1;
+        let limited: serde_json::Value = serde_json::from_str(limited).unwrap();
+        assert_eq!(limited["linux"]["resources"]["cpu"]["quota"], SWITCH_QUOTA);
+        assert_eq!(limited["linux"]["resources"]["cpu"]["period"], SWITCH_PERIOD);
+        assert_eq!((SWITCH_QUOTA / SWITCH_PERIOD, SWITCH_ROUNDS), (4, 20_000));
     }
 
     #[test]
@@ -1079,6 +1271,8 @@ mod tests {
         for (name, text) in radix_configs().unwrap() {
             let config: serde_json::Value = serde_json::from_str(&text).unwrap();
             let tcp = ["server", "client", "carried"].contains(&name);
+            // `limited` has the disk for `pingpong` but no network of its own.
+            let disk = tcp || name == "limited";
             let kinds: Vec<&str> = config["linux"]["namespaces"]
                 .as_array()
                 .unwrap()
@@ -1087,7 +1281,7 @@ mod tests {
                 .collect();
             assert_eq!(kinds.contains(&"network"), tcp, "{name}");
             assert!(kinds.contains(&"user"), "{name}");
-            assert_eq!(text.contains("@DIR@"), tcp, "{name}");
+            assert_eq!(text.contains("@DIR@"), disk, "{name}");
             let segment = &config["annotations"]["org.dukovo.hull.network"];
             if tcp {
                 assert_eq!(segment, SEGMENT, "{name}");

@@ -13,7 +13,8 @@
 //! the network a process is in is made for the process that asks: its
 //! `net` files are those of `/processes/<n>/net`, and the settings of
 //! `/proc/sys/net/ipv4` are its network space's (ADR 0638), which a write
-//! changes.
+//! changes, and so are the interfaces of `/sys/class/net` with their
+//! `statistics` (`interface`).
 //!
 //! When a path under `/proc` or `/sys` answers wrongly, find the node in
 //! [`super::node`]'s table, then the generator in [`super::task`],
@@ -28,6 +29,7 @@ use radix_abi::{file, names, network};
 use super::cgroup::{self, CgroupFile, Members};
 use super::container::Container;
 use super::cpu::Processor;
+use super::interface;
 use super::kernel::{Kernel, errno_of};
 use super::mounts;
 use super::node::{CpuEntry, Entry, Fixed, Generated, InterfaceEntry, Kind, Node, Target, What};
@@ -36,7 +38,7 @@ use super::system::{self, Population};
 use super::task::{self, Task};
 use super::text::{decimal, number};
 use crate::netlink::Netlinks;
-use crate::netlink::space::Space;
+use crate::netlink::space::{Space, loopback_stats, space_links};
 
 /// What a failed call answers: an errno.
 pub type Errno = i32;
@@ -153,11 +155,10 @@ impl<K: Kernel> Tree<K> {
     }
 
     /// Whether this linuxd shows `node`: a container's files only in a
-    /// container, and the machine's CPU quota only outside one.
+    /// container.
     fn shown(&self, node: Node) -> bool {
         let inside = self.container.is_some();
         match node {
-            Node::Fixed(Fixed::CgroupCpuMax) => !inside,
             Node::Fixed(fixed) => {
                 inside || !matches!(fixed.what(), What::Generated(Generated::Cgroup(_)))
             }
@@ -258,9 +259,24 @@ impl<K: Kernel> Tree<K> {
         count.filter(|&count| count > 0).ok_or(libc::EIO)
     }
 
-    /// The network interfaces, as the kernel numbers and names them,
-    /// in the order of their numbers.
-    fn interfaces(&self) -> Result<Vec<(u32, String)>, Errno> {
+    /// The network interfaces the process `asker` sees, by their numbers
+    /// and names, in the order of their numbers: its network space's
+    /// links, or for a process in the machine's network, the kernel's.
+    /// Every name under `/sys/class/net` is looked up through this, so a
+    /// space's answer comes from its `links` alone.
+    fn interfaces(&self, asker: u64) -> Result<Vec<(u32, String)>, Errno> {
+        let Some(space) = self.space_of(asker)? else {
+            return self.machine_interfaces();
+        };
+        let mut found: Vec<(u32, String)> =
+            space.links()?.into_iter().map(|link| (link.index, link.name)).collect();
+        found.sort_by_key(|&(index, _)| index);
+        Ok(found)
+    }
+
+    /// The machine's network interfaces, as the kernel numbers and names
+    /// them, in the order of their numbers.
+    fn machine_interfaces(&self) -> Result<Vec<(u32, String)>, Errno> {
         let mut found = Vec::new();
         for name in self.names("/kernel/class/net")? {
             let text = self.read(&format!("/kernel/class/net/{name}/ifindex"))?;
@@ -273,12 +289,42 @@ impl<K: Kernel> Tree<K> {
         Ok(found)
     }
 
-    /// The interface numbered `index`.
-    fn interface_name(&self, index: u32) -> Result<String, Errno> {
-        let interfaces = self.interfaces()?;
+    /// The name of the interface numbered `index`, among those the
+    /// process `asker` sees.
+    fn interface_name(&self, index: u32, asker: u64) -> Result<String, Errno> {
+        let interfaces = self.interfaces(asker)?;
         let (_, name) =
             interfaces.into_iter().find(|(number, _)| *number == index).ok_or(libc::ENOENT)?;
         Ok(name)
+    }
+
+    /// The text of file `entry` of the interface numbered `index`, for the
+    /// process `asker`: made from the link of its network space as netlink
+    /// lists it, with `lo`'s counters from the `net/dev` of the asker, or
+    /// read from the kernel's folder of the machine's interface.
+    fn interface_file(
+        &self,
+        index: u32,
+        entry: InterfaceEntry,
+        asker: u64,
+    ) -> Result<Vec<u8>, Errno> {
+        let Some(space) = self.space_of(asker)? else {
+            let (_, name) = self
+                .machine_interfaces()?
+                .into_iter()
+                .find(|(number, _)| *number == index)
+                .ok_or(libc::ENOENT)?;
+            let file = if entry.in_statistics() {
+                format!("statistics/{}", entry.name())
+            } else {
+                entry.name().to_string()
+            };
+            return self.read(&format!("/kernel/class/net/{name}/{file}"));
+        };
+        let dev = self.read(&format!("/processes/{asker}/net/dev"))?;
+        let links = space_links(&*space, loopback_stats(&String::from_utf8_lossy(&dev)));
+        let (_, link) = links.iter().find(|(_, link)| link.index == index).ok_or(libc::ENOENT)?;
+        interface::text(entry, link).map(String::into_bytes).ok_or(libc::EISDIR)
     }
 
     /// The processor linuxd runs on.
@@ -296,15 +342,15 @@ impl<K: Kernel> Tree<K> {
 
     /// The node named `name` in directory `parent`, whether or not it is
     /// there.
-    fn child_node(&self, parent: Node, name: &str) -> Result<Node, Errno> {
-        let node = self.named_node(parent, name)?;
+    fn child_node(&self, parent: Node, name: &str, asker: u64) -> Result<Node, Errno> {
+        let node = self.named_node(parent, name, asker)?;
         if self.shown(node) { Ok(node) } else { Err(libc::ENOENT) }
     }
 
     /// The node named `name` in `parent`, shown or not.
-    fn named_node(&self, parent: Node, name: &str) -> Result<Node, Errno> {
+    fn named_node(&self, parent: Node, name: &str, asker: u64) -> Result<Node, Errno> {
         if parent == Node::Fixed(Fixed::SysClassNet) {
-            let interfaces = self.interfaces()?;
+            let interfaces = self.interfaces(asker)?;
             let (index, _) =
                 interfaces.into_iter().find(|(_, found)| found == name).ok_or(libc::ENOENT)?;
             return Node::interface(u64::from(index), InterfaceEntry::Dir).ok_or(libc::ENOENT);
@@ -330,7 +376,7 @@ impl<K: Kernel> Tree<K> {
             {
                 return Err(libc::ENXIO);
             }
-            name => self.child_node(parent, name)?,
+            name => self.child_node(parent, name, asker)?,
         };
         self.attr(node, asker)
     }
@@ -342,10 +388,10 @@ impl<K: Kernel> Tree<K> {
         if !self.shown(node) {
             return Err(libc::ENOENT);
         }
-        let asker = self.reader(asker);
+        let reader = self.reader(asker);
         let kind = node.kind();
         let (user, group, size) = match node {
-            Node::Fixed(fixed) => (0, 0, fixed_size(fixed, asker)),
+            Node::Fixed(fixed) => (0, 0, fixed_size(fixed, reader)),
             Node::Process { pid, entry } => {
                 let process = self.process(pid)?;
                 let size = process_link_size(&process, entry, kind);
@@ -371,7 +417,7 @@ impl<K: Kernel> Tree<K> {
                 (0, 0, 0)
             }
             Node::Interface { index, .. } => {
-                self.interface_name(index)?;
+                self.interface_name(index, asker)?;
                 (0, 0, 0)
             }
             Node::Socket(id) => {
@@ -412,13 +458,15 @@ impl<K: Kernel> Tree<K> {
         }
     }
 
-    /// The names in directory `dir`, in the order of their places.
-    pub fn children(&self, dir: Node) -> Result<Vec<Child>, Errno> {
+    /// The names in directory `dir`, in the order of their places, for the
+    /// process `asker` (a machine number, or 0), whose network space the
+    /// interfaces of `/sys/class/net` are.
+    pub fn children(&self, dir: Node, asker: u64) -> Result<Vec<Child>, Errno> {
         if dir.kind() != Kind::Directory {
             return Err(libc::ENOTDIR);
         }
         let mut children = match dir {
-            Node::Fixed(fixed) => self.fixed_children(fixed)?,
+            Node::Fixed(fixed) => self.fixed_children(fixed, asker)?,
             Node::Process { pid, entry: Entry::Dir } => {
                 self.process(pid)?;
                 listed(
@@ -453,6 +501,11 @@ impl<K: Kernel> Tree<K> {
                     .iter()
                     .map(|e| (e.name().to_string(), Node::interface(u64::from(index), *e))),
             ),
+            Node::Interface { index, entry: InterfaceEntry::Statistics } => listed(
+                InterfaceEntry::statistics_files()
+                    .iter()
+                    .map(|e| (e.name().to_string(), Node::interface(u64::from(index), *e))),
+            ),
             // The rest of the directories are those of nodes that are
             // never listed, such as a socket's.
             _ => return Err(libc::ENOTDIR),
@@ -464,7 +517,7 @@ impl<K: Kernel> Tree<K> {
 
     /// The children of a fixed directory, and what the machine adds to
     /// it: the processes, the CPUs, the interfaces and the sockets.
-    fn fixed_children(&self, dir: Fixed) -> Result<Vec<Child>, Errno> {
+    fn fixed_children(&self, dir: Fixed, asker: u64) -> Result<Vec<Child>, Errno> {
         let mut children = listed(
             dir.children().map(|fixed| (fixed.name().to_string(), Some(Node::Fixed(fixed)))),
         );
@@ -490,7 +543,7 @@ impl<K: Kernel> Tree<K> {
                 }
             }
             Fixed::SysClassNet => {
-                for (index, name) in self.interfaces()? {
+                for (index, name) in self.interfaces(asker)? {
                     let node = Node::interface(u64::from(index), InterfaceEntry::Dir);
                     children.extend(node.map(|node| Child {
                         cookie: place(u64::from(index)),
@@ -569,10 +622,7 @@ impl<K: Kernel> Tree<K> {
             Node::Process { pid, entry } => self.process_file(pid, None, entry),
             Node::Thread { pid, tid, entry } => self.process_file(pid, Some(tid), entry),
             Node::Cpu { cpu, entry } => self.cpu_file(cpu, entry).map(String::into_bytes),
-            Node::Interface { index, entry } => {
-                let name = self.interface_name(index)?;
-                self.read(&format!("/kernel/class/net/{name}/{}", entry.name()))
-            }
+            Node::Interface { index, entry } => self.interface_file(index, entry, asker),
             Node::Descriptor { .. } | Node::Socket(_) => Err(libc::EINVAL),
         }
     }
@@ -762,17 +812,18 @@ impl<K: Kernel> Tree<K> {
     }
 
     /// The container's processes and their threads, by their numbers in
-    /// its space, with their CPU times. A process that ends meanwhile is
-    /// left out.
+    /// its space. A process that ends meanwhile is left out.
     fn members(&self) -> Result<Members, Errno> {
         let mut members = Members::default();
         for (pid, machine) in self.processes()? {
             let Ok(pid32) = u32::try_from(pid) else { continue };
-            let status = self.read(&format!("/processes/{machine}/status"));
-            let (Ok(status), Ok(threads)) = (status, self.threads(pid32)) else { continue };
+            let gone = self.read(&format!("/processes/{machine}/status")).is_err();
+            let Ok(threads) = self.threads(pid32) else { continue };
+            if gone {
+                continue;
+            }
             members.processes.push(pid);
             members.threads.extend(threads.iter().map(|thread| thread.number));
-            members.cpu.add_status(&status);
         }
         members.threads.sort_unstable();
         Ok(members)
@@ -884,6 +935,7 @@ mod tests {
     use super::super::node::{Entry, Fixed};
     use super::*;
     use crate::netlink::NoFiles;
+    use crate::netlink::machine::Stats;
     use crate::netlink::space::FakeSpace;
 
     const STAT: &str = "cpu0: user_ns=1000000000 system_ns=500000000 idle_ns=9000000000 \
@@ -955,14 +1007,14 @@ mod tests {
 
     #[test]
     fn the_root_holds_proc_sys_and_the_sockets() {
-        let children = tree().children(Node::Fixed(Fixed::Root)).unwrap();
+        let children = tree().children(Node::Fixed(Fixed::Root), 0).unwrap();
         assert_eq!(names(&children), ["proc", "sys", ".netlink"]);
         assert_eq!(children[2].node.number(), Node::Fixed(Fixed::Netlink).number());
     }
 
     #[test]
     fn proc_lists_its_files_then_the_processes_by_number() {
-        let children = tree().children(Node::Fixed(Fixed::Proc)).unwrap();
+        let children = tree().children(Node::Fixed(Fixed::Proc), 0).unwrap();
         let names = names(&children);
         assert_eq!(
             &names[..13],
@@ -1050,7 +1102,7 @@ mod tests {
 
     #[test]
     fn a_process_directory_holds_the_files_of_proc_5() {
-        let children = tree().children(process(Entry::Dir)).unwrap();
+        let children = tree().children(process(Entry::Dir), 0).unwrap();
         assert_eq!(
             names(&children),
             [
@@ -1079,7 +1131,7 @@ mod tests {
     #[test]
     fn the_net_directory_copies_the_kernels() {
         let tree = tree();
-        let children = tree.children(process(Entry::Net)).unwrap();
+        let children = tree.children(process(Entry::Net), 0).unwrap();
         assert_eq!(
             names(&children),
             ["dev", "route", "tcp", "udp", "tcp6", "udp6", "if_inet6", "ipv6_route"]
@@ -1201,7 +1253,7 @@ mod tests {
         let attr = tree.attr(Node::Fixed(Fixed::CoreSomaxconn), 1).unwrap();
         assert_eq!(attr.mode, 0o444);
         assert_eq!(tree.write(Node::Fixed(Fixed::CoreSomaxconn), 4242, b"1"), Err(libc::EACCES));
-        let names = names(&tree.children(Node::Fixed(Fixed::NetIpv4)).unwrap())
+        let names = names(&tree.children(Node::Fixed(Fixed::NetIpv4), 0).unwrap())
             .into_iter()
             .map(String::from)
             .collect::<Vec<_>>();
@@ -1282,7 +1334,7 @@ mod tests {
     #[test]
     fn the_descriptors_are_links_named_by_number() {
         let tree = tree();
-        let children = tree.children(process(Entry::Fd)).unwrap();
+        let children = tree.children(process(Entry::Fd), 0).unwrap();
         assert_eq!(names(&children), ["0", "3", "4", "7"]);
         let target = |fd: &str| {
             let found = tree.lookup(process(Entry::Fd), fd, 1).unwrap();
@@ -1310,11 +1362,11 @@ mod tests {
     #[test]
     fn the_threads_are_directories_of_task() {
         let tree = tree();
-        let children = tree.children(process(Entry::Task)).unwrap();
+        let children = tree.children(process(Entry::Task), 0).unwrap();
         assert_eq!(names(&children), ["4242", "4250"]);
         let worker = tree.lookup(process(Entry::Task), "4250", 1).unwrap();
         assert_eq!((worker.kind, worker.user, worker.mode), (Kind::Directory, 1000, 0o555));
-        let files = tree.children(worker.node).unwrap();
+        let files = tree.children(worker.node, 0).unwrap();
         assert_eq!(files.len(), 15);
         assert_eq!(names(&files)[..3], ["cmdline", "comm", "environ"]);
         let comm = tree.lookup(worker.node, "comm", 1).unwrap();
@@ -1375,14 +1427,14 @@ mod tests {
             None,
             (1000, 100),
         );
-        let children = tree.children(Node::Fixed(Fixed::SysCpu)).unwrap();
+        let children = tree.children(Node::Fixed(Fixed::SysCpu), 0).unwrap();
         assert_eq!(
             names(&children),
             ["online", "possible", "present", "kernel_max", "cpu0", "cpu1", "cpu2", "cpu3"]
         );
         let cpu = tree.lookup(Node::Fixed(Fixed::SysCpu), "cpu3", 1).unwrap();
         let topology = tree.lookup(cpu.node, "topology", 1).unwrap();
-        let files = tree.children(topology.node).unwrap();
+        let files = tree.children(topology.node, 0).unwrap();
         assert_eq!(
             names(&files),
             ["core_id", "physical_package_id", "thread_siblings_list", "core_siblings_list"]
@@ -1400,11 +1452,14 @@ mod tests {
     fn the_interfaces_are_numbered_as_the_kernel_numbers_them() {
         let tree = tree();
         let class = Node::Fixed(Fixed::SysClassNet);
-        let children = tree.children(class).unwrap();
+        let children = tree.children(class, 0).unwrap();
         assert_eq!(names(&children), ["lo", "net0"]);
         let net0 = tree.lookup(class, "net0", 1).unwrap();
         assert_eq!(net0.node, Node::interface(2, InterfaceEntry::Dir).unwrap());
-        assert_eq!(names(&tree.children(net0.node).unwrap()).len(), 7);
+        assert_eq!(
+            names(&tree.children(net0.node, 0).unwrap()),
+            ["address", "mtu", "operstate", "ifindex", "flags", "type", "carrier", "statistics"]
+        );
         let address = tree.lookup(net0.node, "address", 1).unwrap();
         assert_eq!(text(&tree, address.node), "52:54:00:12:34:56\n");
         let mtu = tree.lookup(net0.node, "mtu", 1).unwrap();
@@ -1416,11 +1471,164 @@ mod tests {
     }
 
     #[test]
+    fn the_statistics_of_a_machines_interface_are_the_kernels() {
+        let machine = machine()
+            .with("/kernel/class/net/net0/statistics/rx_bytes", "1000\n")
+            .with("/kernel/class/net/net0/statistics/tx_dropped", "3\n");
+        let tree =
+            Tree::new(machine, Arc::new(Netlinks::new(Box::new(NoFiles))), None, (1000, 100));
+        let net0 = Node::interface(2, InterfaceEntry::Dir).unwrap();
+        let statistics = tree.lookup(net0, "statistics", 1).unwrap();
+        assert_eq!(statistics.kind, Kind::Directory);
+        let files = tree.children(statistics.node, 0).unwrap();
+        assert_eq!(
+            names(&files),
+            [
+                "rx_bytes",
+                "rx_packets",
+                "rx_errors",
+                "rx_dropped",
+                "tx_bytes",
+                "tx_packets",
+                "tx_errors",
+                "tx_dropped"
+            ]
+        );
+        assert_eq!(files[0].node.parent(), statistics.node);
+        assert_eq!(text(&tree, files[0].node), "1000\n");
+        assert_eq!(text(&tree, files[7].node), "3\n");
+        assert_eq!(tree.open(statistics.node, 0), Err(libc::EISDIR));
+    }
+
+    /// What the kernel's `net/dev` of a process in the space says of `lo`.
+    const SPACE_DEV: &str = "Inter-|   Receive                                                |  Transmit\n \
+        face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n\
+        \x20   lo:      90       9    0    0    0     0          0         0       90       9    0    0    0     0       0          0\n";
+
+    /// A tree whose process 4242 is in a space of `lo`, `eth0` and `eth1`
+    /// on loopback segments, and `eth2` (link 5) on a LAN, as a container
+    /// on three networks has them.
+    fn tree_in_three_places() -> Tree<Fake> {
+        let stats = Stats {
+            rx_bytes: 1_048_576,
+            rx_packets: 800,
+            tx_bytes: 4096,
+            tx_packets: 40,
+            tx_dropped: 4,
+            ..Stats::default()
+        };
+        let space = FakeSpace::new(true);
+        {
+            let mut state = space.state.lock().unwrap();
+            state.links.retain(|link| link.loopback);
+            state.places.clear();
+        }
+        let space = space
+            .with_card(2, "eth0", &[], [0; 6], Stats::default())
+            .with_card(3, "eth1", &[], [0; 6], Stats::default())
+            .with_card(5, "eth2", &[], [2, 0x42, 0xc0, 0xa8, 1, 0x32], stats);
+        let shared: Arc<dyn Space> = Arc::new(space);
+        Tree::new(
+            machine().with("/processes/4242/net/dev", SPACE_DEV).with_space(4242, shared),
+            Arc::new(Netlinks::new(Box::new(NoFiles))),
+            None,
+            (1000, 100),
+        )
+    }
+
+    #[test]
+    fn a_reader_in_a_space_sees_its_links_and_not_the_machines() {
+        let tree = tree_in_three_places();
+        let class = Node::Fixed(Fixed::SysClassNet);
+        let listed = tree.children(class, 4242).unwrap();
+        assert_eq!(names(&listed), ["lo", "eth0", "eth1", "eth2"]);
+        let numbers: Vec<Node> = listed.iter().map(|child| child.node).collect();
+        let expected = [1, 2, 3, 5].map(|index| Node::interface(index, InterfaceEntry::Dir));
+        assert_eq!(numbers, expected.map(Option::unwrap));
+        assert_eq!(tree.lookup(class, "net0", 4242), Err(libc::ENOENT));
+        let eth2 = tree.lookup(class, "eth2", 4242).unwrap();
+        assert_eq!(eth2.node, Node::interface(5, InterfaceEntry::Dir).unwrap());
+        // Link 4 was never a place; link 2 is the space's, not the machine's.
+        let four = Node::interface(4, InterfaceEntry::Dir).unwrap();
+        assert_eq!(tree.attr(four, 4242), Err(libc::ENOENT));
+        assert!(tree.attr(Node::interface(2, InterfaceEntry::Dir).unwrap(), 4242).is_ok());
+        // A reader in the machine's network sees the machine's.
+        assert_eq!(names(&tree.children(class, 4300).unwrap()), ["lo", "net0"]);
+        assert_eq!(names(&tree.children(class, 0).unwrap()), ["lo", "net0"]);
+    }
+
+    #[test]
+    fn a_name_in_a_space_is_looked_up_from_its_links_alone() {
+        // Every lookup and listing under /sys/class/net asks for the names;
+        // the places and `net/dev` are asked only when a file is read.
+        let space = Arc::new(FakeSpace::new(true));
+        let shared: Arc<dyn Space> = space.clone();
+        let tree = Tree::new(
+            machine().with("/processes/4242/net/dev", SPACE_DEV).with_space(4242, shared),
+            Arc::new(Netlinks::new(Box::new(NoFiles))),
+            None,
+            (1000, 100),
+        );
+        let class = Node::Fixed(Fixed::SysClassNet);
+        assert_eq!(names(&tree.children(class, 4242).unwrap()), ["lo", "eth0"]);
+        let eth0 = tree.lookup(class, "eth0", 4242).unwrap();
+        let statistics = tree.lookup(eth0.node, "statistics", 4242).unwrap();
+        let received = tree.lookup(statistics.node, "rx_bytes", 4242).unwrap();
+        assert_eq!(space.state.lock().unwrap().places_asked, 0);
+        assert_eq!(tree.open(received.node, 4242), Ok(b"0\n".to_vec()));
+        assert_eq!(space.state.lock().unwrap().places_asked, 1);
+    }
+
+    #[test]
+    fn the_files_of_a_link_of_a_space_are_its_own() {
+        let tree = tree_in_three_places();
+        let file = |index, entry| {
+            let node = Node::interface(index, entry).unwrap();
+            String::from_utf8(tree.open(node, 4242).unwrap()).unwrap()
+        };
+        assert_eq!(file(5, InterfaceEntry::Address), "02:42:c0:a8:01:32\n");
+        assert_eq!(file(5, InterfaceEntry::Ifindex), "5\n");
+        assert_eq!(file(5, InterfaceEntry::Mtu), "1500\n");
+        assert_eq!(file(5, InterfaceEntry::Operstate), "up\n");
+        assert_eq!(file(5, InterfaceEntry::Flags), "0x1003\n");
+        assert_eq!(file(5, InterfaceEntry::Type), "1\n");
+        assert_eq!(file(1, InterfaceEntry::Address), "00:00:00:00:00:00\n");
+        assert_eq!(file(1, InterfaceEntry::Mtu), "65536\n");
+        assert_eq!(file(1, InterfaceEntry::Operstate), "unknown\n");
+        assert_eq!(file(1, InterfaceEntry::Flags), "0x9\n");
+        // A card on a loopback segment has no MAC address.
+        assert_eq!(file(2, InterfaceEntry::Address), "\n");
+        let gone = Node::interface(4, InterfaceEntry::Mtu).unwrap();
+        assert_eq!(tree.open(gone, 4242), Err(libc::ENOENT));
+    }
+
+    #[test]
+    fn the_statistics_of_a_link_of_a_space_are_the_counters_of_its_place_and_of_lo() {
+        let tree = tree_in_three_places();
+        let count = |index, entry| {
+            let node = Node::interface(index, entry).unwrap();
+            String::from_utf8(tree.open(node, 4242).unwrap()).unwrap()
+        };
+        assert_eq!(count(5, InterfaceEntry::RxBytes), "1048576\n");
+        assert_eq!(count(5, InterfaceEntry::RxPackets), "800\n");
+        assert_eq!(count(5, InterfaceEntry::RxErrors), "0\n");
+        assert_eq!(count(5, InterfaceEntry::TxBytes), "4096\n");
+        assert_eq!(count(5, InterfaceEntry::TxPackets), "40\n");
+        assert_eq!(count(5, InterfaceEntry::TxDropped), "4\n");
+        assert_eq!(count(2, InterfaceEntry::RxBytes), "0\n");
+        // lo's come from the kernel's `net/dev` of a process in the space.
+        assert_eq!(count(1, InterfaceEntry::RxBytes), "90\n");
+        assert_eq!(count(1, InterfaceEntry::TxPackets), "9\n");
+        let eth2 = Node::interface(5, InterfaceEntry::Statistics).unwrap();
+        assert_eq!(names(&tree.children(eth2, 4242).unwrap()).len(), 8);
+    }
+
+    #[test]
     fn the_socket_files_are_linuxds_and_private() {
         let tree = tree();
         let dir = tree.attr(Node::Fixed(Fixed::Netlink), 1).unwrap();
         assert_eq!((dir.user, dir.group, dir.mode), (1000, 100, 0o500));
-        assert!(tree.children(Node::Fixed(Fixed::Netlink)).unwrap().is_empty());
+        assert!(tree.children(Node::Fixed(Fixed::Netlink), 0).unwrap().is_empty());
         assert_eq!(tree.attr(Node::Socket(3), 1), Err(libc::ENOENT));
         assert_eq!(tree.open(Node::Socket(3), 0), Err(libc::EINVAL));
     }
@@ -1428,8 +1636,8 @@ mod tests {
     #[test]
     fn a_file_has_no_children() {
         let tree = tree();
-        assert_eq!(tree.children(Node::Fixed(Fixed::ProcMeminfo)), Err(libc::ENOTDIR));
-        assert_eq!(tree.children(Node::Socket(1)), Err(libc::ENOTDIR));
+        assert_eq!(tree.children(Node::Fixed(Fixed::ProcMeminfo), 0), Err(libc::ENOTDIR));
+        assert_eq!(tree.children(Node::Socket(1), 0), Err(libc::ENOTDIR));
     }
 
     #[test]

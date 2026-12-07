@@ -16,8 +16,9 @@
 #   libraries it reads files by (containers.conf, registries.conf,
 #   policy.json, storage.conf).
 # Lists the modules it links for the bundle's SBOM and licenses (ADR 0600).
-# Runs the test of the parser of the runtime's statistics
-# (libpod/runtimestats), the one code of the patches a host can run.
+# Runs the tests of the parsers of the runtime's statistics and process
+# figures (libpod/runtimestats, libpod/runtimetop), the code of the patches
+# a host can run.
 set -eu
 
 cd "$PORT_SRC"
@@ -44,7 +45,7 @@ case $seccomp_files in
 	;;
 esac
 
-"$GO_RADIX" --host test -count=1 ./libpod/runtimestats/
+"$GO_RADIX" --host test -count=1 ./libpod/runtimestats/ ./libpod/runtimetop/
 
 # The program. The wrapper sets -trimpath. The build's time is the port's
 # (SOURCE_DATE_EPOCH), in the seconds that Podman's Makefile gives it.

@@ -756,10 +756,11 @@ domain, which Spark gives it for its file's *people = true*
 (*service.toml*(5)), and lets go of it once no thread runs in it or
 below it, so a program left running keeps it for the next session. Every
 session runs there: at a console or in the desktop, over SSH and its
-forwarder, in the web console, a person's jobs and share sessions. A
-session with a shell holds the domain in SLOT_DOMAIN with the read and
+forwarder, in the web console, a person's jobs and share sessions, and
+the commands they elevate (ADR 0946). A session with a shell, and an
+elevated command, holds the domain in SLOT_DOMAIN with the read and
 write rights: it makes domains and processes below it, as *linux*(1)'s
-*run* does, but cannot change its limits or stop it
+*run* and a container do, but cannot change its limits or stop it
 (*radix-resource-domain*(2)). Without the *people* domain authd logs
 *it holds no people domain, so sessions run in its own* and runs them in
 its own domain. A process authd makes ends when authd does, so a restart

@@ -414,6 +414,41 @@ impl AddressSpace {
         true
     }
 
+    /// Moves the page at `virt` from frame `from` to frame `to`, as
+    /// `UserMode::migrate_page` says: the entry holds `from` without access
+    /// (a `HELD` entry, which a fault sees as a page under `PROT_NONE` and
+    /// so takes to its space's regions, which the caller holds) while the
+    /// frame is copied, then maps `to` with the bits it had.
+    pub fn migrate(&self, virt: u64, from: u64, to: u64) -> bool {
+        let held = held_entry(from);
+        let was = {
+            let _guard = self.lock.lock();
+            let Some((entries, 1)) = mapping(self.pml4, virt) else { return false };
+            let slot = &entries[index(virt, 1)];
+            let entry = slot.load(Ordering::Relaxed);
+            if entry == held {
+                entry
+            } else if entry & PRESENT != 0 && entry & ADDRESS == from {
+                // A swap, not a store: it returns the accessed and dirty
+                // bits a CPU set up to the moment the entry went.
+                slot.swap(held, Ordering::Relaxed)
+            } else {
+                return false;
+            }
+        };
+        if was & PRESENT != 0 {
+            self.flush(virt);
+        }
+        crate::user::copy_frame(to, from);
+        let now = if was & PRESENT != 0 { was & !ADDRESS | to } else { held_entry(to) };
+        let _guard = self.lock.lock();
+        // Found again: the table may have gone while the lock was let go.
+        let Some((entries, 1)) = mapping(self.pml4, virt) else { return false };
+        entries[index(virt, 1)]
+            .compare_exchange(held, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    }
+
     /// Gives the page at `virt` the swap slot `slot`, in a space no CPU
     /// runs (a fork's copy), where nothing is mapped.
     pub fn set_swapped(&self, virt: u64, slot: u64) -> Result<(), MapPageError> {

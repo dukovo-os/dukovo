@@ -55,6 +55,9 @@ mod reg {
     pub const FCTRL: usize = 0x0_5080;
     pub const MRQC: usize = 0x0_5818;
     pub const MPSAR_LO0: usize = 0x0_a600;
+    /// Where the receive addresses past the first 16 are, entry `n` at
+    /// this and 8 times `n`.
+    pub const RAL16: usize = 0x0_a200;
     pub const TXDCTL0: usize = 0x0_6028;
     pub const SECRXCTRL: usize = 0x0_8d00;
     pub const SECRXSTAT: usize = 0x0_8d04;
@@ -100,6 +103,8 @@ const RDRXCTL_RSCACKC: u32 = 1 << 25;
 const RDRXCTL_FCOE_WRFIX: u32 = 1 << 26;
 /// FCTRL's bits: take broadcasts and every multicast frame.
 const FCTRL_MPE: u32 = 1 << 8;
+/// FCTRL's bit that takes every unicast frame.
+const FCTRL_UPE: u32 = 1 << 9;
 const FCTRL_BAM: u32 = 1 << 10;
 /// DMATXCTL's transmit enable.
 const DMATXCTL_TE: u32 = 1 << 0;
@@ -261,8 +266,20 @@ pub fn start(
     if interrupt == Interrupt::Msi {
         regs.write32(reg::EIMS, CAUSES);
     }
-    Ok(Card::new(model, address, regs, rings, interrupt, mac.ops()))
+    let mut card = Card::new(model, address, regs, rings, interrupt, mac.ops());
+    card.filters = Some(&FILTERS);
+    Ok(card)
 }
+
+/// The family's receive addresses: 128 on each card (`IXGBE_82599_RAR_ENTRIES`
+/// and the X540's and X550's), the first 16 where the e1000 family has
+/// them and the rest from 0xa200, each in pool 0; and FCTRL.UPE past them.
+static FILTERS: shared::Filters = shared::Filters {
+    entries: 128,
+    ral: |n| if n < 16 { shared::reg::RAL0 + 8 * n } else { reg::RAL16 + 8 * n },
+    pool: Some(|n| reg::MPSAR_LO0 + 8 * n),
+    promiscuous: (reg::FCTRL, FCTRL_UPE),
+};
 
 static OPS: Ops = Ops { icr: reg::EICR, link, halt };
 static OPS_SHARED_PHY: Ops = Ops { icr: reg::EICR, link, halt: halt_shared_phy };

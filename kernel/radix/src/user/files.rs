@@ -63,10 +63,9 @@ use super::users::{Caller, UserMapRef};
 use super::{Result, UserRef, UserThread, cap_error, error};
 use crate::fs::{self, Description, FileObject, FileRef, inet, locks, notify, pipe, socket, tty};
 use crate::net::firewall::Owner;
-use crate::net::space::SpaceRef;
+use crate::net::space::{Routed, SpaceRef};
 use crate::net::{self, Reach};
 use crate::{Arch, caps};
-use radix_net::subnet::Route;
 
 /// The most bytes one read or write moves, as on Linux.
 pub const IO_MAX: u64 = 0x7fff_f000;
@@ -3747,9 +3746,9 @@ fn description_owner(
 /// machine itself.
 ///
 /// A network space's capability reaches the space's own addresses and its
-/// segment's with the send right, and the machine and what lies beyond it,
-/// through the gateway or out, as the rights of the capability the space
-/// was made from do (ADR 0638).
+/// segments' with the send right, and the machine and what lies beyond it,
+/// through a gateway or out, as the rights of the capability the space
+/// was made from do (ADRs 0638, 0943).
 fn network_to(
     user: &UserRef,
     slot: u32,
@@ -3764,11 +3763,20 @@ fn network_to(
             if !authority.rights.contains(Rights::SEND) {
                 return Err(Kernel::MissingRights.status(u32::from(Rights::SEND.bits())));
             }
-            match net::space::route(space, to.ip()) {
-                Route::Loopback | Route::Segment => return Ok(authority),
+            match net::space::route(space, to.ip(), to.port()) {
+                // What reaches nothing, an internal segment's gateway's
+                // ports but 53 among it, is refused by the socket's way, as
+                // unreachable.
+                // A LAN place is on its network itself (ADR 0944), past the
+                // machine and its firewall, as its segment's maker asked.
+                Routed::Loopback
+                | Routed::Segment(_)
+                | Routed::Lan(_)
+                | Routed::Gateway(_, None)
+                | Routed::Unreachable => return Ok(authority),
                 // The gateway carries it to the machine itself.
-                Route::Gateway => (space.authority().rights, Reach::Own),
-                Route::Outside => (space.authority().rights, net::reach(to.ip())),
+                Routed::Gateway(_, Some(_)) => (space.authority().rights, Reach::Own),
+                Routed::Outside(_) => (space.authority().rights, net::reach(to.ip())),
             }
         }
     };

@@ -33,6 +33,17 @@
 //! domains below it, which stop with it; their processes end with
 //! EXIT_STOPPED, as if killed, and `info`'s `oom_stops` counts it.
 //!
+//! Since version 6 a domain may also cap the CPU time it and the domains
+//! below it use in each period, as Linux's `cpu.max` does, and share the
+//! CPUs as an idle domain, as `cpu.idle` does (`set_cpu`, ADR 0940); it
+//! counts the CPU time of its threads that have ended (`cpu_usage`). It may
+//! name the CPUs and memory nodes its threads use, as `cpuset.cpus` and
+//! `cpuset.mems` do (`set_cpus`, ADR 0942). And it may be frozen, as
+//! `cgroup.freeze` freezes a group (`set_frozen`, ADR 0941): its threads
+//! run no user code until it is thawed. A capped domain that has used its
+//! quota and a frozen one hold their threads the same way: each waits on
+//! its way back to user mode, holding nothing in the kernel.
+//!
 //! Spark gets a capability with every right to `services`, a domain below
 //! the root, and makes a domain below it for each service it starts
 //! (spark(8)). It gets one to `people` too, another domain below the
@@ -63,6 +74,16 @@ const IO_WEIGHT_MAX: u32 = 10000;
 const IO_WEIGHT_DEFAULT: u32 = 100;
 /// A thread limit that is no limit.
 const NO_THREAD_LIMIT: u32 = 0xffffffff;
+/// A CPU quota that is no quota.
+const NO_QUOTA: u64 = 0xffffffffffffffff;
+/// The period of a CPU quota unless another is given: 100 ms, as Linux's.
+const PERIOD_DEFAULT_NS: u64 = 100000000;
+/// The shortest period and the smallest quota: 1 ms.
+const QUOTA_MIN_NS: u64 = 1000000;
+/// The longest period: 1 s.
+const PERIOD_MAX_NS: u64 = 1000000000;
+/// How many memory nodes a domain may name, one bit each in `set_cpus`.
+const NODES_MAX: u32 = 8;
 
 /// What the out-of-memory policy may do to a domain, least protected
 /// first.
@@ -77,10 +98,11 @@ enum OomClass: u32 {
     system = 2;
 }
 
-/// A resource domain. `info`, `usage` and `io` need the read right;
-/// `create` and `create_process` the write right or control (since
-/// ADR 0630); the other methods need the control right.
-interface resource_domain = 0x000d version 5 {
+/// A resource domain. `info`, `usage`, `io`, `cpu`, `cpu_usage`, `cpus`
+/// and `freezing` need the read right; `create` and `create_process` the
+/// write right or control (since ADR 0630); the other methods need the
+/// control right.
+interface resource_domain = 0x000d version 6 {
     kind = resource_domain;
     /// Makes a domain named `name` below this one, with CPU weight
     /// `weight`, memory limit `limit_pages` (NO_LIMIT for none beyond this
@@ -175,4 +197,81 @@ interface resource_domain = 0x000d version 5 {
     /// `with`. (Since version 5, ADR 0639.)
     method share_namespace = 12 (with: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument];
+    /// Caps the CPU time the domain and the domains below it use together:
+    /// `quota_ns` in each period of `period_ns` (NO_QUOTA for no cap), with
+    /// up to `burst_ns` of a period's unused quota kept for the periods
+    /// after it, as Linux's `cpu.max` and `cpu.max.burst` do. A thread of
+    /// a domain over its cap waits on its way back to user mode until the
+    /// period ends, and never in the middle of a call; real-time threads
+    /// are not held by it. A cap below one above it changes nothing there:
+    /// each applies. With `idle`, the domain shares the CPUs as Linux's
+    /// SCHED_IDLE does, with 3/1024 of a default domain's weight; the
+    /// weight set_weight gave it applies again once `idle` is cleared.
+    /// Fails with invalid_argument for a period below QUOTA_MIN_NS or above
+    /// PERIOD_MAX_NS, a quota below QUOTA_MIN_NS, or a burst above the
+    /// quota. (Since version 6, ADR 0940.)
+    method set_cpu = 13 (quota_ns: u64, period_ns: u64, burst_ns: u64, idle: bool) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument];
+    /// Its cap as set_cpu last set it (NO_QUOTA and PERIOD_DEFAULT_NS
+    /// until then), whether it is idle, and its weight. (Since version 6,
+    /// ADR 0940.)
+    method cpu = 14 ()
+        -> (quota_ns: u64, period_ns: u64, burst_ns: u64, idle: bool, weight: u32)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
+    /// The CPU time it and the domains below it have used, in user mode
+    /// and in the kernel, those of threads that have ended and of domains
+    /// that are gone included, so that it never falls; and, while it has a
+    /// cap, the periods it ran in, those it was held for its cap in and for
+    /// how long in all, and those it used more than its quota in and how
+    /// much more in all, as Linux's `cpu.stat` shows them. (Since version 6,
+    /// ADR 0940.)
+    method cpu_usage = 15 ()
+        -> (user_ns: u64, system_ns: u64, periods: u64, throttled_periods: u64,
+            throttled_ns: u64, bursts: u64, burst_ns: u64)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
+    /// Sets the CPUs (`cpus`, a mask as radix-process(2)'s `set_affinity`
+    /// takes one; empty for its parent's) and the memory nodes (`nodes`, a
+    /// bit for each; 0 for its parent's) that the threads of the domain and
+    /// of the domains below it run on and take memory from, as Linux's
+    /// `cpuset.cpus` and `cpuset.mems` do: those of them its parent has, or
+    /// all of its parent's if it has none of them. Each thread runs on the
+    /// CPUs it asked for among them, or on all of them if it asked for none
+    /// of them, and moves at once. Pages its processes have on other nodes
+    /// are moved to them, a batch at a time, after the call returns; a page
+    /// pinned for a device stays, and `cpus` counts it. A CPU that is not
+    /// online is taken, and used once it is. Fails with invalid_argument for
+    /// a CPU or node the kernel cannot have. (Since version 6, ADR 0942.)
+    method set_cpus = 16 (cpus: in bytes, nodes: u64) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                bad_address];
+    /// Copies the domain's own CPU mask to `cpus` and the one in effect to
+    /// `effective`, as radix-process(2)'s `affinity` copies one, and returns
+    /// their size, its own and its effective memory nodes, and how many of
+    /// its pages could not be moved to its nodes since set_cpus last
+    /// changed them. A smaller buffer fails with invalid_argument. (Since
+    /// version 6, ADR 0942.)
+    method cpus = 17 (cpus: out bytes, effective: out bytes)
+        -> (size: u64, nodes: u64, effective_nodes: u64, unmoved_pages: u64)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                bad_address];
+    /// Freezes the domain and the domains below it, or with `frozen` false
+    /// thaws it, as Linux's `cgroup.freeze` does. A frozen domain's threads
+    /// run no user code: each waits on its way back to user mode. A thread
+    /// blocked in a call stays blocked, and if its call ends, finishes it
+    /// and waits then, so that no call fails with interrupted for a freeze.
+    /// A thread made in a frozen domain waits before its first instruction.
+    /// A thread asked to stop (SIGKILL, `stop`) ends at once; other signals
+    /// stay pending until the thaw, and the parent sees no stop. A domain
+    /// below a frozen one stays frozen until every domain above it is
+    /// thawed. With `frozen`, waits up to `wait_ns` for every thread to
+    /// wait, and returns whether they all do; the domain stays frozen either
+    /// way. (Since version 6, ADR 0941.)
+    method set_frozen = 18 (frozen: bool, wait_ns: u64) -> (all_held: bool)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, interrupted];
+    /// Whether the domain is frozen by its own setting (`asked`), by its own
+    /// or one above it (`effective`), and whether every thread of it and of
+    /// the domains below it waits (`frozen`), as Linux's `cgroup.freeze` and
+    /// `cgroup.events` show. (Since version 6, ADR 0941.)
+    method freezing = 19 () -> (asked: bool, effective: bool, frozen: bool)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
 }

@@ -17,8 +17,9 @@
 //!   stop a domain and tries again (`frames`, radix-scheduling(7)).
 //! - [`ZoneLimit`]: `Dma32` for memory a 32-bit device must reach.
 //! - [`NodePolicy`]: which NUMA node to take memory from: the calling CPU's
-//!   (the default), a preferred one with fallback to the nearest others, or
-//!   exactly one.
+//!   (the default), a preferred one with fallback to the nearest others,
+//!   exactly one, or the nearest of a set (a resource domain's memory
+//!   nodes, ADR 0942).
 //! - whether to zero the memory.
 //!
 //! Failure is always an error value, never a panic and never a silent kill:
@@ -58,6 +59,10 @@ pub enum NodePolicy {
     Prefer(u8),
     /// This node only.
     Only(u8),
+    /// The nodes whose bits are set: the calling CPU's node if it is one
+    /// of them, else the nearest of them, then the others of them by
+    /// distance; never a node outside the set (ADR 0942).
+    Within(u8),
 }
 
 /// Everything an allocation says about its caller and its memory.
@@ -113,6 +118,12 @@ impl Flags {
     pub const fn only_node(self, node: u8) -> Flags {
         Flags { node: NodePolicy::Only(node), ..self }
     }
+
+    /// The same flags, allowing only the nodes whose bits `mask` sets.
+    #[must_use]
+    pub const fn within_nodes(self, mask: u8) -> Flags {
+        Flags { node: NodePolicy::Within(mask), ..self }
+    }
 }
 
 /// An allocation failed: no memory satisfying the flags was free.
@@ -137,5 +148,6 @@ mod tests {
         assert_eq!(flags.node, NodePolicy::Only(1));
         assert!(flags.zero);
         assert_eq!(Flags::ATOMIC.prefer_node(2).node, NodePolicy::Prefer(2));
+        assert_eq!(Flags::MAY_SLEEP.within_nodes(0b110).node, NodePolicy::Within(0b110));
     }
 }

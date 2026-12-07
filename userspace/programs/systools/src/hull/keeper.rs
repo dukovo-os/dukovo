@@ -41,17 +41,25 @@
 //!   linuxd (`kill --all`);
 //! - `stop`: it stops the domain, drops process 1 if it never ran, and
 //!   ends (`delete`, and `kill` of a container that has not started);
-//! - `update ...`: it sets the domain's limits (`update`);
-//! - `connect {...}`, `disconnect`, `publish {...}`, `unpublish {...}`: it
-//!   puts its network space on a segment, takes it off, and publishes a
-//!   machine port to a port of it, or stops (`hull network`, ADR 0638);
-//!   a container that shares another process's space is refused, as that
-//!   one's space is its to change;
+//! - `update ...`: it sets the domain's limits, CPU time cap and CPU and
+//!   node sets included (`update`);
+//! - `connect {...}`, `disconnect NAME`, `publish {...}`, `unpublish {...}`:
+//!   it gives its network space one more place, on a network, takes the
+//!   place on a network away, and publishes a machine port to a port of
+//!   the space, or stops (`hull network`, ADR 0638); a container that
+//!   shares another process's space is refused, as that one's space is its
+//!   to change;
+//! - `pause`, `resume`, `frozen`: it freezes the domain, waiting up to
+//!   [`FREEZE_TIME`] for every thread to wait, and thaws it back if one
+//!   does not; it thaws the domain; it answers `ok yes` for a domain that
+//!   is frozen and `ok no` for one that is not;
+//! - `top`: it answers a record of JSON lines for each batch of the
+//!   container's processes (`top::Record`), then a bare `ok`;
 //! - `stats`: it answers `ok` and the domain's figures as JSON
 //!   (`stats::Figures`), which `events --stats` prints as runc's line;
-//! - `address`: it answers `ok` and where its space is on its segment as
-//!   JSON, or `ok` alone for a container on the person's own network or on
-//!   none, which `state` shows.
+//! - `address`: it answers `ok` and where its space is on each segment as
+//!   a JSON list, or `ok` alone for a container on the person's own
+//!   network or on none, which `state` shows.
 //!
 //! It answers `ok`, or `error` and why, and answers only the person it
 //! runs for (`socket_state`'s user). It starts linuxd again when it ends,
@@ -71,8 +79,10 @@ use socket2::{Domain, SockAddr, Socket, Type};
 use sysapi::net::FDS_MAX;
 
 use super::config::Process;
+use super::cpuset::Requested;
 use super::network::{Join, Unpublish};
-use super::plan::{IoLimits, Limits, Publish};
+use super::plan::{CpuLimits, IoLimits, Limits, Publish};
+use super::top::{self, Record};
 
 /// The socket's name in the state folder.
 pub const SOCKET: &str = "keeper";
@@ -93,6 +103,10 @@ pub const RECORD_MAX: usize = 65_536;
 /// The record that brings more of `exec`'s descriptors.
 const MORE_FDS: &[u8] = b"fds";
 
+/// How long `pause` waits for every thread of the domain to wait before it
+/// thaws the domain again and fails, as runc's freezer does.
+pub const FREEZE_TIME: Duration = Duration::from_secs(10);
+
 /// How often `create` looks for the socket of the keeper it started.
 const LISTEN_LOOK: Duration = Duration::from_millis(10);
 
@@ -111,8 +125,8 @@ pub enum Request {
     Update(Limits),
     /// Put the container's network space on a segment.
     Connect(Join),
-    /// Take it off its segment.
-    Disconnect,
+    /// Take it off the network of that name, and no other.
+    Disconnect(String),
     /// Publish a machine port to one of the space's.
     Publish(Publish),
     /// Stop publishing a machine port.
@@ -121,6 +135,14 @@ pub enum Request {
     Address,
     /// The domain's figures.
     Stats,
+    /// Freeze the domain.
+    Pause,
+    /// Thaw the domain.
+    Resume,
+    /// Whether the domain is frozen.
+    Frozen,
+    /// The container's processes.
+    Top,
 }
 
 /// What `exec` asks the keeper to start: the process, and the number in
@@ -150,11 +172,15 @@ impl Request {
             Request::Stop => "stop".into(),
             Request::Update(limits) => format!("update {}", encode_limits(limits)),
             Request::Connect(join) => format!("connect {}", serde_json::to_string(join)?),
-            Request::Disconnect => "disconnect".into(),
+            Request::Disconnect(name) => format!("disconnect {name}"),
             Request::Publish(port) => format!("publish {}", serde_json::to_string(port)?),
             Request::Unpublish(port) => format!("unpublish {}", serde_json::to_string(port)?),
             Request::Address => "address".into(),
             Request::Stats => "stats".into(),
+            Request::Pause => "pause".into(),
+            Request::Resume => "resume".into(),
+            Request::Frozen => "frozen".into(),
+            Request::Top => "top".into(),
         })
     }
 
@@ -187,7 +213,7 @@ impl Request {
             ("connect", join) => serde_json::from_str(join)
                 .map(Request::Connect)
                 .map_err(|error| format!("no network to join: {error}")),
-            ("disconnect", "") => Ok(Request::Disconnect),
+            ("disconnect", name) if !name.is_empty() => Ok(Request::Disconnect(name.to_string())),
             ("publish", port) => serde_json::from_str(port)
                 .map(Request::Publish)
                 .map_err(|error| format!("no port to publish: {error}")),
@@ -196,6 +222,10 @@ impl Request {
                 .map_err(|error| format!("no port to stop publishing: {error}")),
             ("address", "") => Ok(Request::Address),
             ("stats", "") => Ok(Request::Stats),
+            ("pause", "") => Ok(Request::Pause),
+            ("resume", "") => Ok(Request::Resume),
+            ("frozen", "") => Ok(Request::Frozen),
+            ("top", "") => Ok(Request::Top),
             _ => Err(format!("no request: {line}")),
         }
     }
@@ -211,22 +241,29 @@ impl Request {
             Request::Stop => "stop",
             Request::Update(_) => "update",
             Request::Connect(_) => "connect",
-            Request::Disconnect => "disconnect",
+            Request::Disconnect(_) => "disconnect",
             Request::Publish(_) => "publish",
             Request::Unpublish(_) => "unpublish",
             Request::Address => "address",
             Request::Stats => "stats",
+            Request::Pause => "pause",
+            Request::Resume => "resume",
+            Request::Frozen => "frozen",
+            Request::Top => "top",
         }
     }
 }
 
-/// The limits `update` sets, as eight words: the CPU weight, the memory
+/// The limits `update` sets, as fourteen words: the CPU weight, the memory
 /// limit in pages, the thread limit, the disk weight and the four rates,
-/// `-` for each left as it is.
+/// the CPU quota, period and burst in nanoseconds, the idle class as 0 or
+/// 1, and the CPU and memory node lists in Linux's list form, `-` for each
+/// left as it is.
 #[must_use]
 pub fn encode_limits(limits: &Limits) -> String {
     let io = &limits.io;
-    let words = [
+    let cpu = &limits.cpu;
+    let numbers = [
         limits.cpu_weight.map(u64::from),
         limits.memory_pages,
         limits.threads,
@@ -235,34 +272,71 @@ pub fn encode_limits(limits: &Limits) -> String {
         io.write_bytes,
         io.read_ios,
         io.write_ios,
+        cpu.quota_ns,
+        cpu.period_ns,
+        cpu.burst_ns,
+        cpu.idle.map(u64::from),
     ];
-    words.map(|word| word.map_or_else(|| "-".to_string(), |n| n.to_string())).join(" ")
+    let lists =
+        [&cpu.cpus, &cpu.mems].map(|asked| asked.as_ref().map(|asked| asked.list.to_string()));
+    let words = numbers.map(|word| word.map(|n| n.to_string())).into_iter().chain(lists);
+    words.map(|word| word.unwrap_or_else(|| "-".to_string())).collect::<Vec<_>>().join(" ")
 }
 
 /// The limits [`encode_limits`] wrote.
 ///
 /// # Errors
 ///
-/// Words that are not eight numbers or `-`.
+/// Words that are not fourteen numbers, lists or `-`.
 pub fn decode_limits(text: &str) -> Result<Limits, String> {
-    let words: Vec<Option<u64>> = text
-        .split(' ')
-        .map(|word| match word {
-            "-" => Ok(None),
-            number => number.parse().map(Some).map_err(|_| format!("no limit: {number}")),
-        })
-        .collect::<Result<_, _>>()?;
-    let [weight, pages, threads, io_weight, read_bytes, write_bytes, read_ios, write_ios] =
-        words[..]
+    let words: Vec<&str> = text.split(' ').collect();
+    let [
+        weight,
+        pages,
+        threads,
+        io_weight,
+        read_bytes,
+        write_bytes,
+        read_ios,
+        write_ios,
+        quota,
+        period,
+        burst,
+        idle,
+        cpus,
+        mems,
+    ] = words[..]
     else {
-        return Err(format!("not eight limits: {text}"));
+        return Err(format!("not fourteen limits: {text}"));
+    };
+    let number = |word: &str| match word {
+        "-" => Ok(None),
+        number => number.parse().map(Some).map_err(|_| format!("no limit: {number}")),
     };
     let narrow = |n: Option<u64>| n.map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+    let list = |word: &str| match word {
+        "-" => Ok(None),
+        text => Requested::parse(text).map_err(|error| format!("no list: {error}")),
+    };
     Ok(Limits {
-        cpu_weight: narrow(weight),
-        memory_pages: pages,
-        threads,
-        io: IoLimits { weight: narrow(io_weight), read_bytes, write_bytes, read_ios, write_ios },
+        cpu_weight: narrow(number(weight)?),
+        memory_pages: number(pages)?,
+        threads: number(threads)?,
+        cpu: CpuLimits {
+            quota_ns: number(quota)?,
+            period_ns: number(period)?,
+            burst_ns: number(burst)?,
+            idle: number(idle)?.map(|n| n != 0),
+            cpus: list(cpus)?,
+            mems: list(mems)?,
+        },
+        io: IoLimits {
+            weight: narrow(number(io_weight)?),
+            read_bytes: number(read_bytes)?,
+            write_bytes: number(write_bytes)?,
+            read_ios: number(read_ios)?,
+            write_ios: number(write_ios)?,
+        },
     })
 }
 
@@ -335,6 +409,32 @@ pub fn ask_for(dir: &Path, request: &Request) -> Result<String, Option<String>> 
         .map_err(|error| Some(format!("asking the keeper: {error}")))?;
     answer_of(&stream)
 }
+
+/// Asks the keeper of the container in `dir` for its processes: the
+/// records it sends in batches until a bare `ok`.
+///
+/// # Errors
+///
+/// `None` when no keeper answers (it has ended with the container), or
+/// `Some` of the keeper's refusal.
+pub fn processes(dir: &Path) -> Result<Vec<Record>, Option<String>> {
+    let stream = connect(dir).ok_or(None)?;
+    let line = Request::Top.line().map_err(|error| Some(format!("asking the keeper: {error}")))?;
+    sysapi::net::send_with_fds(&stream, line.as_bytes(), &[])
+        .map_err(|error| Some(format!("asking the keeper: {error}")))?;
+    let mut records = Vec::new();
+    loop {
+        let batch = answer_of(&stream)?;
+        if batch.is_empty() {
+            return Ok(records);
+        }
+        records.extend(top::records_of(&batch).map_err(Some)?);
+    }
+}
+
+/// How many bytes of records a batch of the keeper's answer holds: a
+/// record of the socket is [`RECORD_MAX`] long, with room for its `ok `.
+pub const BATCH_BYTES: usize = RECORD_MAX - 16;
 
 /// Asks the keeper of the container in `dir`, which `create` has just
 /// started, to make process 1 with `fds`, one for each of `numbers`, the
@@ -556,18 +656,23 @@ pub use running::run;
 mod running {
     use std::fs;
     use std::io;
-    use std::os::fd::{AsFd, OwnedFd};
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
+    use radix_abi::capability::{self, Rights};
     use radix_abi::{file, resource_domain, startup};
     use socket2::Socket;
+    use sysapi::kernel::new_descriptor;
     use sysapi::poll::{PollFd, poll};
+    use sysapi::space::{Space, Udp};
 
     use super::{
-        ExecRequest, PROGRAM, Request, Restarts, answer, connection, listen, request_of, socket,
+        BATCH_BYTES, ExecRequest, FREEZE_TIME, PROGRAM, Request, Restarts, answer, connection,
+        listen, request_of, socket,
     };
     use crate::hull::assemble::{
         self, Daemon, Joined, KEEPER_CGROUP, KEEPER_CONNECTION, KEEPER_ENDPOINT, KEEPER_FS_ROOT,
@@ -575,12 +680,15 @@ mod running {
         Program, Spaces, System,
     };
     use crate::hull::commands::{CONFIG, own_ids};
+    use crate::hull::lease::{self, Change, Lessee, Wire};
     use crate::hull::network::{self, Join, Unpublish};
     use crate::hull::plan::{self, Limits, Membership, Network, Publish};
     use crate::hull::seccomp;
     use crate::hull::state::NOT_RUNNING;
+    use crate::hull::stats;
+    use crate::hull::top;
     use crate::sys::{SYS, slot_of, status_name};
-    use crate::util::{Fail, fail};
+    use crate::util::{self, Fail, fail};
 
     /// How long the keeper waits between looks when nothing happens.
     const TICK: Duration = Duration::from_secs(1);
@@ -634,9 +742,252 @@ mod running {
         cgroup: Option<OwnedFd>,
         /// The processes `exec` started, which are the keeper's children.
         sessions: Vec<Session>,
+        /// The DHCP clients of its places, once it has started in a
+        /// network space of its own.
+        leases: Option<Leases>,
         /// The descriptors linuxd is started from, kept open.
         _held: Vec<OwnedFd>,
         done: bool,
+    }
+
+    /// The port a DHCP server listens on, and a client's.
+    const DHCP_SERVER: u16 = 67;
+    const DHCP_CLIENT: u16 = 68;
+    /// The longest DHCP message a client takes: an Ethernet frame's
+    /// payload, as netd's.
+    const DHCP_MESSAGE_MAX: usize = 1500;
+
+    /// A place's DHCP socket, made in the container's space.
+    struct UdpWire(Udp);
+
+    impl Wire for UdpWire {
+        fn send(&mut self, to: Ipv4Addr, message: &[u8]) -> Result<(), String> {
+            let sent = self.0.send_to(message, SocketAddr::from((to, DHCP_SERVER)));
+            sent.map(drop).map_err(|error| error.to_string())
+        }
+
+        fn receive(&mut self) -> Option<Vec<u8>> {
+            let mut buffer = [0; DHCP_MESSAGE_MAX];
+            match sysapi::net::receive_now(&self.0, &mut buffer) {
+                Ok(count) => Some(buffer[..count].to_vec()),
+                Err(error) => {
+                    if error.kind() != io::ErrorKind::WouldBlock {
+                        eprintln!("hull keeper: reading a DHCP answer: {error}");
+                    }
+                    None
+                }
+            }
+        }
+    }
+
+    /// The DHCP clients of the places of a container's own network space
+    /// whose addresses a LAN's DHCP server gives (macvlan networks with
+    /// `--ipam-driver dhcp`, ADR 0944), with what they need of the plan.
+    ///
+    /// Podman puts a running container on one more network through
+    /// hull-network, which has no way to the keeper, so each turn looks at
+    /// the space's places for one that waits for an address.
+    struct Leases {
+        /// The container's space, as sockets are made in it.
+        space: Space,
+        /// The file the container reads as /etc/resolv.conf, if any.
+        resolv: Option<PathBuf>,
+        /// The host name the clients give the servers.
+        host_name: String,
+        clients: Vec<Lessee<UdpWire>>,
+        /// The DNS servers of the leases that resolv.conf holds.
+        servers: Vec<Ipv4Addr>,
+        /// The places whose client could not be started, which are not
+        /// tried again: the failure is in the log once.
+        refused: Vec<u32>,
+    }
+
+    impl Leases {
+        /// The clients of the container `id` with `plan`, none yet; nothing
+        /// for a container on the person's own network or in another
+        /// process's space, whose places are not its own.
+        ///
+        /// # Errors
+        ///
+        /// A capability to the space that cannot be had for its sockets.
+        fn of(plan: &plan::Plan, id: &str) -> Result<Option<Leases>, String> {
+            if network::changeable(&plan.network).is_err() {
+                return Ok(None);
+            }
+            // The space is in a slot of the keeper's own, which is no
+            // descriptor; its sockets are made through a copy that is one.
+            let space =
+                new_descriptor(|to| capability::derive(&SYS, KEEPER_SPACE, to, Rights::ALL, 0))
+                    .map_err(|status| {
+                        format!("the container's network space: {}", status_name(status.0))
+                    })?;
+            let resolv = plan
+                .mounts
+                .iter()
+                .find(|mount| mount.destination == "/etc/resolv.conf")
+                .map(|mount| PathBuf::from(&mount.source));
+            // Podman names a container with no host name of its own by
+            // its short ID.
+            let host_name = plan.hostname.clone().unwrap_or_else(|| id.chars().take(12).collect());
+            Ok(Some(Leases {
+                space: Space::new(space),
+                resolv,
+                host_name,
+                clients: Vec::new(),
+                servers: Vec::new(),
+                refused: Vec::new(),
+            }))
+        }
+
+        /// Starts a client for each place of a DHCP segment that has no
+        /// address and no client, and drops those of places that are gone.
+        /// With `wait`, as the container starts, the new clients have
+        /// [`lease::FIRST_LEASE`] to get their first leases.
+        ///
+        /// # Errors
+        ///
+        /// The places that cannot be read, and with `wait` a socket that
+        /// cannot be made or a lease that does not come.
+        fn adopt(&mut self, kernel: &mut Kernel, wait: bool) -> Result<(), String> {
+            let links = kernel.places(KEEPER_SPACE)?;
+            let there = |index: u32| links.iter().any(|link| link.index == index);
+            let held = self.clients.len();
+            self.clients.retain(|client| there(client.index));
+            self.refused.retain(|&index| there(index));
+            let first = self.clients.len();
+            // A place on a macvlan segment is without an address only on a
+            // segment whose addresses come by DHCP, until a lease.
+            let waiting = links.iter().filter(|link| link.macvlan && link.v4.is_none());
+            for link in waiting {
+                let index = link.index;
+                if self.refused.contains(&index) || self.clients.iter().any(|c| c.index == index) {
+                    continue;
+                }
+                let local = SocketAddr::from((Ipv4Addr::UNSPECIFIED, DHCP_CLIENT));
+                match self.space.udp_on_link(index, local) {
+                    Ok(udp) => {
+                        let wire = UdpWire(udp);
+                        let client =
+                            Lessee::new(link, wire, &self.host_name, seed(), Instant::now());
+                        self.clients.push(client);
+                    }
+                    Err(error) => {
+                        let why = format!("the DHCP socket of {}: {error}", link.name);
+                        if wait {
+                            self.clients.truncate(first);
+                            return Err(why);
+                        }
+                        eprintln!("hull keeper: {why}");
+                        self.refused.push(index);
+                    }
+                }
+            }
+            if wait && self.clients.len() > first {
+                let indexes: Vec<u32> = self.clients[first..].iter().map(|c| c.index).collect();
+                let got = lease::first_leases(
+                    &mut self.clients[first..],
+                    &mut Instant::now,
+                    &mut || std::thread::sleep(Duration::from_millis(50)),
+                    &mut |number, change| set_address(kernel, indexes[number], change),
+                );
+                if let Err(why) = got {
+                    // The leases some of them have go back with them.
+                    let now = Instant::now();
+                    for client in &mut self.clients[first..] {
+                        for change in client.release(now) {
+                            report(set_address(kernel, client.index, &change), &client.interface);
+                        }
+                    }
+                    self.clients.truncate(first);
+                    return Err(why);
+                }
+            }
+            if wait || first != held {
+                self.write_servers();
+            }
+            Ok(())
+        }
+
+        /// What each client has to do now: the messages that came and its
+        /// timers, and the addresses and resolv.conf that follow.
+        fn turn(&mut self, kernel: &mut Kernel) {
+            if let Err(why) = self.adopt(kernel, false) {
+                eprintln!("hull keeper: looking for places that take DHCP: {why}");
+            }
+            let now = Instant::now();
+            let mut changed = false;
+            for client in &mut self.clients {
+                for change in client.poll(now) {
+                    changed = true;
+                    report(set_address(kernel, client.index, &change), &client.interface);
+                }
+            }
+            if changed {
+                self.write_servers();
+            }
+        }
+
+        /// Gives back the leases of the places on `segment`, or of every
+        /// place for none, and drops their clients.
+        fn release(&mut self, segment: Option<&str>) {
+            let now = Instant::now();
+            let picked = |client: &Lessee<UdpWire>| segment.is_none_or(|s| client.segment == s);
+            for client in self.clients.iter_mut().filter(|client| picked(client)) {
+                // The place is left next, or ends with the container: the
+                // address it keeps until then is of no matter.
+                let _ = client.release(now);
+            }
+            self.clients.retain(|client| !picked(client));
+            self.write_servers();
+        }
+
+        /// Puts the DNS servers of the leases in resolv.conf in place of
+        /// those it had put there, when they have changed. It is called
+        /// when a lease or a client changes, so that a file that cannot be
+        /// written is said once for each change.
+        fn write_servers(&mut self) {
+            let mut servers: Vec<Ipv4Addr> = Vec::new();
+            for server in self.clients.iter().flat_map(Lessee::servers) {
+                if !servers.contains(server) {
+                    servers.push(*server);
+                }
+            }
+            if servers == self.servers {
+                return;
+            }
+            let Some(path) = &self.resolv else { return };
+            let written = fs::read_to_string(path).and_then(|text| {
+                fs::write(path, lease::resolv_with(&text, &self.servers, &servers))
+            });
+            match written {
+                Ok(()) => self.servers = servers,
+                Err(error) => eprintln!("hull keeper: {}: {error}", path.display()),
+            }
+        }
+
+        /// The sockets each turn waits on.
+        fn sockets(&self) -> impl Iterator<Item = BorrowedFd<'_>> {
+            self.clients.iter().map(|client| client.wire().0.as_fd())
+        }
+
+        /// How long until a client has something to do without a message.
+        fn wait(&self, now: Instant) -> Option<Duration> {
+            self.clients.iter().map(|client| client.next().saturating_duration_since(now)).min()
+        }
+    }
+
+    /// A number from the kernel's random source, else from the clock, for
+    /// a client's transaction numbers and waits, as netd's.
+    fn seed() -> u64 {
+        sysapi::random::bytes::<8>().map_or_else(|_| util::now_ns(), u64::from_ne_bytes)
+    }
+
+    /// Says on the keeper's log what the kernel refused of a lease of the
+    /// place `interface`: the client goes on, and asks again in its time.
+    fn report(result: Result<(), String>, interface: &str) {
+        if let Err(why) = result {
+            eprintln!("hull keeper: {interface}: {why}");
+        }
     }
 
     /// A process `exec` started, and the caller that waits for it.
@@ -711,6 +1062,7 @@ mod running {
             ipc,
             cgroup,
             sessions: Vec::new(),
+            leases: None,
             _held: fds,
             done: false,
         };
@@ -719,6 +1071,9 @@ mod running {
             keeper.turn(&listener);
         }
         let _ = fs::remove_file(&path);
+        if let Some(leases) = &mut keeper.leases {
+            leases.release(None);
+        }
         keeper.end_sessions();
         eprintln!("hull keeper: done");
         Ok(0)
@@ -737,11 +1092,22 @@ mod running {
                 let caller = session.caller.as_ref().map(AsFd::as_fd);
                 fds.push(PollFd::optional(caller, libc::POLLIN));
             }
-            if poll(&mut fds, Some(TICK)).is_err() {
+            let mut wait = TICK;
+            if let Some(leases) = &self.leases {
+                fds.extend(leases.sockets().map(|fd| PollFd::new(fd, libc::POLLIN)));
+                // A client that is due is served at once, but never in a
+                // loop that has not let the clock move.
+                let due = leases.wait(Instant::now()).unwrap_or(TICK);
+                wait = due.clamp(Duration::from_millis(10), TICK);
+            }
+            if poll(&mut fds, Some(wait)).is_err() {
                 return;
             }
             let ready: Vec<bool> = fds.iter().map(|fd| fd.revents() != 0).collect();
             drop(fds);
+            if let Some(leases) = &mut self.leases {
+                leases.turn(&mut self.kernel);
+            }
             if ready[1] {
                 eprintln!("hull keeper: process 1 has ended; stopping what is left of it");
                 let _ = resource_domain::stop(&SYS, startup::SLOT_DOMAIN);
@@ -752,7 +1118,7 @@ mod running {
                 self.linuxd_ended();
             }
             // From the last, as a session that ends moves those after it.
-            for (index, pair) in ready[3..].chunks(2).enumerate().rev() {
+            for (index, pair) in ready[3..3 + 2 * self.sessions.len()].chunks(2).enumerate().rev() {
                 let session = &mut self.sessions[index];
                 if pair[1] {
                     session.caller_left();
@@ -833,11 +1199,15 @@ mod running {
                     update(&mut self.kernel, limits).map(|()| String::new())
                 }
                 Request::Connect(ref join) => self.connect(join).map(|()| String::new()),
-                Request::Disconnect => self.disconnect().map(|()| String::new()),
+                Request::Disconnect(ref name) => self.disconnect(name).map(|()| String::new()),
                 Request::Publish(ref port) => self.publish(port).map(|()| String::new()),
                 Request::Unpublish(port) => self.unpublish(port).map(|()| String::new()),
                 Request::Address => self.address(),
                 Request::Stats => self.stats(),
+                Request::Pause => Keeper::pause().map(|()| String::new()),
+                Request::Resume => Keeper::resume().map(|()| String::new()),
+                Request::Frozen => Keeper::frozen(),
+                Request::Top => return self.top(&stream),
             };
             if let Err(why) = &result {
                 eprintln!("hull keeper: {}: {why}", request.word());
@@ -880,13 +1250,26 @@ mod running {
         /// Puts the container's space on the network `join` names.
         fn connect(&mut self, join: &Join) -> Result<(), String> {
             let space = self.own_space()?;
-            assemble::connect(&mut self.kernel, space, join)
+            let id = self.id();
+            assemble::connect(&mut self.kernel, space, &id, join)
         }
 
-        /// Takes the container's space off its segment.
-        fn disconnect(&mut self) -> Result<(), String> {
+        /// Takes the container's space off the network `name`, with the
+        /// lease of its place there given back first.
+        fn disconnect(&mut self, name: &str) -> Result<(), String> {
             let space = self.own_space()?;
-            assemble::disconnect(&mut self.kernel, space)
+            if let Some(leases) = &mut self.leases {
+                leases.release(Some(name));
+            }
+            let id = self.id();
+            assemble::disconnect(&mut self.kernel, space, &id, name)
+        }
+
+        /// The container's ID: its state folder's name.
+        fn id(&self) -> String {
+            self.dir
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
         }
 
         /// Publishes the machine's port `port.host` to the container's.
@@ -901,22 +1284,83 @@ mod running {
             self.kernel.unpublish(space, port.protocol, port.host)
         }
 
-        /// Where the container's space is on its segment, as JSON, or
-        /// nothing for a container with no space or on no segment.
+        /// Where the container's space is on each of its segments, as a
+        /// JSON list, or nothing for a container with no space or on no
+        /// segment.
         fn address(&mut self) -> Result<String, String> {
             if self.plan()?.network == Network::Host {
                 return Ok(String::new());
             }
-            match self.kernel.place(KEEPER_SPACE)? {
-                Some(place) => serde_json::to_string(&place).map_err(|error| error.to_string()),
-                None => Ok(String::new()),
+            let places: Vec<network::Place> = self
+                .kernel
+                .places(KEEPER_SPACE)?
+                .into_iter()
+                .map(|link| network::Place { segment: link.segment, ipv4: link.v4, ipv6: link.v6 })
+                .collect();
+            if places.is_empty() {
+                return Ok(String::new());
             }
+            serde_json::to_string(&places).map_err(|error| error.to_string())
         }
 
-        /// The domain's figures as JSON, without linuxd's own CPU time.
-        fn stats(&self) -> Result<String, String> {
-            let figures = Kernel::domain_figures(startup::SLOT_DOMAIN, self.linuxd)?;
+        /// The domain's figures as JSON.
+        fn stats(&mut self) -> Result<String, String> {
+            let mut figures = Kernel::domain_figures(startup::SLOT_DOMAIN)?;
+            if self.plan()?.network != Network::Host {
+                figures.interfaces = stats::interfaces(&self.kernel.places(KEEPER_SPACE)?);
+            }
             serde_json::to_string(&figures).map_err(|error| error.to_string())
+        }
+
+        /// Freezes the domain, and thaws it again if a thread of it does
+        /// not wait within [`FREEZE_TIME`], as runc's freezer does.
+        fn pause() -> Result<(), String> {
+            let wait_ns = u64::try_from(FREEZE_TIME.as_nanos()).unwrap_or(u64::MAX);
+            let all_held = resource_domain::set_frozen(&SYS, startup::SLOT_DOMAIN, true, wait_ns)
+                .map_err(|status| format!("freezing: {}", status_name(status.0)))?
+                .all_held;
+            if all_held {
+                return Ok(());
+            }
+            // A thaw that fails leaves nothing more to say than the freeze did.
+            let _ = resource_domain::set_frozen(&SYS, startup::SLOT_DOMAIN, false, 0);
+            Err(format!(
+                "could not freeze the container's processes within {} s",
+                FREEZE_TIME.as_secs()
+            ))
+        }
+
+        /// Thaws the domain.
+        fn resume() -> Result<(), String> {
+            resource_domain::set_frozen(&SYS, startup::SLOT_DOMAIN, false, 0)
+                .map(drop)
+                .map_err(|status| format!("thawing: {}", status_name(status.0)))
+        }
+
+        /// `yes` when a freeze applies to the domain, else `no`.
+        fn frozen() -> Result<String, String> {
+            let now = resource_domain::freezing(&SYS, startup::SLOT_DOMAIN)
+                .map_err(|status| format!("its freezer: {}", status_name(status.0)))?;
+            Ok(if now.effective { "yes" } else { "no" }.into())
+        }
+
+        /// Answers `top`: the records of the container's processes in batches
+        /// of at most [`BATCH_BYTES`], then a bare `ok`.
+        fn top(&self, stream: &UnixStream) {
+            let records =
+                Kernel::domain_records(startup::SLOT_DOMAIN, startup::SLOT_NUMBERS, self.linuxd);
+            match records {
+                Err(why) => {
+                    eprintln!("hull keeper: top: {why}");
+                    answer(stream, &Err(why));
+                }
+                Ok(records) => {
+                    for batch in top::batches(&records, BATCH_BYTES) {
+                        answer(stream, &Ok(batch));
+                    }
+                    answer(stream, &Ok(String::new()));
+                }
+            }
         }
 
         /// Makes process 1, `config.json`'s process, with `fds` as its
@@ -950,6 +1394,12 @@ mod running {
                 return Err("the container has started already".into());
             }
             let first = self.first.ok_or("process 1 has not been made")?;
+            // A container's network is up before its program runs.
+            let mut leases = Leases::of(&self.plan()?, &self.id())?;
+            if let Some(leases) = &mut leases {
+                leases.adopt(&mut self.kernel, true)?;
+            }
+            self.leases = leases;
             let path = self.dir.join(PROGRAM);
             let text = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
             let program: Program = serde_json::from_slice(&text)
@@ -1081,6 +1531,15 @@ mod running {
         }
     }
 
+    /// Gives place `index` the address `change` says, or none.
+    fn set_address(kernel: &mut Kernel, index: u32, change: &Change) -> Result<(), String> {
+        let lease = match *change {
+            Change::Bind { address, prefix, router } => Some((address, prefix, router)),
+            Change::Unbind => None,
+        };
+        kernel.set_place_address(KEEPER_SPACE, index, lease)
+    }
+
     /// Sets the domain's limits that `limits` has.
     fn update(kernel: &mut Kernel, limits: &Limits) -> Result<(), String> {
         let domain = startup::SLOT_DOMAIN;
@@ -1100,7 +1559,7 @@ mod running {
         if let Some((weight, rates)) = io {
             kernel.set_io(domain, weight, rates)?;
         }
-        Ok(())
+        assemble::apply_cpu(kernel, domain, &limits.cpu)
     }
 }
 
@@ -1126,6 +1585,12 @@ mod tests {
             cpu_weight: Some(50),
             memory_pages: Some(16384),
             threads: None,
+            cpu: CpuLimits {
+                quota_ns: Some(50_000_000),
+                idle: Some(false),
+                cpus: Requested::parse("0-2,5").unwrap(),
+                ..CpuLimits::default()
+            },
             io: IoLimits { weight: Some(100), read_bytes: Some(1), ..IoLimits::default() },
         };
         for request in [
@@ -1143,7 +1608,7 @@ mod tests {
                 ip: Some("10.89.0.7".parse().unwrap()),
             }),
             Request::Connect(Join { network: Definition::default_network(), ip: None }),
-            Request::Disconnect,
+            Request::Disconnect("lab".into()),
             Request::Publish(Publish {
                 host: 8080,
                 container: 80,
@@ -1159,10 +1624,14 @@ mod tests {
             Request::Unpublish(Unpublish { host: 8080, protocol: Protocol::Tcp }),
             Request::Address,
             Request::Stats,
+            Request::Pause,
+            Request::Resume,
+            Request::Frozen,
+            Request::Top,
         ] {
             assert_eq!(Request::parse(&request.line().unwrap()).unwrap(), request);
         }
-        assert_eq!(Request::Disconnect.line().unwrap(), "disconnect");
+        assert_eq!(Request::Disconnect("lab".into()).line().unwrap(), "disconnect lab");
         assert_eq!(Request::Address.line().unwrap(), "address");
         assert!(
             Request::line(&Request::Unpublish(Unpublish { host: 80, protocol: Protocol::Udp }))
@@ -1171,19 +1640,29 @@ mod tests {
         );
         assert!(Request::parse("connect").is_err());
         assert!(Request::parse("connect {}").is_err());
-        assert!(Request::parse("disconnect now").is_err());
+        assert!(Request::parse("disconnect").is_err());
         assert!(Request::parse("publish 8080").is_err());
         assert!(Request::parse("address please").is_err());
         assert_eq!(Request::Stats.line().unwrap(), "stats");
         assert!(Request::parse("stats now").is_err());
-        assert_eq!(Request::Update(limits).line().unwrap(), "update 50 16384 - 100 1 - - -");
+        assert_eq!(
+            Request::Update(limits).line().unwrap(),
+            "update 50 16384 - 100 1 - - - 50000000 - - 0 0-2,5 -"
+        );
+        for word in ["pause", "resume", "frozen", "top"] {
+            assert!(Request::parse(&format!("{word} now")).is_err(), "{word}");
+        }
+        assert!(Request::parse("update 1 2").is_err());
+        let idle = decode_limits("- - - - - - - - - - - 2 - -").unwrap();
+        assert_eq!(idle.cpu.idle, Some(true));
+        assert!(decode_limits("- - - - - - - - - - - - 3-1 -").is_err());
+        assert_eq!(decode_limits("- - - - - - - - - - - - - -").unwrap(), Limits::default());
         assert_eq!(Request::First(vec![0, 1, 2]).line().unwrap(), "first 0 1 2");
         assert!(Request::parse("first 0 one").is_err());
         let exec = Request::Exec(Box::new(exec_request(vec![0]))).line().unwrap();
         assert!(exec.starts_with(r#"exec {"process":{"user":{"uid":0,"gid":0},"args":["sh""#));
         assert!(exec.ends_with(r#""descriptors":[0]}"#), "{exec}");
         assert!(Request::parse("kill TERM").is_err());
-        assert!(Request::parse("update 1 2").is_err());
         assert!(Request::parse("exec {}").is_err());
         assert!(Request::parse("view").is_err());
         assert!(Request::parse("dance").is_err());

@@ -50,3 +50,17 @@ fn identifies_intel_copper_cards_only() {
     assert_eq!(identify(0x8086, 0xffff), None);
     assert_eq!(identify(0x10ec, 0x100e), None);
 }
+
+/// The address entry `n` of a card's receive addresses holds, whose low
+/// half `read` reads at `ral`, if its Address Valid bit is set.
+pub fn entry(read: impl Fn(usize) -> u32, ral: usize) -> Option<[u8; 6]> {
+    let (low, high) = (read(ral).to_le_bytes(), read(ral + 4));
+    let [a, b, ..] = high.to_le_bytes();
+    (high & (1 << 31) != 0).then_some([low[0], low[1], low[2], low[3], a, b])
+}
+
+/// `count` locally administered addresses, each its own, as LAN ports'
+/// are (ADR 0944).
+pub fn macs(count: usize) -> std::vec::Vec<[u8; 6]> {
+    (0..count).map(|n| [0x02, 0x42, 0, 0, (n >> 8) as u8, n as u8]).collect()
+}

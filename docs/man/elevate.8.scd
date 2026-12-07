@@ -190,8 +190,13 @@ which brings the real one back, or consoled's menu. Elsewhere elevate
 draws its own prompt, as sudo does, and a program of the user's could
 draw one like it.
 
-An elevated command is authd's child, in authd's resource domain, and
-ends if authd does.
+An elevated command is authd's child and ends if authd does. It runs in
+the asker's resource domain, *people/*_name_, and holds it in SLOT_DOMAIN
+with the read and write rights, as their shell does (ADRs 0630 and 0946):
+what an administrator runs counts against their own domain, and a
+container it starts, *elevate podman run* as *sudo podman run* on Linux,
+is a domain below theirs. In a help screen it runs in the help session's
+domain instead, as above.
 
 # SEE ALSO
 

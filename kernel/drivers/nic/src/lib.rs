@@ -107,6 +107,29 @@ impl fmt::Display for Error {
     }
 }
 
+/// Which frames a card takes besides those for its own address, broadcast
+/// and multicast (every card takes every multicast frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Receive<'a> {
+    /// Those only.
+    Own,
+    /// And those for these unicast addresses: the LAN ports on the card
+    /// (ADR 0944).
+    Extra(&'a [[u8; 6]]),
+    /// Every frame: the card is a bridge's port.
+    All,
+}
+
+/// How a card took a [`Receive`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filtered {
+    /// It takes the frames asked for and no others.
+    Exact,
+    /// It takes every frame, having too few address slots for those asked
+    /// for; the stack drops the frames that are no one's.
+    Promiscuous,
+}
+
 /// A network card, set up and running, as the stack drives it.
 ///
 /// The stack's thread calls these one at a time, under its lock: none of
@@ -143,6 +166,14 @@ pub trait Nic: Send {
     /// memory, so that its interrupt and its DMA memory can be let go.
     /// Nothing more is sent or received; a second call does nothing.
     fn stop(&mut self);
+    /// Changes which frames the card takes. A card with too few address
+    /// slots for [`Receive::Extra`] takes every frame and answers
+    /// [`Filtered::Promiscuous`]; `Err(Unsupported)` if its driver cannot
+    /// take more than its own address.
+    fn set_receive(&mut self, receive: Receive<'_>) -> Result<Filtered, Error> {
+        let _ = receive;
+        Err(Error::Unsupported("extra addresses"))
+    }
 }
 
 /// A slot for each of a ring's descriptors: `count` buffers of [`SLOT`]

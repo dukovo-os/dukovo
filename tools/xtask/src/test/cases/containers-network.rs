@@ -56,9 +56,33 @@
 //! measured in any case, and then that every step passed or how many did
 //! not; every step's line is in /tmp/containers-network.txt, and what each
 //! command printed is in /tmp/containers-network.
+//!
+//! Then Podman, installed for everyone from the third disk, runs the
+//! script of the fourth as alice, with containers-podman's checks (ADR
+//! 0943). A container x on the networks a and b has eth0 and eth1, and
+//! reaches y of a and z of b by name and address, while y does not reach z.
+//! It has a default route of the metric 100 through each gateway, and
+//! eth0's carries its connection to a server of the machine, as ns-probe
+//! says from inside. A network made with `--route` gives its container that
+//! route with its metric. y resolves x at its address on a and not z, and x
+//! resolves both; `podman network connect` and `disconnect` give y eth1 and
+//! take it away while it runs, and the machine reaches the port y publishes
+//! before, between and after them. On an internal network two containers reach
+//! each other by name, and the machine's server, an address beyond and the
+//! gateway's port 22 are unreachable. A network of MTU 1400 gives its
+//! container that MTU. A VLAN on a bridge network is refused, and so is a
+//! container on nine networks, as a network space has eight places. After x
+//! fetches 1 MiB from y, `podman stats` and the container's /proc/net/dev
+//! each count at least 1 MiB received, within 64 KiB of each other. These
+//! steps may take 1800 seconds; without KVM run the case with `--timeout
+//! 4500`.
 
 use super::super::console_client::elevated;
 use super::super::*;
+use super::containers_podman::{
+    ARCHIVES_KIB, ARCHIVES_LABEL, BUNDLES_KIB, BUNDLES_LABEL, PODMAN_FILE, ROOM_KIB,
+    first_run, install_at, power_off, ready_at, run_script_at,
+};
 use super::containers_runtime::{VOLUME, run_steps};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -82,6 +106,9 @@ pub(super) const FILES: &[(&str, &str)] = &[
 
 /// The disk's label: the second virtio disk of containers-runtime.
 const LABEL: &str = "IMAGES";
+
+/// The script of the steps of Podman, on the disk of archives.
+const PODMAN_FILE_NAME: &str = "run-network-podman.sh";
 
 /// How long each phase of the script may take, in seconds: the first
 /// unpacks busybox and starts two containers, and each of the steps in all
@@ -573,21 +600,256 @@ awk '$4 == "0A" { print $2 }' /proc/net/tcp | sort | tr '\n' ' '
 echo
 "#;
 
-/// Dukovo's root on Btrfs, and the disk `containers-runtime` uses.
+/// Dukovo's root on Btrfs with room for Podman's bundle and images, the disk
+/// `containers-runtime` uses, and the disks of bundles and of archives the
+/// Podman cases use: the third and fourth virtio disks.
 const DISKS: &[Disk] = &[
-    Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
+    Disk {
+        label: image::ROOT_LABEL,
+        kib: ROOM_KIB,
+        ..btrfs_disk(Bus::Virtio, 512, ROOT_ROOM, root_checked)
+    },
     container_images_disk(64 * 1024, LABEL),
+    podman_files_disk(BUNDLES_KIB, BUNDLES_LABEL),
+    container_archives_disk(ARCHIVES_KIB, ARCHIVES_LABEL),
 ];
+
+/// Where Spark mounts the disks of bundles and of archives.
+const PODMAN_BUNDLES: &str = "/volumes/vdc";
+const PODMAN_ARCHIVES: &str = "/volumes/vdd";
+
+/// How long the steps of Podman may take, in seconds.
+const PODMAN_SECONDS: u64 = 1800;
+
+/// The steps of Podman on the networks, as alice: `run-network-podman.sh`.
+/// Podman's networks are Hull's (ADR 0644), so the checks are of what
+/// `podman network` makes: addresses, routes, names, counters and what is
+/// refused. The container `x` has the disk of [`FILES`] at /probe, for
+/// ns-probe to say which address a connection of its goes out from.
+const PODMAN_SCRIPT: &str = r#"seconds=300
+card=10.0.2.15
+port=7004
+probe=/volumes/vdb
+run load podman load -i "$disk/busybox.tar"
+check load "^Loaded image: $busybox\$" "$out/load.out"
+# up NAME NETWORK[,NETWORK] [OPTION...]: a container that serves its name.
+up() {
+	up_name=$1
+	up_network=$2
+	shift 2
+	run "up-$up_name" podman run -d --name "$up_name" --network "$up_network" "$@" $busybox sh -c "mkdir -p /www && echo page-$up_name > /www/index.html && exec httpd -f -p 80 -h /www"
+	exits "up-$up_name" 0
+}
+# addr CONTAINER INTERFACE: the IPv4 address the container has on the interface.
+addr() {
+	timeout -k 2 60 podman exec "$1" ip -o -4 addr show "$2" 2> /dev/null | awk '{ print $4 }' | cut -d/ -f1 | head -n 1
+}
+# gets STEP CONTAINER URL WANT: the container fetches WANT from URL.
+gets() {
+	waits "$1" 60 podman exec "$2" wget -q -T 5 -O - "$3"
+	check "$1-page" "^$4\$" "$out/$1.out"
+}
+# cut_off STEP CONTAINER URL: the container fetches nothing from URL, and
+# says so within the seconds it was given plus the time of an exec.
+cut_off() {
+	cut_start=$(date +%s)
+	run "$1" podman exec "$2" wget -q -T 2 -O - "$3"
+	cut_taken=$(($(date +%s) - cut_start))
+	if [ "$code" != 0 ]; then pass "$1" "exit $code after $cut_taken s: $(grep -v '^exit-status' "$out/$1.out" | tail -n 1)"; else fail "$1" "fetched $(head -n 1 "$out/$1.out")"; fi
+	atmost "$1-time" 30 "$cut_taken"
+}
+# unreachable STEP CONTAINER URL: the container's wget of URL fails at once
+# with ENETUNREACH, as nothing routes it.
+unreachable() {
+	cut_start=$(date +%s)
+	run "$1" podman exec "$2" wget -q -T 2 -O - "$3"
+	cut_taken=$(($(date +%s) - cut_start))
+	check "$1" "Network is unreachable" "$out/$1.out"
+	atmost "$1-time" 30 "$cut_taken"
+}
+# listening STEP ADDRESS PORT: within 30 s, a TCP socket of the machine
+# listens at ADDRESS:PORT, as ss says, asked every 0.2 s.
+listening() {
+	i=0
+	while [ $i -lt 150 ]; do
+		if ss -t -l -n -H | awk '$1 == "LISTEN" { print $4 }' | grep -q -F -x "$2:$3"; then pass "$1" "after $i looks"; return 0; fi
+		sleep 0.2
+		i=$((i + 1))
+	done
+	fail "$1" "nothing listens at $2:$3 after 30 s"
+	return 1
+}
+# 13. Two networks: x is on both, y on a, z on b.
+run net-a podman network create a
+exits net-a 0
+run net-b podman network create b
+exits net-b 0
+up y a -p 18080:80
+up z b
+up x a,b -v "$probe:/probe:ro"
+run x-addr podman exec x ip -o -4 addr
+check x-eth0 " eth0 +inet 10\.89\." "$out/x-addr.out"
+check x-eth1 " eth1 +inet 10\.89\." "$out/x-addr.out"
+y_ip=$(addr y eth0)
+z_ip=$(addr z eth0)
+x_a=$(addr x eth0)
+x_b=$(addr x eth1)
+matches addresses '^10\.89\.[0-9.]+ 10\.89\.[0-9.]+ 10\.89\.[0-9.]+ 10\.89\.[0-9.]+$' "$y_ip $z_ip $x_a $x_b"
+gets x-y-name x http://y/ page-y
+gets x-z-name x http://z/ page-z
+gets x-y-address x "http://$y_ip/" page-y
+gets x-z-address x "http://$z_ip/" page-z
+cut_off y-not-z y "http://$z_ip/"
+# 14. Routes: a default route through each network's gateway, both of
+# netavark's metric for a bridge network, 100; of two of one metric, eth0's,
+# first by name, carries what leaves. The machine's server sees the
+# machine's address as the peer (ADR 0638), and the container's socket has
+# eth0's address as its own, as ns-probe says. A route of --route is set on
+# the network's containers with its metric.
+run x-route podman exec x ip route
+equals x-defaults 2 "$(grep -c -E '^default via .* metric 100( |$)' "$out/x-route.out")"
+check x-default-eth0 '^default via [0-9.]+ dev eth0 .*metric 100( |$)' "$out/x-route.out"
+check x-default-eth1 '^default via [0-9.]+ dev eth1 .*metric 100( |$)' "$out/x-route.out"
+( echo carried; sleep 4 ) | timeout -k 2 25 nc -nvl "$card" "$port" > /dev/null 2> "$out/server.log" &
+server=$!
+listening x-listening "$card" "$port"
+run x-machine podman exec x /probe/ns-probe name "$card" "$port"
+wait $server
+check x-machine-answered '^read carried$' "$out/x-machine.out"
+check x-source "^name $x_a\$" "$out/x-machine.out"
+check x-machine-peer "^Connection received on $card " "$out/server.log"
+run net-d podman network create --subnet 10.99.0.0/24 --route 198.51.100.0/24,10.99.0.1,50 d
+exits net-d 0
+up w d
+run w-route podman exec w ip route
+check w-static-route '^198\.51\.100\.0/24 via 10\.99\.0\.1 dev eth0 .*metric 50( |$)' "$out/w-route.out"
+# 15. Names are the network's: y resolves x at its address on a, not z; x
+# resolves both.
+run y-x podman exec y nslookup x
+check y-resolves-x "^Address.*$x_a" "$out/y-x.out"
+lacks y-x-not-b "$x_b" "$out/y-x.out"
+run y-z podman exec y nslookup z
+check y-not-z "NXDOMAIN|can't find|not found" "$out/y-z.out"
+run x-z podman exec x nslookup z
+check x-resolves-z "^Address.*$z_ip" "$out/x-z.out"
+# 16. Connect and disconnect with y running. The port y publishes is its
+# network space's, and stays the machine's through both, as netavark
+# leaves a network's ports alone when another comes or goes.
+# serves STEP: the machine reaches y's server at the port y publishes.
+serves() {
+	waits "$1" 60 curl -s -m 5 http://127.0.0.1:18080/
+	check "$1-page" '^page-y$' "$out/$1.out"
+}
+serves y-published
+run connect podman network connect b y
+exits connect 0
+run y-addr podman exec y ip -o -4 addr
+check y-eth1 " eth1 +inet 10\.89\." "$out/y-addr.out"
+gets y-z-connected y "http://$z_ip/" page-z
+serves y-published-connected
+run disconnect podman network disconnect b y
+exits disconnect 0
+run y-addr2 podman exec y ip -o -4 addr
+lacks y-no-eth1 " eth1 " "$out/y-addr2.out"
+cut_off y-z-disconnected y "http://$z_ip/"
+serves y-published-disconnected
+# 17. Internal: p and q reach each other and the names; nothing outside the
+# network is routed, the machine's server and the gateway's port 22 among
+# it, as the gateway of an internal network is its name server's port 53
+# alone.
+run net-c podman network create --internal c
+exits net-c 0
+up p c
+up q c
+gets p-q-name p http://q/ page-q
+( echo carried; sleep 6 ) | timeout -k 2 40 nc -nvl "$card" "$port" > /dev/null 2> "$out/internal.log" &
+server=$!
+listening p-listening "$card" "$port"
+unreachable p-machine p "http://$card:$port/"
+unreachable p-outside p http://192.0.2.7/
+run c-gateway podman network inspect c --format '{{range .Subnets}}{{.Gateway}} {{end}}'
+c_gateway=$(sed -n 1p "$out/c-gateway.out" | awk '{ print $1 }')
+matches c-gateway '^10\.89\.[0-9]+\.1$' "$c_gateway"
+unreachable p-gateway-22 p "http://$c_gateway:22/"
+kill $server 2> /dev/null
+wait $server 2> /dev/null
+# 18. MTU.
+run net-mtu podman network create -o mtu=1400 m
+exits net-mtu 0
+up t m
+run t-link podman exec t ip link show eth0
+check mtu-1400 "mtu 1400" "$out/t-link.out"
+# 19. Refusals: a VLAN on a bridge network, and a container on a ninth
+# network, as a network space has eight places: the kernel refuses the
+# ninth, eth8.
+run vlan podman network create -o vlan=7 v7
+check vlan-refused "use a macvlan network on a VLAN interface" "$out/vlan.out"
+for n in 1 2 3 4 5 6 7 8 9; do
+	run "more$n" podman network create "more$n"
+	exits "more$n" 0
+done
+run ninth podman run --rm --network more1,more2,more3,more4,more5,more6,more7,more8,more9 $busybox true
+if [ "$code" != 0 ]; then check ninth-refused "joining the network as eth8: no_room" "$out/ninth.out"; else fail ninth-refused "a container on nine networks ran"; fi
+# 20. Counters: x fetches 1 MiB from y. podman stats' NET IO and the
+# container's /proc/net/dev each count at least 1 MiB received, within 64
+# KiB of each other; NET IO has three digits (1.09MB), 5 kB at most off.
+run big podman exec y dd if=/dev/zero of=/www/big bs=1024 count=1024
+exits big 0
+run fetch-big podman exec x wget -q -O /dev/null http://y/big
+exits fetch-big 0
+run x-dev podman exec x cat /proc/net/dev
+dev_rx=$(awk '{ sub(/^ +/, "") } /^eth[0-9]+:/ { sub(/:/, " "); sum += $2 } END { print sum + 0 }' "$out/x-dev.out")
+run x-stats podman stats --no-stream --format '{{.NetIO}}' x
+stats_rx=$(awk '/B \/ / { n = $1; unit = $1; sub(/[A-Za-z]+$/, "", n); sub(/^[0-9.]+/, "", unit); scale = 1; if (unit == "kB") scale = 1000; if (unit == "MB") scale = 1000000; if (unit == "GB") scale = 1000000000; printf "%d\n", n * scale; exit }' "$out/x-stats.out")
+atleast dev-received 1048576 "$dev_rx"
+atleast stats-received 1048576 "$stats_rx"
+apart=$((stats_rx - dev_rx))
+atmost counters-agree 65536 "${apart#-}"
+run clean-containers podman rm -f -i x y z w p q t
+run clean-networks podman network rm -f a b c d m more1 more2 more3 more4 more5 more6 more7 more8 more9
+"#;
+
+/// The script of the steps of Podman, for the disk of archives.
+fn podman_script() -> Result<String, String> {
+    super::containers_podman::script("containers-network-podman", PODMAN_SCRIPT)
+}
+
+/// Writes the script of the steps of Podman into `staged`, the folder of the
+/// disk of archives.
+pub(super) fn stage_podman(staged: &Path) -> Result<(), String> {
+    let file = staged.join(PODMAN_FILE_NAME);
+    std::fs::write(&file, podman_script()?)
+        .map_err(|err| format!("writing {}: {err}", file.display()))
+}
+
+/// The steps of Podman, on the third and fourth disks: installs the bundle
+/// for everyone, runs the script and says what failed.
+fn podman_steps(vm: &mut Vm) -> Result<Option<String>, String> {
+    ready_at(vm, PODMAN_BUNDLES, PODMAN_ARCHIVES)?;
+    install_at(vm, PODMAN_BUNDLES, PODMAN_FILE, true)?;
+    first_run(vm, "podman --version", "podman version 6.2.1")?;
+    match run_script_at(
+        vm,
+        PODMAN_ARCHIVES,
+        PODMAN_FILE_NAME,
+        "containers-network-podman",
+        PODMAN_SECONDS,
+    ) {
+        Ok(()) => Ok(None),
+        Err(err) if err.contains("not every step passed") => Ok(Some(err)),
+        Err(err) => Err(err),
+    }
+}
 
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-network",
-    about: "A container of Hull's has a network of its own on the machine's sockets (ADR 0638): two containers on the segment default reach each other by address, by TCP and by UDP, each seeing its own address, and each answers on port 80, each its own; a server on 127.0.0.1 of one is not reached from the other; a server of the machine at the card's address sees the machine's address as the peer of a container's connection, and the container's socket has its address on the segment; the gateway carries port 53 to the resolver, other ports to the card's address, and a server on 127.0.0.1 alone is refused; hull network publish gives 8080 and 8053 on the machine, which a program of the machine reaches at 127.0.0.1 and a client on the host reaches through the card only once firewall allow lets it, the container's server seeing QEMU's 10.0.2.2 as the peer; bob's container gets a segment of his own and reaches none of alice's; unshare --net in a container has lo alone, down, and ip link set lo up brings it up; ip addr shows lo and eth0; /proc/net/tcp lists a container's own sockets; a publish below the person's ports is refused with missing_rights; a program of the machine that serves the names of the segment answers a container's nslookup at the gateway's IPv4 and IPv6 addresses from the gateway's address and takes TCP at its port 53, while it sends from no other port of the gateway's to a container and the gateway's other ports are still carried, and once it is gone the machine's resolver answers there again at the first ask; and a container that joined a network by path may not connect, disconnect, publish or unpublish it",
+    about: "A container of Hull's has a network of its own on the machine's sockets (ADR 0638): two containers on the segment default reach each other by address, by TCP and by UDP, each seeing its own address, and each answers on port 80, each its own; a server on 127.0.0.1 of one is not reached from the other; a server of the machine at the card's address sees the machine's address as the peer of a container's connection, and the container's socket has its address on the segment; the gateway carries port 53 to the resolver, other ports to the card's address, and a server on 127.0.0.1 alone is refused; hull network publish gives 8080 and 8053 on the machine, which a program of the machine reaches at 127.0.0.1 and a client on the host reaches through the card only once firewall allow lets it, the container's server seeing QEMU's 10.0.2.2 as the peer; bob's container gets a segment of his own and reaches none of alice's; unshare --net in a container has lo alone, down, and ip link set lo up brings it up; ip addr shows lo and eth0; /proc/net/tcp lists a container's own sockets; a publish below the person's ports is refused with missing_rights; a program of the machine that serves the names of the segment answers a container's nslookup at the gateway's IPv4 and IPv6 addresses from the gateway's address and takes TCP at its port 53, while it sends from no other port of the gateway's to a container and the gateway's other ports are still carried, and once it is gone the machine's resolver answers there again at the first ask; and a container that joined a network by path may not connect, disconnect, publish or unpublish it; and with Podman, two networks a and b hold a container on both with two addresses and two default routes of metric 100, of which eth0's carries what leaves, a route of --route has its metric, names are answered on their own network only, connect and disconnect work while the container runs and leave the port it publishes, an internal network routes nothing beyond it, an MTU is set, a VLAN on a bridge network and a ninth network for a container are refused, and podman stats and /proc/net/dev count a fetch of 1 MiB",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
-    cpus: 2,
-    memory: "2G",
+    cpus: 4,
+    memory: "4G",
     reboot: false,
     image: TestImage::Plain,
     cpu_model: None,
@@ -783,13 +1045,11 @@ fn containers_network(vm: &mut Vm, case: &Case) -> Result<(), String> {
     failed.extend(the_host_reaches_the_published_ports(vm).err());
     failed.extend(bob_runs_his_container(vm).err());
     failed.extend(phase(vm, "rest", REST_SECONDS)?);
+    failed.extend(podman_steps(vm)?);
     if !failed.is_empty() {
         return Err(format!("containers-network: not every step passed: {}", failed.join(" | ")));
     }
-    vm.press_power_button()?;
-    vm.expect("spark: every service has stopped")?;
-    vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;
-    vm.expect_exit(QEMU_EXIT_POWER_OFF)
+    power_off(vm)
 }
 
 #[cfg(test)]
@@ -878,5 +1138,55 @@ mod tests {
     #[test]
     fn the_disk_is_the_one_containers_runtime_makes() {
         assert_eq!(DISKS[1].fat, CONTAINER_IMAGES);
+        assert_eq!(DISKS.len(), 4);
+    }
+
+    #[test]
+    fn the_steps_of_podman_follow_the_design_in_order() {
+        let mut at = 0;
+        for step in ["# 13. ", "# 14. ", "# 15. ", "# 16. ", "# 17. ", "# 18. ", "# 19. ", "# 20. "] {
+            let found = PODMAN_SCRIPT[at..].find(step).unwrap_or_else(|| panic!("no {step}"));
+            at += found + step.len();
+        }
+        assert!(PODMAN_SCRIPT.contains("-o mtu=1400") && PODMAN_SCRIPT.contains("--internal c"));
+        // netavark's metric of a bridge network is 100 for every network.
+        assert!(PODMAN_SCRIPT.contains("equals x-defaults 2"));
+        assert!(!PODMAN_SCRIPT.contains("metric 101"));
+    }
+
+    #[test]
+    fn the_refusals_are_the_words_hull_network_and_the_kernel_give() {
+        let options = include_str!("../../../../../userspace/programs/systools/src/hull_network/options.rs");
+        let kernel = include_str!("../../../../../userspace/programs/systools/src/hull/assemble/kernel.rs");
+        let errors = include_str!("../../../../../abi/errors.ridl");
+        assert!(options.contains("\"use a macvlan network on a VLAN interface\""));
+        assert!(PODMAN_SCRIPT.contains("check vlan-refused \"use a macvlan network on a VLAN interface\""));
+        // A ninth place is refused by join_place, which Hull names so.
+        assert!(kernel.contains("failed(&format!(\"joining the network as {}\", place.name))"));
+        assert!(errors.contains("no_room = 13"));
+        assert!(PODMAN_SCRIPT.contains("\"joining the network as eth8: no_room\""));
+        // The gateway of a route on a bridge network is the network's own.
+        assert!(PODMAN_SCRIPT.contains("--subnet 10.99.0.0/24 --route 198.51.100.0/24,10.99.0.1,50"));
+    }
+
+    #[test]
+    fn the_probe_is_the_disk_of_containers_runtime_with_ns_probe() {
+        // The disk containers-runtime makes holds the helper beside these
+        // scripts, and it is mounted at VOLUME.
+        assert!(PODMAN_SCRIPT.contains(&format!("probe={VOLUME}\n")));
+        let helper = super::super::containers_runtime::HELPER_FILE;
+        assert!(PODMAN_SCRIPT.contains(&format!("/probe/{helper} name \"$card\" \"$port\"")));
+    }
+
+    #[test]
+    fn the_calls_of_podman_are_bounded() {
+        let script = podman_script().unwrap();
+        assert_eq!(super::super::containers_podman::unbounded_calls(&script), Vec::<String>::new());
+        for line in PODMAN_SCRIPT.lines().filter(|line| line.trim_start().starts_with("while ")) {
+            assert!(line.contains("-lt "), "{line}");
+        }
+        assert!(!PODMAN_SCRIPT.contains("until "));
+        assert_eq!((CASE.cpus, CASE.memory), (4, "4G"));
+        assert_eq!((PODMAN_BUNDLES, PODMAN_ARCHIVES), ("/volumes/vdc", "/volumes/vdd"));
     }
 }

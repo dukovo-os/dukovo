@@ -5,8 +5,9 @@
 //! ADR 0183): making network sockets, deriving a capability for fewer
 //! ports or rights, as Spark does for each service, and with the control
 //! right setting the interfaces up (ADR 0190), opening tunnels for the
-//! programs that carry their packets (ADR 0339), and opening packet
-//! captures (ADR 0346).
+//! programs that carry their packets (ADR 0339), opening packet captures
+//! (ADR 0346), and making network spaces and the segments they join, an
+//! internal one or one of another MTU among them (ADRs 0638, 0943).
 //!
 //! What a network capability allows is checked again where it is used:
 //! by the socket methods that take its slot (`files`), not by the socket
@@ -15,13 +16,15 @@
 use radix_abi::errors::{File, Kernel};
 use radix_abi::network::{
     self as abi, AddLinkArgs, AddLinkResults, AddressFamily, ConfigureArgs, ConfigureIpv6Args,
-    InterfaceAddress, InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind, MakeSpaceArgs,
-    OpenCaptureArgs, OpenSegmentArgs, OpenTunnelArgs, PortsArgs, PortsResults, RemoveLinkArgs,
-    RestrictArgs, SetMasterArgs, SocketArgs, SocketType,
+    InterfaceAddress, InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind, MakeSegmentArgs,
+    MakeSpaceArgs, OpenCaptureArgs, OpenSegmentArgs, OpenTunnelArgs, PortsArgs, PortsResults,
+    RemoveLinkArgs, RestrictArgs, SegmentFlags, SegmentKind, SegmentOptions, SetMasterArgs,
+    SocketArgs, SocketType,
 };
 use radix_abi::startup;
 use radix_cap::{Capability, Derivation, ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
+use radix_klog::warn;
 use radix_net::ports::Ranges;
 use radix_net::{Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr, ipv6};
 
@@ -212,16 +215,39 @@ pub fn method(
             copy_in(&mut name[..len], a.name.address, a.name.len)?;
             let v4 = prefix_v4_in(a.v4)?;
             let v6 = prefix_v6_in(a.v6)?;
-            let segment = space::open_segment(user.process.user(), &name[..len], v4, v6)?;
-            let kind = ObjectKind::NetworkSpace;
-            let mut object = Some(Object::Segment(segment));
-            objects::create(
-                SlotRef::new(user.cspace, a.to),
-                kind,
-                kind.rights(),
-                &mut object,
-                None,
-            )?;
+            let segment = space::open_segment(user.process.user(), &name[..len], v4, v6, None)?;
+            put_segment(user, segment, a.to)?;
+            answer(label, 0, [0; 8])
+        }
+        abi::MAKE_SEGMENT => {
+            let a = MakeSegmentArgs::decode(args)?;
+            cap.check(ObjectKind::Network, Rights::NONE).map_err(cap_error)?;
+            let mut bytes = [0u8; SegmentOptions::SIZE];
+            copy_in(&mut bytes, a.options.address, a.options.len)?;
+            let asked = segment_options(&bytes)?;
+            let (lan, mtu) = if asked.kind == SegmentKind::Loopback {
+                // A segment of the person's own: anyone who uses the
+                // network, to send or to listen.
+                let rights = cap.rights();
+                if !rights.contains(Rights::SEND) && !rights.contains(Rights::RECEIVE) {
+                    return Err(Kernel::MissingRights.status(u32::from(Rights::SEND.bits())));
+                }
+                let mtu = if asked.mtu == 0 { net::SEGMENT_MTU as u32 } else { asked.mtu };
+                (None, mtu)
+            } else {
+                // A segment on the machine's network passes its firewall:
+                // the control right, as for the machine's links, which a
+                // capability of its own carries (Spark's `admin.network`,
+                // with neither the send right nor the receive one).
+                cap.check(ObjectKind::Network, Rights::CONTROL).map_err(cap_error)?;
+                let (lan, mtu) = lan_made(&asked)?;
+                (Some(lan), mtu)
+            };
+            let name = &asked.name[..asked.name_len];
+            let made = space::Made { internal: asked.internal, mtu, lan };
+            let owner = user.process.user();
+            let segment = space::open_segment(owner, name, asked.v4, asked.v6, Some(made))?;
+            put_segment(user, segment, a.to)?;
             answer(label, 0, [0; 8])
         }
         abi::OPEN_CAPTURE => {
@@ -236,6 +262,203 @@ pub fn method(
         }
         _ => Err(error(Kernel::NoSuchMethod)),
     }
+}
+
+/// Puts a capability with every right to `segment` in `user`'s slot `to`.
+fn put_segment(user: &UserRef, segment: space::SegmentRef, to: u32) -> Result<()> {
+    let kind = ObjectKind::NetworkSpace;
+    let mut object = Some(Object::Segment(segment));
+    objects::create(SlotRef::new(user.cspace, to), kind, kind.rights(), &mut object, None)?;
+    Ok(())
+}
+
+/// What a SegmentOptions asks for.
+struct SegmentAsk {
+    kind: SegmentKind,
+    mode: u32,
+    internal: bool,
+    dhcp: bool,
+    /// The MTU, the kind's own for 0.
+    mtu: u32,
+    name: [u8; 16],
+    name_len: usize,
+    parent: [u8; 16],
+    parent_len: usize,
+    v4: Option<Ipv4Cidr>,
+    v6: Option<Ipv6Cidr>,
+    /// A LAN segment's routers.
+    gateway_v4: Option<Ipv4Address>,
+    gateway_v6: Option<Ipv6Address>,
+}
+
+/// What a LAN segment `asked` for is made with (ADR 0944), and the MTU of
+/// its members' links: the parent's, which is at most 1,500, for 0.
+/// no_device for a parent the machine has not, not_supported for `lo`, a
+/// tunnel or a bridge's port as a parent and for a macvlan segment on a
+/// card whose driver takes one MAC address alone, invalid_argument for an
+/// MTU above the parent's.
+fn lan_made(asked: &SegmentAsk) -> Result<(space::LanMade, u32)> {
+    let name = core::str::from_utf8(&asked.parent[..asked.parent_len])
+        .map_err(|_| File::NoDevice.status(0))?;
+    let parent = net::by_name(name).ok_or(File::NoDevice.status(0))?;
+    let number = parent.number;
+    let card = match links::role(number) {
+        Some(Role::Tunnel) => return Err(error(Kernel::NotSupported)),
+        Some(Role::Vlan { parent, .. }) => Some(parent),
+        Some(Role::Bridge) => None,
+        None => Some(number),
+    };
+    if parent.is_loopback() || links::master(number).is_some() {
+        return Err(error(Kernel::NotSupported));
+    }
+    let mode = match (asked.kind, asked.mode) {
+        (SegmentKind::Macvlan, 0) => links::LanMode::Bridge,
+        (SegmentKind::Macvlan, 1) => links::LanMode::Private,
+        (SegmentKind::Macvlan, 2) => links::LanMode::Vepa,
+        (SegmentKind::Ipvlan, 0) => links::LanMode::L2,
+        (SegmentKind::Ipvlan, 1) => links::LanMode::L3,
+        _ => return Err(error(Kernel::InvalidArgument)),
+    };
+    // A bridge takes every frame its ports' cards do; a card, or the one
+    // beneath a VLAN, takes its macvlan ports' as its driver can.
+    let card = card.and_then(net::by_number);
+    if mode.is_macvlan() && card.is_some_and(|card| !card.takes_addresses()) {
+        warn!(
+            "Net: a macvlan segment on {name}: this card's driver cannot take more than one \
+             address; use ipvlan"
+        );
+        return Err(error(Kernel::NotSupported));
+    }
+    // A port's frames are queued in buffers of an Ethernet's size.
+    let largest = parent.stack.lock().mtu().min(net::SEGMENT_MTU) as u32;
+    let mtu = match asked.mtu {
+        0 => largest,
+        mtu if (net::SEGMENT_MTU_MIN as u32..=largest).contains(&mtu) => mtu,
+        _ => return Err(error(Kernel::InvalidArgument)),
+    };
+    let lan = space::LanMade {
+        parent: number,
+        mode,
+        dhcp: asked.dhcp,
+        v6: asked.v6.is_some(),
+        gateway_v4: asked.gateway_v4,
+        gateway_v6: asked.gateway_v6,
+    };
+    Ok((lan, mtu))
+}
+
+/// What `bytes`, a SegmentOptions, asks for: invalid_argument for a kind,
+/// mode or flag it does not know, the dhcp flag on a segment that is not
+/// macvlan, a mode, parent or gateway on a loopback segment, a name
+/// longer than its field, or reserved bytes that are not zero; and on a
+/// macvlan or ipvlan segment for the internal flag, no parent, an IPv4
+/// prefix with the dhcp flag or none without it, or a router that is not
+/// a host of its prefix.
+fn segment_options(bytes: &[u8; SegmentOptions::SIZE]) -> Result<SegmentAsk> {
+    let invalid = error(Kernel::InvalidArgument);
+    let word =
+        |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    let zeros = |from: usize, to: usize| bytes[from..to].iter().all(|&b| b == 0);
+    let kind = SegmentKind::from_raw(word(SegmentOptions::OFFSET_KIND)).ok_or(invalid)?;
+    let mode = word(SegmentOptions::OFFSET_MODE);
+    let flags = SegmentFlags::from_bits(word(SegmentOptions::OFFSET_FLAGS)).ok_or(invalid)?;
+    let modes = match kind {
+        SegmentKind::Loopback => 1,
+        SegmentKind::Macvlan => 3,
+        SegmentKind::Ipvlan => 2,
+    };
+    if mode >= modes
+        || (flags.contains(SegmentFlags::DHCP) && kind != SegmentKind::Macvlan)
+        || !zeros(SegmentOptions::OFFSET_RESERVED, SegmentOptions::SIZE)
+    {
+        return Err(invalid);
+    }
+    let name_len = usize::from(bytes[SegmentOptions::OFFSET_NAME_LEN]);
+    let parent_len = usize::from(bytes[SegmentOptions::OFFSET_PARENT_LEN]);
+    if name_len > 15 || parent_len > 15 {
+        return Err(invalid);
+    }
+    // A loopback segment is the machine's own: no parent, and its gateway
+    // is the first host of its prefix.
+    if kind == SegmentKind::Loopback
+        && (parent_len != 0
+            || !zeros(SegmentOptions::OFFSET_PARENT, SegmentOptions::OFFSET_V4)
+            || !zeros(SegmentOptions::OFFSET_V4_GATEWAY, SegmentOptions::OFFSET_NAME_LEN))
+    {
+        return Err(invalid);
+    }
+    let mut name = [0u8; 16];
+    name.copy_from_slice(&bytes[SegmentOptions::OFFSET_NAME..SegmentOptions::OFFSET_PARENT]);
+    let at4 = SegmentOptions::OFFSET_V4;
+    let v4 = match bytes[SegmentOptions::OFFSET_V4_PREFIX] {
+        0 => None,
+        len => {
+            let ip = Ipv4Address::new(bytes[at4], bytes[at4 + 1], bytes[at4 + 2], bytes[at4 + 3]);
+            Some(Ipv4Cidr::new(ip, len.min(32)))
+        }
+    };
+    let v6 = match bytes[SegmentOptions::OFFSET_V6_PREFIX] {
+        0 => None,
+        len => {
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(
+                &bytes[SegmentOptions::OFFSET_V6..SegmentOptions::OFFSET_V4_GATEWAY],
+            );
+            Some(Ipv6Cidr::new(Ipv6Address::from(octets), len.min(128)))
+        }
+    };
+    // A prefix longer than its address has is no prefix: one a segment may
+    // not have, which `open_segment` refuses.
+    if v4.is_some_and(|cidr| bytes[SegmentOptions::OFFSET_V4_PREFIX] != cidr.prefix_len())
+        || v6.is_some_and(|cidr| bytes[SegmentOptions::OFFSET_V6_PREFIX] != cidr.prefix_len())
+    {
+        return Err(invalid);
+    }
+    let mtu = word(SegmentOptions::OFFSET_MTU);
+    let internal = flags.contains(SegmentFlags::INTERNAL);
+    let dhcp = flags.contains(SegmentFlags::DHCP);
+    let mut parent = [0u8; 16];
+    parent.copy_from_slice(&bytes[SegmentOptions::OFFSET_PARENT..SegmentOptions::OFFSET_V4]);
+    let at = SegmentOptions::OFFSET_V4_GATEWAY;
+    let gateway_v4 = Ipv4Address::new(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]);
+    let gateway_v4 = Some(gateway_v4).filter(|gateway| !gateway.is_unspecified());
+    let mut octets = [0u8; 16];
+    octets.copy_from_slice(
+        &bytes[SegmentOptions::OFFSET_V6_GATEWAY..SegmentOptions::OFFSET_NAME_LEN],
+    );
+    let gateway_v6 = Some(Ipv6Address::from(octets)).filter(|gateway| !gateway.is_unspecified());
+    if kind != SegmentKind::Loopback {
+        // A LAN segment is on a network that has its own way out; its IPv4
+        // prefix is the network's, or a DHCP lease's, and its routers are
+        // hosts of its prefixes.
+        let host4 =
+            |gateway: Ipv4Address| v4.is_some_and(|cidr| radix_net::subnet::host_v4(cidr, gateway));
+        let host6 =
+            |gateway: Ipv6Address| v6.is_some_and(|cidr| radix_net::subnet::host_v6(cidr, gateway));
+        if internal
+            || parent_len == 0
+            || dhcp == v4.is_some()
+            || gateway_v4.is_some_and(|gateway| !host4(gateway))
+            || gateway_v6.is_some_and(|gateway| !host6(gateway))
+        {
+            return Err(invalid);
+        }
+    }
+    Ok(SegmentAsk {
+        kind,
+        mode,
+        internal,
+        dhcp,
+        mtu,
+        name,
+        name_len,
+        parent,
+        parent_len,
+        v4,
+        v6,
+        gateway_v4,
+        gateway_v6,
+    })
 }
 
 /// The IPv4 prefix `buffer` holds, an address and the length of its prefix:

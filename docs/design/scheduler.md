@@ -554,6 +554,167 @@ kernel objects a program makes with `process.create`
 last reference goes, so "the domain has no threads" means its threads
 have stopped running.
 
+## CPU bandwidth
+
+A domain may have a CPU quota (`set_cpu`, ADR 0940), after Linux's cgroup
+v2 `cpu.max`: a number of nanoseconds of CPU time in each period, for the
+domain and the domains below it together, on every CPU, with up to a
+burst of unused quota carried over. The arithmetic is in
+`kernel/sched/src/bandwidth.rs`, which the host tests run; the domain
+keeps it under a leaf spin lock (`Domain::cpu`).
+
+- **The pool.** The time left in the period. A period is 1 ms to 1 s
+  (100 ms until set), a quota at least 1 ms, a burst at most the quota,
+  and the two together within 2^44 microseconds.
+- **Lazy refill.** No domain has a timer. Whoever takes a grant, or looks
+  at a throttled domain, first after a period has ended refills the pool
+  for every period that has passed at once, `min(pool + periods x quota,
+  quota + burst)`, which is what refilling each period gives. The
+  counters (`periods`, `throttled_periods`, `throttled_ns`, `bursts`,
+  `burst_ns`) are counted as periods end, as Linux's `cpu.stat` shows
+  them.
+- **Grants of 5 ms.** A CPU that switches to a fair thread of a capped
+  domain, or of one below it, takes up to 5 ms (`GRANT_NS`, Linux's
+  `sched_cfs_bandwidth_slice_us`) from the pool of each capped domain of the
+  thread's chain, at most four (`Rq::switch_grant`). A switch to another
+  thread of the same domain keeps them; a switch to another domain, or to
+  idle, gives back what is left. `Rq::charge` takes the time the thread
+  ran from each grant at every switch and tick, and takes another when one
+  runs out. A pool that is empty then throttles the domain.
+- **The grant's own deadline.** `Rq::slice_end` returns the earlier of the
+  slice's end and the end of the smallest grant, so the CPU's deadline
+  timer fires when a grant runs out, even for a thread alone on its CPU: a
+  capped domain is stopped within the timer's precision, not the tick's.
+  A CPU may run past its grant before the timer fires; the pool then goes
+  below zero and the next period repays it.
+- **The hold.** A throttled domain has its `THROTTLED` bit set and the
+  running thread is marked held. Each thread of it waits on its way back
+  to user mode (*The freezer and the hold*), with the period's end as the
+  deadline of its wait; on waking it refills the pool if no one has, and
+  either goes on or waits again. A thread of a throttled domain that a CPU
+  switches to is marked held at once. Nothing is woken under a run queue's
+  lock: a throttle found in `charge` or `switch_grant` sets bits only. A
+  thread that is in the kernel when the pool empties finishes there first,
+  and its time is charged to the pool.
+- **Fair threads only.** As Linux's `cpu.max` caps only SCHED_NORMAL,
+  SCHED_BATCH and SCHED_IDLE tasks, a real-time thread of a capped domain
+  is not held, and its time still counts in `cpu_usage`.
+- **Idle weight.** A domain that is idle (`cpu.idle`) has a share of 3
+  against a default domain's 1024 (`Domain::share_weight`), as a SCHED_IDLE
+  task weighs against a nice-0 one. Its own weight is kept and applies
+  again when idle is cleared, where Linux refuses a weight write meanwhile.
+- **Cost.** One counter of the kernel's says whether any domain has a quota,
+  so a switch between threads of unlimited domains does one load and a
+  branch more, and a switch inside one limited domain keeps its grants
+  with a pointer compare. A switch that finds the grants needed takes the
+  pool's lock for each capped domain of the chain, in the run queue's lock.
+- **Given-back time.** Unused time a CPU gives back serves the domain's
+  threads that still run; it does not wake threads waiting for the period's
+  end. Linux's slack timer hands such time to throttled CPUs after 5 ms; the
+  difference is at most one grant for each CPU in each period.
+
+A domain's CPU time is counted whole: a thread that exits adds its user
+and system time to its domain and to every domain above it, in the same
+hold of the registry's lock that marks it gone, so `cpu_usage` counts a
+thread once and the total never falls.
+
+## The freezer and the hold
+
+A domain can be frozen (`set_frozen`, ADR 0941), as `hull pause` freezes a
+container, after Linux's cgroup v2 `cgroup.freeze`. A frozen domain and a
+throttled one are held the same way, so there is one path and one model.
+
+**The hold.** A `Thread` has one flags byte, `STOP`, `SIGNALLED` and
+`HELD`, read with one load on every return to user mode (`user::on_return`);
+nothing is added to the run queues. A thread whose domain, or one above it,
+is frozen or throttled runs on until it is about to return to user mode and
+then waits there, holding no kernel lock (`user::hold::park`):
+
+1. It leaves at once if it is asked to stop.
+2. If no domain of its chain holds it now, it clears HELD, issues a full
+   barrier, and looks at the domains again; if one holds it now it sets
+   HELD again and waits. The order matters: a freeze marks the domain
+   first and the thread second.
+3. Otherwise it waits on its domain's hold key. While a freeze holds it,
+   the wait has no deadline and ends once no domain of its chain is
+   frozen; while only a throttle holds it, the wait ends once no domain is
+   marked or at the period's end, its deadline. The wait's condition only
+   reads the marks, as `wait_until` requires; the refill of a quota whose
+   period has ended is step 2's look.
+
+`returning_interrupted` checks a stop, then the hold, then signals;
+`deliver` checks the hold at the top of each pass, so a thread continued
+from a job-control stop while frozen waits before it runs a handler. The
+last look with interrupts masked is that all three flag bits are clear. A
+parked thread shows as sleeping, its wait `held`, so linuxd shows `S`.
+Kernel threads never return to user mode and are never held.
+
+**Freezing.** `user::hold::freeze` sets `FROZEN` on the domain, walks the
+registry and sets HELD on every thread within the domain, interrupting the
+threads that run on other CPUs (`sched::interrupt_running`: the interrupt
+without the wake, so a blocked thread stays blocked), then polls every 1 ms
+until every thread is frozen or the caller's limit passes. A thread is
+frozen when it is parked, blocked in a wait, not yet started or exited. A
+thread made in the domain during the freeze is marked by
+`sched::make_thread`, which looks at the domain once the thread is in the
+registry the freeze walks. A wait is never ended by a hold: a thread
+blocked in a call stays blocked, with no EINTR and no restart, and if its
+call ends while frozen it finishes the call and parks on its way out.
+
+**Thawing.** `user::hold::thaw` clears `FROZEN`, then `user::hold::release`
+wakes each parked thread within the domain that no frozen domain holds now.
+A thread held by a frozen domain above stays asleep. A thread a throttle
+still holds is woken all the same, as it parked with no deadline while
+frozen, and waits on with its period's end as one. A `set_cpu` that gives a
+throttled domain time again wakes the same threads.
+
+**The TLA+ model.** `kernel/radix/tla/Hold.tla` models threads in a child
+and a parent domain, one more the child may make, a freezer for each domain
+and, with `Throttles`, quota exhaustion, the period's end, and `set_cpu`
+giving a throttled domain time again. A thread is unborn, registered, in
+user mode, in the kernel, at the boundary, waiting, woken (at the park's
+look), parking (at its wait's condition), parked, rechecking or dead; a
+parked thread waits with a deadline or with none. `FrozenStill` (a freeze
+reported done means no thread under it is in user mode) and `ParkedIsHeld`
+are invariants; `FreezeEnds`, `NoneLeftParked` and `StopEnds` are
+properties. Fairness is weak on every thread step, interrupt delivery and
+the period's end, and strong on `Report`, which the freezer's 1 ms poll
+gives.
+
+| Configuration | Threads | Throttles | Distinct states |
+| --- | --- | --- | --- |
+| `Hold.cfg` (`ob test tla`) | `a` in the child, `c` unborn | no | 34,728 |
+| `HoldThrottle.cfg` (`ob test tla`) | `a` in the child, `b` in the parent | yes | 334,716 |
+| `HoldDeep.cfg` (by hand, when the model changes) | `a` in the child, `b` in the parent, `c` unborn | yes | 48,046,796 |
+
+`HoldDeep.cfg`'s invariants hold in all of its 48,046,796 states; the check
+of its properties over them takes more memory and hours than a run by hand
+has had, and has not been run to its end.
+
+Each rule of the code is needed. Taking one out breaks the model:
+
+| Rule taken out | Broken | Trace |
+| --- | --- | --- |
+| The look at the domains again after clearing HELD | `FrozenStill` | 19 states: a freeze marks between the check and the clear |
+| The check of a new thread once it is in the registry | `FrozenStill` | 12 states: the walk misses a thread being made |
+| The interrupt of a running thread when it is marked | `FreezeEnds` | 5 states: a thread spinning in user mode is never stopped |
+| A thaw that wakes no parked thread a frozen domain above holds (it wakes every one) | `FreezeEnds` | 24 states: a child frozen and thawed in a loop starves the parent's report |
+| A thaw that wakes a thread a throttle still holds (it wakes only those nothing holds) | `ParkedIsHeld` (`HoldThrottle.cfg`) | 12 states: a thread parks while frozen, its parent throttled; the thaw leaves it asleep, and the parent's next period does not end a wait with no deadline |
+
+## CPU sets and memory nodes
+
+A domain may name the CPUs and memory nodes its threads use
+(`set_cpus`, ADR 0942). Each domain's own set narrows the one above it,
+down the chain from the root (`CpuSet::narrow`: its CPUs among its parent's,
+or all of the parent's if it has none of them), and a thread runs on the CPUs
+it asked for (`sched_setaffinity`) among those, or on all of them if it
+asked for none of them (`sched::place`). A change places the domain's
+threads again (`sched::place_within`). A thread of a domain whose nodes are
+not all nodes takes its user pages with `NodePolicy::Within`. The pages it
+already has move later, on the `migrate` thread, a batch of 512 at a time;
+only private anonymous pages move. Nothing places a domain's threads again
+when a CPU goes offline, since none does yet.
+
 ## The out-of-memory policy
 
 When the frame allocator cannot satisfy an allocation of up to 2³ pages
@@ -776,6 +937,7 @@ back.)*
 | Exhaustive `pulling_never_reverses_the_imbalance`, property `pulling_evens_without_reversing` | Step 9 | `ob test unit` |
 | Property `placement_respects_affinity` | A woken thread goes only to a CPU it may use | `ob test unit` |
 | Host tests of `radix-lockdep` | Step 12: cycles, recursion, interrupt safety, sleeping in atomic context | `ob test unit` |
+| TLA+ `Hold.tla` | A freeze reported done means no thread under it runs in user mode; a parked thread is marked held; a freeze ends; a thread nothing holds does not stay parked; a stop ends | `ob test tla` |
 | Boot tests `fpu`, `sched-fair`, `sched-rt`, `sched-pi`, `sched-balance`, `lockdep`, `rcu`, `oom` | Each step on 4 CPUs, under QEMU with KVM in CI | `ob test boot` |
 
 **The TLA+ model.** `kernel/sched/tla/Scheduler.tla` models threads

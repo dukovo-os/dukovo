@@ -3,10 +3,11 @@
 
 //! What the e1000 and igb families have in common: the registers both
 //! keep where the 8254x had them, the PHY behind MDIC, the MAC address
-//! in the first receive address register, and the link in STATUS.
+//! in the first receive address register, the others and how every
+//! family fills them, and the link in STATUS.
 
 use radix_hw::Mmio;
-use radix_nic::{Link, usable_mac, wait_for};
+use radix_nic::{Filtered, Link, Receive, usable_mac, wait_for};
 
 /// The registers both families have, from the start of BAR 0.
 pub mod reg {
@@ -56,6 +57,8 @@ pub mod status {
 /// RCTL's bits.
 pub mod rctl {
     pub const EN: u32 = 1 << 1;
+    /// Takes every unicast frame.
+    pub const UPE: u32 = 1 << 3;
     pub const MPE: u32 = 1 << 4;
     pub const BAM: u32 = 1 << 15;
     /// Strips the frame check sequence. Buffers of 2048 bytes are BSIZE 0.
@@ -186,7 +189,7 @@ pub fn registers_mac(regs: &Mmio) -> Option<[u8; 6]> {
 /// and no multicast filter: it takes every multicast frame.
 pub fn set_address(regs: &Mmio, address: [u8; 6]) {
     let low = u32::from_le_bytes([address[0], address[1], address[2], address[3]]);
-    let high = u32::from(u16::from_le_bytes([address[4], address[5]])) | (1 << 31);
+    let high = u32::from(u16::from_le_bytes([address[4], address[5]])) | RAH_AV;
     regs.write32(reg::RAL0, low);
     regs.write32(reg::RAH0, high);
     for entry in 1..16 {
@@ -196,6 +199,68 @@ pub fn set_address(regs: &Mmio, address: [u8; 6]) {
     for word in 0..128 {
         regs.write32(reg::MTA + 4 * word, 0);
     }
+}
+
+/// RAH's bit that says its entry holds an address.
+const RAH_AV: u32 = 1 << 31;
+
+/// Where a family keeps its receive address entries, the card's own in
+/// entry 0, and how it takes every unicast frame: what [`set_receive`]
+/// fills (ADR 0944).
+pub struct Filters {
+    /// How many entries it has, its own among them, as Intel's shared
+    /// code counts them (`rar_entry_count`).
+    pub entries: usize,
+    /// The register of the low half of entry `n`; the high half is the
+    /// next.
+    pub ral: fn(usize) -> usize,
+    /// The register of entry `n`'s pools, on a family that sorts frames
+    /// into them (ixgbe's MPSAR): pool 0, the one there is, takes it.
+    pub pool: Option<fn(usize) -> usize>,
+    /// The register and bit that take every unicast frame.
+    pub promiscuous: (usize, u32),
+}
+
+/// The register of entry `n`'s low half on the e1000 and igb families:
+/// the first 16 from RAL0, the rest from 0x54e0, as the igb family has
+/// more.
+pub fn ral(n: usize) -> usize {
+    if n < 16 { reg::RAL0 + 8 * n } else { 0x54e0 + 8 * (n - 16) }
+}
+
+/// Has the card take the frames of `receive` besides its own address's:
+/// the addresses of `Extra` in entries 1 and on, each with Address Valid,
+/// and every other entry off; past its entries, or for `All`, every
+/// unicast frame (Promiscuous for those it could not hold).
+pub fn set_receive(regs: &Mmio, filters: &Filters, receive: Receive<'_>) -> Filtered {
+    let room = filters.entries.saturating_sub(1);
+    let (extra, every, filtered): (&[[u8; 6]], bool, Filtered) = match receive {
+        Receive::Own => (&[], false, Filtered::Exact),
+        Receive::Extra(macs) if macs.len() <= room => (macs, false, Filtered::Exact),
+        Receive::Extra(_) => (&[], true, Filtered::Promiscuous),
+        Receive::All => (&[], true, Filtered::Exact),
+    };
+    for entry in 1..filters.entries {
+        let ral = (filters.ral)(entry);
+        // Off first, so that the card never matches half an address.
+        regs.write32(ral + 4, 0);
+        if let Some(pool) = filters.pool {
+            regs.write32(pool(entry), 0);
+        }
+        let Some(mac) = extra.get(entry - 1) else {
+            regs.write32(ral, 0);
+            continue;
+        };
+        regs.write32(ral, u32::from_le_bytes([mac[0], mac[1], mac[2], mac[3]]));
+        if let Some(pool) = filters.pool {
+            regs.write32(pool(entry), 1);
+        }
+        regs.write32(ral + 4, u32::from(u16::from_le_bytes([mac[4], mac[5]])) | RAH_AV);
+    }
+    let (register, bit) = filters.promiscuous;
+    let (set, clear) = if every { (bit, 0) } else { (0, bit) };
+    update(regs, register, set, clear);
+    filtered
 }
 
 /// The link, as STATUS says: up, its speed and duplex.

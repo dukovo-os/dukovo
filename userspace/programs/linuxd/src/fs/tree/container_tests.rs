@@ -83,7 +83,7 @@ fn cgroup(tree: &Tree<Fake>, name: &str) -> String {
 
 #[test]
 fn proc_lists_the_containers_processes_by_their_numbers_there() {
-    let children = tree().children(Node::Fixed(Fixed::Proc)).unwrap();
+    let children = tree().children(Node::Fixed(Fixed::Proc), 0).unwrap();
     let listed: Vec<&str> =
         names(&children).into_iter().filter(|name| decimal(name).is_some()).collect();
     assert_eq!(listed, ["1", "2"]);
@@ -157,7 +157,7 @@ fn the_directories_of_a_process_show_its_owner_inside() {
 #[test]
 fn the_threads_are_listed_by_their_numbers_in_the_space() {
     let tree = tree();
-    let tasks = tree.children(process(1, Entry::Task)).unwrap();
+    let tasks = tree.children(process(1, Entry::Task), 0).unwrap();
     assert_eq!(names(&tasks), ["1", "3"]);
     assert_eq!(tree.attr(Node::thread(1, 80003, Entry::Dir).unwrap(), 80001), Err(libc::ENOENT));
 }
@@ -195,8 +195,8 @@ fn the_map_files_are_a_containers_alone() {
     let plain = Tree::new(machine(), Arc::new(Netlinks::new(Box::new(NoFiles))), None, (1000, 100));
     let dir = Node::process(80001, Entry::Dir).unwrap();
     assert_eq!(plain.lookup(dir, "uid_map", 1), Err(libc::ENOENT));
-    assert!(!names(&plain.children(dir).unwrap()).contains(&"uid_map"));
-    let listed = tree().children(process(1, Entry::Dir)).unwrap();
+    assert!(!names(&plain.children(dir, 0).unwrap()).contains(&"uid_map"));
+    let listed = tree().children(process(1, Entry::Dir), 0).unwrap();
     for name in ["uid_map", "gid_map", "setgroups"] {
         assert!(names(&listed).contains(&name), "{name}");
     }
@@ -222,7 +222,8 @@ fn a_domain_without_limits_shows_max() {
     assert_eq!(cgroup(&tree, "pids.max"), "max\n");
     assert_eq!(cgroup(&tree, "cpu.weight"), "100\n");
     assert_eq!(cgroup(&tree, "io.weight"), "default 100\n");
-    assert_eq!(cgroup(&tree, "cgroup.controllers"), "cpu io memory pids\n");
+    assert_eq!(cgroup(&tree, "cgroup.controllers"), "cpuset cpu io memory pids\n");
+    assert_eq!(cgroup(&tree, "cpu.max"), "max 100000\n");
 }
 
 #[test]
@@ -267,19 +268,60 @@ fn the_cgroup_lists_the_containers_processes_and_threads_by_their_numbers() {
     assert_eq!(cgroup(&tree, "cgroup.procs"), "1\n2\n");
     assert_eq!(cgroup(&tree, "cgroup.threads"), "1\n2\n3\n");
     assert_eq!(cgroup(&tree, "cgroup.events"), "populated 1\nfrozen 0\n");
+}
+
+#[test]
+fn the_cpu_time_is_the_domains_and_not_the_sum_over_its_live_processes() {
+    // The processes' own times add to 3000.5 ms; the domain also counts
+    // the threads that have ended.
+    let mut counted = space();
+    counted.figures = Figures { user_ns: 5_000_000_000, system_ns: 2_000_000, ..counted.figures };
+    let tree = tree_of(counted);
     assert_eq!(
         cgroup(&tree, "cpu.stat"),
-        "usage_usec 3001000\nuser_usec 3000000\nsystem_usec 1000\n"
+        "usage_usec 5002000\nuser_usec 5000000\nsystem_usec 2000\n"
     );
 }
 
 #[test]
-fn the_cgroup_has_no_cpu_quota_and_no_cpu_sets() {
+fn a_domains_quota_freeze_and_cpu_sets_are_shown() {
+    let mut capped = space();
+    capped.figures = Figures {
+        cpu_quota_ns: 150_000_000,
+        cpu_period_ns: 100_000_000,
+        cpu_burst_ns: 10_000_000,
+        idle: true,
+        periods: 7,
+        throttled_periods: 3,
+        throttled_ns: 12_000_000,
+        freeze_asked: true,
+        frozen: true,
+        cpus: [0b1010, 0, 0, 0],
+        effective_cpus: [0b1010, 0, 0, 0],
+        nodes: 0b10,
+        effective_nodes: 0b10,
+        ..capped.figures
+    };
+    let tree = tree_of(capped);
+    assert_eq!(cgroup(&tree, "cpu.max"), "150000 100000\n");
+    assert_eq!(cgroup(&tree, "cpu.max.burst"), "10000\n");
+    assert_eq!(cgroup(&tree, "cpu.idle"), "1\n");
+    assert!(cgroup(&tree, "cpu.stat").ends_with(
+        "nr_periods 7\nnr_throttled 3\nthrottled_usec 12000\nnr_bursts 0\nburst_usec 0\n"
+    ));
+    assert_eq!(cgroup(&tree, "cgroup.freeze"), "1\n");
+    assert_eq!(cgroup(&tree, "cgroup.events"), "populated 1\nfrozen 1\n");
+    assert_eq!(cgroup(&tree, "cpuset.cpus"), "1,3\n");
+    assert_eq!(cgroup(&tree, "cpuset.cpus.effective"), "1,3\n");
+    assert_eq!(cgroup(&tree, "cpuset.mems"), "1\n");
+    assert_eq!(cgroup(&tree, "cpuset.mems.effective"), "1\n");
+}
+
+#[test]
+fn the_cgroup_lists_the_cpu_quota_the_freezer_and_the_cpu_sets() {
     let tree = tree();
     let cgroup_dir = Node::Fixed(Fixed::SysFsCgroup);
-    assert_eq!(tree.lookup(cgroup_dir, "cpu.max", 80001), Err(libc::ENOENT));
-    assert_eq!(tree.lookup(cgroup_dir, "cpuset.cpus", 80001), Err(libc::ENOENT));
-    let listed = tree.children(cgroup_dir).unwrap();
+    let listed = tree.children(cgroup_dir, 0).unwrap();
     let listed = names(&listed);
     for name in [
         "cgroup.controllers",
@@ -295,21 +337,37 @@ fn the_cgroup_has_no_cpu_quota_and_no_cpu_sets() {
         "memory.events",
         "pids.current",
         "pids.max",
+        "cgroup.freeze",
         "cpu.weight",
+        "cpu.max",
+        "cpu.max.burst",
+        "cpu.idle",
         "cpu.stat",
+        "cpuset.cpus",
+        "cpuset.cpus.effective",
+        "cpuset.mems",
+        "cpuset.mems.effective",
         "io.weight",
         "io.max",
         "io.stat",
     ] {
         assert!(listed.contains(&name), "{name} in {listed:?}");
     }
-    assert!(!listed.contains(&"cpu.max"));
+}
+
+#[test]
+fn the_cgroup_files_of_a_container_are_not_on_a_machine() {
+    let plain = Tree::new(machine(), Arc::new(Netlinks::new(Box::new(NoFiles))), None, (1000, 100));
+    let cgroup_dir = Node::Fixed(Fixed::SysFsCgroup);
+    for name in ["cpuset.cpus", "cgroup.freeze", "cpu.idle", "cpu.max.burst"] {
+        assert_eq!(plain.lookup(cgroup_dir, name, 80001), Err(libc::ENOENT), "{name}");
+    }
 }
 
 #[test]
 fn a_machines_cgroup_is_as_it_was() {
     let plain = Tree::new(machine(), Arc::new(Netlinks::new(Box::new(NoFiles))), None, (1000, 100));
-    let listed = plain.children(Node::Fixed(Fixed::SysFsCgroup)).unwrap();
+    let listed = plain.children(Node::Fixed(Fixed::SysFsCgroup), 0).unwrap();
     assert_eq!(
         names(&listed),
         ["cgroup.controllers", "cpu.max", "memory.max", "pids.max", "memory.current"]
@@ -329,7 +387,7 @@ fn the_socket_files_are_owned_by_linuxd_itself() {
 fn everything(tree: &Tree<Fake>) -> Vec<String> {
     let mut texts = Vec::new();
     let proc = Node::Fixed(Fixed::Proc);
-    for child in tree.children(proc).unwrap() {
+    for child in tree.children(proc, 0).unwrap() {
         texts.push(child.name.clone());
         let Some(pid) = decimal(&child.name) else { continue };
         for entry in [Entry::Status, Entry::Stat, Entry::Statm, Entry::Comm, Entry::Cmdline] {
@@ -337,7 +395,7 @@ fn everything(tree: &Tree<Fake>) -> Vec<String> {
                 texts.push(String::from_utf8_lossy(&bytes).into_owned());
             }
         }
-        for task in tree.children(process(pid, Entry::Task)).unwrap() {
+        for task in tree.children(process(pid, Entry::Task), 0).unwrap() {
             texts.push(task.name.clone());
             let tid = decimal(&task.name).unwrap();
             for entry in [Entry::Status, Entry::Stat] {

@@ -37,7 +37,8 @@
 //! the same on every machine, unlike the timings. With `--gate` it fails
 //! if an operation on one CPU takes more than its [`BUDGETS`].
 //!
-//! The container rows, `ct_start`, `ct_exec`, `ct_tcp_segment`,
+//! The container rows, `ct_start`, `ct_exec`, `ct_freeze`,
+//! `sched_switch_limited`, `ct_tcp_segment`,
 //! `ct_tcp_carried`, `ct_podman_run` and `ct_nginx`, compare Dukovo with the
 //! runner's own Linux, since the virtual machine's initramfs has no container
 //! runtime: [`bench_containers`] measures the runner's side, and Dukovo's is
@@ -189,7 +190,7 @@ pub const BUDGETS: &[(&str, u64)] = &[
     ("ring_roundtrip_same_cpu", 9_400),        // 8,489
     ("posix_fork_wait", 180_000),              // 156,936, page walks calling directly (ADR 1010)
     ("posix_fork_exec_wait", 500_000),         // 449,015, page walks calling directly (ADR 1010)
-    ("posix_pipe_mib", 2_500_000),             // 2,188,725
+    ("posix_pipe_mib", 2_500_000),             // 2,193,280, both copies by `rep movsb`
     ("posix_signal", 6_400),                   // 5,738, with the thunks (ADR 0793)
     ("posix_poll", 1_300),                     // 1,092
     ("posix_events_idle", 4_900),              // 4,382, one ready pipe among 1,000 watched
@@ -199,7 +200,7 @@ pub const BUDGETS: &[(&str, u64)] = &[
     ("posix_tcp_connect", 71_000),             // 64,734, beside 11 idle sockets (ADR 0550)
     ("posix_tcp_roundtrip_same_cpu", 13_000),  // 10,930, with the thunks (ADR 0793)
     ("posix_udp_roundtrip_same_cpu", 15_000),  // 13,189, straight across (ADR 0553)
-    ("posix_tcp_mib", 1_700_000),              // 1,515,375
+    ("posix_tcp_mib", 2_500_000),              // 2,227,604, both copies by `rep movsb`
 ];
 
 /// One measurement: a `BENCH name=... ns=... iterations=...` line.
@@ -648,6 +649,16 @@ const ROWS: &[Row] = &[
         crate::bench_containers::NGINX_ROW,
         "Container: one request for nginx's page, on one of 8 keep-alive connections, through a published port",
         "nginx in a container under Podman with crun on the runner's Linux, the same image, settings and client",
+    ),
+    container(
+        crate::bench_containers::FREEZE_ROW,
+        "Container: `hull pause` and then `hull resume` of a container of 64 busy processes",
+        "`runc pause` and `runc resume` on the same image, where the runner has cgroup v2",
+    ),
+    container(
+        crate::bench_containers::SWITCH_LIMITED_ROW,
+        "A byte through two pipes between two CPUs, in a container whose CPU quota is four CPUs (`pingpong pipes`); the target is within 5 percent of `pipe_roundtrip_cross_cpu`",
+        "the same program on the runner's Linux with no quota",
     ),
 ];
 
@@ -2694,7 +2705,9 @@ mod tests {
                 "ct_tcp_segment",
                 "ct_tcp_carried",
                 "ct_podman_run",
-                "ct_nginx"
+                "ct_nginx",
+                "ct_freeze",
+                "sched_switch_limited"
             ]
         );
         // Not gated until CI's numbers say which ratio each is held to.
@@ -2780,6 +2793,7 @@ mod tests {
                     Some("posix") => Boot::Posix,
                     Some("lx") => Boot::LinuxProgram,
                     Some("ct") => Boot::Containers,
+                    Some("sched") if row.radix == "sched_switch_limited" => Boot::Containers,
                     _ => Boot::Selftest,
                 };
                 (row.radix.to_string(), boot)

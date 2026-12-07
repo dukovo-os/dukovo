@@ -15,13 +15,18 @@ for FreeBSD are copied to _radix.go with the changes Radix needs:
 - statistics come from hull events --stats ID, whose JSON is runc's;
   libpod/runtimestats reads it, in a package that builds on every system
   so that its test runs where Podman is built;
-- podman top and pod top run ps in the container;
+- podman top and pod top list the container's processes from hull ps
+  --format figures, which libpod/runtimetop formats as psgo does, with
+  the names of users and groups from the container's /etc/passwd and
+  /etc/group; in podman top, groups and hgroups, which the figures do
+  not hold, and anything that is not a psgo descriptor run the image's ps;
 - the container's monitor keeps its health check timer, which systemd
   keeps on Linux (healthcheck_radix.go): Podman names the command that
   runs one check on the monitor's command line, and sets, starts and
   stops the timer with lines on the ctl fifo;
 - a container's oom_score_adj is its own, as Hull keeps it, and is not
   clamped to a value Podman reads from /proc/self, which Radix has not;
+- a container's online CPUs are those of its CPU set (stats_radix.go);
 - the host's memory, uptime and processors come from /processes (info);
 - the disk usage of the graph root is read with statvfs;
 - the files named for FreeBSD alone take radix beside it, and the
@@ -171,7 +176,7 @@ new file mode 100644
 index 0000000..7fdd4c9
 --- /dev/null
 +++ b/libpod/container_inspect_radix.go
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,104 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -184,6 +189,58 @@ index 0000000..7fdd4c9
 +)
 +
 +func (c *Container) platformInspectContainerHostConfig(ctrSpec *spec.Spec, hostConfig *define.InspectContainerHostConfig) error {
++	// Resource limits, which Hull takes from the spec's Linux section as
++	// runc does, so they are shown as on Linux (container_inspect_linux.go).
++	// A device's read and write rates are left out: they name the disk by
++	// its Linux major and minor numbers, which Dukovo's disks have none of.
++	if ctrSpec.Linux != nil && ctrSpec.Linux.Resources != nil {
++		resources := ctrSpec.Linux.Resources
++		if resources.CPU != nil {
++			if resources.CPU.Shares != nil {
++				hostConfig.CpuShares = *resources.CPU.Shares
++			}
++			if resources.CPU.Period != nil {
++				hostConfig.CpuPeriod = *resources.CPU.Period
++			}
++			if resources.CPU.Quota != nil {
++				hostConfig.CpuQuota = *resources.CPU.Quota
++			}
++			if resources.CPU.RealtimePeriod != nil {
++				hostConfig.CpuRealtimePeriod = *resources.CPU.RealtimePeriod
++			}
++			if resources.CPU.RealtimeRuntime != nil {
++				hostConfig.CpuRealtimeRuntime = *resources.CPU.RealtimeRuntime
++			}
++			hostConfig.CpusetCpus = resources.CPU.Cpus
++			hostConfig.CpusetMems = resources.CPU.Mems
++		}
++		if resources.Memory != nil {
++			if resources.Memory.Limit != nil {
++				hostConfig.Memory = *resources.Memory.Limit
++			}
++			if resources.Memory.Reservation != nil {
++				hostConfig.MemoryReservation = *resources.Memory.Reservation
++			}
++			if resources.Memory.Swap != nil {
++				hostConfig.MemorySwap = *resources.Memory.Swap
++			}
++			if resources.Memory.Swappiness != nil {
++				swappiness := int64(*resources.Memory.Swappiness)
++				hostConfig.MemorySwappiness = &swappiness
++			}
++			if resources.Memory.DisableOOMKiller != nil {
++				hostConfig.OomKillDisable = *resources.Memory.DisableOOMKiller
++			}
++		}
++		if resources.Pids != nil && resources.Pids.Limit != nil {
++			hostConfig.PidsLimit = *resources.Pids.Limit
++		}
++		hostConfig.CgroupConf = resources.Unified
++		if resources.BlockIO != nil && resources.BlockIO.Weight != nil {
++			hostConfig.BlkioWeight = *resources.BlockIO.Weight
++		}
++	}
++
 +	// PID namespace mode: each container has its own process numbers
 +	// (ADR 0631), so the mode is Linux's.
 +	pidMode := ""
@@ -884,10 +941,10 @@ index 0000000..d0438bb
 +}
 diff --git a/libpod/container_top_radix.go b/libpod/container_top_radix.go
 new file mode 100644
-index 0000000..baed0ba
+index 0000000..fbce27c
 --- /dev/null
 +++ b/libpod/container_top_radix.go
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,255 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -898,27 +955,18 @@ index 0000000..baed0ba
 +	"errors"
 +	"fmt"
 +	"os"
++	"os/exec"
++	"strconv"
 +	"strings"
 +
++	securejoin "github.com/cyphar/filepath-securejoin"
 +	"github.com/google/shlex"
++	"github.com/moby/sys/user"
 +	"github.com/sirupsen/logrus"
 +	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/libpod/runtimetop"
 +	"go.podman.io/podman/v6/pkg/util"
 +)
-+
-+var isDescriptor = map[string]bool{}
-+
-+func init() {
-+	allDescriptors, err := util.GetContainerPidInformationDescriptors()
-+	if err != nil {
-+		// Should never happen
-+		logrus.Debugf("failed call to util.GetContainerPidInformationDescriptors()")
-+		return
-+	}
-+	for _, d := range allDescriptors {
-+		isDescriptor[d] = true
-+	}
-+}
 +
 +// Top gathers statistics about the running processes in a container. It returns a
 +// []string for output
@@ -931,28 +979,16 @@ index 0000000..baed0ba
 +		return nil, errors.New("top can only be used on running containers")
 +	}
 +
-+	// Default to 'ps -ef' compatible descriptors, less pcpu: the image's
-+	// own ps prints them here, and BusyBox's, which Alpine has, takes
-+	// every other one of them but refuses pcpu.
-+	if len(strings.Join(descriptors, "")) == 0 {
-+		descriptors = []string{"user", "pid", "ppid", "etime", "tty", "time", "args"}
++	// Also support comma-separated input. No descriptor at all is psgo's
++	// default ones (runtimetop.Table).
++	psgoDescriptors := splitDescriptors(descriptors)
++	if allKnownDescriptors(psgoDescriptors) {
++		return c.processTable(psgoDescriptors)
 +	}
 +
-+	// If everything in descriptors is a supported AIX format
-+	// descriptor, we use 'ps -ao <descriptors>', otherwise we pass
-+	// everything straight through to ps.
-+	supportedDescriptors := true
-+	for _, d := range descriptors {
-+		if _, ok := isDescriptor[d]; !ok {
-+			supportedDescriptors = false
-+			break
-+		}
-+	}
-+	if supportedDescriptors {
-+		descriptors = []string{"-o", strings.Join(descriptors, ",")}
-+	}
-+
-+	// Note that the descriptors to ps(1) must be shlexed (see #12452).
++	// Anything that is not one of psgo's descriptors goes to the image's
++	// own ps, as it does on Linux. Note that the descriptors to ps(1) must
++	// be shlexed (see #12452).
 +	psDescriptors := []string{}
 +	for _, d := range descriptors {
 +		shSplit, err := shlex.Split(d)
@@ -972,6 +1008,152 @@ index 0000000..baed0ba
 +	}
 +
 +	return output, nil
++}
++
++// splitDescriptors splits comma-separated descriptors into one list.
++func splitDescriptors(descriptors []string) []string {
++	split := []string{}
++	for _, d := range descriptors {
++		for s := range strings.SplitSeq(d, ",") {
++			if s != "" {
++				split = append(split, s)
++			}
++		}
++	}
++	return split
++}
++
++func allKnownDescriptors(descriptors []string) bool {
++	for _, d := range descriptors {
++		if !runtimetop.Known(d) {
++			return false
++		}
++	}
++	return true
++}
++
++// processTable is psgo's table for the container: Hull's figures for each
++// of its processes, with the names of users and groups from the
++// container's /etc/passwd and /etc/group.
++func (c *Container) processTable(descriptors []string) ([]string, error) {
++	runtimeConmon, ok := c.ociRuntime.(*ConmonOCIRuntime)
++	if !ok {
++		return nil, fmt.Errorf("the OCI runtime of container %s lists no processes", c.ID())
++	}
++	processes, err := runtimeConmon.runtimeProcesses(c.ID())
++	if err != nil {
++		return nil, err
++	}
++	context, err := c.topContext()
++	if err != nil {
++		return nil, err
++	}
++	return runtimetop.Table(processes, descriptors, context)
++}
++
++// runtimeProcesses asks the OCI runtime for the processes of a running
++// container.
++func (r *ConmonOCIRuntime) runtimeProcesses(id string) ([]runtimetop.Process, error) {
++	runtimeDir, err := util.GetRootlessRuntimeDir()
++	if err != nil {
++		return nil, err
++	}
++	cmd := exec.Command(r.path, append(r.runtimeFlags, "ps", "--format", "figures", id)...)
++	cmd.Env = []string{fmt.Sprintf("XDG_RUNTIME_DIR=%s", runtimeDir)}
++	if path, ok := os.LookupEnv("PATH"); ok {
++		cmd.Env = append(cmd.Env, fmt.Sprintf("PATH=%s", path))
++	}
++	var stdout, stderr bytes.Buffer
++	cmd.Stdout = &stdout
++	cmd.Stderr = &stderr
++	if err := cmd.Run(); err != nil {
++		return nil, fmt.Errorf("reading the processes of container %s from %s: %w: %s", id, r.name, err, strings.TrimSpace(stderr.String()))
++	}
++	return runtimetop.Parse(id, stdout.Bytes())
++}
++
++// topContext is the kernel's clock and the names of the users and groups
++// for the container's processes.
++func (c *Container) topContext() (*runtimetop.Context, error) {
++	nowNS, err := readKernelNumber("/processes/uptime", "uptime_ns")
++	if err != nil {
++		return nil, err
++	}
++	bootNS, err := readKernelNumber("/processes/stat", "boot_time_ns")
++	if err != nil {
++		return nil, err
++	}
++	overrides := c.getUserOverrides()
++	passwd, group := overrides.ContainerEtcPasswdPath, overrides.ContainerEtcGroupPath
++	if bound, ok := c.state.BindMounts["/etc/group"]; ok {
++		group = bound
++	}
++	if passwd == "" {
++		if passwd, err = securejoin.SecureJoin(c.state.Mountpoint, "/etc/passwd"); err != nil {
++			return nil, err
++		}
++	}
++	if group == "" {
++		if group, err = securejoin.SecureJoin(c.state.Mountpoint, "/etc/group"); err != nil {
++			return nil, err
++		}
++	}
++	return &runtimetop.Context{
++		NowNS:      nowNS,
++		BootNS:     bootNS,
++		Users:      userNames(passwd),
++		Groups:     groupNames(group),
++		HostUsers:  userNames("/etc/passwd"),
++		HostGroups: groupNames("/etc/group"),
++	}, nil
++}
++
++// readKernelNumber reads the value of key in one of the kernel's files of
++// lines `key: value`.
++func readKernelNumber(file, key string) (uint64, error) {
++	data, err := os.ReadFile(file)
++	if err != nil {
++		return 0, err
++	}
++	for line := range strings.SplitSeq(string(data), "\n") {
++		name, value, ok := strings.Cut(line, ":")
++		if ok && strings.TrimSpace(name) == key {
++			return strconv.ParseUint(strings.TrimSpace(value), 10, 64)
++		}
++	}
++	return 0, fmt.Errorf("%s has no %s", file, key)
++}
++
++// userNames maps the numbers of a passwd file's users to their names, the
++// first entry of a number winning, as a lookup does. A file that cannot be
++// read leaves the numbers as they are, as psgo does.
++func userNames(path string) map[uint32]string {
++	names := map[uint32]string{}
++	users, err := user.ParsePasswdFile(path)
++	if err != nil {
++		logrus.Debugf("Reading %s for the names in top: %v", path, err)
++	}
++	for _, u := range users {
++		if _, seen := names[uint32(u.Uid)]; !seen {
++			names[uint32(u.Uid)] = u.Name
++		}
++	}
++	return names
++}
++
++// groupNames is userNames for a group file.
++func groupNames(path string) map[uint32]string {
++	names := map[uint32]string{}
++	groups, err := user.ParseGroupFile(path)
++	if err != nil {
++		logrus.Debugf("Reading %s for the names in top: %v", path, err)
++	}
++	for _, g := range groups {
++		if _, seen := names[uint32(g.Gid)]; !seen {
++			names[uint32(g.Gid)] = g.Name
++		}
++	}
++	return names
 +}
 +
 +// execPSinContainer runs ps(1) of the container's image in the container,
@@ -1534,7 +1716,7 @@ new file mode 100644
 index 0000000..afb60d1
 --- /dev/null
 +++ b/libpod/networking_radix.go
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,103 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -1630,8 +1812,13 @@ index 0000000..afb60d1
 +	return types.StatusBlock{}, nil
 +}
 +
++// reloadRootlessRLKPortMapping has nothing to reload: no rootlessport
++// process forwards a person's published ports to an address on one of the
++// container's networks. The ports are its network space's, which
++// hull-network publishes once for all of the container's networks, so a
++// network connected or disconnected leaves them as they are.
 +func (c *Container) reloadRootlessRLKPortMapping() error {
-+	return errors.New("unsupported (*Container).reloadRootlessRLKPortMapping")
++	return nil
 +}
 diff --git a/libpod/oci.go b/libpod/oci.go
 index 39ec9d8..1a2e318 100644
@@ -1893,10 +2080,10 @@ index 78660c0..d99fa60 100644
  
 diff --git a/libpod/pod_top_radix.go b/libpod/pod_top_radix.go
 new file mode 100644
-index 0000000..5dca32f
+index 0000000..061258c
 --- /dev/null
 +++ b/libpod/pod_top_radix.go
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,72 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -1906,6 +2093,7 @@ index 0000000..5dca32f
 +	"strings"
 +
 +	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/libpod/runtimetop"
 +)
 +
 +// GetPodPidInformation returns process-related data of all processes in
@@ -1917,11 +2105,6 @@ index 0000000..5dca32f
 +//
 +// For more details, please refer to github.com/containers/psgo.
 +func (p *Pod) GetPodPidInformation(descriptors []string) ([]string, error) {
-+	// Default to 'ps -ef' compatible descriptors
-+	if len(strings.Join(descriptors, "")) == 0 {
-+		descriptors = []string{"user", "pid", "ppid", "pcpu", "etime", "tty", "time", "args"}
-+	}
-+
 +	running := make([]*Container, 0)
 +	ctrsInPod, err := p.AllContainers()
 +	if err != nil {
@@ -1940,7 +2123,8 @@ index 0000000..5dca32f
 +		}
 +	}
 +
-+	// Also support comma-separated input.
++	// Also support comma-separated input. No descriptor at all is psgo's
++	// default ones (runtimetop.Table).
 +	psDescriptors := []string{}
 +	for _, d := range descriptors {
 +		for s := range strings.SplitSeq(d, ",") {
@@ -1952,19 +2136,17 @@ index 0000000..5dca32f
 +
 +	// For consistency with pod_top_linux.go, only allow descriptor names
 +	for _, d := range psDescriptors {
-+		if _, ok := isDescriptor[d]; !ok {
++		if !runtimetop.Known(d) {
 +			return nil, fmt.Errorf("unknown descriptor: %s", d)
 +		}
 +	}
 +
-+	args := []string{"-o", strings.Join(psDescriptors, ",")}
-+
-+	// Each container's ps(1) prints a header line; only the first is kept.
++	// Each container's table starts with a header line; only the first is kept.
 +	var output []string
 +	for _, c := range running {
-+		lines, err := c.execPSinContainer(args)
++		lines, err := c.processTable(psDescriptors)
 +		if err != nil {
-+			return nil, fmt.Errorf("executing ps(1) in container %s: %w", c.ID(), err)
++			return nil, fmt.Errorf("listing the processes of container %s: %w", c.ID(), err)
 +		}
 +		if len(output) > 0 && len(lines) > 0 {
 +			lines = lines[1:]
@@ -2244,7 +2426,7 @@ index 7806a31..c3290bd 100644
  
 diff --git a/libpod/runtimestats/runtimestats.go b/libpod/runtimestats/runtimestats.go
 new file mode 100644
-index 0000000..e1d4685
+index 0000000..d71d09c
 --- /dev/null
 +++ b/libpod/runtimestats/runtimestats.go
 @@ -0,0 +1,93 @@
@@ -2311,9 +2493,9 @@ index 0000000..e1d4685
 +	} `json:"ioServiceBytesRecursive"`
 +}
 +
-+// NetworkInterface holds the counters of a network interface. The keys are
-+// Hull's own, which `hull events --stats` does not print yet: a network space
-+// keeps no counters, so Podman shows 0 for the network.
++// NetworkInterface holds the counters of a network interface, in the keys of
++// runc's network_interfaces, one entry for each place of the container's
++// network space. A container on no network has none, and Podman shows 0.
 +type NetworkInterface struct {
 +	Name      string `json:"name"`
 +	RxBytes   uint64 `json:"rx_bytes"`
@@ -2343,10 +2525,10 @@ index 0000000..e1d4685
 +}
 diff --git a/libpod/runtimestats/runtimestats_test.go b/libpod/runtimestats/runtimestats_test.go
 new file mode 100644
-index 0000000..8d487f2
+index 0000000..2ba2d30
 --- /dev/null
 +++ b/libpod/runtimestats/runtimestats_test.go
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,63 @@
 +package runtimestats
 +
 +import "testing"
@@ -2356,9 +2538,10 @@ index 0000000..8d487f2
 +// text, so a field renamed on one side fails a test on the other.
 +const statsFixture = `{"type":"stats","id":"web","data":{"cpu":{"usage":{"total":3001500000,"user":3000000000,"kernel":1500000}},"memory":{"usage":{"usage":1228800,"max":2097152,"limit":134217728},"raw":{}},"pids":{"current":5,"limit":64},"blkio":{"ioServiceBytesRecursive":[{"op":"read","value":4096},{"op":"write","value":8192}]}}}`
 +
-+// networkFixture is a line with the network counters in the keys Hull will use
-+// when it prints them; Hull's line has none yet.
-+const networkFixture = `{"type":"stats","id":"web","data":{"network_interfaces":[{"name":"eth0","rx_bytes":111,"tx_bytes":222}]}}`
++// networkFixture is the line `hull events --stats web` prints for a container
++// on two networks. The test of each_interface_has_runcs_counters in
++// userspace/programs/systools/src/hull/stats.rs expects these interfaces.
++const networkFixture = `{"type":"stats","id":"web","data":{"network_interfaces":[{"name":"eth0","rx_bytes":1000,"rx_packets":10,"rx_errors":1,"rx_dropped":2,"tx_bytes":2000,"tx_packets":20,"tx_errors":3,"tx_dropped":4},{"name":"eth1","rx_bytes":0,"rx_packets":0,"rx_errors":0,"rx_dropped":0,"tx_bytes":0,"tx_packets":0,"tx_errors":0,"tx_dropped":0}]}}`
 +
 +func TestParse(t *testing.T) {
 +	s, err := Parse("web", []byte(statsFixture+"\n"))
@@ -2388,8 +2571,12 @@ index 0000000..8d487f2
 +	if err != nil {
 +		t.Fatal(err)
 +	}
++	want := []NetworkInterface{
++		{Name: "eth0", RxBytes: 1000, RxPackets: 10, RxErrors: 1, RxDropped: 2, TxBytes: 2000, TxPackets: 20, TxErrors: 3, TxDropped: 4},
++		{Name: "eth1"},
++	}
 +	n := s.NetworkInterfaces
-+	if len(n) != 1 || n[0].Name != "eth0" || n[0].RxBytes != 111 || n[0].TxBytes != 222 {
++	if len(n) != len(want) || n[0] != want[0] || n[1] != want[1] {
 +		t.Errorf("network: %+v", n)
 +	}
 +}
@@ -2403,6 +2590,503 @@ index 0000000..8d487f2
 +	}
 +	if _, err := Parse("web", []byte("not json")); err == nil {
 +		t.Error("bad JSON was accepted")
++	}
++}
+diff --git a/libpod/runtimetop/runtimetop.go b/libpod/runtimetop/runtimetop.go
+new file mode 100644
+index 0000000..1d02d36
+--- /dev/null
++++ b/libpod/runtimetop/runtimetop.go
+@@ -0,0 +1,345 @@
++// Package runtimetop reads the lines that an OCI runtime prints for the
++// processes of a running container with `ps --format figures ID` (hull(1)),
++// and formats them as psgo does for `podman top`. It builds on every
++// system, so that its test runs on the machine that builds Podman for
++// Radix.
++package runtimetop
++
++import (
++	"errors"
++	"fmt"
++	"math/bits"
++	"sort"
++	"strconv"
++	"strings"
++	"time"
++)
++
++// fieldCount is the number of tab-separated fields in a line of figures:
++// Hull's Record::figures documents them in order.
++const fieldCount = 25
++
++// fullCapabilities is the set that psgo prints as "full": every
++// capability up to CAP_CHECKPOINT_RESTORE.
++const fullCapabilities = 0x1FFFFFFFFFF
++
++// ErrUnknownDescriptor is returned for a descriptor that is not psgo's.
++var ErrUnknownDescriptor = errors.New("unknown descriptor")
++
++// defaultDescriptors is psgo's `ps -ef` compatible default format, which
++// Table takes when it is given no descriptor.
++var defaultDescriptors = []string{"user", "pid", "ppid", "pcpu", "etime", "tty", "time", "args"}
++
++// Process is one line of figures: a process of the container.
++type Process struct {
++	// PID and PPID are the numbers in the container's number space,
++	// HostPID the machine's.
++	PID, PPID, HostPID uint64
++	// UID and GID are the user and group the process acts for inside the
++	// container, HostUID and HostGID on the machine, RealUID and RealGID
++	// its real ones inside the container.
++	UID, GID, HostUID, HostGID, RealUID, RealGID uint32
++	Nice                                         int64
++	// State is ps's state letter.
++	State string
++	// StartedNS is when the process started, in nanoseconds since the
++	// kernel started; CPUNS the CPU time it has used.
++	StartedNS, CPUNS uint64
++	// RSSKiB and VSZKiB are its resident and virtual memory in KiB.
++	RSSKiB, VSZKiB uint64
++	// Terminal is `pts/N`, or `?` for none.
++	Terminal string
++	PGID     uint64
++	// Capabilities holds the inheritable, permitted, effective, bounding
++	// and ambient sets.
++	Capabilities [5]uint64
++	// Seccomp is 0 for no filter, 1 for strict and 2 for a filter.
++	Seccomp uint8
++	// Comm is the name of the program, Args its arguments joined by
++	// spaces.
++	Comm, Args string
++}
++
++// Context holds what a line cannot say by itself: the time by the kernel's
++// count, and the names of the users and groups. A number with no entry in a
++// map is printed as it is, as psgo does.
++type Context struct {
++	// NowNS is the kernel's uptime now, in nanoseconds, and BootNS when
++	// the kernel started, in nanoseconds since 1970.
++	NowNS, BootNS uint64
++	// Users and Groups are the container's.
++	Users, Groups map[uint32]string
++	// HostUsers and HostGroups are the machine's.
++	HostUsers, HostGroups map[uint32]string
++}
++
++// descriptor is one of psgo's AIX format descriptors.
++type descriptor struct {
++	// code is the short form (%C), empty for a descriptor with none.
++	code string
++	// name is the long form (pcpu).
++	name string
++	// header is what the table's first line says above the column.
++	header string
++	format func(*Process, *Context) string
++}
++
++// descriptors are psgo's, in its order, but for groups and hgroups: a line
++// of figures has no supplementary groups, so those two go to the image's
++// ps as any other word does.
++var descriptors = []descriptor{
++	{"%C", "pcpu", "%CPU", processPCPU},
++	{"%G", "group", "GROUP", func(p *Process, c *Context) string { return named(c.Groups, p.GID) }},
++	{"%P", "ppid", "PPID", func(p *Process, _ *Context) string { return strconv.FormatUint(p.PPID, 10) }},
++	{"%U", "user", "USER", func(p *Process, c *Context) string { return named(c.Users, p.UID) }},
++	{"", "uid", "UID", func(p *Process, _ *Context) string { return strconv.FormatUint(uint64(p.UID), 10) }},
++	{"%a", "args", "COMMAND", processArgs},
++	{"%c", "comm", "COMMAND", func(p *Process, _ *Context) string { return p.Comm }},
++	{"%g", "rgroup", "RGROUP", func(p *Process, c *Context) string { return named(c.Groups, p.RealGID) }},
++	{"%n", "nice", "NI", func(p *Process, _ *Context) string { return strconv.FormatInt(p.Nice, 10) }},
++	{"%p", "pid", "PID", func(p *Process, _ *Context) string { return strconv.FormatUint(p.PID, 10) }},
++	{"%r", "pgid", "PGID", func(p *Process, _ *Context) string { return strconv.FormatUint(p.PGID, 10) }},
++	{"%t", "etime", "ELAPSED", func(p *Process, c *Context) string { return p.elapsed(c).String() }},
++	{"%u", "ruser", "RUSER", func(p *Process, c *Context) string { return named(c.Users, p.RealUID) }},
++	{"%x", "time", "TIME", processTime},
++	{"%y", "tty", "TTY", func(p *Process, _ *Context) string { return p.Terminal }},
++	{"%z", "vsz", "VSZ", func(p *Process, _ *Context) string { return strconv.FormatUint(p.VSZKiB, 10) }},
++	{"", "capamb", "AMBIENT CAPS", func(p *Process, _ *Context) string { return capabilityNames(p.Capabilities[4]) }},
++	{"", "capinh", "INHERITED CAPS", func(p *Process, _ *Context) string { return capabilityNames(p.Capabilities[0]) }},
++	{"", "capprm", "PERMITTED CAPS", func(p *Process, _ *Context) string { return capabilityNames(p.Capabilities[1]) }},
++	{"", "capeff", "EFFECTIVE CAPS", func(p *Process, _ *Context) string { return capabilityNames(p.Capabilities[2]) }},
++	{"", "capbnd", "BOUNDING CAPS", func(p *Process, _ *Context) string { return capabilityNames(p.Capabilities[3]) }},
++	{"", "seccomp", "SECCOMP", processSeccomp},
++	// psgo prints "?" where the system has no security labels, as Dukovo
++	// has none.
++	{"", "label", "LABEL", func(*Process, *Context) string { return "?" }},
++	{"", "hpid", "HPID", func(p *Process, _ *Context) string { return strconv.FormatUint(p.HostPID, 10) }},
++	{"", "huser", "HUSER", func(p *Process, c *Context) string { return named(c.HostUsers, p.HostUID) }},
++	{"", "huid", "HUID", func(p *Process, _ *Context) string { return strconv.FormatUint(uint64(p.HostUID), 10) }},
++	{"", "hgroup", "HGROUP", func(p *Process, c *Context) string { return named(c.HostGroups, p.HostGID) }},
++	{"", "rss", "RSS", func(p *Process, _ *Context) string { return strconv.FormatUint(p.RSSKiB, 10) }},
++	{"", "state", "STATE", func(p *Process, _ *Context) string { return p.State }},
++	{"", "stime", "STIME", processStartTime},
++}
++
++// capabilityList is the name of each capability of Linux, by its number,
++// as psgo names them.
++var capabilityList = [...]string{
++	"CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSETID", "KILL",
++	"SETGID", "SETUID", "SETPCAP", "LINUX_IMMUTABLE", "NET_BIND_SERVICE",
++	"NET_BROADCAST", "NET_ADMIN", "NET_RAW", "IPC_LOCK", "IPC_OWNER",
++	"SYS_MODULE", "SYS_RAWIO", "SYS_CHROOT", "SYS_PTRACE", "SYS_PACCT",
++	"SYS_ADMIN", "SYS_BOOT", "SYS_NICE", "SYS_RESOURCE", "SYS_TIME",
++	"SYS_TTY_CONFIG", "MKNOD", "LEASE", "AUDIT_WRITE", "AUDIT_CONTROL",
++	"SETFCAP", "MAC_OVERRIDE", "MAC_ADMIN", "SYSLOG", "WAKE_ALARM",
++	"BLOCK_SUSPEND", "AUDIT_READ", "PERFMON", "BPF", "CHECKPOINT_RESTORE",
++}
++
++// Known tells whether name is one of psgo's descriptors, in its long or
++// its short form.
++func Known(name string) bool {
++	_, ok := find(name)
++	return ok
++}
++
++// Descriptors lists the long forms of psgo's descriptors, sorted.
++func Descriptors() []string {
++	list := make([]string, 0, len(descriptors))
++	for _, d := range descriptors {
++		list = append(list, d.name)
++	}
++	sort.Strings(list)
++	return list
++}
++
++func find(name string) (descriptor, bool) {
++	name = strings.TrimSpace(name)
++	for _, d := range descriptors {
++		if name == d.name || (d.code != "" && name == d.code) {
++			return d, true
++		}
++	}
++	return descriptor{}, false
++}
++
++// Parse reads the lines of `ps --format figures` for the container id.
++func Parse(id string, output []byte) ([]Process, error) {
++	var processes []Process
++	for number, line := range strings.Split(strings.TrimSuffix(string(output), "\n"), "\n") {
++		if line == "" {
++			continue
++		}
++		p, err := parseLine(line)
++		if err != nil {
++			return nil, fmt.Errorf("reading the processes of container %s, line %d: %w", id, number+1, err)
++		}
++		processes = append(processes, p)
++	}
++	return processes, nil
++}
++
++func parseLine(line string) (Process, error) {
++	// The arguments come last, so a tab inside them needs no rule.
++	f := strings.SplitN(line, "\t", fieldCount)
++	if len(f) != fieldCount {
++		return Process{}, fmt.Errorf("%d fields, not %d", len(f), fieldCount)
++	}
++	var (
++		p   Process
++		err error
++	)
++	number := func(index int, bitSize int) uint64 {
++		if err != nil {
++			return 0
++		}
++		var n uint64
++		n, err = strconv.ParseUint(f[index], 10, bitSize)
++		if err != nil {
++			err = fmt.Errorf("field %d: %w", index+1, err)
++		}
++		return n
++	}
++	p.PID, p.PPID, p.HostPID = number(0, 64), number(1, 64), number(2, 64)
++	p.UID, p.GID = uint32(number(3, 32)), uint32(number(4, 32))
++	p.HostUID, p.HostGID = uint32(number(5, 32)), uint32(number(6, 32))
++	p.RealUID, p.RealGID = uint32(number(7, 32)), uint32(number(8, 32))
++	if err == nil {
++		if p.Nice, err = strconv.ParseInt(f[9], 10, 64); err != nil {
++			err = fmt.Errorf("field 10: %w", err)
++		}
++	}
++	p.State = f[10]
++	p.StartedNS, p.CPUNS = number(11, 64), number(12, 64)
++	p.RSSKiB, p.VSZKiB = number(13, 64), number(14, 64)
++	p.Terminal = f[15]
++	p.PGID = number(16, 64)
++	for i := range p.Capabilities {
++		if err != nil {
++			break
++		}
++		if p.Capabilities[i], err = strconv.ParseUint(f[17+i], 16, 64); err != nil {
++			err = fmt.Errorf("field %d: %w", 18+i, err)
++		}
++	}
++	p.Seccomp = uint8(number(22, 8))
++	p.Comm = f[23]
++	p.Args = unescape(f[24])
++	return p, err
++}
++
++// unescape undoes the escapes of figures: `\134` is a backslash and `\012` a
++// newline. Hull writes no other backslash.
++func unescape(text string) string {
++	if !strings.Contains(text, `\`) {
++		return text
++	}
++	return strings.NewReplacer(`\134`, `\`, `\012`, "\n").Replace(text)
++}
++
++// Table formats the processes under the descriptors as psgo does: a
++// header line, then a line for each process, with the columns separated by
++// tabs. No descriptor stands for psgo's default ones.
++func Table(processes []Process, names []string, context *Context) ([]string, error) {
++	if len(names) == 0 {
++		names = defaultDescriptors
++	}
++	chosen := make([]descriptor, 0, len(names))
++	for _, name := range names {
++		d, ok := find(name)
++		if !ok {
++			return nil, fmt.Errorf("'%s': %w", name, ErrUnknownDescriptor)
++		}
++		chosen = append(chosen, d)
++	}
++	header := make([]string, len(chosen))
++	for i, d := range chosen {
++		header[i] = d.header
++	}
++	lines := []string{strings.Join(header, "\t")}
++	for i := range processes {
++		cells := make([]string, len(chosen))
++		for j, d := range chosen {
++			cells[j] = d.format(&processes[i], context)
++		}
++		lines = append(lines, strings.Join(cells, "\t"))
++	}
++	return lines, nil
++}
++
++// named is the name of id, or id itself when it has none.
++func named(names map[uint32]string, id uint32) string {
++	if name, ok := names[id]; ok {
++		return name
++	}
++	return strconv.FormatUint(uint64(id), 10)
++}
++
++func (p *Process) elapsed(c *Context) time.Duration {
++	if c.NowNS < p.StartedNS {
++		return 0
++	}
++	return time.Duration(c.NowNS - p.StartedNS)
++}
++
++// processPCPU is the CPU time over the elapsed time, in percent with three
++// decimals as psgo prints it.
++func processPCPU(p *Process, c *Context) string {
++	elapsed := p.elapsed(c)
++	if elapsed <= 0 {
++		return "0.000"
++	}
++	cpu := time.Duration(p.CPUNS)
++	return strconv.FormatFloat(100*cpu.Seconds()/elapsed.Seconds(), 'f', 3, 64)
++}
++
++// processTime is the CPU time in whole seconds, as psgo prints it.
++func processTime(p *Process, _ *Context) string {
++	return (time.Duration(p.CPUNS/1_000_000_000) * time.Second).String()
++}
++
++func processStartTime(p *Process, c *Context) string {
++	return time.Unix(int64((c.BootNS+p.StartedNS)/1_000_000_000), 0).String()
++}
++
++// processArgs is the arguments, or the program's name in brackets for a
++// process with none, as ps prints it.
++func processArgs(p *Process, _ *Context) string {
++	if p.Args == "" {
++		return "[" + p.Comm + "]"
++	}
++	return p.Args
++}
++
++func processSeccomp(p *Process, _ *Context) string {
++	switch p.Seccomp {
++	case 0:
++		return "disabled"
++	case 1:
++		return "strict"
++	case 2:
++		return "filter"
++	}
++	return "?"
++}
++
++// capabilityNames lists a capability set as psgo does: "full", "none", or
++// the sorted names joined by commas.
++func capabilityNames(mask uint64) string {
++	if mask == fullCapabilities {
++		return "full"
++	}
++	if mask == 0 {
++		return "none"
++	}
++	var names []string
++	for rest := mask; rest != 0; rest &= rest - 1 {
++		bit := bits.TrailingZeros64(rest)
++		if bit < len(capabilityList) {
++			names = append(names, capabilityList[bit])
++		} else {
++			names = append(names, "unknown")
++		}
++	}
++	sort.Strings(names)
++	return strings.Join(names, ",")
++}
+diff --git a/libpod/runtimetop/runtimetop_test.go b/libpod/runtimetop/runtimetop_test.go
+new file mode 100644
+index 0000000..fcbb786
+--- /dev/null
++++ b/libpod/runtimetop/runtimetop_test.go
+@@ -0,0 +1,140 @@
++package runtimetop
++
++import (
++	"errors"
++	"strings"
++	"testing"
++	"time"
++)
++
++// figuresFixture is the line `hull ps --format figures web` prints for a
++// process. The test of Record::figures in
++// userspace/programs/systools/src/hull/top.rs expects this very text, so a
++// field moved on one side fails a test on the other.
++const figuresFixture = "3\t1\t212\t5\t6\t1000\t1000\t0\t0\t-5\tS\t2000000000\t1500000000\t800\t4096\tpts/3\t3\t" +
++	"0000000000000000\t00000000a80425fb\t00000000a80425fb\t00000000a80425fb\t0000000000000001\t" +
++	"2\tsh\tsh -c echo hi"
++
++var testContext = &Context{
++	NowNS:      12_000_000_000,
++	BootNS:     1_700_000_000_000_000_000,
++	Users:      map[uint32]string{5: "daemon"},
++	Groups:     map[uint32]string{6: "staff"},
++	HostUsers:  map[uint32]string{1000: "alice"},
++	HostGroups: map[uint32]string{},
++}
++
++func fixtureProcess(t *testing.T) Process {
++	t.Helper()
++	processes, err := Parse("web", []byte(figuresFixture+"\n"))
++	if err != nil || len(processes) != 1 {
++		t.Fatalf("parsing the fixture: %v, %d processes", err, len(processes))
++	}
++	return processes[0]
++}
++
++func TestParse(t *testing.T) {
++	p := fixtureProcess(t)
++	if p.PID != 3 || p.PPID != 1 || p.HostPID != 212 || p.UID != 5 || p.GID != 6 ||
++		p.HostUID != 1000 || p.RealUID != 0 || p.Nice != -5 || p.State != "S" ||
++		p.StartedNS != 2_000_000_000 || p.CPUNS != 1_500_000_000 || p.RSSKiB != 800 ||
++		p.VSZKiB != 4096 || p.Terminal != "pts/3" || p.PGID != 3 || p.Seccomp != 2 ||
++		p.Comm != "sh" || p.Args != "sh -c echo hi" {
++		t.Errorf("process: %+v", p)
++	}
++	if p.Capabilities != [5]uint64{0, 0xa80425fb, 0xa80425fb, 0xa80425fb, 1} {
++		t.Errorf("capabilities: %x", p.Capabilities)
++	}
++}
++
++func TestParseKeepsTabsAndUnescapesTheArguments(t *testing.T) {
++	line := strings.Replace(figuresFixture, "sh -c echo hi", `a\134b`+"\tc"+`\012d`, 1)
++	processes, err := Parse("web", []byte(line))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got, want := processes[0].Args, "a\\b\tc\nd"; got != want {
++		t.Errorf("args %q, want %q", got, want)
++	}
++}
++
++func TestParseRefuses(t *testing.T) {
++	for name, line := range map[string]string{
++		"a short line":     "3\t1\t212",
++		"a bad number":     strings.Replace(figuresFixture, "212", "x", 1),
++		"a bad capability": strings.Replace(figuresFixture, "00000000a80425fb", "zz", 1),
++	} {
++		if _, err := Parse("web", []byte(line)); err == nil {
++			t.Errorf("%s was accepted", name)
++		}
++	}
++}
++
++func TestTableFormatsTheDefaultDescriptorsAsPsgoDoes(t *testing.T) {
++	want := []string{
++		"USER\tPID\tPPID\t%CPU\tELAPSED\tTTY\tTIME\tCOMMAND",
++		"daemon\t3\t1\t15.000\t10s\tpts/3\t1s\tsh -c echo hi",
++	}
++	// No descriptor at all stands for the default ones, as in psgo.
++	for _, names := range [][]string{defaultDescriptors, nil} {
++		lines, err := Table([]Process{fixtureProcess(t)}, names, testContext)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if strings.Join(lines, "\n") != strings.Join(want, "\n") {
++			t.Errorf("%q: got %q, want %q", names, lines, want)
++		}
++	}
++}
++
++func TestTableFormatsTheOtherDescriptors(t *testing.T) {
++	p := fixtureProcess(t)
++	for name, want := range map[string]string{
++		"group": "staff", "ruser": "0", "rgroup": "0", "huser": "alice", "hgroup": "1000",
++		"uid": "5", "huid": "1000",
++		"hpid": "212", "pgid": "3", "nice": "-5", "rss": "800", "vsz": "4096", "state": "S",
++		"comm": "sh", "label": "?", "seccomp": "filter", "capamb": "CHOWN",
++		"capinh": "none", "%P": "1", "%y": "pts/3",
++		"capeff": "AUDIT_WRITE,CHOWN,DAC_OVERRIDE,FOWNER,FSETID,KILL,MKNOD,NET_BIND_SERVICE,NET_RAW,SETFCAP,SETGID,SETPCAP,SETUID,SYS_CHROOT",
++		// BootNS and StartedNS: 1,700,000,002 seconds since 1970, shown in
++		// the machine's zone as psgo shows it.
++		"stime": time.Unix(1_700_000_002, 0).String(),
++	} {
++		lines, err := Table([]Process{p}, []string{name}, testContext)
++		if err != nil {
++			t.Fatalf("%s: %v", name, err)
++		}
++		if got := lines[1]; got != want {
++			t.Errorf("%s: got %q, want %q", name, got, want)
++		}
++	}
++}
++
++func TestACapabilitySetIsFullNoneOrNamed(t *testing.T) {
++	if got := capabilityNames(fullCapabilities); got != "full" {
++		t.Errorf("full: %q", got)
++	}
++	if got := capabilityNames(1 << 50); got != "unknown" {
++		t.Errorf("unknown: %q", got)
++	}
++}
++
++func TestAProcessWithNoArgumentsShowsItsNameInBrackets(t *testing.T) {
++	p := fixtureProcess(t)
++	p.Args = ""
++	lines, _ := Table([]Process{p}, []string{"args"}, testContext)
++	if lines[1] != "[sh]" {
++		t.Errorf("got %q", lines[1])
++	}
++}
++
++func TestTableRefusesWhatIsNotPsgos(t *testing.T) {
++	_, err := Table(nil, []string{"pid", "-ef"}, testContext)
++	if !errors.Is(err, ErrUnknownDescriptor) {
++		t.Errorf("got %v", err)
++	}
++	// psgo's 32 but groups and hgroups, which the image's ps answers.
++	if Known("-ef") || Known("groups") || !Known("pcpu") || !Known("%C") || len(Descriptors()) != 30 {
++		t.Error("Known or Descriptors is wrong")
 +	}
 +}
 diff --git a/libpod/service.go b/libpod/service.go
@@ -2477,10 +3161,10 @@ index 1faac57..820c6e9 100644
  
 diff --git a/libpod/stats_radix.go b/libpod/stats_radix.go
 new file mode 100644
-index 0000000..c1bc991
+index 0000000..6c8acd5
 --- /dev/null
 +++ b/libpod/stats_radix.go
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,175 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -2490,6 +3174,7 @@ index 0000000..c1bc991
 +	"fmt"
 +	"os/exec"
 +	"runtime"
++	"strconv"
 +	"strings"
 +	"time"
 +
@@ -2621,8 +3306,9 @@ index 0000000..c1bc991
 +	return read, write
 +}
 +
-+// getOnlineCPUs returns the machine's CPUs: a container has no CPU set on
-+// Dukovo.
++// getOnlineCPUs returns the number of CPUs the container's threads may run
++// on: the machine's, or those of its CPU set (`--cpuset-cpus`, in Linux's
++// list form such as 0-2,5).
 +func getOnlineCPUs(container *Container) (int, error) {
 +	ctrPID, err := container.PID()
 +	if err != nil {
@@ -2631,7 +3317,28 @@ index 0000000..c1bc991
 +	if ctrPID == 0 {
 +		return ctrPID, define.ErrCtrStopped
 +	}
-+	return runtime.NumCPU(), nil
++	spec := container.config.Spec
++	if spec == nil || spec.Linux == nil || spec.Linux.Resources == nil || spec.Linux.Resources.CPU == nil || spec.Linux.Resources.CPU.Cpus == "" {
++		return runtime.NumCPU(), nil
++	}
++	cpus := spec.Linux.Resources.CPU.Cpus
++	// A CPU the list names twice (0-3,2) is one CPU of the set.
++	set := map[int]bool{}
++	for part := range strings.SplitSeq(cpus, ",") {
++		first, last, isRange := strings.Cut(strings.TrimSpace(part), "-")
++		if !isRange {
++			last = first
++		}
++		low, lowErr := strconv.Atoi(first)
++		high, highErr := strconv.Atoi(last)
++		if lowErr != nil || highErr != nil || high < low {
++			return -1, fmt.Errorf("the CPU set %q of container %s is not a list of CPUs", cpus, container.Name())
++		}
++		for cpu := low; cpu <= high; cpu++ {
++			set[cpu] = true
++		}
++	}
++	return len(set), nil
 +}
 diff --git a/libpod/storage.go b/libpod/storage.go
 index 145bcdd..f7086b1 100644

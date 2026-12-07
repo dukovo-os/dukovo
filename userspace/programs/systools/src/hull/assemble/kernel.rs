@@ -17,6 +17,7 @@
 //! of `tests.rs`.
 
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
@@ -24,16 +25,18 @@ use radix_abi::capability::{self, ObjectKind, Rights};
 use radix_abi::directory::{self, MakeViewFlags, OpenFlags};
 use radix_abi::errors::Kernel as KernelError;
 use radix_abi::network;
-use radix_abi::network_space::{self, SpaceInfo, SpaceProtocol};
+use radix_abi::network_space::{self, SpaceProtocol};
 use radix_abi::process::{self, ExecFilterFlags, LimitKind, NamespaceKind, PipeFlags};
 use radix_abi::resource_domain::{self, OomClass};
 use radix_abi::{Status, number_space, startup};
 use sysapi::kernel::{io_error, new_descriptor, slot_of};
 
 use super::{Failed, GIVEN, READ_ONLY, Spaces, System};
-use crate::hull::network::{Place, Prefixes};
-use crate::hull::plan::{Protocol, Publish};
-use crate::hull::stats::{Figures, cpu_time};
+use crate::hull::network::Prefixes;
+use crate::hull::places::{self, Link, PlaceSpec, Route, SegmentSpec};
+use crate::hull::plan::{CpuCap, Protocol, Publish};
+use crate::hull::stats::Figures;
+use crate::hull::top::{Files, Record};
 use crate::ip::through_slots;
 use crate::signin::{self, Spares};
 use crate::sys::{SYS, status_name};
@@ -47,6 +50,10 @@ pub struct Kernel {
 
 /// The most bytes of a process's `status` file that `domain_figures` reads.
 const STATUS_MAX: u64 = 1 << 16;
+
+/// The bytes of a CPU mask that `resource_domain cpus` is given room for:
+/// the buffer radix-process(2)'s `affinity` callers use.
+const MASK_BYTES: usize = 512;
 
 /// What a published port carries, as the kernel names it.
 fn protocol(kind: Protocol) -> SpaceProtocol {
@@ -141,23 +148,17 @@ impl Kernel {
             .map_err(|error| format!("the domain's processes: {}", strip_os_error(&error)))
     }
 
-    /// What `domain` keeps: its memory, threads and disk use, and the CPU
-    /// time of the processes in its `/processes` but the one numbered
-    /// `skip` (linuxd, which `cpu.stat` leaves out as well).
+    /// What `domain` keeps: its memory, threads, disk use and CPU time
+    /// (`cpu_usage`, which keeps the time of processes that have ended).
     ///
     /// # Errors
     ///
-    /// When a call fails or the folder cannot be had or read.
-    pub fn domain_figures(domain: u32, skip: u64) -> Result<Figures, Failed> {
+    /// When a call fails.
+    pub fn domain_figures(domain: u32) -> Result<Figures, Failed> {
         let info = resource_domain::info(&SYS, domain).map_err(failed("the domain"))?;
         let usage = resource_domain::usage(&SYS, domain).map_err(failed("the domain's usage"))?;
-        let names = Kernel::process_names(domain)?;
-        let processes = Kernel::processes_folder(domain)?;
-        // A process that ended since the list was read has no file.
-        let cpu = cpu_time(&names, skip, |name| {
-            let (status, _) = processes.dir_at(name).ok()?.read("status", STATUS_MAX).ok()?;
-            Some(status)
-        });
+        let cpu =
+            resource_domain::cpu_usage(&SYS, domain).map_err(failed("the domain's CPU time"))?;
         // linuxd's threads are none of the container's, as its CPU time is not.
         let (threads, thread_limit) = sysapi::domain::container_threads(
             usage.threads,
@@ -174,7 +175,41 @@ impl Kernel {
             thread_limit,
             read_bytes: usage.read_bytes,
             written_bytes: usage.written_bytes,
+            periods: cpu.periods,
+            throttled_periods: cpu.throttled_periods,
+            throttled_ns: cpu.throttled_ns,
+            interfaces: Vec::new(),
         })
+    }
+
+    /// A record for each process of `domain` and the domains below it but
+    /// the one numbered `skip` (linuxd), in the order of their machine
+    /// numbers, with the numbers `numbers` gives in the container.
+    ///
+    /// # Errors
+    ///
+    /// When the folder cannot be had or read.
+    pub fn domain_records(domain: u32, numbers: u32, skip: u64) -> Result<Vec<Record>, Failed> {
+        let mut machine: Vec<u64> = Kernel::domain_processes(domain)?;
+        machine.retain(|&number| number != skip);
+        machine.sort_unstable();
+        let processes = Kernel::processes_folder(domain)?;
+        let local =
+            |number: u64| number_space::local(&SYS, numbers, number).ok().map(|found| found.number);
+        let mut records = Vec::new();
+        for number in machine {
+            let Ok(folder) = processes.dir_at(&number.to_string()) else { continue };
+            // A process that ended since the list was read has no file.
+            let read = |name: &str| folder.read(name, STATUS_MAX).map(|(bytes, _)| bytes);
+            let (Ok(status), Ok(threads), Ok(cmdline)) =
+                (read("status"), read("threads"), read("cmdline"))
+            else {
+                continue;
+            };
+            let files = Files { status: &status, threads: &threads, cmdline: &cmdline };
+            records.extend(Record::read(&files, &local));
+        }
+        Ok(records)
     }
 }
 
@@ -218,10 +253,6 @@ impl Spaces for Kernel {
             .map_err(failed("joining its network"))
     }
 
-    fn leave_segment(&mut self, space: u32) -> Result<(), Failed> {
-        network_space::leave_segment(&SYS, space).map_err(failed("leaving its network"))
-    }
-
     fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
         // The family, 4 or 6, then 16 bytes of the address; empty for all.
         let address: Vec<u8> = match port.address {
@@ -251,23 +282,51 @@ impl Spaces for Kernel {
             .map_err(failed(&format!("unpublishing {} port {host}", kind.name())))
     }
 
-    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed> {
-        let mut bytes = [0u8; SpaceInfo::SIZE];
-        let info = network_space::info(&SYS, space, &mut bytes)
-            .map_err(failed("its place on its network"))?;
-        if !info.has_place {
-            return Ok(None);
-        }
-        let octets = |at: usize| -> [u8; 16] { bytes[at..at + 16].try_into().unwrap_or_default() };
-        let v4 = std::net::Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]);
-        let v6 = std::net::Ipv6Addr::from(octets(SpaceInfo::OFFSET_V6));
-        let length = usize::from(bytes[SpaceInfo::OFFSET_NAME_LEN]).min(16);
-        let name = &bytes[SpaceInfo::OFFSET_NAME..SpaceInfo::OFFSET_NAME + length];
-        Ok(Some(Place {
-            segment: String::from_utf8_lossy(name).into_owned(),
-            ipv4: Some(v4).filter(|ip| !ip.is_unspecified()),
-            ipv6: Some(v6).filter(|ip| !ip.is_unspecified()),
-        }))
+    fn make_segment(&mut self, spec: &SegmentSpec) -> Result<u32, Failed> {
+        let options = spec.encode();
+        self.make(&format!("making the network {}", spec.name), |to| {
+            through_slots(|slot| network::make_segment(&SYS, slot, &options, to))
+        })
+    }
+
+    fn join_place(&mut self, space: u32, segment: u32, place: &PlaceSpec) -> Result<u32, Failed> {
+        network_space::join_place(&SYS, space, segment, &place.encode())
+            .map(|joined| joined.index)
+            .map_err(failed(&format!("joining the network as {}", place.name)))
+    }
+
+    fn leave_place(&mut self, space: u32, index: u32) -> Result<(), Failed> {
+        network_space::leave_place(&SYS, space, index).map_err(failed("leaving its network"))
+    }
+
+    fn set_routes(&mut self, space: u32, index: u32, routes: &[Route]) -> Result<(), Failed> {
+        network_space::set_routes(&SYS, space, index, &places::encode_routes(routes))
+            .map_err(failed("setting its routes"))
+    }
+
+    fn places(&mut self, space: u32) -> Result<Vec<Link>, Failed> {
+        let mut bytes = vec![0u8; places::BUFFER_BYTES];
+        let listed = network_space::places(&SYS, space, &mut bytes)
+            .map_err(failed("its places on its networks"))?;
+        let count = usize::try_from(listed.count).unwrap_or(usize::MAX);
+        places::parse(&bytes, count)
+    }
+
+    fn set_place_address(
+        &mut self,
+        space: u32,
+        index: u32,
+        lease: Option<(Ipv4Addr, u8, Option<Ipv4Addr>)>,
+    ) -> Result<(), Failed> {
+        let (address, prefix, gateway) = match lease {
+            Some((address, prefix, gateway)) => {
+                let gateway = gateway.map(|router| router.octets().to_vec());
+                (address.octets().to_vec(), u32::from(prefix), gateway.unwrap_or_default())
+            }
+            None => (Vec::new(), 0, Vec::new()),
+        };
+        network_space::set_place_address(&SYS, space, index, &address, prefix, &gateway)
+            .map_err(failed("setting its address"))
     }
 
     fn close(&mut self, slot: u32) {
@@ -283,7 +342,7 @@ impl System for Kernel {
         weight: u32,
         limit_pages: u64,
     ) -> Result<u32, Failed> {
-        self.make(&format!("making the domain {name}"), |to| {
+        let made = new_descriptor(|to| {
             resource_domain::create(
                 &SYS,
                 parent,
@@ -293,7 +352,20 @@ impl System for Kernel {
                 OomClass::App,
                 to,
             )
-        })
+        });
+        match made {
+            Ok(fd) => Ok(self.hold(fd)),
+            // A program a service runs without `domain`, or one started
+            // with no domain to divide.
+            Err(status) if KernelError::from_status(status) == Some(KernelError::EmptySlot) => {
+                Err(format!(
+                    "making the domain {name}: this process holds no resource domain to make it \
+                     below, as a session's shell, an elevated command and a service with \
+                     `domain = true` do (ADR 0630)"
+                ))
+            }
+            Err(status) => Err(failed(&format!("making the domain {name}"))(status)),
+        }
     }
 
     fn set_threads(&mut self, domain: u32, limit: u32) -> Result<(), Failed> {
@@ -304,6 +376,36 @@ impl System for Kernel {
         let [read_bps, write_bps, read_iops, write_iops] = rates;
         resource_domain::set_io(&SYS, domain, weight, read_bps, write_bps, read_iops, write_iops)
             .map_err(failed("its disk weight and rates"))
+    }
+
+    fn set_cpu(&mut self, domain: u32, cap: CpuCap) -> Result<(), Failed> {
+        let CpuCap { quota_ns, period_ns, burst_ns, idle } = cap;
+        resource_domain::set_cpu(&SYS, domain, quota_ns, period_ns, burst_ns, idle)
+            .map_err(failed("its CPU time cap"))
+    }
+
+    fn cpu_cap(&mut self, domain: u32) -> Result<CpuCap, Failed> {
+        let now = resource_domain::cpu(&SYS, domain).map_err(failed("its CPU time cap"))?;
+        Ok(CpuCap {
+            quota_ns: now.quota_ns,
+            period_ns: now.period_ns,
+            burst_ns: now.burst_ns,
+            idle: now.idle,
+        })
+    }
+
+    fn set_cpus(&mut self, domain: u32, cpus: &[u8], nodes: u64) -> Result<(), Failed> {
+        resource_domain::set_cpus(&SYS, domain, cpus, nodes)
+            .map_err(failed("its CPUs and memory nodes"))
+    }
+
+    fn cpu_sets(&mut self, domain: u32) -> Result<(Vec<u8>, u64), Failed> {
+        let mut own = vec![0u8; MASK_BYTES];
+        let mut effective = vec![0u8; MASK_BYTES];
+        let now = resource_domain::cpus(&SYS, domain, &mut own, &mut effective)
+            .map_err(failed("its CPUs and memory nodes"))?;
+        own.truncate(usize::try_from(now.size).unwrap_or(MASK_BYTES));
+        Ok((own, now.nodes))
     }
 
     fn share_cgroup_namespace(&mut self, domain: u32, with: u32) -> Result<(), Failed> {

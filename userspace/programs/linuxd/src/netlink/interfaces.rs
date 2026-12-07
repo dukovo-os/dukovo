@@ -126,7 +126,9 @@ fn set_flags(
 /// The links the caller sees: its network space's, or the machine's.
 fn links_of(netlinks: &Netlinks, space: Option<&dyn Space>) -> Result<Vec<Link>, i32> {
     match space {
-        Some(space) => Ok(space.links()?.iter().map(machine::link_of_space).collect()),
+        Some(space) => {
+            Ok(space.links()?.iter().map(|link| machine::link_of_space(link, None)).collect())
+        }
         None => Ok(netlinks.machine.links()),
     }
 }

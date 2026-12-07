@@ -98,6 +98,10 @@ const CABLE: [&str; 2] = ["<cable server>", "<cable client>"];
 /// A `-object` argument that dumps what goes over the first machine's
 /// end of the cable to `<case>.pcap` in the test's directory.
 const CABLE_DUMP: &str = "<cable dump>";
+/// An `-object` argument that dumps what the card on the netdev `hub0`
+/// sends and takes to `<case>.pcap` in the test's directory (the
+/// `containers-lan` case).
+const HUB_DUMP: &str = "<hub dump>";
 /// An `-rtc` argument's value that starts a machine's real-time clock an
 /// hour ahead of the host's, which every machine without it starts at the
 /// host's time: a machine whose clock timed must set (`network-serve`).
@@ -5380,6 +5384,8 @@ fn run_case(
             *arg = format!("stream,id=cable,server=off,addr.type=unix,addr.path={cable}");
         } else if *arg == CABLE_DUMP {
             *arg = format!("filter-dump,id=dump,netdev=cable,file={dump}");
+        } else if *arg == HUB_DUMP {
+            *arg = format!("filter-dump,id=dump,netdev=hub0,file={dump}");
         } else if *arg == IPMI_BMC {
             *arg = ipmi_bmc_device(dir)?;
         }

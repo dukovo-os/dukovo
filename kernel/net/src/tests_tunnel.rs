@@ -149,9 +149,9 @@ fn tcp_goes_through_the_tunnel_by_ipv4_and_ipv6_as_the_firewall_allows() {
     assert!(connects(&mut a, &mut b, four, 49152));
     assert!(connects(&mut a, &mut b, six, 49153));
     // A firewall that lets nothing in keeps b's port from a, as on a card.
-    b.set_hooks(Some(Hooks { number: 1, sift, next, admit: deny }));
+    b.set_hooks(Some(Hooks { number: 1, sift, next, admit: deny, divert: sift, inward: next }));
     assert!(!connects(&mut a, &mut b, four, 49154));
     assert!(!connects(&mut a, &mut b, six, 49155));
-    b.set_hooks(Some(Hooks { number: 1, sift, next, admit: allow }));
+    b.set_hooks(Some(Hooks { number: 1, sift, next, admit: allow, divert: sift, inward: next }));
     assert!(connects(&mut a, &mut b, four, 49156));
 }

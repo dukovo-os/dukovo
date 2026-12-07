@@ -196,8 +196,20 @@ pub fn start(
     if interrupt == Interrupt::Msi {
         regs.write32(reg::IMS, CAUSES);
     }
-    Ok(Card::new(model, address, regs, rings, interrupt, ops))
+    let mut card = Card::new(model, address, regs, rings, interrupt, ops);
+    card.filters = Some(&FILTERS);
+    Ok(card)
 }
+
+/// The receive addresses of the family: 15, as Intel's shared code counts
+/// them for each of its cards (`E1000_RAR_ENTRIES`), and RCTL.UPE past
+/// them.
+static FILTERS: shared::Filters = shared::Filters {
+    entries: 15,
+    ral: shared::ral,
+    pool: None,
+    promiscuous: (reg::RCTL, shared::rctl::UPE),
+};
 
 /// How a card of the family is stopped, by its kind: the 8254x, the
 /// 82573, and the others on PCI Express.

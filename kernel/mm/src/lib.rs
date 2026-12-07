@@ -16,6 +16,8 @@
 //! - [`bytes`], byte vectors zeroed or filled with one string store;
 //! - [`lease`], memory lent as a `&'static mut` slice that comes back
 //!   when the slice is handed back, as smoltcp's socket buffers do;
+//! - [`migrate`], the walk that moves anonymous memory to other NUMA
+//!   nodes when a resource domain's nodes change;
 //! - the heap [stress test](stress) the kernel runs on every CPU.
 //!
 //! Every allocation takes [`Flags`] that say whether the caller may sleep,
@@ -57,6 +59,7 @@ pub mod heap;
 pub mod lease;
 pub mod magazine;
 pub mod memtest;
+pub mod migrate;
 pub mod page;
 pub mod platform;
 mod raw;

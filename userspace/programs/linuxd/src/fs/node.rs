@@ -248,6 +248,20 @@ fixed_nodes! {
         is What::Generated(Generated::Cgroup(CgroupFile::CpuWeight));
     CgroupCpuStat: "cpu.stat" in SysFsCgroup
         is What::Generated(Generated::Cgroup(CgroupFile::CpuStat));
+    CgroupCpuMaxBurst: "cpu.max.burst" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpuMaxBurst));
+    CgroupCpuIdle: "cpu.idle" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpuIdle));
+    CgroupFreeze: "cgroup.freeze" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::Freeze));
+    CgroupCpusetCpus: "cpuset.cpus" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpusetCpus));
+    CgroupCpusetCpusEffective: "cpuset.cpus.effective" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpusetCpusEffective));
+    CgroupCpusetMems: "cpuset.mems" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpusetMems));
+    CgroupCpusetMemsEffective: "cpuset.mems.effective" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpusetMemsEffective));
     CgroupIoWeight: "io.weight" in SysFsCgroup
         is What::Generated(Generated::Cgroup(CgroupFile::IoWeight));
     CgroupIoMax: "io.max" in SysFsCgroup
@@ -278,12 +292,13 @@ impl Fixed {
 
     /// The cgroup file the node is, in a container, where the node is one
     /// of `/sys/fs/cgroup`'s that a container's domain has figures for.
-    /// `cpu.max` is not: the kernel has no CPU quota.
+    /// The machine's constant files of the same names are its own.
     pub fn cgroup_file(self) -> Option<CgroupFile> {
         match self {
             Fixed::CgroupControllers => Some(CgroupFile::Controllers),
             Fixed::CgroupMemoryMax => Some(CgroupFile::MemoryMax),
             Fixed::CgroupPidsMax => Some(CgroupFile::PidsMax),
+            Fixed::CgroupCpuMax => Some(CgroupFile::CpuMax),
             Fixed::CgroupMemoryCurrent => Some(CgroupFile::MemoryCurrent),
             fixed => match fixed.what() {
                 What::Generated(Generated::Cgroup(file)) => Some(file),
@@ -599,10 +614,28 @@ pub enum InterfaceEntry {
     Type = 6,
     /// `carrier`.
     Carrier = 7,
+    /// The `statistics` directory.
+    Statistics = 8,
+    /// `statistics/rx_bytes`.
+    RxBytes = 9,
+    /// `statistics/rx_packets`.
+    RxPackets = 10,
+    /// `statistics/rx_errors`.
+    RxErrors = 11,
+    /// `statistics/rx_dropped`.
+    RxDropped = 12,
+    /// `statistics/tx_bytes`.
+    TxBytes = 13,
+    /// `statistics/tx_packets`.
+    TxPackets = 14,
+    /// `statistics/tx_errors`.
+    TxErrors = 15,
+    /// `statistics/tx_dropped`.
+    TxDropped = 16,
 }
 
 impl InterfaceEntry {
-    const ALL: [InterfaceEntry; 8] = [
+    const ALL: [InterfaceEntry; 17] = [
         InterfaceEntry::Dir,
         InterfaceEntry::Address,
         InterfaceEntry::Mtu,
@@ -611,11 +644,31 @@ impl InterfaceEntry {
         InterfaceEntry::Flags,
         InterfaceEntry::Type,
         InterfaceEntry::Carrier,
+        InterfaceEntry::Statistics,
+        InterfaceEntry::RxBytes,
+        InterfaceEntry::RxPackets,
+        InterfaceEntry::RxErrors,
+        InterfaceEntry::RxDropped,
+        InterfaceEntry::TxBytes,
+        InterfaceEntry::TxPackets,
+        InterfaceEntry::TxErrors,
+        InterfaceEntry::TxDropped,
     ];
 
-    /// The files of an interface's directory.
+    /// The files and the `statistics` directory of an interface's
+    /// directory.
     pub fn files() -> &'static [InterfaceEntry] {
-        &InterfaceEntry::ALL[1..]
+        &InterfaceEntry::ALL[1..=InterfaceEntry::Statistics as usize]
+    }
+
+    /// The files of an interface's `statistics` directory.
+    pub fn statistics_files() -> &'static [InterfaceEntry] {
+        &InterfaceEntry::ALL[InterfaceEntry::RxBytes as usize..]
+    }
+
+    /// Whether the entry is a file of the `statistics` directory.
+    pub fn in_statistics(self) -> bool {
+        self as usize >= InterfaceEntry::RxBytes as usize
     }
 
     /// The name in its directory, which is the name of the kernel's file
@@ -630,6 +683,15 @@ impl InterfaceEntry {
             InterfaceEntry::Flags => "flags",
             InterfaceEntry::Type => "type",
             InterfaceEntry::Carrier => "carrier",
+            InterfaceEntry::Statistics => "statistics",
+            InterfaceEntry::RxBytes => "rx_bytes",
+            InterfaceEntry::RxPackets => "rx_packets",
+            InterfaceEntry::RxErrors => "rx_errors",
+            InterfaceEntry::RxDropped => "rx_dropped",
+            InterfaceEntry::TxBytes => "tx_bytes",
+            InterfaceEntry::TxPackets => "tx_packets",
+            InterfaceEntry::TxErrors => "tx_errors",
+            InterfaceEntry::TxDropped => "tx_dropped",
         }
     }
 }
@@ -804,7 +866,9 @@ impl Node {
             Node::Process { entry, .. } | Node::Thread { entry, .. } => entry.kind(),
             Node::Descriptor { .. } => Kind::Link,
             Node::Cpu { entry: CpuEntry::Dir | CpuEntry::Topology, .. } => Kind::Directory,
-            Node::Interface { entry: InterfaceEntry::Dir, .. } => Kind::Directory,
+            Node::Interface { entry: InterfaceEntry::Dir | InterfaceEntry::Statistics, .. } => {
+                Kind::Directory
+            }
             Node::Cpu { .. } | Node::Interface { .. } | Node::Socket(_) => Kind::File,
         }
     }
@@ -827,6 +891,9 @@ impl Node {
             Node::Cpu { cpu, entry: CpuEntry::Topology } => Node::Cpu { cpu, entry: CpuEntry::Dir },
             Node::Cpu { cpu, .. } => Node::Cpu { cpu, entry: CpuEntry::Topology },
             Node::Interface { entry: InterfaceEntry::Dir, .. } => Node::Fixed(Fixed::SysClassNet),
+            Node::Interface { index, entry } if entry.in_statistics() => {
+                Node::Interface { index, entry: InterfaceEntry::Statistics }
+            }
             Node::Interface { index, .. } => Node::Interface { index, entry: InterfaceEntry::Dir },
             Node::Socket(_) => Node::Fixed(Fixed::Netlink),
         }
@@ -835,7 +902,11 @@ impl Node {
     /// How long the kernel may keep what it is told of the node: not at
     /// all for `self`, `thread-self` and what is under a process's
     /// directory, where the answer changes with who asks or when, and a
-    /// second for the rest.
+    /// second for the rest. The interfaces under `/sys/class/net` differ
+    /// between readers in different network spaces, but the kernel keeps
+    /// no names and asks for each one again, and an interface's
+    /// attributes are the same for every reader, so a second holds for
+    /// them too.
     pub fn timeout(self) -> Duration {
         match self {
             Node::Fixed(Fixed::ProcSelf | Fixed::ProcThreadSelf)
@@ -894,6 +965,12 @@ impl Node {
                 .iter()
                 .find(|entry| entry.name() == name)
                 .map(|&entry| Node::Interface { index, entry }),
+            Node::Interface { index, entry: InterfaceEntry::Statistics } => {
+                InterfaceEntry::statistics_files()
+                    .iter()
+                    .find(|entry| entry.name() == name)
+                    .map(|&entry| Node::Interface { index, entry })
+            }
             _ => None,
         }
     }
@@ -1016,6 +1093,26 @@ mod tests {
         assert_eq!(Node::Fixed(Fixed::SysCpu).child("online"), Some(Node::Fixed(Fixed::CpuOnline)));
         assert_eq!(Node::Fixed(Fixed::Netlink).child("17"), Some(Node::Socket(17)));
         assert_eq!(Node::Socket(17).parent(), Node::Fixed(Fixed::Netlink));
+    }
+
+    #[test]
+    fn an_interfaces_statistics_are_files_in_a_directory_of_theirs() {
+        let net0 = Node::interface(2, InterfaceEntry::Dir).unwrap();
+        let statistics = net0.child("statistics").unwrap();
+        assert_eq!(statistics, Node::interface(2, InterfaceEntry::Statistics).unwrap());
+        assert_eq!((statistics.kind(), statistics.parent()), (Kind::Directory, net0));
+        let received = statistics.child("rx_bytes").unwrap();
+        assert_eq!((received.kind(), received.parent()), (Kind::File, statistics));
+        assert_eq!(statistics.child("mtu"), None);
+        assert_eq!(net0.child("rx_bytes"), None);
+        for &entry in InterfaceEntry::statistics_files() {
+            let node = Node::interface(2, entry).unwrap();
+            assert_eq!(Node::of_number(node.number()), Some(node), "{}", entry.name());
+        }
+        assert_eq!(
+            Node::interface(2, InterfaceEntry::TxDropped).map(Node::number),
+            Some(3 << 60 | 1 << 56 | 2 << 8 | 16)
+        );
     }
 
     #[test]

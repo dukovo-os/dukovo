@@ -123,6 +123,18 @@ impl CpuSet {
         true
     }
 
+    /// What this set, asked for, comes to within `within`: those of its
+    /// CPUs that `within` has, or all of `within` if it has none of them
+    /// (or this set is empty). How a resource domain's CPUs narrow its
+    /// parent's, as Linux's `cpuset.cpus.effective` narrows a cgroup's
+    /// parent's, and how a thread's requested affinity narrows its
+    /// domain's (ADR 0942). Empty only if `within` is.
+    #[must_use]
+    pub const fn narrow(&self, within: &CpuSet) -> CpuSet {
+        let both = self.and(within);
+        if both.is_empty() { *within } else { both }
+    }
+
     /// Whether every CPU in this set is in `other`.
     pub const fn is_subset(&self, other: &CpuSet) -> bool {
         self.minus(other).is_empty()
@@ -158,6 +170,14 @@ impl CpuSet {
             })
         })
     }
+}
+
+/// [`CpuSet::narrow`] for a mask of up to 64 things, such as a resource
+/// domain's memory nodes (`cpuset.mems`): the bits of `asked` that
+/// `within` has, or all of `within` if it has none of them.
+#[must_use]
+pub const fn narrow_mask(asked: u64, within: u64) -> u64 {
+    if asked & within == 0 { within } else { asked & within }
 }
 
 impl fmt::Display for CpuSet {
@@ -216,7 +236,52 @@ mod tests {
         assert_eq!(CpuSet::single(300), CpuSet::EMPTY);
     }
 
+    #[test]
+    fn a_set_narrows_what_is_in_effect_as_a_cpuset_does() {
+        let set = |cpus: &[usize]| {
+            let mut set = CpuSet::EMPTY;
+            cpus.iter().for_each(|&cpu| set.insert(cpu));
+            set
+        };
+        let parent = set(&[0, 1, 2, 3]);
+        // Some of the parent's: those.
+        assert_eq!(set(&[1, 3, 9]).narrow(&parent), set(&[1, 3]));
+        // None of the parent's, or none asked for: all the parent's.
+        assert_eq!(set(&[8, 9]).narrow(&parent), parent);
+        assert_eq!(CpuSet::EMPTY.narrow(&parent), parent);
+        // Down a chain: a domain asking for 2-3 below one asking for 1-2
+        // runs on 2; a thread in it asking for 0 runs on 2 too.
+        let middle = set(&[1, 2]).narrow(&parent);
+        let lowest = set(&[2, 3]).narrow(&middle);
+        assert_eq!(lowest, set(&[2]));
+        assert_eq!(set(&[0]).narrow(&lowest), set(&[2]));
+        assert_eq!(CpuSet::first(MAX_CPUS).narrow(&lowest), set(&[2]));
+        assert_eq!(set(&[3]).narrow(&CpuSet::EMPTY), CpuSet::EMPTY);
+    }
+
+    #[test]
+    fn masks_narrow_as_sets_do() {
+        assert_eq!(narrow_mask(0b0110, 0b0011), 0b0010);
+        assert_eq!(narrow_mask(0b1100, 0b0011), 0b0011);
+        assert_eq!(narrow_mask(0, 0b0011), 0b0011);
+        assert_eq!(narrow_mask(u64::from(u8::MAX), 0b0001), 0b0001);
+    }
+
     proptest! {
+        #[test]
+        fn narrowing_stays_within_and_keeps_what_it_can(
+            asked in prop::collection::btree_set(0usize..256, 0..16),
+            within in prop::collection::btree_set(0usize..256, 1..16),
+        ) {
+            let (mut a, mut w) = (CpuSet::EMPTY, CpuSet::EMPTY);
+            asked.iter().for_each(|&cpu| a.insert(cpu));
+            within.iter().for_each(|&cpu| w.insert(cpu));
+            let narrowed = a.narrow(&w);
+            prop_assert!(!narrowed.is_empty());
+            prop_assert!(narrowed.is_subset(&w));
+            prop_assert!(narrowed == a.and(&w) || a.and(&w).is_empty() && narrowed == w);
+        }
+
         #[test]
         fn sets_behave_like_a_model(ops in prop::collection::vec((any::<bool>(), 0usize..300), 0..64),
                                     other in prop::collection::btree_set(0usize..256, 0..32)) {

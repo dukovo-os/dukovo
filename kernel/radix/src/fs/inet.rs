@@ -90,7 +90,7 @@ use radix_net::smoltcp::iface::SocketHandle;
 use radix_net::smoltcp::socket::{icmp, tcp, udp};
 use radix_net::smoltcp::time::Duration;
 use radix_net::smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint};
-use radix_net::subnet::{self, GatewayWay, Route};
+use radix_net::subnet::{self, GatewayWay};
 use radix_net::{Across, ConnectError, IpVersion, Ipv4Address, Ipv6Address, OtherEnd, TcpMemory};
 use radix_sync::{Mutex, MutexGuard, Once};
 use radix_vfs::mount::Location;
@@ -101,7 +101,7 @@ use crate::net::errors::{self, Heard, Sink, Watch};
 use crate::net::firewall::{self, Listener, Listening, Owner};
 use crate::net::memory::{self, PingLeases, TcpLeases, UdpLeases};
 use crate::net::ports::{self, Held, Protocol, Tables, TablesRef, Versions};
-use crate::net::space::{self, Entry, SpaceRef};
+use crate::net::space::{self, CountersRef, Entry, Routed, SpaceRef, Where};
 use crate::net::waiters::{Waiters, Wakers, Way};
 use crate::net::{self, Card, Interface, InterfaceRef, Orphan};
 use crate::sched;
@@ -147,6 +147,11 @@ const LINGER_RESET: u32 = 1;
 /// interface's MTU holds with it; and of an IPv6 header and a UDP header.
 const UDP_HEADERS: usize = 28;
 const UDP_HEADERS_IPV6: usize = 48;
+/// The bytes of a TCP segment's IPv4 and TCP headers, with the timestamps
+/// option every segment carries; and over IPv6. What a space's place
+/// counts for each packet besides its payload (ADR 0943).
+const TCP_HEADERS: usize = 52;
+const TCP_HEADERS_IPV6: usize = 72;
 /// The bytes a datagram socket's first copy of a datagram has room for, at
 /// least: a DNS query's, say.
 const BOUNCE_FIRST: usize = 512;
@@ -252,6 +257,11 @@ impl Given {
             v4 => v4,
         }
     }
+
+    /// Its port.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
 }
 
 /// What `bytes`, an Address, says.
@@ -354,6 +364,9 @@ struct Part {
     pool: u64,
     /// The publication it serves, if one (ADR 0638): its [`Entry::id`].
     publish: u64,
+    /// The counters of the space's place it carries the packets of, if
+    /// it is a space's on a segment or out through the machine (ADR 0943).
+    counters: Option<CountersRef>,
 }
 
 impl Part {
@@ -370,6 +383,18 @@ impl Part {
             bound: None,
             pool: 0,
             publish: 0,
+            counters: None,
+        }
+    }
+
+    /// Counts `packets` of `bytes` in all, sent (`sent`) or received
+    /// through the space's place the part carries the packets of (ADR
+    /// 0943).
+    fn count(&self, sent: bool, (packets, bytes): (u64, u64)) {
+        match &self.counters {
+            Some(counters) if sent => counters.sent(packets, bytes),
+            Some(counters) => counters.received(packets, bytes),
+            None => {}
         }
     }
 
@@ -396,6 +421,37 @@ impl Part {
             _ => from,
         }
     }
+}
+
+/// Where a packet of a space's socket bound to `port`, if it is bound,
+/// to `to` goes through `place`, a place on a LAN segment (ADR 0944): on
+/// its port's stack, from its address of `to`'s version. One with no IPv4
+/// address yet sends from a DHCP client's port to a DHCP server's alone,
+/// from 0.0.0.0, until its lease comes; none sends to a group.
+fn on_lan(place: &Where, port: Option<u16>, to: Peer) -> Result<Egress, Status> {
+    let unreachable = status(Kernel::Unreachable);
+    if to.0.is_multicast() || to.0.is_unspecified() {
+        return Err(unreachable);
+    }
+    let from = match to.0 {
+        IpAddress::Ipv4(_) if !place.has_v4() => {
+            if port != Some(space::DHCP_CLIENT_PORT) || to.1 != space::DHCP_SERVER_PORT {
+                return Err(unreachable);
+            }
+            IpAddress::Ipv4(Ipv4Address::UNSPECIFIED)
+        }
+        IpAddress::Ipv6(_) if !place.has_v6() => return Err(unreachable),
+        _ => place.address_for(to.0),
+    };
+    Ok(Egress {
+        interface: InterfaceRef::Space(place.interface.clone()),
+        to,
+        outside: false,
+        gateway: None,
+        from: Some(from),
+        // Its port's stack counts its frames.
+        counters: None,
+    })
 }
 
 /// Whether `address` is where the gateway carries what is sent to it: the
@@ -436,6 +492,8 @@ struct Egress {
     /// The address of the space's on its segment that it goes from, when
     /// the part there is bound to it or the program sees it so.
     from: Option<IpAddress>,
+    /// The counters of the space's place it goes through (ADR 0943).
+    counters: Option<CountersRef>,
 }
 
 /// A connection a listening socket took for [`accept`], with its ends.
@@ -724,10 +782,15 @@ impl State {
             let target = core::ptr::from_ref::<Interface>(&interface);
             let groups = self.memberships.iter().filter(|m| core::ptr::eq(m.interface, target));
             let own = self.space.is_some().then_some(bound).flatten().filter(|_| address.is_none());
+            // A part on a segment is bound to the place's address there.
+            let counters = self.space.as_ref().zip(bound).and_then(|(space, at)| {
+                matches!(interface, InterfaceRef::Space(_)).then(|| space.counters_at(at))?
+            });
             match udp_part(interface, bound, port, version, &self.options, groups, &self.wakers) {
                 // Room was reserved for every interface.
                 Ok(mut part) => {
                     part.bound = own;
+                    part.counters = counters;
                     let _ = self.parts.push_within_capacity(part);
                 }
                 Err(err) => {
@@ -741,37 +804,70 @@ impl State {
 
     /// Where a packet to `to`, through the interface numbered `scope` if
     /// it is link-local, goes: through the stack the routes give a
-    /// machine's socket, and a space's socket through its own `lo`, its
-    /// segment, the gateway, which carries it to the machine, or out
-    /// through the machine's stacks (ADR 0638). The gateway's port 53 is on
-    /// the segment when the segment has a name server (ADR 0643).
+    /// machine's socket, and a space's socket through its own `lo`, the
+    /// segment of the place its routes choose, that place's gateway, which
+    /// carries it to the machine, or out through the machine's stacks from
+    /// that place's address (ADRs 0638, 0943). The gateway's port 53 is on
+    /// the segment when the segment has a name server (ADR 0643), and an
+    /// internal segment's gateway takes nothing else. A place on a LAN
+    /// segment sends on its network itself (ADR 0944), and a socket bound
+    /// to its link sends through it alone, to the network's broadcast
+    /// address too.
     fn way(&self, to: Peer, scope: u32) -> Result<Egress, Status> {
         let unreachable = status(Kernel::Unreachable);
-        let Some(space) = &self.space else {
-            let interface = InterfaceRef::Machine(self.route(to.0, scope)?);
-            return Ok(Egress { interface, to, outside: false, gateway: None, from: None });
+        let own = |interface, outside| Egress {
+            interface,
+            to,
+            outside,
+            gateway: None,
+            from: None,
+            counters: None,
         };
-        // A space has no multicast and no broadcast.
+        let Some(space) = &self.space else {
+            return Ok(own(InterfaceRef::Machine(self.route(to.0, scope)?), false));
+        };
+        let port = self.local.map(|(_, port)| port);
+        if self.options.device != 0
+            && let Some(place) = space.lan_place(self.options.device)
+        {
+            return on_lan(&place, port, to);
+        }
+        // A space has no multicast, and no broadcast but on a LAN place's
+        // link.
         if to.0.is_multicast() || to.0.is_broadcast() || to.0.is_unspecified() {
             return Err(unreachable);
         }
-        let outside = |interface: Option<&'static Interface>, to, gateway, from| {
-            let interface = InterfaceRef::Machine(interface.ok_or(unreachable)?);
-            Ok(Egress { interface, to, outside: true, gateway, from })
+        // On the place's segment, from its address there of the version the
+        // program sent to.
+        let on_segment = |place: &Where| Egress {
+            interface: InterfaceRef::Space(place.interface.clone()),
+            to,
+            outside: false,
+            gateway: None,
+            from: Some(place.address_for(to.0)),
+            counters: Some(place.counters.clone()),
         };
-        let route = space::route(space, to.0);
-        if matches!(route, Route::Loopback)
+        // Out through the machine, from the place's address of the version
+        // the program sent to, which the gateway may carry to another.
+        let outside = |interface: Option<&'static Interface>,
+                       to: Peer,
+                       gateway: Option<IpAddress>,
+                       place: &Where| {
+            let interface = InterfaceRef::Machine(interface.ok_or(unreachable)?);
+            let from = Some(place.address_for(gateway.unwrap_or(to.0)));
+            let counters = Some(place.counters.clone());
+            Ok(Egress { interface, to, outside: true, gateway, from, counters })
+        };
+        let routed = space::route(space, to.0, to.1);
+        if matches!(routed, Routed::Loopback)
             && let Some(interface) = self.reply_to_machine(space, to)
         {
-            return Ok(Egress { interface, to, outside: true, gateway: None, from: None });
+            return Ok(own(interface, true));
         }
-        match route {
-            Route::Loopback if space.is_up() => {
-                Ok(Egress { interface: space.lo(), to, outside: false, gateway: None, from: None })
-            }
-            Route::Loopback => Err(unreachable),
-            Route::Segment => {
-                let place = space.place().ok_or(unreachable)?;
+        match routed {
+            Routed::Loopback if space.is_up() => Ok(own(space.lo(), false)),
+            Routed::Loopback | Routed::Unreachable => Err(unreachable),
+            Routed::Segment(place) => {
                 // A name server's sockets are the gateway's on the segment
                 // at port 53 alone: one that is not bound is at none, and a
                 // ping, which goes to port 0, has an ident and no port.
@@ -779,31 +875,24 @@ impl State {
                 if !subnet::on_segment(port, place.serves_names) {
                     return Err(unreachable);
                 }
-                let interface = InterfaceRef::Space(place.interface.clone());
-                let from = Some(place.address_for(to.0));
-                Ok(Egress { interface, to, outside: false, gateway: None, from })
+                Ok(on_segment(&place))
             }
-            Route::Gateway => {
-                let (place, way) = space.gateway(to.1).ok_or(unreachable)?;
-                let from = Some(place.address_for(to.0));
-                // The name server holds the gateway's addresses on the
-                // segment: what goes to it is addressed as the program gave
-                // it, and its answers come from the gateway's address.
-                if way == GatewayWay::Segment {
-                    let interface = InterfaceRef::Space(place.interface);
-                    return Ok(Egress { interface, to, outside: false, gateway: None, from });
-                }
+            // The name server holds the gateway's addresses on the segment:
+            // what goes to it is addressed as the program gave it, and its
+            // answers come from the gateway's address.
+            Routed::Gateway(place, Some(GatewayWay::Segment)) => Ok(on_segment(&place)),
+            Routed::Gateway(place, Some(GatewayWay::Carried)) => {
                 let v6 = matches!(to.0, IpAddress::Ipv6(_));
                 let first = net::first_ipv4().map(Ipv4Address::from);
                 let carried =
                     subnet::carried(to.1, v6, first, net::first_ipv6()).ok_or(unreachable)?;
-                outside(net::route(carried), (carried, to.1), Some(to.0), from)
+                outside(net::route(carried), (carried, to.1), Some(to.0), &place)
             }
-            Route::Outside => {
-                let place = space.place().ok_or(unreachable)?;
-                let from = Some(place.address_for(to.0));
-                outside(net::route_scoped(to.0, scope), to, None, from)
-            }
+            // An internal segment's gateway is its name server's port 53
+            // alone.
+            Routed::Gateway(_, None) => Err(unreachable),
+            Routed::Outside(place) => outside(net::route_scoped(to.0, scope), to, None, &place),
+            Routed::Lan(place) => on_lan(&place, port, to),
         }
     }
 
@@ -991,6 +1080,7 @@ impl State {
         let mut part = Part::new(interface.clone(), handle, Leases::Tcp(leases));
         part.held = machine;
         part.shows = way.gateway;
+        part.counters.clone_from(&way.counters);
         let _ = self.parts.push_within_capacity(part);
         if held.is_some() {
             self.held = held;
@@ -1039,6 +1129,7 @@ impl State {
         )?;
         part.held = Some(held);
         part.shows = way.gateway;
+        part.counters.clone_from(&way.counters);
         // Room was reserved above.
         let _ = self.parts.push_within_capacity(part);
         Ok(())
@@ -1184,9 +1275,10 @@ fn keep<T: TryFrom<u64>>(value: u64, max: u64) -> Result<T, Status> {
 /// interface numbered `device` if not 0, is on, each with the address its
 /// part there is bound to: for a machine's socket, every interface for any
 /// address, else those that have it, only `device` when it is bound to
-/// one; for a space's, its `lo` and its place on its segment, the latter
-/// for any address at its own addresses, never at another member's
-/// (ADR 0638), and for a name server's only at `port` 53 (ADR 0643).
+/// one; for a space's, its `lo` and each of its places on segments, the
+/// latter for any address at its own addresses there, never at another
+/// member's (ADRs 0638, 0943), and for a name server's only at `port` 53
+/// (ADR 0643).
 fn stacks_for(
     space: Option<&space::NetworkSpace>,
     address: Option<IpAddress>,
@@ -1204,6 +1296,38 @@ fn stacks_for(
     let own =
         space.into_iter().flat_map(move |space| space.stacks(address, device, versions, port));
     machine.chain(own)
+}
+
+/// The packets, and their bytes with their headers, that a stream's
+/// `bytes` go in over a link of `mtu` bytes, `headers` of each packet's
+/// being headers: what a place counts for them.
+fn stream_packets(bytes: usize, mtu: usize, headers: usize) -> (u64, u64) {
+    let packets = bytes.div_ceil(mtu.saturating_sub(headers).max(1));
+    let total = bytes.saturating_add(packets.saturating_mul(headers));
+    (packets as u64, total as u64)
+}
+
+/// The packet, and its bytes with `headers`, that a datagram of `len`
+/// bytes goes in.
+fn datagram_packet(len: usize, headers: usize) -> (u64, u64) {
+    (1, len.saturating_add(headers) as u64)
+}
+
+/// The headers of a TCP segment to or from `peer`, as a place counts them.
+fn tcp_headers(peer: Option<Peer>) -> usize {
+    match peer {
+        Some((IpAddress::Ipv6(_), _)) => TCP_HEADERS_IPV6,
+        _ => TCP_HEADERS,
+    }
+}
+
+/// The headers of a UDP datagram to or from `address`, as a place counts
+/// them.
+fn udp_headers(address: IpAddress) -> usize {
+    match address {
+        IpAddress::Ipv4(_) => UDP_HEADERS,
+        IpAddress::Ipv6(_) => UDP_HEADERS_IPV6,
+    }
 }
 
 /// The status a failed connection gives: timed out if it was given all
@@ -1370,18 +1494,15 @@ impl InetSocket {
         if let Some(me) = self.me.get() {
             space.host(me.clone());
         }
-        // And before the space's place is looked at: a leave of its segment
+        // And before the space's places are looked at: a leave of a segment
         // meanwhile finds it, or this finds that the place its parts and
         // pools on the segment were made for has gone, and lets go of them,
         // or both.
-        let place = space.place();
         let lo = space.lo();
         let left = |interface: &InterfaceRef, address: Option<IpAddress>| {
-            let kept = place.as_ref().is_some_and(|place| {
-                interface.is(&place.interface)
-                    && address.is_some_and(|at| subnet::own_on_segment(at, place.v4, place.v6))
-            });
-            matches!(interface, InterfaceRef::Space(_)) && !interface.is(&lo) && !kept
+            matches!(interface, InterfaceRef::Space(_))
+                && !interface.is(&lo)
+                && !space.holds(interface, address)
         };
         Self::release_on(&mut self.locked(), left);
         for entry in space.entries_for(self.kind.protocol(), port).into_iter().flatten() {
@@ -1599,7 +1720,7 @@ impl InetSocket {
             if state.phase != Phase::Listening {
                 return Err(status(Kernel::InvalidArgument));
             }
-            let Some(part) = state.pools.iter().find_map(|pool| pool.take()) else {
+            let Some(mut part) = state.pools.iter().find_map(|pool| pool.take()) else {
                 return Ok(None);
             };
             let (local, peer) = {
@@ -1624,6 +1745,14 @@ impl InetSocket {
                 .zip(state.space.as_ref())
                 .zip(peer)
                 .map(|((port, space), peer)| (Some(space.shown_for(peer.addr)), port));
+            // A connection on a segment is counted by the place at its
+            // address there, and one a publication took by the space's
+            // first place, as Linux's container takes it on its first
+            // network's link.
+            part.counters = state.space.as_ref().and_then(|space| match &part.interface {
+                InterfaceRef::Space(_) => local.and_then(|ip| space.counters_at(ip.addr)),
+                InterfaceRef::Machine(_) => space.first_counters(),
+            });
             Ok(Some(Taken {
                 part,
                 local: shown.or(local.map(|ip| (Some(ip.addr), ip.port))),
@@ -1766,6 +1895,7 @@ impl InetSocket {
                         return Err(status(Kernel::Gone));
                     }
                     let Some(index) = state.connection()? else { return Ok(None) };
+                    let peer = state.peer;
                     let part = &mut state.parts[index];
                     let interface = &part.interface;
                     let mut stack = interface.stack.lock();
@@ -1798,6 +1928,7 @@ impl InetSocket {
                                 )
                             }
                         };
+                    let mtu = stack.mtu();
                     drop(stack);
                     if wrote > 0 {
                         // The other end hears of bytes in packets from the
@@ -1806,6 +1937,7 @@ impl InetSocket {
                         if !across {
                             interface.kick();
                         }
+                        part.count(true, stream_packets(wrote, mtu, tcp_headers(peer)));
                     }
                     sent += wrote;
                     // A page that was not there is made without the stack's lock,
@@ -1936,7 +2068,17 @@ impl InetSocket {
             // Straight into the socket it is for, when that is another of
             // the loopback interface's, which wakes its reader (ADR 0553);
             // else in a packet, which the interface's poll sends.
+            // What goes through a place of the space's is counted there
+            // (ADR 0943), and what could not go as its link's error.
+            let counters = way.counters.as_deref();
+            let sent = || {
+                if let Some(counters) = counters {
+                    let (packets, bytes) = datagram_packet(len, udp_headers(endpoint.addr));
+                    counters.sent(packets, bytes);
+                }
+            };
             if stack.send_datagram_across(part.handle, &meta, bounce) {
+                sent();
                 return Ok(Some(len));
             }
             let socket = stack
@@ -1946,10 +2088,16 @@ impl InetSocket {
                 Ok(()) => {
                     drop(stack);
                     interface.kick();
+                    sent();
                     Ok(Some(len))
                 }
                 Err(udp::SendError::BufferFull) => Ok(None),
-                Err(udp::SendError::Unaddressable) => Err(status(Kernel::Unreachable)),
+                Err(udp::SendError::Unaddressable) => {
+                    if let Some(counters) = counters {
+                        counters.send_failed();
+                    }
+                    Err(status(Kernel::Unreachable))
+                }
             }
         })
     }
@@ -2417,7 +2565,7 @@ impl InetSocket {
         let no_device = File::NoDevice.status(0);
         let device = u32::try_from(device).map_err(|_| no_device)?;
         let known = match &state.space {
-            Some(space) => device == 1 || (device == 2 && space.place().is_some()),
+            Some(space) => space.has_link(device),
             None => net::by_index(device).is_some(),
         };
         if device != 0 && !known {
@@ -2977,6 +3125,7 @@ fn receive_stream(state: &mut State, out: &mut dyn Out) -> Result<Option<Receive
             Ok(n) if n > 0 => stack.window_across(part.handle, &mut part.other, sched::now_ns()),
             _ => None,
         };
+        let mtu = stack.mtu();
         drop(stack);
         match copied {
             Ok(true) => {}
@@ -2990,6 +3139,7 @@ fn receive_stream(state: &mut State, out: &mut dyn Out) -> Result<Option<Receive
         return match read {
             Ok(0) => Ok(None),
             Ok(n) => {
+                part.count(false, stream_packets(n, mtu, tcp_headers(peer)));
                 // The window it offers grew. The other end hears of it at
                 // once only if it had shut to half the buffer or less, as on
                 // Linux, which sends a window by itself only when it opens
@@ -3095,16 +3245,20 @@ fn receive_datagram(
         let from = part.seen((meta.endpoint.addr, meta.endpoint.port));
         let scope = part.interface.index();
         if peer.is_some_and(|peer| peer != from) {
+            // It came over the place's link all the same.
+            part.count(false, datagram_packet(data.len(), udp_headers(meta.endpoint.addr)));
             let _ = socket.recv();
             continue;
         }
         let size = data.len();
         let n = size.min(out.len());
         let to = meta.local_address;
+        let headers = udp_headers(meta.endpoint.addr);
         match out.put_now(0, &data[..n]) {
             Ok(true) => {
                 if !peek {
                     let _ = socket.recv();
+                    part.count(false, datagram_packet(size, headers));
                 }
                 return Ok(Some(Received { count: n, from: Some(from), scope, to, size }));
             }

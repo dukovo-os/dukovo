@@ -34,6 +34,7 @@ mod cgroup;
 pub mod container;
 mod cpu;
 mod handles;
+mod interface;
 mod kernel;
 mod mounts;
 mod node;
@@ -329,7 +330,7 @@ impl Filesystem for LinuxFs {
 
     fn readdir(
         &mut self,
-        _req: &Request<'_>,
+        req: &Request<'_>,
         ino: u64,
         _fh: u64,
         offset: i64,
@@ -337,7 +338,7 @@ impl Filesystem for LinuxFs {
     ) {
         let listed = Self::node(ino).and_then(|dir| {
             let mut entries = vec![(1, dir, ".".to_string()), (2, dir.parent(), "..".to_string())];
-            let children = self.tree.children(dir)?;
+            let children = self.tree.children(dir, u64::from(req.pid()))?;
             entries
                 .extend(children.into_iter().map(|child| (child.cookie, child.node, child.name)));
             Ok(entries)

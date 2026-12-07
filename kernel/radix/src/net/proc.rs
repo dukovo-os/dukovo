@@ -8,8 +8,9 @@
 //!
 //! Each writer takes the network space whose files it writes, or none for
 //! the machine's: `/processes/<n>/net` has them for the space process `n` is
-//! in (ADR 0638), `lo` and `eth0` with its place on a segment, and only the
-//! sockets that are on its own addresses there.
+//! in (ADR 0638): its `lo`, a link for each of its places on segments
+//! (ADR 0943), with what the place counted, its routes and metrics, and
+//! only the sockets that are on its own addresses there.
 //!
 //! Addresses and ports are in hexadecimal as Linux writes them: an IPv4
 //! address is its four bytes, in network order, read as a little-endian
@@ -26,11 +27,11 @@ use core::fmt::{self, Write};
 
 use radix_net::ipv6::{self, Kind};
 use radix_net::smoltcp::socket::tcp::State;
-use radix_net::{IpAddress, Ipv4Address, Ipv6Address, Shown};
+use radix_net::{IpAddress, IpCidr, Ipv4Address, Ipv6Address, Shown};
 use radix_vfs::Text;
 
-use super::space::{self, NetworkSpace, Where};
-use super::{InterfaceRef, kmalloc};
+use super::space::{self, Counted, Link, NetworkSpace, Where};
+use super::{Interface, kmalloc};
 
 /// Linux's header of `/proc/net/dev`.
 const DEV_HEADER: &str = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
@@ -38,24 +39,37 @@ const DEV_HEADER: &str = "Inter-|   Receive                                     
 /// `/processes/net/dev`: what each interface sent and received.
 pub fn dev(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
     text.write_str(DEV_HEADER)?;
-    for interface in space::listed(space) {
-        let c = interface.stack.lock().counters();
+    for link in space::listed(space) {
+        let c = match &link {
+            Link::Stack(interface) => {
+                let c = interface.stack.lock().counters();
+                Counted {
+                    rx_bytes: c.received_bytes,
+                    rx_packets: c.received_packets,
+                    tx_bytes: c.sent_bytes,
+                    tx_packets: c.sent_packets,
+                    tx_dropped: c.send_dropped,
+                    ..Counted::default()
+                }
+            }
+            Link::Place(place) => place.counted(),
+        };
         writeln!(
             text,
             "{:>6}:{:>8} {:>7} {:>4} {:>4} {:>4} {:>5} {:>10} {:>9} {:>8} {:>7} {:>4} {:>4} {:>4} {:>5} {:>7} {:>10}",
-            interface.name.as_str(),
-            c.received_bytes,
-            c.received_packets,
+            link.name(),
+            c.rx_bytes,
+            c.rx_packets,
+            c.rx_errors,
+            c.rx_dropped,
             0,
             0,
             0,
             0,
-            0,
-            0,
-            c.sent_bytes,
-            c.sent_packets,
-            0,
-            c.send_dropped,
+            c.tx_bytes,
+            c.tx_packets,
+            c.tx_errors,
+            c.tx_dropped,
             0,
             0,
             0,
@@ -71,9 +85,10 @@ const ROUTE_LINE: usize = 127;
 /// The most addresses an interface has, as smoltcp is built.
 const ADDRESSES: usize = 16;
 
-/// Linux's RTF_UP and RTF_GATEWAY.
+/// Linux's RTF_UP, RTF_GATEWAY and RTF_HOST.
 const ROUTE_UP: u16 = 0x1;
 const ROUTE_GATEWAY: u16 = 0x2;
+const ROUTE_HOST: u16 = 0x4;
 
 /// `address` as `/proc/net` writes one: its bytes, in network order, as
 /// a little-endian number.
@@ -86,36 +101,77 @@ fn padded(text: &mut Text, line: &str) -> fmt::Result {
     writeln!(text, "{line:<ROUTE_LINE$}")
 }
 
+/// One line of `/proc/net/route`: a route to `destination`/`mask` through
+/// `gateway` on the interface `name`.
+fn route4_line(
+    text: &mut Text,
+    name: &str,
+    (destination, gateway, mask): (Ipv4Address, Ipv4Address, Ipv4Address),
+    flags: u16,
+    metric: u32,
+) -> fmt::Result {
+    let mut line = radix_klog::TextBuf::<160>::new();
+    write!(
+        line,
+        "{name}\t{:08X}\t{:08X}\t{flags:04X}\t0\t0\t{metric}\t{:08X}\t0\t0\t0",
+        hex(destination),
+        hex(gateway),
+        hex(mask),
+    )?;
+    padded(text, line.as_str())
+}
+
 /// `/processes/net/route`: each card's networks, then its default route,
 /// as Linux's main table lists them (`lo`'s are in its local table, which
-/// this file does not show).
+/// this file does not show); in a space, each place's network, its default
+/// route and its static routes, with their metrics (ADR 0943).
 pub fn route(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
     padded(
         text,
         "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT",
     )?;
-    let place = space.and_then(NetworkSpace::place);
-    for interface in space::listed(space).filter(|interface| !interface.is_loopback()) {
-        let mut lines = radix_klog::TextBuf::<160>::new();
-        let (addresses, router) = match segment(&interface, place.as_ref()) {
-            // A space's place: its network, and the gateway as the way out.
-            Some(place) => {
-                let mut addresses = [None; ADDRESSES];
-                addresses[0] =
-                    Some(radix_net::Ipv4Cidr::new(place.v4, place.prefixes.v4().prefix_len()));
-                (addresses, Some(place.prefixes.gateway_v4()))
-            }
-            None => {
-                let stack = interface.stack.lock();
-                let mut addresses = [None; ADDRESSES];
-                for (place, cidr) in addresses.iter_mut().zip(stack.ipv4_addresses()) {
-                    *place = Some(cidr);
+    let any = Ipv4Address::UNSPECIFIED;
+    for link in space::listed(space) {
+        let name = link.name();
+        let interface = match &link {
+            Link::Stack(interface) if interface.is_loopback() => continue,
+            Link::Stack(interface) => interface,
+            // A LAN place waiting for its DHCP lease has no IPv4 routes.
+            Link::Place(place) if !place.has_v4() => continue,
+            Link::Place(place) => {
+                let v4 = place.prefixes.v4();
+                let network = (v4.network().address(), any, v4.netmask());
+                route4_line(text, name, network, ROUTE_UP, 0)?;
+                if let Some(gateway) = place.gateway_v4.filter(|_| place.default) {
+                    let flags = ROUTE_UP | ROUTE_GATEWAY;
+                    route4_line(text, name, (any, gateway, any), flags, place.metric)?;
                 }
-                (addresses, stack.router())
+                let routes = space.map_or_default(|space| space.routes_of(place.index));
+                for route in routes.iter().flatten() {
+                    let (IpCidr::Ipv4(to), IpAddress::Ipv4(via)) = (route.to, route.via) else {
+                        continue;
+                    };
+                    let host = if to.prefix_len() == 32 { ROUTE_HOST } else { 0 };
+                    let flags = ROUTE_UP | ROUTE_GATEWAY | host;
+                    route4_line(
+                        text,
+                        name,
+                        (to.address(), via, to.netmask()),
+                        flags,
+                        route.metric,
+                    )?;
+                }
+                continue;
             }
         };
-        let name = interface.name.as_str();
-        let any = Ipv4Address::UNSPECIFIED;
+        let (addresses, router) = {
+            let stack = interface.stack.lock();
+            let mut addresses = [None; ADDRESSES];
+            for (place, cidr) in addresses.iter_mut().zip(stack.ipv4_addresses()) {
+                *place = Some(cidr);
+            }
+            (addresses, stack.router())
+        };
         // A /32's network is the address alone, which has no route of
         // its own on Linux.
         let routes = addresses
@@ -125,24 +181,10 @@ pub fn route(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
             .map(|cidr| (cidr.network().address(), any, ROUTE_UP, cidr.netmask()))
             .chain(router.map(|router| (any, router, ROUTE_UP | ROUTE_GATEWAY, any)));
         for (destination, gateway, flags, mask) in routes {
-            lines.clear();
-            write!(
-                lines,
-                "{name}\t{:08X}\t{:08X}\t{flags:04X}\t0\t0\t0\t{:08X}\t0\t0\t0",
-                hex(destination),
-                hex(gateway),
-                hex(mask),
-            )?;
-            padded(text, lines.as_str())?;
+            route4_line(text, name, (destination, gateway, mask), flags, 0)?;
         }
     }
     Ok(())
-}
-
-/// `place`, if `interface` is its stack: a segment's, which has the sockets
-/// of every member, of which a space's files show its own.
-fn segment<'a>(interface: &InterfaceRef, place: Option<&'a Where>) -> Option<&'a Where> {
-    place.filter(|place| interface.is(&place.interface))
 }
 
 /// Linux's IFA_F_ flags of an address in `/proc/net/if_inet6`.
@@ -164,33 +206,52 @@ fn write_ipv6(text: &mut Text, address: Ipv6Address) -> fmt::Result {
     Ok(())
 }
 
+/// The scope `/proc/net/if_inet6` shows `ip` in.
+fn scope_of(ip: Ipv6Address) -> u8 {
+    if ip.is_loopback() {
+        SCOPE_HOST
+    } else if ipv6::link_local(&ip) {
+        SCOPE_LINK
+    } else {
+        SCOPE_GLOBAL
+    }
+}
+
 /// `/processes/net/if_inet6`: each interface's IPv6 addresses, tested or
 /// not, as Linux lists them: the address, the interface's number, the
 /// prefix length, the scope and the flags, in hexadecimal, and its name.
 pub fn if_inet6(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
     let now = crate::sched::now_ns();
-    let place = space.and_then(NetworkSpace::place);
-    for interface in space::listed(space) {
+    for link in space::listed(space) {
+        let interface = match &link {
+            Link::Stack(interface) => interface,
+            // A place's address is its own, given by its segment.
+            Link::Place(place) if !place.has_v6() => continue,
+            Link::Place(place) => {
+                let ip = place.v6;
+                write_ipv6(text, ip)?;
+                writeln!(
+                    text,
+                    " {:02x} {:02x} {:02x} {IFA_PERMANENT:02x} {:>8}",
+                    place.index,
+                    place.prefixes.v6().prefix_len(),
+                    scope_of(ip),
+                    place.link.as_str()
+                )?;
+                continue;
+            }
+        };
         let stack = interface.stack.lock();
         // The machine's `lo` has the cards' addresses after its own: they
-        // are theirs. A space's has its place's, which `eth0` shows.
+        // are theirs. A space's has the gateway's of a segment it is the
+        // name server of, which that place's link shows.
         let own = if interface.is_loopback() && space.is_none() { 1 } else { usize::MAX };
-        let mine = segment(&interface, place.as_ref());
         let on_lo = interface.is_loopback() && space.is_some();
         for address in stack.ipv6().addresses().take(own) {
             let ip = address.cidr.address();
-            if mine.is_some_and(|place| ip != place.v6)
-                || (on_lo && place.as_ref().is_some_and(|place| ip == place.v6))
-            {
+            if on_lo && space.is_some_and(|space| space.is_place_address(IpAddress::Ipv6(ip))) {
                 continue;
             }
-            let scope = if ip.is_loopback() {
-                SCOPE_HOST
-            } else if ipv6::link_local(&ip) {
-                SCOPE_LINK
-            } else {
-                SCOPE_GLOBAL
-            };
             let mut flags = 0;
             if address.tentative() {
                 flags |= IFA_TENTATIVE;
@@ -203,15 +264,13 @@ pub fn if_inet6(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
                 Kind::Static | Kind::LinkLocal => flags |= IFA_PERMANENT,
                 Kind::Stable => {}
             }
-            let prefix = match mine {
-                Some(place) => place.prefixes.v6().prefix_len(),
-                None => address.cidr.prefix_len(),
-            };
             write_ipv6(text, ip)?;
             writeln!(
                 text,
-                " {:02x} {prefix:02x} {scope:02x} {flags:02x} {:>8}",
+                " {:02x} {:02x} {:02x} {flags:02x} {:>8}",
                 interface.index(),
+                address.cidr.prefix_len(),
+                scope_of(ip),
                 interface.name.as_str()
             )?;
         }
@@ -229,44 +288,59 @@ const RTF6_ADDRCONF: u32 = 0x0004_0000;
 /// `/processes/net/ipv6_route`: each card's IPv6 networks, then its
 /// default route, as Linux lists them: the destination and its prefix
 /// length, the source and its (none), the next hop, the metric, two
-/// counts, the flags and the interface.
+/// counts, the flags and the interface; in a space, each place's network,
+/// its default route and its static routes, with their metrics.
 pub fn ipv6_route(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
     let any = Ipv6Address::UNSPECIFIED;
-    let place = space.and_then(NetworkSpace::place);
-    for interface in space::listed(space).filter(|interface| !interface.is_loopback()) {
-        let (networks, router) = match segment(&interface, place.as_ref()) {
-            Some(place) => {
-                let mut networks = [None; ADDRESSES];
-                networks[0] = Some(place.prefixes.v6());
-                (networks, Some(place.prefixes.gateway_v6()))
-            }
-            None => {
-                let stack = interface.stack.lock();
-                let mut networks = [None; ADDRESSES];
-                let found = stack.ipv6_addresses().filter(|cidr| cidr.prefix_len() < 128);
-                for (place, cidr) in networks.iter_mut().zip(found) {
-                    *place = Some(network6(cidr));
+    for link in space::listed(space) {
+        let name = link.name();
+        let interface = match &link {
+            Link::Stack(interface) if interface.is_loopback() => continue,
+            Link::Stack(interface) => interface,
+            Link::Place(place) if !place.has_v6() => continue,
+            Link::Place(place) => {
+                let network = place.prefixes.v6();
+                route_line(text, network.address(), network.prefix_len(), any, 256, RTF6_UP, name)?;
+                let flags = RTF6_UP | RTF6_GATEWAY;
+                if let Some(gateway) = place.gateway_v6.filter(|_| place.default) {
+                    route_line(text, any, 0, gateway, place.metric, flags, name)?;
                 }
-                (networks, stack.router_ipv6())
+                let routes = space.map_or_default(|space| space.routes_of(place.index));
+                for route in routes.iter().flatten() {
+                    let (IpCidr::Ipv6(to), IpAddress::Ipv6(via)) = (route.to, route.via) else {
+                        continue;
+                    };
+                    route_line(
+                        text,
+                        to.address(),
+                        to.prefix_len(),
+                        via,
+                        route.metric,
+                        flags,
+                        name,
+                    )?;
+                }
+                continue;
             }
+        };
+        let (networks, router) = {
+            let stack = interface.stack.lock();
+            let mut networks = [None; ADDRESSES];
+            let found = stack.ipv6_addresses().filter(|cidr| cidr.prefix_len() < 128);
+            for (place, cidr) in networks.iter_mut().zip(found) {
+                *place = Some(network6(cidr));
+            }
+            (networks, stack.router_ipv6())
         };
         let mut seen = [None; ADDRESSES];
         for (at, network) in networks.into_iter().enumerate() {
             let Some(network) = network.filter(|n| !seen.contains(&Some(*n))) else { continue };
             seen[at] = Some(network);
-            route_line(
-                text,
-                network.address(),
-                network.prefix_len(),
-                any,
-                256,
-                RTF6_UP,
-                &interface,
-            )?;
+            route_line(text, network.address(), network.prefix_len(), any, 256, RTF6_UP, name)?;
         }
         if let Some(router) = router {
             let flags = RTF6_UP | RTF6_GATEWAY | RTF6_DEFAULT | RTF6_ADDRCONF;
-            route_line(text, any, 0, router, 1024, flags, &interface)?;
+            route_line(text, any, 0, router, 1024, flags, name)?;
         }
     }
     Ok(())
@@ -288,14 +362,14 @@ fn route_line(
     via: Ipv6Address,
     metric: u32,
     flags: u32,
-    interface: &super::Interface,
+    name: &str,
 ) -> fmt::Result {
     write_ipv6(text, to)?;
     write!(text, " {prefix:02x} ")?;
     write_ipv6(text, Ipv6Address::UNSPECIFIED)?;
     write!(text, " 00 ")?;
     write_ipv6(text, via)?;
-    writeln!(text, " {metric:08x} 00000000 00000000 {flags:08x} {:>8}", interface.name.as_str())
+    writeln!(text, " {metric:08x} 00000000 00000000 {flags:08x} {name:>8}")
 }
 
 /// Linux's number for a TCP state, `st` in `/proc/net/tcp`.
@@ -326,16 +400,18 @@ fn sockets(
     // Room is made before any stack is locked, and what has no room is
     // left out: a socket made meanwhile.
     let count: usize =
-        space::listed(space).map(|interface| interface.stack.lock().sockets().count()).sum();
+        space::listed(space).map(|link| link.interface().stack.lock().sockets().count()).sum();
     let mut shown = Vec::new_in(kmalloc());
     shown.try_reserve_exact(count + 16).map_err(|_| fmt::Error)?;
-    let place = space.and_then(NetworkSpace::place);
-    for interface in space::listed(space) {
+    for link in space::listed(space) {
+        let interface: &Interface = link.interface();
         let stack = interface.stack.lock();
-        // On a segment, those of the other members are theirs.
-        let mine = segment(&interface, place.as_ref());
+        // On a segment, those of the other members are theirs; a LAN
+        // place's stack is the space's alone.
+        let mine: Option<&Where> = link.place();
         let own = |socket: &Shown| match (mine, socket.local.0) {
             (None, _) => true,
+            (Some(place), _) if place.lan.is_some() => true,
             (Some(place), Some(address)) => {
                 address == IpAddress::Ipv4(place.v4) || address == IpAddress::Ipv6(place.v6)
             }

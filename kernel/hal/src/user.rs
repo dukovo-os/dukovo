@@ -431,6 +431,19 @@ pub trait UserMode: crate::Threads {
     /// frame.
     fn retire_page(space: &Self::Space, virt: u64, phys: u64, slot: u64) -> bool;
 
+    /// Moves the page at `virt` from the frame at `from` to the frame at
+    /// `to`, for a resource domain whose memory nodes changed (ADR 0942):
+    /// if it still maps `from`, with access or without, it keeps `from`
+    /// without access until no CPU can reach it, `from` is copied to `to`,
+    /// and the page then maps `to` as it mapped `from` (its access, and
+    /// whether it was used and written), and `true` says so. A CPU that
+    /// touches the page meanwhile faults, and the fault waits for the
+    /// caller, which keeps the space's mappings from changing until the
+    /// call returns. `false` if the page did not map `from`, or no longer
+    /// held it once it was copied: then it is left as it is. A page of a
+    /// large page ([`UserMode::map_pages`]) never moves.
+    fn migrate_page(space: &Self::Space, virt: u64, from: u64, to: u64) -> bool;
+
     /// Gives the page at `virt`, where nothing is mapped, of `space`, which
     /// no thread runs yet (a fork's copy), the swap slot `slot`.
     fn set_swapped(space: &Self::Space, virt: u64, slot: u64) -> Result<(), MapPageError>;

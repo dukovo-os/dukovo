@@ -63,7 +63,7 @@ pub mod layout;
 
 pub use kernel::Kernel;
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use radix_abi::capability::Rights;
 use radix_abi::process::{Credentials, ExecFilterFlags, LimitKind, NamespaceKind};
@@ -73,10 +73,11 @@ use radix_abi::resource_domain::{
 use radix_abi::startup;
 
 use self::layout::{Attach, Layout, Look, Source};
-use super::network::{Join, Place, Prefixes};
+use super::network::{Join, Prefixes};
+use super::places::{self, Link, PlaceSpec, Route, SegmentSpec};
 use super::plan::{
-    CAPABILITIES, IdRange, Limits, Membership, Namespaces, Network, Plan, ProcessPlan, Protocol,
-    Publish, Setting, clean,
+    CAPABILITIES, CpuCap, CpuLimits, IdRange, Limits, Membership, Namespaces, Network, Plan,
+    ProcessPlan, Protocol, Publish, Setting, clean,
 };
 
 /// The flag of `exec_filter` that gives the process `no_new_privs` with
@@ -132,6 +133,11 @@ pub const KEEPER_LINUXD: u32 = 7;
 pub const KEEPER_IPC: u32 = 8;
 pub const KEEPER_CGROUP: u32 = 9;
 
+/// The metric of the default route of a container's place `eth0` on a
+/// network of Hull's own; `ethN`'s is N more, as the kernel's
+/// `join_segment` gives them (ADR 0943).
+pub const FIRST_METRIC: u32 = 100;
+
 /// The program the keeper is: systools, by this name.
 pub const HULL: &str = "/system/commands/hull";
 /// linuxd's program.
@@ -165,15 +171,33 @@ pub trait Spaces {
         v4: &[u8],
         v6: &[u8],
     ) -> Result<(), Failed>;
-    /// `network_space leave_segment`.
-    fn leave_segment(&mut self, space: u32) -> Result<(), Failed>;
     /// `network_space publish`.
     fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed>;
     /// `network_space unpublish`.
     fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed>;
-    /// `network_space info`: the space's place on its segment, or `None`
-    /// for a space on none.
-    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed>;
+    /// `network make_segment`: the person's segment `spec` names, made as
+    /// `spec` says if it is new, with its capability in a slot.
+    fn make_segment(&mut self, spec: &SegmentSpec) -> Result<u32, Failed>;
+    /// `network_space join_place` of `space` on the segment in `segment`,
+    /// as `place` asks: the number of the link it made.
+    fn join_place(&mut self, space: u32, segment: u32, place: &PlaceSpec) -> Result<u32, Failed>;
+    /// `network_space leave_place` of the link numbered `index`.
+    fn leave_place(&mut self, space: u32, index: u32) -> Result<(), Failed>;
+    /// `network_space set_routes`: the static routes through the link
+    /// numbered `index`, in place of those it had.
+    fn set_routes(&mut self, space: u32, index: u32, routes: &[Route]) -> Result<(), Failed>;
+    /// `network_space places`: each place of the space, in the order of
+    /// their link numbers, with its routes and counters.
+    fn places(&mut self, space: u32) -> Result<Vec<Link>, Failed>;
+    /// `network_space set_place_address`: the address, prefix length and
+    /// gateway a DHCP lease gives the link numbered `index`, or none to
+    /// take its address away.
+    fn set_place_address(
+        &mut self,
+        space: u32,
+        index: u32,
+        lease: Option<(Ipv4Addr, u8, Option<Ipv4Addr>)>,
+    ) -> Result<(), Failed>;
     /// Deletes the capability in `slot`.
     fn close(&mut self, slot: u32);
 }
@@ -195,6 +219,15 @@ pub trait System: Spaces {
     /// `resource_domain set_io`: the weight, and the rates read and
     /// written in bytes and in requests.
     fn set_io(&mut self, domain: u32, weight: u32, rates: [u64; 4]) -> Result<(), Failed>;
+    /// `resource_domain set_cpu`.
+    fn set_cpu(&mut self, domain: u32, cap: CpuCap) -> Result<(), Failed>;
+    /// `resource_domain cpu`: the cap the domain has now, without its
+    /// weight.
+    fn cpu_cap(&mut self, domain: u32) -> Result<CpuCap, Failed>;
+    /// `resource_domain set_cpus`: the CPU mask and the memory nodes word.
+    fn set_cpus(&mut self, domain: u32, cpus: &[u8], nodes: u64) -> Result<(), Failed>;
+    /// `resource_domain cpus`: the domain's own CPU mask and nodes word.
+    fn cpu_sets(&mut self, domain: u32) -> Result<(Vec<u8>, u64), Failed>;
     /// `resource_domain share_namespace`: the domain shows the cgroup
     /// namespace of the domain in slot `with`, its parent's.
     fn share_cgroup_namespace(&mut self, domain: u32, with: u32) -> Result<(), Failed>;
@@ -381,6 +414,31 @@ pub fn domain_settings(limits: &Limits) -> (Option<u32>, Option<(u32, [u64; 4])>
     // A rate of 0 is none, as runc reads it; the kernel refuses 0.
     let rates = rates.map(|rate| rate.filter(|&rate| rate > 0).unwrap_or(NO_LIMIT));
     (threads, any.then(|| (io.weight.unwrap_or(IO_WEIGHT_DEFAULT), rates)))
+}
+
+/// Sets the domain's CPU time cap, idle class, CPUs and memory nodes that
+/// `cpu` gives, over what the domain has: the kernel takes the cap's four
+/// fields together and the sets' two together, and a field `cpu` leaves
+/// out stays as it is. `create` and `update` both call it.
+///
+/// # Errors
+///
+/// The call that failed, in the kernel's words.
+pub fn apply_cpu(sys: &mut dyn System, domain: u32, cpu: &CpuLimits) -> Result<(), Failed> {
+    if cpu.gives_cap() {
+        let current = sys.cpu_cap(domain)?;
+        let cap = cpu.cap_over(current);
+        if cap != current {
+            sys.set_cpu(domain, cap)?;
+        }
+    }
+    if cpu.cpus.is_some() || cpu.mems.is_some() {
+        let (own_cpus, own_nodes) = sys.cpu_sets(domain)?;
+        let cpus = cpu.cpus.as_ref().map_or(own_cpus, |asked| asked.list.mask());
+        let nodes = cpu.mems.as_ref().map_or(own_nodes, |asked| asked.list.nodes_word());
+        sys.set_cpus(domain, &cpus, nodes)?;
+    }
+    Ok(())
 }
 
 /// A user or group map as `make_user_map` takes it: little-endian
@@ -792,26 +850,46 @@ pub fn unpublish_ports(sys: &mut dyn Spaces, space: u32, ports: &[Publish]) -> R
     first.map_or(Ok(()), Err)
 }
 
-/// `hull network connect`: the space in `space` takes a place on the
-/// network `join` names, at the address it gives or the next free host.
+/// `hull network connect`: the space in `space` of the container `id`
+/// takes one more place, on the network `join` names, at the address it
+/// gives or the next free host, as the first `ethN` it has no link of,
+/// with the metric 100 and N.
 ///
 /// # Errors
 ///
-/// That the space is on a segment already, or the step that failed.
-pub fn connect(sys: &mut dyn System, space: u32, join: &Join) -> Result<(), String> {
-    if let Some(place) = sys.place(space)? {
+/// That the space is on the network already, in Podman's words, or has
+/// all its places, or the step that failed.
+pub fn connect(sys: &mut dyn System, space: u32, id: &str, join: &Join) -> Result<(), String> {
+    let links = sys.places(space)?;
+    let name = &join.network.name;
+    if links.iter().any(|link| &link.segment == name) {
         return Err(format!(
-            "the container is on the network {} already: disconnect it first",
-            place.segment
+            "container {id} is already connected to network {name}: network is already connected"
         ));
     }
+    let number = places::free_number(&links).ok_or_else(|| {
+        format!(
+            "container {id} is on {} networks, which is as many as a network space takes",
+            links.len()
+        )
+    })?;
     let prefixes = join.network.prefixes()?;
     let (v4, v6) = match join.ip {
-        Some(IpAddr::V4(address)) => (address.octets().to_vec(), Vec::new()),
-        Some(IpAddr::V6(address)) => (Vec::new(), address.octets().to_vec()),
-        None => (Vec::new(), Vec::new()),
+        Some(IpAddr::V4(address)) => (Some(address), None),
+        Some(IpAddr::V6(address)) => (None, Some(address)),
+        None => (None, None),
     };
-    join_named(sys, space, &join.network.name, &prefixes, &v4, &v6)
+    let place = PlaceSpec {
+        name: format!("eth{number}"),
+        metric: FIRST_METRIC + number,
+        v4,
+        v6,
+        ..PlaceSpec::default()
+    };
+    let segment = sys.open_segment(name, &prefixes)?;
+    let joined = sys.join_place(space, segment, &place);
+    sys.close(segment);
+    joined.map(drop)
 }
 
 /// Gives `space` a place on the segment `name`, which the first member
@@ -866,13 +944,20 @@ pub fn network_space_is_gone(why: &str) -> bool {
     })
 }
 
-/// `hull network disconnect`: the space leaves its segment.
+/// `hull network disconnect`: the space in `space` of the container `id`
+/// leaves the network `name`, and stays on the others.
 ///
 /// # Errors
 ///
-/// The step that failed.
-pub fn disconnect(sys: &mut dyn System, space: u32) -> Result<(), String> {
-    sys.leave_segment(space)
+/// That the space is not on the network, in Podman's words, or the step
+/// that failed.
+pub fn disconnect(sys: &mut dyn System, space: u32, id: &str, name: &str) -> Result<(), String> {
+    let links = sys.places(space)?;
+    let link = links
+        .iter()
+        .find(|link| link.segment == name)
+        .ok_or_else(|| format!("container {id} is not connected to network {name}"))?;
+    sys.leave_place(space, link.index)
 }
 
 fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Built, String> {
@@ -885,6 +970,7 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     if let Some((weight, rates)) = io {
         sys.set_io(domain, weight, rates)?;
     }
+    apply_cpu(sys, domain, &plan.limits.cpu)?;
     // Without a cgroup namespace of its own, the domain shows its
     // maker's: the person's domain, which it was made below.
     if plan.namespaces.cgroup == Membership::Maker {
