@@ -260,7 +260,7 @@ pub const BUDGETS: &[(&str, u64)] = &[
     ("display_change_virtio", 14_000),         // 12,586
     ("display_small_virtio", 13_000),          // 11,827
     ("display_pointer_virtio", 2_900),         // 2,606
-    ("input_to_reader", 7_700),                // 6,974, from the interrupt's stamp to the reader
+    ("input_to_reader", 8_600),                // 7,793, with domains' CPU time (ADR 0940)
 ];
 
 /// The most of one kernel event an operation may take, on average,
