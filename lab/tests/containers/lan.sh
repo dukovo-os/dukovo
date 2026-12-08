@@ -15,9 +15,13 @@
 # lab network's address, so another port or another OptiPlex is not taken.
 # The Lenovo's product name is its machine type, 11JN..., and its version
 # the model's name, ThinkCentre M75q Gen 2.
-# The phases take the addresses .120 to .129 of the card's network, which
-# the lab leaves spare (its DHCP server's range is static), with the router
-# the lab PC has, or QEMU's own 10.0.2.2. Phases: `bridge` (macvlan, two
+# The phases take spare addresses of the card's network, which the lab
+# leaves free (its DHCP server's range is static), with the router the lab
+# PC has, or QEMU's own 10.0.2.2. Machines on the lab network run the test
+# at the same time, so each takes a block of ten of its own from its
+# address's last number N: .(100 + 10N) to .(109 + 10N), so .120 for the
+# OptiPlex at .2, .130 for the Lenovo at .3 and .170 for the R740 at .7.
+# QEMU, alone on its own network, takes .120. Phases: `bridge` (macvlan, two
 # containers that reach the router and each other), `ipvlan` (two of mode
 # l2), `dhcpnet` (a macvlan network whose addresses come from the network's
 # DHCP server, which names no subnet, as Podman and hull-network require),
@@ -67,8 +71,23 @@ setup() {
 	address=$(ip -4 -br addr show "$card" | awk '{ print $3 }' | cut -d/ -f1)
 	prefix=${address%.*}
 	subnet=$prefix.0/24
-	if [ "$prefix" = 10.0.2 ]; then router=10.0.2.2; else router=$lab_pc; fi
-	echo "card $card at $address, network $subnet, router $router"
+	if [ "$prefix" = 10.0.2 ]; then
+		router=10.0.2.2
+		first=120
+	else
+		router=$lab_pc
+		first=$((100 + 10 * ${address##*.}))
+	fi
+	if [ "$first" -gt 245 ]; then
+		echo "containers-lan: FAILED block: $address has no block of ten spare addresses after it"
+		exit 1
+	fi
+	echo "card $card at $address, network $subnet, router $router, containers from $prefix.$first"
+}
+
+# at OFFSET: the address OFFSET past the first of the machine's block.
+at() {
+	echo "$prefix.$((first + $1))"
 }
 
 pass() { echo "containers-lan: ok $1: $2"; }
@@ -124,18 +143,18 @@ bridge)
 	$podman network rm -f lanlab lanlabv lanlabd > /dev/null 2>&1
 	sh "$(dirname "$0")/pull-or-load.sh" alpine "$image" --root "$folder/storage" --runroot "$live/storage" --tmpdir "$live/libpod" --network-config-dir "$folder/networks"
 	$podman network create -d macvlan -o parent="$card" --subnet "$subnet" --gateway "$router" lanlab > /tmp/lan-net 2>&1 && pass net-macvlan "$(tail -n 1 /tmp/lan-net)" || fail net-macvlan "$(tail -n 2 /tmp/lan-net | tr '\n' ' ')"
-	serve a lanlab "$prefix.120"
-	serve b lanlab "$prefix.121"
+	serve a lanlab "$(at 0)"
+	serve b lanlab "$(at 1)"
 	pings a "$router"
-	pings a "$prefix.121" b
-	pings b "$prefix.120" a
+	pings a "$(at 1)" b
+	pings b "$(at 0)" a
 	;;
 ipvlan)
 	$podman network create -d ipvlan -o parent="$card" --subnet "$subnet" --gateway "$router" lanlabv > /tmp/lan-net 2>&1 && pass net-ipvlan "$(tail -n 1 /tmp/lan-net)" || fail net-ipvlan "$(tail -n 2 /tmp/lan-net | tr '\n' ' ')"
-	serve c lanlabv "$prefix.122"
-	serve d lanlabv "$prefix.123"
+	serve c lanlabv "$(at 2)"
+	serve d lanlabv "$(at 3)"
 	pings c "$router"
-	pings c "$prefix.123" d
+	pings c "$(at 3)" d
 	;;
 dhcpnet)
 	$podman network create -d macvlan -o parent="$card" --ipam-driver dhcp lanlabd > /tmp/lan-net 2>&1 && pass net-dhcp "$(tail -n 1 /tmp/lan-net)" || fail net-dhcp "$(tail -n 2 /tmp/lan-net | tr '\n' ' ')"
