@@ -683,9 +683,10 @@ const PORTS_ENV: &str = "DUKOVO_LAB_PORTS";
 /// machine that cannot reach Docker Hub loads in place of a pull.
 const IMAGES_ENV: &str = "DUKOVO_LAB_IMAGES";
 
-/// The fixtures the container tests pull: alpine, and nginx and postgres for
-/// Compose's project and the container service.
-const PULLED_IMAGES: [&str; 3] = ["alpine", "nginx", "postgres"];
+/// The fixtures the container tests pull: alpine, busybox for the LAN
+/// networks' test, and nginx and postgres for Compose's project and the
+/// container service.
+const PULLED_IMAGES: [&str; 4] = ["alpine", "busybox", "nginx", "postgres"];
 
 /// Makes [`PULLED_IMAGES`]' archives, as the Podman boot tests' disks hold
 /// them, and puts each in `out/lab/images` by its fixture's name.
@@ -1343,8 +1344,19 @@ mod tests {
     fn the_container_tests_copy_and_load_the_fixtures_by_their_full_names() {
         let fixtures = crate::test::container_fixtures::fixtures().unwrap();
         let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lab/tests/containers");
+        // Every test of the folder that copies images, not a list of them
+        // that a new test can be left out of.
+        let mut copying: Vec<String> = std::fs::read_dir(&tests)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "toml"))
+            .filter(|path| std::fs::read_to_string(path).unwrap().contains("copy-pull-images.sh"))
+            .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        copying.sort();
+        assert_eq!(copying, ["compose.toml", "lan.toml", "podman.toml", "service.toml"]);
         let mut loads = 0;
-        for name in ["podman.toml", "compose.toml", "service.toml"] {
+        for name in &copying {
             let text = std::fs::read_to_string(tests.join(name)).unwrap();
             // Each image a test copies is one `ob lab` makes.
             let copied = text.split("copy-pull-images.sh {machine} {machine-port:22} ").nth(1);
@@ -1364,6 +1376,12 @@ mod tests {
             }
         }
         assert_eq!(loads, 5);
+        // The LAN test's script loads the image it names, busybox's, which
+        // lan.toml copies.
+        let lan = std::fs::read_to_string(tests.join("lan.sh")).unwrap();
+        let image = lan.lines().find_map(|line| line.strip_prefix("image=")).unwrap();
+        assert_eq!(fixtures["busybox"].reference(), image);
+        assert!(lan.contains("pull-or-load.sh\" busybox \"$image\""), "lan.sh loads busybox");
     }
 
     const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGv8yKkzUYtD3Q5jzN7mKpWv0bL3Vx2m5C9E4fQwZr8T dukovo-lab\n";
