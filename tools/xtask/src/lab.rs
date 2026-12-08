@@ -683,10 +683,9 @@ const PORTS_ENV: &str = "DUKOVO_LAB_PORTS";
 /// machine that cannot reach Docker Hub loads in place of a pull.
 const IMAGES_ENV: &str = "DUKOVO_LAB_IMAGES";
 
-/// The fixtures the container tests pull: alpine, busybox for the LAN
-/// networks' test, and nginx and postgres for Compose's project and the
-/// container service.
-const PULLED_IMAGES: [&str; 4] = ["alpine", "busybox", "nginx", "postgres"];
+/// The fixtures the container tests pull: alpine, and nginx and postgres for
+/// Compose's project and the container service.
+const PULLED_IMAGES: [&str; 3] = ["alpine", "nginx", "postgres"];
 
 /// Makes [`PULLED_IMAGES`]' archives, as the Podman boot tests' disks hold
 /// them, and puts each in `out/lab/images` by its fixture's name.
@@ -1376,12 +1375,18 @@ mod tests {
             }
         }
         assert_eq!(loads, 5);
-        // The LAN test's script loads the image it names, busybox's, which
-        // lan.toml copies.
+        // The LAN test's script loads, as `$image`, the fixture whose full
+        // name it gives, and lan.toml copies that fixture's archive.
         let lan = std::fs::read_to_string(tests.join("lan.sh")).unwrap();
-        let image = lan.lines().find_map(|line| line.strip_prefix("image=")).unwrap();
-        assert_eq!(fixtures["busybox"].reference(), image);
-        assert!(lan.contains("pull-or-load.sh\" busybox \"$image\""), "lan.sh loads busybox");
+        let reference = lan.lines().find_map(|line| line.strip_prefix("image=")).unwrap();
+        let call = lan.split("pull-or-load.sh\" ").nth(1).expect("lan.sh loads an image");
+        let mut words = call.split_whitespace();
+        let (loaded, named) = (words.next().unwrap(), words.next().unwrap());
+        assert_eq!(fixtures[loaded].reference(), reference);
+        assert_eq!(named, "\"$image\"");
+        let toml = std::fs::read_to_string(tests.join("lan.toml")).unwrap();
+        let copy = format!("copy-pull-images.sh {{machine}} {{machine-port:22}} {loaded}\"");
+        assert!(toml.contains(&copy), "lan.toml copies {loaded}");
     }
 
     const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGv8yKkzUYtD3Q5jzN7mKpWv0bL3Vx2m5C9E4fQwZr8T dukovo-lab\n";

@@ -13,6 +13,8 @@
 # first OptiPlex (10.77.0.2), the Lenovo M75q and the R740 on its fourth
 # port, which is where the lab's cable goes; the card is the one that has the
 # lab network's address, so another port or another OptiPlex is not taken.
+# The Lenovo's product name is its machine type, 11JN..., and its version
+# the model's name, ThinkCentre M75q Gen 2.
 # The phases take the addresses .120 to .129 of the card's network, which
 # the lab leaves spare (its DHCP server's range is static), with the router
 # the lab PC has, or QEMU's own 10.0.2.2. Phases: `bridge` (macvlan, two
@@ -27,15 +29,19 @@ set -u
 folder=/system/state/containers-lan
 live=/system/live/containers-lan
 podman="timeout -k 2 120 /applications/io.podman.podman/bin/podman --root $folder/storage --runroot $live/storage --tmpdir $live/libpod --network-config-dir $folder/networks"
-image=docker.io/library/busybox:1.38.0
+# Alpine's BusyBox ping falls back to an ICMP datagram socket, which Podman
+# lets a container's root open; upstream BusyBox's opens a raw socket only,
+# which needs CAP_NET_RAW, not in Podman's default set on Linux either.
+image=docker.io/library/alpine:3.24.4
 failed=0
 
 kind() {
 	vendor=$(cat /kernel/class/dmi/id/sys_vendor 2> /dev/null)
 	product=$(cat /kernel/class/dmi/id/product_name 2> /dev/null)
+	version=$(cat /kernel/class/dmi/id/product_version 2> /dev/null)
 	card=$(ip -4 -br addr show | awk '$3 ~ /^10\.77\.0\./ { print $1; exit }')
 	address=$(ip -4 -br addr show | awk '$3 ~ /^10\.77\.0\./ { print $3; exit }')
-	case "$vendor/$product" in
+	case "$vendor/$product/$version" in
 	QEMU*) echo "machine ok: QEMU" ;;
 	*OptiPlex*)
 		# The first OptiPlex is the lab's 10.77.0.2.
@@ -44,9 +50,9 @@ kind() {
 		*) echo "machine skipped: an OptiPlex that is not the first, $product at $address" ;;
 		esac
 		;;
-	*M75q*) echo "machine ok: Lenovo M75q" ;;
+	LENOVO/11JN* | *M75q*) echo "machine ok: Lenovo M75q" ;;
 	*R740*) echo "machine ok: R740 on $card" ;;
-	*) echo "machine skipped: $vendor $product" ;;
+	*) echo "machine skipped: $vendor $product $version" ;;
 	esac
 }
 
@@ -89,7 +95,7 @@ esac
 setup "$1"
 case "$2" in
 bridge)
-	sh "$(dirname "$0")/pull-or-load.sh" busybox "$image" --root "$folder/storage" --runroot "$live/storage" --tmpdir "$live/libpod" --network-config-dir "$folder/networks"
+	sh "$(dirname "$0")/pull-or-load.sh" alpine "$image" --root "$folder/storage" --runroot "$live/storage" --tmpdir "$live/libpod" --network-config-dir "$folder/networks"
 	$podman network create -d macvlan -o parent="$card" --subnet "$subnet" --gateway "$router" lanlab > /tmp/lan-net 2>&1 && pass net-macvlan "$(tail -n 1 /tmp/lan-net)" || fail net-macvlan "$(tail -n 2 /tmp/lan-net | tr '\n' ' ')"
 	serve a lanlab "$prefix.120"
 	serve b lanlab "$prefix.121"

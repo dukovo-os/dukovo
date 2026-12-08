@@ -26,8 +26,8 @@ host_needs = ["scp", "ssh"]
 host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
 expect = "copied: io.podman.podman"
 [[step]]
-host = "sh {here}/copy-pull-images.sh {machine} {machine-port:22} busybox"
-expect = "copied: the images busybox"
+host = "sh {here}/copy-pull-images.sh {machine} {machine-port:22} alpine"
+expect = "copied: the images alpine"
 [[step]]
 host = "sh {here}/copy-lan.sh {machine} {machine-port:22}"
 expect = "copied: lan.sh"
