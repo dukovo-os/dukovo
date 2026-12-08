@@ -60,6 +60,7 @@ mod console;
 mod crashlog;
 mod crosec;
 mod debug_console;
+mod display;
 mod dmi;
 mod domains;
 mod fs;
@@ -68,6 +69,7 @@ mod hid;
 mod hwmon;
 mod hyperv;
 mod i2c;
+mod input;
 mod iommutest;
 mod ioports;
 mod ipmi;
@@ -222,14 +224,12 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
 
     // The screen first, so everything from here on shows on machines
     // without a serial port; it replays what was logged before.
-    if let Some(framebuffer) = params.framebuffer.take() {
-        console::init_framebuffer(framebuffer, flags.value("font"));
-        // The startup screen in place of the log (ADR 0426); the bar
-        // moves as the boot goes on, and the processes Spark starts fill
-        // it the rest of the way.
-        if flags.has("quiet") {
-            console::quiet();
-        }
+    console::init(params.framebuffer.take(), flags.value("font"));
+    // The startup screen in place of the log (ADR 0426); the bar moves
+    // as the boot goes on, and the processes Spark starts fill it the
+    // rest of the way.
+    if flags.has("quiet") {
+        console::quiet();
     }
     crashlog::init();
     // The serial ports before the kernel's first line, so that the
@@ -241,6 +241,12 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     info!("Boot loader: {}", params.boot_loader);
     info!("Firmware: {}", params.firmware);
     info!("Command line: {}", params.command_line);
+    if let Some(reason) = radix_hal::lockdown::reason() {
+        info!("Lockdown: on (integrity): {reason}");
+    }
+    for flag in flags.refused() {
+        warn!("Lockdown: ignored the flag {flag}: it weakens the kernel under Secure Boot");
+    }
     for flag in flags.unknown() {
         warn!("Unknown kernel flag `{flag}` ignored; see dukovo-boot(7)");
     }
@@ -301,13 +307,15 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     usb::init(flags.value("usb") == Some("off"));
     usb::dbc::init(flags.has("dbc"));
     net::init(flags.value("ip"), flags.value("gateway"), flags.value("e1000"));
+    // Before the PCI scan: the firmware's framebuffer is the first card.
+    display::init(flags.value("virtio-gpu"));
     fs::disk::init();
     console::progress(300);
     // After the PCI scan: VMBus's disks take the `sd` letters after its.
     hyperv::start();
     fs::writeback::start();
     fs::kmsg::start();
-    fs::keyboard::start();
+    input::start();
     // After the PCI scan, which the AML's PCI regions reach through, and
     // before the power button.
     acpi::start(flags.value("aml") == Some("off"));
@@ -338,6 +346,11 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     acpi::thermal::start();
     hwmon::find();
     check_timers(online);
+    if flags.value("tick") == Some("always") {
+        info!("Timer: idle CPUs keep their tick (tick=always)");
+    } else {
+        sched::pause_idle_ticks();
+    }
     check_ipis(online);
     usb::wait_for_disks();
     hyperv::wait_for_disks();

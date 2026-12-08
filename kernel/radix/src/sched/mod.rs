@@ -32,13 +32,27 @@
 //! farther levels) and whenever it is about to go idle. On a processor
 //! whose cores differ, a waking thread goes to the fastest idle CPU, and
 //! a thread running alone on a slower CPU moves to a faster one that is
-//! idle (ADR 0740). Idle CPUs wait with
+//! idle (ADR 0740). A thread woken by one that hands its work on and then
+//! waits stays on its waker's CPU instead, which it has a moment later
+//! with no idle CPU brought out of its sleep: a driver's thread says that
+//! it waits ([`lazily_handing_on`]), and of a thread that may, as a
+//! socket's writer, the kernel guesses from what it did before
+//! ([`maybe_handing_on`], ADR 0831). Idle CPUs wait with
 //! MWAIT where it works (and wakers then need no interrupt), else HLT; every
 //! idle CPU polls for a while first, for as long as recent idle periods
 //! suggest (`radix_sched::haltpoll`): up to 200 µs in a virtual machine
 //! without MWAIT, where halting and the interrupt that ends it are each an
 //! exit to the hypervisor, and up to 8 µs elsewhere, where leaving MWAIT or
-//! HLT takes a microsecond or two.
+//! HLT takes a microsecond or two. It polls only while another CPU has
+//! work, whose threads are what would wake it (ADR 0813).
+//!
+//! An idle CPU's tick is paused (ADR 0812): it does nothing for a CPU
+//! that runs nothing, and wakes it a hundred times a second. As the CPU
+//! halts, the tick stops at once where its recent halts say this one is
+//! long (`radix_sched::tickless`), else after it has come once more, and
+//! it comes again as the CPU leaves idle. A halted CPU *rests*: grace
+//! periods do not wait for it (`rcu`), and a CPU with a thread waiting
+//! wakes it to pull (`balance::offer`).
 //!
 //! Exited threads are freed by the reaper thread once their CPU has
 //! switched away. The correctness argument, and the TLA+ model of blocking
@@ -66,8 +80,8 @@ use radix_hal::{
 use radix_klog::{error, info, warn};
 use radix_mm::{FRAMES, Flags, HEAP, Kmalloc};
 use radix_sched::{
-    CpuLoad, CpuSet, HaltPoll, LOAD_INTERVAL_NS, Level, LoadAverage, Loads, Place, Resched, Split,
-    Topology, haltpoll, idle,
+    CpuLoad, CpuSet, HaltPoll, HandOn, LOAD_INTERVAL_NS, Level, LoadAverage, Loads, Place, Resched,
+    Split, TickPause, Topology, haltpoll, handon, idle,
 };
 use radix_sync::{Mutex, Once, SpinLock, SpinLockGuard};
 
@@ -135,6 +149,11 @@ struct CpuSched {
     /// last told.
     waiting: AtomicBool,
     online: AtomicBool,
+    /// Whether the CPU is in an idle period: its idle thread found
+    /// nothing to run, and polls or halts. Another CPU's poll reads it
+    /// ([`has_work`]). The idle thread writes it beside its writes of the
+    /// request word, which have the line here already.
+    idling: AtomicBool,
     /// How fast the CPU is beside the others, where its processor's cores
     /// differ ([`balance::rank_cores`]); 0 until then, and where they do
     /// not.
@@ -171,6 +190,25 @@ struct CpuSched {
     /// A thread woken here by [`lazily`] should have run at once: the
     /// running thread gives way at [`pay_owed`], or at its next switch.
     owed: AtomicBool,
+    /// Whether the thread that wakes others from this CPU now hands on
+    /// what it has, and waits ([`HANDING_ON`]) or may wait
+    /// ([`MAYBE_HANDING_ON`]) once it has: a thread woken for another
+    /// CPU, idle, then stays here if the waker is all this CPU runs
+    /// ([`kept_by_waker`]). [`NOT_HANDING_ON`] otherwise.
+    handing_on: AtomicU8,
+    /// Which threads this CPU guesses wait once they have handed on, as
+    /// a word (`radix_sched::HandOn`, ADR 0831).
+    hand_on: AtomicU64,
+    /// When the running thread handed on as one that may wait, the first
+    /// time since the guess last learnt of it; 0 if it has not.
+    handed_at: AtomicU64,
+    /// When the thread such a wake-up kept here goes to another CPU if
+    /// its waker still runs ([`grace_over`]); `u64::MAX` for none.
+    kept_until: AtomicU64,
+    /// Threads their wakers kept here, and those of them that went to
+    /// another CPU when their grace was over.
+    kept: AtomicU64,
+    let_go: AtomicU64,
     /// This CPU's sleepers.
     timers: SpinLock<Option<Vec<(u64, ThreadRef), Kmalloc>>>,
     /// Balancing attempts that found nothing to move, by level.
@@ -192,9 +230,11 @@ struct CpuSched {
     idle_ns: AtomicU64,
     idle_since: AtomicU64,
     idle_seq: AtomicU64,
-    /// Idle periods that ended while polling, and that halted.
+    /// Idle periods that ended while polling, and that halted, and the
+    /// nanoseconds polled in both.
     polls: AtomicU64,
     halts: AtomicU64,
+    poll_ns: AtomicU64,
     /// Times each idle state was entered, and nanoseconds spent in it
     /// (ADR 0795).
     state_entries: [AtomicU64; idle::MAX_STATES],
@@ -223,6 +263,7 @@ impl CpuSched {
             rt_prio: AtomicU8::new(0),
             waiting: AtomicBool::new(false),
             online: AtomicBool::new(false),
+            idling: AtomicBool::new(false),
             rank: AtomicU8::new(0),
             kind: AtomicU8::new(0),
             move_to: AtomicUsize::new(0),
@@ -241,12 +282,19 @@ impl CpuSched {
             given: SpinLock::new((Split::new(), 0)),
             polls: AtomicU64::new(0),
             halts: AtomicU64::new(0),
+            poll_ns: AtomicU64::new(0),
             state_entries: [const { AtomicU64::new(0) }; idle::MAX_STATES],
             state_ns: [const { AtomicU64::new(0) }; idle::MAX_STATES],
             balance_failures: [const { AtomicU32::new(0) }; Level::ALL.len()],
             left_dead: AtomicBool::new(false),
             lazy: AtomicBool::new(false),
             owed: AtomicBool::new(false),
+            handing_on: AtomicU8::new(NOT_HANDING_ON),
+            hand_on: AtomicU64::new(HandOn::new().bits()),
+            handed_at: AtomicU64::new(0),
+            kept_until: AtomicU64::new(u64::MAX),
+            kept: AtomicU64::new(0),
+            let_go: AtomicU64::new(0),
         }
     }
 
@@ -263,6 +311,16 @@ impl CpuSched {
         }
     }
 }
+
+/// [`CpuSched::handing_on`]: the wake-ups a CPU makes now are not those
+/// of a thread that hands on.
+const NOT_HANDING_ON: u8 = 0;
+/// They are those of a thread that waits once it has handed on
+/// ([`lazily_handing_on`]).
+const HANDING_ON: u8 = 1;
+/// They are those of a thread that may wait once it has
+/// ([`maybe_handing_on`]).
+const MAYBE_HANDING_ON: u8 = 2;
 
 static CPUS: PerCpu<CpuSched> = PerCpu::new([const { Slot::new(CpuSched::new()) }; MAX_CPUS]);
 static TOPOLOGY: Once<Topology<Kmalloc>> = Once::new();
@@ -294,6 +352,8 @@ static TICK_NS: AtomicU64 = AtomicU64::new(10_000_000);
 /// sampled.
 static LOAD: SpinLock<LoadAverage> = SpinLock::new(LoadAverage::new());
 static NEXT_LOAD_NS: AtomicU64 = AtomicU64::new(LOAD_INTERVAL_NS);
+/// Whether idle CPUs pause their ticks ([`pause_idle_ticks`]).
+static TICKS_PAUSE: AtomicBool = AtomicBool::new(false);
 /// Threads waiting for a disk to carry out their request, which the load
 /// averages count as Linux counts them.
 pub static DISK_WAITERS: AtomicU64 = AtomicU64::new(0);
@@ -725,6 +785,13 @@ pub fn online() -> CpuSet {
     *ONLINE.lock_irq()
 }
 
+/// Lets idle CPUs pause their ticks from now on (ADR 0812). Boot calls it
+/// once it has seen every CPU's timer tick, which it could not tell of a
+/// CPU that stopped ticking as it went idle.
+pub fn pause_idle_ticks() {
+    TICKS_PAUSE.store(true, Ordering::Relaxed);
+}
+
 /// Whether the scheduler runs.
 pub fn started() -> bool {
     STARTED.load(Ordering::Acquire)
@@ -1089,9 +1156,12 @@ fn wake_masked(thread: &ThreadRef, mut count: Count) -> bool {
     let previous = thread.cpu.load(Ordering::Relaxed);
     // The CPU it ran on last, idle, is where `choose_cpu` would put it:
     // tried first, reading nothing of that CPU's (`hand_over_to_idle`).
+    // Not for a thread its waker keeps by it, which is queued here
+    // whichever CPU is idle (`place_woken`).
     if previous != Arch::current_cpu()
         && state.affinity.contains(previous)
         && balance::fastest(previous)
+        && kept_by_waker(&state).is_none()
     {
         let entry = entry_of(thread, count);
         count = Count::Given;
@@ -1119,19 +1189,38 @@ fn entry_of(thread: &ThreadRef, count: Count) -> usize {
 
 /// Puts `thread`, just made ready under its lock `state`, on CPU `target`:
 /// handed to it ([`hand_over`]) once the lock is let go, if `target` is
-/// another CPU and idle; otherwise queued on it. The queue's or inbox's
-/// reference comes from where `count` says. With interrupts masked, so
-/// that a waker moved meanwhile cannot find itself on the CPU it hands
-/// to.
+/// another CPU and idle, or queued on this one if its waker keeps it
+/// ([`kept_by_waker`]); otherwise queued on `target`. The queue's or
+/// inbox's reference comes from where `count` says. With interrupts
+/// masked, so that a waker moved meanwhile cannot find itself on the CPU
+/// it hands to.
 fn place_woken(
     thread: &ThreadRef,
     mut state: SpinLockGuard<'_, State>,
     target: usize,
     count: Count,
 ) {
-    if target == Arch::current_cpu() || CPUS.get(target).running.load(Ordering::Relaxed) != 0 {
+    let here = Arch::current_cpu();
+    if target == here || CPUS.get(target).running.load(Ordering::Relaxed) != 0 {
         bump(&thread.stats.wakeups, 1);
         enqueue_counted(thread, counted(thread, count), &mut state, false, target);
+        return;
+    }
+    // Another CPU, idle, unless the waker keeps the thread by it.
+    if let Some(kept) = kept_by_waker(&state) {
+        let slot = CPUS.get(here);
+        bump(&thread.stats.wakeups, 1);
+        bump(&slot.kept, 1);
+        if queue_counted(thread, counted(thread, count), &mut state, false, here) {
+            // It runs when its waker waits, as a thread `lazily` woke.
+            slot.owed.store(true, Ordering::Relaxed);
+        }
+        drop(state);
+        if kept == Kept::WithGrace {
+            let until = Arch::now_ns().saturating_add(handon::GRACE_NS);
+            slot.kept_until.store(until, Ordering::Relaxed);
+            arm(here);
+        }
         return;
     }
     if target != thread.cpu.load(Ordering::Relaxed) {
@@ -1140,6 +1229,107 @@ fn place_woken(
     thread.cpu.store(target, Ordering::Relaxed);
     drop(state);
     hand_over(thread, entry_of(thread, count), target);
+}
+
+/// How long a thread woken for another CPU, idle, stays on its waker's
+/// instead ([`kept_by_waker`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// Until its waker waits, which the waker does next.
+    Surely,
+    /// Until its waker waits, or until its grace is over if the waker
+    /// goes on ([`grace_over`]).
+    WithGrace,
+}
+
+/// Whether the thread of `state`, woken for another CPU that is idle,
+/// should stay on this one, and how: its waker is handing on what it has
+/// and is all this CPU runs, the thread may run here, and where a
+/// processor's cores differ this one is of the fastest. A real-time
+/// thread goes where its priority sends it. A CPU with more to run keeps
+/// nothing: behind the others the thread could wait a slice while a CPU
+/// sat idle.
+///
+/// A waker that waits once it has handed on ([`lazily_handing_on`])
+/// keeps the thread. Of one that may wait ([`maybe_handing_on`]) this
+/// CPU's guess says whether it keeps it, with a grace, and the time is
+/// noted for the guess to learn from what the waker does next (ADR
+/// 0831). With interrupts masked.
+fn kept_by_waker(state: &State) -> Option<Kept> {
+    let here = Arch::current_cpu();
+    let slot = CPUS.get(here);
+    let handing_on = slot.handing_on.load(Ordering::Relaxed);
+    if handing_on == NOT_HANDING_ON {
+        return None;
+    }
+    let fastest = TOPOLOGY.get().is_none_or(|topology| {
+        !topology.is_ranked() || slot.rank.load(Ordering::Relaxed) == balance::FASTEST
+    });
+    let may_stay = fastest
+        && state.rt_prio() == 0
+        && state.affinity.contains(here)
+        && slot.running.load(Ordering::Relaxed) <= 1;
+    if !may_stay {
+        return None;
+    }
+    if handing_on == HANDING_ON {
+        return Some(Kept::Surely);
+    }
+    if slot.handed_at.load(Ordering::Relaxed) == 0 {
+        // Never 0, which says that the thread has not handed on.
+        slot.handed_at.store(Arch::now_ns().max(1), Ordering::Relaxed);
+    }
+    let guess = HandOn::from_bits(slot.hand_on.load(Ordering::Relaxed));
+    guess.keeps(slot.current.load(Ordering::Relaxed)).then_some(Kept::WithGrace)
+}
+
+/// Teaches this CPU's guess, kept in `slot`, that the thread at address
+/// `waker` waited in time once it had handed on, or went on. Only this
+/// CPU writes its guess, with interrupts masked.
+fn learn(slot: &CpuSched, waker: usize, waited: bool) {
+    let mut guess = HandOn::from_bits(slot.hand_on.load(Ordering::Relaxed));
+    guess.record(waker, waited);
+    slot.hand_on.store(guess.bits(), Ordering::Relaxed);
+}
+
+/// The running thread, at address `waker`, leaves this CPU at `now`, to
+/// wait (`waits`) or because it is preempted or ends. If it handed on as
+/// one that may wait, the guess learns whether it waits now, and in time;
+/// preempted or ended, it has shown neither. A thread it kept runs or
+/// waits like any other from here, so its grace ends. Returns whether the
+/// timer may be armed for that grace, which the switch then takes back.
+fn hand_on_ends(slot: &CpuSched, waker: usize, now: u64, waits: bool) -> bool {
+    let handed_at = slot.handed_at.load(Ordering::Relaxed);
+    if handed_at != 0 {
+        slot.handed_at.store(0, Ordering::Relaxed);
+        if waits {
+            learn(slot, waker, HandOn::in_time(now.saturating_sub(handed_at)));
+        }
+    }
+    if slot.kept_until.load(Ordering::Relaxed) == u64::MAX {
+        return false;
+    }
+    slot.kept_until.store(u64::MAX, Ordering::Relaxed);
+    true
+}
+
+/// The grace of a thread kept on this CPU, `cpu`, is over, and the thread
+/// that kept it by handing on still runs: it went on, and the guess
+/// learns so. The kept thread goes to an idle CPU, which runs it at once
+/// ([`balance::send_on`]); if none can take it, it has this CPU as soon
+/// as the queue gives it. From the timer interrupt.
+fn grace_over(cpu: usize, slot: &CpuSched, now: u64) {
+    slot.kept_until.store(u64::MAX, Ordering::Relaxed);
+    if slot.handed_at.load(Ordering::Relaxed) != 0 {
+        slot.handed_at.store(0, Ordering::Relaxed);
+        learn(slot, slot.current.load(Ordering::Relaxed), false);
+    }
+    if balance::send_on(cpu, now) {
+        bump(&slot.let_go, 1);
+    } else if slot.owed.load(Ordering::Relaxed) {
+        slot.owed.store(false, Ordering::Relaxed);
+        slot.resched.request();
+    }
 }
 
 /// Makes a thread that has been asked to stop, or marked as having a
@@ -1333,6 +1523,21 @@ fn enqueue_counted(
     new: bool,
     target: usize,
 ) {
+    if queue_counted(thread, queued, state, new, target) {
+        kick(target);
+    }
+}
+
+/// Puts a thread that has just become ready on CPU `target`'s run queue,
+/// which takes the counted reference `queued`, and returns whether the
+/// thread should run there at once. With the thread's lock held.
+fn queue_counted(
+    thread: &ThreadRef,
+    queued: ThreadRef,
+    state: &mut State,
+    new: bool,
+    target: usize,
+) -> bool {
     let previous = thread.cpu.load(Ordering::Relaxed);
     let slot = CPUS.get(target);
     let mut guard = slot.rq.lock();
@@ -1347,10 +1552,7 @@ fn enqueue_counted(
     rq.enqueue(queued, Class::of(state, new));
     let preempt = rq.wants_preempt();
     slot.publish(rq);
-    drop(guard);
-    if preempt {
-        kick(target);
-    }
+    preempt
 }
 
 /// The CPU a ready thread should go to.
@@ -1694,12 +1896,18 @@ fn expire_timers(cpu: usize, now: u64) {
     slot.timer_next.store(next, Ordering::Relaxed);
 }
 
-/// Programs this CPU's timer for its next sleeper or slice end. With
-/// interrupts off, on CPU `cpu`.
+/// Programs this CPU's timer for its next sleeper, slice end or end of
+/// a kept thread's grace. With interrupts off, on CPU `cpu`.
 fn arm(cpu: usize) {
-    let slot = CPUS.get(cpu);
-    let at = slot.timer_next.load(Ordering::Relaxed).min(slot.slice_end.load(Ordering::Relaxed));
-    Arch::set_deadline(at);
+    Arch::set_deadline(next_deadline(CPUS.get(cpu)));
+}
+
+/// When the CPU of `slot` next needs its timer, apart from its tick.
+fn next_deadline(slot: &CpuSched) -> u64 {
+    slot.timer_next
+        .load(Ordering::Relaxed)
+        .min(slot.slice_end.load(Ordering::Relaxed))
+        .min(slot.kept_until.load(Ordering::Relaxed))
 }
 
 // ---- Switching ----
@@ -1862,7 +2070,10 @@ fn reschedule(mut why: Switch) {
     let idled = rq.idling();
     let next = rq.pick();
     let switching = !ThreadRef::ptr_eq(&next, &me);
+    let mut grace_ended = false;
     if switching {
+        let waits = matches!(why, Switch::Block(_));
+        grace_ended = hand_on_ends(slot, ThreadRef::as_ptr(&me).addr(), now, waits);
         rq.switch_grant(&next, now);
         if why == Switch::Preempt && !idled {
             bump(&slot.preemptions, 1);
@@ -1886,7 +2097,14 @@ fn reschedule(mut why: Switch) {
     slot.publish(rq);
     drop(guard);
     drop(state);
-    arm(cpu);
+    if grace_ended {
+        // Armed for the grace, maybe, and nothing is due then now: left
+        // so, the timer would interrupt the thread that was kept, or
+        // bring the CPU out of the halt that follows it.
+        Arch::put_off_deadline(next_deadline(slot));
+    } else {
+        arm(cpu);
+    }
     if count == 0 || switching {
         // A file the thread's call borrowed without counting a reference
         // is counted before the CPU passes a quiescent state or leaves the
@@ -2004,6 +2222,50 @@ pub fn lazily(wake: impl FnOnce()) {
     Arch::restore_interrupts(were);
 }
 
+/// As [`lazily`], for a thread that waits for its next event once it
+/// has handed this one on, as a driver's thread does with what an
+/// interrupt brought. A thread it wakes that would go to another CPU,
+/// idle, stays on this one if the waker is all this one runs, and runs
+/// as soon as the waker waits. The idle CPU would have to be interrupted
+/// and brought out of its sleep first: under a hypervisor an exit to the
+/// host, which wakes a virtual CPU, and on a machine of its own the way
+/// out of an idle state, each many times a switch here.
+///
+/// Not for an interrupt handler: the thread it interrupted goes on.
+pub fn lazily_handing_on(wake: impl FnOnce()) {
+    let were = Arch::disable_interrupts();
+    let slot = CPUS.this();
+    slot.handing_on.store(HANDING_ON, Ordering::Relaxed);
+    lazily(wake);
+    slot.handing_on.store(NOT_HANDING_ON, Ordering::Relaxed);
+    Arch::restore_interrupts(were);
+}
+
+/// Runs `wake` for a thread that hands on what it has made and often,
+/// but not always, waits for the answer: a socket's writer, or a program
+/// that asks a driver's thread for something. Nothing says which it does
+/// this time, so the CPU guesses from what the thread did the last times
+/// (`radix_sched::HandOn`, ADR 0831). A thread it wakes that would go to
+/// another CPU, idle, stays on this one if the waker has mostly waited
+/// within the grace (`handon::GRACE_NS`) and is all this CPU runs, and
+/// runs as soon as the waker waits, as with [`lazily_handing_on`]. If
+/// the waker goes on instead, the kept thread goes to the idle CPU when
+/// the grace is over, and the guess learns from it: a thread that goes on
+/// keeps nothing from its third such wake-up, and its wake-ups are then
+/// placed as any other.
+///
+/// Not for an interrupt handler: the thread it interrupted goes on.
+pub fn maybe_handing_on(wake: impl FnOnce()) {
+    let were = Arch::disable_interrupts();
+    let slot = CPUS.this();
+    // Within another's wake-ups, theirs holds again afterwards.
+    let before = slot.handing_on.load(Ordering::Relaxed);
+    slot.handing_on.store(MAYBE_HANDING_ON, Ordering::Relaxed);
+    wake();
+    slot.handing_on.store(before, Ordering::Relaxed);
+    Arch::restore_interrupts(were);
+}
+
 /// Gives the CPU to a thread [`lazily`] woke here, if one is owed it:
 /// for the waker, once it lets go of the lock. A thread that moved to
 /// another CPU since only gives way there, if one is owed it too; the
@@ -2037,6 +2299,9 @@ fn on_timer(tick: bool) {
     }
     let now = Arch::now_ns();
     expire_timers(cpu, now);
+    if now >= slot.kept_until.load(Ordering::Relaxed) {
+        grace_over(cpu, slot, now);
+    }
     let mut idling = true;
     {
         let mut guard = slot.rq.lock();
@@ -2063,9 +2328,13 @@ fn on_timer(tick: bool) {
         balance::tick(cpu, now);
         if !idling {
             balance::move_up(cpu, now);
+            balance::offer(cpu);
         }
         // Where the kernel picks the CPU's speed, from its load (ADR 0796).
         crate::pstate::tick(cpu, now, idle_time_here(slot, now));
+        // The kernel log's readers hear of what was logged since the
+        // last tick (ADR 0811).
+        crate::fs::kmsg::look();
         if cpu == 0 && now >= NEXT_LOAD_NS.load(Ordering::Relaxed) {
             sample_load(now);
         }
@@ -2199,9 +2468,14 @@ fn idle_loop(cpu: usize) -> ! {
     let bounds = if Arch::virtualized() && !mwait { haltpoll::VIRTUAL } else { haltpoll::HARDWARE };
     let mut haltpoll = HaltPoll::within(bounds);
     let mut governor = idle::Governor::new();
+    let mut tick_pause = TickPause::new();
     loop {
         Arch::disable_interrupts();
         rcu::quiescent(cpu);
+        // What the tick does for a CPU that has one: this CPU's may be
+        // paused when it next halts. The kernel log's readers hear of
+        // what was logged (ADR 0811).
+        crate::fs::kmsg::look();
         // Pulling work from other CPUs is for when none is on its way: a
         // thread handed over is not on the run queue yet.
         if !slot.resched.pending() && slot.running.load(Ordering::Relaxed) == 0 {
@@ -2210,20 +2484,34 @@ fn idle_loop(cpu: usize) -> ! {
         // In the same step as the check: a wake-up from another CPU after
         // it is noted.
         if slot.resched.go_idle() || slot.running.load(Ordering::Relaxed) > 0 {
+            leave_idle(cpu, slot);
             reschedule(Switch::Preempt);
             continue;
         }
+        slot.idling.store(true, Ordering::Relaxed);
         let started = Arch::now_ns();
         slot.idle_since.store(started, Ordering::Relaxed);
-        if poll(slot, started.saturating_add(haltpoll.limit_ns())) {
+        let limit_ns = haltpoll.limit_ns();
+        // When the poll ended, if a wake-up did not end it.
+        let mut polled_until = None;
+        if poll(cpu, slot, started.saturating_add(limit_ns)) {
             bump(&slot.polls, 1);
         } else {
+            // The tick does nothing for a CPU that runs nothing, and wakes
+            // it: it pauses, at once where the CPU's recent halts say this
+            // one is long, else when it has come once more (ADR 0812).
+            // The boot CPU's comes back to sample the load.
+            if TICKS_PAUSE.load(Ordering::Relaxed) {
+                let until = if cpu == 0 { NEXT_LOAD_NS.load(Ordering::Relaxed) } else { u64::MAX };
+                Arch::tick_pause(until, tick_pause.at_once());
+            }
             // The deepest state that pays before the timer, unless recent
             // periods say something else ends it sooner (ADR 0795).
             let hal_states = Arch::idle_states(cpu);
             let (states, count) = governed(hal_states);
             let states = &states[..count];
             let halted = Arch::now_ns();
+            polled_until = Some(halted);
             let sleep_ns = Arch::next_interrupt_ns().saturating_sub(halted);
             let state = governor.choose(states, |_| true, u64::MAX, sleep_ns);
             // Only a state that watches the word (MWAIT's) ends on the
@@ -2239,18 +2527,41 @@ fn idle_loop(cpu: usize) -> ! {
                 // leave the period open while other threads ran, counting
                 // their time as idle until this CPU next went idle.
                 Arch::preempt_disable();
+                // It rests until an interrupt comes or the halt ends, in
+                // no read section: grace periods that start meanwhile do
+                // not wait for it, and one under way hears from it now
+                // (`rcu`). If that completes it, the CPU rests only once
+                // it has woken who waited, which reads what grace periods
+                // guard; the halt then ends at once if one of them is to
+                // run here.
+                Arch::rest(true);
+                while rcu::pass(cpu) {
+                    Arch::rest(false);
+                    rcu::wake_waiters();
+                    Arch::rest(true);
+                }
                 Arch::idle_until(slot.resched.word(), state);
+                Arch::rest(false);
                 Arch::preempt_enable();
                 let stayed = Arch::now_ns().saturating_sub(halted);
                 bump(&slot.state_entries[state], 1);
                 bump(&slot.state_ns[state], stayed);
                 governor.record(states, stayed, sleep_ns);
+                tick_pause.record(TickPause::is_long(stayed, TICK_NS.load(Ordering::Relaxed)));
             }
             if watches {
                 slot.resched.unwatch();
             }
         }
+        // Before the switch withdraws the request that ended the period:
+        // another CPU's poll then sees the request, or this, at every
+        // moment until the thread asked for is counted (`has_work`).
+        slot.idling.store(false, Ordering::Relaxed);
         let idle = Arch::now_ns().saturating_sub(started);
+        if limit_ns > 0 {
+            let polled = polled_until.map_or(idle, |until| until.saturating_sub(started));
+            bump(&slot.poll_ns, polled);
+        }
         // A reader on another CPU sees the period under way, or ended,
         // never both or neither (`idle_time`).
         // Only this CPU writes them.
@@ -2265,8 +2576,20 @@ fn idle_loop(cpu: usize) -> ! {
         // where the loop's top would go, through checks it would pass and
         // a locked write to the word that the switch's own makes moot.
         if slot.resched.pending() {
+            leave_idle(cpu, slot);
             reschedule(Switch::Preempt);
         }
+    }
+}
+
+/// CPU `cpu`, whose state is `slot`, leaves its idle loop for a switch,
+/// with interrupts masked: a tick it paused comes again. If the tick had
+/// stopped, the CPU's speed is worked out from how busy it is from now
+/// on, not since its last tick.
+fn leave_idle(cpu: usize, slot: &CpuSched) {
+    if Arch::tick_resume() {
+        let now = Arch::now_ns();
+        crate::pstate::restart(cpu, now, idle_time_here(slot, now));
     }
 }
 
@@ -2290,18 +2613,41 @@ pub fn cpu_to_itself() -> bool {
     slot.running.load(Ordering::Relaxed) <= 1 && !slot.resched.pending()
 }
 
-/// Polls for a switch to be asked for until `until`, and returns whether
-/// one was. Wakers see the word watched and skip the interrupt. Interrupts
-/// are on while it polls, so timers and devices are served, but preemption
-/// is off: the idle loop switches, not the interrupt's way out.
-fn poll(slot: &CpuSched, until: u64) -> bool {
+/// Whether CPU `cpu` has work: a thread to run, or one on its way to it.
+/// Its threads are what wakes a thread of another CPU's.
+///
+/// A thread handed to an idle CPU is in its request word, then in
+/// neither the word nor the count while the CPU queues it, then in the
+/// count. A poll on another CPU looks many times in that gap, and one
+/// look that found no work would end it: two threads that wake each other
+/// across CPUs would halt at every turn. So a CPU has work from when its
+/// idle period ends until the next begins, whatever it has counted. The
+/// idle thread ends the period before it withdraws the request, and the
+/// request is read here before the period, so no look falls between the
+/// two.
+fn has_work(cpu: usize) -> bool {
+    let slot = CPUS.get(cpu);
+    slot.online.load(Ordering::Relaxed)
+        && (slot.resched.pending()
+            || !slot.idling.load(Ordering::Relaxed)
+            || slot.running.load(Ordering::Relaxed) > 0)
+}
+
+/// Polls on CPU `cpu`, whose state is `slot`, for a switch to be asked
+/// for, until `until` or until no other CPU has work to wake it from
+/// (ADR 0813), and returns whether one was. Wakers see the word watched
+/// and skip the interrupt. Interrupts are on while it polls, so timers and
+/// devices are served, but preemption is off: the idle loop switches, not
+/// the interrupt's way out.
+fn poll(cpu: usize, slot: &CpuSched, until: u64) -> bool {
     if until <= Arch::now_ns() {
         return false;
     }
     slot.resched.watch();
     Arch::preempt_disable();
     Arch::enable_interrupts();
-    while !slot.resched.pending() && Arch::now_ns() < until {
+    let mut others = haltpoll::Others::of(cpu, Arch::cpu_count().min(MAX_CPUS));
+    while !slot.resched.pending() && others.may_wake(has_work) && Arch::now_ns() < until {
         core::hint::spin_loop();
     }
     Arch::disable_interrupts();
@@ -2458,13 +2804,20 @@ pub struct Counters {
     /// Moves of a thread running alone on a CPU to a faster idle one, on
     /// a processor whose cores differ (ADR 0740).
     pub moves_up: u64,
+    /// Threads kept on the CPU of a waker that handed on, where another
+    /// CPU sat idle, and those of them that went to an idle CPU when
+    /// their waker went on (ADR 0831).
+    pub kept: u64,
+    pub let_go: u64,
     /// Writes of the timer hardware.
     pub timer_writes: u64,
     /// Interprocessor interrupts sent.
     pub ipis: u64,
-    /// Idle periods that halted, and that a wake-up ended while polling.
+    /// Idle periods that halted, and that a wake-up ended while polling,
+    /// and the nanoseconds idle CPUs polled.
     pub halts: u64,
     pub polls: u64,
+    pub poll_ns: u64,
     /// Nanoseconds TLB shootdowns waited for other CPUs, and the CPUs
     /// they left to the hypervisor instead.
     pub shootdown_wait_ns: u64,
@@ -2479,10 +2832,13 @@ impl Counters {
             preemptions: self.preemptions.wrapping_sub(earlier.preemptions),
             migrations: self.migrations.wrapping_sub(earlier.migrations),
             moves_up: self.moves_up.wrapping_sub(earlier.moves_up),
+            kept: self.kept.wrapping_sub(earlier.kept),
+            let_go: self.let_go.wrapping_sub(earlier.let_go),
             timer_writes: self.timer_writes.wrapping_sub(earlier.timer_writes),
             ipis: self.ipis.wrapping_sub(earlier.ipis),
             halts: self.halts.wrapping_sub(earlier.halts),
             polls: self.polls.wrapping_sub(earlier.polls),
+            poll_ns: self.poll_ns.wrapping_sub(earlier.poll_ns),
             shootdown_wait_ns: self.shootdown_wait_ns.wrapping_sub(earlier.shootdown_wait_ns),
             shootdowns_left: self.shootdowns_left.wrapping_sub(earlier.shootdowns_left),
         }
@@ -2504,10 +2860,13 @@ pub fn counters() -> Counters {
         total.preemptions += slot.preemptions.load(Ordering::Relaxed);
         total.migrations += slot.migrations.load(Ordering::Relaxed);
         total.moves_up += slot.moves_up.load(Ordering::Relaxed);
+        total.kept += slot.kept.load(Ordering::Relaxed);
+        total.let_go += slot.let_go.load(Ordering::Relaxed);
         total.timer_writes += Arch::timer_writes(cpu);
         total.ipis += Arch::ipis_sent(cpu);
         total.halts += slot.halts.load(Ordering::Relaxed);
         total.polls += slot.polls.load(Ordering::Relaxed);
+        total.poll_ns += slot.poll_ns.load(Ordering::Relaxed);
         let shootdowns = Arch::shootdowns(cpu);
         total.shootdown_wait_ns += shootdowns.wait_ns;
         total.shootdowns_left += shootdowns.left;

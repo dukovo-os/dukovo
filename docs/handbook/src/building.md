@@ -65,9 +65,9 @@ The packages `ob` needs on each distribution are:
 
 | Distribution | Install command |
 | --- | --- |
-| Debian, Ubuntu, Linux Mint | `sudo apt install build-essential rustup qemu-system-x86 ovmf flex gawk musl-tools xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils udftools udfclient genisoimage scdoc mandoc clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake pkgconf autoconf bison git`, then `cargo install mdbook --version 0.4.52 --locked` |
-| Fedora | `sudo dnf install gcc rustup qemu-system-x86 edk2-ovmf flex gawk musl-gcc xorriso mtools dosfstools exfatprogs gdisk sleuthkit btrfs-progs e2fsprogs ntfsprogs dislocker udftools genisoimage scdoc mandoc mdbook clang compiler-rt lld llvm meson ninja-build cmake pkgconf-pkg-config autoconf bison git patch` |
-| Arch Linux | `sudo pacman -S --needed base-devel rustup qemu-system-x86 edk2-ovmf flex gawk musl libisoburn mtools dosfstools exfatprogs gptfdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g udftools scdoc mandoc mdbook clang compiler-rt lld llvm meson ninja cmake pkgconf autoconf bison git` |
+| Debian, Ubuntu, Linux Mint | `sudo apt install build-essential rustup qemu-system-x86 ovmf flex gawk musl-tools xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils udftools udfclient genisoimage scdoc mandoc clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake pkgconf autoconf bison libpixman-1-dev libxkbcommon-dev xkb-data git`, then `cargo install mdbook --version 0.4.52 --locked` |
+| Fedora | `sudo dnf install gcc rustup qemu-system-x86 edk2-ovmf flex gawk musl-gcc xorriso mtools dosfstools exfatprogs gdisk sleuthkit btrfs-progs e2fsprogs ntfsprogs dislocker udftools genisoimage scdoc mandoc mdbook clang compiler-rt lld llvm meson ninja-build cmake pkgconf-pkg-config autoconf bison pixman-devel libxkbcommon-devel xkeyboard-config git patch` |
+| Arch Linux | `sudo pacman -S --needed base-devel rustup qemu-system-x86 edk2-ovmf flex gawk musl libisoburn mtools dosfstools exfatprogs gptfdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g udftools scdoc mandoc mdbook clang compiler-rt lld llvm meson ninja cmake pkgconf autoconf bison pixman libxkbcommon xkeyboard-config git` |
 
 dislocker and libbde, which only the BitLocker tests use, are in the AUR
 on Arch Linux, and libbde is not packaged for Fedora: build it from
@@ -93,6 +93,11 @@ udftools, UDFclient and genisoimage make and fill the UDF volumes Radix's
 UDF tests read. Fedora and Arch Linux have no UDFclient package: build it
 from <https://www.13thmonkey.org/udfclient/>, or test in the container.
 
+pixman, libxkbcommon and xkeyboard-config are what windowd's unit tests
+link and read on the host. Only `./ob test unit` needs them, so
+`./ob doctor` shows them as a note when they are absent, and the image
+builds and boots without them.
+
 The Go toolchain, which builds programs in Go for Radix, is built from
 source by `./ob ports` (the `go` port), and only a release of Go builds Go.
 `ob` downloads Go's own toolchain module for the release the port pins (about
@@ -114,12 +119,12 @@ LLVM's packages at <https://apt.llvm.org>, or build in the container.
 
 This builds the kernel and the boot image, then starts QEMU with four CPUs.
 The guest's serial port is your terminal, and the QEMU window shows the
-screen: you see GRUB's menu, then the kernel's log, which reports what it
+screen: you see the boot menu, then the kernel's log, which reports what it
 found and ends like this:
 
 ```text
 [    0.000000] Radix 1.0.0-alpha.1 (Dukovo Server 1.0.0-alpha.1)
-[    0.000000] Boot loader: GRUB 2.12
+[    0.000000] Boot loader: Dukovo boot manager 1.0.0-alpha.1
 [    0.000000] Firmware: UEFI
 [    0.000000] Command line:
 [    0.000000] Memory: 1017 MiB usable in 7 regions; memory map:
@@ -214,7 +219,9 @@ program on the standard library and the ported utilities, `ls`, `sort`,
 comparing QEMU screenshots with the kernel's own font, so what you would
 see on a laptop is tested too.
 
-Serial logs and screenshots are kept in `out/test/`. `./ob test unit` and
+Serial logs and screenshots are kept in `out/test/`, and a boot test that
+fails while its machine runs leaves what the screen showed then in
+`out/test/NAME-failed.ppm`. `./ob test unit` and
 `./ob test boot` run one half, and `./ob test boot --case kdb` runs one
 boot test; `./ob help test` lists them. Without KVM the boot tests take a
 few minutes.
@@ -302,7 +309,7 @@ CI uses it.
 ## Configuration
 
 `dukovo.toml` at the top of the repository holds the choices a builder
-makes: the build profile, the GRUB menu timeout, kernel flags, microcode
+makes: the build profile, the boot menu's timeout, kernel flags, microcode
 to add to the image, and the virtual machine `./ob run` starts. Each key
 is described in `dukovo.toml(5)`. Command-line options override the file
 for one command.

@@ -524,8 +524,7 @@ fn permissions_take_what_the_list_says() {
     );
     assert_eq!(
         error(&asking("\"devices.camera\": { \"need\": \"optional\" }")),
-        "line 13: devices.camera comes with Dukovo 1.6.6, in a later manifest version: version 2 \
-         reserves its name"
+        "line 13: devices.camera comes with Dukovo 1.6.6: this Dukovo reserves its name"
     );
     assert_eq!(error(&asking("\"notifications\": { }")), "line 13: missing field `need`");
     assert_eq!(

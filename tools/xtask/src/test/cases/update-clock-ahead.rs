@@ -49,10 +49,10 @@ const LAST_SYNC: &str = "/system/state/timed/last";
 ///
 /// timed is told to ask no server, and said so in its log, before
 /// anything else is done: a clock that a time server had set would test
-/// nothing. A server may have answered timed before it was told, so
-/// while it is stopped its record of that sync goes, as timed would set
-/// a clock behind it forward to it when it starts, and the clock is set
-/// `ahead` again, as QEMU started it.
+/// nothing. A server may have answered timed before it was told, even
+/// while it stops, so while it is stopped its record of that sync goes, as
+/// timed would set a clock behind it forward to it when it starts, and the
+/// clock is set `ahead` again, as QEMU started it.
 pub(crate) fn start_with_a_wrong_clock(
     vm: &mut Vm,
     server: &Server,

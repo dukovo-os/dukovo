@@ -47,8 +47,9 @@ pub enum Step {
     Copy,
     /// The settings and accounts are written.
     Settings,
-    /// GRUB goes on the disk.
-    Grub,
+    /// The boot loaders go on the disk: the boot manager for UEFI, GRUB
+    /// for a BIOS.
+    Startup,
     /// Rescue goes on the EFI system partitions, every file checked.
     Rescue,
     /// The answers and the log are saved in the new system.
@@ -67,7 +68,7 @@ impl Step {
         Step::Subvolumes,
         Step::Copy,
         Step::Settings,
-        Step::Grub,
+        Step::Startup,
         Step::Rescue,
         Step::Save,
     ];
@@ -95,7 +96,7 @@ impl Step {
             Step::Subvolumes => "step-subvolumes",
             Step::Copy => "step-copy",
             Step::Settings => "step-settings",
-            Step::Grub => "step-grub",
+            Step::Startup => "step-startup",
             Step::Rescue => "step-rescue",
             Step::Save => "step-save",
         }
@@ -117,7 +118,7 @@ impl Step {
         match self {
             Step::Copy => 60,
             Step::Rescue => 10,
-            Step::Format | Step::Grub | Step::Shrink => 8,
+            Step::Format | Step::Startup | Step::Shrink => 8,
             Step::Release => 6,
             Step::Partition | Step::Mirror | Step::Subvolumes | Step::Settings => 2,
             Step::Disk | Step::Save => 1,
@@ -132,6 +133,9 @@ pub enum Event {
     Step(Step),
     /// A line was written to the log.
     Line(String),
+    /// Turning on Secure Boot ended: `Ok` with what to tell, or why it
+    /// did not.
+    SecureBoot(Result<String, String>),
     /// The copy has written `done` of the release's `total` bytes.
     Copied {
         /// Bytes written so far.
@@ -247,6 +251,17 @@ impl Log {
         if self.shown {
             println!("dukovo-install: {text}");
         }
+    }
+
+    /// Notes how turning on Secure Boot went, in the log and, as a
+    /// problem, on the console, and tells the watcher for the last page:
+    /// `Ok` with what happened, or why it did not.
+    pub fn secure_boot(&mut self, outcome: Result<String, String>) {
+        match &outcome {
+            Ok(text) => self.write(text),
+            Err(why) => self.problem(why),
+        }
+        self.tell(Event::SecureBoot(outcome));
     }
 
     /// Notes `text` in the log only.

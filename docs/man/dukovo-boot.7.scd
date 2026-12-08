@@ -24,56 +24,91 @@ panic report, the crash log, the kernel debugger and trace points.
 
 ## Boot image
 
-*ob image* builds the install stick's disk image, which boots on UEFI
-and BIOS machines with GRUB 2.12, which *ob* builds from its source with
-only the modules the image needs. It is a GPT of three partitions, with
-a protective MBR whose boot code is GRUB's _boot.img_: a BIOS boot
-partition holding GRUB's _core.img_, which a BIOS's GRUB starts from and
-which finds GRUB's files at _(,gpt2)/boot/grub_; the EFI system
-partition, FAT32, holding UEFI's GRUB as _EFI/BOOT/BOOTX64.EFI_ and the
-files below; and DUKOVO_LIVE (GPT type
+*ob image* builds the install stick's disk image, which starts on UEFI
+and BIOS machines. Under UEFI the firmware starts Dukovo's boot manager,
+a Rust UEFI program (ADR 0960); under a BIOS it starts GRUB 2.12, which
+*ob* builds from its source with only the modules the image needs. The
+image is a GPT of three partitions, with a protective MBR whose boot code
+is GRUB's _boot.img_: a BIOS boot partition holding GRUB's _core.img_,
+which a BIOS's GRUB starts from and which finds GRUB's files at
+_(,gpt2)/boot/grub_; the EFI system partition, FAT32, holding the boot
+manager as _EFI/BOOT/BOOTX64.EFI_, the files below and GRUB's files for
+the BIOS; and DUKOVO_LIVE (GPT type
 5894C662-AF90-4B47-BAAF-2E3396443B25, "Dukovo live"), a Btrfs whose
 read-only subvolume _release_ holds the signed release of the system
-that the installer installs (*system-release*(8), ADR 0308). The boot
-menu, from _image/grub/live.cfg.in_, starts the live system with *live*
-on the command line: *Install Dukovo*, the default, adds *install*, so
-that tty1 shows the installer's screens (*dukovo-install*(8), ADR 0310);
-*Try Dukovo (live console)* gives a shell on every console; *Install
-Dukovo (serial console)* adds *install* and *serial-console=any*, so that
-every serial port offers the screens, which run on the port Enter is
-pressed on instead of tty1, for a computer with no screen
-(*serial-console*(8), ADRs 0318 and 0481); *Install Dukovo with speech*,
-which the key *S* starts at once, adds *install* and *speech*, so that the
-screen reader says the installer's screens from the first (*readerd*(8),
-ADR 0324). Before the menu shows, GRUB plays a short rising tune on the
-PC speaker, so that a person who cannot see the screen knows to press
-*S*. The menu shows on the serial ports too, at 115200 baud
-on COM1 to COM4 and Intel AMT's Serial-over-LAN port, which Intel boards that
-have it put at PCI address 00:16.3, and at the firmware's speed on the port
-the firmware sends its console to, if its ACPI table SPCR names one, with
-GRUB's plain menu on each (ADR 0481). *Boot from first disk* starts the machine's own system as if the stick were not
-there: under UEFI, the _EFI/BOOT/BOOTX64.EFI_ of the first EFI system
-partition, on any disk, that holds no _boot/radix_ as a Dukovo stick's
-does, and under a BIOS, the first sector of the disk after the stick.
-The boot tests' live image starts *Try Dukovo* when nobody chooses, and the cases that test the installer add *install* themselves. *rgrub-setup*(8) puts the same GRUB on other disks.
-*ob image --iso* builds an ISO for optical media instead, which El Torito boots
-under either firmware, holding the same files, and the release in its
-_release_ directory on a disc labelled *DUKOVO_LIVE*, which the live
-system takes as the stick's DUKOVO_LIVE (ADR 0433). The boot
-tests' images have the menu of _image/grub/grub.cfg.in_ instead, which
-takes a Dukovo root from a disk if one holds it, and some carry such a
-root (GPT type 90C9A303-3954-4174-8F8B-EE75A92A9EB0). The files GRUB
-reads are:
+that the installer installs (*system-release*(8), ADR 0308).
+
+The boot manager starts the live system from _/boot/live.efi_, a startup
+image (*dukovo-start*(5)) that names _/boot/radix_ and the boot archive by
+SHA-256, and takes the stick's settings from _/boot/grub/start.env_. Its
+menu has the entries of GRUB's, in the same order, and starts the live
+system with *live* on the command line: *Install Dukovo*, the default,
+adds *install*, so that tty1 shows the installer's screens
+(*dukovo-install*(8), ADR 0310); *Install Dukovo with speech*, which the
+key *S* starts at once, adds *install* and *speech*, so that the screen
+reader says the installer's screens from the first (*readerd*(8), ADR
+0324); *Repair startup of an installed Dukovo*, which the key *R* starts
+at once, adds *install* and *repair-startup*; *Try Dukovo (live console)*
+gives a shell on every console; *Install Dukovo (serial console)* adds
+*install* and *serial-console=any*, so that every serial port offers the
+screens, which run on the port Enter is pressed on instead of tty1, for a
+computer with no screen (*serial-console*(8), ADRs 0318 and 0481); and
+*Test the memory (memtest86+)*, which *M* starts at once. Each entry
+also gives *console-sign-in=off* and the flags *ob* gave the image. The
+menu shows on the serial ports too, at 115200 baud on COM1 to COM4 and
+Intel AMT's Serial-over-LAN port, which Intel boards that have it put at
+PCI address 00:16.3, and at the firmware's speed on the port the firmware
+sends its console to, if its ACPI table SPCR names one, as plain text on
+each (ADR 0481). *Boot from first disk* starts the machine's own system as
+if the stick were not there: under UEFI, the first active boot entry of
+the firmware's boot order that starts a file on a partition of another
+disk and starts (the firmware's own menu and shell, kept in its flash,
+and the network are passed over, and an entry whose path starts at its
+partition is found on the disk that holds it), and failing that the
+_EFI/BOOT/BOOTX64.EFI_ of the first EFI system partition on another disk
+that holds no _boot/live.efi_ as a stick does; under a
+BIOS, the first sector of the disk after the stick. A BIOS's GRUB shows
+the menu of _image/grub/live.cfg.in_, with the same entries, and plays a
+short rising tune on the PC speaker before it shows, so that a person who
+cannot see the screen knows to press *S*. The boot manager plays the tune
+too, and Ctrl+Alt+S turns on the speech of its menu (*Speech in the boot
+menu*, below).
+
+The boot tests' live image starts *Try Dukovo* when nobody chooses, and
+the cases that test the installer add *install* themselves.
+*rgrub-setup*(8) puts GRUB on other disks.
+
+*ob image --iso* builds an ISO for optical media instead, which El Torito
+boots under either firmware, holding the same files, and the release in
+its _release_ directory on a disc labelled *DUKOVO_LIVE*, which the live
+system takes as the stick's DUKOVO_LIVE (ADR 0433). UEFI firmware reads
+no ISO 9660, so the ISO's EFI image, _boot/grub/efi.img_, holds the boot
+manager and the files below too. The boot tests' images start from
+_/boot/tests.efi_ instead, which takes a Dukovo root from a disk if one
+holds it, and some carry such a root (GPT type
+90C9A303-3954-4174-8F8B-EE75A92A9EB0); under a BIOS they have the menu of
+_image/grub/grub.cfg.in_. A test image's menu has its system with the
+name and version and *(Radix)*, then its startup trouble entry, then the entries of the disk check. The files the
+boot loader reads are:
 
 _/boot/radix_
-	The kernel, an ELF executable, without its debug information: GRUB
-	loads every section of the file into memory, and the debug
+	The kernel, an ELF executable, without its debug information: the
+	loader loads every section of the file into memory, and the debug
 	information would be most of it. Backtraces need only the kernel's
 	own symbol table; *ob*(1) keeps the debug information in
 	_out/sysroot/boot/radix_, for *gdb*(1).
 
+_/boot/live.efi_, _/boot/tests.efi_
+	The startup image of a live or a test image, which the boot manager
+	starts (*dukovo-start*(5)). It holds no kernel: it names _radix_ and
+	the modules by their SHA-256.
+
+_/boot/grub/start.env_
+	What the partition starts and how long the menu waits
+	(*dukovo-start*(5)).
+
 _/boot/grub/grub.cfg_
-	The menu, generated from _image/grub/live.cfg.in_.
+	The menu a BIOS's GRUB shows, generated from _image/grub/live.cfg.in_.
 
 _/boot/firmware/intel-ucode.bin_
 	Intel updates and AMD containers, only when the image was built with
@@ -92,22 +127,36 @@ _/system/resources/licenses/_
 ## Installed systems
 
 An installed system's disk, as *ob image --installed* builds it and the
-installer will leave it, has the same three partitions, but its EFI
-system partition holds only GRUB, the configuration generated from
-_image/grub/installed.cfg.in_, the microcode file, if any (ADR 0307),
-the two copies of the slot state, _boot/grub/state1_ and
-_boot/grub/state2_ (ADR 0452), and the serial console's settings,
-_boot/grub/serial.env_ (ADR 0481). The system runs from one of two slots,
-_@system.a_ and _@system.b_ (*sysupdate*(8), ADR 0451). GRUB finds the
-Dukovo root by its Btrfs UUID, reads the slot state, and hands over to
-the boot menu of the slot that starts, _startup/menu.cfg_, which loads
-the kernel and the startup archive from the same slot:
-_/@system.a/startup/radix_ and _/@system.a/startup/archive_, which the
-running system sees as _/system/startup_. The startup archive holds
-Spark alone. The kernel's command line carries *root=UUID=*_uuid_ and
-*slot=*_a_ or *slot=*_b_, for Spark, which mounts that root and that
-slot and runs everything else from it, and *panic=10*, so that a machine
-nobody is at restarts by itself, onto an update's next try.
+installer will leave it, has the same three partitions. Its EFI system
+partition holds, under UEFI, the boot manager at _EFI/Dukovo/boot.efi_
+and at _EFI/BOOT/BOOTX64.EFI_; the startup files of each slot in the
+folders _EFI/Dukovo/a_ and _EFI/Dukovo/b_, a startup image, the kernel,
+the startup archive and, where there is one, the memory test and the
+firmware set's microcode (*dukovo-start*(5), ADRs 0307 and 0962); the
+machine's start settings, _boot/grub/start.env_; the two copies of the
+slot state, _boot/grub/state1_ and _boot/grub/state2_ (ADR 0452); and the
+serial console's settings, _boot/grub/serial.env_ (ADR 0481). It holds
+GRUB's files too, the configuration generated from
+_image/grub/installed.cfg.in_ above all, for a BIOS machine, which starts
+from the same disk. The system runs from one of two slots, _@system.a_
+and _@system.b_ (*sysupdate*(8), ADR 0451). The boot manager finds
+the slot by the slot state and starts the slot's startup image, which
+reads the kernel and the startup archive from the same folder. The
+kernel's command line carries *root=UUID=*_uuid_ and *slot=*_a_ or
+*slot=*_b_, for Spark, which mounts that root and that slot and runs
+everything else from it, *panic=10*, so that a machine nobody is at
+restarts by itself, onto an update's next try, and *loader=dukovo* and
+*image=*_version_, which the stub adds. The startup archive holds Spark
+alone.
+
+A BIOS machine starts GRUB instead. GRUB finds the Dukovo root by its
+Btrfs UUID, reads the slot state, and hands over to the boot menu of the
+slot that starts, _startup/menu.cfg_, which loads the kernel and the
+startup archive from the slot: _/@system.a/startup/radix_ and
+_/@system.a/startup/archive_, which the running system sees as
+_/system/startup_. The slot state, the entries and the words of its menu
+are the boot manager's, and the two read and write the same files, so a
+disk that moves from a BIOS machine to a UEFI one starts as it did.
 
 While an update is being tried, the menu's Dukovo entry starts it, and
 takes one of its three tries away before each start; with none left, it
@@ -132,77 +181,211 @@ torn or unreadable, whose check fails, or whose slot is neither the
 default nor the previous version or has no kernel, is no try, and the
 usual start follows; the block holds at most 400 bytes of options.
 
-The boot loader keeps the startup
-archive in memory for the machine's whole life, as it does any archive,
-so an installed system keeps under a MiB where a USB stick keeps the
-whole system.
+The boot manager hashes what it loads. A slot whose startup image names a
+file that is not there, or whose file is not the one named, does not
+start: the boot manager shows why, ten seconds later starts the other slot
+when it holds a whole release, and when that fails too shows the menu with
+Rescue chosen. It never waits for a key after a failed start. A slot folder that
+cannot be read whole is not offered as the default, and the other slot is.
 
 Each slot's startup folder also holds _memtest_, memtest86+ (ADR 0488),
+copied to the slot's folder on the EFI system partition as _memtest.efi_,
 which the menu's Troubleshooting starts as "Test the memory": under UEFI
 as an EFI program, under a BIOS through the Linux boot protocol, with
 *console=ttyS*_N_,_speed_ when the menu shows on COM1 to COM4. Rescue's
-entry offers Rescue's copy when no slot's menu can be read, and the
-install stick's menu its own, _boot/memtest_.
+entry offers Rescue's copy when no slot is whole, and the install stick's
+menu its own, _boot/memtest_.
 
-An installed system starts quietly (ADR 0426). GRUB's menu stays hidden
+An installed system starts quietly (ADR 0426). The menu stays hidden
 for a second, in which Esc or F4 shows it, and shows at once, for
 *boot.timeout* seconds, when Shift is held as the computer starts; on a
 computer with Windows it always shows. A *boot.timeout* of 0 starts
-Dukovo at once. The menu's Dukovo entry gives the
-kernel *quiet*, so the screen shows Dukovo's name and a bar that fills
-as the kernel and then Spark's services start, until the console
+Dukovo at once. In the hidden second nothing is drawn, so the firmware's
+logo stays on the screen until the kernel draws. The menu's Dukovo entry
+gives the kernel *quiet*, so the screen shows the mark and a ring that
+fills as the kernel and then Spark's services start, until the console
 service takes it over with the sign-in. The log is kept all the same:
 Esc shows it, as does an error, or the boot going on for a minute
 without the console service starting; the serial port and *dmesg*(1)
 get all of it either way. The startup trouble entry is not quiet.
 
-When the menu shows, or may in its hidden second, it is drawn in
-Dukovo's colours and the console's font, as the stick's is, with the
-default slot's theme, _boot/grub/theme_, which comes with each release
-(ADR 0505). The serial ports get GRUB's plain menu, as does
-a screen GRUB cannot draw on.
+When the menu shows, it is drawn by the boot manager in Dukovo's look
+(ADR 0964): the mark and the name on deep navy, Noto Sans, and the
+chosen entry alone in a blue box with a light border, at the screen's own
+resolution and scale. The screen's mode is kept as the firmware set it. The
+serial ports and a computer whose firmware has no graphics output get the
+menu as plain text. A BIOS's GRUB draws the same colors in the console's
+font.
+
+After a start that was not seen through, the boot manager shows a
+screen in place of the menu: "Dukovo did not finish starting last time",
+with *Start normally*, which the countdown starts, going back to the
+previous version where there is one, *Start only the essentials*,
+*Rescue: repair, restore or reinstall* and *More choices*, which shows
+the whole menu. When an update has used up its tries, the screen says
+that Start normally goes back to the version, or for a firmware update the
+firmware, before it. After three such starts in a row Rescue is chosen,
+and the countdown starts it. The boot manager's own time and the time the
+menu waited for a person are kept apart, in two variables that
+*startup*(8) reads.
+
+The hidden second and the countdowns are timed with the processor's
+time-stamp counter, so they last what they say on a firmware whose timer
+ticks slowly: some keep the PC's old 18.2 Hz timer, which signals a wait
+of 10 ms only every 55 ms.
 
 The menu shows on the serial ports the serial console's settings name.
 They are _boot/grub/serial.env_, a GRUB environment block on each EFI
 system partition, which *serial*(8) and the installer write and the
-menu reads with *load_env*. It holds *dukovo_console*, the kernel flags
+menu reads, as the boot manager does from the partition's sectors, and
+GRUB with *load_env*. It holds *dukovo_console*, the kernel flags
 the menu puts on every kernel line, which take the place of the
 *console=* the installer filled in (*console=ttyS1,57600n8*, *spcr=off*
 and *serial-log=*, as below); and *serial_0* to *serial_3* with
 *serial_0_speed* to *serial_3_speed*, up to four ports the menu is
 shown on, as GRUB names them, *com0* to *com3* for COM1 to COM4 and
 *pci,*_bus_*:*_device_*.*_function_ for the first port of a PCI function,
-each at its speed in baud, as terminal input and output. The themed menu
-appends them again after it replaces GRUB's outputs. GRUB runs only a
+each at its speed in baud, as terminal input and output. GRUB runs only a
 PCI function's first port, and only with 8 data bits and no parity, so
-a console on another port, or at another format, has no menu there.
-Without the file, as on a system installed before it, the menu shows on
-COM1 and on Intel AMT's Serial-over-LAN port, each at 115200 baud, where
-the machine has them, and the flags are those the installer filled in.
-Each slot's _startup/menu.cfg_ puts *dukovo_console* on its kernel
-lines, so that a slot from an older release follows the settings too.
-A change of the settings takes effect at the next start.
+a console on another port, or at another format, has no menu there, and
+*serial*(8) leaves it off the menu. A port the firmware's own console already writes to is not driven
+a second time by the boot manager. Without the file, as on a system
+installed before it, the menu shows on COM1 and on Intel AMT's
+Serial-over-LAN port, each at 115200 baud, where the machine has them,
+and the flags are those the installer filled in. Each slot's
+_startup/menu.cfg_ puts *dukovo_console* on its kernel lines, so that a
+slot from an older release follows the settings too. A change of the
+settings takes effect at the next start.
+
+*reboot --into* (*reboot*(8)) restarts once into the firmware's settings,
+Windows, the previous version or Rescue. The boot manager takes the choice
+from _boot/grub/once_, and the firmware takes its settings from its own
+variable. A computer GRUB starts refuses Windows, the previous version and
+Rescue, and restarts into the firmware's settings as any computer does.
+
+## Speech in the boot menu
+
+The boot manager speaks (ADR 0971). Ctrl+Alt+S on the computer's keyboard
+turns speech on in any screen of the menu, the install stick's included,
+and turns it off again. It says what the screen shows, in the screen
+reader's voice (*readerd*(8)), recorded from eSpeak NG and played through
+the computer's Intel HD Audio controller, so that a person who cannot see
+the screen hears the menu from power-on, before any system runs. What it
+says is the screen's own sentences, in words where the screen uses
+symbols: the hint "↑ ↓ choose · Enter start · E edit" is said "Up and down
+choose. Enter starts. E edits." A new thing to say cuts off what is being
+said, except the words before a start.
+
+[[ *When*
+:[ *What is said*
+|  Speech is turned on
+:  "Speech on.", on an installed system "Speech stays on at each start.",
+   and then the screen, as below.
+|  A screen appears
+:  Its name ("Boot menu", "Startup trouble", "Install stick" or
+   "Troubleshooting"), what it says above its list (the start-trouble
+   screen's "Dukovo did not finish starting last time", or a notice), the
+   chosen entry and its place in the list ("Start normally, 1 of 5"), the
+   keys, and the countdown ("Starts normally in 10 seconds", or "Starts
+   in 10 seconds" when it starts another choice). The
+   could-not-start screen says what could not start, the reason, and what
+   starts next and when.
+|  Up or Down
+:  The entry now chosen and its place.
+|  Right, Left or Esc into or out of Troubleshooting
+:  The list's name and its chosen entry.
+|  The countdown reaches 5 seconds
+:  "5 seconds", if no key was pressed.
+|  Enter, or the countdown ends
+:  "Starting" and the entry, said to its end, but for no more than 4
+   seconds, before the start.
+|  E
+:  "Edit line", then each character typed, deleted or moved onto, by
+   name.
+|  Speech is turned off
+:  "Speech off."
+
+With speech on, the menu always shows, also where *boot.timeout* is 0 or
+the quiet start would hide it, and its countdown is at least 10 seconds
+and starts when the first announcement has ended, so that a person who
+cannot see the screen hears what starts and has time to choose. A voice
+that never ends holds the countdown for 60 seconds at most. A key stops
+the countdown, as it does with speech off. An entry that was edited with E
+starts with the words as edited.
+
+On an installed system Ctrl+Alt+S keeps its choice: it writes
+*start_speech=on*, or removes it, in _boot/grub/start.env_
+(*dukovo-start*(5)), so that speech is on at each start of the machine,
+and the menu speaks without a key. *boot-setup settings --speech on* or
+*off* (*boot-setup*(8)) does the same from the system, and the installer
+turns it on for a system that was installed with speech. On an install
+stick or DVD nothing is kept: speech lasts for that start, and the
+entries that start the live system, *Install Dukovo*, *Repair startup*,
+*Try Dukovo* and the serial console's, add the kernel word *speech*, as
+*Install Dukovo with speech* does, so that the installer and the live
+system's screen reader go on speaking.
+
+The boot manager opens the sound card when speech is first turned on or,
+with *start_speech=on*, when the menu first shows, and never before: a
+machine whose speech is off never touches it. It takes the first HD Audio
+controller that has an analog output and that no firmware driver has open.
+Before it starts anything (a system, Windows, the firmware's settings or
+a restart) it stops the stream, holds the controller in reset, frees its
+memory and puts the device's settings back, so that the kernel finds the
+controller as the firmware left it. The recordings are the file
+_speech-HASH.dat_ in _EFI/Dukovo_ on the partition the boot manager
+started from, where HASH is the first 16 hexadecimal digits of the file's
+SHA-256. The boot manager has been built with the hash, and checks the
+whole file against it before it reads it.
+
+A computer with no HD Audio controller that plays, one whose controller a
+firmware driver has open, and one whose partition has no speech file of
+this boot manager cannot speak. Ctrl+Alt+S then plays two low tones on the
+PC speaker, falling, and shows the line *Speech cannot play:* and the
+reason below the menu, and the start goes on as before. A controller that
+stops answering while speech is on stops speech for that start, with the
+line *Speech stopped: the sound card did not answer.*
+
+The serial ports tell the same. When speech plays, the line *speech:
+playing through* and the codec's vendor and device in hexadecimal, such as
+*10ec:0269*, comes below the menu; when it cannot, the line *Speech cannot
+play:* comes, with one of these reasons: *no HD Audio controller*, *a
+firmware driver drives the HD Audio controller*, the sound driver's own
+reason, *this boot manager was built without its recordings*, or that
+_EFI/Dukovo/speech-HASH.dat_ is not there, cannot be read, or is not the
+file this boot manager was built with. The last means that whatever wrote
+the boot manager did not write the file beside it, as *boot-setup put*
+does. Speech is English, as the menu's words are (ADR 0964).
 
 ## Sequence
 
-. The firmware loads GRUB from the boot medium.
-. GRUB shows its menu for *boot.timeout* seconds, on the screen and on the
-  serial ports (COM1 unless the serial console's settings say otherwise):
-  Dukovo Server, then the same with *startup-trouble*,
-  for a lost administrator's password.
-. GRUB loads _/boot/radix_ through the Multiboot2 protocol, the
-  microcode file as a module if the image has one, the boot archive
-  (_/boot/bootfs_, the programs the system starts with) as a module with
-  the word *bootfs*, and the self-tests' programs (_/boot/usertests_) as
-  a module with the word *usertests* if the image has them. The kernel's
-  header
-  asks for a linear framebuffer of any size with 32 bits per pixel. Under
-  UEFI, GRUB keeps the firmware's graphics mode (*gfxpayload=keep*), which
-  is normally the screen's native resolution; under BIOS it sets a VESA
-  mode. Under UEFI it then exits the firmware's boot services.
-. GRUB jumps to *\_start*, the kernel's 32-bit entry point at physical
-  address 1 MiB, in protected mode with paging off, with the Multiboot2
-  magic value in EAX and the address of the boot information in EBX.
+. The firmware loads the boot manager from the boot medium (under a BIOS,
+  GRUB).
+. The boot manager reads the slot state and the start settings, shows
+  its menu for *boot.timeout* seconds when it shows, on the screen and on
+  the serial ports (COM1 unless the serial console's settings say
+  otherwise), and starts the slot's startup image with a request that
+  carries the kernel's words (*dukovo-start*(5)). A BIOS's GRUB shows its
+  menu for *boot.timeout* seconds in the same way: Dukovo Server, then the
+  same with *startup-trouble*, for a lost administrator's password.
+. The startup image's stub reads _radix_, the boot archive
+  (the programs the system starts with) as a module with the word
+  *bootfs*, the microcode file as a module if there is one, and, on a
+  test image, the self-tests' programs as a module with the word
+  *usertests*, checking each against the SHA-256 the image names. GRUB
+  does the same under a BIOS: it loads _/boot/radix_ through the
+  Multiboot2 protocol and the modules. The kernel's header asks for a
+  linear framebuffer of any size with 32 bits per pixel. Under UEFI the
+  boot manager and the stub keep the firmware's graphics mode, which is
+  normally the screen's native resolution; under BIOS GRUB sets a VESA
+  mode. The stub builds the Multiboot2 boot information as GRUB does,
+  exits the firmware's boot services, and from a page of its own
+  switches to the state Multiboot2 gives.
+. The boot loader jumps to *\_start*, the kernel's 32-bit entry point at
+  physical address 16 MiB, in protected mode with paging off, with the
+  Multiboot2 magic value in EAX and the address of the boot information in
+  EBX. The kernel is linked at 16 MiB because firmware keeps memory of its
+  own below it, ACPI's non-volatile storage at 8 MiB on OVMF.
 . The trampoline checks that the CPU supports 64-bit long mode (it halts
   silently if not), maps the first 4 GiB of physical memory with 2 MiB
   pages at 0 and at 0xFFFF800000000000, and the first GiB at the kernel's
@@ -253,7 +436,7 @@ A change of the settings takes effect at the next start.
 . The kernel sets up user mode: the *User mode:* line gives the system
   call entry, the user half of every address space and whether SMEP and
   SMAP protect the kernel from it, and the *User:* line the size of the
-  *usertests* image, if GRUB loaded one, which only the self-tests start
+  *usertests* image, if the boot loader loaded one, which only the self-tests start
   programs from (see *radix-debug*(7)).
 . The kernel makes the root of the file tree, an empty tmpfs, which Spark
   builds the directory hierarchy on (*Files:* line; see
@@ -532,7 +715,7 @@ Serial: the Intel AMT Serial-over-LAN port at 0000:00:16.3, I/O port 0xf0e0, is 
 	firmware's console (ACPI SPCR)* after *8N1* (*uart*(4), ADR 0481).
 
 *Framebuffer*
-	The linear framebuffer GRUB set up, under UEFI and BIOS. Text is drawn
+	The linear framebuffer the boot loader set up, under UEFI and BIOS. Text is drawn
 	with one of the built-in Spleen fonts (8x16, 12x24 or 16x32 pixels):
 	by default the largest that still gives at least 100 columns and 40
 	rows, so 12x24 on a 1920x1080 screen. The *font* flag chooses one.
@@ -544,7 +727,7 @@ Serial: the Intel AMT Serial-over-LAN port at 0000:00:16.3, I/O port 0xf0e0, is 
 
 *VGA text screen*
 	Used instead of the framebuffer when GRUB could not set a graphics
-	mode and left the BIOS text mode.
+	mode and left the BIOS text mode, which only a BIOS has.
 
 *Crash log*
 	A copy of everything, debug messages included, kept in reserved
@@ -555,7 +738,11 @@ messages of level info and above unless *loglevel* says otherwise.
 
 # KERNEL COMMAND LINE
 
-GRUB passes everything after the kernel path on the *multiboot2* line.
+The boot loader passes the kernel its command line through Multiboot2's
+command line tag: under UEFI the boot manager builds it from the entry,
+the machine's settings and the startup image's own flags
+(*dukovo-start*(5)); GRUB passes everything after the kernel path on the
+*multiboot2* line.
 *ob* fills it from *boot.cmdline* in _dukovo.toml_, or from
 *--cmdline* on *ob image* and *ob run*. Flags are separated by spaces and
 are either a bare name or _name_=_value_. The kernel warns about unknown
@@ -566,6 +753,7 @@ them to *init*, and the kernel does not read them.
 *init*=_path_
 	Start the program at _path_ in the boot archive as the first
 	program, instead of _/system/commands/spark_. See *spark*(8).
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *--* _arguments_...
 	Pass _arguments_ to the first program, after its path; at most 32
@@ -581,6 +769,7 @@ them to *init*, and the kernel does not read them.
 	Start the kernel debugger on the debug console (the serial ports that
 	carry the log, and the Debug Capability with *dbc*) at the end of boot, at every
 	breakpoint, and after a panic. See *radix-debug*(7).
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *dbc*
 	Put the console on the Debug Capability of the first USB controller
@@ -612,6 +801,7 @@ them to *init*, and the kernel does not read them.
 	Keep the kernel, the direct map and the mapping window at fixed
 	addresses instead of random ones (see *KASLR*). For debugging; *ob
 	run --gdb* adds it.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *norandmaps*
 	Put every program's stack, its image (if it is position-independent)
@@ -619,6 +809,7 @@ them to *init*, and the kernel does not read them.
 	the start of each one's window, instead of random ones: Linux's flag
 	of the same name. For measuring; *ob bench --instructions* adds it,
 	so that a fork builds the same page tables every run.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *nopcid*
 	Do not tag TLB entries with process-context identifiers (PCIDs), even
@@ -721,6 +912,13 @@ them to *init*, and the kernel does not read them.
 	faster one that goes idle; the boot log says which. For comparing
 	the two, or for a workload that does better spread alike.
 
+*tick*=always
+	Keep the timer's tick on idle CPUs, a hundred times a second, as
+	Linux's *nohz=off* does. By default a CPU that halts with nothing
+	to run pauses its tick until it next has a thread to run, and is
+	woken only by a device, another CPU, or the next sleeper's time.
+	For telling whether a fault comes from the pause.
+
 *epp*=_preference_
 	Ask the CPUs for this energy preference, by Linux's names:
 	*performance*, *balance_performance*, *balance_power* or *power*.
@@ -731,6 +929,7 @@ them to *init*, and the kernel does not read them.
 *iommu*=off
 	Leave the IOMMU's DMA remapping off, so that every device reaches
 	all memory, as before Phase 11d. See *IOMMU*.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *ip*=_address_/_prefix_
 	Give the first network card this IPv4 address, such as
@@ -752,8 +951,18 @@ them to *init*, and the kernel does not read them.
 	in *dukovo.toml*(5)). See *NETWORK*.
 
 *font*=_size_
-	Draw the framebuffer console with the Spleen font of this size:
+	Draw the kernel's console with the Spleen font of this size:
 	*8x16*, *12x24* or *16x32*.
+
+*virtio-gpu*=store | shared
+	How a virtio graphics card is driven (ADR 0704). With *store*, each
+	picture the card keeps, such as a text console's, has memory of its
+	own the size of the picture, in place of the card's text band of a
+	quarter of a mebibyte: for a host found to read a picture's memory
+	differently from the virtio specification. With *shared*, a host
+	that offers to shows a program's pages where they are and copies
+	nothing; it is off unless asked for, and is for the lab. Both may
+	be given, with a comma between.
 
 *quiet*
 	Show the startup screen on the framebuffer in place of the log: the
@@ -784,10 +993,11 @@ them to *init*, and the kernel does not read them.
 	Run a self-test at the end of boot: *page-fault*, *crash-reboot*,
 	*breakpoint*, *mm-stress*, *stack-overflow*, *smep*, *smap*, *tlb*,
 	*msr*, *caps*, *fpu*, *sched-fair*, *sched-rt*, *sched-pi*, *sched-balance*,
-	*lockdep*, *rcu*, *oom*, *user*, *ipc*, *fuzz*, *iommu*, *net* or
-	*bench*.
+	*sched-hand-on*, *lockdep*, *rcu*, *oom*, *user*, *ipc*, *fuzz*, *iommu*,
+	*net* or *bench*.
 	See *radix-debug*(7). *ob test* uses these. The first program does
 	not start after a self-test, unless *init-after-selftest* is given.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *init-after-selftest*
 	Start the first program after the self-test of *selftest*, as after a
@@ -795,16 +1005,19 @@ them to *init*, and the kernel does not read them.
 	after the test's programs. The boot entry of the disk check
 	(*ob image --disk-check*) runs *selftest=bench* this way before its
 	program.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *fuzz-seed*=_number_
 	Give the programs of *selftest=fuzz* the seeds from _number_ on, to
 	repeat a run whose log named that first seed. Random by default.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *qemu-exit*
 	When boot finishes, or when the kernel panics, leave QEMU through its
 	*isa-debug-exit* device at I/O port 0xF4. QEMU then exits with status
 	33 on success and 35 after a panic. *ob test* boots its test images
 	with this flag. On real hardware the flag has no effect.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *console-sign-in*=*off*
 	Read by *consoled*(8), not the kernel: each console runs root's
@@ -878,7 +1091,7 @@ them to *init*, and the kernel does not read them.
 	root to run the system from, which an installed system's boot menu
 	gives (ADR 0307). Spark mounts that root and no other disk's, so
 	that a second disk with Dukovo on it, or an install stick, never
-	becomes the system GRUB did not start; when no disk holds it, Spark
+	becomes the system the boot loader did not start; when no disk holds it, Spark
 	says so, starts nothing, and restarts the machine 30 seconds later,
 	so that the boot menu starts Rescue after three such starts (ADR
 	0460). Without it, Spark takes the first disk that holds a Dukovo
@@ -925,9 +1138,20 @@ them to *init*, and the kernel does not read them.
 	showed.
 
 *slot*=_slot_
-	Read by *spark*(8), not the kernel: the system slot GRUB started,
-	*a* or *b*, which Spark mounts on _/system_ (ADR 0451). Slot A
+	Read by *spark*(8), not the kernel: the system slot the boot loader
+	started, *a* or *b*, which Spark mounts on _/system_ (ADR 0451). Slot A
 	without it.
+
+*loader*=_name_
+	Read by *spark*(8) and *reboot*(8), not the kernel: the boot loader
+	that started the system, *dukovo* for Dukovo's boot manager. A system
+	GRUB started has none.
+
+*image*=_version_
+	Read by *spark*(8), not the kernel: the version of the startup image
+	the boot manager started the system from. If the slot's
+	_startup/slot.env_ names another version, Spark stops the start before
+	any service runs, and the start counts as not seen through.
 
 *fallback*=_slot_
 	Read by *spark*(8), not the kernel: the update in _slot_ ran out of
@@ -948,6 +1172,7 @@ them to *init*, and the kernel does not read them.
 	Read by *spark*(8), not the kernel: Spark stops responding at every
 	start, as an update that hangs does, so that the hardware watchdog
 	restarts the machine. For the *update-hang* boot test.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *startup-trouble*
 	Read by *login*(1) and *authd*(8), not the kernel: the sign-in at
@@ -966,12 +1191,104 @@ them to *init*, and the kernel does not read them.
 	them (ADR 0501), as Windows' safe mode starts only its own. The boot
 	menu's Troubleshooting entry *Start only the essentials* gives it.
 
+*no-desktop*
+	Read by *desktop*(1), not the kernel: no desktop starts at a
+	sign-in. A person who set theirs to start when they sign in at a
+	console is told so in a line and has their prompt, where *desktop*
+	starts it by hand (ADR 0891), as Windows' safe mode with a command
+	prompt leaves the desktop out. The boot menu's Troubleshooting entry
+	*Start without the desktop (text consoles only)* gives it, for a
+	desktop that does not show.
+
 *firmware-from*=_slot_
 	Read by the health check, not the kernel: the boot menu's
 	Troubleshooting entry *Start with the previous firmware* started this
 	slot with the CPU microcode of the firmware set that slot _slot_
 	names (ADR 0501). The start's record keeps it among the boot options,
 	for *changes*(1).
+
+# SECURE BOOT
+
+With Secure Boot on, the firmware starts a program only when a
+certificate in its *db* vouches for the program's signature
+(*secureboot*(8)). Four files of the system are signed: the boot
+manager, each startup image (*dukovo-start*(5)) and the memory test. The
+signatures are Authenticode's, which UEFI firmware checks (ADR 0966).
+*ob* signs the boot programs of every build it makes with a test key, which only
+machines that enrolled the test certificate trust; the project signs its
+releases on its YubiKeys, once the builds agree, and *ob release
+verify-build* checks that a signed release is the build of its commit
+with the signatures taken off; and *secureboot sign* adds an owner's own
+signature beside the project's on a machine with the owner's own keys.
+
+The boot manager keeps the same rules it has without Secure Boot, and
+adds these:
+
+- Its editor is shut: pressing *E* says that start options cannot be
+  changed while Secure Boot is on, so the flags a start has are those of
+  its entry. It takes a *SecureBoot* it cannot read as on.
+- A file the firmware refuses, because a byte of it changed or its
+  signature is not one *db* trusts, fails to load, and the could-not-start
+  screen names the file and the firmware's own words for it, *Security
+  Violation*; the usual fall-back follows.
+- It refuses a startup image whose stub has been revoked, and one with no
+  readable _.sbat_ section (*dukovo-start*(5)).
+
+# LOCKDOWN
+
+When the firmware's Secure Boot is on, the kernel locks itself down, as
+Linux does at its *integrity* level: nothing, root included, may change
+the running kernel (ADR 0968). The startup stub reads the firmware's
+*SecureBoot*, *SetupMode* and *DeployedMode* before boot services end
+and hands the kernel what it found in a boot information tag of
+Dukovo's own, from code the firmware checked and in memory no disk
+reaches, so no file or flag can change it. The tag has type
+*0x4B55_4400* (the letters DUK and a zero byte, far from Multiboot2's
+numbers) and 16 bytes, each a little-endian 32-bit word:
+
+[[ *Word*
+:[ *Holds*
+|  0
+:  The type, *0x4B55_4400*
+|  1
+:  The size, 16
+|  2
+:  The flags: bit 0 Secure Boot is on, bit 1 the firmware is in setup mode,
+   bit 2 it is in deployed mode, bit 3 the stub could not read them
+|  3
+:  Reserved, 0
+
+A stub that cannot read *SecureBoot* sets bit 3, and the kernel locks down
+as if it were on. A kernel started without the tag, as by GRUB, takes the
+firmware's word when its runtime services work: the kernel then reads
+*SecureBoot* itself, and locks down if the firmware says on where the
+boot loader said nothing. Nothing lifts lockdown until the machine
+restarts.
+
+Under lockdown the command line's flags that would weaken the kernel
+are ignored: those marked *Refused under Secure Boot* above, and the
+values marked refused. A stronger value of the same flag is taken, such
+as *mitigations=auto,nosmt* or *tsx=off*. The log names each flag
+ignored (*Lockdown: ignored the flag kdb: it weakens the kernel under
+Secure Boot*), and _/kernel/cmdline_ leaves them out, so that the
+programs that read their flags there do not take them either. The boot
+manager's editor is shut under Secure Boot, so the flags are those of
+the entry. *spark*(8) gives device cards only to the system's own
+drivers: a service whose file names cards, run by no account from a
+program under _/system_; any other is not started, and the audit log
+says so.
+
+*dbc*, *trace*, crash dumps and crash records stay as they are: the
+Debug Capability is a console, and only *kdb* reads the kernel's memory
+through it; trace points record what the kernel chose to record; a
+crash dump writes the kernel's state to disk and changes nothing in
+it.
+
+The kernel's log says *Lockdown: on (integrity): Secure Boot is on*,
+and its description says *Secure Boot: on*, with *setup mode* or
+*deployed mode* where the firmware is in one.
+_/kernel/security/lockdown_ reads *none [integrity]* under lockdown and
+*[none] integrity* otherwise, as Linux's file does (*radix-sysfs*(5)).
 
 # MICROCODE
 
@@ -988,9 +1305,13 @@ beside the files (names that end in .asc or .md5) are skipped. One file serves e
 machine: each CPU reads the pieces for its own vendor. *ob* checks every
 update and container and fails if it finds none.
 
-GRUB loads the file as a module with the word *microcode* on its command
-line. Each CPU, the boot CPU before it builds the kernel's page tables and
-every other CPU as it starts, picks the newest update for its signature
+The boot loader loads the file as a module with the word *microcode* on
+its command line. Under UEFI the stub does, from a slot folder's
+_microcode_, the firmware set's, which the boot manager's request names,
+or from the test image's own modules; the file needs no hash, as the
+processor checks the vendor's signature on each update. Each CPU, the
+boot CPU before it builds the kernel's page tables and every other CPU as
+it starts, picks the newest update for its signature
 (on Intel, and platform) and writes it to the processor if it is newer
 than the running revision. An AMD patch is for a processor whose
 signature the container's equivalence table maps to the patch's
@@ -1031,6 +1352,7 @@ it.
 	*auto,nosmt* is *auto*, and turns the second hardware threads off on
 	CPUs where a flaw reaches from one thread to the other and nothing
 	else closes it.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *nosmt*
 	Keep every core's second hardware thread off, whatever the CPU has.
@@ -1043,14 +1365,17 @@ it.
 	*mitigations=off*; *off* never does. Each entry to the kernel and exit
 	from it then switches page tables, which costs most on CPUs without
 	PCIDs (see *nopcid*).
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *nopti*
 	The same as *pti=off*.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *nospectre_v1*
 	Leave out the fence after the interrupt entry's *swapgs* choice. The
 	fence in copies from programs and the bounds of the indices they
 	name stay, as they cost almost nothing.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *spectre_v2*=_mode_
 	How programs are kept from steering the kernel's indirect branches.
@@ -1064,9 +1389,11 @@ it.
 	branches are plain. *on* picks as *auto* does and also turns on
 	*spectre_v2_user*'s *on*. *ibrs* sets IBRS on every entry to the
 	kernel and clears it on every exit.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *nospectre_v2*
 	The same as *spectre_v2=off*.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *spectre_v2_user*=_mode_
 	How programs are kept from steering each other's indirect branches.
@@ -1075,14 +1402,17 @@ it.
 	yet ask for IBPB for themselves, as Linux's *prctl* lets them. *off*
 	uses neither. *on* uses STIBP and IBPB between every two programs,
 	and so costs more.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *spec_store_bypass_disable*=_mode_
 	Whether loads wait for the address of every older store (SSBD).
 	*auto* and *off* leave it off, as Linux's default does; *on* sets
 	it in the kernel and in every program.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *nospec_store_bypass_disable*
 	The same as *spec_store_bypass_disable=off*.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *retbleed*=_mode_
 	How returns are kept from being predicted from the branch target
@@ -1095,6 +1425,7 @@ it.
 	even with *mitigations=off*, and changes nothing on Intel. *off* uses
 	none. *ibpb* makes an AMD CPU flush its branch predictions on every
 	entry to the kernel, and returns stay plain.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *spec_rstack_overflow*=_mode_
 	How the return stack overflow of AMD's Zen 1 to 4 is closed. *auto*
@@ -1106,6 +1437,7 @@ it.
 	even with *mitigations=off*. *off* uses none. *ibpb* flushes on every
 	entry to the kernel, if the microcode's flush covers return
 	predictions.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *indirect_target_selection*=_mode_
 	On the Intel CPUs with indirect target selection, which predicts an
@@ -1115,41 +1447,50 @@ it.
 	ends in the upper half, or sends it through a thunk that does where
 	it cannot be moved. It needs *spectre_v2* to be on. *off* leaves them
 	where the compiler put them.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *tsx*=_mode_
 	Whether Intel's transactional memory is on. *auto* and *off* turn it
 	off on CPUs that can, which closes TSX asynchronous abort without
 	clearing buffers; *on* leaves it on.
+	*on* is refused under Secure Boot (see *LOCKDOWN*).
 
 *mds*=_mode_
 	Whether the CPU's buffers are cleared with *verw* before returning to
 	a program, against microarchitectural data sampling. *auto* clears
 	where the CPU has the flaw; *off* leaves the flaw alone. One clearing
 	serves every flaw below that asks for it.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *tsx_async_abort*=_mode_
 	As *mds*, for TSX asynchronous abort. Nothing is cleared when TSX is
 	off.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *mmio_stale_data*=_mode_
 	As *mds*, for stale data left by reads of device memory.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *reg_file_data_sampling*=_mode_
 	As *mds*, for register file data sampling, on CPUs whose microcode
 	clears the register file.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *tsa*=_mode_
 	As *mds*, for AMD's transient scheduler attacks.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *srbds*=_mode_
 	Whether the microcode's control against special register buffer data
 	sampling, a flaw of the random number instructions, is set. *auto*
 	sets it where the CPU has the flaw; *off* does not.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *gather_data_sampling*=_mode_
 	Whether the microcode's control against gather data sampling, a flaw
 	of vector gathers, is set. *auto* sets it where the CPU has the flaw;
 	*off* does not.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 # MACHINE CHECKS
 
@@ -1749,7 +2090,8 @@ started e1000d again:
 
 The reference machine is a Dell Inspiron 15 5570. Before booting Dukovo on
 it, set *SATA Operation* to *AHCI* and turn *Secure Boot* off in the
-firmware setup (F2), then choose the USB stick in the one-time boot menu
+firmware setup (F2), or put the firmware in setup mode and enroll Dukovo's
+certificate (*secureboot*(8)), then choose the USB stick in the one-time boot menu
 (F12). It has no serial port: the boot log appears on the screen under
 UEFI and under legacy BIOS boot, and after a crash the next boot shows the
 end of the previous one. The handbook chapter "Supported hardware" lists
@@ -1757,7 +2099,7 @@ the steps of a smoke test and its results.
 
 # SEE ALSO
 
-*spark*(8), *sysupdate*(8), *radix-processes*(7), *radix-debug*(7), *radix-crashes*(4), *dumps*(8), *radix-capabilities*(7), *radix-scheduling*(7), *ob*(1), *dukovo.toml*(5), *rgrub-setup*(8), *serial*(8), *serial-console*(8)
+*spark*(8), *sysupdate*(8), *secureboot*(8), *dukovo-start*(5), *radix-sysfs*(5), *radix-processes*(7), *radix-debug*(7), *radix-crashes*(4), *dumps*(8), *radix-capabilities*(7), *radix-scheduling*(7), *ob*(1), *dukovo.toml*(5), *rgrub-setup*(8), *serial*(8), *serial-console*(8)
 
 The Multiboot2 specification:
 https://www.gnu.org/software/grub/manual/multiboot2/

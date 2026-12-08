@@ -1,0 +1,771 @@
+desktop(1) "Dukovo" "Dukovo Manual"
+
+; SPDX-FileCopyrightText: 2026 The Dukovo contributors
+; SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# NAME
+
+desktop - show the desktop, and a program's windows in it
+
+# SYNOPSIS
+
+*desktop* [_command_ [_argument_...]]
+
+*desktop* *--at-sign-in* [_command_ [_argument_...] | *off*]
+
+*desktop* *--signed-in*
+
+*desktop* *--help* | *--version*
+
+# DESCRIPTION
+
+desktop shows the desktop on every screen with a monitor, laid out as
+the person's settings say (*windowd.json*(5)), in place of
+the console it is typed at, and starts _command_ in it. The windows of
+_command_, and of the programs it starts, show on the desktop and take
+the keyboard and the pointer. When _command_ ends, the desktop ends and
+the console shows again. Without a _command_ the desktop is empty, and
+stays until its key ends it.
+
+desktop keeps the desktop from its start to its end, and the window
+server, *windowd*(1), draws it: desktop starts the window server, and
+starts another in its place if that one ends without the person having
+ended the desktop (*THE SESSION*). *windowd*(1) says what a program in
+the desktop is given and how its windows show. A program draws its
+windows as a Wayland client: it finds the desktop through the
+environment _command_ is started with (*ENVIRONMENT*). What a program
+may do there follows from who it is: the person's own, a bundle's in
+its sandbox, or root's (*APPS*, *ELEVATED WINDOWS*).
+
+desktop is typed at a console of the machine, by the person signed in
+there: *consoled*(8) lends the screens to a program of the console that
+shows, and to root's. Typed elsewhere, as over *ssh*(1), it says so and
+ends. It runs as the person who typed it and needs no rights of its own:
+the screens are lent by consoled and the keyboards and pointers handed
+over by *inputd*(8).
+
+A person may have their desktop start whenever they sign in at a
+console (*AT SIGN-IN*).
+
+# WINDOWS
+
+Every window has a frame the desktop draws: a title bar with an icon,
+the window's title and three buttons, and a border. A new window shows
+in the middle of the screen the pointer is on, a step down and to the
+right of the one before, in front and with the keyboard. A click on a
+window brings it to the front and gives it the keyboard.
+
+The pointer works a window by its frame:
+
+- The title bar, held with the left button, moves the window. Some of
+  the bar always stays on a screen. A double click on the bar maximizes
+  the window, or restores a maximized one; dragging a maximized or a
+  snapped window by its bar restores it under the pointer. A window
+  let go at an edge of a screen is snapped there (*SNAPPING*).
+- An edge or a corner, held with the left button, resizes the window.
+  The edges reach a few pixels out from the frame, so that they are
+  easy to catch.
+- The buttons minimize the window, maximize or restore it, and ask it
+  to close. A button acts when the left button is let go on it. The
+  pointer resting half a second on the minimize or the close button is
+  shown the button's name under it; resting on the maximize button it
+  is shown layouts to pick from, under the button's name (*SNAPPING*).
+- The right button on the title bar shows the window's menu.
+
+A minimized window shows nowhere and is still in the list of windows
+(*KEYS*), which brings it back.
+
+The window's menu has *Restore*, *Move*, *Size*, *Minimize*, *Maximize*
+and *Close*. *Move* and *Size* give the arrow keys the window: each
+press moves it, or its right and bottom edges, 16 pixels, or one pixel
+with Ctrl; *Enter* keeps the change and *Esc* takes it back. A program
+may draw a part of its windows' title bars itself, as a browser does
+for its tabs and *terminal*(1) for its own; the menu of such a window
+also has *Full title bar for this app*, which gives its windows the
+desktop's whole bar from then on (*windowd.json*(5)). Under what such
+a program draws lies the bar itself, in the window's color, so the
+bar is one piece around the program's tabs.
+
+A program may show its window full screen: it fills its screen with
+no frame, in front of that screen's other windows. *Super+Down*, or
+*Restore* in the window's menu, has it as it was.
+
+A program that names its windows has them shown again where they
+were: on the same screen, at the same place and size, maximized or
+snapped as they were (*windowd*(1), *WINDOWS' PLACES*).
+
+How the screens are laid out, how the title bars are shared out, how
+fast the pointer moves, what a double click is and how a held key
+repeats are settings (*windowd.json*(5)). So is the desktop's look: a
+dark, a light or a high contrast scheme, the color of the windows'
+frames and how strong it is, and a theme of the person's own
+(*windowd.json*(5), *LOOK*; *windowd-theme*(5)).
+
+# SNAPPING
+
+A window snaps to a side of its screen, the left or the right half, or
+to the upper or the lower part of a side, a quarter (ADR 0727). A
+snapped window keeps its frame and remembers the place and the size it
+had.
+
+- *Super* with an arrow snaps the window worked in (*KEYS*).
+- A window dragged by its title bar snaps where it is let go: at the
+  top edge of a screen it is maximized, at the left or the right edge
+  it fills that half, and at one of those within 32 pixels of a corner
+  that quarter. While the pointer is there the desktop shades what the
+  window will fill. An edge another screen lies beyond snaps nothing.
+- The pointer resting half a second on a window's maximize button is
+  shown three small layouts: two halves, a half beside two quarters,
+  and four quarters. A click on a part of one snaps the window there.
+
+After a snap, if a part of the screen is still free, the desktop lists
+the windows that are not snapped in the largest free part. The arrow
+keys and *Enter*, or the pointer, choose one, which fills that part;
+*Esc*, any other key or a click beside the list puts it away.
+
+The edge two snapped windows share moves them both: dragged, it moves
+where the two sides of the screen meet, or the two parts of a side,
+and every window along it is resized. An edge of a snapped window that
+lies along the screen's own resizes that window alone, which is then
+snapped no more.
+
+# SCREENS AND DESKTOPS
+
+A window is on the screen most of it is on. *Super+Shift+Left* and
+*Super+Shift+Right* carry the window worked in to the screen before or
+after its own, to the same place there. When a monitor is pulled out
+its windows come to a screen that is left, and go back when it is
+plugged in again.
+
+Each screen has a row of desktops of its own, of which one shows
+(ADR 0726). A window is on one of them and shows when it does; the
+list of windows has the windows that show. The keys act on the screen
+the pointer is on (*KEYS*). A row has at most 16 desktops, and its
+last one does not close.
+
+# APPS
+
+The desktop has who a program is from the kernel, by the program's
+connection, and never from the program (ADR 0840):
+
+- A program of the person's own, as _command_ and what it starts, runs
+  with all the person can reach. It shows windows, and may watch the
+  clipboard (*CLIPBOARD*).
+- A bundle's program runs in its sandbox, which holds nothing of the
+  desktop (*bundle*(1)). If its bundle was given the permission
+  *display*, _Show windows_, which is given at install, and it is
+  started where the environment names a desktop, bundle gives it a way
+  to that desktop which is the bundle's alone (ADR 0841). The desktop
+  then knows its windows as that bundle's, whatever the program says of
+  itself: the bundle's choice of title bar and the places of its named
+  windows go by the bundle's ID. Without *display* the program runs and
+  finds no desktop.
+- A program run through *elevate*(8) is root's, and its windows are
+  kept apart (*ELEVATED WINDOWS*).
+
+A program of any other account is turned away.
+
+A bundle's command is started in the desktop as anywhere: by its name,
+or with *bundle run*. The programs of at most 64 runs have a way to a
+desktop at one time; a run past that goes on without windows, and
+bundle says why.
+
+The desktop's terminal is such a bundle, of the Dukovo catalog:
+*terminal*(1). Its command runs with the person's access, as the shell
+it starts has to, so it is a program of the person's own here.
+
+# ELEVATED WINDOWS
+
+A command run through *elevate*(8) by a program in the desktop finds
+that desktop, and its windows show there. The program is root's, and
+the desktop keeps its windows apart from every other program's
+(ADR 0843):
+
+- An elevated window's frame is amber on every side, with a shield
+  where the icon is and the word *Administrator* before the title. The
+  frame is the desktop's to draw. An elevated window always has the
+  desktop's whole title bar, of which its program draws no part, and no
+  other program's window is given that frame. It keeps its color
+  whatever window color the person chose, and is violet while that
+  color is itself near amber (*windowd*(1), *LOOKS*). The list of windows and the
+  list after a snap show the shield and the word on its row.
+- What an elevated program copies is offered to elevated programs
+  alone (*CLIPBOARD*).
+- The desktop offers no program a way to send another program keys or
+  pointer events, to take the keyboard from it, or to read its
+  windows.
+
+In root's own desktop every program is root's, and none is marked.
+
+The desktop runs as the person (ADR 0713). A bundle's program cannot
+reach the desktop's process from its sandbox, so against a bundle the
+separation holds. A program that runs with the person's own access can
+do to the desktop's process what the person can: against such a
+program the separation is as strong as the desktop's interfaces, and
+no stronger. No password is typed into a window: elevate has it asked
+for at the system's own prompt (*PASSWORDS AND QUESTIONS*).
+
+# CLIPBOARD
+
+The desktop has one clipboard, which holds what a program last copied
+(ADR 0844):
+
+- A program copies while one of its windows has the keyboard. Its copy
+  takes the place of the one before.
+- The program whose window has the keyboard is told what the clipboard
+  holds, when it gets the keyboard and at each copy, and may paste it.
+- A program that watches the clipboard is told of every copy, and may
+  paste and copy while another program's window has the keyboard, as a
+  clipboard manager does. The person's own programs and elevated ones
+  may watch; a bundle's may if the person gave it the permission
+  *clipboard.read*, which is asked about on first use (*bundle*(1)).
+- What an elevated program copied is told to elevated programs alone.
+  Every other program is told that the clipboard is empty, and has
+  nothing left of what was copied before.
+
+A copy is its program's own data until another pastes it: the desktop
+hands the pasting program's pipe to the program that copied, and none
+of the data passes through the desktop. When the program that copied
+ends, the clipboard is empty.
+
+There is one clipboard: what is selected is not pasted with the middle
+button. A drag out of a window ends as it starts, and carries nothing
+to another window.
+
+# NOTIFICATIONS
+
+The desktop shows the notifications *notifyd*(8) passes on, as those of
+*notify-send*(1), as banners over the windows (ADR 0845): a box with an
+icon, the name of the program that sent it, its title in bold and up
+to three lines of its body.
+
+Banners stack from a corner of the screen the pointer was on when the
+first of them came, the newest nearest the corner: the top right corner
+unless the person's settings name another (*windowd.json*(5)). At most
+four notifications show at a time, fewer on a screen too low for four.
+The others wait their turn, a critical one first. Of more than 64 that
+wait, the one that waited longest and is not critical is dropped.
+
+A banner goes when its time is over, when it is pressed on with the
+pointer, or with *Super+Shift+N*, which closes all that show. Its time
+is what its sender asked for, and 5 seconds, or what the settings say,
+for one whose sender asked for none. A critical one, and one whose
+sender asked for 0 seconds, stays until it is closed. With the screen
+reader on, *Super+N* has it say the notifications that show.
+With *notifications.do_not_disturb* set, only critical ones show, and
+the others are not kept for later; *notifications*(1) lists them all.
+
+A banner is not a window. It never has the keyboard, and a press on it
+reaches no program. While one shows over a full-screen window, the
+screen is drawn as always (*windowd*(1), *FULL SCREEN*).
+
+A desktop shows its own person's notifications and the system's: those
+whose sender the kernel says acted for the person's account or for
+root's. Another person's program puts no words on this person's
+screens. Those sent before the desktop started do not show.
+
+# SCREEN READER
+
+While the screen reader is on (*reader*(1)) or a braille display is
+plugged in (*braille*(1)), the desktop is read to the person: the
+window that takes the keyboard, the thing in it the keyboard is on,
+what programs write in a terminal, the desktop's own lists and menus,
+and each notification (ADR 0883). The desktop starts its reader,
+*desktop-reader*(8), by itself and ends it when nothing reads.
+
+The reader key, *Caps Lock* or *Insert*, makes the keys pressed while
+it is held the reader's, which no program receives (*reader*(1),
+*KEYS*). Pressed twice, it is the key itself.
+
+A program's window is read by what the program says it holds
+(*dukovo-accessibility*(7)). Of a window whose program says nothing,
+its title is said.
+
+# LARGER
+
+Two things make what the desktop shows larger, and stay (ADR 0888).
+The magnifier, below, shows a part of a screen larger for a while.
+
+*look.size* in the person's settings (*windowd.json*(5), *LOOK*)
+makes larger what the desktop draws itself: the title bars with their
+buttons, the menus, the lists, the notifications and the tips, and the
+words in them, by a third or by two thirds. What a program shows in
+its window stays as large.
+
+*Ctrl+Alt+Plus* and *Ctrl+Alt+Minus*, the keys that change the size of
+a console's text, make everything on the screen the pointer is on
+larger or smaller, the programs' windows too: the screen's scale goes
+a quarter up or down, from 1 to 3. A window is as far across and down
+the screen as it was and takes more of it, a window that filled the
+screen fills it still, and a program is told the scale to draw for.
+A window that was not moved meanwhile is where it was, to the point,
+when the screen has the scale it had.
+The scale is kept in the person's settings for that monitor, at
+whatever plug it is. With the screen reader on, the scale is said.
+
+# COLOR FILTERS
+
+A color filter changes the colors of everything the desktop shows, on
+every screen, and of the pointer (ADR 0887). The person chooses one in
+their settings (*windowd.json*(5), *COLORS*): inverted, grayscale, both
+together, or one of three that move apart the colors a person with
+weak green, weak red or weak blue tells apart poorly. *Super+Ctrl+C*
+turns the chosen filter on and off, and the choice is kept for the next
+start. With the screen reader on, what the key did is said. With no
+filter chosen the key changes nothing, and a notice says so.
+
+The consoles are not filtered.
+
+# MAGNIFIER
+
+The magnifier shows a part of the screen larger, from a little more
+than its size to sixteen times (ADRs 0886 and 0894). *Super+Plus*
+turns it on, and then makes it larger a step at a time; *Super+Minus*
+makes it smaller; Super held while the wheel turns does both; and
+*Super+Esc* turns it off. How large it was is kept for the next time
+and the next start. With the screen reader on, what a key did is said.
+
+As the whole screen, it enlarges the screen the pointer is on about
+the pointer, and that screen shows a part of itself. The part moves
+when the pointer nears its edge, and goes to the thing the keyboard is
+on, to the text cursor and to what the screen reader reads when one of
+those moves; it then stays there until the pointer moves. The windows
+are where they were and as large: only what shows of them changes. The
+desktop's own frames, menus and notifications are drawn anew for the
+size they show at, up to four times; what a program drew is enlarged.
+
+*Super+Ctrl+M* makes the magnifier a lens, and the whole screen again.
+The lens is a box around the pointer that shows what is under it
+larger, while the rest of the screen stays as it is. It enlarges about
+the pointer's tip: the thing under the tip in the lens is the thing a
+press reaches. The lens follows the pointer alone.
+
+The step, the lens's size, what the whole screen's part follows and
+whether the enlarged picture is smoothed are the person's to set
+(*windowd.json*(5), *MAGNIFIER*). A terminal says where its text cursor
+is; a program that says neither where the keyboard nor where the
+cursor is in its window (*dukovo-accessibility*(7)) is followed by the
+pointer.
+
+The consoles are not magnified.
+
+# STICKY AND SLOW KEYS
+
+Sticky keys are for a person who cannot hold two keys at once (ADR
+0889). Shift, Ctrl, Alt or Super, pressed and let go alone, holds for
+the next key: Ctrl and then C is Ctrl+C, and Super and then the left
+arrow snaps the window to the left. Pressed twice, it holds until it
+is pressed a third time, for several keys in a row. Shift pressed five
+times turns sticky keys on, and off again; a notification says which,
+and the choice is kept for the next start. With the screen reader on,
+what a modifier does is said: "control", "control locked", "control
+off".
+
+With sticky keys on, Super pressed three times shows the list of
+windows, as Super alone does without them: the three presses hold it,
+lock it and let it go.
+
+Slow keys are for a person who brushes keys on the way to the one
+they mean. A key counts only once it has been held for a delay, 300
+milliseconds unless set otherwise, and a key let go before that is
+none, for a program and for the desktop's own keys alike.
+
+Both go by the consoles' rules, and are on in the desktop when they
+are on at the consoles (*accessibility.toml*(5)), unless the person's
+settings say otherwise (*windowd.json*(5), *KEYBOARD*). The screen
+reader's key is not sticky.
+
+# MOUSE KEYS
+
+With mouse keys the number pad moves the pointer and presses its
+buttons, for a person who uses no mouse (ADR 0893). *Alt+Left
+Shift+Num Lock* turns them on and off; a notification says which, and
+the choice is kept for the next start. While they are on the pad's keys
+reach no program, whatever Num Lock says, and numbers are typed on the
+row above the letters.
+
+*1* to *4*, *6* to *9*
+	Move the pointer the way the key lies from the *5*. A tap moves it
+	one point. A key held moves it on, slowly at first and faster the
+	longer it is held; with Shift it stays slow, for fine work. Two
+	keys held together move it along both.
+
+*5*
+	Clicks: presses the chosen button and lets it go.
+
+*Plus*
+	Clicks twice.
+
+*0*
+	Presses the chosen button and holds it, to drag.
+
+*Period*
+	Lets the held button go. So does *5*.
+
+*Slash*, *Star*, *Minus*
+	Choose the left, the middle or the right button. The left is
+	chosen at first.
+
+With the screen reader on, the button chosen is said, and "held" and
+"let go". With Ctrl, Alt or Super held a key of the pad is a key like
+any other, so *Super+Plus* of the pad still enlarges. How fast the
+pointer goes is set in *windowd.json*(5), *KEYBOARD*.
+
+# PASSWORDS AND QUESTIONS
+
+No password is typed into a window, and no question about an app's
+permission is answered in one (ADR 0846). When *elevate*(8) needs the
+person's password for a command run in the desktop, or *bundled*(8)
+asks whether an app may have a permission, *consoled*(8) asks, as it
+does at a console: on the bottom line of the console the desktop
+stands in, which the desktop covers.
+
+consoled tells the desktop that a prompt waits there, and the desktop
+shows a notice of its own, nearest the corner the notifications stack
+from, in colors no notification has:
+
+```
+A password is asked for
+Press [Ctrl] [Alt] [Delete] to type it at the system's own prompt.
+```
+
+For a question it says *An answer is asked for*, and *to give it at the
+system's own prompt*. The notice is the desktop's: no program can send
+it, a press on it does nothing, and it stays for as long as the prompt
+waits.
+
+*Ctrl+Alt+Delete* then shows the console with its prompt. No program is
+told of that key, and none can keep the console from showing, so what
+is typed next goes to consoled alone. When the prompt is answered, or
+closed with *Esc*, the desktop shows again as it was, the notice gone.
+
+What is asked for on a terminal that a program in the desktop made, as
+a terminal window does, is asked for the same way. *elevate -v* asks
+for the password once and unlocks elevate for that terminal, as at a
+console.
+
+An administrator may have consoled take no character of a password
+until the key was pressed (*prompt.toml*(5)). In the desktop the key
+is how the prompt is reached, so nothing changes there.
+
+# THE SESSION
+
+desktop draws nothing itself. It makes the sockets programs find the
+desktop at, starts the window server, and starts _command_ once the
+window server says the desktop is up (ADR 0847). It keeps what has to
+outlast a window server: the sockets, and _command_.
+
+When the window server ends and the person did not end the desktop,
+desktop starts another in its place: when the window server is asked to
+make way for a new one, as after an update (*SIGNALS*), and when a
+signal or a fault of its own ended it, which desktop says on its
+standard error. The sockets stayed open throughout, so a program finds
+the new window server where the old one was. A program's connection
+went with the old window server: one that connects again shows its
+windows again, as *terminal*(1) does, whose shells run on meanwhile. A
+bundle's program in its sandbox finds the new window server where it
+found the old one too: *bundle*(1) brings its way to the desktop there.
+
+The new window server puts back what the old one kept (ADR 0848): each
+screen's row of desktops and which of them showed, where the snapped
+windows' zones meet, and, for 30 seconds from its start, the named
+windows that were open (*windowd*(1), *WINDOWS' PLACES*). Such a window
+shows on its desktop, at its place and size, maximized, snapped or
+minimized as it was. A window that shows later is one the person
+opened, and shows where they are. The old window server's last picture
+stays on the screens until the new one's first, with no console
+between.
+
+A window server is started at most 3 times within 60 seconds. One that
+ends again within them is not replaced: the desktop ends with status
+1, and desktop says why.
+
+Why a window server ended, and why the desktop did, are kept in the
+system's log as well as said, and a fault of the window server's own
+with them: *log desktop windowd* shows them to the person whose desktop
+it was (*log*(1)).
+
+When _command_ ends, desktop asks the window server to end, ends it
+after 5 seconds if it has not, and ends with the command's status. A
+desktop whose keeper is ended by SIGKILL leaves its window server
+running, with nothing to start another.
+
+The desktop also goes on while a service it depends on is away
+(ADR 0849). When *consoled*(8) is started again under it, the desktop
+keeps the screens and the keys, and asks the new consoled to stand in
+its console again: *Ctrl+Alt+F1* to *F12* then work as before. When
+*inputd*(8) is started again, the desktop hears the keyboards and
+pointers it had until the new inputd hands them out anew, and devices
+plugged in later are heard too. While *notifyd*(8) is away no
+notification shows. Each is asked again a short time after it went,
+and then at longer and longer times, up to a minute.
+
+# AT SIGN-IN
+
+A person may have their desktop start whenever they sign in at a
+console of the machine (ADR 0850):
+
+```
+desktop --at-sign-in /users/ada/apps/editor
+```
+
+keeps the command, word by word, as *at_sign_in* in the person's own
+settings file (*windowd.json*(5)), and says what is kept:
+
+```
+When you sign in at a console, the desktop starts with: /users/ada/apps/editor
+```
+
+*desktop --at-sign-in off* keeps none, and *desktop --at-sign-in* with
+nothing after it only says what is kept. A command named *off* is given
+by its path.
+
+From then on the person's shell starts the desktop when they sign in
+at a console, before its first prompt, by running *desktop --signed-in*
+(*nukesh*(1)). When the desktop ends, the shell's prompt is there, and
+*exit* signs the person out. The desktop is not started for a sign-in
+elsewhere, as over *ssh*(1) or on a serial line, nor in a shell
+started in the session later, nor in a desktop.
+
+Whether a desktop starts is each person's own to say: *at_sign_in* in
+the system's settings file sets it for nobody. It is off until a person
+turns it on.
+
+A desktop that starts at sign-in stands between a person and their
+prompt, so it is not started where it would not show (ADR 0891), and
+the person is told in a line, at their prompt:
+
+- On a start without the desktop: the start menu's Troubleshooting
+  entry *Start without the desktop (text consoles only)* starts the
+  computer once with the kernel's word *no-desktop*
+  (*dukovo-boot*(7)).
+- After a sign-in at which the desktop did not come up. The window
+  server tells desktop when its first frame is on a screen. When a
+  desktop that a sign-in started ends because its window server was
+  started 3 times and ended each time (*THE SESSION*), and none had
+  shown a frame, desktop leaves a note,
+  _~/.local/state/windowd/did-not-come-up_, and says so. While the
+  note is there, the person's sign-in starts no desktop.
+
+*desktop*, typed by hand, starts the desktop in both cases. Once a
+desktop shows a frame, however it was started, the note is taken away,
+and the next sign-in starts the desktop again. Removing the file does
+the same.
+
+# KEYS
+
+These keys are the desktop's own and reach no program:
+
+*Alt+Tab*, *Alt+Shift+Tab*
+	Shows the list of windows, the one last worked in first, and goes
+	to the next in it, or with Shift to the one before. Letting go of
+	Alt brings the chosen window to the front, a minimized one too.
+
+*Super*
+	Pressed and let go by itself, shows the list of windows to stay:
+	the arrow keys choose, *Enter* takes the choice, and *Esc* or
+	Super again puts the list away.
+
+*Alt+F4*
+	Asks the window worked in to close.
+
+*Alt+Space*
+	Shows that window's menu. The arrow keys choose a line, *Enter*
+	takes it, and *Esc* puts the menu away.
+
+*Super+Left*, *Super+Right*
+	Snaps the window worked in to that half of its screen, and a window
+	in a quarter to the same quarter of the other side.
+
+*Super+Up*, *Super+Down*
+	Go through a side's parts: from a half to its upper or lower
+	quarter, and from a quarter back to the half. Up from an upper
+	quarter maximizes the window, and down from a lower one has it as it
+	was before it was snapped. A window that is not snapped is maximized
+	by Up and minimized by Down; a maximized or a full-screen one is as
+	it was at Down.
+
+*Super+Shift+Left*, *Super+Shift+Right*
+	Carries the window worked in to the screen before or after its own.
+
+*Super+Ctrl+D*
+	Makes a desktop after the one that shows on the screen the pointer
+	is on, and shows it.
+
+*Super+Ctrl+Left*, *Super+Ctrl+Right*
+	Shows the desktop before or after it. With Shift held too, the
+	window worked in goes along.
+
+*Super+Ctrl+F4*
+	Closes the desktop that shows: its windows go to the one before it,
+	or to the one after for the first.
+
+*Super+Ctrl+C*
+	Turns the chosen color filter on, or off if it is on (*COLOR
+	FILTERS*).
+
+*Ctrl+Alt+Plus*, *Ctrl+Alt+Minus*
+	Makes everything on the screen the pointer is on larger; smaller
+	(*LARGER*). The plus and the minus of the number pad do the same.
+
+*Super+Plus*, *Super+Minus*
+	Turns the magnifier on, or makes it larger if it is on; makes it
+	smaller (*MAGNIFIER*). The plus and the minus of the number pad do
+	the same, and so does Super held while the wheel turns.
+
+*Super+Esc*
+	Turns the magnifier off.
+
+*Super+N*
+	Has the screen reader say the notifications that show.
+
+*Super+Shift+N*
+	Closes the notifications that show (*NOTIFICATIONS*).
+
+*Shift* five times
+	Turns sticky keys on, or off if they are on (*STICKY AND SLOW
+	KEYS*).
+
+*Alt+Left Shift+Num Lock*
+	Turns mouse keys on, or off if they are on (*MOUSE KEYS*).
+
+*Super+Ctrl+M*
+	Makes the magnifier a lens around the pointer, or the whole screen
+	again, while it is on.
+
+*Ctrl+Alt+F1* to *Ctrl+Alt+F12*
+	Shows the console of that number, as Alt and the key do at a console
+	(*consoled*(8)). The desktop stands in the console it was started
+	at, and that console's key shows the desktop again, as it was. The
+	programs in it go on meanwhile and read no key.
+
+*Ctrl+Alt+Backspace*
+	Ends the desktop. _command_ is asked to end (SIGTERM).
+
+*Ctrl+Alt+Delete*
+	The secure attention key, which the kernel gives to consoled alone
+	(*consoled*(8)). When a password or a question waits, consoled's
+	prompt shows over the desktop, and the desktop shows again once it
+	is answered or closed (*PASSWORDS AND QUESTIONS*). Otherwise
+	consoled's menu shows, and *Esc* there shows the desktop again.
+
+The keys type in the layout of the consoles (*keymap*(1)).
+
+# OPTIONS
+
+*--at-sign-in* [_command_ [_argument_...] | *off*]
+	Keeps _command_ as what the person's desktop starts with when they
+	sign in at a console, or with *off* keeps none, and says what is
+	kept. With nothing after it, only says it (*AT SIGN-IN*).
+
+*--signed-in*
+	Starts the desktop with the command *--at-sign-in* kept, and stays
+	until it ends, as the person's shell does when they sign in at a
+	console. It starts nothing, says nothing and ends with 0 where no
+	command is kept, away from a console's session (_XDG_VTNR_ is not
+	set), and in a desktop (_WAYLAND_DISPLAY_ is set). On a start
+	without the desktop, and after a sign-in at which the desktop did
+	not come up, it starts nothing, says so in a line and ends with 0
+	(*AT SIGN-IN*).
+
+*--*
+	What follows is _command_, though it start with a dash.
+
+*-h*, *--help*
+	Says how desktop is used.
+
+*--version*
+	Says which release of Dukovo this desktop is of.
+
+# ENVIRONMENT
+
+desktop starts _command_ with its own environment and two variables
+set:
+
+*WAYLAND_DISPLAY*
+	The name of the desktop's socket, _wayland-0_ for a person's first
+	desktop.
+
+*XDG_RUNTIME_DIR*
+	The folder the socket is in. It is the folder desktop's own
+	environment names with this variable, if it is the person's own and
+	no one else can open it, and otherwise _/tmp/runtime-N_ for the
+	person of number _N_, which desktop makes.
+
+# FILES
+
+_~/.config/windowd.json_
+	The person's settings, the command at sign-in among them
+	(*windowd.json*(5)).
+
+_~/.local/state/windowd/did-not-come-up_
+	The note of a desktop that a sign-in started and that did not come
+	up. While it is there, a sign-in starts no desktop (*AT SIGN-IN*).
+
+# SIGNALS
+
+Sent to desktop, as by *pkill*(1) with its name:
+
+*SIGUSR1*
+	The desktop reads its settings again (*windowd.json*(5)).
+
+*SIGUSR2*
+	The window server ends and another is started in its place, which
+	puts the windows back (*THE SESSION*): as after an update of
+	windowd.
+
+*SIGTERM*, *SIGHUP*, *SIGINT*
+	End the desktop.
+
+# EXIT STATUS
+
+The exit status of _command_ if the desktop ended because it did, and
+128 more than a signal's number if a signal ended it, as a shell says
+it. 0 if Ctrl+Alt+Backspace or a signal (SIGTERM, SIGHUP, SIGINT) ended
+the desktop. 1, with the reason, if the desktop could not start or go
+on: the screens were not lent, _command_ could not be started, no
+screen is left, or the window server did not stay up (*THE SESSION*).
+
+With *--at-sign-in*, 0, or 1 with the reason if the settings file could
+not be read or written. With *--signed-in*, the status of the desktop
+it started, and 0 if it started none.
+
+# EXAMPLES
+
+The desktop with one program in it, which ends when the program does:
+
+```
+desktop /users/ada/apps/editor notes.txt
+```
+
+Have the desktop start with a program at every sign-in at a console,
+see what is set, and turn it off again:
+
+```
+desktop --at-sign-in /users/ada/apps/editor
+desktop --at-sign-in
+desktop --at-sign-in off
+```
+
+Start the window server again, as after an update, with the windows
+put back:
+
+```
+pkill -USR2 -x desktop
+```
+
+The desktop with the terminal in it, once its bundle is installed:
+
+```
+bundle install terminal
+desktop terminal
+```
+
+# SEE ALSO
+
+*windowd*(1), *windowd.json*(5), *windowd-theme*(5), *terminal*(1),
+*bundle*(1), *manifest.json*(5), *reader*(1), *braille*(1),
+*desktop-reader*(8), *dukovo-accessibility*(7),
+*notify-send*(1), *notifications*(1), *nukesh*(1), *elevate*(8),
+*consoled*(8), *prompt.toml*(5), *inputd*(8), *notifyd*(8), *keymap*(1),
+*log*(1), *dukovo-boot*(7), *radix-display*(2)

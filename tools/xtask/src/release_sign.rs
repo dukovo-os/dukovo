@@ -12,11 +12,14 @@
 //! CI passed, a full run of the update test matrix and a reproducible
 //! run green. It downloads the two builds of that run, builds the release
 //! a third time here, and refuses unless all three are the same. Then
-//! system-release fetches what updates.dukovo.org serves into
-//! `out/release-sign/VERSION`, shows what it is about to sign, asks for
-//! the version to be typed, and signs the release and the channel's move
-//! on the YubiKey with a PIN and a touch. The repository is deployed with
-//! `./ob release deploy`, as any other.
+//! the boot programs of the tree are signed for Secure Boot on the
+//! YubiKey ([`crate::release_secure_boot`]; one PIN, a touch or two),
+//! after checking each against the list the three builds agreed on, and
+//! the tree is listed again. system-release fetches what updates.dukovo.org serves
+//! into `out/release-sign/VERSION`, shows what it is about to sign, asks
+//! for the version to be typed, and signs the release and the channel's
+//! move on the YubiKey with a PIN and a touch. The repository is deployed
+//! with `./ob release deploy`, as any other.
 //!
 //! `--preview` does everything but sign: it writes what would be signed
 //! to `out/release-sign/plan.json`, with the release's notes as its page
@@ -38,7 +41,7 @@ use std::process::Command;
 
 use crate::catalog_pr::{GITHUB, gh_ready};
 use crate::process::{self, step};
-use crate::release::{self, BUILD_FILES, BUILD_TREE, REPO, TOOLCHAIN_FILE, URL};
+use crate::release::{self, BUILD_FILES, BUILD_TREE, REPO, SIGNED_LIST, TOOLCHAIN_FILE, URL};
 use crate::release_gates::{self, State};
 use crate::{Context, Ctx, Error, Result, VERSION, bail};
 
@@ -131,6 +134,7 @@ pub fn sign(ctx: &Ctx, args: &[&str]) -> Result<()> {
         );
     }
     release::production_root(ctx)?;
+    crate::release_secure_boot::require_keys(ctx)?;
     let repo = sign_dir(ctx).join(request.version);
     if repo.exists() {
         bail!(
@@ -165,9 +169,27 @@ pub fn sign(ctx: &Ctx, args: &[&str]) -> Result<()> {
         // is never deployed: the signing fetches what the server serves
         // again.
         let _ = std::fs::remove_dir_all(&preview);
-        println!("Plan: {}", planned?.display());
+        let planned = planned?;
+        // What the signing adds to the plan, which Dukovo Ops shows.
+        println!("{}", crate::release_secure_boot::preview(request.serial));
+        println!("Plan: {}", planned.display());
         return Ok(());
     }
+    crate::release_secure_boot::sign_boot_programs(
+        ctx,
+        request.serial,
+        &ctx.out.join(BUILD_TREE),
+        &built.join(BUILD_FILES[1]),
+        &built.join(SIGNED_LIST),
+    )
+    .map_err(|err| match request.mode {
+        // The reviewed build is not built again: once its boot programs
+        // are signed, a signing that stopped after them needs a new one.
+        Mode::Expect(_) => {
+            err.hint("review it again: `./ob release sign VERSION --preview` builds it")
+        }
+        _ => err,
+    })?;
     if let Err(err) = offer(ctx, &request, &repo, None) {
         // Nothing of it is deployed, and signing again starts from what
         // the server serves.
@@ -401,12 +423,20 @@ fn offer(ctx: &Ctx, request: &Request, repo: &Path, preview: Option<&Path>) -> R
         .arg(ctx.root.join(crate::security::DIR))
         .arg("--record")
         .arg(entry_paths(ctx, request.version).0);
+    let built = ctx.out.join("release-build");
+    let (build_list, signed_list) = (built.join(BUILD_FILES[1]), built.join(SIGNED_LIST));
     match (preview, &request.mode) {
-        (Some(file), _) => offer.arg("--preview").arg(file),
-        (None, Mode::Expect(digest)) => offer.args(["--expect", digest]),
-        (None, _) => &mut offer,
+        // The review is of the build the three agreed on, whose boot
+        // programs are signed only when the release is.
+        (Some(file), _) => offer.arg("--preview").arg(file).arg(build_list),
+        // The release is offered with its boot programs signed, and held
+        // to the review of the build (ADR 0966).
+        (None, Mode::Expect(digest)) => {
+            offer.args(["--expect", digest]).arg("--list").arg(build_list).arg(signed_list)
+        }
+        (None, _) => offer.arg(signed_list),
     };
-    offer.arg(ctx.out.join("release-build").join(BUILD_FILES[1])).arg(request.channel);
+    offer.arg(request.channel);
     // The terminal, for the version to be typed and the YubiKey's PIN.
     process::run(ctx, &mut offer)
 }
@@ -606,14 +636,14 @@ fn gh(ctx: &Ctx, path: &str, jq: &str) -> Result<Vec<String>> {
     Ok(text(ctx, &mut cmd)?.lines().map(str::to_string).collect())
 }
 
-fn git(ctx: &Ctx) -> Command {
+pub(crate) fn git(ctx: &Ctx) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(&ctx.root);
     cmd
 }
 
 /// What `cmd` prints, trimmed.
-fn text(ctx: &Ctx, cmd: &mut Command) -> Result<String> {
+pub(crate) fn text(ctx: &Ctx, cmd: &mut Command) -> Result<String> {
     let output = process::output(ctx, cmd)?;
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }

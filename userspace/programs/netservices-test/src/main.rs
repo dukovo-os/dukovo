@@ -807,6 +807,10 @@ fn time(servers: &Servers) {
         let stderr = String::from_utf8_lossy(&out.stderr);
         check!(!out.status.success() && stderr.contains("timed keeps the clock"), "{stderr}");
     }
+    // Each reload was one round of four samples: the signal that ends
+    // timed's wait starts no round after the one it asked for.
+    let times = servers.seen().times;
+    check!(times == 8, "two reloads were {times} samples, not two rounds of four");
 }
 
 fn time_zones() {

@@ -510,8 +510,8 @@ override:
 	*files.disks* = *"read"* | *"read-write"*
 		Every disk and partition, as _/devices_ shows them, as they
 		come and go, with the four devices every service has and
-		nothing else of _/devices_, no keyboard and no _/devices/shm_
-		among it. Not set
+		nothing else of _/devices_, no keyboard, no _/devices/shm_
+		and no _/devices/memory_ among it. Not set
 		unless the file says so. *volumed*(8) holds
 		it to mount the disks that are plugged in, and *diskhealth*(8)
 		reads them. Not with *files.efi-system*, and no place of
@@ -520,7 +520,8 @@ override:
 	*files.efi-system* = *"read"* | *"read-write"*
 		The EFI system partitions alone, found by their partition
 		type, as _/devices_, in the same way, and the four devices
-		every service has, without _/devices/shm_. *sysupdate*(8) holds it, to keep the
+		every service has, without _/devices/shm_ and
+		_/devices/memory_. *sysupdate*(8) holds it, to keep the
 		update state where the firmware finds it, and no other disk.
 
 	*files.root-subvolumes* = [_"name"_, ...]
@@ -581,11 +582,13 @@ override:
 
 	*admin.hardware* = *true* | *false*
 		Whether it may set the machine's fans, their curves, its LEDs
-		and its ARGB header, with the platform capability
-		(*radix-platform*(2), ADR 0208); *false* unless set.
-		*consoled*(8)'s file sets it, so that root's shells may use
-		*ectool*(8), and *authd*(8)'s, so that an administrator's
-		commands inside *elevate*(8) may.
+		and its ARGB header, and read and write the firmware's
+		variables, with the platform capability (*radix-platform*(2),
+		ADR 0208); *false* unless set. *consoled*(8)'s file sets it,
+		so that root's shells may use *ectool*(8), *authd*(8)'s, so
+		that an administrator's commands inside *elevate*(8) may, and
+		*sysupdate*(8)'s, so that the health check can move a system
+		from GRUB to the boot manager (ADR 0963).
 
 	*admin.time* = *true* | *false*
 		Whether it may set the time of day, slew it and write the
@@ -979,6 +982,8 @@ at its own path, and what every service has without asking:
   *runs-with-your-access*, and then every process (ADR 0473);
 - _/devices/null_, and _/devices/zero_, _/devices/random_ and
   _/devices/urandom_ read-only;
+- _/devices/memory_, whose file _new_ makes a memory file with no name
+  each time it is opened (ADR 0851, *radix-posix*(7));
 - _/devices/shm_, the memory filesystem of shared memory, named
   semaphores and System V IPC, which every service shares, as Linux's
   _/dev/shm_ (ADRs 0490, 0522);

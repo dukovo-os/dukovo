@@ -759,3 +759,21 @@ fn handles_name_what_they_stand_for() {
     assert_eq!(io_port(last, 3, 1), Some(0xffff));
     assert_eq!(io_port(last, 4, 1), None);
 }
+
+/// Under Secure Boot the kernel takes only the firmware's ACPI tables (ADR
+/// 0968): uACPI finds them from the RSDP the boot loader copied, and the
+/// binding declares none of uACPI's calls that put a table of anyone
+/// else's beside them, so no flag and no file can.
+#[test]
+fn the_binding_installs_no_table_but_the_firmwares() {
+    let binding = include_str!("ffi.rs");
+    for call in [
+        "uacpi_table_install",
+        "uacpi_table_install_physical",
+        "uacpi_table_load",
+        "uacpi_set_table_installation_handler",
+    ] {
+        assert!(!binding.contains(&format!("fn {call}(")), "the binding declares {call}");
+    }
+    assert!(binding.contains("fn uacpi_kernel_get_rsdp("));
+}

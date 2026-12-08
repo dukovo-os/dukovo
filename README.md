@@ -36,9 +36,10 @@ no account, root included, can get around. The kernel is written in
 Rust, checked by Kani proofs and TLA+ models, and measured against Linux
 on every change.
 
-Release 1.0 is a headless **server** system, in the spirit of Ubuntu
-Server, run from the Nukesh shell or the **Dukovo Admin** web console.
-The window manager (`windowd`) and the desktop follow from release 1.1
+Release 1.0 is a **server** system, in the spirit of Ubuntu Server, run
+from the Nukesh shell or the **Dukovo Admin** web console. It already
+carries the window manager (`windowd`), which a person signed in at a
+console starts with `desktop`; the default desktop follows after 1.0
 ([ADR 0078](docs/adr/0078-server-first-release.md)).
 
 > [!NOTE]
@@ -59,8 +60,8 @@ The window manager (`windowd`) and the desktop follow from release 1.1
 
 ## Status
 
-Phases 0 to 17 of the [roadmap](docs/roadmap.md) are done; Phases 18
-and 19 are under way. Each phase ends in something that boots and is
+Phases 0 to 17 and 20 of the [roadmap](docs/roadmap.md) are done;
+Phases 18, 19 and 21 are under way. Each phase ends in something that boots and is
 tested in QEMU, and on real machines in the project's test lab.
 
 | Phase | What it brings | Status |
@@ -76,15 +77,20 @@ tested in QEMU, and on real machines in the project's test lab.
 | 17 | Go toolchain and Go apps | Done |
 | 18 | Linux containers through Podman | Under way |
 | 19 | Server hardware: RAID controllers, fast network cards, the BMC, firmware updates: **Release 1.0** | Under way |
+| 20 | The window manager, `windowd`: screens, windows, the terminal, the looks and accessibility | Done |
+| 21 | Platform security: Dukovo's own boot manager and Secure Boot first | Under way |
 
 Five releases lead to 1.0.0: 1.0.0-alpha.1 (Phases 0 to 17),
 1.0.0-alpha.2 (containers and the first rack-server hardware),
 1.0.0-beta.1 (every 1.0 feature), the release candidates and 1.0.0
 ([Releases to 1.0](docs/roadmap.md#releases-to-10)).
 
-After 1.0, releases 1.1 to 1.31 add the desktop, the UI kit and an SDK,
-Settings and the Store, everyday apps, more hardware, Linux desktop apps, developer tools, a local AI
-assistant, gaming, and AArch64 and RISC-V. Then Dukovo is 2.0.
+After 1.0, Phases 22 to 50 add the default desktop, the UI kit and an
+SDK, Settings and the Store, everyday apps, more hardware, Linux desktop
+apps, developer tools, a local AI assistant, gaming, and AArch64 and
+RISC-V, with the desktop first. Versions follow a monthly release train,
+and 2.0 is kept for a change that breaks apps
+([Version numbers](docs/roadmap.md#version-numbers)).
 
 ## Quick start
 
@@ -182,7 +188,7 @@ docs/
   handbook/         user handbook (mdBook)
   adr/              architecture decision records
   design/           design notes on how the kernel works
-  roadmap.md        the implementation plan, from Phase 0 to release 2.0
+  roadmap.md        the implementation plan, from Phase 0 to Phase 50
   deferred.md       work left for later, and what each item waits on
 tools/xtask/        the Rust program behind ./ob
 tools/ridlc/        the interface compiler: abi/ to Rust, C and man(2)
@@ -201,7 +207,7 @@ tools/update-server/ setup for the update server
 | [Architecture](ARCHITECTURE.md) | A one-page map of the code |
 | [Design notes](docs/design/) | How the kernel works: memory, scheduling, IPC, capabilities, storage and POSIX |
 | [Decision records](docs/adr/README.md) | Why each part of Dukovo is the way it is |
-| [Roadmap](docs/roadmap.md) | The plan, phase by phase, to 1.0 and on to 2.0 |
+| [Roadmap](docs/roadmap.md) | The plan, phase by phase, to 1.0 and on to Phase 50 |
 | [Deferred work](docs/deferred.md) | Everything left for later, and what each item waits on |
 
 ## Contributing

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0183. Programs reach the network through capabilities of its ports
 
-- Status: Accepted; a listening socket holds connections up to its backlog since [0494](0494-a-listening-socket-makes-room-for-connections-up-to-its-backlog.md); each socket wakes only its own waiters since [0550](0550-a-network-socket-wakes-only-the-threads-that-wait-on-it.md)
+- Status: Accepted; a listening socket holds connections up to its backlog since [0494](0494-a-listening-socket-makes-room-for-connections-up-to-its-backlog.md); each socket wakes only its own waiters since [0550](0550-a-network-socket-wakes-only-the-threads-that-wait-on-it.md); a UDP socket holds 256 datagrams it has not read since [1060](1060-a-udp-socket-holds-as-many-unread-datagrams-as-its-bytes-take.md)
 - Date: 2026-10-30
 
 ## Context

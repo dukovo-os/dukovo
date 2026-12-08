@@ -39,6 +39,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "sets up a sound card at boot, on the boot CPU's 64 KiB stack",
     ),
     (
+        "radix::display::virtio::setup::try_bind",
+        "sets up a graphics card at boot, on the boot CPU's 64 KiB stack",
+    ),
+    (
         "radix::audio::hda::try_bind",
         "sets up an HD Audio controller at boot, on the boot CPU's 64 KiB stack",
     ),
@@ -131,6 +135,11 @@ const ALLOWED: &[(&str, &str)] = &[
         "radix::vports::new_carrier",
         "sets up a virtio console's ports and moves them onto the heap, at boot, on the boot \
          CPU's 64 KiB stack",
+    ),
+    (
+        "radix::input::virtio::new_bound",
+        "sets up a virtio keyboard, mouse or tablet and moves it onto the heap, at boot, on the \
+         boot CPU's 64 KiB stack",
     ),
     (
         "<radix_virtio::scsi::Scsi>::new",

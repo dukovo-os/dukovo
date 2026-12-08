@@ -36,6 +36,37 @@ _/kernel/version_
 
 _/kernel/cmdline_
 	The kernel command line the boot loader gave (*dukovo-boot*(7)).
+	Under lockdown the flags it refused are left out, so that the
+	programs that read their flags here do not take them either; the
+	kernel log has the line whole.
+
+_/kernel/security/lockdown_
+	Whether the kernel is locked down under Secure Boot (*LOCKDOWN* in
+	*dukovo-boot*(7)): the levels, with the kernel's in brackets, as
+	Linux's file has them. *none [integrity]* under lockdown, *[none]
+	integrity* otherwise. Radix has no *confidentiality* level, so
+	Linux's third word is not there. The file is read only, since nothing
+	lowers lockdown until the machine restarts; *spark*(8) reads it to
+	decide which services may drive a card, and *secureboot*(8) shows it as
+	the status's *Lockdown* line.
+
+_/kernel/device_changes_
+	How many times the devices the kernel shows have changed since it
+	started (ADR 0821): a file of _/devices_ that came or went, such as
+	a disk, a partition or a terminal; a medium that went into a drive
+	or came out, and a drive's eject button; a USB device plugged in or
+	unplugged, or what the files here say of one; a sound output that
+	came or went; and a filesystem mounted or unmounted. A service
+	waits on it in place of looking at its devices again and again:
+	*poll*(2) finds the file readable while the count is not the one
+	this open of it read last. So a program reads the count, looks at
+	what it cares for, and polls; a change made at any time after the
+	read ends the poll, and the count says that something changed, not
+	what. A read gives the count as a line, and nothing, as at the end
+	of a file, while the count is still the one it gave. The file
+	cannot be written or sought in. *volumed*(8), *audiod*(8) and
+	*brailled*(8) wait on it. Radix's own: Linux tells udev of each
+	change in a message.
 
 _/kernel/boot/times_
 	How long starting took before Spark (ADR 0474), in nanoseconds, a line
@@ -79,7 +110,8 @@ _/kernel/block/_*name*_/removable_
 _/kernel/block/_*name*_/media_changes_
 	For a drive whose medium comes and goes: how many times a medium
 	went in or came out since the drive was found. *volumed*(8) mounts
-	and unmounts when it moves. Radix's own: Linux tells udev instead.
+	and unmounts when it moves, and _/kernel/device_changes_ moves with
+	it. Radix's own: Linux tells udev instead.
 
 _/kernel/block/_*name*_/disc_
 	For a CD, DVD or Blu-ray drive (ADR 0431): what is in it. *none*
@@ -118,6 +150,16 @@ _/kernel/block/_*name*_/parttype_
 	GPT type's GUID in lowercase
 	(*c12a7328-f81f-11d2-ba4b-00a0c93ec93b* for an EFI system
 	partition). Linux has it only through udev; Radix has it here.
+
+_/kernel/block/_*name*_/partuuid_
+	For a partition: what tells it apart from every other, as
+	*lsblk*(8)'s PARTUUID and *blkid*(8) give it: a GPT partition's own
+	GUID in lowercase, or for an MBR partition its disk's signature and
+	its number in hexadecimal (*1c2a6bd5-01*). A UEFI device path names a
+	partition's disk by it, so *sysupdate*(8) makes the firmware's entry
+	for the boot manager from it and this folder's _partition_, _start_
+	and _size_, holding the EFI system partition and not its disk. Linux
+	has it only through udev; Radix has it here.
 
 _/kernel/block/_*name*_/device/model_, _serial_, _firmware_rev_
 	For a SATA, NVMe or USB disk or an SD card: its model, serial number and firmware
@@ -820,6 +862,73 @@ _/kernel/class/net/_*name*_/card_
 	drives, only _driver program_, and for a USB adapter _driver
 	radix-usb_; nothing for the others.
 
+_/kernel/class/display/state_
+	Radix's own: what the display layer has, written when it is read.
+	The first line says who has the screens: _front log_ while the
+	kernel's log does, _front process_ and the number of the process
+	that made the last change of the program in front, _front holder_
+	for a program that has opened the screens and made no change yet,
+	and _front last_ while the last picture of a program that ended
+	stays. Then a line for each graphics card, each of its screens with
+	the modes it offers, the one it prefers first, and each of its
+	pipes, which make the frames: what the line is of, that thing's
+	number in the layer, and _key=value_ words. A value that may hold
+	spaces, a card's model and a monitor's name, is the last of its
+	line and runs to the line's end.
+
+	```
+	front process 41
+	card 1 name=virtio0 kind=virtio hot_plug=1 mirrors=0 sets_modes=1 shared_pages=0 wakes=977 model=Virtio graphics card
+	screen 6 card=1 index=0 plugged=1 failed=0 hdr=0 variable_refresh=0 pipe=2 depth=8 width_mm=527 height_mm=296 refresh_min_mhz=0 refresh_max_mhz=0 luminance_max=0 product=4660 maker=EXM name=Example 24
+	mode 6 width=1920 height=1080 refresh_mhz=60000 preferred=1
+	pipe 2 card=1 index=0 active=1 width=1920 height=1080 refresh_mhz=60000 beat_ns=16666667 beat_count=58211 mode_sets=1
+	```
+
+	A card's _kind_ is *firmware*, *virtio* or *other*, and _wakes_
+	counts how often its thread has woken, which a screen that stands
+	still does not add to. A screen's _pipe_ is the pipe that feeds it,
+	or 0, and the mode it shows is that pipe's; a number the monitor
+	does not say is 0. A pipe's _beat_ns_ is the nanoseconds from one
+	of its frames to the next, or 0 while it makes none, _beat_count_
+	the number of its latest, and _mode_sets_ how often its card was
+	asked to give it another mode, to start it or to stop it: screens
+	handed from one program to another in the mode they show add
+	nothing to it. A monitor's serial number is not here, so that
+	everyone may read the file and its words can go in a report as
+	they are; the program that has the screens reads it from the layer
+	itself.
+	*hardware*(8)'s *screens* reads the file. With no graphics card it
+	is its first line alone.
+
+_/kernel/class/input/state_
+	Radix's own: what the kernel's input hub has, written when it is
+	read. The first line is the hub's: how many times an input file is
+	open, _/devices/kbd_ and _/devices/mouse_ among them (_readers_),
+	and whether Ctrl+Alt+Delete has the consoles in front, so that no
+	program but them reads a key (_hold_). Then a line for each input
+	device, the lowest number first: _device_, the N of its file
+	_/devices/input/N_, and _key=value_ words. The device's name is the
+	last of its line and runs to the line's end.
+
+	```
+	hub readers=3 hold=0
+	device 2 bus=usb vendor=1234 product=abcd version=0111 rate=125 readers=1 place=usb-1-2/0 key=0000000000000000000000000000000000000000000000000000000000000000000007 rel=0308 abs= sw= led= name=Example Optical Mouse
+	```
+
+	_bus_ is *usb*, *ps2*, *i2c*, *virtual* or the number of a bus with
+	no name here; _vendor_, _product_ and _version_ are four
+	hexadecimal digits each; _rate_ is how many times a second the
+	device asks to be read, 0 for one that sends when it likes;
+	_readers_ how many times its own file is open; and _place_ where it
+	is plugged in. _key_, _rel_, _abs_, _sw_ and _led_ are the codes of
+	each kind the device has, as *radix-input*(2)'s INPUT_BITS answers:
+	a bit for each code, each byte as two hexadecimal digits, the first
+	byte first and without the zero bytes at the end. A device's serial
+	number is not here, so that everyone may read the file and its
+	words can go in a report as they are; a program that is handed the
+	device's own file asks that for it.
+	*hardware*(8)'s *inputs* reads the file.
+
 _/kernel/devices/system/cpu/possible_, _present_, _online_
 	The CPUs the machine has, and those that run threads, as Linux's
 	lists: *0-7*, which util-linux's lscpu reads.
@@ -990,4 +1099,4 @@ virtio function for each of its four disks in _/kernel/bus/pci/devices_.
 # SEE ALSO
 
 *radix-proc*(5), *radix-block*(2), *radix-kernel-settings*(2), *radix-files*(7),
-*dukovo-boot*(7), *ob*(1), *tune*(8), *spark*(8), *watchdog*(8), *lspci*(8), *lsmem*(1), *ip*(8), *megaraid*(4), *storage*(8), *diskhealth*(8)
+*dukovo-boot*(7), *secureboot*(8), *ob*(1), *tune*(8), *spark*(8), *watchdog*(8), *lspci*(8), *lsmem*(1), *ip*(8), *megaraid*(4), *storage*(8), *diskhealth*(8)

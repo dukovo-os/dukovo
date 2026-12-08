@@ -19,13 +19,37 @@ the one shown. Each console is a terminal for *TERM=linux*, a VT100 with
 the Linux console's colours, keys and escape sequences, running the
 sign-in, *login*(1), on a pseudo-terminal of its own (*radix-posix*(7)).
 
-The Radix kernel shows its log on the screen while the machine starts.
-When consoled takes the screen (_/devices/fb0_, *radix-framebuffer*(2)) the
-kernel stops drawing on it, and when consoled ends the screen is the
-log's again; *dmesg*(1) shows the kernel's messages meanwhile. The keys
-come from _/devices/kbd_ (*radix-input*(2)): the PS/2 keyboard's events
-and every USB keyboard's, which can be plugged in and pulled out at any
-time.
+The Radix kernel shows its log on the screens while the machine starts.
+consoled is a holder of the display layer, the one that has
+_/devices/display/attention_ (*radix-display*(2)): its first change
+takes the screens from the log;
+*dmesg*(1) shows the kernel's messages meanwhile. When consoled ends,
+what it showed stays on the screens for three seconds, and the consoled
+that Spark starts in its place takes them with no log between; after
+the three seconds, or at once if the kernel logs an error, the screens
+are the log's again. The keys come from _/devices/kbd_
+(*radix-input*(2)): the PS/2 keyboard's events and every USB keyboard's,
+which can be plugged in and pulled out at any time. consoled ties its
+description of that file to its holder of the screens, so that it reads
+a key only while the consoles are in front; it does not use
+*inputd*(8).
+
+The shown console is on every screen a monitor is plugged into. Every
+screen shows the same columns and rows: as many as the screen with room
+for the fewest shows, each way. A screen with room for more shows them
+in the middle, in the largest text that still shows them all. A monitor
+plugged in later shows the console at once. When a screen comes, goes or
+changes its size, each console takes the new columns and rows, as a
+terminal does when its window is resized. consoled logs how each screen
+shows them, *console of 160x50 cells with font 8x16 at (0, 0)* for the
+first and the same after *screen 2:* for the next. consoled sends the
+layer only the cells that changed since its last draw. While another
+holder of the layer is in front, consoled draws nothing, and it draws
+the shown console whole when it is in front again. If the layer does not
+take a draw, consoled logs *cannot draw on the screens* and the reason
+once and goes on, so that the sessions and the readers of speech and
+braille do; it draws the console whole once the layer takes a draw
+again, and logs *the screens are drawn on again*.
 
 Spark starts consoled at boot as the *consoled* service
 (_/system/settings/spark/services/consoled.toml_, *spark*(8)), first and
@@ -33,16 +57,20 @@ stopped last, and starts it again if it fails. Its file asks for
 *admin.hardware*, so that root's shells may set the fans, the LEDs and
 the ARGB header with *ectool*(8), and for the whole network with
 *admin.network*, so that they may connect, listen on any port and set
-the interfaces up with *ip*(8). Without a screen, as on
+the interfaces up with *ip*(8). Without a graphics card, as on
 a machine with only a serial console, consoled logs *no screen for
-consoles* and exits with 0, and stays stopped.
+consoles* and exits with 0, and stays stopped. With a card and no
+monitor plugged in, consoled stays: it logs *no screen is plugged in:
+the consoles show when one is*, and the kernel's log keeps the screens
+until a monitor comes.
 
 # SESSIONS
 
 tty1's sign-in starts with consoled; each other console's starts the
 first time it is shown. consoled runs _/system/commands/login_ as root
-on the console's terminal, in a session of its own, with *TERM=linux*
-and the screen's size on the terminal. Before it, the console shows
+on the console's terminal, in a session of its own, with *TERM=linux*,
+*XDG_VTNR* set to the console's number, and the screen's size on the
+terminal. Before it, the console shows
 _/system/settings/issue_, in which *\\s* is the system's name, *\\r* its
 release, *\\l* the console's name, *\\n* the host's name, *\\v* the
 kernel's version and *\\m* the machine:
@@ -54,7 +82,8 @@ Name:
 ```
 
 login asks for a name and a password, and *authd*(8) starts the
-person's session on that terminal, acting for them; on a machine with
+person's session on that terminal, acting for them, with the same
+*XDG_VTNR*; on a machine with
 no account yet it first makes the owner's (*login*(1), ADR 0250). Each
 console signs in on its own, so two people, or one person twice, can be
 signed in on two consoles at once.
@@ -198,6 +227,32 @@ meanwhile, and on any other terminal, as over SSH, elevate asks itself.
 With root's shell on each console and no sign-in, consoled asks for no
 passwords.
 
+An administrator may have a password typed only after the secure key
+(*prompt.toml*(5), ADR 0846). A password prompt then takes no
+character until *Ctrl+Alt+Delete* was pressed while it showed, and its
+line says so in place of the block that is typed at:
+
+```
+ [elevate] Password for alice, to run /system/commands/user add bob      Ctrl+Alt+Delete: type it    Esc: close
+```
+
+Until the key, every key typed is still the prompt's and reaches no
+program, *Esc* and *Ctrl+C* close it, and nothing else does anything.
+A question about a permission waits for no key: its answer is one
+letter and no secret. consoled logs *Ctrl+Alt+Delete is required
+before a password is typed* when the setting takes hold, and a prompt
+that waited already stays as it was asked.
+
+What is asked for on a terminal that is no console's own is asked on
+the console a desktop stands in (*LENDING THE SCREENS*), if the session
+on that terminal was started from that console: its leader descends,
+by *parent:* in _/processes/N/status_, from a process of the console's
+own session, within 32 steps. A terminal window of the desktop's is
+such a terminal. A terminal opened over the network descends from
+sshd, and a session whose parent ended from the first process: neither
+is the console's, and elevate asks there itself. The kernel writes
+those files, so no program chooses whose terminal its own is.
+
 # SCREEN READER
 
 While *readerd*(8) runs, consoled tells it what to say (ADR 0324):
@@ -261,6 +316,12 @@ kept: when readerd starts, or the console is shown again, the reader
 says the console's number and that text, in place of the screen.
 Other terminals ignore the sequence.
 
+While a program that borrowed the screens has them, such as a desktop,
+the console under it is not read, and the reader's keys are that
+program's to take. What it has the reader say goes through consoled
+(*LENDING THE SCREENS*, ADR 0882), and the console is named again when
+it shows.
+
 # TEXT SIZE AND KEYS
 
 For those who need bigger text, or cannot hold two keys at once or
@@ -292,6 +353,159 @@ waits, Shift and the others too.
 The screen reader says each change: *Text larger*, *shift*, *shift
 locked*, *Sticky keys on*.
 
+# LENDING THE SCREENS
+
+A program that draws the screens itself, such as a desktop, borrows them
+from consoled (ADRs 0702 and 0713): the display layer lets only the
+program in front pass the screens on, and consoled has them from the
+kernel's log. The program connects to _/system/live/consoled/display_.
+Connecting is the request, and consoled answers with one line.
+
+Who asks is what the kernel says of the connection. The screens are lent
+to root's programs, and to a program of the session whose terminal is
+the console that shows: one that the person at the screens started
+there, as *desktop*(1) is.
+
+*lent* _N_
+	With it comes a descriptor (SCM_RIGHTS, *radix-posix*(7)): a holder
+	of _/devices/display/control_ of the borrower's own, in front
+	(*radix-display*(2)). _N_ is the console the borrower stands in,
+	the one that showed. The screens show the consoles until the
+	borrower's first change. consoled logs *the screens are lent to
+	another program*.
+
+*busy*
+	consoled does not have the screens to lend: another program has
+	borrowed them or stands in a console, or no screen shows the
+	consoles.
+
+*failed*
+	The loan could not be made. consoled logs *cannot lend the screens*
+	and the reason.
+
+*refused*
+	The program is neither root's nor of the console that shows.
+
+A borrower that keeps the connection open stands in its console for as
+long as it does. To show another console it writes the line *console*
+_N_ and gives the screens back: consoled shows console _N_. When the
+person chooses the borrower's console again, consoled lends it the
+screens again, with what it last showed, and it reads EVENT_FRONT. A
+borrower that closes the connection, or ends, stands in no console.
+
+On the same connection consoled writes the borrower a line when what
+is asked for on its console changes (*PASSWORDS*, ADR 0846): what the
+prompt there asks for first, or that nothing is asked for any more:
+
+```
+prompt password
+prompt question
+prompt none
+```
+
+The borrower shows the person that a prompt waits, as *desktop*(1) does
+with a notice. It reads no key of the answer: the person presses
+*Ctrl+Alt+Delete*, and consoled, in front, asks on the console's bottom
+line as on any console. The line is written before the screens go back
+to the borrower, so that its first frame shows no notice of a prompt
+that was answered.
+
+consoled alone speaks to *readerd*(8) and to a braille display, so a
+borrower reads to the person through it, on the same connection (ADR
+0882). consoled says who reads the screens, once one does and at each
+change:
+
+```
+reader none
+reader speech
+reader braille
+reader both
+```
+
+A borrower that was told of a reader may write these lines, and one
+that was not writes none:
+
+*say* _text_, *now* _text_
+	Say _text_ after what is being said, or at once, over it.
+
+*stop*, *faster*, *slower*
+	As readerd's lines of those words (*readerd*(8)).
+
+*braille* _columns_ _rows_ _x_ _y_
+	A text screen for the braille display, with its cursor at column
+	_x_ of row _y_, both from 0. It is followed by _rows_ lines of
+	*row* _text_, one for each row, and shows once the last is
+	there.
+
+consoled passes them on while the borrower has the screens: the words
+to readerd as any program's, never after the trusted sound, and the
+text screen to the display in place of the console's, with consoled's
+own line under it (*BRAILLE DISPLAYS*). What a borrower writes while a
+console or consoled's menu is in front is dropped. A _text_ is at most
+4000 bytes, and a text screen at most 400 columns by 100 rows. A line
+that is none of a borrower's, or longer than that, ends what consoled
+reads of the borrower: nothing says where its next line would start.
+
+To the borrower in front consoled writes what a braille display's keys
+type, as the display's own line says it (*BRAILLE DISPLAYS*), and the
+console the display asks for, which the borrower gives the screens
+back for with its own *console* _N_:
+
+```
+key U+0061
+key left shift
+console 3
+```
+
+The borrower gives the screens back with RETURN, and the consoles show
+again within a frame. A borrower that ends without giving them back, as
+one that crashes or is started again does, leaves its last picture on
+the screens. consoled then draws nothing for five seconds, and a program
+that borrows the screens within them draws its first frame over that
+picture: a desktop that starts again shows no console between its old
+picture and its new one. After the five seconds the consoles show.
+
+While the screens are lent, and through those five seconds, what is
+typed on the keyboard is not typed into a console, and no key waits to
+be typed when the consoles show again. A braille display shows the
+console under a borrower until the borrower writes it a text screen,
+and what its keys type is told to the borrower in front.
+
+Ctrl+Alt+Delete puts the consoles in front of a borrower without asking
+it (*KEYS*, ADR 0708). The borrower is told that it was passed over and
+keeps what it made; it reads no key until it is in front again, which it
+is told too. *Esc* in consoled's menu gives it the front back as it was.
+
+A consoled that is started while a borrower has the screens, as Spark
+starts it again after it ended, stands under the borrower (STAND_UNDER,
+ADR 0716) and logs *a program has the screens*. The borrower goes on,
+and the consoles show when it is done.
+
+Such a borrower, whose connection went with the old consoled, asks the
+new one to stand in its console again (ADR 0849). It connects to
+_/system/live/consoled/stands_ and writes one line, with a descriptor
+(SCM_RIGHTS) of its own holder that consoled may read and pass on, as
+the display layer asks of the holder the screens are lent to:
+
+```
+stands 2
+```
+
+consoled answers with the same line if the program is one it would
+lend the screens to in that console, root's or one of the session
+whose terminal the console is, and no other program stands in a
+console; with *busy* if one does; and with *refused* otherwise. From
+its answer on the connection is the borrower's as the one above: the
+borrower's console is chosen and left as before, and it is told of
+prompts. Nothing is lent by the answer, unless that console shows and
+consoled has the screens. consoled logs *the program that has the
+screens stands in ttyN again*. One program asks at a time, and one that
+connects and says nothing is let go when the next connects.
+
+A person's desktop is of their console's session, which ends with the
+consoled that started it, so the desktop that stands again is root's,
+or one whose connection consoled dropped.
+
 # BRAILLE DISPLAYS
 
 consoled shows a braille display the consoles through *brltty*(1),
@@ -320,6 +534,13 @@ them first: a person answers elevate's password and reaches the menu
 from the display. A key no keyboard has, or a control character, is
 refused, and a line that is not one of these is dropped.
 
+While a program that borrowed the screens has them, such as a desktop,
+what the display's keys type is told to that program (*LENDING THE
+SCREENS*), which types it into the window that has the keyboard. Once
+the program has written a text screen for the display, the display
+shows that screen under the number of the console the program stands
+in, with consoled's line under it.
+
 # KEYS
 
 *Alt+F1* to *Alt+F6*
@@ -336,14 +557,36 @@ refused, and a line that is not one of these is dropped.
 	Lock is pressed again.
 
 *Ctrl+Alt+Delete*
-	The secure attention key, which no program ever receives (ADR
-	0251). When the shown console asks for a password, it clears what
-	was typed there, so that what is typed next goes to consoled alone.
+	The secure attention key, which no program ever receives (ADRs
+	0251 and 0708). The kernel sees the three keys itself, on any
+	keyboard, and tells consoled alone, the one holder of
+	_/devices/display/attention_. If a program that borrowed the
+	screens has them, the kernel puts the consoles in front of it
+	first. From the third key until consoled has nothing left of what
+	the key brought up, no other program reads a key, whatever input
+	file it has open (*radix-input*(2)).
+
+	When the shown console asks for a password, the key clears what
+	was typed there, so that what is typed next goes to consoled alone,
+	and a prompt that waited for the key is typed at from then on
+	(*PASSWORDS*). When a prompt waits on the console a program that
+	has the screens stands in, the key shows that console with its
+	prompt, and the program has the screens back once the prompt is
+	answered or closed.
 	Otherwise it shows consoled's menu on the bottom line: *Enter*
 	shows the sign-in, on the shown console if nobody is signed in
 	there, or else on the first console where nobody is; *R* runs
 	*reboot*(8) and *P* *poweroff*(8); *Esc* closes it. With root's
-	shell on each console and no sign-in, the menu has no *Enter*.
+	shell on each console and no sign-in, the menu has no *Enter*,
+	unless a program has the screens.
+
+	Over a program that has the screens, *Esc* gives the program the
+	front back, and *Enter* keeps the consoles in front of it, with
+	the sign-in or, where there is none, the shown console's shell:
+	the menu then says *Enter: consoles*, and consoled logs
+	*Ctrl+Alt+Delete menu: the consoles stay in front*. The consoles
+	stay until the key is pressed again and its menu closed with
+	*Esc*.
 
 *Caps Lock*, *Num Lock*
 	As on any keyboard; every keyboard's lights follow them. The keypad
@@ -354,7 +597,8 @@ refused, and a line that is not one of these is dropped.
 The keys type in the layout _/system/settings/keyboard_ names, US
 English unless it names another (*keymap*(1)), which every keyboard
 shares: consoled reads it when it starts and when it is sent SIGHUP,
-which *service consoled reload* does, as it does *accessibility.toml*(5). In a layout that has them, Right
+which *service consoled reload* does, as it does *accessibility.toml*(5)
+and *prompt.toml*(5). In a layout that has them, Right
 Alt is AltGr, and a dead key puts its accent on the letter typed after
 it (*keymap*(5)). Ctrl with a key whose character has no control
 character sends the control character of the key's US one. The other
@@ -400,8 +644,11 @@ installer's screens set their design's sixteen while they show.
 
 # FILES
 
-_/devices/fb0_
-	The screen.
+_/devices/display/attention_
+	The display layer, by which consoled draws on the screens. The one
+	program that has this file open is the one Ctrl+Alt+Delete puts in
+	front. The programs consoled lends the screens to have
+	_/devices/display/control_.
 
 _/devices/kbd_
 	The keyboards' events.
@@ -421,6 +668,10 @@ _/system/settings/console/accessibility.toml_
 	The text size, sticky keys and slow keys
 	(*accessibility.toml*(5)), which consoled writes as they are changed
 	from the keyboard.
+
+_/system/settings/console/prompt.toml_
+	Whether a password is typed only after the secure key
+	(*prompt.toml*(5)).
 
 _/system/settings/keyboard_
 	The keyboard layout's setting (*keymap*(1)).
@@ -443,12 +694,19 @@ _/system/live/readerd/socket_
 _/system/live/consoled/braille_
 	The socket a braille display's BRLTTY reads the consoles on.
 
+_/system/live/consoled/display_
+	The socket a program asks for the screens on.
+
+_/system/live/consoled/stands_
+	The socket a program that has the screens asks on to stand in its
+	console again, under a consoled that was started again.
+
 # SEE ALSO
 
 *login*(1), *authd*(8), *admind*(8), *elevate*(8), *spark*(8), *reboot*(8),
 *keymap*(1), *keymap*(5), *welcome.toml*(5), *accessibility.toml*(5),
-*nukesh*(1), *dmesg*(1),
-*notifyd*(8), *notify-send*(1), *readerd*(8), *reader*(1), *brailled*(8),
+*prompt.toml*(5), *desktop*(1), *nukesh*(1), *dmesg*(1),
+*notifyd*(8), *notify-send*(1), *readerd*(8), *reader*(1), *brailled*(8), *inputd*(8),
 *braille*(1), *brltty*(1), *dukovo-boot*(7),
-*radix-framebuffer*(2), *radix-input*(2), *radix-files*(7),
+*radix-display*(2), *radix-input*(2), *radix-files*(7),
 *serial-console*(8)

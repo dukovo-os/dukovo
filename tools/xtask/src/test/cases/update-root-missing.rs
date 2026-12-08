@@ -3,12 +3,12 @@
 
 //! An update whose root cannot be found falls back by itself after its
 //! three tries (ADRs 0452 and 0536). The test update staged into slot B
-//! starts with `root=UUID=` and a UUID no disk has among its flags. GRUB
-//! puts a slot's flags after its own `root=`, and Spark takes the last
+//! starts with `root=UUID=` and a UUID no disk has among its flags. The boot
+//! manager puts a slot's flags after its own `root=`, and Spark takes the last
 //! one, so that each start of slot B finds no Dukovo root: Spark says so
-//! and restarts the machine 30 seconds later. GRUB takes a try before each
-//! start, and shows its menu after the first; with none left, it starts
-//! slot A, saying the update failed, and Spark puts the settings from
+//! and restarts the machine 30 seconds later. The boot manager takes a try
+//! before each start, and shows its start-trouble screen after the first;
+//! with none left, it starts slot A, and Spark puts the settings from
 //! before the update back (ADR 0454).
 
 use super::super::*;
@@ -46,7 +46,7 @@ fn update_root_missing(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         &["changed: 48"],
     )?;
     restart(vm)?;
-    tries(vm, &version, "spark: no disk holds the Dukovo root the boot menu names")?;
+    tries(vm, "spark: no disk holds the Dukovo root the boot menu names")?;
     vm.expect("spark: the update in slot b fell back: putting the settings from before it back")?;
     vm.expect("spark: the settings from before the update are back")?;
     started(vm, 'a')?;

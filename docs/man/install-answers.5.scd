@@ -69,7 +69,7 @@ it does not know is a problem, so that a mistyped one is not missed.
 	keeping Windows' partitions, on a GPT disk whose Windows starts by
 	UEFI, with the install stick started by UEFI too; *mirror*, which
 	erases *target* and the disk *mirror* names, gives each the guided
-	layout's partitions and GRUB, and makes their two roots one Btrfs
+	layout's partitions and boot loaders, and makes their two roots one Btrfs
 	RAID1, as big as the smaller disk allows, so that either disk
 	starts the system alone; or *manual*, the partitions *changes*
 	lists, as the installer's rdisk screen chooses them.
@@ -158,6 +158,16 @@ installer refuses it, as it refuses an ID the release lacks.
 	*true* turns Dukovo Admin, the web console, on; *false* leaves it
 	off; left out, the profile says. Dukovo Admin arrives in release
 	0.16, which turns it on if the saved answers say so.
+
+*secure_boot*
+	*true* turns Secure Boot on with Dukovo's certificate and
+	Microsoft's after the install and before the restart, as
+	*secureboot enroll dukovo --microsoft --yes* does (*secureboot*(8)),
+	which a firmware in setup mode takes; *false*, or left out, leaves
+	the firmware as it is. An install that cannot turn it on is not
+	failed by it: the system starts with Secure Boot off, and the log
+	and the last page say why. The screens save it only when it was
+	chosen.
 
 *serial_console*
 	*true* keeps a console on a serial port on the installed system:

@@ -71,8 +71,15 @@ _~/.config/lazygit/config.yml_
 
 A file another program changes while *lazygit* runs shows when the panel
 is next focused or *R* refreshes it, as Dukovo does not tell programs of
-changed files. There is no clipboard to copy to: Dukovo has no display
-server.
+changed files.
+
+What *lazygit* copies it gives to its terminal (OSC 52): in the
+desktop's terminal the copy is on the desktop's clipboard, and a text
+console has no clipboard and passes it over (*terminal*(1), ADR 0892).
+No terminal is asked for the clipboard: paste with the terminal's own
+key, *Ctrl+V* in the desktop's terminal, which *lazygit* takes as
+typed. *os.copyToClipboardCmd* and *os.readFromClipboardCmd* in its
+settings run commands of yours instead.
 
 # SEE ALSO
 

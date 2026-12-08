@@ -57,8 +57,7 @@
 //! `certificates` boot test covers it.
 
 use std::collections::BTreeMap;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ring::rand::{SecureRandom, SystemRandom};
 use sysapi::signal::{self, Caught};
@@ -73,6 +72,7 @@ use crate::cert::{self, accounts, inspect, machine};
 use crate::notifyd::{self, Urgency};
 use crate::sign_in_notices;
 use crate::util::{self, Fail};
+use crate::wake::Wake;
 
 /// Spark's socket for certd, in a folder of its own that certd's view
 /// holds read-only (spark(8)).
@@ -127,6 +127,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if let Some(arg) = args.next()? {
         return Err(args.unknown(&arg));
     }
+    let wake = Wake::on_each(&[&STOP, &CHECK_NOW]).map_err(|e| util::failed(&"a pipe", e))?;
     for (number, caught) in [(libc::SIGTERM, &STOP), (libc::SIGHUP, &CHECK_NOW)] {
         let _ = signal::catch(number, caught, 0);
     }
@@ -143,17 +144,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     while !STOP.is_set() {
         CHECK_NOW.take();
         let wait = certd.look();
-        sleep(wait);
+        // Until the next look is due, or SIGTERM or SIGHUP.
+        wake.wait(Some(wait));
     }
     Ok(0)
-}
-
-/// Sleeps for `time`, or until SIGTERM or SIGHUP.
-fn sleep(time: Duration) {
-    let until = Instant::now() + time;
-    while Instant::now() < until && !STOP.is_set() && !CHECK_NOW.is_set() {
-        thread::sleep(Duration::from_secs(1).min(until.saturating_duration_since(Instant::now())));
-    }
 }
 
 /// The time to the next look when this one went well: [`CHECK_EVERY`]

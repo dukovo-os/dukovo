@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# The limits boot test's memory file: its program fills a memory file
+# with no name until its domain's limit refuses a page, which is a full
+# file to it (ENOSPC), not its end (ADR 0851). It says what it found and
+# ends.
+
+service_version = 1
+description = "Fills a memory file until its limit refuses a page"
+program = "/system/tests/posix/memoryfile"
+# The limit below, in MiB.
+arguments = ["64"]
+restart = "never"
+
+[limits]
+memory = "64M"

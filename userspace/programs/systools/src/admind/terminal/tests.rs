@@ -45,6 +45,37 @@ fn world() -> Terminals {
     terminals
 }
 
+/// Whether the server was notified since this was last asked.
+fn server_told(terminals: &Terminals) -> bool {
+    let server = terminals.server();
+    let notified = std::pin::pin!(server.notified());
+    notified.poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_ready()
+}
+
+#[test]
+fn the_server_is_told_when_the_terminals_first_have_a_rule_timed_in_seconds() {
+    // A user's panes have none: the server goes on waiting for its upkeep.
+    let mut terminals = world();
+    assert!(!terminals.timed_in_seconds());
+    assert!(!server_told(&terminals));
+    // An administrator's pane ends when its session locks.
+    terminals.add_pane(pane(3, 1, Some(HERS)));
+    assert!(terminals.timed_in_seconds());
+    assert!(server_told(&terminals));
+    // The server looks twice a second already: a socket tells it nothing.
+    terminals.open_socket(ALICE, HERS).unwrap();
+    assert!(!server_told(&terminals));
+
+    // A socket alone is timed too, and so is a terminal whose first pane
+    // is an administrator's.
+    let mut terminals = world();
+    terminals.open_socket(BOB, "s-bob").unwrap();
+    assert!(server_told(&terminals));
+    let mut terminals = Terminals::default();
+    terminals.add_terminal(terminal(1, ALICE), pane(1, 1, Some(HERS)));
+    assert!(server_told(&terminals));
+}
+
 /// What socket `id` would write now: each frame's opcode and body.
 fn sent(terminals: &mut Terminals, id: u64) -> Vec<(u8, Vec<u8>)> {
     let mut frames = Vec::new();

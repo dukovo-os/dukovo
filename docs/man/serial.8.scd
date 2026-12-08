@@ -41,15 +41,18 @@ the next start does, as the boot menu's settings say. Anyone may ask.
 
 *console* _port_[,_options_]... gives each port named a console, as
 *serial-console*(8) keeps on a port named by *console=*, and shows the
-boot menu on each that GRUB can show it on. _options_ are Linux's
+boot menu on each that the menu can be shown on. _options_ are Linux's
 console options, as *console=ttyS1,57600n8* has them: the speed, 300 to
 115200, then optionally the parity, *n*, *o* or *e*, and the data bits,
 *7* or *8*; 115200n8 when none are given, the line the menu and the
 kernel log run. The last port is the primary console, which runs the
 installer and Rescue, as the last *console=* does
 (*dukovo-boot*(7)). The menu shows on the ports in the order given, at
-their speeds, up to four. A port GRUB cannot show it on keeps its
-console and is left off the menu, and *serial* says why.
+their speeds, up to four. A port the menu cannot be shown on keeps its
+console and is left off the menu, and *serial* says why. The rules are
+GRUB's, which a BIOS machine starts with; Dukovo's boot manager, which
+starts a UEFI machine, reads the same settings and shows the menu on the
+same ports.
 
 *console auto* makes the firmware's console port the console, the
 default of a system with no settings: the port the firmware's ACPI
@@ -70,8 +73,9 @@ UPS or a modem on it needs. It does not change which ports have a
 console or the menu.
 
 A change takes effect at the next start: the kernel and *serial-console*
-read the command line, which a start makes, and GRUB reads the settings
-as it shows its menu. It is written for every EFI system partition of
+read the command line, which a start makes, and the boot loader (the boot
+manager under UEFI, GRUB under a BIOS) reads the settings as it shows its
+menu. It is written for every EFI system partition of
 the disks the system started from, so that a mirror's disks agree, and
 only root may write it: run *console* and *log* with *elevate*(8). A
 system that did not start from a Dukovo root on a disk, such as the
@@ -118,9 +122,10 @@ At the next start (boot/grub/serial.env):
 
 _Consoles_ is the ports with a console and their options, the primary
 console marked, *the firmware's console port*, or *none*. _Kernel log_
-is *all ports*, *no port* or the ports. _Boot menu_ is the ports GRUB
-shows the menu on, by GRUB's names, *com0* to *com3* for COM1 to COM4
-and *pci,00:16.3* for a port of a PCI function, each with its speed.
+is *all ports*, *no port* or the ports. _Boot menu_ is the ports the boot
+loader shows the menu on, by the names GRUB gives them, which the boot
+manager reads too: *com0* to *com3* for COM1 to COM4 and *pci,00:16.3*
+for a port of a PCI function, each with its speed.
 A console left off the menu gets a line of its own, *ttyS5 has a
 console but not the boot menu*, and the reason: *GRUB shows it only on a
 PCI card's first port*, *GRUB shows no port on a PCI domain other than
@@ -206,7 +211,8 @@ is 1.
 
 _boot/grub/serial.env_
 	The settings, on each EFI system partition, as a GRUB environment
-	block that the boot menu reads with *load_env*, beside _grub.cfg_.
+	block that the boot manager reads from the partition and GRUB's menu
+	with *load_env*, beside _grub.cfg_ (*dukovo-start*(5)).
 	It holds *dukovo_console*, the kernel flags the menu puts on each
 	kernel line, and the ports and speeds the menu shows on, *serial_0*
 	to *serial_3* and *serial_0_speed* to *serial_3_speed*

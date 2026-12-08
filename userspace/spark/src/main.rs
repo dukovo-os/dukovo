@@ -289,6 +289,16 @@ fn run() -> Option<Supervisor> {
     if !build(&root, volumes, &compress) {
         return None;
     }
+    // Nothing starts from a slot the startup image does not belong to; the
+    // start is not seen through, so three of them bring Rescue (ADR 0460).
+    if let Some(why) = image_mismatch(&root) {
+        println!("spark: {why}");
+        let Ok(supervised) = Dir::at(root.slot()) else { return None };
+        let mut supervisor = Supervisor::new(supervised);
+        supervisor.listen();
+        supervisor.restart_in(ROOT_MISSING_RESTART);
+        return Some(supervisor);
+    }
     // An old service file an update finds is converted before the new
     // defaults come in, so that it is the one kept (ADR 0216).
     services::convert_old(&root, SERVICES_DIR);
@@ -863,6 +873,21 @@ fn slot_boot(root: &Dir) -> Boot {
         .ok()
         .and_then(|line| core::str::from_utf8(&line).ok().map(system_slots::cmdline::parse))
         .unwrap_or_default()
+}
+
+/// Why the start must stop, if the kernel's command line names the startup
+/// image the system started from, `image=` (dukovo-boot(7)), and the slot
+/// that runs holds another version, in its `startup/slot.env`: the startup
+/// files on the EFI system partition are then not the slot's, as after a
+/// partition changed by hand. A slot that says no version, or a start with
+/// no `image=`, as GRUB's, is not judged.
+fn image_mismatch(root: &Dir) -> Option<String> {
+    let line = root.read_file("kernel/cmdline").ok()?;
+    let line = core::str::from_utf8(&line).ok()?;
+    system_slots::cmdline::image(line)?;
+    let about = root.read_file("system/startup/slot.env").ok()?;
+    let held = system_slots::about::About::decode(&about)?.version;
+    system_slots::cmdline::image_mismatch(line, &held)
 }
 
 /// The slot of the update whose settings from before it the owner asked

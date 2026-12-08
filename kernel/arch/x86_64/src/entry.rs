@@ -11,8 +11,9 @@
 
 use core::sync::atomic::Ordering;
 
-use radix_bootinfo::{BootInfo, EfiMemoryMap, MULTIBOOT2_MAGIC, framebuffer_type};
+use radix_bootinfo::{BootInfo, EfiMemoryMap, MULTIBOOT2_MAGIC, SecureBoot, framebuffer_type};
 use radix_hal::cmdline::{CommandLine, parse_memreserve};
+use radix_hal::lockdown::{self, Reason};
 use radix_hal::{BootModule, BootParams, Channel, Firmware, Framebuffer, PixelFormat};
 use radix_sync::{Once, TakeOnce};
 
@@ -53,6 +54,10 @@ pub static EFI_SYSTEM_TABLE: Once<u64> = Once::new();
 
 /// The UEFI memory map from the boot information, which stays reserved.
 pub static EFI_MEMORY_MAP: Once<EfiMemoryMap<'static>> = Once::new();
+
+/// What Dukovo's startup stub found of Secure Boot, from its tag in the boot
+/// information; not set under GRUB, which gives no such tag.
+pub static SECURE_BOOT: Once<SecureBoot> = Once::new();
 
 /// Most boot modules the kernel hands on.
 const MAX_MODULES: usize = 8;
@@ -125,9 +130,21 @@ fn boot_info_bytes(info_phys: u32, base: u64) -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(virt as *const u8, total) }
 }
 
-/// Maps the boot loader's framebuffer, if it is one this kernel can draw on.
+/// Maps the boot loader's framebuffer, if it is one this kernel can draw
+/// on and a card's: one that lies in memory the map names is not mapped,
+/// and nothing is ever drawn there.
 fn framebuffer(info: &BootInfo<'_>) -> (Option<Framebuffer>, bool) {
     let Some(fb) = info.framebuffer() else { return (None, false) };
+    if info.memory_map().is_some_and(|map| map.names_memory_in(&fb.range())) {
+        radix_klog::info!(
+            "Framebuffer: none: the boot loader names {}x{} at {:#x}, which is memory and no \
+             card's (the firmware draws its screen itself)",
+            fb.width,
+            fb.height,
+            fb.address
+        );
+        return (None, false);
+    }
     match (fb.kind, fb.rgb) {
         (framebuffer_type::RGB, Some([red, green, blue])) if matches!(fb.bpp, 16 | 24 | 32) => {
             let len = u64::from(fb.pitch) * u64::from(fb.height);
@@ -169,6 +186,19 @@ fn framebuffer(info: &BootInfo<'_>) -> (Option<Framebuffer>, bool) {
             );
             (None, false)
         }
+    }
+}
+
+/// Locks the kernel down if the startup stub's tag in `info` says Secure
+/// Boot is on, or that the stub could not read it (ADR 0968). Called before
+/// the command line is first read, so that no flag lockdown refuses is
+/// taken: by [`kaslr`] before the image moves, and again here.
+pub(crate) fn lock_down(info: &BootInfo<'_>) {
+    let Some(state) = info.secure_boot() else { return };
+    if state.read_failed {
+        lockdown::raise(Reason::Unread);
+    } else if state.on {
+        lockdown::raise(Reason::SecureBoot);
     }
 }
 
@@ -233,6 +263,7 @@ extern "C" fn radix_arch_entry(magic: u32, info_phys: u32, slide: u64) -> ! {
     // line how COM1 runs, before the kernel logs a line on it (ADR 0480).
     let early = BootInfo::parse(boot_info_bytes(info_phys, 0))
         .unwrap_or_else(|err| panic!("bad boot information: {err}"));
+    lock_down(&early);
     let early_flags = CommandLine::new(early.command_line().unwrap_or(""));
     crate::serial::configure(&early_flags);
     // Trace points record from here when asked to, before anything else.
@@ -308,6 +339,9 @@ extern "C" fn radix_arch_entry(magic: u32, info_phys: u32, slide: u64) -> ! {
     }
     if let Some(map) = info.efi_memory_map() {
         let _ = EFI_MEMORY_MAP.set(map);
+    }
+    if let Some(state) = info.secure_boot() {
+        let _ = SECURE_BOOT.set(state);
     }
     let (framebuffer, text_screen) = framebuffer(&info);
     let modules = MODULES.take().expect("the boot CPU starts once");

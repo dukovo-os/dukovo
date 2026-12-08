@@ -512,6 +512,7 @@ pub fn add(
     if DIR_DEFAULT.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         make_default(output);
     }
+    crate::fs::device_changes::changed();
     let policy = Policy::Fair { nice: -10 };
     sched::spawn("audio", worker, index, Options::new().policy(policy))
         .map_err(|_| "could not start its thread")?;
@@ -573,6 +574,7 @@ pub fn attach(
     }
     output.kick();
     output.moved();
+    crate::fs::device_changes::changed();
     Ok((output.index, output.name()))
 }
 
@@ -615,6 +617,7 @@ pub fn detach(index: usize) {
     }
     gone.kick();
     gone.moved();
+    crate::fs::device_changes::changed();
 }
 
 /// Makes `output` the one `default` leads to.

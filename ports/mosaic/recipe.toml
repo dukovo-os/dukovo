@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Mine Mosaic, a mine-finding puzzle in a window of the desktop. A bundle
+# of the Dukovo catalog, not of the image (ADR 0951), built from this
+# repository's own code where it lies: the crate
+# userspace/programs/mosaic, a member of the programs' workspace, and
+# the crates of the repository it links, game-kit among them. Its
+# command runs in the bundle's sandbox with one permission, to show
+# windows (ADR 0841): no network, and no files but its own folder,
+# where it keeps its best times.
+#
+# The version is the bundle's own, and the crate's (a unit test of ob
+# holds the two together).
+name = "mosaic"
+version = "1.0.0"
+summary = "a mine-finding puzzle with boards logic alone can solve"
+license = "Apache-2.0 OR MIT"
+homepage = "https://github.com/dukovo-os/dukovo"
+depends = ["rust-crates"]
+
+# What the build reads of the repository. The workspace's manifest and
+# lock say which crates and which versions; the folders are the crates
+# of the repository the program links, sysapi's from the kernel among
+# them.
+[source]
+tree = [
+	"userspace/programs/Cargo.toml",
+	"userspace/programs/Cargo.lock",
+	"userspace/programs/mosaic",
+	"userspace/programs/game-kit",
+	"userspace/programs/sysapi",
+	"userspace/programs/window-frame",
+	"userspace/programs/window-protocols",
+	"kernel/abi",
+	"kernel/hal",
+	"kernel/lib/fbcon",
+	"kernel/lib/hw",
+	"kernel/lib/klog",
+	"kernel/lib/look",
+	"kernel/lib/pstate",
+	"kernel/lib/sensors",
+	"kernel/lib/sync",
+	"kernel/drivers/vmware",
+]
+
+[bundle]
+id = "org.dukovo.mosaic"
+name = "Mine Mosaic"
+description = "A mine-finding puzzle in a window of the desktop. Uncover every tile that holds no mine, using the numbers that tell how many mines touch each open tile, and flag the ones you know. Boards come in Small, Medium, Large and a size of your own, in two kinds: Classic, and No-guess, whose boards can always be solved by logic alone, with no guess needed from the first click on. It plays with a mouse, a keyboard or both, keeps the five best times of each board, pauses when you look away, has calm effects for those who want them, and tells a screen reader what happens. It needs no network and keeps only its times and choices, in its own folder."
+commands = ["mosaic"]
+runs_with = "sandbox"
+links = ["mlibc", "rust-std"]
+
+[bundle.permissions."display"]
+need = "required"
+why = "Mine Mosaic is played in its own window on the desktop."
+
+[bundle.data]
+data = true

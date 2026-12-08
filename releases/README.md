@@ -18,6 +18,12 @@ The public half of the system's release repository is kept here (ADRs
   the signature of an install image's checksums with `openssl`. Slot 9c
   of the same YubiKeys holds the catalog's key; the two are kept apart so
   that nothing signed for one repository is taken by the other.
+- `keys/secure-boot/`: the certificates of the keys that sign the boot
+  programs for Secure Boot, which `./ob release key secure-boot` writes
+  (below): `ca.pem` and `ca.der`, the Secure Boot CA's certificate, and
+  `yubikey-SERIAL.pem`, the certificate of each YubiKey's signing key,
+  which the CA signed. No private key of these is kept anywhere but in a
+  YubiKey.
 - `metadata/1.root.json`: the first root of the releases the update
   server serves, signed on both YubiKeys in the key ceremony. `./ob
   release deploy` deploys only a repository that starts from it. Each
@@ -77,6 +83,52 @@ that times out fails with `SW=0x6982`; run the step again. Touching the
 wrong YubiKey types a one-time code into the terminal instead of
 signing; clear the line and touch the one that asked.
 
+## The Secure Boot ceremony
+
+Once, on the same computer, with the same two YubiKeys, before the first
+release whose boot programs are signed. The keys are RSA 2048 because
+firmware reads no other (`system-release(8)`, *secure-boot*). Slot 93 of
+each YubiKey holds the Secure Boot CA, whose key was made on the
+computer, put into both, and thrown away; slot 94 holds that YubiKey's
+own signing key, made on the YubiKey, which asks for its PIN once a
+session and a touch for each signature, cached for fifteen seconds.
+It takes about ten minutes: each YubiKey asks for its PIN for each
+step that uses it, and for a touch for each key made and certified.
+
+1. Check that slots 93 and 94 are free on both: `ykman piv keys info 93`
+   and `94` must fail, saying the slot holds no key.
+2. Plug both YubiKeys in and run `./ob release key secure-boot`. It
+   refuses when `keys/secure-boot/ca.pem` is there. It prints each step
+   before it runs it:
+   1. the CA is made, put into slot 93 of both YubiKeys, and each proves
+      it holds it by signing, which `keys/secure-boot/ca.pem` and
+      `ca.der` keep;
+   2. for each YubiKey, its signing key is made in slot 94 and its
+      certificate is signed by the other YubiKey's slot 93, into
+      `keys/secure-boot/yubikey-SERIAL.pem`;
+   3. `system-release secure-boot check-keys` checks the certificates:
+      each chains to the CA and has the extensions firmware needs, and
+      each slot 94's public key is the one its certificate names;
+   4. the certificates are proposed to main in a pull request, with
+      auto-merge on, as `./ob catalog pr` proposes a signing; its
+      address is the last line. It needs `gh` signed in, which it checks
+      before the CA is made.
+3. Keep the CA certificate's SHA-256 it prints: it is how anyone checks
+   the CA a machine enrolled. Dukovo Ops shows it with a button that
+   copies it.
+4. If the pull request could not be opened, `./ob release key
+   secure-boot pr` opens it.
+5. If it stops after the CA is made and before the certificates are
+   checked, `ca.pem` is there and it refuses to run again. The CA is in
+   both YubiKeys, so finish by hand with `tools/yubikey-piv.py`, as the
+   ceremony ran it: `secure-boot-key SERIAL`, then `certify
+   OTHER_SERIAL --subject "Dukovo Secure Boot signing (YubiKey SERIAL)"`
+   with the key on the standard input, into `yubikey-SERIAL.pem`, then
+   `system-release secure-boot check-keys --yubikey-helper
+   tools/yubikey-piv.py --dir releases/keys/secure-boot`, and last
+   `./ob release key secure-boot pr`.
+
+
 ## Making a release
 
 A release is made in Dukovo Ops' release card, on its System releases
@@ -111,17 +163,28 @@ VERSION` shows them as the release's page will.
    release, its channel and the release it replaces, the list's SHA-256,
    its files and size, the advisories, the YubiKey, the tag, the four
    files of the release's page and the notes as the page will show them.
+   The window also shows the line the signing of the boot programs
+   prints, "Secure Boot: signs boot.efi, dukovo.efi, live.efi and the
+   memory test on the YubiKey plugged in (one PIN, a touch or two)": the
+   review is of the build the three builds agreed on, and nothing is
+   signed yet. It needs the Secure Boot ceremony done.
 4. **Sign and publish** runs, in order:
-   - `./ob release sign VERSION --expect DIGEST`, which signs only what
-     was reviewed, and nothing if the server serves anything new since:
-     the YubiKey asks for its PIN and a touch, and the signature goes to
-     Sigstore's Rekor log;
+   - `./ob release sign VERSION --expect DIGEST`, which first signs the
+     boot programs for Secure Boot, as in step 4 of "By hand" below (the
+     PIN and a touch), then signs only what was reviewed, the release
+     as the boot programs' signatures change it and in nothing else, and
+     nothing if the server serves anything new since: the YubiKey asks
+     for its PIN and a touch, and the signature goes to Sigstore's Rekor
+     log. If it stops after the boot programs were signed, review the
+     release again;
    - `./ob release deploy out/release-sign/VERSION` and `./ob release
      check`;
    - `./ob release images VERSION --expect LIST`, which builds the
      install stick and the ISO of that release, which trust
      `metadata/1.root.json` and carry the release as the server serves
-     it, and signs their `SHA256SUMS`: the PIN and a touch again;
+     it, the signed boot programs taken from the server and checked
+     against the Secure Boot CA, and signs their `SHA256SUMS`: the PIN
+     and a touch again;
    - `./ob release publish VERSION`, which checks the images as a tester
      does, pushes the tag `vVERSION` on the signed commit, and makes the
      GitHub release with the notes and the four files. A version with a
@@ -149,7 +212,38 @@ to be typed; `./ob release images VERSION` without `--expect` does the
 same. `--channel stable` puts a release on stable, and with both
 YubiKeys plugged in, `--serial` names one. When `sign` stops, it says
 which gate or build it was; CI's lists are in
-`out/release-sign/ci-COMMIT/`.
+`out/release-sign/ci-COMMIT/`. It runs:
+
+1. It checks that the checkout has nothing changed and builds this
+   version, and that the commit has its gates on GitHub.
+2. It downloads CI's two builds, builds the release, and stops unless
+   the three are the same.
+3. It needs `keys/secure-boot/ca.pem`, which the Secure Boot ceremony
+   made, and stops without it.
+4. It signs the boot programs for Secure Boot, and says so first:
+   "Secure Boot: signs boot.efi, dukovo.efi, live.efi and the memory
+   test on YubiKey SERIAL (one PIN, a touch or two)". For each,
+   system-release stops unless the program is the file the three
+   builds' list names, takes off the test signature, signs it in slot
+   94, and checks the signature against `keys/secure-boot/ca.pem`.
+   `live.efi` is signed last, naming Rescue's archive with the signed
+   boot manager in it. The YubiKey asks for its PIN once, and for a
+   touch, which it keeps for fifteen seconds. Nothing in the tree
+   changes until all four are signed. It then lists the tree again, as
+   `out/release-build/system-signed.json`, which is the list it offers.
+5. It reads what updates.dukovo.org serves into
+   `out/release-sign/VERSION`, shows what it will sign, and asks for the
+   version to be typed. The YubiKey then asks for its PIN and a touch.
+6. It sends the signature to Sigstore's Rekor log and prints the entry's
+   address. If the log could not be reached, `./ob release record
+   VERSION` sends it again.
+7. `./ob release deploy out/release-sign/VERSION`. The server signs the
+   snapshot and timestamp, and the deploy reads the release back.
+
+`./ob release images VERSION` then builds the release again, reads it
+as updates.dukovo.org serves it, and stops unless the two are the same
+but for the signatures on the boot programs, which it takes from the
+server and checks against the CA. It signs no boot program.
 
 ## Building a release twice
 
@@ -171,6 +265,12 @@ openssl dgst -sha256 -verify releases/keys/yubikey-SERIAL.pem \
   -signature SHA256SUMS.yubikey-SERIAL.sig SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 ```
+
+Anyone can check that a signed release is the build of its commit: from
+a checkout of the tagged commit, `./ob release verify-build VERSION`
+builds it, reads the release as updates.dukovo.org serves it, and stops
+unless the two are the same in everything but the signatures on the four
+boot programs, which it checks against the CA.
 
 ## Changing a channel by hand
 

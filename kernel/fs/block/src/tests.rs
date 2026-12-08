@@ -15,7 +15,7 @@ use crate::cache::BlockCache;
 use crate::crc32::crc32;
 use crate::mem::CachePage;
 use crate::pagemap::PageMap;
-use crate::partition::{self, Kind, Scheme};
+use crate::partition::{self, Kind, Scheme, Unique};
 use crate::ram::RamDisk;
 use crate::{BlockDevice, DeviceRef, Empty, Error, SECTOR, SegmentMut, Slice, check};
 
@@ -352,6 +352,8 @@ fn table(disk: &RamDisk) -> Result<(Scheme, Vec<partition::Partition>), partitio
 fn mbr_primary_and_logical_partitions() {
     let disk = RamDisk::new(4096, false);
     disk.load(0, &mbr(&[(0x80, 0x0c, 2048, 1024), (0, 0x05, 3072, 1000)])).unwrap();
+    // The disk's signature, which each partition's PARTUUID begins with.
+    disk.load(440, &0x1c2a_6bd5_u32.to_le_bytes()).unwrap();
     // Two logical partitions in the extended one.
     disk.load(3072 * 512, &mbr(&[(0, 0x83, 63, 100), (0, 0x05, 200, 300)])).unwrap();
     disk.load((3072 + 200) * 512, &mbr(&[(0, 0x83, 63, 200)])).unwrap();
@@ -363,6 +365,11 @@ fn mbr_primary_and_logical_partitions() {
     assert_eq!(found[0].kind, Kind::Mbr(0x0c));
     assert_eq!(std::format!("{} {}", found[0].kind, found[2].kind), "0x0c 0x83");
     assert!(found.iter().all(|p| !p.truncated));
+    // As Linux's PARTUUID: the signature, then the number, logical ones
+    // too.
+    let unique: Vec<_> = found.iter().map(|p| std::format!("{}", p.unique)).collect();
+    assert_eq!(unique, ["1c2a6bd5-01", "1c2a6bd5-02", "1c2a6bd5-05", "1c2a6bd5-06"]);
+    assert_eq!(found[2].unique, Unique::Mbr { signature: 0x1c2a_6bd5, number: 5 });
 }
 
 #[test]
@@ -492,6 +499,13 @@ fn gpt_partitions_and_the_backup_header() {
         // Its type, as lsblk gives it.
         let kind = std::format!("{}", found[1].kind);
         assert_eq!(kind, "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7");
+        // Its own GUID, as the entry has it on the disk, and as Linux's
+        // PARTUUID gives it.
+        let mut guid = [0u8; 16];
+        guid[0] = 2;
+        assert_eq!(found[1].unique, Unique::Gpt(guid));
+        let unique = std::format!("{}", found[1].unique);
+        assert_eq!(unique, "00000002-0000-0000-0000-000000000000");
     }
     // An entry past the disk's end, or ending before it starts, is
     // skipped; one outside the usable sectors but on the disk is shown,

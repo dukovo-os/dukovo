@@ -121,6 +121,14 @@ A login shell reads _/etc/profile_, then the first of
 _~/.nukesh_profile_, _~/.nukesh_login_ and _~/.profile_ that exists (only
 _~/.profile_ in POSIX mode). When it ends it reads _~/.nukesh_logout_.
 
+The first login shell of a sign-in at a console (*SHLVL* is 1 and
+*XDG_VTNR* is set, as a console's session has it) then starts the desktop
+for a person who set theirs to start at sign-in, by running
+*desktop --signed-in*, and waits for it to end before its first prompt
+(*desktop*(1), *AT SIGN-IN*). It runs the command only if the person
+has a settings file for the desktop, _~/.config/windowd.json_: for
+anyone else a sign-in costs one look for that file.
+
 An interactive shell that is not a login shell reads _/etc/nukeshrc_ and
 _~/.nukeshrc_, or the file *--rcfile* names; *--norc* reads none. In POSIX
 mode it reads the file *$ENV* names instead.
@@ -569,6 +577,6 @@ the rest.
 
 # SEE ALSO
 
-*man*(1), *makewhatis*(8), *radix-posix*(7), *spark*(8), *colors.toml*(5), *settings.toml*(5)
+*man*(1), *makewhatis*(8), *radix-posix*(7), *spark*(8), *colors.toml*(5), *settings.toml*(5), *desktop*(1)
 
 The Bash Reference Manual, for what each bash feature does.

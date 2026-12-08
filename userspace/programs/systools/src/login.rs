@@ -50,7 +50,7 @@ use crate::account::Input;
 use crate::args::{Arg, Args};
 use crate::reports::qr;
 use crate::util::{self, Fail, fail};
-use crate::{authd, prompt};
+use crate::{authd, prompt, signin};
 
 /// How long login waits for authd to answer at all, as at boot, when
 /// the consoles may come up before it.
@@ -204,7 +204,10 @@ fn sign_in(
 ) -> Result<Result<(), String>, Fail> {
     let term = std::env::var("TERM").unwrap_or_else(|_| "dumb".into());
     let command = command.map(String::from);
-    let stream = send(&Request::Session { name, password, term, command }, true)?;
+    // consoled names its console to the sign-in it starts there, and
+    // the session is told the same.
+    let console = std::env::var(signin::CONSOLE).ok().and_then(|number| number.parse().ok());
+    let stream = send(&Request::Session { name, password, term, command, console }, true)?;
     let mut reader = BufReader::new(stream);
     match answer(&mut reader)? {
         Answer::Done(_) => {}

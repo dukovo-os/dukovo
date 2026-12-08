@@ -363,6 +363,25 @@ impl Stream {
         stopped
     }
 
+    /// Drops the periods not yet played, while the stream is stopped:
+    /// their slots are silence again, and the next period goes in the slot
+    /// the next start plays first. False while it runs.
+    pub fn discard(&mut self) -> bool {
+        if self.running {
+            return false;
+        }
+        for slot in self.tail..self.head {
+            if self.is_filled(slot) {
+                self.silence(slot);
+                self.set_filled(slot, false);
+            }
+        }
+        self.pending = 0;
+        self.head = self.position.div_ceil(u64::from(self.bytes));
+        self.tail = self.head;
+        true
+    }
+
     /// Holds the stream in reset and lets it go: it stops, and its
     /// position and list are forgotten.
     fn reset(&self, mmio: &Mmio, host: &mut dyn Host) {

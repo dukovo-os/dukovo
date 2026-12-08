@@ -6,13 +6,18 @@
 //!
 //! ```text
 //! linux-bench [--rounds <count>] [--posix-bench <program>] [--git <program>]
-//!             [--disc <device>] [--sd <device>] [--only scaling|linux]
+//!             [--disc <device>] [--sd <device>] [--only scaling|display|desktop|linux]
 //! linux-bench --exit <code>
 //! ```
 //!
 //! With `--only scaling` it runs only the POSIX benchmarks' open/close
 //! scaling benchmark (`ob bench --scaling`); as process 1 it gets that
-//! from the kernel command line, after `--`.
+//! from the kernel command line, after `--`. With `--only display` it
+//! runs only the display and input rows ([`display`]), on the machine
+//! `ob bench` boots for them, which has a virtio graphics card and a
+//! virtio mouse. With `--only desktop`, as process 1, it runs the Linux
+//! desktop that `ob bench --desktop` measures Dukovo's beside
+//! ([`desktop`]).
 //!
 //! The rows of a static Linux program's own system calls,
 //! `lx_syscall_null`, `lx_clone_thread`, `lx_fork_exec_wait`,
@@ -105,6 +110,8 @@
 #![forbid(unsafe_code)]
 
 mod btrfs_log;
+mod desktop;
+mod display;
 
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -182,6 +189,8 @@ fn main() {
     let mut disc = None;
     let mut sd = None;
     let mut scaling = false;
+    let mut display = false;
+    let mut desktop = false;
     let mut linux = false;
     // `--exit <code>` is what `lx_fork_exec_wait` runs this program as: it
     // ends before anything else is set up, so that the row times the
@@ -204,6 +213,8 @@ fn main() {
             ("--disc", Some(device)) => disc = Some(PathBuf::from(device)),
             ("--sd", Some(device)) => sd = Some(PathBuf::from(device)),
             ("--only", Some(what)) if what == "scaling" => scaling = true,
+            ("--only", Some(what)) if what == "display" => display = true,
+            ("--only", Some(what)) if what == "desktop" => desktop = true,
             ("--only", Some(what)) if what == "linux" => linux = true,
             ("--btrfs-log", Some(mode)) if mode == "make" || mode == "list" => {
                 btrfs_log = Some(mode);
@@ -212,7 +223,7 @@ fn main() {
                 eprintln!(
                     "usage: linux-bench [--rounds <count>] [--posix-bench <program>] \
                      [--git <program>] [--disc <device>] [--sd <device>] \
-                     [--btrfs-log make|list] [--only scaling|linux] | --exit <code>"
+                     [--btrfs-log make|list] [--only scaling|display|desktop|linux] | --exit <code>"
                 );
                 std::process::exit(2);
             }
@@ -236,6 +247,29 @@ fn main() {
             btrfs_log::list();
         }
         power_off();
+    }
+    if display {
+        // `ob bench`'s display boot: the display and input rows, and
+        // nothing else.
+        display::run();
+        if std::process::id() == 1 {
+            println!("linux-bench: done");
+            power_off();
+        }
+        return;
+    }
+    if desktop {
+        // `ob bench --desktop`'s boot: the desktop with the program the
+        // host times in it, and nothing else.
+        if std::process::id() == 1 {
+            desktop::run();
+            println!("linux-bench: done");
+            power_off();
+        } else {
+            eprintln!("linux-bench: --only desktop is for process 1 of `ob bench --desktop`");
+            std::process::exit(2);
+        }
+        return;
     }
     let cpus = linux::allowed_cpus().expect("sched_getaffinity");
     let Some(&first) = cpus.first() else {

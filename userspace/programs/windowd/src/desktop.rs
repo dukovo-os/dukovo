@@ -1,0 +1,1633 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The desktop: the programs' windows on the screens, and the keys and
+//! the pointer that reach them.
+//!
+//! [`Desktop`] is told what happened, one thing at a time: a program
+//! wrote, a device said something, the display layer has an event, the
+//! time to draw has come. It waits for nothing itself, so `main` waits
+//! for all of it in one place, and the tests tell it each thing in the
+//! order they choose.
+//!
+//! Each press, motion and key is the window manager's first
+//! ([`crate::manager`]): what it does not keep reaches the program
+//! whose surface is under the pointer, or which has the keyboard.
+
+use std::io;
+use std::os::fd::BorrowedFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use aids::Did;
+use display::Holder;
+use display::abi::DisplayEvent;
+use display::loan::Asked;
+use display::loan::reader::{Named, Screen, Speech, Typed as BrailleKey};
+use input::abi::{
+    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_N, KEY_RIGHTALT,
+};
+use keymap::Keymap;
+use radix_abi::input::{PRESSED, RELEASED};
+use reading::{Pressed, ReaderKey};
+use serde_json::Value;
+use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
+use smithay::backend::renderer::Bind;
+use smithay::backend::renderer::pixman::PixmanRenderer;
+use smithay::desktop::Window;
+use smithay::input::keyboard::{FilterResult, XkbConfig};
+use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
+use smithay::reexports::wayland_server::Display;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
+use sysapi::time::monotonic_ns;
+use window_frame::Zoom;
+use window_protocols::accessibility::Spot;
+
+use crate::access::Accessible;
+use crate::banners::Banners;
+use crate::clients::{Clients, Who};
+use crate::constraints::{self, Held, Kind};
+use crate::curve::Curve;
+use crate::key_aids::KeyAids;
+use crate::keys::{self, Aid, Ask, Chord};
+use crate::link::Link;
+use crate::look::Dress;
+use crate::magnify::{self, PERCENT_LEAST};
+use crate::manager::Manager;
+use crate::mouse_keys::{Button, Does, MouseKeys, Pace};
+use crate::notices::Notice;
+use crate::picture::On;
+use crate::places::Places;
+use crate::pointer::{Pointers, Shape, Shown};
+use crate::reader::{self, own::Own};
+use crate::scene::{Mark, MarkParts, Scene};
+use crate::screens::{Failed, Magnifier, Pointing, Screens, Told};
+use crate::settings::screens::ScreensSet;
+use crate::settings::{Choice, Colors, Keys, Magnifying, Settings};
+use crate::shell::Shell;
+use crate::windows::Under;
+use window_frame::filter::{self, Filter};
+
+/// How far one notch of a wheel scrolls, as the programs reckon it.
+const NOTCH: f64 = 15.0;
+
+/// How many frames in a row may fail to be drawn before the desktop
+/// ends. One fails when a program's pixels cannot be read, and that
+/// program is gone before the next is drawn; frames that go on failing
+/// fail for a reason that letting a program go does not mend.
+const SPOILED_MOST: u8 = 3;
+
+/// By how many pixels to a point a key of the desktop's makes a screen
+/// larger or smaller, and the most it makes one: a zoom is set as far
+/// as four in a file (windowd.json(5)), which one press too many
+/// should not reach.
+const SCALE_STEP: f64 = 0.25;
+const SCALE_MOST: f64 = 3.0;
+
+/// What a key that reaches no program is windowd's for.
+#[derive(Clone, Copy, Debug)]
+enum Kept {
+    /// A chord that `main` sees to.
+    Chord(Chord),
+    /// A key of the window manager's.
+    Ask(Ask),
+    /// A key of the desktop's aids.
+    Aid(Aid),
+    /// A key while the window manager has the keys, with Ctrl and Shift
+    /// held or not.
+    Key { ctrl: bool, shift: bool },
+    /// The secure key, where the kernel did not keep it: it asks
+    /// nothing.
+    Secure,
+}
+
+/// A thing the magnifier's view is brought to: a rectangle of a
+/// window, or of the desktop for no window.
+type Thing = (Option<Window>, Rectangle<i32, Logical>);
+
+/// Where the things were that the magnifier's view follows beside the
+/// pointer, when the desktop last settled: a thing is looked at when
+/// it is somewhere else than it was.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Looked {
+    /// What has the keyboard.
+    focus: Option<Thing>,
+    /// The text cursor.
+    caret: Option<Thing>,
+    /// What the screen reader reads.
+    reader: Option<Thing>,
+}
+
+/// A time of the monotonic clock as the protocols carry it: in
+/// milliseconds, the low 32 bits.
+fn ms(time_ns: u64) -> u32 {
+    (time_ns / 1_000_000) as u32
+}
+
+/// The desktop.
+pub struct Desktop<L: Link>
+where
+    PixmanRenderer: Bind<L::Pixels>,
+{
+    display: Display<Shell>,
+    shell: Shell,
+    clients: Clients,
+    renderer: PixmanRenderer,
+    screens: Screens<L>,
+    /// What the person has set of the screens.
+    screens_set: ScreensSet,
+    /// What of the settings could not be followed, a line for each
+    /// thing, until `main` says it.
+    said: Vec<String>,
+    /// Whether a frame of this desktop's has shown on a screen.
+    showed: bool,
+    manager: Manager,
+    /// What is under the pointer.
+    under: Under,
+    /// The pointers the person chose.
+    pictures: Pointers,
+    /// Which shape of them the pointer shows over windowd's own
+    /// things, or `None` for what the program whose surface is under
+    /// it asks for.
+    own: Option<Shape>,
+    /// Which picture of its turn a shape that turns shows.
+    turn: u32,
+    /// Counts the pictures the pointer has shown.
+    pointer_picture: u64,
+    curve: Curve,
+    /// Whether a Super key is down and nothing else was pressed since:
+    /// letting it go shows the list of windows.
+    super_alone: bool,
+    /// The keys whose press was a chord of windowd's: their release
+    /// reaches no program either.
+    kept: Vec<u16>,
+    /// The pointers' buttons that are held.
+    held: Vec<u16>,
+    /// The banners over the windows.
+    banners: Banners,
+    /// The buttons whose press was on a banner: their release reaches
+    /// nothing either.
+    on_banner: Vec<u16>,
+    /// What a chord asked for, until `main` takes it.
+    asked: Option<Chord>,
+    /// How many frames in a row could not be drawn.
+    spoiled: u8,
+    /// The reader key, while a screen reader listens (ADR 0884), and
+    /// the time the keys' times are counted from for it.
+    reader_key: ReaderKey,
+    began: Instant,
+    /// The keys of the keyboard's layout, to type what a braille
+    /// display types with.
+    typing: Keymap,
+    /// Whether a box shows around what the screen reader reads, and
+    /// what the renderer knows the box by.
+    marks: bool,
+    mark: MarkParts,
+    /// What the person has set of the color filter, and turned on or
+    /// off since.
+    colors: Colors,
+    /// What the person has set of the magnifier, and changed with its
+    /// keys since.
+    magnifying: Magnifying,
+    looked: Looked,
+    /// What a key of the desktop's changed of the settings, until
+    /// `main` keeps it in the person's file.
+    chose: Vec<Choice>,
+    /// Whether a key of the desktop's changed a screen's zoom: the
+    /// screens are arranged anew before the next frame is drawn.
+    rescaled: bool,
+    /// Slow keys and sticky keys (ADR 0889).
+    aids: KeyAids,
+    /// What the person has set of the keyboard's aids, and turned on
+    /// or off with their keys since.
+    keys_set: Keys,
+    /// How long a held key waits before it repeats, which is how long
+    /// mouse keys wait before the pointer moves on by itself.
+    repeat_delay_ms: u32,
+    /// Mouse keys, while they are on (ADR 0893), and the keys of the
+    /// number pad whose press was theirs: the release is too.
+    mouse: Option<MouseKeys>,
+    pad: Vec<u16>,
+}
+
+/// A notice of the desktop's own, with the title `title` over `body`.
+fn own_notice(title: &str, body: &str) -> Notice {
+    Notice {
+        from: "Desktop".to_owned(),
+        title: title.to_owned(),
+        body: body.to_owned(),
+        critical: false,
+        seconds: None,
+    }
+}
+
+/// The code of the pointer's button `button` (input(2)).
+fn button_code(button: Button) -> u16 {
+    match button {
+        Button::Left => BTN_LEFT,
+        Button::Middle => BTN_MIDDLE,
+        Button::Right => BTN_RIGHT,
+    }
+}
+
+/// What the pointer shows when windowd's own choice of a shape is
+/// `own`: that, or what the program under it asked `shell` for.
+fn shown(own: Option<Shape>, shell: &Shell) -> Shown<'_> {
+    match own {
+        Some(own) => Shown::Own(own),
+        None => Shown::Programs(&shell.pointer),
+    }
+}
+
+impl<L: Link> Desktop<L>
+where
+    PixmanRenderer: Bind<L::Pixels>,
+{
+    /// A desktop on the screens `holder` reaches, which is in front,
+    /// whose keyboard has the consoles' layout `layout`.
+    ///
+    /// # Errors
+    ///
+    /// What the layer's requests fail with, what the renderer does, and
+    /// [`Failed::Start`] when the protocols could not be set up.
+    pub fn new(holder: Holder<L>, layout: &str) -> Result<Desktop<L>, Failed> {
+        let start =
+            |what: &str, why: &dyn core::fmt::Display| Failed::Start(format!("{what}: {why}"));
+        let display = Display::new().map_err(|err| start("the Wayland display", &err))?;
+        let mut shell = Shell::new(&display.handle());
+        let typing = keys::typing(layout);
+        let (layout, variant) = keys::xkb_names(layout);
+        let named = XkbConfig { layout, variant, ..XkbConfig::default() };
+        // As built, until the person's settings are laid
+        // ([`Desktop::set`]).
+        let as_built = Settings::default();
+        let (delay, rate) = (as_built.repeat_delay_ms as i32, as_built.repeat_rate as i32);
+        // A layout the XKB data has not is the default's, which the
+        // data always has.
+        let added = shell.seat.add_keyboard(named, delay, rate);
+        let added = added.or_else(|_| shell.seat.add_keyboard(XkbConfig::default(), delay, rate));
+        added.map_err(|err| start("the keyboard's layout", &err))?;
+        let mut renderer = PixmanRenderer::new()?;
+        let mut screens = Screens::new(holder);
+        // As built, until the person's settings are laid
+        // ([`Desktop::set`]).
+        let screens_set = ScreensSet::default();
+        screens.arrange(&mut renderer, &mut shell, &display.handle(), &screens_set)?;
+        let mut desktop = Desktop {
+            display,
+            shell,
+            clients: Clients::default(),
+            renderer,
+            screens,
+            screens_set,
+            said: Vec::new(),
+            showed: false,
+            manager: Manager::default(),
+            under: Under::Nothing,
+            pictures: Pointers::default(),
+            own: Some(Shape::Default),
+            turn: 0,
+            pointer_picture: 0,
+            curve: Curve::default(),
+            super_alone: false,
+            kept: Vec::new(),
+            held: Vec::new(),
+            banners: Banners::default(),
+            on_banner: Vec::new(),
+            asked: None,
+            spoiled: 0,
+            reader_key: ReaderKey::default(),
+            began: Instant::now(),
+            typing,
+            marks: true,
+            mark: MarkParts::default(),
+            colors: Colors::default(),
+            magnifying: Magnifying::default(),
+            looked: Looked::default(),
+            chose: Vec::new(),
+            rescaled: false,
+            aids: KeyAids::default(),
+            keys_set: Keys::default(),
+            repeat_delay_ms: as_built.repeat_delay_ms,
+            mouse: None,
+            pad: Vec::new(),
+        };
+        desktop.centre();
+        Ok(desktop)
+    }
+
+    /// Has the desktop be as `settings`, the person's, say
+    /// (windowd.json(5)): from here on, and for the windows and the
+    /// programs that are there.
+    ///
+    /// # Errors
+    ///
+    /// What showing on the screens as they are set fails with.
+    pub fn set(&mut self, settings: &Settings) -> Result<(), Failed> {
+        self.curve.set_speed(settings.pointer_speed);
+        self.manager.double_click_ns = u64::from(settings.double_click_ms) * 1_000_000;
+        if let Some(keyboard) = self.shell.seat.get_keyboard() {
+            // The ranges a setting is held to fit both.
+            let (rate, delay) = (settings.repeat_rate as i32, settings.repeat_delay_ms as i32);
+            keyboard.change_repeat_info(rate, delay);
+        }
+        self.shell.title_bars = settings.title_bars.clone();
+        self.shell.settle_bars();
+        self.shell.windows.still = settings.look.still;
+        self.shell.changed.windows |= self.marks != settings.reader_mark;
+        self.marks = settings.reader_mark;
+        if self.colors != settings.colors {
+            self.colors = settings.colors;
+            self.color();
+        }
+        if self.magnifying != settings.magnifier {
+            self.magnifying = settings.magnifier;
+            self.magnify();
+        }
+        if (self.keys_set, self.repeat_delay_ms) != (settings.keys, settings.repeat_delay_ms) {
+            (self.keys_set, self.repeat_delay_ms) = (settings.keys, settings.repeat_delay_ms);
+            self.aid_keys(monotonic_ns());
+        }
+        if self.screens_set != settings.screens {
+            self.screens_set = settings.screens.clone();
+            self.arrange()?;
+        }
+        let dress = self.shell.windows.dress().clone();
+        self.shell.changed.windows |=
+            self.banners.set(&dress, settings.notifications, monotonic_ns());
+        self.settle();
+        Ok(())
+    }
+
+    /// Has the pointer show `pointers`' pictures from now on, if they
+    /// are not what it shows.
+    pub fn point_with(&mut self, pointers: Pointers) {
+        if pointers == self.pictures {
+            return;
+        }
+        self.pictures = pointers;
+        self.pointer_picture += 1;
+        self.screens.stale();
+    }
+
+    /// What the pointer shows: a shape of windowd's choice, or what
+    /// the program under it asked for.
+    fn shown(&self) -> Shown<'_> {
+        shown(self.own, &self.shell)
+    }
+
+    /// When a pointer that turns is due its next picture, at `now_ns`
+    /// on the monotonic clock: now, if the one it shows is behind.
+    fn turn_due(&self, now_ns: u64) -> Option<u64> {
+        let shape = self.shown().shape().filter(|_| self.screens.front())?;
+        if self.pictures.turn(shape, now_ns) != self.turn {
+            return Some(now_ns);
+        }
+        self.pictures.turns_at(shape, now_ns)
+    }
+
+    /// What the desktop's own things are drawn with.
+    pub fn dress(&self) -> &Dress {
+        self.shell.windows.dress()
+    }
+
+    /// Has the desktop's own things drawn with `dress` from now on, if
+    /// it is not what they are drawn with.
+    pub fn dress_in(&mut self, dress: Dress) {
+        if dress == *self.dress() {
+            return;
+        }
+        self.banners.dress_in(&dress);
+        self.shell.windows.dress_in(dress);
+        // The programs that draw in a title bar hear its new tone.
+        self.shell.settle_bars();
+        // A tip is drawn once, as the look was.
+        self.manager.hush(&mut self.shell);
+        self.shell.changed.windows = true;
+    }
+
+    /// Keeps where the windows their programs name are in `file`, and
+    /// shows those that were there before where the file has them
+    /// ([`crate::places`]). `again_at` is the time on the monotonic
+    /// clock, for a window server that is started again in its desktop:
+    /// the screens' desktops are then as the file has them, and the
+    /// windows that were open are put back on theirs when they show
+    /// again (ADR 0848). It is asked before any window shows.
+    pub fn keep_places(&mut self, file: PathBuf, again_at: Option<u64>) {
+        let (places, wrong) = Places::read(file, again_at);
+        self.shell.windows.set_desks(places.desks().clone());
+        self.shell.places = places;
+        self.said.extend(wrong.map(|wrong| format!("the windows' places: {wrong}")));
+    }
+
+    /// Writes where the windows are to the file they are kept in, if
+    /// they changed since it was written.
+    pub fn write_places(&mut self) {
+        if let Err(why) = self.shell.places.write() {
+            self.said.push(format!("the windows' places are not kept: {why}"));
+        }
+    }
+
+    /// What of the settings could not be followed, and what else the
+    /// person is to read, since this was last asked: a line for each
+    /// thing.
+    pub fn said(&mut self) -> Vec<String> {
+        core::mem::take(&mut self.said)
+    }
+
+    /// Whether a frame of this desktop's has shown on a screen: the
+    /// display layer said so of one.
+    pub fn showed(&self) -> bool {
+        self.showed
+    }
+
+    /// Shows on the screens there are now, as the person has set them.
+    fn arrange(&mut self) -> Result<(), Failed> {
+        let display = self.display.handle();
+        let (renderer, shell) = (&mut self.renderer, &mut self.shell);
+        let said = self.screens.arrange(renderer, shell, &display, &self.screens_set)?;
+        self.said.extend(said);
+        self.put_pointer();
+        let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
+        self.banners.on(&dress, screen);
+        Ok(())
+    }
+
+    /// The area and the zoom of the screen the pointer is on.
+    fn pointer_screen(&self) -> On {
+        self.shell.windows.on_at(self.shell.pointer_at())
+    }
+
+    /// What is under the place `at` of the desktop: nothing where a
+    /// banner is, which is over the windows and is none itself.
+    fn under_at(&self, at: Point<f64, Logical>) -> Under {
+        if self.banners.holds(at) { Under::Nothing } else { self.shell.windows.under(at) }
+    }
+
+    /// The notification `notice` came at `now_ns`: it shows as a
+    /// banner, or waits its turn (ADR 0845).
+    pub fn notified(&mut self, now_ns: u64, notice: Notice) {
+        let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
+        if self.banners.notified(&dress, notice, now_ns, screen) {
+            self.shell.changed.windows = true;
+            self.settle();
+        }
+    }
+
+    /// consoled said at `now_ns` what is asked for at the console's
+    /// prompt, or that nothing is any more: the notice of it shows for
+    /// as long as something is (ADR 0846).
+    pub fn asks(&mut self, now_ns: u64, asked: Option<Asked>) {
+        let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
+        if self.banners.asks(&dress, asked, now_ns, screen) {
+            self.shell.changed.windows = true;
+            self.settle();
+        }
+    }
+
+    /// Has every screen show its colors as the filter is set now.
+    fn color(&mut self) {
+        let Colors { filter, strength, on } = self.colors;
+        let filter = if on { Filter::of(filter, strength) } else { None };
+        self.screens.filter(filter);
+    }
+
+    /// Turns the chosen color filter on, or off if it is on, at
+    /// `now_ns`. With none chosen a notice says so, which a screen
+    /// reader reads as it does any.
+    fn turn_colors(&mut self, now_ns: u64) {
+        if self.colors.filter == filter::Kind::None {
+            let body = "Choose one with colors.filter in windowd.json.";
+            return self.notified(now_ns, own_notice("No color filter is chosen", body));
+        }
+        self.colors.on = !self.colors.on;
+        self.color();
+        let said = if self.colors.on { self.colors.filter.said() } else { "Color filter off" };
+        self.shell.reader.did(said);
+        self.keep("colors", "on", self.colors.on);
+    }
+
+    /// Notes that a key of the desktop's made the setting `key` of
+    /// `group` be `value`, for the person's file.
+    fn keep(&mut self, group: &'static str, key: &'static str, value: impl Into<Value>) {
+        self.chose.push(Choice::of(group, key, value));
+    }
+
+    /// Has the screens magnify as the magnifier is set now, and the
+    /// programs say where their focus and text cursor are while the
+    /// whole screen's view follows those.
+    fn magnify(&mut self) {
+        let set = self.magnifying;
+        // At 100 percent the screen shows as it is.
+        let shows = set.on && set.percent > PERCENT_LEAST;
+        let magnifier = shows.then(|| Magnifier {
+            percent: set.percent,
+            lens: set.lens.then(|| (f64::from(set.lens_size.0), f64::from(set.lens_size.1))),
+            pointer: set.follow.pointer.then_some(set.pointer),
+            smooth: set.smooth,
+        });
+        self.screens.magnify(magnifier, self.shell.pointer_at());
+        let spots = shows && !set.lens && (set.follow.focus || set.follow.caret);
+        let Shell { reader, windows, .. } = &mut self.shell;
+        reader.want_spots(windows, spots);
+    }
+
+    /// Turns the magnifier on, or has it enlarge by a step more if it
+    /// is on, or less for `out`; one that is off stays off for `out`.
+    fn enlarge(&mut self, out: bool) {
+        let set = &mut self.magnifying;
+        if set.on {
+            set.percent = magnify::stepped(set.percent, set.step, !out);
+        } else if out {
+            return;
+        } else {
+            set.on = true;
+            if set.percent <= PERCENT_LEAST {
+                set.percent = magnify::stepped(PERCENT_LEAST, set.step, true);
+            }
+            self.keep("magnifier", "on", true);
+        }
+        let percent = self.magnifying.percent;
+        self.magnify();
+        self.shell.reader.did(&format!("Magnifier {percent} percent"));
+        self.keep("magnifier", "percent", percent);
+    }
+
+    /// Turns the magnifier off, if it is on.
+    fn magnifier_off(&mut self) {
+        if !self.magnifying.on {
+            return;
+        }
+        self.magnifying.on = false;
+        self.magnify();
+        self.shell.reader.did("Magnifier off");
+        self.keep("magnifier", "on", false);
+    }
+
+    /// Makes the magnifier a lens, or the whole screen if it is a
+    /// lens, while it is on.
+    fn turn_lens(&mut self) {
+        if !self.magnifying.on {
+            return;
+        }
+        let lens = !self.magnifying.lens;
+        self.magnifying.lens = lens;
+        self.magnify();
+        self.shell.reader.did(if lens { "Magnifier lens" } else { "Magnifier whole screen" });
+        self.keep("magnifier", "shape", if lens { "lens" } else { "screen" });
+    }
+
+    /// Does what a key of the desktop's aids asked at `now_ns`.
+    fn aid(&mut self, now_ns: u64, aid: Aid) {
+        match aid {
+            Aid::Colors => self.turn_colors(now_ns),
+            Aid::Magnify { out } => self.enlarge(out),
+            Aid::MagnifyOff => self.magnifier_off(),
+            Aid::Lens => self.turn_lens(),
+            Aid::Scale { down } => self.rescale(down),
+            Aid::MouseKeys => self.turn_mouse_keys(now_ns),
+            // The screen reader's own key for them, without its key
+            // held: a reader that listens says them.
+            Aid::Notices { close: false } => self.shell.reader.key(KEY_N, false),
+            Aid::Notices { close: true } => self.close_notices(now_ns),
+        }
+    }
+
+    /// Takes away the notifications that show, at `now_ns`, as a
+    /// press on each does: the way to be rid of one from the keyboard.
+    /// How many went is said.
+    fn close_notices(&mut self, now_ns: u64) {
+        let dress = self.shell.windows.dress().clone();
+        let went = self.banners.dismiss(&dress, now_ns);
+        self.shell.changed.windows |= went > 0;
+        let said = match went {
+            0 => "No notifications".to_owned(),
+            1 => "1 notification closed".to_owned(),
+            went => format!("{went} notifications closed"),
+        };
+        self.shell.reader.did(&said);
+    }
+
+    /// Has sticky keys, slow keys and mouse keys be as they are set
+    /// now, at `now_ns`: what sticky keys held down goes up when they
+    /// go off, and so does the button mouse keys held.
+    fn aid_keys(&mut self, now_ns: u64) {
+        let keys = self.keys_set;
+        for (code, pressed) in self.aids.set_sticky(keys.sticky()) {
+            self.told(now_ns, code, pressed);
+        }
+        self.aids.set_slow(keys.slow());
+        let pace = Pace {
+            speed: keys.mouse_speed,
+            ramp_ms: keys.mouse_ramp_ms,
+            delay_ms: self.repeat_delay_ms,
+        };
+        match (&mut self.mouse, keys.mouse) {
+            (Some(mouse), true) => mouse.set_pace(pace),
+            (None, true) => self.mouse = Some(MouseKeys::new(pace)),
+            (Some(mouse), false) => {
+                let held = mouse.end();
+                self.mouse = None;
+                if let Some(button) = held {
+                    self.button(now_ns, button_code(button), false);
+                }
+            }
+            (None, false) => {}
+        }
+    }
+
+    /// Turns mouse keys on, or off if they are on, at `now_ns`
+    /// (ADR 0893): a notice says which, and the person's file keeps
+    /// it.
+    fn turn_mouse_keys(&mut self, now_ns: u64) {
+        let on = !self.keys_set.mouse;
+        self.keys_set.mouse = on;
+        self.aid_keys(now_ns);
+        self.keep("keyboard", "mouse_keys", on);
+        let notice = if on {
+            let body = "The number pad moves the pointer. Alt+Left Shift+Num Lock turns this off.";
+            own_notice("Mouse keys on", body)
+        } else {
+            own_notice("Mouse keys off", "The number pad types again.")
+        };
+        self.notified(now_ns, notice);
+    }
+
+    /// Makes everything on the screen the pointer is on a quarter of a
+    /// pixel to a point larger, up to three, or smaller for `down`,
+    /// down to one (ADR 0888): the screen's `scale`, which programs are
+    /// told as any change of it, and which is kept in the person's
+    /// file. What the scale is now is said, at its ends too.
+    fn rescale(&mut self, down: bool) {
+        let Some((name, monitor, zoom)) = self.screens.named_at(self.shell.pointer_at()) else {
+            return;
+        };
+        let now = if down {
+            Zoom::nearest(zoom.number() - SCALE_STEP)
+        } else {
+            Zoom::nearest((zoom.number() + SCALE_STEP).min(SCALE_MOST.max(zoom.number())))
+        };
+        let percent = (now.number() * 100.0).round() as u32;
+        self.shell.reader.did(&format!("Scale {percent} percent"));
+        if now == zoom {
+            return;
+        }
+        // The entry of the monitor, which goes with it to any socket,
+        // unless the one of the screen's name says the scale now: that
+        // one is read over the monitor's.
+        let by_name = self.screens_set.screens.get(name).is_some_and(|set| set.zoom.is_some());
+        let entry = if by_name || monitor.is_empty() { name } else { monitor }.to_owned();
+        self.screens_set.screens.entry(entry.clone()).or_default().zoom = Some(now);
+        // A frame is due, before which the screens are arranged.
+        self.rescaled = true;
+        self.screens.stale();
+        self.chose
+            .push(Choice { entry: Some(entry), ..Choice::of("screens", "scale", now.number()) });
+    }
+
+    /// Brings into the magnifier's view what the person works with by
+    /// the keys, where it is somewhere else than when the desktop last
+    /// settled: the thing with the keyboard, of windowd's `own` or as
+    /// the window's program says, the text cursor, and what the screen
+    /// reader reads, each if the person has the view follow it.
+    fn show_spots(&mut self, own: &Own) {
+        let active = self.shell.active().cloned();
+        let said = |spot: Spot| -> Option<Thing> {
+            let window = active.as_ref()?;
+            let area = Accessible::of(window).spot(spot)?;
+            Some((Some(window.clone()), area))
+        };
+        let now = Looked {
+            focus: own.focused_at().map(|area| (None, area)).or_else(|| said(Spot::Focus)),
+            caret: said(Spot::Caret).filter(|_| !own.has_keys()),
+            reader: self.shell.reader.mark(&self.shell.windows).map(|area| (None, area)),
+        };
+        let before = core::mem::replace(&mut self.looked, now.clone());
+        let follow = self.magnifying.follow;
+        let things = [
+            (follow.focus, now.focus, before.focus),
+            (follow.caret, now.caret, before.caret),
+            (follow.reader, now.reader, before.reader),
+        ];
+        for (follows, now, before) in things {
+            let Some((window, area)) = now.filter(|now| follows && Some(now) != before.as_ref())
+            else {
+                continue;
+            };
+            let at = match window {
+                None => Some(area.loc),
+                Some(window) => {
+                    let framed = self.shell.windows.framed(&window);
+                    let shows = framed.filter(|framed| !framed.minimized());
+                    shows.map(|framed| framed.geometry_at() + area.loc)
+                }
+            };
+            if let Some(at) = at {
+                self.screens.look_at(Rectangle::new(at, area.size));
+            }
+        }
+    }
+
+    /// What the keys of the desktop's changed of the settings since
+    /// this was last asked, for the person's file.
+    pub fn chose(&mut self) -> Vec<Choice> {
+        core::mem::take(&mut self.chose)
+    }
+
+    /// The applications the person chose, from a window's menu, to
+    /// give the full title bar or to let share it, each with whether
+    /// it may share, since this was last asked.
+    pub fn chosen(&mut self) -> Vec<(String, bool)> {
+        core::mem::take(&mut self.shell.chosen)
+    }
+
+    /// The holder of the screens.
+    pub fn holder(&self) -> &Holder<L> {
+        self.screens.holder()
+    }
+
+    /// Whether the desktop is in front.
+    pub fn front(&self) -> bool {
+        self.screens.front()
+    }
+
+    /// Where the pointer is on the desktop.
+    #[cfg(test)]
+    pub fn pointer_at(&self) -> (f64, f64) {
+        self.shell.pointer_at().into()
+    }
+
+    /// Puts the pointer in the middle of the first screen.
+    fn centre(&mut self) {
+        let Some(first) = self.screens.first() else { return };
+        let middle = first.loc + first.size.downscale(2).to_point();
+        if let Some(pointer) = self.shell.seat.get_pointer() {
+            pointer.set_location(middle.to_f64());
+        }
+        self.screens.point(middle.to_f64());
+    }
+
+    /// Takes the program `who` in, which connected as `stream`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Clients::take_in`].
+    pub fn take_in(&mut self, stream: UnixStream, who: Who) -> io::Result<()> {
+        self.clients.take_in(&self.display, stream, who)
+    }
+
+    /// Takes in the desktop's screen reader, which windowd started as
+    /// `who` with the other end of `stream`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Clients::take_in`].
+    pub fn take_in_reader(&mut self, stream: UnixStream, who: Who) -> io::Result<()> {
+        self.clients.take_in_reader(&self.display, stream, who)
+    }
+
+    /// What the screen reader asked to have said, and the text screen
+    /// it last sent whole for a braille display, since this was last
+    /// asked.
+    pub fn read_out(&mut self) -> (Vec<Speech>, Option<Screen>) {
+        self.shell.reader.take()
+    }
+
+    /// What to wait on for each program, in an order that holds until
+    /// the desktop is next told anything.
+    pub fn waited_on(&self) -> impl Iterator<Item = BorrowedFd<'_>> {
+        self.clients.waited_on()
+    }
+
+    /// The programs wrote whose places in [`Desktop::waited_on`]
+    /// `wrote` names.
+    pub fn programs_wrote(&mut self, wrote: impl IntoIterator<Item = usize>) {
+        self.clients.hear(&mut self.display, &mut self.shell, wrote);
+        self.settle();
+    }
+
+    /// Does what follows from whatever the desktop was told: sends the
+    /// programs what is theirs, lets go of those that are gone, does
+    /// what they asked of the window manager, and notes which screens
+    /// are due a frame.
+    fn settle(&mut self) {
+        // A program that reads nothing or is gone fails here, and is
+        // found gone just below.
+        let _ = self.display.flush_clients();
+        self.clients.let_go(&mut self.display, &mut self.shell);
+        self.shell.refresh();
+        if let Some(pointer) = self.shell.seat.get_pointer() {
+            for asked in core::mem::take(&mut self.shell.asked) {
+                self.manager.asked(&mut self.shell, asked, pointer.current_location());
+            }
+        }
+        self.manager.check(&mut self.shell);
+        let (listens, views) = (self.shell.reader.listens(), self.screens.views());
+        if listens || views {
+            let own = Own::of(self.manager.showing(), &self.banners, &self.shell.windows);
+            if listens {
+                // The screen reader hears what the desktop is like now.
+                reader::settle(&mut self.shell, self.screens.front(), &own);
+            }
+            if views {
+                self.show_spots(&own);
+            }
+        }
+        if !listens {
+            self.reader_key = ReaderKey::default();
+        }
+        let changed = core::mem::take(&mut self.shell.changed);
+        if changed.windows {
+            self.find_under();
+            let placed = self.shell.windows.placed();
+            self.shell.places.note(placed, self.shell.windows.desks());
+        }
+        let stale = self.look() | changed.windows | changed.pointer;
+        if changed.pointer {
+            self.pointer_picture += 1;
+        }
+        if stale {
+            self.screens.stale();
+        }
+        self.constrain();
+        // What the steps above sent, as the first flush.
+        let _ = self.display.flush_clients();
+    }
+
+    /// Settles which surface holds the pointer now, locked or confined
+    /// ([`crate::constraints`]): the one under it whose program asked,
+    /// if its window is the one the person works in and the window
+    /// manager has no hold of the pointer. A lock that ended leaves the
+    /// pointer where its program said it would have it, if that is on
+    /// the surface still.
+    fn constrain(&mut self) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        let now = match &self.under {
+            Under::Surface { window, surface, at }
+                if !self.manager.takes_pointer()
+                    && self.shell.active() == Some(window)
+                    && pointer.current_focus().as_ref() == Some(surface) =>
+            {
+                let within = pointer.current_location() - *at;
+                let kind = constraints::takes(surface, &pointer, within);
+                kind.map(|kind| Held { surface: surface.clone(), at: *at, kind })
+            }
+            _ => None,
+        };
+        let Some(before) = core::mem::replace(&mut self.shell.held, now) else { return };
+        let held = self.shell.held.as_ref();
+        if held.is_some_and(|held| held.same(&before)) {
+            return;
+        }
+        // The pointer is over the surface still, and its window is not
+        // the person's any more, or the window manager has the pointer.
+        if held.is_none_or(|held| held.surface != before.surface) {
+            constraints::ends(&before.surface, &pointer);
+        }
+        let Kind::Locked { hint: Some(hint) } = before.kind else { return };
+        let to = before.at + hint;
+        let on_it = matches!(
+            self.shell.windows.under(to),
+            Under::Surface { surface, .. } if surface == before.surface
+        );
+        if on_it && !self.manager.takes_pointer() {
+            self.point(monotonic_ns(), to);
+        }
+    }
+
+    /// Has the frames and the pointer show what they should now: the
+    /// button under the pointer, the one held down, and the pointer's
+    /// picture over a frame. Returns whether any changed.
+    fn look(&mut self) -> bool {
+        // While a program has the pointer for a button that is down,
+        // the frames it passes over stay as they are.
+        let programs = !self.held.is_empty() && !self.manager.takes_pointer();
+        let nothing = Under::Nothing;
+        let under = if programs { &nothing } else { &self.under };
+        let (hot, pressed) = self.manager.buttons(under);
+        let active = self.shell.active().cloned();
+        // On a screen the magnifier shows larger, what is windowd's
+        // own is drawn for the pixels that show.
+        if self.shell.windows.draw_for(self.screens.enlarged()) {
+            // The banners stay on their screen, which may be that one.
+            let dress = self.shell.windows.dress().clone();
+            let screen = self.shell.windows.on_at(self.banners.screen_at().to_f64());
+            self.banners.on(&dress, screen);
+        }
+        let mut changed = self.shell.windows.redraw(active.as_ref(), hot, pressed);
+        let own = if programs { None } else { self.manager.picture(&self.under) };
+        if own != self.own {
+            self.own = own;
+            self.pointer_picture += 1;
+            changed = true;
+        }
+        changed
+    }
+
+    /// The surface the pointer is over as the programs are told, and
+    /// where its corner is: none while the window manager has the
+    /// pointer, or over a frame.
+    fn focus(&self) -> Option<(WlSurface, Point<f64, Logical>)> {
+        match &self.under {
+            Under::Surface { surface, at, .. } if !self.manager.takes_pointer() => {
+                Some((surface.clone(), *at))
+            }
+            _ => None,
+        }
+    }
+
+    /// Finds what is under the pointer now, and tells the program whose
+    /// surface it is, if it was not before: windows came, went or
+    /// changed under a pointer that did not move.
+    fn find_under(&mut self) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        let at = pointer.current_location();
+        self.under = self.under_at(at);
+        self.manager.stays(&mut self.shell, &self.under);
+        let focus = self.focus();
+        if focus.as_ref().map(|(surface, _)| surface) == pointer.current_focus().as_ref() {
+            return;
+        }
+        let (serial, now) = (SERIAL_COUNTER.next_serial(), monotonic_ns());
+        let moved = MotionEvent { location: at, serial, time: ms(now) };
+        let comes = focus.as_ref().map(|(surface, _)| surface);
+        self.shell.stamps.pointer([comes, None], now);
+        pointer.motion(&mut self.shell, focus, &moved);
+        pointer.frame(&mut self.shell);
+    }
+
+    /// The display layer said `event`.
+    ///
+    /// # Errors
+    ///
+    /// What showing on screens that came fails with.
+    pub fn layer_said(&mut self, event: &DisplayEvent) -> Result<(), Failed> {
+        match self.screens.told(event) {
+            Told::Nothing => {}
+            Told::Shown(screen, time_ns) => {
+                self.showed = true;
+                self.shell.frame_shown(&screen, Duration::from_nanos(time_ns));
+            }
+            Told::Front => self.put_pointer(),
+            Told::Rearrange => self.arrange()?,
+        }
+        self.settle();
+        Ok(())
+    }
+
+    /// Puts the pointer where it is, on screens that are new or the
+    /// desktop's again, or at the nearest place that is on one.
+    fn put_pointer(&mut self) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        let at = self.screens.within(pointer.current_location());
+        pointer.set_location(at);
+        self.screens.point(at);
+        self.shell.changed.windows = true;
+    }
+
+    /// The time `time_ns` of the monotonic clock, as the time the
+    /// rules that count in [`Instant`]s go by.
+    fn at(&self, time_ns: u64) -> Instant {
+        self.began.checked_add(Duration::from_nanos(time_ns)).unwrap_or(self.began)
+    }
+
+    /// A key of a keyboard, of Linux code `code`, went down or up at
+    /// `time_ns`. With slow keys it is a key for nothing until it has
+    /// been held for their delay (ADR 0889).
+    pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        for (code, pressed) in self.aids.waits((code, pressed), self.at(time_ns)) {
+            self.counted(time_ns, code, pressed);
+        }
+    }
+
+    /// A key that counts went down or up at `time_ns`. While a screen
+    /// reader listens, the reader key and
+    /// the keys pressed with it held are the reader's, which no program
+    /// and no chord of windowd's sees (ADR 0884).
+    fn counted(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        if !self.shell.reader.listens() {
+            return self.struck(time_ns, code, pressed);
+        }
+        let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        let at = self.at(time_ns);
+        let made = self.reader_key.key(code, if pressed { PRESSED } else { RELEASED }, at);
+        // A key that went down as a program's goes up as one, whatever
+        // was pressed since.
+        let down = keyboard.pressed_keys().contains(&(u32::from(code) + 8).into());
+        match made {
+            _ if !pressed && (down || self.pad.contains(&code)) => {
+                self.struck(time_ns, code, false);
+            }
+            Pressed::Passed => self.struck(time_ns, code, pressed),
+            // Pressed twice, the reader key is itself: for a program
+            // it goes down and up at once, since the key's own release
+            // is the reader's.
+            Pressed::Itself => {
+                self.struck(time_ns, code, true);
+                self.struck(time_ns, code, false);
+            }
+            // A key that changes what other keys mean is the
+            // keyboard's still, so that Shift held with a command is
+            // known to be: no command is such a key alone.
+            Pressed::Command(code) if keys::modifier(code) => self.struck(time_ns, code, true),
+            Pressed::Command(code) => {
+                self.shell.reader.key(code, keyboard.modifier_state().shift);
+                self.settle();
+            }
+            Pressed::Taken => {}
+        }
+    }
+
+    /// A key that is not the screen reader's went down or up at
+    /// `time_ns`. Sticky keys make of it what the keyboard is told,
+    /// which is the programs' and that of windowd's own chords: a
+    /// modifier they hold stays down (ADR 0889). What they did is
+    /// said, and that they went on or off is a notice and is kept in
+    /// the person's file.
+    fn struck(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        let (keys, did) = self.aids.key((code, pressed));
+        for (code, pressed) in keys {
+            self.told(time_ns, code, pressed);
+        }
+        match did {
+            Did::Nothing => {}
+            Did::Latched { says, .. } => {
+                self.shell.reader.did(says);
+                self.settle();
+            }
+            Did::Turned(on) => {
+                self.keys_set.sticky = Some(on);
+                self.keep("keyboard", "sticky_keys", on);
+                let notice = if on {
+                    let body = "Shift, Ctrl, Alt and Super hold for the next key. \
+                                Shift five times turns this off.";
+                    own_notice("Sticky keys on", body)
+                } else {
+                    own_notice("Sticky keys off", "Shift five times turns them on.")
+                };
+                self.notified(time_ns, notice);
+            }
+        }
+    }
+
+    /// The keyboard is told that a key went down or up at `time_ns`,
+    /// unless the key is of the number pad and mouse keys have it.
+    fn told(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        if !self.pad_key(time_ns, code, pressed) {
+            self.keyed(time_ns, code, pressed);
+        }
+    }
+
+    /// Whether the key is mouse keys' (ADR 0893), which then do what
+    /// it is for: a key of the number pad that goes down while they
+    /// are on and neither Ctrl, Alt nor Super is held, and the same
+    /// key when it goes up. Shift is theirs, for a pointer that stays
+    /// slow.
+    fn pad_key(&mut self, time_ns: u64, code: u16, pressed: bool) -> bool {
+        let does = if pressed {
+            let held = self.shell.seat.get_keyboard().map(|keyboard| keyboard.modifier_state());
+            if held.is_none_or(|held| held.ctrl || held.alt || held.logo) {
+                return false;
+            }
+            let Some(does) = self.mouse.as_mut().and_then(|mouse| mouse.key(code, true, time_ns))
+            else {
+                return false;
+            };
+            if !self.pad.contains(&code) {
+                self.pad.push(code);
+            }
+            does
+        } else {
+            let Some(at) = self.pad.iter().position(|taken| *taken == code) else { return false };
+            self.pad.swap_remove(at);
+            // Mouse keys that went off since have nothing held.
+            let mouse = self.mouse.as_mut();
+            mouse.and_then(|mouse| mouse.key(code, false, time_ns)).unwrap_or_default()
+        };
+        // A key between Super's press and its release: no list.
+        self.super_alone = false;
+        for does in does {
+            match does {
+                Does::Move(x, y) => self.carry(time_ns, (x, y).into(), (x, y)),
+                Does::Down(button) => self.button(time_ns, button_code(button), true),
+                Does::Up(button) => self.button(time_ns, button_code(button), false),
+                Does::Say(said) => self.shell.reader.did(said),
+            }
+        }
+        self.settle();
+        true
+    }
+
+    /// A braille display typed `typed` at `time_ns` (consoled(8)): it
+    /// is typed as from a keyboard, after windowd's own chords, with
+    /// the modifiers it names held. A character is typed by the key of
+    /// the keyboard's layout that has it, and one that no key has is
+    /// not typed (docs/deferred.md).
+    pub fn typed(&mut self, time_ns: u64, typed: BrailleKey) {
+        let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        let caps = keyboard.modifier_state().caps_lock;
+        let key = match typed.key {
+            Named::Character(c) => keys::key_typing(&self.typing, c, caps),
+            named => named.code().map(|code| (code, false, false)),
+        };
+        let Some((code, shift, altgr)) = key else { return };
+        let held = [
+            (typed.shift || shift, KEY_LEFTSHIFT),
+            (typed.ctrl, KEY_LEFTCTRL),
+            (typed.alt, KEY_LEFTALT),
+            (altgr, KEY_RIGHTALT),
+        ];
+        let held = held.into_iter().filter(|(held, _)| *held).map(|(_, code)| code);
+        let down: Vec<u16> = held.chain([code]).collect();
+        for &code in &down {
+            self.struck(time_ns, code, true);
+        }
+        for &code in down.iter().rev() {
+            self.struck(time_ns, code, false);
+        }
+    }
+
+    /// The keyboard's key went down or up at `time_ns`: a chord of
+    /// windowd's, a key of the window manager's, or the key of the
+    /// program that has the keyboard.
+    fn keyed(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        if pressed {
+            self.manager.hush(&mut self.shell);
+        }
+        let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+        let (kept, takes) = (&mut self.kept, self.manager.takes_keys());
+        let offers = self.manager.offers();
+        let serial = SERIAL_COUNTER.next_serial();
+        // XKB's codes are Linux's and 8.
+        let xkb = (u32::from(code) + 8).into();
+        let down = keyboard.pressed_keys();
+        let secure = keys::secure(code, |key| down.contains(&(u32::from(key) + 8).into()));
+        let left_shift = down.contains(&(u32::from(KEY_LEFTSHIFT) + 8).into());
+        let (what, modifiers_changed) =
+            keyboard.input_intercept(&mut self.shell, xkb, state, |_, held, _| {
+                if !pressed {
+                    let was_kept = kept.iter().position(|other| *other == code);
+                    return match was_kept.map(|at| kept.swap_remove(at)) {
+                        Some(_) => FilterResult::Intercept(None),
+                        None => FilterResult::Forward,
+                    };
+                }
+                let what = if secure {
+                    Kept::Secure
+                } else if let Some(chord) = keys::chord(held, code) {
+                    Kept::Chord(chord)
+                } else if let Some(aid) = keys::aid(held, code) {
+                    Kept::Aid(aid)
+                } else if keys::turns_mouse_keys(held, code, left_shift) {
+                    Kept::Aid(Aid::MouseKeys)
+                } else if keys::modifier(code) {
+                    return FilterResult::Forward;
+                } else if takes && !(offers && keys::ask(held, code).is_some()) {
+                    Kept::Key { ctrl: held.ctrl, shift: held.shift }
+                } else if let Some(ask) = keys::ask(held, code) {
+                    Kept::Ask(ask)
+                } else {
+                    return FilterResult::Forward;
+                };
+                kept.push(code);
+                FilterResult::Intercept(Some(what))
+            });
+        let what = match what {
+            FilterResult::Intercept(what) => what,
+            // The key is the program's that has the keyboard.
+            FilterResult::Forward => {
+                // Of which a screen reader hears no more than what the
+                // key may have done.
+                if pressed && let Some(went) = reading::Typed::of(code) {
+                    self.shell.reader.typed(match went {
+                        reading::Typed::Stop => reader::Went::Stop,
+                        reading::Typed::Character => reader::Went::Character,
+                        reading::Typed::Line => reader::Went::Line,
+                        reading::Typed::Other => reader::Went::Other,
+                    });
+                }
+                self.shell.stamps.keys(keyboard.current_focus().as_ref(), time_ns);
+                let (shell, time) = (&mut self.shell, ms(time_ns));
+                keyboard.input_forward(shell, xkb, state, serial, time, modifiers_changed);
+                None
+            }
+        };
+        let at = self.shell.seat.get_pointer().map(|pointer| pointer.current_location());
+        let at = at.unwrap_or_default();
+        // Super pressed and let go with nothing between shows the list.
+        let tapped = !pressed && keys::is_super(code) && self.super_alone;
+        self.super_alone = pressed && keys::is_super(code) && keyboard.pressed_keys().len() == 1;
+        match what {
+            Some(Kept::Chord(chord)) => self.asked = self.asked.or(Some(chord)),
+            Some(Kept::Ask(ask)) => self.ask(ask, at),
+            Some(Kept::Aid(aid)) => self.aid(time_ns, aid),
+            Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
+            None if tapped => self.ask(Ask::List, at),
+            Some(Kept::Secure) | None => {}
+        }
+        if !keyboard.modifier_state().alt {
+            self.manager.alt_let_go(&mut self.shell);
+        }
+        self.settle();
+    }
+
+    /// A key of the window manager's asked `ask`, with the pointer at
+    /// `at`. A popup that had the keys is done.
+    fn ask(&mut self, ask: Ask, at: Point<f64, Logical>) {
+        self.shell.end_popups(None);
+        self.manager.ask(&mut self.shell, ask, at);
+    }
+
+    /// Whether a button's press at `at`, or its release, is a
+    /// banner's, and so neither the window manager's nor a program's:
+    /// a press on a banner, which dismisses a notification, and the
+    /// release that follows it. A press while another button is held
+    /// belongs with that one.
+    fn banner_takes(
+        &mut self,
+        time_ns: u64,
+        at: Point<f64, Logical>,
+        code: u16,
+        pressed: bool,
+    ) -> bool {
+        if !pressed {
+            let was = self.on_banner.iter().position(|other| *other == code);
+            return was.map(|was| self.on_banner.swap_remove(was)).is_some();
+        }
+        let dress = self.shell.windows.dress().clone();
+        if !self.held.is_empty() || !self.banners.pressed(&dress, at, time_ns) {
+            return false;
+        }
+        self.on_banner.push(code);
+        self.shell.changed.windows = true;
+        self.settle();
+        true
+    }
+
+    /// A pointer's button, of Linux code `code`, went down or up. A
+    /// press on a window gives the window the keyboard and brings it
+    /// to the front; one on a frame is the window manager's, and one
+    /// on a banner the banner's.
+    pub fn button(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        let at = pointer.current_location();
+        self.super_alone = false;
+        if self.banner_takes(time_ns, at, code, pressed) {
+            return;
+        }
+        let under = self.under_at(at);
+        if pressed {
+            self.manager.press(&mut self.shell, &under, at, code, time_ns);
+        } else {
+            self.manager.release(&mut self.shell, &under, at, code);
+        }
+        self.held.retain(|held| *held != code);
+        if pressed {
+            self.held.push(code);
+        }
+        // The program under the pointer hears of the button; over a
+        // frame, and while the window manager has the pointer, none is.
+        let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
+        let serial = SERIAL_COUNTER.next_serial();
+        let event = ButtonEvent { serial, time: ms(time_ns), button: u32::from(code), state };
+        self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
+        pointer.button(&mut self.shell, &event);
+        pointer.frame(&mut self.shell);
+        self.shell.changed.windows = true;
+        self.settle();
+    }
+
+    /// A mouse moved (`dx`, `dy`) counts right and down.
+    pub fn moved(&mut self, time_ns: u64, dx: i32, dy: i32) {
+        let by: Point<f64, Logical> = self.curve.moved(time_ns, dx, dy).into();
+        self.carry(time_ns, by, (f64::from(dx), f64::from(dy)));
+    }
+
+    /// The pointer is to go `by` further at `time_ns`, as for a mouse
+    /// that counted `counts`: a mouse's motion after the speed's
+    /// curve, and what mouse keys move it by (ADR 0893).
+    fn carry(&mut self, time_ns: u64, by: Point<f64, Logical>, counts: (f64, f64)) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        // The program with the pointer hears the motion as the mouse
+        // made it too, if it asked: how far the pointer goes for it,
+        // held or not, and the mouse's own counts.
+        let own =
+            RelativeMotionEvent { delta: by, delta_unaccel: counts.into(), utime: time_ns / 1000 };
+        let focus = self.focus();
+        pointer.relative_motion(&mut self.shell, focus, &own);
+        if matches!(self.shell.held, Some(Held { kind: Kind::Locked { .. }, .. })) {
+            // The pointer stays, and that motion is all the program
+            // hears.
+            pointer.frame(&mut self.shell);
+            self.settle();
+            return;
+        }
+        self.steer(time_ns, pointer.current_location() + by);
+    }
+
+    /// A device points at a place of the first screen: `x` of the way
+    /// from its left edge to its right, `y` of the way down, each from
+    /// 0 to 1. An axis that is `None` stays where the pointer is.
+    pub fn pointed(&mut self, time_ns: u64, x: Option<f64>, y: Option<f64>) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        let Some(first) = self.screens.first().map(Rectangle::to_f64) else {
+            return;
+        };
+        let mut at = pointer.current_location();
+        if let Some(x) = x {
+            at.x = first.loc.x + x.clamp(0.0, 1.0) * (first.size.w - 1.0);
+        }
+        if let Some(y) = y {
+            at.y = first.loc.y + y.clamp(0.0, 1.0) * (first.size.h - 1.0);
+        }
+        self.steer(time_ns, at);
+    }
+
+    /// Moves the pointer to `to`, or as near to it as the surface that
+    /// holds the pointer lets it go: nowhere, if the pointer is locked.
+    fn steer(&mut self, time_ns: u64, to: Point<f64, Logical>) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        let to = match &self.shell.held {
+            None => to,
+            Some(Held { kind: Kind::Locked { .. }, .. }) => return,
+            Some(Held { surface, at, kind: Kind::Confined }) => {
+                // The part of the surface that shows, and of that the
+                // region its program named.
+                let allowed = |place: Point<f64, Logical>| {
+                    let on_it = matches!(
+                        self.shell.windows.under(place),
+                        Under::Surface { surface: under, .. } if under == *surface
+                    );
+                    on_it && constraints::lets(surface, &pointer, place - *at)
+                };
+                let size = constraints::size_of(surface).unwrap_or_default();
+                let bounds = Rectangle::new(*at, size.to_f64());
+                constraints::confined(pointer.current_location(), to, bounds, allowed)
+            }
+        };
+        self.point(time_ns, to);
+    }
+
+    /// Moves the pointer to the place on a screen nearest to `at`, and
+    /// tells the window manager, then the program whose surface is
+    /// under it.
+    fn point(&mut self, time_ns: u64, at: Point<f64, Logical>) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        let at = self.screens.within(at);
+        self.manager.motion(&mut self.shell, at);
+        self.under = self.under_at(at);
+        self.manager.rests(&mut self.shell, &self.under, time_ns);
+        let focus = self.focus();
+        let serial = SERIAL_COUNTER.next_serial();
+        let moved = MotionEvent { location: at, serial, time: ms(time_ns) };
+        // A pointer that is held stays with the program that has it;
+        // otherwise the one under it hears of the motion.
+        let (has, comes) = (pointer.current_focus(), focus.as_ref().map(|(surface, _)| surface));
+        self.shell.stamps.pointer([has.as_ref(), comes], time_ns);
+        pointer.motion(&mut self.shell, focus, &moved);
+        pointer.frame(&mut self.shell);
+        self.screens.point(at);
+        self.settle();
+    }
+
+    /// A mouse's wheels turned, in 120ths of a notch: `vertical` away
+    /// from the person, `horizontal` to the right.
+    pub fn wheel(&mut self, time_ns: u64, vertical: i32, horizontal: i32) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        let held = self.shell.seat.get_keyboard().map(|keyboard| keyboard.modifier_state());
+        if held.is_some_and(|held| held.logo) && vertical != 0 {
+            // With Super held the wheel is the magnifier's: turned
+            // away from the person it enlarges more. Super was not
+            // pressed alone, then.
+            self.super_alone = false;
+            self.enlarge(vertical < 0);
+            return self.settle();
+        }
+        let mut frame = AxisFrame::new(ms(time_ns)).source(AxisSource::Wheel);
+        // The protocol's vertical axis grows towards the person.
+        for (axis, turned) in [(Axis::Vertical, -vertical), (Axis::Horizontal, horizontal)] {
+            if turned != 0 {
+                frame = frame.v120(axis, turned).value(axis, f64::from(turned) * NOTCH / 120.0);
+            }
+        }
+        self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
+        pointer.axis(&mut self.shell, frame);
+        pointer.frame(&mut self.shell);
+        self.settle();
+    }
+
+    /// Every key and button that is held counts as let go: the desktop
+    /// went to the back, or a device's events were lost.
+    pub fn let_go(&mut self, time_ns: u64) {
+        let time = ms(time_ns);
+        if let Some(keyboard) = self.shell.seat.get_keyboard() {
+            self.shell.stamps.keys(keyboard.current_focus().as_ref(), time_ns);
+            for held in keyboard.pressed_keys() {
+                let (serial, up) = (SERIAL_COUNTER.next_serial(), KeyState::Released);
+                let shell = &mut self.shell;
+                keyboard
+                    .input(shell, held, up, serial, time, |_, _, _| FilterResult::<()>::Forward);
+            }
+        }
+        self.kept.clear();
+        self.on_banner.clear();
+        // Nothing waits for slow keys or is held by sticky keys, and
+        // mouse keys hold no key; the button they held goes up with
+        // the others.
+        self.aids.let_go();
+        self.pad.clear();
+        if let Some(mouse) = &mut self.mouse {
+            mouse.end();
+        }
+        if let Some(pointer) = self.shell.seat.get_pointer() {
+            self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
+            for button in self.held.drain(..).map(u32::from) {
+                let (serial, state) = (SERIAL_COUNTER.next_serial(), ButtonState::Released);
+                pointer.button(&mut self.shell, &ButtonEvent { serial, time, button, state });
+            }
+            pointer.frame(&mut self.shell);
+        }
+        self.settle();
+    }
+
+    /// The time `at` on the monotonic clock ([`Desktop::at`]).
+    fn ns_of(&self, at: Instant) -> u64 {
+        let since = at.saturating_duration_since(self.began);
+        u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// Moves the pointer as far as it went by itself by `now_ns`,
+    /// while a direction key of mouse keys is held and a step is due
+    /// (ADR 0893): slowly while Shift is held.
+    fn mouse_keys_step(&mut self, now_ns: u64) {
+        let Some(mouse) = self.mouse.as_mut() else { return };
+        if mouse.due().is_none_or(|due| due > now_ns) {
+            return;
+        }
+        let keyboard = self.shell.seat.get_keyboard();
+        let fine = keyboard.is_some_and(|keyboard| keyboard.modifier_state().shift);
+        let (x, y) = mouse.moved(now_ns, fine);
+        if (x, y) != (0.0, 0.0) {
+            self.carry(now_ns, (x, y).into(), (x, y));
+        }
+    }
+
+    /// When the next frame is to be drawn, of a button's fade too, the
+    /// pointer has rested long enough on a button for what that shows, the windows have stayed
+    /// long enough for their places to be written, the windows that
+    /// were open under the window server before are awaited no more, or
+    /// a notification's time is over, on the monotonic clock, if any is
+    /// due.
+    pub fn due(&self, now_ns: u64) -> Option<u64> {
+        let due = [
+            self.screens.due(now_ns),
+            self.manager.due(),
+            self.shell.places.due(now_ns),
+            self.shell.places.awaited_until(),
+            self.banners.due(),
+            self.turn_due(now_ns),
+            self.aids.deadline().map(|at| self.ns_of(at)),
+            self.mouse.as_ref().and_then(MouseKeys::due),
+        ];
+        due.into_iter().flatten().min()
+    }
+
+    /// Draws the frames that are due at `now_ns`, after what a pointer
+    /// that has rested until then shows and without the notifications
+    /// whose time is over then, and writes the windows' places if they
+    /// have stayed long enough.
+    ///
+    /// A frame that cannot be drawn because a program's pixels cannot
+    /// be read, as when the program cut their file short, is drawn anew
+    /// once that program is let go, which Smithay has seen to by then.
+    ///
+    /// # Errors
+    ///
+    /// What the layer's requests fail with, and what the renderer does
+    /// [`SPOILED_MOST`] frames in a row.
+    pub fn draw(&mut self, now_ns: u64) -> Result<(), Failed> {
+        // The keys that have been held for slow keys' delay count now.
+        for (code, pressed) in self.aids.waited(self.at(now_ns)) {
+            self.counted(now_ns, code, pressed);
+        }
+        self.mouse_keys_step(now_ns);
+        if core::mem::take(&mut self.rescaled) {
+            self.arrange()?;
+            self.settle();
+        }
+        if self.manager.rested(&mut self.shell, now_ns) {
+            self.settle();
+        }
+        // A fade is stepped by the frames that are drawn: while one
+        // goes on each screen is due its next frame, and once it is
+        // over nothing is due for it (a desktop at rest draws nothing).
+        let fades = self.shell.windows.fade(now_ns);
+        let dress = self.shell.windows.dress().clone();
+        if self.banners.passed(&dress, now_ns) {
+            self.shell.changed.windows = true;
+            self.settle();
+        }
+        self.shell.places.tick(now_ns);
+        if self.shell.places.due(now_ns).is_some_and(|due| due <= now_ns) {
+            self.write_places();
+        }
+        let Some(pointer) = self.shell.seat.get_pointer() else { return Ok(()) };
+        // A shape that turns is another picture each step of its
+        // turn, which only the pointer's plane is drawn for.
+        let turn = self.shown().shape().map_or(0, |shape| self.pictures.turn(shape, now_ns));
+        if turn != self.turn {
+            self.turn = turn;
+            self.pointer_picture += 1;
+            self.screens.stale();
+        }
+        // The frames of glass are drawn over what lies beneath them
+        // now, before any screen is drawn that shows them (ADR 0879).
+        let glazed = if self.screens.due(now_ns).is_some_and(|due| due <= now_ns) {
+            self.shell.windows.glaze(&mut self.renderer, self.manager.preview())
+        } else {
+            Ok(false)
+        };
+        let pointing = Pointing {
+            at: pointer.current_location(),
+            shown: shown(self.own, &self.shell),
+            picture: self.pointer_picture,
+            turn,
+            own: &self.pictures,
+        };
+        let marked = self.shell.reader.mark(&self.shell.windows).filter(|_| self.marks);
+        let scene = Scene {
+            windows: &self.shell.windows,
+            over: self.manager.over(),
+            preview: self.manager.preview(),
+            banners: &self.banners,
+            mark: marked.map(|area| Mark { area, parts: &self.mark }),
+        };
+        let drawn = glazed.map_err(Failed::from).and_then(|_| {
+            self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns)
+        });
+        if fades {
+            self.screens.stale();
+        }
+        match drawn {
+            Err(Failed::Renderer(_)) if self.spoiled < SPOILED_MOST => {
+                self.spoiled += 1;
+                self.settle();
+                Ok(())
+            }
+            drawn => {
+                self.spoiled = 0;
+                drawn
+            }
+        }
+    }
+
+    /// The lock lights the keyboards are to show, as INPUT_LIGHTS takes
+    /// them, if they changed since this was last asked.
+    pub fn lights(&mut self) -> Option<u32> {
+        self.shell.lights.take().map(keys::light_bits)
+    }
+
+    /// The picture of a program's buffer the screen at place `at`
+    /// shows, if it shows one, and how many buffers it keeps from
+    /// their programs.
+    #[cfg(test)]
+    pub fn straight(&self, at: usize) -> (Option<u32>, usize) {
+        self.screens.straight(at)
+    }
+
+    /// The frame of windowd's own the screen at place `at` last showed:
+    /// its width, and its pixels as FORMAT_XRGB8888 rows with nothing
+    /// between them.
+    #[cfg(test)]
+    pub fn shows(&mut self, at: usize) -> (u32, Vec<u8>) {
+        use smithay::backend::allocator::Fourcc;
+        use smithay::backend::renderer::ExportMem;
+        let ((width, height), pixels) = self.screens.pixels(at);
+        let target = self.renderer.bind(pixels).unwrap();
+        let all = Rectangle::from_size((width as i32, height as i32).into());
+        let copy = self.renderer.copy_framebuffer(&target, all, Fourcc::Xrgb8888).unwrap();
+        (width, self.renderer.map_texture(&copy).unwrap().to_vec())
+    }
+
+    /// The pointer's picture the screen at place `at` last showed: its
+    /// side, and its pixels as FORMAT_ARGB8888 rows with nothing
+    /// between them.
+    #[cfg(test)]
+    pub fn points_with(&mut self, at: usize) -> (u32, Vec<u8>) {
+        use smithay::backend::allocator::Fourcc;
+        use smithay::backend::renderer::ExportMem;
+        let (side, pixels) = self.screens.pointer_pixels(at).unwrap();
+        let target = self.renderer.bind(pixels).unwrap();
+        let all = Rectangle::from_size((side as i32, side as i32).into());
+        let copy = self.renderer.copy_framebuffer(&target, all, Fourcc::Argb8888).unwrap();
+        (side, self.renderer.map_texture(&copy).unwrap().to_vec())
+    }
+
+    /// What a chord asked of windowd since this was last asked.
+    pub fn asked(&mut self) -> Option<Chord> {
+        self.asked.take()
+    }
+}

@@ -7,8 +7,10 @@
 //! for herself, in her own applications folder; each command's first run
 //! asks, with a warning, whether it may run with her access, is allowed
 //! always, and says its version. micro opens a new file of hers, she types
-//! a line, saves it with Ctrl-S and quits with Ctrl-Q, and the file holds
-//! the line: Phase 17's exit test. fzf filters a list given -f, and in a
+//! a line, copies and pastes it with micro's own keys, saves it with
+//! Ctrl-S and quits with Ctrl-Q, and the file holds the line twice: Phase
+//! 17's exit test, and the copy micro gives its terminal is passed over
+//! by a console (ADR 0892). fzf filters a list given -f, and in a
 //! pipe shows the list and picks the line whose start she types; duf shows
 //! /users on Btrfs; in a new git repository lazygit greets her once, shows
 //! its status and the file she made, and q quits it. The power button ends
@@ -47,7 +49,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "go-commands",
-    about: "the catalog's commands built with Go run (ADR 0600): micro, fzf, duf and lazygit, installed for one person from their .dkv files, each asking at its first run whether it may run with her access; micro opens a file, takes a typed line, saves it with Ctrl-S and quits with Ctrl-Q, and the file holds the line (Phase 17's exit test); fzf filters with -f and picks a typed line from a pipe; duf shows /users on Btrfs; lazygit greets her once in a new repository, shows its status and her file, and quits on q",
+    about: "the catalog's commands built with Go run (ADR 0600): micro, fzf, duf and lazygit, installed for one person from their .dkv files, each asking at its first run whether it may run with her access; micro opens a file, takes a typed line, copies and pastes it by its own keys while its copy to the terminal shows nothing on a console (ADR 0892), saves the file with Ctrl-S and quits with Ctrl-Q, and the file holds the line twice (Phase 17's exit test); fzf filters with -f and picks a typed line from a pipe; duf shows /users on Btrfs; lazygit greets her once in a new repository, shows its status and her file, and quits on q",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -101,12 +103,22 @@ fn go_commands(vm: &mut Vm, case: &Case) -> Result<(), String> {
     shows_within(vm, &["notes.txt"], SECONDS)?;
     vm.type_text(LINE)?;
     vm.expect_screen(&[LINE])?;
+    // Copied and pasted by micro's own keys: Ctrl-A selects the line,
+    // Ctrl-C copies it, Right leaves the selection at its end, and
+    // Ctrl-V pastes. micro gives the copy to its terminal too (OSC 52,
+    // ADR 0892), which a console passes over: nothing of it shows.
+    vm.press(&["ctrl-a"])?;
+    vm.press(&["ctrl-c"])?;
+    vm.press(&["right"])?;
+    vm.press(&["ctrl-v"])?;
+    let twice = format!("{LINE}{LINE}");
+    vm.expect_screen(&[&twice])?;
     vm.press(&["ctrl-s"])?;
     vm.expect_screen(&["Saved"])?;
     vm.press(&["ctrl-q"])?;
     vm.expect_screen(&["micro 0"])?;
     answer_prompt(vm, "$", "clear; echo \"notes: $(cat notes.txt)\"")?;
-    vm.expect_screen(&[&format!("notes: {LINE}")])?;
+    vm.expect_screen(&[&format!("notes: {twice}")])?;
 
     // fzf: -f filters a list without asking; in a pipe it shows the list on
     // the terminal, and Enter picks the line that matches what she typed.

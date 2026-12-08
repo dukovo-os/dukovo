@@ -5,12 +5,12 @@
 //! blank virtio disk, and *dukovo-install --answers* installs Dukovo onto
 //! that disk as the test's answers file says (ADR 0309): the guided
 //! layout, the signed release copied and checked file by file into the
-//! slot *@system.a*, GRUB for both firmwares, the host name, time zone
-//! and keyboard, and the accounts of alice, the administrator, and bob.
-//! On the host, the disk must hold that layout, an EFI system partition
-//! that dosfstools' *fsck.fat* finds sound with UEFI's GRUB and a menu
-//! naming the root by its UUID, and a root Linux's *btrfs check* finds
-//! sound. The second boot is from that disk alone, without the stick:
+//! slot *@system.a*, the boot manager for UEFI and GRUB for a BIOS, the
+//! host name, time zone and keyboard, and the accounts of alice, the
+//! administrator, and bob. On the host, the disk must hold that layout,
+//! an EFI system partition that dosfstools' *fsck.fat* finds sound with
+//! the boot manager, start settings and a GRUB menu naming the root by
+//! its UUID, and a root Linux's *btrfs check* finds sound. The second boot is from that disk alone, without the stick:
 //! alice signs in on the console with her password, and finds the
 //! system, the settings and the saved answers the install left, without
 //! the password's hash, and File sharing, which the answers' Server
@@ -27,7 +27,7 @@ use super::super::*;
 
 pub const CASE: Case = Case {
     name: "install-uefi",
-    about: "The live system installs Dukovo onto a blank disk under UEFI from an answers file: guided layout, signed release copied and checked, GRUB, settings and accounts; the host's fsck.fat and btrfs check find the disk sound, and it then boots alone, where alice signs in and finds the install's settings and the Server profile's preset: jobs that run signed out, the vm-guest tune profile, unattended updates at 03:30 and the daily check",
+    about: "The live system installs Dukovo onto a blank disk under UEFI from an answers file: guided layout, signed release copied and checked, the boot manager and GRUB, settings and accounts; the host's fsck.fat and btrfs check find the disk sound, and it then boots alone, where alice signs in and finds the install's settings and the Server profile's preset: jobs that run signed out, the vm-guest tune profile, unattended updates at 03:30 and the daily check",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // The live menu entry has its own flags, `live` and
@@ -155,8 +155,8 @@ pub fn install_from(
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
 }
 
-/// The second boot, from the installed disk alone, now a SATA disk: GRUB
-/// finds the root by its UUID, Spark turns on its swap, alice signs in
+/// The second boot, from the installed disk alone, now a SATA disk: the
+/// boot manager finds the root by its UUID, Spark turns on its swap, alice signs in
 /// with her password, and the system, its settings, the saved answers
 /// and the feature they added are as the install left them.
 /// install-bios's second boot is the same.
@@ -238,7 +238,7 @@ pub fn signed_in(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(vm, "$", "echo \"admins\"\": $(grep '^admins:' /system/settings/group)\"")?;
     vm.expect_screen(&["admins: admins:x:10:alice"])?;
 
-    // The system is the release's, in the slot GRUB started.
+    // The system is the release's, in the slot the boot menu started.
     answer_prompt(vm, "$", "ls /system/startup; echo \"slot\"\": $((40 + 2))\"")?;
     vm.expect_screen(&["archive", "radix", "slot: 42"])?;
 
@@ -292,15 +292,18 @@ pub fn wait_for_screen(vm: &mut Vm, needle: &str, seconds: u64) -> Result<(), St
 /// The partitions of the guided layout, in order, with 1 GiB of swap.
 const GUIDED: &[&str] = &["bios-boot", "efi", "swap", "dukovo-root"];
 
-/// Where UEFI's GRUB and its menu are on the EFI system partition.
-const EFI_GRUB: &str = "::/EFI/BOOT/BOOTX64.EFI";
+/// Where the boot manager, under its own name and as the firmware's
+/// fallback, its start settings and GRUB's menu are on the EFI system
+/// partition (boot-setup(8)).
+const EFI_BOOT_MANAGER: [&str; 2] = ["::/EFI/Dukovo/boot.efi", "::/EFI/BOOT/BOOTX64.EFI"];
+const EFI_START_ENV: &str = "::/boot/grub/start.env";
 const EFI_MENU: &str = "::/boot/grub/grub.cfg";
 
 /// The host's side, after each boot: the disk holds the guided layout,
 /// GRUB's `boot.img` in its first sector, an EFI system partition that
-/// `fsck.fat` finds sound with UEFI's GRUB, a menu that names the root by
-/// its UUID and both copies of the slot state, and a root Linux's `btrfs
-/// check` finds sound.
+/// `fsck.fat` finds sound with the boot manager, start settings and a
+/// menu that name the root by its UUID and both copies of the slot state,
+/// and a root Linux's `btrfs check` finds sound.
 pub fn installed_disk(disk: &DiskImage, log: &str) -> Result<(), String> {
     holds_install(disk, log, GUIDED)
 }
@@ -308,8 +311,9 @@ pub fn installed_disk(disk: &DiskImage, log: &str) -> Result<(), String> {
 /// The host's side of an install whose disk ends with the partitions of
 /// `layout`, in order, by their rdisk aliases: GRUB's `boot.img` in its
 /// first sector if it has a BIOS boot partition, its EFI system partition
-/// sound with UEFI's GRUB, a menu that names the root by its UUID and
-/// the slot state starting slot A, and the root sound.
+/// sound with the boot manager, start settings and a menu that name the
+/// root by its UUID and the slot state starting slot A, and the root
+/// sound.
 pub fn holds_install(disk: &DiskImage, log: &str, layout: &[&str]) -> Result<(), String> {
     let shown = disk.path.display().to_string();
     let file = std::fs::File::open(&disk.path).map_err(|e| format!("opening {shown}: {e}"))?;
@@ -369,6 +373,13 @@ pub fn holds_install(disk: &DiskImage, log: &str, layout: &[&str]) -> Result<(),
     if menu.contains("@ROOT_UUID@") || !wanted.iter().all(|line| menu.contains(line.as_str())) {
         return Err(format!("the EFI system partition's GRUB menu does not name the root {uuid}"));
     }
+    let settings =
+        host_tool(Command::new("mtype").args(["-i", &mtools_image(&esp), EFI_START_ENV]))?;
+    if !String::from_utf8_lossy(&settings).contains(&format!("\nstart_root={uuid}\n")) {
+        return Err(format!(
+            "the EFI system partition's start settings do not name the root {uuid}"
+        ));
+    }
     // Both copies of the slot state are whole, and the newer starts slot
     // A (ADR 0452): GRUB and the health check write them at each start.
     let copies = slots::state::COPIES.map(|copy| {
@@ -387,8 +398,10 @@ pub fn holds_install(disk: &DiskImage, log: &str, layout: &[&str]) -> Result<(),
             return Err(format!("the newer copy of the slot state is {newest:?}, not slot A's"));
         }
     }
-    host_tool(Command::new("mdir").args(["-i", &mtools_image(&esp), EFI_GRUB]))
-        .map_err(|err| format!("the EFI system partition holds no UEFI GRUB: {err}"))?;
+    for path in EFI_BOOT_MANAGER {
+        host_tool(Command::new("mdir").args(["-i", &mtools_image(&esp), path]))
+            .map_err(|err| format!("the EFI system partition holds no {path}: {err}"))?;
+    }
     fat_checked(&esp)?;
     root_checked(&root, log)
 }

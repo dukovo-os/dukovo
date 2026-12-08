@@ -4,16 +4,18 @@
 //! The install itself, step by step, as the approved design lists the
 //! steps (ADR 0309): check the release's signatures, partition the disk,
 //! make its filesystems and subvolumes, copy the system into its slot,
-//! checking every file, write the settings and accounts, put GRUB on the
-//! disk with the menu that starts the slot (ADR 0307), and save the
-//! answers and the install log in the new system. Next to Windows, its
-//! volume is shrunk before the disk is partitioned, and a UEFI boot entry
-//! starts Dukovo's GRUB, whose menu starts Windows too (ADR 0314). The
-//! mirror layout gives two disks the same partitions and GRUB, and makes
-//! their roots one Btrfs RAID1 (ADR 0315). Each step runs the system's
-//! own tools (resize-ntfs, rdisk, mkfs-fat, mkswap, mkfs-btrfs, device,
-//! balance, mount, subvolume, rgrub-setup and efiboot), so the log shows
-//! each command as it ran.
+//! checking every file, write the settings and accounts, put the boot
+//! loaders on the disk with the start settings that start the slot (ADR
+//! 0307), and save the answers and the install log in the new system. The
+//! boot manager starts a UEFI machine and GRUB a BIOS one, and each disk
+//! has both sets of files, so that it starts on either. Next to Windows,
+//! its volume is shrunk before the disk is partitioned, and the firmware's
+//! boot entry for Dukovo comes first, whose menu starts Windows too (ADR
+//! 0314). The mirror layout gives two disks the same partitions and boot
+//! loaders, and makes their roots one Btrfs RAID1 (ADR 0315). Each step
+//! runs the system's own tools (resize-ntfs, rdisk, mkfs-fat, mkswap,
+//! mkfs-btrfs, device, balance, mount, subvolume, rgrub-setup and
+//! boot-setup), so the log shows each command as it ran.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,6 +29,7 @@ use crate::disks;
 use crate::features;
 use crate::log::{Log, Step};
 use crate::machine::{self, DiskInfo};
+use crate::messages::{self, Arg};
 use crate::plan;
 use crate::settings::{self, Target};
 
@@ -79,18 +82,15 @@ struct Planned {
 }
 
 /// The install's partitions, by their names in `/devices`: the disks
-/// that start the system, the root, the mirror layout's second root, and,
-/// next to Windows, the number of the EFI system partition the firmware's
-/// boot entry names.
+/// that start the system, the root, and the mirror layout's second root.
 struct Parts {
-    /// The target, then the mirror layout's second disk: each gets GRUB
-    /// and the menu, so that either starts the system alone.
+    /// The target, then the mirror layout's second disk: each gets the
+    /// boot loaders and the menu, so that either starts the system alone.
     boot: Vec<BootDisk>,
     root: String,
     /// The second disk's root partition, which the root's Btrfs takes as
     /// its mirror.
     mirror: Option<String>,
-    boot_entry: Option<u32>,
 }
 
 /// A disk that starts the system: its EFI system partition, and whether
@@ -100,10 +100,6 @@ pub(crate) struct BootDisk {
     pub(crate) efi: String,
     pub(crate) bios_boot: bool,
 }
-
-/// The description of Dukovo's UEFI boot entry, as the firmware's boot
-/// menu shows it.
-const BOOT_ENTRY: &str = "Dukovo";
 
 /// GRUB's environment block on the EFI system partition, where the menu
 /// keeps the entry chosen last: 1024 bytes, as `grub-editenv` makes it.
@@ -147,13 +143,20 @@ pub fn find_release(release: Option<&Path>, log: &mut Log) -> Result<Source, Str
     Ok(Source { repo, stick, disc, release: opened.release })
 }
 
-/// Installs the release onto the disk the answers name.
+/// Installs the release onto the disk the answers name. With `speech`, the
+/// installer was started with speech, and the installed system's boot menu
+/// speaks from its first start (`start_speech`).
 ///
 /// # Errors
 ///
 /// The step that failed and why. The disk is then not ready to start:
 /// the installer must run again.
-pub fn install(answers: &Answers, source: &Source, log: &mut Log) -> Result<(), String> {
+pub fn install(
+    answers: &Answers,
+    source: &Source,
+    speech: bool,
+    log: &mut Log,
+) -> Result<(), String> {
     let disk = answers.target();
     log.installing(&answers.disks(), &source.release.version);
     log.step(Step::Disk);
@@ -167,12 +170,42 @@ pub fn install(answers: &Answers, source: &Source, log: &mut Log) -> Result<(), 
     format(&planned, disk, log)?;
     let root = Path::new(WORK).join("root");
     mount(&parts.root, &root, &["-t", "btrfs", "-o", "compress"], log)?;
-    let done =
-        mirror(&parts, &root, log).and_then(|()| fill_root(answers, source, &parts, &root, log));
+    let done = mirror(&parts, &root, log)
+        .and_then(|()| fill_root(answers, source, &parts, &root, speech, log));
     // The root is unmounted whatever happened, so that its writes reach
     // the disk and the installer can run again.
     let unmounted = run_when_free(log, "umount", &[&path(&root)]);
     done.and(unmounted)
+}
+
+/// The command that turns Secure Boot on with Dukovo's certificate and
+/// Microsoft's, which the firmware's setup mode lets it, as the answers
+/// ask.
+const ENROLL: [&str; 4] = ["enroll", "dukovo", "--microsoft", "--yes"];
+
+/// Turns Secure Boot on if the answers ask, after the install and before
+/// the restart, and says how it went in the log and on the last page.
+/// What fails, a firmware that is not in setup mode among it, does not fail
+/// the install: the system then starts with Secure Boot off, as it was.
+pub fn secure_boot(answers: &Answers, log: &mut Log) {
+    secure_boot_by(answers, log, |log| log.run("secureboot", &ENROLL));
+}
+
+/// As [`secure_boot`], with `enroll` the command that turns it on.
+fn secure_boot_by(
+    answers: &Answers,
+    log: &mut Log,
+    enroll: impl FnOnce(&mut Log) -> Result<String, String>,
+) {
+    if !answers.secure_boot {
+        return;
+    }
+    log.note(&messages::text("secure-boot-enrolling"));
+    let outcome = match enroll(log) {
+        Ok(_) => Ok(messages::text("secure-boot-done")),
+        Err(why) => Err(messages::with("secure-boot-failed", &[("why", Arg::Text(&why))])),
+    };
+    log.secure_boot(outcome);
 }
 
 /// Works out the change of each disk the answers' layout touches (ADR
@@ -291,12 +324,8 @@ fn partition(planned: &[Planned], target: &str, log: &mut Log) -> Result<Parts, 
     }
     let p = planned.iter().find(|p| p.disk.name == target).ok_or("the target is not changed")?;
     let root = numbered(p, Role::Root).ok_or("no root partition")?;
-    let mut parts = Parts {
-        boot: vec![boot_disk(p)?],
-        root: disks::partition(target, root),
-        mirror: None,
-        boot_entry: p.change.shrink.and(numbered(p, Role::Efi)),
-    };
+    let mut parts =
+        Parts { boot: vec![boot_disk(p)?], root: disks::partition(target, root), mirror: None };
     // The mirror layout's second disk has a root too, and starts the
     // system as the target does.
     for other in planned.iter().filter(|other| other.disk.name != target) {
@@ -379,6 +408,7 @@ fn fill_root(
     source: &Source,
     parts: &Parts,
     root: &Path,
+    speech: bool,
     log: &mut Log,
 ) -> Result<(), String> {
     log.step(Step::Subvolumes);
@@ -395,7 +425,7 @@ fn fill_root(
     settings::write(answers, &target)?;
     features::turn_on(answers, &target, log)?;
     let console = answers.serial_console(machine::on_serial_console());
-    install_grub(parts, &root.join("@system.a"), console, log)?;
+    install_startup(parts, root, console, speech, log)?;
     install_rescue(&parts.boot, source, log)?;
     save(answers, &target, log)
 }
@@ -417,25 +447,30 @@ fn copy_system(source: &Source, root: &Path, log: &mut Log) -> Result<(), String
     run_when_free(log, "subvolume", &["delete", &path(&new)])
 }
 
-/// Puts GRUB on each disk that starts the system ([`Parts::boot`]): for
-/// a BIOS, if it has a BIOS boot partition, and on its EFI system
-/// partition for UEFI, from the new slot's own GRUB, with the menu that
-/// starts the slot, which names the root by its Btrfs UUID (ADR 0307).
-/// The two disks of a mirror have one UUID, so either one's menu finds
-/// the root on whichever disk is there. With `serial_console`, the menu's
-/// Dukovo entries start the kernel with `console=` for the serial port the
-/// installer runs on, `console=ttyS0` on any other, so that the system's
-/// sign-in is on that port too (ADRs 0318 and 0480), and serial(8) writes
-/// the serial console's settings beside it, which the menu reads, so that
-/// the port keeps the line the install ran at (ADR 0481).
-fn install_grub(
+/// Puts the boot loaders on each disk that starts the system
+/// ([`Parts::boot`]): GRUB for a BIOS, if the disk has a BIOS boot
+/// partition, and the boot manager on its EFI system partition for UEFI,
+/// with the start settings that start slot A, which name the root by its
+/// Btrfs UUID (ADR 0307). The two disks of a mirror have one UUID, so
+/// either one's settings find the root on whichever disk is there. With
+/// `serial_console`, the Dukovo entries start the kernel with `console=`
+/// for the serial port the installer runs on, `console=ttyS0` on any
+/// other, so that the system's sign-in is on that port too (ADRs 0318 and
+/// 0480), and serial(8) writes the serial console's settings beside it,
+/// which the boot loaders read, so that the port keeps the line the install
+/// ran at (ADR 0481). With `speech`, the boot menu speaks from the first
+/// start. Where the firmware's variables can be written, its entry for
+/// Dukovo is made, first, for the first disk.
+fn install_startup(
     parts: &Parts,
-    slot: &Path,
+    root: &Path,
     serial_console: bool,
+    speech: bool,
     log: &mut Log,
 ) -> Result<(), String> {
-    log.step(Step::Grub);
+    log.step(Step::Startup);
     let uuid = btrfs_uuid(&parts.root)?;
+    let slot = root.join("@system.a");
     let template = slot.join("boot/grub/installed.cfg");
     let menu =
         fs::read_to_string(&template).map_err(|err| format!("{}: {err}", template.display()))?;
@@ -445,13 +480,21 @@ fn install_grub(
         log.note(&format!("the system keeps a console on the serial port: {flag}"));
     }
     let serial = serial_arguments(serial_console);
-    for disk in &parts.boot {
-        grub_on(disk, slot, &menu, &serial, false, log)?;
+    let startup = Startup {
+        slot: &slot,
+        root,
+        uuid: &uuid,
+        menu: &menu,
+        console: console.as_deref(),
+        serial: &serial,
+        keep_serial: false,
+        speech,
+    };
+    let entries = machine::boot_entries();
+    for (number, disk) in parts.boot.iter().enumerate() {
+        startup_on(disk, &startup, entries && number == 0, log)?;
     }
-    log.note(&format!("the menu starts the root {uuid}"));
-    if let (Some(number), Some(first)) = (parts.boot_entry, parts.boot.first()) {
-        boot_entry(&first.disk, number, log)?;
-    }
+    log.note(&format!("the start settings name the root {uuid}"));
     Ok(())
 }
 
@@ -481,22 +524,44 @@ pub(crate) fn serial_arguments(serial_console: bool) -> Vec<String> {
     vec!["console".to_string(), format!("{port},{options}")]
 }
 
-/// Puts GRUB from the slot on `disk`, and `menu` with GRUB's environment
-/// block and both copies of the slot state on its EFI system partition:
-/// slot A, the only one, started (ADR 0452), and the serial console's
-/// settings as serial(8) with arguments `serial` writes them, unless
-/// `keep_serial` and the partition has them already, as a repair of a
-/// system's startup keeps what the system had. Each disk of a mirror has
+/// What [`startup_on`] puts on a disk besides the boot loaders.
+pub(crate) struct Startup<'a> {
+    /// The slot whose GRUB, menu and Rescue entry are used.
+    pub(crate) slot: &'a Path,
+    /// The root's top level, mounted: the slots `boot-setup` reads.
+    pub(crate) root: &'a Path,
+    /// The root's Btrfs UUID.
+    pub(crate) uuid: &'a str,
+    /// The menu GRUB reads, filled in for the root.
+    pub(crate) menu: &'a str,
+    /// The serial console's kernel flag, if the system keeps one.
+    pub(crate) console: Option<&'a str>,
+    /// The serial(8) arguments that write the serial console's settings.
+    pub(crate) serial: &'a [String],
+    /// Whether a partition that has serial console settings keeps them, as
+    /// a repair of a system's startup keeps what the system had.
+    pub(crate) keep_serial: bool,
+    /// Whether the installer or Repair startup was started with speech: the
+    /// boot menu then speaks from the start. Without it, `boot-setup` keeps
+    /// what the partition's start settings say, which a new install has off.
+    pub(crate) speech: bool,
+}
+
+/// Puts the boot loaders and the start settings of `startup` on `disk`:
+/// GRUB from the slot for a BIOS where the disk has a BIOS boot partition,
+/// the boot manager, the slot's startup files and the start settings on its
+/// EFI system partition for UEFI (boot-setup(8)), and `menu` with GRUB's
+/// environment block and both copies of the slot state beside them: slot
+/// A, the only one, started (ADR 0452). With `entry_first`, the firmware's
+/// entry for Dukovo is made too, and put first. Each disk of a mirror has
 /// its own copies, which the system keeps in step.
-pub(crate) fn grub_on(
+pub(crate) fn startup_on(
     disk: &BootDisk,
-    slot: &Path,
-    menu: &str,
-    serial: &[String],
-    keep_serial: bool,
+    startup: &Startup,
+    entry_first: bool,
     log: &mut Log,
 ) -> Result<(), String> {
-    let images = path(&slot.join("boot/grub"));
+    let images = path(&startup.slot.join("boot/grub"));
     if disk.bios_boot {
         log.run("rgrub-setup", &["-d", &images, &path(&disks::device(&disk.disk))])?;
     } else {
@@ -505,11 +570,11 @@ pub(crate) fn grub_on(
             disk.disk
         ));
     }
-    log.run("rgrub-setup", &["--efi", "-d", &images, &path(&disks::device(&disk.efi))])?;
+    boot_setup(disk, startup, entry_first, log)?;
     let esp = Path::new(WORK).join("esp");
     mount(&disk.efi, &esp, &["-t", "fat"], log)?;
     let written = settings::make_dir(&esp.join("boot/grub"), 0o755)
-        .and_then(|()| settings::write_file(&esp.join("boot/grub/grub.cfg"), menu, 0o644));
+        .and_then(|()| settings::write_file(&esp.join("boot/grub/grub.cfg"), startup.menu, 0o644));
     // The menu remembers the entry chosen last in GRUB's environment
     // block, which must be there, whole, for GRUB to write it.
     let environment =
@@ -523,7 +588,7 @@ pub(crate) fn grub_on(
     // Rescue's entry, which shows once Rescue's files are beside it, and
     // its count of starts not seen through (ADR 0460).
     let rescue = state.and_then(|()| {
-        let entry = slot.join("boot/grub/rescue.cfg");
+        let entry = startup.slot.join("boot/grub/rescue.cfg");
         let text =
             fs::read_to_string(&entry).map_err(|err| format!("{}: {err}", entry.display()))?;
         settings::write_file(&esp.join("boot/grub/rescue.cfg"), &text, 0o644)?;
@@ -531,9 +596,67 @@ pub(crate) fn grub_on(
         let count = String::from_utf8(count.to_vec()).expect("the count is ASCII");
         settings::write_file(&esp.join(slots::rescue::COUNT), &count, 0o644)
     });
-    let settings = rescue.and_then(|()| serial_settings(&esp, serial, keep_serial, log));
+    let settings =
+        rescue.and_then(|()| serial_settings(&esp, startup.serial, startup.keep_serial, log));
     let unmounted = run_when_free(log, "umount", &[&path(&esp)]);
     settings.and(unmounted)
+}
+
+/// Puts the boot manager, each slot's startup folder and the start settings
+/// on the EFI system partition of `disk`, as boot-setup(8) does.
+fn boot_setup(
+    disk: &BootDisk,
+    startup: &Startup,
+    entry_first: bool,
+    log: &mut Log,
+) -> Result<(), String> {
+    let partition = path(&disks::device(&disk.efi));
+    for arguments in boot_setup_arguments(&partition, startup, entry_first) {
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        log.run("boot-setup", &arguments)?;
+    }
+    Ok(())
+}
+
+/// The arguments of each boot-setup(8) command that puts `startup` on
+/// `partition`, in the order they run: each slot's startup folder, the
+/// start settings, then the boot manager, with the firmware's entry for it
+/// first if `entry_first`. The start settings carry `--speech on` when
+/// `startup` has speech, and nothing about speech otherwise. The boot manager comes last, so that an install
+/// that stops part way never leaves a firmware entry, or the fallback path,
+/// starting a boot manager with nothing to start.
+fn boot_setup_arguments(partition: &str, startup: &Startup, entry_first: bool) -> [Vec<String>; 3] {
+    let entry = if entry_first { "first" } else { "none" };
+    let mut settings = vec!["settings".to_string(), "--root".to_string(), startup.uuid.to_string()];
+    if let Some(flag) = startup.console {
+        settings.extend(["--console".to_string(), flag.to_string()]);
+    }
+    // The release's own timeout and machine flags, which `ob` filled into
+    // the slot's menu, start the boot manager's entries as they start GRUB's.
+    if let Some(flags) = menu_value(startup.menu, "dukovo_cmdline").filter(|f| !f.is_empty()) {
+        settings.extend(["--cmdline".to_string(), flags.to_string()]);
+    }
+    if let Some(seconds) = menu_value(startup.menu, "dukovo_timeout") {
+        settings.extend(["--timeout".to_string(), seconds.to_string()]);
+    }
+    if startup.speech {
+        settings.extend(["--speech".to_string(), "on".to_string()]);
+    }
+    settings.push(partition.to_string());
+    [
+        ["slots", "--root", &path(startup.root), partition].map(String::from).to_vec(),
+        settings,
+        ["put", "--entry", entry, partition].map(String::from).to_vec(),
+    ]
+}
+
+/// What the filled menu `menu` sets `name` to, in a line `set name=…`
+/// (installed.cfg.in), without its quotes.
+fn menu_value<'m>(menu: &'m str, name: &str) -> Option<&'m str> {
+    menu.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("set ")?.strip_prefix(name)?.strip_prefix('=')?;
+        Some(value.trim().trim_matches('"').trim())
+    })
 }
 
 /// Writes the serial console's settings on the EFI system partition
@@ -604,39 +727,6 @@ fn grub_environment() -> String {
     let mut block = String::from("# GRUB Environment Block\n");
     block.push_str(&"#".repeat(1024 - block.len()));
     block
-}
-
-/// Makes the firmware's boot entry for Dukovo first in its boot order,
-/// starting GRUB on the EFI system partition `number` of `disk`, as
-/// efiboot(8) makes one: Windows Boot Manager, which was first, then
-/// starts from Dukovo's menu. An entry an earlier install made for Dukovo
-/// is taken out first, as Linux's grub-install does.
-pub(crate) fn boot_entry(disk: &str, number: u32, log: &mut Log) -> Result<(), String> {
-    let listed = log.run("efiboot", &[])?;
-    for old in earlier_entries(&listed) {
-        log.run("efiboot", &["--bootnum", &old, "--delete-bootnum", "--quiet"])?;
-    }
-    let number = number.to_string();
-    log.run(
-        "efiboot",
-        &["--create", "--disk", disk, "--part", &number, "--label", BOOT_ENTRY, "--quiet"],
-    )?;
-    log.run("efiboot", &["--verbose"]).map(drop)
-}
-
-/// The numbers of the boot entries efiboot lists in `listed` as Dukovo's,
-/// by their description: `Boot0003* Dukovo`.
-pub(crate) fn earlier_entries(listed: &str) -> Vec<String> {
-    listed
-        .lines()
-        .filter_map(|line| {
-            let rest = line.strip_prefix("Boot")?;
-            let (number, label) = (rest.get(..4)?, rest.get(4..)?);
-            let label = label.strip_prefix('*').or_else(|| label.strip_prefix(' '))?;
-            let hex = number.bytes().all(|b| b.is_ascii_hexdigit());
-            (hex && label.trim() == BOOT_ENTRY).then(|| number.to_string())
-        })
-        .collect()
 }
 
 /// The UUID of the Btrfs on the partition `name`, from its superblock,
@@ -713,13 +803,104 @@ pub(crate) fn path(path: &Path) -> String {
 mod tests {
     use super::*;
 
+    fn startup<'a>(slot: &'a Path, serial: &'a [String], console: Option<&'a str>) -> Startup<'a> {
+        Startup {
+            slot,
+            root: Path::new("/tmp/install/root"),
+            uuid: "90c9a303-3954-4174-8f8b-ee75a92a9eb0",
+            menu: "",
+            console,
+            serial,
+            keep_serial: false,
+            speech: false,
+        }
+    }
+
     #[test]
-    fn an_earlier_installs_boot_entries_are_found_by_their_description() {
-        let listed = "BootCurrent: 0001\nBootOrder: 0003,0000,0001\n\
-                      Boot0000* Windows Boot Manager\nBoot0001* UEFI QEMU HARDDISK\n\
-                      Boot0003* Dukovo\nBoot000A  Dukovo\nBoot0004* Dukovo lab\n";
-        assert_eq!(earlier_entries(listed), ["0003", "000A"]);
-        assert!(earlier_entries("BootOrder: 0003\n").is_empty());
+    fn the_slots_the_settings_and_the_boot_manager_are_put_in_that_order() {
+        let slot = Path::new("/tmp/install/root/@system.a");
+        let serial = serial_arguments(false);
+        let commands = boot_setup_arguments("/devices/vda2", &startup(slot, &serial, None), false);
+        assert_eq!(
+            commands,
+            [
+                vec!["slots", "--root", "/tmp/install/root", "/devices/vda2"],
+                vec!["settings", "--root", "90c9a303-3954-4174-8f8b-ee75a92a9eb0", "/devices/vda2"],
+                vec!["put", "--entry", "none", "/devices/vda2"],
+            ]
+        );
+    }
+
+    #[test]
+    fn speech_goes_to_the_settings_only_when_the_installer_has_it() {
+        let slot = Path::new("/tmp/install/root/@system.a");
+        let serial = serial_arguments(false);
+        let mut with = startup(slot, &serial, None);
+        with.menu = "set dukovo_timeout=5\n";
+        with.speech = true;
+        let commands = boot_setup_arguments("/devices/vda2", &with, false);
+        assert_eq!(
+            commands[1],
+            [
+                "settings",
+                "--root",
+                "90c9a303-3954-4174-8f8b-ee75a92a9eb0",
+                "--timeout",
+                "5",
+                "--speech",
+                "on",
+                "/devices/vda2"
+            ]
+        );
+        with.speech = false;
+        let commands = boot_setup_arguments("/devices/vda2", &with, false);
+        assert!(!commands.iter().flatten().any(|argument| argument == "--speech"));
+    }
+
+    #[test]
+    fn the_menus_timeout_and_machine_flags_go_to_the_settings() {
+        let slot = Path::new("/tmp/install/root/@system.a");
+        let serial = serial_arguments(false);
+        let menu = "set dukovo_timeout=5\nif [ 5 -eq 0 ]; then\nfi\nset dukovo_root=x\n\
+                    set dukovo_console=\"\"\nset dukovo_cmdline=\"qemu-exit lockdep\"\n";
+        let mut on = startup(slot, &serial, None);
+        on.menu = menu;
+        let commands = boot_setup_arguments("/devices/vda2", &on, false);
+        assert_eq!(
+            commands[1],
+            [
+                "settings",
+                "--root",
+                "90c9a303-3954-4174-8f8b-ee75a92a9eb0",
+                "--cmdline",
+                "qemu-exit lockdep",
+                "--timeout",
+                "5",
+                "/devices/vda2"
+            ]
+        );
+        assert_eq!(menu_value(menu, "dukovo_console"), Some(""));
+        assert_eq!(menu_value(menu, "dukovo_none"), None);
+    }
+
+    #[test]
+    fn the_firmwares_entry_comes_first_and_the_serial_console_goes_to_the_settings() {
+        let slot = Path::new("/tmp/install/root/@system.a");
+        let serial = serial_arguments(true);
+        let on = startup(slot, &serial, Some("console=ttyS0,115200n8"));
+        let commands = boot_setup_arguments("/devices/sda1", &on, true);
+        assert_eq!(commands[2], ["put", "--entry", "first", "/devices/sda1"]);
+        assert_eq!(
+            commands[1],
+            [
+                "settings",
+                "--root",
+                "90c9a303-3954-4174-8f8b-ee75a92a9eb0",
+                "--console",
+                "console=ttyS0,115200n8",
+                "/devices/sda1"
+            ]
+        );
     }
 
     #[test]
@@ -755,5 +936,72 @@ mod tests {
         let block = slot_state();
         assert_eq!(block.len(), 1024, "GRUB writes a copy only when it is whole");
         assert_eq!(slots::State::decode(block.as_bytes()), Some(slots::State::installed()));
+    }
+
+    /// The answers of the boot tests, asking for Secure Boot or not.
+    fn answers(secure_boot: bool) -> Answers {
+        let mut answers =
+            Answers::parse(crate::answers::tests::EXAMPLE.as_bytes()).expect("the example parses");
+        answers.secure_boot = secure_boot;
+        answers
+    }
+
+    /// A log of the test's own, and what it holds after `work`.
+    fn logged(name: &str, work: impl FnOnce(&mut Log)) -> String {
+        let path = std::env::temp_dir().join(format!("install-{name}-{}.log", std::process::id()));
+        let mut log = Log::create(&path, false).unwrap();
+        work(&mut log);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        text
+    }
+
+    #[test]
+    fn secure_boot_is_turned_on_only_when_the_answers_ask() {
+        let mut asked = false;
+        let log = logged("sb-off", |log| {
+            secure_boot_by(&answers(false), log, |_| {
+                asked = true;
+                Ok(String::new())
+            });
+        });
+        assert!(!asked);
+        assert!(!log.contains("Secure Boot"), "{log}");
+    }
+
+    #[test]
+    fn the_command_that_turns_it_on_is_the_one_the_design_names() {
+        assert_eq!(ENROLL.join(" "), "enroll dukovo --microsoft --yes");
+        let mut ran = 0;
+        let log = logged("sb-on", |log| {
+            secure_boot_by(&answers(true), log, |_| {
+                ran += 1;
+                Ok("done".into())
+            });
+        });
+        assert_eq!(ran, 1);
+        assert!(log.contains("Turning on Secure Boot with Dukovo's certificate"), "{log}");
+        assert!(log.contains("Secure Boot is on"), "{log}");
+        assert!(!log.contains("problem:"), "{log}");
+    }
+
+    #[test]
+    fn a_failure_is_shown_plainly_and_does_not_fail_the_install() {
+        let (tell, events) = std::sync::mpsc::channel();
+        let path = std::env::temp_dir().join(format!("install-sb-fail-{}.log", std::process::id()));
+        let mut log = Log::create(&path, false).unwrap().watched(tell);
+        secure_boot_by(&answers(true), &mut log, |_| {
+            Err("secureboot enroll failed (exit status: 1): the firmware is not in setup mode"
+                .into())
+        });
+        let text = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(text.contains("problem: Secure Boot was not turned on"), "{text}");
+        assert!(text.contains("the firmware is not in setup mode"), "{text}");
+        let told: Vec<_> = events.try_iter().collect();
+        let Some(crate::log::Event::SecureBoot(Err(why))) = told.last() else {
+            panic!("the screens were not told how it went: {told:?}");
+        };
+        assert!(why.contains("the system starts with it off"), "{why}");
     }
 }

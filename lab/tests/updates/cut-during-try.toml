@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-about = "The power cord pulled during an update's first try costs it one of its three tries: the menu shows at the next start, the second try starts, and the update proves itself (ADR 0452)"
+about = "The power cord pulled during an update's first try costs it one of its three tries: the boot manager's start-trouble screen shows at the next start, the second try starts by itself after its countdown, and the update proves itself (ADR 0452)"
 time = "15m"
 fresh = true
 
@@ -27,11 +27,11 @@ serial = "spark: started slot b, @system.b"
 power = "cut"
 [[step]]
 power = "on"
-# The boot menu is GRUB's, drawn before the system starts, so a console
-# that starts with the network (netlog) never carries it; the step needs
-# the console from the power-on.
+# The boot manager draws its start-trouble screen before the system
+# starts, so a console that starts with the network (netlog) never
+# carries it; the step needs the console from the power-on.
 [[step]]
-serial = "(update, second try)'"
+serial = "did not finish starting"
 early = true
 [[step]]
 serial = "spark: started slot b, @system.b"

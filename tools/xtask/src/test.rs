@@ -25,7 +25,7 @@ use crate::image::{self, ImageSpec, LiveStart, Menu, crc32};
 use crate::process::{self, step};
 use crate::qemu::{self, Machine, Serial};
 use crate::{
-    Args, Context as _, Ctx, Error, Result, VERSION, btrfs, corpus, doctor, fixture, kernel,
+    Args, Context as _, Ctx, Error, Result, VERSION, boot, btrfs, corpus, doctor, fixture, kernel,
     screen, tla, userspace,
 };
 
@@ -181,6 +181,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-cap",
     "radix-cpuflaws",
     "radix-crosec",
+    "radix-display",
     "radix-elf",
     "radix-ena",
     "radix-exfat",
@@ -207,6 +208,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-kdb",
     "radix-klog",
     "radix-linux",
+    "radix-look",
     "radix-lockdep",
     "radix-ksyms",
     "radix-mana",
@@ -257,6 +259,11 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
 /// for the POSIX benchmarks' command line with `norandmaps` in front.
 pub(crate) const CMDLINE_SLOT: usize = 192;
 
+/// How long the menu of a [`TestImage::LiveMenu`] stick waits for a key,
+/// in seconds: more than a case on a machine without KVM needs to reach
+/// the first key, and a person's key then holds it still.
+pub const STICK_MENU_SECONDS: u32 = 30;
+
 /// Which test image a case boots.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TestImage {
@@ -274,6 +281,11 @@ pub enum TestImage {
     /// labelled DUKOVO_LIVE, holding the release in its `release`
     /// directory (ADR 0433).
     Live,
+    /// The install stick whose menu waits [`STICK_MENU_SECONDS`] for a
+    /// person, as a stick made for people does, where [`TestImage::Live`]
+    /// starts its default entry at once: for a case that presses keys at
+    /// the stick's menu (design 1.2 step 1c).
+    LiveMenu,
     /// A cloud machine's disk (ADR 0328): an installed system's, whose
     /// root turns cloud-setup and sshd on, with [`CLOUD_ROOM`] of free
     /// space after the root, as a cloud's disk is larger than its image.
@@ -283,6 +295,15 @@ pub enum TestImage {
     /// its partitions is attached as a copy-on-write overlay that the
     /// guest writes to and the fixture never is.
     Fixture,
+}
+
+impl TestImage {
+    /// Whether the image is an install stick or DVD's: the kinds that
+    /// hold the live system's menu and, as a disk, the DUKOVO_LIVE
+    /// partition.
+    fn is_stick(self) -> bool {
+        matches!(self, TestImage::Live | TestImage::LiveMenu)
+    }
 }
 
 /// The free space after a cloud image's root on its test disk, which
@@ -589,6 +610,18 @@ const GO_APPS_FILES: u8 = 44;
 /// with the `caddy` test's script ([`cases::caddy::make_disk`]).
 const CADDY_FILES: u8 = 45;
 
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the terminal's
+/// bundle alone ([`cases::desktop_terminal::make_disk`]).
+const TERMINAL_FILES: u8 = 62;
+
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
+/// two desktop games alone ([`cases::desktop_games::make_disk`]).
+const GAMES_FILES: u8 = 63;
+
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
+/// desktop's three later games alone ([`cases::desktop_more_games::make_disk`]).
+const MORE_GAMES_FILES: u8 = 64;
+
 /// [`Disk::fat`] for a disk of zeros, sparse on the host, that a test makes
 /// a Btrfs on and fills, which the host then checks with `btrfs check`
 /// ([`btrfs_checked`]): `dirty-limit`'s, larger than the machine's memory.
@@ -710,6 +743,9 @@ pub struct TestUpdate {
     /// A command of the slot, made a link to nothing, so that the service
     /// that runs it cannot start.
     broken: Option<&'static str>,
+    /// The slot's startup image holds a stub of SBAT generation 0, which
+    /// the boot manager refuses as revoked (`secure-boot-revoked-stub`).
+    revoked_stub: bool,
 }
 
 /// The updates on the [`UPDATE_RELEASES`] disk: one that proves itself,
@@ -717,15 +753,17 @@ pub struct TestUpdate {
 /// fails it, one whose kernel panics, one whose Spark stops responding
 /// (spark(8)'s `test-hang`), which the watchdog ends, and one that proves
 /// itself and starts with a boot option of its own, `bisect.test.fail=1`,
-/// which nothing reads but the `bisect` test's health check (ADR 0475), and
-/// one whose flags name a Dukovo root no disk has ([`NO_ROOT`]).
-pub const TEST_UPDATES: [TestUpdate; 6] = [
-    TestUpdate { name: "good", flags: "", broken: None },
-    TestUpdate { name: "broken", flags: "", broken: Some("commands/logd") },
-    TestUpdate { name: "panic", flags: "selftest=page-fault", broken: None },
-    TestUpdate { name: "hang", flags: "test-hang", broken: None },
-    TestUpdate { name: "bisect", flags: "bisect.test.fail=1", broken: None },
-    TestUpdate { name: "noroot", flags: NO_ROOT, broken: None },
+/// which nothing reads but the `bisect` test's health check (ADR 0475),
+/// one whose flags name a Dukovo root no disk has ([`NO_ROOT`]), and one
+/// whose startup image holds a revoked stub (ADR 0969).
+pub const TEST_UPDATES: [TestUpdate; 7] = [
+    TestUpdate { name: "good", flags: "", broken: None, revoked_stub: false },
+    TestUpdate { name: "broken", flags: "", broken: Some("commands/logd"), revoked_stub: false },
+    TestUpdate { name: "panic", flags: "selftest=page-fault", broken: None, revoked_stub: false },
+    TestUpdate { name: "hang", flags: "test-hang", broken: None, revoked_stub: false },
+    TestUpdate { name: "bisect", flags: "bisect.test.fail=1", broken: None, revoked_stub: false },
+    TestUpdate { name: "noroot", flags: NO_ROOT, broken: None, revoked_stub: false },
+    TestUpdate { name: "revoked", flags: "", broken: None, revoked_stub: true },
 ];
 
 /// The flags of the `noroot` test update: a `root=UUID=` that no disk
@@ -2033,9 +2071,11 @@ mod phase11;
 mod phase12;
 mod phase13;
 mod replay;
+mod screens;
 pub mod soak;
 mod stall;
 mod upgrade;
+mod viewer;
 mod wheels;
 
 /// The boot tests in test/cases, one file each, which build.rs lists (see
@@ -2130,6 +2170,7 @@ fn needs_packing(case: &Case) -> bool {
             BUNDLE_FILES
                 | CADDY_FILES
                 | CATALOG_SITE
+                | GAMES_FILES
                 | GO_APPS_FILES
                 | GO_SUITE_FILES
                 | GO_TOOLCHAIN_FILES
@@ -2138,12 +2179,14 @@ fn needs_packing(case: &Case) -> bool {
                 | LINUX_NODE_FILES
                 | LINUX_SUITE_FILES
                 | LINUX_VIEW_FILES
+                | MORE_GAMES_FILES
                 | OLLAMA_FILES
                 | OPEN_WEBUI_FILES
                 | PHP_FILES
                 | PODMAN_FILES
                 | POSTGRESQL_FILES
                 | POSTGRESQL_SERVICE_FILES
+                | TERMINAL_FILES
                 | PYTHON_FILES
                 | PYTHON_WHEELS_FILES
                 | WEBSITES_FILES
@@ -4052,6 +4095,16 @@ fn boot_tests_of(
 }
 
 fn unit_tests(ctx: &Ctx) -> Result<()> {
+    // Found here, not when windowd's tests fail to link after the
+    // minutes the suites before them take.
+    let absent = doctor::window_test_libraries_absent();
+    if !absent.is_empty() {
+        let lacks = format!("windowd's unit tests need {}", absent.join(", "));
+        return Err(
+            Error::new(lacks).hint(format!("install {}", doctor::window_test_libraries_install()))
+        );
+    }
+
     step("Running the script tests of the web console's pages");
     userspace::test_admin_scripts(ctx)?;
 
@@ -4075,6 +4128,11 @@ fn unit_tests(ctx: &Ctx) -> Result<()> {
     }
     process::run(ctx, &mut cmd)?;
 
+    step("Running unit tests for the boot libraries on the host");
+    for mut cmd in boot::host_tests(ctx) {
+        process::run(ctx, &mut cmd)?;
+    }
+
     step("Running unit tests for the programs on Rust's standard library on the host");
     let mut cmd = userspace::host_cargo(ctx, "test");
     process::run(ctx, &mut cmd)
@@ -4097,6 +4155,7 @@ pub const PROVED_LIBRARIES: &[&str] = &[
     "radix-nvme",
     "radix-net",
     "radix-bpf",
+    "radix-display",
 ];
 
 /// The programs on Rust's standard library with Kani proof harnesses,
@@ -4187,6 +4246,7 @@ pub fn build_test_image(
         TestImage::Plain => "dukovo-test",
         TestImage::Microcode => "dukovo-test-microcode",
         TestImage::Live => "dukovo-test-live",
+        TestImage::LiveMenu => "dukovo-test-live-menu",
         TestImage::Installed | TestImage::Cloud => {
             return Err(Error::new("an installed system's test image needs its root's UUID"));
         }
@@ -4199,7 +4259,7 @@ pub fn build_test_image(
     // does (ADR 0433).
     let staging = dir.join(format!("{name}-release"));
     let release = match (kind, iso) {
-        (TestImage::Live, true) => {
+        (TestImage::Live | TestImage::LiveMenu, true) => {
             Some(image::stage_release(ctx, &built.kernel, &built.programs, None, &staging)?)
         }
         _ => None,
@@ -4210,7 +4270,7 @@ pub fn build_test_image(
         &ImageSpec {
             kind: name,
             kernel: &built.kernel,
-            timeout: 0,
+            timeout: if kind == TestImage::LiveMenu { STICK_MENU_SECONDS } else { 0 },
             cmdline: &cmdline_slot(),
             microcode: (kind == TestImage::Microcode).then(test_microcode),
             programs: Some(&built.programs),
@@ -4219,7 +4279,7 @@ pub fn build_test_image(
             live: None,
             release,
             rescue: None,
-            menu: if kind == TestImage::Live { Menu::Live(LiveStart::Try) } else { Menu::Tests },
+            menu: if kind.is_stick() { Menu::Live(LiveStart::Try) } else { Menu::Tests },
             staging: dir.join(format!("{name}-root")),
             output: output.clone(),
             iso,
@@ -4285,12 +4345,14 @@ fn cmdline_slot() -> String {
     format!("{:-<CMDLINE_SLOT$}", "ob-test-cmdline")
 }
 
-/// How many places of a test image's boot menu hold the command line: an
-/// installed system's GRUB configuration once, for every entry of its
-/// slot's menu (`dukovo_cmdline`, ADR 0451), or the live menu's Install
-/// Dukovo, Install Dukovo with speech, Repair startup (ADR 0503), Try
-/// Dukovo and Install Dukovo (serial console) (dukovo-boot(7)).
-const CMDLINE_ENTRIES: usize = 5;
+/// How many places of a test image hold the command line: an installed
+/// system's GRUB configuration once, for every entry of its slot's menu
+/// (`dukovo_cmdline`, ADR 0451), or the live menu's Install Dukovo,
+/// Install Dukovo with speech, Repair startup (ADR 0503), Try Dukovo and
+/// Install Dukovo (serial console) (dukovo-boot(7)); and under UEFI the
+/// boot manager's `start.env` (an installed system's, a stick's) or the
+/// test image's `.flags`.
+const CMDLINE_ENTRIES: usize = 6;
 
 /// A copy of a test image with `cmdline` in its command-line slots, one
 /// in each menu entry that holds it.
@@ -4304,7 +4366,7 @@ pub fn with_cmdline(image: &[u8], cmdline: &str) -> Result<Vec<u8>, String> {
         .collect();
     if found.is_empty() || found.len() > CMDLINE_ENTRIES {
         return Err(format!(
-            "the test image holds the command-line slot {} times, not one to five",
+            "the test image holds the command-line slot {} times, not one to six",
             found.len()
         ));
     }
@@ -4366,27 +4428,44 @@ fn utf8_length(first: u8) -> usize {
 /// hold the menu to it.
 pub(crate) const FIRST_DISK_ENTRY: usize = 6;
 
-/// A copy of a test image whose menu starts *Boot from first disk* when
-/// nobody chooses, its entry [`FIRST_DISK_ENTRY`]: the menu's `set
-/// default=try` becomes `set default=6`, padded with spaces to its
-/// length, so that nothing else in the image moves.
+/// A copy of a test image whose menus let *Boot from first disk*, entry
+/// [`FIRST_DISK_ENTRY`], start. GRUB's, for a BIOS, starts it when nobody
+/// chooses: its `set default=try` becomes `set default=6`, padded with
+/// spaces to its length. The boot manager's, for UEFI, has no such
+/// default, so its start settings wait 30 seconds where they started Try
+/// at once, and the case chooses the entry by keys
+/// ([`cases::install_manual`]): `start_timeout=0` becomes
+/// `start_timeout=30`, taking one byte of the block's padding. Nothing
+/// else in the image moves.
 fn booting_first_disk(mut image: Vec<u8>) -> Result<Vec<u8>, String> {
     const TRY: &[u8] = b"\nset default=try\n";
     const FIRST_DISK: &[u8] = b"\nset default=6  \n";
     const _: () = assert!(FIRST_DISK[13] == b'0' + FIRST_DISK_ENTRY as u8);
-    let found: Vec<usize> = image
-        .windows(TRY.len())
-        .enumerate()
-        .filter(|(_, window)| *window == TRY)
-        .map(|(at, _)| at)
-        .collect();
-    if found.is_empty() {
+    const AT_ONCE: &[u8] = b"\nstart_timeout=0\nstart_default=try\n#";
+    const WAITS: &[u8] = b"\nstart_timeout=30\nstart_default=try\n";
+    const _: () = assert!(AT_ONCE.len() == WAITS.len());
+    if replace_all(&mut image, TRY, FIRST_DISK) == 0 {
         return Err("the test image's menu has no `set default=try`".into());
     }
-    for at in found {
-        image[at..at + TRY.len()].copy_from_slice(FIRST_DISK);
+    if replace_all(&mut image, AT_ONCE, WAITS) == 0 {
+        return Err("the test image's start settings do not start Try at once".into());
     }
     Ok(image)
+}
+
+/// Writes `to` over each `from` in `bytes`, of the same length, and says
+/// how many there were.
+fn replace_all(bytes: &mut [u8], from: &[u8], to: &[u8]) -> usize {
+    let found: Vec<usize> = bytes
+        .windows(from.len())
+        .enumerate()
+        .filter(|(_, window)| *window == from)
+        .map(|(at, _)| at)
+        .collect();
+    for &at in &found {
+        bytes[at..at + from.len()].copy_from_slice(to);
+    }
+    found.len()
 }
 
 /// Each test image `cases` boot, of the kind and for the media they ask,
@@ -4480,7 +4559,7 @@ fn test_roots(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case]) -> Result<T
 /// signed release of the test build, if a case of `cases` boots the stick
 /// from a disk.
 fn test_live(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case]) -> Result<Option<PathBuf>> {
-    if !cases.iter().any(|case| case.image == TestImage::Live && !case.media.is_cd()) {
+    if !cases.iter().any(|case| case.image.is_stick() && !case.media.is_cd()) {
         return Ok(None);
     }
     let path = dir.join("live.btrfs");
@@ -4558,6 +4637,11 @@ fn make_test_updates(ctx: &Ctx, built: &Built, dir: &Path) -> Result<()> {
             std::os::unix::fs::symlink("/system/commands/missing", &path)
                 .context(|| format!("linking {}", path.display()))?;
         }
+        // The slot's startup image carries the version and flags the
+        // boot manager shows and starts it with, and Rescue's names the
+        // archive of the changed tree.
+        let stub = if update.revoked_stub { 0 } else { crate::boot::STUB_SBAT_GENERATION };
+        image::restage_startup_of_stub(ctx, &tree, &version, update.flags, stub)?;
         let repository = out.join(update.name);
         crate::release::make_as(ctx, &tree, &repository, &version, VERSION)?;
         keep_new_files(&repository, &installed)?;
@@ -4819,6 +4903,7 @@ fn make_update_server(ctx: &Ctx, built: &Built, dir: &Path) -> Result<()> {
             "old" => version.clone(),
             _ => VERSION.to_string(),
         };
+        image::restage_startup(ctx, &tree, &version, "")?;
         let release = staging.join(format!("{name}-release"));
         crate::release::make_with(ctx, &keys, &tree, &release, &version, &updates_from)?;
         hashes.push(file_hashes(ctx, &tree)?);
@@ -5058,7 +5143,7 @@ fn append_own(
                 })
                 .map_err(|err| format!("growing {}: {err}", image.display()))?;
         }
-        TestImage::Live if !case.media.is_cd() => {
+        TestImage::Live | TestImage::LiveMenu if !case.media.is_cd() => {
             let live = live.ok_or("the DUKOVO_LIVE filesystem was not made")?;
             image::append_live(image, live).map_err(|err| err.to_string())?;
         }
@@ -5384,6 +5469,8 @@ fn run_case(
             *arg = format!("stream,id=cable,server=off,addr.type=unix,addr.path={cable}");
         } else if *arg == CABLE_DUMP {
             *arg = format!("filter-dump,id=dump,netdev=cable,file={dump}");
+        } else if let Some(view) = screens::view_argument(arg, dir, case.name) {
+            *arg = view;
         } else if *arg == HUB_DUMP {
             *arg = format!("filter-dump,id=dump,netdev=hub0,file={dump}");
         } else if *arg == IPMI_BMC {
@@ -5548,8 +5635,9 @@ fn run_case(
         });
     }
     let ovmf = match case.firmware {
-        Firmware::Uefi => Some(
-            qemu::prepare_ovmf(ctx, &format!("test-{}", case.name)).map_err(|e| e.to_string())?,
+        Firmware::Uefi | Firmware::UefiSecure => Some(
+            qemu::prepare_ovmf(ctx, case.firmware, &format!("test-{}", case.name))
+                .map_err(|e| e.to_string())?,
         ),
         Firmware::Bios => None,
     };
@@ -5614,8 +5702,8 @@ fn run_case(
             firmware: case.firmware,
             media: case.media,
             ovmf: match case.firmware {
-                Firmware::Uefi => Some(
-                    qemu::prepare_ovmf(ctx, &format!("test-{}-peer", case.name))
+                Firmware::Uefi | Firmware::UefiSecure => Some(
+                    qemu::prepare_ovmf(ctx, case.firmware, &format!("test-{}-peer", case.name))
                         .map_err(|e| e.to_string())?,
                 ),
                 Firmware::Bios => None,
@@ -5651,9 +5739,20 @@ fn run_case(
             .and_then(|()| kernel_complaints(&vm, case))
             .and_then(|()| vm.peer.as_deref().map_or(Ok(()), |peer| kernel_complaints(peer, case)))
             .map_err(|err| {
+                if vm.exited().is_some() {
+                    return err;
+                }
+                // What the screen shows at the failure, which the test's
+                // own screenshot may be from long before: a desktop says
+                // little on the serial port.
+                let screen = dir.join(format!("{name}-failed.ppm"));
+                let err = match vm.keep_screen(&screen) {
+                    Ok(()) => format!("{err}\n          screen: {}", ctx.display(&screen)),
+                    Err(_) => err,
+                };
                 // A machine that still runs may have hung: where its CPUs
                 // are. One whose test ran out of time was still working.
-                if vm.late || vm.exited().is_some() {
+                if vm.late {
                     return err;
                 }
                 let report = stall::report_path(&dir.join(format!("boot-{name}.log")));
@@ -5931,6 +6030,21 @@ fn make_disks(
         }
         if disk.fat == CADDY_FILES {
             cases::caddy::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == TERMINAL_FILES {
+            cases::desktop_terminal::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == GAMES_FILES {
+            cases::desktop_games::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == MORE_GAMES_FILES {
+            cases::desktop_more_games::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -6686,18 +6800,21 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 }
 
 /// Makes a [`BUNDLE_FILES`] disk: FAT32 holding every `.dkv` file of
-/// out/bundles but Go's, those of the programs built with it, Ollama's,
-/// Hollama's, Open WebUI's, Podman's and Compose's, the Linux bundles and Python's older
-/// line's, copied in with mtools. Go's bundle, about 72 MiB, is on the disks
-/// of the two runs that install it ([`GO_TOOLCHAIN_FILES`]), the programs'
-/// on the disks of theirs
-/// ([`GO_APPS_FILES`]), Ollama's and Hollama's on their tests'
-/// ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), and the Linux base's and
-/// Node.js's on the disks of the tests that run Linux programs
-/// ([`LINUX_VIEW_FILES`], [`LINUX_NODE_FILES`]), and Python 3.12's on the
-/// disk of the `python` test ([`PYTHON_FILES`]), so that the disks of the
-/// others stay small, and the `ansible` test's `org.python.python-*` finds
-/// the one file.
+/// out/bundles but Go's, those of the programs built with it, the desktop
+/// games', Ollama's, Hollama's, Open WebUI's, Podman's and Compose's, the
+/// Linux bundles and Python's older line's, copied in with mtools. Go's
+/// bundle, about 72 MiB, is on the disks of the two runs that install it
+/// ([`GO_TOOLCHAIN_FILES`]), the programs' on the disks of theirs
+/// ([`GO_APPS_FILES`]), the games' on theirs ([`GAMES_FILES`],
+/// [`MORE_GAMES_FILES`]), Ollama's, Hollama's and Open WebUI's on their
+/// tests' ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), the
+/// Linux base's and Node.js's on the disks of the tests that run Linux
+/// programs ([`LINUX_VIEW_FILES`], [`LINUX_NODE_FILES`]), and Python
+/// 3.12's on the disk of the `python` test ([`PYTHON_FILES`]), so that the
+/// disks of the others stay small: a disk 97% full is critical to
+/// metricsd, whose alert then shows on the console over the prompt a test
+/// waits for. The `ansible` test's `org.python.python-*` finds the one
+/// file.
 fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     make_bundle_disk(ctx, disk, path, |name| {
         !name.starts_with(cases::python::OLDER_LINE_PREFIX)
@@ -6711,7 +6828,17 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
             && !is_go_app_bundle(name)
+            && !is_game_bundle(name)
     })
+}
+
+/// Whether the bundle file `name` is one of the desktop games', which are
+/// on disks of their own ([`GAMES_FILES`], [`MORE_GAMES_FILES`]).
+fn is_game_bundle(name: &str) -> bool {
+    cases::desktop_games::GAMES
+        .iter()
+        .chain(&cases::desktop_more_games::GAMES)
+        .any(|(id, _)| name.starts_with(&format!("{id}-")))
 }
 
 /// Makes a FAT32 disk holding the `.dkv` files of out/bundles whose names
@@ -7217,6 +7344,9 @@ pub struct Vm {
     pending: Option<Box<Pending>>,
     /// The write log of the machine's boot image, if it keeps one.
     write_log: Option<PathBuf>,
+    /// Where the fonts of the image are on the host, for a script that
+    /// draws what the desktop should show. A peer has none.
+    fonts: PathBuf,
 }
 
 /// A peer machine (a case's [`PEER`]) not yet booted.
@@ -7237,7 +7367,14 @@ impl Vm {
         name: &str,
         timeout: Duration,
     ) -> Result<Vm, String> {
-        Vm::spawn(ctx.verbose, machine, dir, name, timeout)
+        let mut vm = Vm::spawn(ctx.verbose, machine, dir, name, timeout)?;
+        vm.fonts = ctx.out.join("sysroot/system/resources/fonts");
+        Ok(vm)
+    }
+
+    /// Where the fonts of the image the machine boots are on the host.
+    pub fn fonts(&self) -> &Path {
+        &self.fonts
     }
 
     fn spawn(
@@ -7312,6 +7449,7 @@ impl Vm {
             peer: None,
             pending: None,
             write_log: machine.write_log.clone(),
+            fonts: PathBuf::new(),
         })
     }
 
@@ -7398,18 +7536,17 @@ impl Vm {
         self.expect_first(&[needle]).map(|_| ())
     }
 
+    /// Whether `needle` has appeared after the previous match, without
+    /// waiting for it and without moving on past it.
+    pub fn said(&self, needle: &str) -> bool {
+        self.log().get(self.cursor..).is_some_and(|rest| rest.contains(needle))
+    }
+
     /// Waits until one of `needles` appears after the previous match, and
     /// gives the place in `needles` of the one that comes first in the
     /// log: for a start that may take either of two ways.
     pub fn expect_first(&mut self, needles: &[&str]) -> Result<usize, String> {
         self.expect_first_in(needles, std::convert::identity)
-    }
-
-    /// Waits until GRUB prints `line` after the previous match, whether
-    /// or not GRUB broke it in two (see [`unwrap_grub`]). A boot entry's
-    /// title holds versions, so whether it breaks changes with them.
-    pub fn expect_grub(&mut self, line: &str) -> Result<(), String> {
-        self.expect_first_in(&[line], |log| unwrap_grub(&log)).map(|_| ())
     }
 
     /// [`Vm::expect_first`] in the log as `read` gives it, which keeps
@@ -7588,6 +7725,18 @@ impl Vm {
         ))
     }
 
+    /// What the host's KVM has counted for the machine's CPUs so far,
+    /// summed over them, by counter: QMP's `query-stats`. Empty where
+    /// QEMU emulates, which has nothing counted, or is older than the
+    /// command (QEMU 7.1).
+    pub fn host_counts(&mut self) -> Vec<(String, u64)> {
+        let Some(socket) = self.qmp.clone() else { return Vec::new() };
+        let reply = Qmp::connect(&socket).and_then(|mut qmp| {
+            qmp.execute_reply(r#"{"execute":"query-stats","arguments":{"target":"vcpu"}}"#)
+        });
+        reply.map_or_default(|reply| host_counters(&reply))
+    }
+
     /// Holds down, or lets go of, `keys` (QEMU key codes) on the keyboard
     /// bound to `display`.
     pub fn keys_on(&mut self, display: &str, keys: &[&str], down: bool) -> Result<(), String> {
@@ -7755,16 +7904,24 @@ impl Vm {
 
     /// Takes a screenshot, through QMP's `screendump`.
     pub fn screenshot(&mut self) -> Result<screen::Image, String> {
-        let socket = self.qmp.clone().ok_or("no QMP socket")?;
-        let _ = std::fs::remove_file(&self.screenshot);
-        let mut qmp = Qmp::connect(&socket)?;
+        let kept = self.screenshot.clone();
+        self.keep_screen(&kept)?;
+        let bytes =
+            std::fs::read(&kept).map_err(|err| format!("reading {}: {err}", kept.display()))?;
+        screen::Image::parse_ppm(&bytes)
+    }
+
+    /// Writes what the screen shows now to `to`, through QMP's
+    /// `screendump`.
+    fn keep_screen(&self, to: &Path) -> Result<(), String> {
+        let socket = self.qmp.as_deref().ok_or("no QMP socket")?;
+        let _ = std::fs::remove_file(to);
+        let mut qmp = Qmp::connect(socket)?;
         qmp.execute(&format!(
             r#"{{"execute":"screendump","arguments":{{"filename":{}}}}}"#,
-            crate::bench::json_string(&self.screenshot.to_string_lossy())
+            crate::bench::json_string(&to.to_string_lossy())
         ))?;
-        let bytes = std::fs::read(&self.screenshot)
-            .map_err(|err| format!("reading {}: {err}", self.screenshot.display()))?;
-        screen::Image::parse_ppm(&bytes)
+        Ok(())
     }
 
     fn stop(&mut self) {
@@ -7849,6 +8006,36 @@ impl Qmp {
             }
         }
     }
+}
+
+/// The counters in a reply to QMP's `query-stats`, summed over the CPUs
+/// it lists, in the order of their first mention: each object with a
+/// `name` and a `value` of one whole number. A histogram, whose value is
+/// a list, is left out.
+pub(crate) fn host_counters(reply: &str) -> Vec<(String, u64)> {
+    let mut counters: Vec<(String, u64)> = Vec::new();
+    // A counter is an object with no object in it: from a `{` to the
+    // first `}` after it.
+    let objects = reply.split('{').filter_map(|rest| Some(rest.split_once('}')?.0));
+    for object in objects {
+        let (Some(name), Some(value)) = (member(object, "name"), member(object, "value")) else {
+            continue;
+        };
+        let Ok(value) = value.parse::<u64>() else { continue };
+        let name = name.trim_matches('"');
+        match counters.iter_mut().find(|(known, _)| known == name) {
+            Some((_, sum)) => *sum += value,
+            None => counters.push((name.to_string(), value)),
+        }
+    }
+    counters
+}
+
+/// The value of the member `key` of a JSON object's text `object`, up to
+/// the next comma: for members whose values hold none.
+fn member<'a>(object: &'a str, key: &str) -> Option<&'a str> {
+    let (_, rest) = object.split_once(&format!("\"{key}\":"))?;
+    Some(rest.split(',').next()?.trim())
 }
 
 /// The string a QMP reply returns, unescaped: `{"return": "..."}`.
@@ -7978,16 +8165,6 @@ pub fn clean_log(raw: &str) -> String {
         }
     }
     out
-}
-
-/// A cleaned serial log with the breaks GRUB makes in long lines taken
-/// out. GRUB wraps what it prints at the terminal's width, 80 columns on
-/// the serial port: a line that would reach the last column breaks at
-/// its last space before it, a line break in the space's place
-/// (print_ucs4_terminal, in GRUB's normal/term.c). So every line break
-/// becomes a space again; both are a byte, so each byte keeps its place.
-fn unwrap_grub(log: &str) -> String {
-    log.replace('\n', " ")
 }
 
 /// Fails unless some line of `screen` contains each of `needles`.
@@ -8220,7 +8397,7 @@ fn consoles(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect("Boot complete.")?;
     vm.expect("spark: Spark v2 is process ")?;
     vm.expect("spark: listening at /system/live/spark/control")?;
-    vm.expect("spark: 42 services in /system/settings/spark/services, 37 enabled")?;
+    vm.expect("spark: 43 services in /system/settings/spark/services, 38 enabled")?;
     vm.expect("spark: started consoled (/system/commands/consoled) as process ")?;
     vm.expect("consoled: console of ")?;
     vm.expect("consoled: started /system/commands/nukesh on tty1 as process ")?;
@@ -11910,7 +12087,7 @@ fn principals(vm: &mut Vm, case: &Case) -> Result<(), String> {
 fn services(vm: &mut Vm, case: &Case) -> Result<(), String> {
     boot_report(vm, case)?;
     vm.expect("Boot complete.")?;
-    vm.expect_anywhere("spark: 42 services in /system/settings/spark/services, 37 enabled")?;
+    vm.expect_anywhere("spark: 43 services in /system/settings/spark/services, 38 enabled")?;
     vm.expect_ahead("spark: started /system/tests/posix/servicetest as process ")?;
     let code = program_line(vm, "(/system/tests/posix/servicetest) exited with code ")?;
     let log = vm.log();
@@ -12812,6 +12989,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_hosts_counters_are_summed_over_the_cpus_whatever_the_members_order() {
+        // QEMU writes an object's members in no fixed order.
+        let reply = concat!(
+            r#"{"return": [{"provider": "kvm", "qom-path": "/machine/unattached/device[0]", "#,
+            r#""stats": [{"name": "exits", "value": 40}, {"value": 7, "name": "halt_exits"}, "#,
+            r#"{"name": "halt_wait_hist", "value": [1, 2, 3]}, {"name": "guest_mode", "value": false}]}, "#,
+            r#"{"stats": [{"value": 2, "name": "exits"}, {"name": "io_exits","value":5}], "#,
+            r#""provider": "kvm", "qom-path": "/machine/unattached/device[1]"}]}"#,
+        );
+        assert_eq!(
+            host_counters(reply),
+            [("exits".to_string(), 42), ("halt_exits".to_string(), 7), ("io_exits".to_string(), 5)]
+        );
+        // QEMU without KVM counts nothing.
+        assert_eq!(host_counters(r#"{"return": []}"#), []);
+    }
+
+    #[test]
     fn a_lock_report_is_told_with_its_locks() {
         let log = "\
 [    5.1] Lock checker: possible deadlock: a lock is taken in interrupt handlers and with interrupts on (CPU 0)
@@ -13140,22 +13335,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_a_line_grub_broke() {
-        // 80 columns: GRUB breaks it at the space before "failed".
-        let line =
-            "  Booting `Dukovo Server 1.0.0-alpha.1 (the update to 1.0.1-test.broken failed)'";
-        assert_eq!(line.len(), 80);
-        let printed = clean_log(
-            "  Booting `Dukovo Server 1.0.0-alpha.1 (the update to 1.0.1-test.broken\r\n\
-             failed)'\r\n\r\nspark: started",
-        );
-        assert!(!printed.contains(line.trim_start()));
-        let unwrapped = unwrap_grub(&printed);
-        assert_eq!(unwrapped.len(), printed.len());
-        assert_eq!(unwrapped.find(line.trim_start()), printed.find("Booting"));
-    }
-
-    #[test]
     fn a_failure_shows_the_whole_panic_report() {
         let numbered =
             |count: usize| (0..count).map(|i| format!("line {i}\n")).collect::<Vec<_>>().concat();
@@ -13209,17 +13388,18 @@ mod tests {
         let filled = String::from_utf8(with_cmdline(&twice, "kdb").unwrap()).unwrap();
         assert_eq!(filled.matches("kdb ").count(), 2);
         assert!(filled.contains("radix startup-trouble kdb "));
-        // The live menu's five entries that start Dukovo are filled too.
-        let five_times = format!("{slot}{slot}{slot}{slot}{slot}").into_bytes();
+        // The live menu's five entries that start Dukovo are filled too,
+        // and the boot manager's startup image's flags: six in all.
+        let six_times = format!("{slot}{slot}{slot}{slot}{slot}{slot}").into_bytes();
         assert_eq!(
-            String::from_utf8(with_cmdline(&five_times, "x").unwrap())
+            String::from_utf8(with_cmdline(&six_times, "x").unwrap())
                 .unwrap()
                 .matches("x ")
                 .count(),
-            5
+            6
         );
-        let six_times = format!("{slot}{slot}{slot}{slot}{slot}{slot}").into_bytes();
-        assert!(with_cmdline(&six_times, "x").is_err());
+        let seven_times = format!("{slot}{slot}{slot}{slot}{slot}{slot}{slot}").into_bytes();
+        assert!(with_cmdline(&seven_times, "x").is_err());
         // Padded by bytes, so a line with wider characters fills it too.
         let wide = String::from_utf8(with_cmdline(&image, "hostname=Dukovó").unwrap()).unwrap();
         assert_eq!(wide.len(), image.len());
@@ -13238,6 +13418,13 @@ mod tests {
             assert!(
                 quoted.is_none(),
                 "test/cases/{name}.rs: a `//!` line starts with `: {quoted:?}"
+            );
+            // scdoc's bold runs from one `*` to the next within a
+            // paragraph, and refuses a paragraph that leaves one open.
+            let open = doc.split("\n\n").find(|paragraph| paragraph.matches('*').count() % 2 == 1);
+            assert!(
+                open.is_none(),
+                "test/cases/{name}.rs: a paragraph has an odd number of *: {open:?}"
             );
         }
         assert_eq!(file_doc("// SPDX\n\n//! One\n//!\n//! two\nuse x;"), "One\n\ntwo");

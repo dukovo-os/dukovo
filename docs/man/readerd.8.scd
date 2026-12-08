@@ -59,6 +59,11 @@ it, so that the reader is heard over music (ADR 0320). After a second
 with nothing to say it lets the output go. With no sound output, it says
 so in its log once, and drops what it is asked to say.
 
+readerd knows nothing of windows. In a desktop, *desktop-reader*(8)
+decides what is said, and its words come to readerd through
+*consoled*(8) as *say*, *now*, *stop*, *faster* and *slower*, never as
+*trusted* (ADR 0882).
+
 With the kernel flag *reader-log*, readerd logs what it says, as
 *readerd: says: text* and *readerd: says (trusted): text*, for the boot
 tests; never otherwise, since the screen may show what is private.
@@ -79,5 +84,5 @@ _/system/commands/espeak-ng_
 
 # SEE ALSO
 
-*reader*(1), *reader.toml*(5), *consoled*(8), *espeak-ng*(1), *audio*(1),
-*audiod*(8), *service.toml*(5), *spark*(8)
+*reader*(1), *reader.toml*(5), *consoled*(8), *desktop-reader*(8),
+*espeak-ng*(1), *audio*(1), *audiod*(8), *service.toml*(5), *spark*(8)

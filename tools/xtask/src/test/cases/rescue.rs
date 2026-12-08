@@ -13,9 +13,11 @@
 //! seen through (ADR 0501), and the menu's "Find the likely cause" finds
 //! none (ADR 0474). Check the network turns networking on and shows what
 //! netcheck finds, until Enter is pressed (ADR 0489). From Rescue's shell
-//! the health check goes and the only slot, *@system.a*, is removed; at the restart no slot is
-//! left, and Rescue starts by itself again. It reinstalls Dukovo from its
-//! own copy, every file checked, and the system that then starts has
+//! the health check goes and the only slot, *@system.a*, is removed, with
+//! its startup files on the EFI system partition; at the restart no slot
+//! is left, and the boot manager starts Rescue by itself again. It
+//! reinstalls Dukovo from its own copy, every file checked, writes the
+//! slot's startup files again, and the system that then starts has
 //! alice's file and app as they were. On the host, after each boot, the
 //! disk holds the install, with an EFI system partition `fsck.fat` finds
 //! sound and a root `btrfs check` finds sound.
@@ -25,7 +27,7 @@ use super::install_uefi::{INSTALL_DISKS, PASSWORD, install, wait_for_screen};
 
 pub const CASE: Case = Case {
     name: "rescue",
-    about: "Rescue repairs a machine whose slots are both broken (ADRs 0459, 0460): after an install from the stick, three starts cut short start Rescue by itself, with networking off and an administrator's password; Check the network turns networking on and runs netcheck (ADR 0489); with the only slot removed it starts by itself again, reinstalls Dukovo from its own copy, and alice's file and app are there in the system that then starts",
+    about: "Rescue repairs a machine whose slots are both broken (ADRs 0459, 0460): after an install from the stick, three starts cut short start Rescue by itself, with networking off and an administrator's password; Check the network turns networking on and runs netcheck (ADR 0489); with the only slot and its startup files removed it starts by itself again, reinstalls Dukovo from its own copy and writes the slot's startup files, and alice's file and app are there in the system that then starts",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // The live menu entry has its own flags before these.
@@ -44,6 +46,9 @@ pub const CASE: Case = Case {
 /// Where the installed root is in the second boot: the installed disk is
 /// a SATA disk then, and the guided layout's root its fourth partition.
 pub const ROOT: &str = "sda4";
+
+/// The installed disk's EFI system partition, its second.
+const ESP: &str = "sda2";
 
 /// How long a reinstall may take, in seconds: it copies and reads back
 /// the whole system.
@@ -169,8 +174,10 @@ fn rescued(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     answer_prompt(vm, "Press Enter to go back to the choices.", "")?;
     vm.expect_screen(&["Back in Rescue."])?;
 
-    // Both slots broken: the health check goes, and the only slot. Rescue's
-    // shell shows that nothing listens on port 22, SSH being off.
+    // Both slots broken: the health check goes, and the only slot with its
+    // folder on the EFI system partition, which the boot manager starts it
+    // from. Rescue's shell shows that nothing listens on port 22, SSH being
+    // off.
     choose(vm, "10")?;
     answer_prompt(vm, "#", "clear; echo \"listening $(ss -tl | grep -c ':22 ')\"")?;
     vm.expect_screen(&["listening 0"])?;
@@ -179,7 +186,8 @@ fn rescued(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         "#",
         &format!(
             "clear; rm /volumes/{ROOT}/@settings/sysupdate/health.toml && subvolume delete \
-             /volumes/{ROOT}/@system.a && echo \"gone: $((40 + 2))\""
+             /volumes/{ROOT}/@system.a && mkdir -p /tmp/esp && mount -t fat {ESP} /tmp/esp && \
+             rm -r /tmp/esp/EFI/Dukovo/a && umount /tmp/esp && echo \"gone: $((40 + 2))\""
         ),
     )?;
     vm.expect_screen(&["gone: 42"])?;

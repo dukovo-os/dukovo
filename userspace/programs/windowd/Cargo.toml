@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "windowd"
+description = "Dukovo's window server: a Wayland compositor that draws the windows of a person's programs on the screens the consoles lend it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Sticky keys and slow keys by the consoles' rules, and the consoles'
+# accessibility.toml(5) for what a person has not set here (ADR 0889).
+aids = { path = "../aids" }
+display = { path = "../display" }
+input = { path = "../input" }
+keymap = { path = "../keymap" }
+libc = "0.2.191"
+radix-abi = { path = "../../../kernel/abi" }
+# The settings files (windowd.json(5)), read key by key, so that a
+# mistake in one costs that key alone and what windowd does not know is
+# kept when it writes the file.
+serde_json = "1.0.140"
+# The Wayland protocols, the windows' model and the pixman renderer (ADR
+# 0712). No backend of Smithay's is built: windowd's own reach the
+# display layer and inputd.
+smithay = { version = "0.7.0", default-features = false, features = ["desktop", "renderer_pixman", "wayland_frontend"] }
+# What the desktop's screen reader is told windowd shows of its own,
+# as a tree of nodes, and the reader key (ADRs 0883 and 0884).
+reading = { path = "../reading" }
+sysapi = { path = "../sysapi" }
+# The frame around every window: its sizes and colours, where its parts
+# are, and its pixels (ADR 0719).
+window-frame = { path = "../window-frame" }
+# The pointer's pictures, drawn from the set of drawings the person
+# chose (ADR 0877).
+window-pointers = { path = "../window-pointers" }
+# The tables of the title bar's protocol (ADR 0720).
+window-protocols = { path = "../window-protocols" }
+
+[dev-dependencies]
+# The desktop's screen reader itself, which a test has read a window
+# through the window server (ADR 0881).
+desktop-reader = { path = "../desktop-reader" }
+# The patterns the test program's window shows, pixel for pixel.
+display-pattern = { path = "../display-pattern" }
+# The display layer itself, which the tests draw through with stand-in
+# cards, so that the kernel's own code checks what windowd asks for.
+radix-display = { path = "../../../kernel/lib/display" }
+# The check of the screens by eye itself, which a test walks through on
+# the desktop's screens (ADR 0890).
+screen-check = { path = "../screen-check" }
+# A Wayland program, which the tests run against the desktop over a
+# socket pair.
+window-test = { path = "../window-test" }
+
+[lints]
+workspace = true

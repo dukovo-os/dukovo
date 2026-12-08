@@ -278,6 +278,7 @@ pub fn make_full_repository(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case
     let about = slots::about::About { version: version.clone(), flags: String::new() };
     let path = tree.join(image::SLOT_STARTUP).join(image::SLOT_ABOUT);
     std::fs::write(&path, about.encode()).context(|| format!("writing {}", path.display()))?;
+    image::restage_startup(ctx, &tree, &version, "")?;
     crate::release::make_as(ctx, &tree, &out, &version, FIXTURE_RELEASES[0])?;
     std::fs::remove_dir_all(&staging).context(|| format!("removing {}", staging.display()))?;
     let needed = repository_bytes(&out)?;

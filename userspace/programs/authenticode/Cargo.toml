@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "authenticode"
+description = "Signatures for UEFI Secure Boot (ADR 0966): the Authenticode hash and signature of a PE file, X.509 certificates, and the signature lists and signed writes of the firmware's key variables"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# RSA signatures and SHA-256, ring's, which ob patches in from the
+# rust-crates port (ADR 0192).
+ring = "0.17.14"
+startup-image = { path = "../../../boot/startup-image" }
+
+[dev-dependencies]
+startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
+
+[lints]
+workspace = true

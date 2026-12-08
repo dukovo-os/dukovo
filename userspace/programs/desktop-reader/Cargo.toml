@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "desktop-reader"
+description = "The desktop's screen reader (desktop-reader(8)): says what the window with the keyboard holds as its program describes it, and shows it on a braille display, through the window server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The most a text screen for a braille display holds, and the most
+# bytes of one thing to say.
+display = { path = "../display" }
+# The libc crate with its Radix module, which ob patches in from the
+# rust-std port (ADR 0070): poll(2)'s events.
+libc = "0.2.191"
+# The keys' codes (input(2)).
+radix-abi = { path = "../../../kernel/abi" }
+# The rules the consoles' reader follows too, and what a window holds.
+reading = { path = "../reading" }
+# The connection the window server handed down, and the wait on it.
+sysapi = { path = "../sysapi" }
+# The connection to the window server and its registry.
+wayland-client = "0.31.14"
+# The reader's protocol, spoken from the crate's tables.
+window-protocols = { path = "../window-protocols" }
+
+[lints]
+workspace = true

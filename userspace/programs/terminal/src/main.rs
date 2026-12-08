@@ -1,0 +1,119 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Dukovo's terminal (terminal(1), ADRs 0860 to 0865).
+
+#![forbid(unsafe_code)]
+
+mod access;
+mod boxes;
+mod clipboard;
+mod desktop;
+mod keys;
+mod label;
+mod mouse;
+mod paint;
+mod palette;
+mod paste;
+mod pixels;
+mod run;
+mod seat;
+mod select;
+mod shell;
+mod strip;
+mod tab;
+mod text;
+mod window;
+
+use std::ffi::OsString;
+use std::process::ExitCode;
+
+use crate::run::Terminal;
+use crate::shell::Launch;
+
+const USAGE: &str = "usage: terminal [COMMAND [ARGUMENT...]]";
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    /// The terminal, whose first tab runs this.
+    Run(Launch),
+    /// How the terminal is used.
+    Help,
+    /// Which terminal this is.
+    Version,
+}
+
+/// Reads the command line `words`, the program's name left off: an
+/// option of the terminal's own, or the command its first tab runs in
+/// place of the shell, with its arguments. `--` ends the terminal's
+/// options, for a command whose name starts with a dash.
+///
+/// # Errors
+///
+/// The option the terminal does not know.
+fn read(words: Vec<OsString>) -> Result<Asked, String> {
+    let mut command = words;
+    match command.first().map(|word| word.to_string_lossy().into_owned()).as_deref() {
+        Some("--help" | "-h") => return Ok(Asked::Help),
+        Some("--version") => return Ok(Asked::Version),
+        Some("--") => drop(command.remove(0)),
+        Some(option) if option.starts_with('-') => return Err(format!("unknown option {option}")),
+        _ => {}
+    }
+    let command = (!command.is_empty()).then_some(command);
+    Ok(Asked::Run(Launch { command, folder: None }))
+}
+
+fn main() -> ExitCode {
+    let launch = match read(std::env::args_os().skip(1).collect()) {
+        Ok(Asked::Run(launch)) => launch,
+        Ok(Asked::Help) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Asked::Version) => {
+            println!("terminal {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Err(why) => {
+            eprintln!("terminal: {why}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match Terminal::start(&launch).and_then(|mut terminal| terminal.run()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("terminal: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(words: &[&str]) -> Vec<OsString> {
+        words.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_command_line_names_what_the_first_tab_runs() {
+        assert_eq!(read(words(&[])), Ok(Asked::Run(Launch::default())));
+        let top = Launch { command: Some(words(&["top", "-d", "1"])), folder: None };
+        assert_eq!(read(words(&["top", "-d", "1"])), Ok(Asked::Run(top)));
+        // After `--` nothing is the terminal's own.
+        let dashed = Launch { command: Some(words(&["--help"])), folder: None };
+        assert_eq!(read(words(&["--", "--help"])), Ok(Asked::Run(dashed)));
+        assert_eq!(read(words(&["--"])), Ok(Asked::Run(Launch::default())));
+    }
+
+    #[test]
+    fn the_terminals_own_options_come_first() {
+        assert_eq!(read(words(&["--help"])), Ok(Asked::Help));
+        assert_eq!(read(words(&["-h", "top"])), Ok(Asked::Help));
+        assert_eq!(read(words(&["--version"])), Ok(Asked::Version));
+        assert_eq!(read(words(&["--wide"])), Err("unknown option --wide".to_owned()));
+    }
+}

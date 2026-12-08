@@ -11,8 +11,9 @@
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, IntoRawFd, OwnedFd};
 
+use radix_abi::capability::{self, Rights};
 use radix_abi::errors::{File, Kernel};
-use radix_abi::{Status, Syscalls, capability, file, startup};
+use radix_abi::{Status, Syscalls, file, startup};
 
 /// The kernel, through the `syscall` instruction.
 pub struct Sys;
@@ -138,6 +139,20 @@ fn in_null_slot(
     // SAFETY: fcntl sets the flags of a descriptor held here.
     unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
     Ok(fd)
+}
+
+/// A new descriptor of the file `fd` is a descriptor of, whose capability
+/// has only `rights` of `fd`'s own: one to give a program that is to name
+/// the file and do no more with it. `Rights::COPY` alone is the least a
+/// descriptor passed over a socket needs.
+///
+/// # Errors
+///
+/// `missing_rights` if `fd`'s capability lacks one of `rights` or may not
+/// be copied; `no_room` when the process can open no more descriptors.
+pub fn narrowed(fd: impl AsFd, rights: Rights) -> Result<OwnedFd, Status> {
+    let from = slot_of(fd);
+    new_descriptor(|to| capability::derive(&SYS, from, to, rights, 0))
 }
 
 /// The slot of descriptor number `number`: the capability of a

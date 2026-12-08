@@ -11,6 +11,12 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Secure Boot's signatures on the boot programs (ADR 0966), signed on a
+# YubiKey and checked against Dukovo's certificate.
+authenticode = { path = "../authenticode" }
+# The PEM text of certificates and keys, which the YubiKey helper prints and
+# releases/keys/secure-boot/ holds.
+base64 = "0.22.1"
 # The canaries' receiver reads each request's head with httparse
 # (ADR 0533), as hyper does.
 httparse = "1.10.1"
@@ -19,6 +25,9 @@ radix-bootfs = { path = "../../../kernel/lib/bootfs", features = ["write"] }
 # The SHA-256 of every file, ring's, which ob patches in from the
 # rust-crates port (ADR 0192).
 ring = "0.17.14"
+# The startup images' `.about` and `.modules`, which Rescue's copy is
+# checked against (ADR 0961).
+startup-image = { path = "../../../boot/startup-image" }
 # The release list, in JSON.
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.140"
@@ -30,3 +39,7 @@ tuf = { path = "../tuf" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# A stub to make startup images of in tests.
+startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }

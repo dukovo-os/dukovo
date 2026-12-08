@@ -244,6 +244,7 @@ fn forced_power_off() -> ! {
     crate::acpi::power_off();
     Arch::power_off();
     log_error!("Power: this machine cannot be powered off by the kernel; halting it");
+    crate::display::draw_log();
     crate::serial::flush();
     Arch::stop_other_cpus();
     Arch::halt()
@@ -259,8 +260,9 @@ fn wind_down() {
     }
     crate::fs::disk::shutdown();
     crate::usb::shutdown();
-    // The screen is the log's again, whatever program held it, so the last
-    // lines show.
+    // The screens are the log's again, whatever program held them, so the
+    // last lines show.
+    crate::display::shutdown();
     console::give_back();
     // As do the serial ports besides COM1, which a thread sends to.
     crate::serial::flush();
@@ -371,6 +373,9 @@ pub fn method(user: &UserRef, cap: &Capability, label: u32, args: &[u64; 8]) -> 
         }
         End::Halt => {
             info!("Power: the system is halted; it is safe to turn the machine off");
+            // No thread runs from here on, so a screen that is sent the
+            // log is sent this line now.
+            crate::display::draw_log();
             crate::serial::flush();
             Arch::stop_other_cpus();
             Arch::halt()

@@ -178,6 +178,14 @@ used. The same filesystem keeps the System V shared memory segments and
 semaphores that programs such as PostgreSQL use, so a program whose
 view has no `/devices/shm` has none.
 
+A bundled application's sandbox is such a view: an app does not find
+other programs' shared memory by name. What every program has instead
+is `/devices/memory/new`, which makes a piece of shared memory with no
+name each time it is opened. Only the program that opened it holds it,
+and the programs it hands it to, which is how an app shares the picture
+of its window with the desktop. That memory counts against the app's
+own memory limit.
+
 ## /volumes
 
 At boot the kernel finds each disk and reads its partition table, MBR or

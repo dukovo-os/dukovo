@@ -43,7 +43,6 @@ use std::net::SocketAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use prometheus::{Endpoint, Machine, Scrape};
@@ -58,6 +57,7 @@ use crate::alerts::protocol::Alert;
 
 use crate::args::{Arg, Args};
 use crate::util::{self, Fail, usage};
+use crate::wake::Wake;
 
 /// Where the history is.
 pub const STATE: &str = "/system/state/metrics";
@@ -73,9 +73,6 @@ const STEP_MAX: u64 = 3600;
 /// The steps between the writes of the rows to the disk. A power cut loses
 /// the rows since the last.
 const FLUSH_STEPS: u32 = 10;
-
-/// How often the service looks at whether a signal came.
-const WATCH: Duration = Duration::from_millis(250);
 
 static STOP: Caught = Caught::new();
 static RELOAD: Caught = Caught::new();
@@ -122,6 +119,7 @@ fn step_option(args: &mut Args) -> Result<u64, Fail> {
 /// `metricsd run`: the service.
 fn run(args: &mut Args) -> Result<i32, Fail> {
     let step = Duration::from_secs(step_option(args)?);
+    let wake = Wake::on_each(&[&STOP, &RELOAD]).map_err(|e| util::failed(&"a pipe", e))?;
     for (number, caught) in [(libc::SIGTERM, &STOP), (libc::SIGHUP, &RELOAD)] {
         let _ = signal::catch(number, caught, 0);
     }
@@ -134,7 +132,8 @@ fn run(args: &mut Args) -> Result<i32, Fail> {
         }
         let now = Instant::now();
         if now < due {
-            thread::sleep(WATCH.min(due - now));
+            // Until the step is due, or a signal asks for something.
+            wake.wait(Some(due - now));
             continue;
         }
         daemon.step();
@@ -492,6 +491,7 @@ mod tests {
     use std::cell::RefCell;
     use std::ffi::OsString;
     use std::rc::Rc;
+    use std::thread;
 
     /// The sets of alerts a daemon gave alertd, and whether alertd takes
     /// them.

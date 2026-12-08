@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-about = "A test firmware set whose CPU microcode is damaged is staged as a slot; the kernel uses none of it, its try fails the health check, and the machine falls back to the slot before it by itself, GRUB saying the firmware update failed (ADR 0468); changes names the set the failed start was the first to use (ADR 0500)"
+about = "A test firmware set whose CPU microcode is damaged is staged as a slot; the kernel uses none of it, its try fails the health check, and the machine falls back to the slot before it by itself, through the boot manager's start-trouble screen (ADR 0468); changes names the set the failed start was the first to use (ADR 0500)"
 time = "15m"
 fresh = true
 
@@ -42,13 +42,11 @@ serial = "spark: started slot b, @system.b"
 serial = "has data that failed its checks, so none of it was used"
 [[step]]
 serial = "the update gives up its tries"
-# The boot menu is GRUB's, drawn before the system starts, so a console
-# that starts with the network (netlog) never carries it; the step needs
-# the console from the power-on. GRUB breaks a line that would reach the
-# serial terminal's 80th column at its last space before it, and with this
-# release's version the title's "failed)" goes onto the next line.
+# The boot manager draws its start-trouble screen before the system
+# starts, so a console that starts with the network (netlog) never
+# carries it; the step needs the console from the power-on.
 [[step]]
-serial = "(the firmware update to 2026.3.1"
+serial = "did not finish starting"
 early = true
 [[step]]
 serial = "spark: started slot a, @system.a"

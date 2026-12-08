@@ -521,6 +521,7 @@ fn verdict(
     // (ADR 0543), but not on a try of changes bisect, nor before a restart.
     let restarts = matches!(bisected, Some((Some(_), _)));
     if trial.is_none() && !restarts && matches!(checked, Checked::Proved(_) | Checked::Start) {
+        super::keep_boot::follow(root);
         super::keep_rescue::ask_when_due(root);
     }
     match bisected {
@@ -811,12 +812,17 @@ pub fn slot_items(root: &Root, slot: slots::Slot) -> Vec<Item> {
 }
 
 /// The words of the kernel's command line `line` that a start's record
-/// keeps: all but those a menu entry writes for one start.
+/// keeps: all but those a menu entry writes for one start, and those the
+/// boot manager's stub adds to every start (`loader=` and the image's
+/// version, `image=`), which change with every update and with the move
+/// from GRUB without changing what starts.
 fn recorded_options(line: &str) -> String {
     let words: Vec<&str> = line
         .split_whitespace()
         .filter(|word| {
-            !["slot=", "fallback=", "trial=", "memtest="].iter().any(|menu| word.starts_with(menu))
+            !["slot=", "fallback=", "trial=", "memtest=", "loader=", "image="]
+                .iter()
+                .any(|menu| word.starts_with(menu))
         })
         .collect();
     words.join(" ")
@@ -827,7 +833,7 @@ fn recorded_options(line: &str) -> String {
 /// apps installed for everyone.
 fn start_items(root: &Root) -> Vec<Item> {
     let mut items = slot_items(root, root.running);
-    // Less the slot GRUB named, which changes with every update, the try of
+    // Less the slot the menu named, which changes with every update, the try of
     // changes bisect this start may be, which its record keeps, and the
     // memory test it may have run, so that the start after a test has no
     // options changed and a later try never carries the test on.
@@ -1254,6 +1260,12 @@ mod tests {
         let line = "trial=99 slot=a root=UUID=1 panic=10 fallback=b quiet memtest=once \
                     console=ttyS0,115200n8";
         assert_eq!(recorded_options(line), "root=UUID=1 panic=10 quiet console=ttyS0,115200n8");
+        // The boot manager's own words: the same start as GRUB's, whatever
+        // the image's version.
+        assert_eq!(
+            recorded_options("slot=a root=UUID=1 loader=dukovo image=1.2.0 panic=10 quiet"),
+            recorded_options("slot=b root=UUID=1 panic=10 quiet")
+        );
         // The start after the test has the options it had before.
         assert_eq!(
             recorded_options("slot=a root=UUID=1 panic=10 quiet"),

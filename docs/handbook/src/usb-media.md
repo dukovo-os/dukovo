@@ -92,8 +92,9 @@ These tools write the same image and check the target is removable:
 1. Plug the stick in and switch the computer on.
 2. Open the one-time boot menu (F12 on Dell computers) and choose the USB
    stick. It may be listed twice, once for UEFI and once for legacy boot.
-3. GRUB shows a menu: *Install Dukovo*, which it starts after a few
-   seconds, *Try Dukovo (live console)* and *Boot from first disk*.
+3. The boot manager (GRUB, under legacy boot) shows a menu: *Install
+   Dukovo*, which it starts after a few seconds, *Try Dukovo (live
+   console)* and *Boot from first disk*.
 
 The screen shows the kernel's log, under UEFI and legacy BIOS boot
 alike, then the installer, or a shell with *Try Dukovo*. Switch the
@@ -115,7 +116,8 @@ an AMD processor:
 ```
 
 Machine-specific settings, such as turning Secure Boot off, are in
-[Supported hardware](hardware.md).
+[Supported hardware](hardware.md); the stick's boot programs are signed,
+and [Secure Boot](secure-boot.md) says how a computer comes to trust them.
 
 ## The install DVD
 

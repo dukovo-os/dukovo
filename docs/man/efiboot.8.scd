@@ -24,8 +24,10 @@ efiboot, efibootmgr - list and change the firmware's boot entries
 efiboot lists the entries of a UEFI firmware's boot manager, the systems
 and programs it starts, and makes, deletes and orders them, with the
 options of Linux's *efibootmgr*, by whose name it runs too (ADR 0313).
-The installer makes Dukovo's entry the same way when it installs Dukovo
-next to Windows.
+The installer makes Dukovo's entry for its boot manager the same way,
+through *boot-setup*(8), where the firmware's variables can be written.
+The boot manager of this page is the firmware's own, which reads the
+entries; Dukovo's boot manager is one of the programs they start.
 
 The entries are the firmware's variables: *Boot*_XXXX_, each a
 description and the path of what to start, numbered in hexadecimal;
@@ -80,8 +82,10 @@ Linux does: some firmware has failed to start with its store full.
 
 *-l*, *--loader* _loader_
 	The file the entry starts, from the partition's root, with
-	backslashes or slashes: *\\EFI\\BOOT\\BOOTX64.EFI* if not given, where
-	*rgrub-setup*(8) puts GRUB.
+	backslashes or slashes: *\\EFI\\BOOT\\BOOTX64.EFI* if not given, which
+	is Dukovo's boot manager where *boot-setup*(8) has put it, and GRUB
+	where *rgrub-setup*(8) *--efi* has. The firmware's entry "Dukovo"
+	that *boot-setup* makes names *\\EFI\\Dukovo\\boot.efi*.
 
 *-L*, *--label* _label_
 	The description the firmware's menu shows: *Dukovo* if not given.
@@ -127,8 +131,9 @@ Linux does: some firmware has failed to start with its store full.
 	Say whether the firmware has Secure Boot on, in one line and nothing
 	else: *SecureBoot: enabled*, *SecureBoot: disabled*, or *SecureBoot:
 	absent* where the firmware has no such variable. The install stick's
-	Repair startup (*dukovo-install*(8)) reads it, as Dukovo's startup files
-	are not signed for Secure Boot before 1.0.
+	Repair startup (*dukovo-install*(8)) reads it, to say whether the
+	startup files it writes start with Secure Boot on: a release's are
+	signed from 1.2 on (*secureboot*(8)).
 
 *-V*, *--version*; *-h*, *--help*
 	Say the version, or how to use it.
@@ -155,4 +160,4 @@ Linux does: some firmware has failed to start with its store full.
 
 # SEE ALSO
 
-*rgrub-setup*(8), *rdisk*(8), *dukovo-install*(8), *radix-platform*(2)
+*boot-setup*(8), *rgrub-setup*(8), *rdisk*(8), *dukovo-install*(8), *radix-platform*(2)

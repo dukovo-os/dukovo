@@ -152,6 +152,9 @@ pub enum Id {
     Manual,
     /// Disk: the swap's size in GiB.
     Swap,
+    /// Disk: turn Secure Boot on with Dukovo's certificate, when the
+    /// firmware is in setup mode.
+    SecureBoot,
     /// Software: a profile, by its place in [`Profile::ALL`].
     Profile(usize),
     /// Software: a feature, by its place in the release's list.
@@ -362,6 +365,9 @@ pub struct Progress {
     pub last: String,
     /// The install's end: `Ok` with its last line, or why it failed.
     pub finished: Option<Result<String, String>>,
+    /// How turning on Secure Boot went, when the install asked for it:
+    /// what happened, or why it did not.
+    pub secure_boot: Option<Result<String, String>>,
 }
 
 impl Progress {
@@ -460,6 +466,10 @@ pub struct App {
     /// Whether the web console is to be turned on: the profile's choice
     /// until it is changed.
     pub web_console: bool,
+    /// Whether Secure Boot is to be turned on with Dukovo's certificate
+    /// once the system is installed: off until it is chosen, and only
+    /// offered while the firmware is in setup mode.
+    pub secure_boot: bool,
     /// The administrator's full name.
     pub name: String,
     /// The administrator's user name.
@@ -559,6 +569,7 @@ impl App {
             features: Vec::new(),
             picked: Vec::new(),
             web_console: Profile::Server.web_console(),
+            secure_boot: false,
             name: String::new(),
             user: String::new(),
             user_typed: false,
@@ -895,6 +906,7 @@ impl App {
                 Row::Text(messages::text("disk-swap-note"), Look::Dim),
             ]);
         }
+        rows.extend(self.secure_boot_rows());
         if let Some(disk) = self.disk.and_then(|i| self.machine.disks.get(i)) {
             // The guided layout erases the disk, and the mirror layout
             // both of its disks.
@@ -942,6 +954,32 @@ impl App {
                     Look::Dim,
                 ));
             }
+        }
+        rows
+    }
+
+    /// The rows that say whether the firmware has Secure Boot on, and,
+    /// while it is in setup mode, offer to turn it on with Dukovo's
+    /// certificate. A computer started by a BIOS has neither to say, and
+    /// one with Secure Boot off that is not in setup mode has nothing to
+    /// offer, so the page does not spend a line on it.
+    fn secure_boot_rows(&self) -> Vec<Row> {
+        let machine = &self.machine;
+        if !machine.boot_entries || !(machine.secure_boot || machine.setup_mode) {
+            return Vec::new();
+        }
+        if machine.secure_boot {
+            return vec![Row::Blank, Row::Text(messages::text("disk-secure-boot-on"), Look::Dim)];
+        }
+        let mut rows =
+            vec![Row::Blank, Row::Text(messages::text("disk-secure-boot-off"), Look::Dim)];
+        if machine.setup_mode {
+            rows.push(field(
+                Id::SecureBoot,
+                Kind::Toggle(self.secure_boot),
+                "disk-secure-boot",
+                &messages::text("disk-secure-boot-note"),
+            ));
         }
         rows
     }
@@ -1252,13 +1290,13 @@ impl App {
             ),
             Look::Plain,
         ));
-        let grub = match answers.disk.layout {
-            Layout::Beside => "review-grub-beside",
-            Layout::Mirror => "review-grub-mirror",
-            _ if bios_boot => "review-grub",
-            _ => "review-grub-uefi",
+        let boot = match answers.disk.layout {
+            Layout::Beside => "review-boot-beside",
+            Layout::Mirror => "review-boot-mirror",
+            _ if bios_boot => "review-boot",
+            _ => "review-boot-uefi",
         };
-        rows.push(Row::Text(format!("{:10}{}", "", messages::text(grub)), Look::Plain));
+        rows.push(Row::Text(format!("{:10}{}", "", messages::text(boot)), Look::Plain));
         let mut settings = vec![answers.hostname().to_string()];
         for (card, network) in &answers.network {
             settings.push(match network {
@@ -1271,6 +1309,9 @@ impl App {
             .push(messages::with("review-keyboard", &[("layout", Arg::Text(&answers.keyboard))]));
         if answers.serial_console(self.machine.serial_console) {
             settings.push(messages::text("review-serial-console"));
+        }
+        if answers.secure_boot {
+            settings.push(messages::text("review-secure-boot"));
         }
         settings.extend(review_access(answers.accessibility, self.machine.speech));
         rows.push(Row::Text(label("review-settings", settings.join(" · ")), Look::Plain));
@@ -1633,6 +1674,7 @@ impl App {
                 remove: Vec::new(),
             },
             web_console: Some(self.web_console),
+            secure_boot: self.secure_boot && self.machine.setup_mode,
             // A system installed over the serial port keeps a console there
             // (ADR 0318).
             serial_console: Some(self.machine.serial_console),
@@ -2020,6 +2062,7 @@ impl App {
                 }
             }
             Id::WebConsole => self.web_console = !self.web_console,
+            Id::SecureBoot => self.secure_boot = !self.secure_boot,
             Id::Guided => self.layout = Layout::Guided,
             Id::Beside => {
                 self.layout = Layout::Beside;
@@ -2390,6 +2433,7 @@ impl App {
         match event {
             Event::Step(step) => self.progress.started.push(step),
             Event::Line(line) => self.progress.last = line,
+            Event::SecureBoot(outcome) => self.progress.secure_boot = Some(outcome),
             Event::Copied { done, total } => self.progress.copied = (done, total),
         }
     }

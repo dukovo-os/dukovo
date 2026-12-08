@@ -29,6 +29,9 @@ disk = { path = "../disk", features = ["btrfs", "fat", "ntfs"] }
 # kinit(1), klist(1) and kdestroy(1): Kerberos's exchanges, krb5.conf,
 # keytabs and tickets in the keyring (ADR 0397).
 kerberos = { path = "../kerberos" }
+# What each input device is, from the keys and axes it has, for
+# `hardware inputs` (ADR 0706).
+input = { path = "../input" }
 # keymap(1)'s layouts and their setting (ADR 0149).
 keymap = { path = "../keymap" }
 libc = "0.2.191"
@@ -49,6 +52,15 @@ dkv = { path = "../dkv" }
 # bundled(8) reads the catalogs with Dukovo's TUF client (ADRs 0380 and
 # 0383).
 tuf = { path = "../tuf" }
+# secureboot(8)'s key variables: their signature lists, the signed
+# writes of them and the certificates in them (ADR 0967).
+authenticode = { path = "../authenticode" }
+# secureboot(8) makes RSA keys for the firmware's PK, KEK and db with
+# RustCrypto's rsa (Apache-2.0 OR MIT), which generates and nothing else
+# here: ring signs with them. Its random numbers are the kernel's, through
+# getrandom's SysRng.
+rsa = { version = "0.10.0", default-features = false, features = ["std", "encoding"] }
+getrandom = { version = "0.4.3", default-features = false, features = ["sys_rng"] }
 # system-release(8) checks a signed system release, such as an install
 # stick's, with the crate ob signs releases with (ADR 0308).
 system-release = { path = "../system-release" }
@@ -63,6 +75,9 @@ toml_edit = { version = "0.25.17", default-features = false, features = ["parse"
 # bundle feed signs a bundle's own update feed, a small TUF repository, as
 # the catalog's is signed (ADRs 0381 and 0390).
 catalog-repo = { path = "../catalog-repo" }
+# The lines `bundle run` and the window server say to each other when
+# a bundle's program is given `display` (ADR 0841).
+display = { path = "../display" }
 # The system call interface, generated from abi/*.ridl, for what the C
 # library does not wrap: affinity, I/O priority, tracing.
 radix-abi = { path = "../../../kernel/abi" }
@@ -209,5 +224,7 @@ fuzz = []
 workspace = true
 
 [dev-dependencies]
+# A stub to make startup images of in tests.
+startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 # admind's tests ask over HTTP/2, as a browser does.
 hyper = { version = "1.12.0", default-features = false, features = ["client", "http1", "http2"] }

@@ -1,0 +1,7 @@
+First Light
+..........
+...DDDD...
+..DDDDDD..
+
+fall mirror 13 14 15 16 22
+arch plain 23 24 25 26 27

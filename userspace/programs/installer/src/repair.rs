@@ -3,12 +3,14 @@
 
 //! Repair startup (ADR 0503): the install stick's menu entry for a
 //! computer whose installed Dukovo no longer starts, as when its EFI
-//! system partition lost GRUB or its menu, or the firmware lost its boot
-//! entry. For each Dukovo root on the computer's disks it puts GRUB back
-//! on the disk, for UEFI and, where the disk has a BIOS boot partition,
-//! for a BIOS; writes the start menu again from the slot that starts,
-//! with Rescue's entry and GRUB's environment, and the serial console's
-//! settings unless the partition has them (ADR 0481); keeps the slot state when
+//! system partition lost the boot manager or its settings, or the firmware
+//! lost its boot entry. For each Dukovo root on the computer's disks it
+//! puts the boot manager back on the disk, for UEFI, with each slot's
+//! startup folder and the start settings, and where the disk has a BIOS
+//! boot partition GRUB, for a BIOS; writes the start menu again from the
+//! slot that starts, with Rescue's entry and GRUB's environment, and the
+//! serial console's settings unless the partition has them (ADR 0481);
+//! keeps the slot state when
 //! it is whole and names a slot that is there, and otherwise has the
 //! slot that is there start; sets the count of starts not seen through
 //! back to none; and makes Dukovo's firmware boot entry first again
@@ -33,7 +35,7 @@ use std::path::Path;
 use slots::state::{self, Slot, State};
 
 use crate::disks;
-use crate::install::{self, BootDisk};
+use crate::install::{self, BootDisk, Startup};
 use crate::log::Log;
 use crate::machine::{self, SataMode};
 
@@ -91,14 +93,6 @@ pub fn find(
         .collect()
 }
 
-/// The partition number of `partition` on `disk`: `sda1` and `nvme0n1p1`
-/// are 1.
-#[must_use]
-pub fn number(disk: &str, partition: &str) -> Option<u32> {
-    let rest = partition.strip_prefix(disk)?;
-    rest.strip_prefix('p').unwrap_or(rest).parse().ok()
-}
-
 /// The state to keep: `found`, the newest whole copy, when the slot it
 /// starts by default is `present`; otherwise slot A's, or slot B's,
 /// whichever is there, as the only one. `None` when neither is there.
@@ -118,6 +112,7 @@ pub fn state_to_keep(found: Option<State>, present: impl Fn(Slot) -> bool) -> Op
 #[must_use]
 pub fn run() -> u8 {
     println!("Repair startup");
+    let speech = machine::with_speech();
     println!("Looking for Dukovo on this computer's disks...");
     let stick = disks::live_medium().ok().map(|medium| medium.disk);
     let mut names: Vec<String> = fs::read_dir(BLOCK)
@@ -133,7 +128,7 @@ pub fn run() -> u8 {
         println!("{}", nothing_found(machine::sata_mode()));
         1
     } else {
-        repair_all(&found)
+        repair_all(&found, speech)
     };
     if machine::secure_boot() {
         println!("{SECURE_BOOT_ON}");
@@ -167,9 +162,37 @@ fn nothing_found(mode: Option<SataMode>) -> String {
 /// What it says when Secure Boot is on: the firmware then refuses to
 /// start what is not signed for it, and Dukovo's startup files are not,
 /// before 1.0 (the handbook's chapter on supported hardware).
-const SECURE_BOOT_ON: &str = "Secure Boot is on in the firmware, and Dukovo's startup files are \
-    not signed for it before 1.0, so the firmware may refuse to start them. In the firmware's \
-    settings, under Security or Boot, turn Secure Boot off.";
+const SECURE_BOOT_ON: &str = "Secure Boot is on. Dukovo signs its startup files from release \
+    1.2 on, as this stick's are, so the firmware starts them; an older release's are not signed. \
+    If Dukovo does not start, turn Secure Boot off in the firmware's settings, under Security or \
+    Boot.";
+
+/// What it says of a system whose firmware holds the owner's own Secure
+/// Boot keys without Dukovo's certificate (secureboot(8) *enroll own*):
+/// the startup files written carry Dukovo's signature alone, which that
+/// firmware refuses, so the stick itself started with Secure Boot off.
+const OWN_KEYS_ALONE: &str = "This system's firmware trusts your own Secure Boot keys without \
+    Dukovo's certificate, and the startup files written carry Dukovo's signature: before you \
+    turn Secure Boot on again, start Dukovo and run `secureboot sign`.";
+
+/// The note `secureboot enroll own` leaves in the system's state
+/// (`/system/state/secureboot/own`), in its root's top level: whether
+/// Dukovo's certificate stayed in db.
+const OWN_NOTE: &str = "@state/secureboot/own";
+
+/// The note's text when Dukovo's certificate stayed in db, as secureboot
+/// writes it.
+const KEEP_DUKOVO: &str = "keep-dukovo";
+
+/// Whether the root mounted at `root` says that its firmware's db holds
+/// the owner's certificate without Dukovo's: a note that is there but
+/// cannot be read counts, as secureboot counts it.
+fn owner_keys_alone(root: &Path) -> bool {
+    match fs::read_to_string(root.join(OWN_NOTE)) {
+        Ok(note) => note.trim() != KEEP_DUKOVO,
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
+}
 
 /// Whether `typed` is the name of `found`'s disk, which is what the person
 /// must type before its EFI system partition is made again.
@@ -204,7 +227,9 @@ fn confirmed(found: &Found) -> bool {
 }
 
 /// Repairs each of `found`, saying what it did; 0 if each was repaired.
-fn repair_all(found: &[Found]) -> u8 {
+/// With `speech`, Repair startup was started with speech, and each system's
+/// boot menu speaks from then on.
+fn repair_all(found: &[Found], speech: bool) -> u8 {
     let _ = fs::create_dir_all(install::WORK);
     let mut log = match Log::create(Path::new(LOG), false) {
         Ok(log) => log,
@@ -215,7 +240,7 @@ fn repair_all(found: &[Found]) -> u8 {
     };
     let mut status = 0;
     for one in found {
-        match repair(one, &mut log) {
+        match repair(one, speech, &mut log) {
             Ok(said) => said.iter().for_each(|line| println!("{line}")),
             Err(why) => {
                 println!("Repair startup could not repair {}: {why}", one.disk);
@@ -232,11 +257,11 @@ fn repair_all(found: &[Found]) -> u8 {
 }
 
 /// Repairs the startup of `found`; what it did, in words.
-fn repair(found: &Found, log: &mut Log) -> Result<Vec<String>, String> {
+fn repair(found: &Found, speech: bool, log: &mut Log) -> Result<Vec<String>, String> {
     let uuid = install::btrfs_uuid(&found.root)?;
     let root = Path::new(install::WORK).join("root");
     install::mount(&found.root, &root, &["-t", "btrfs", "-o", "ro"], log)?;
-    let repaired = repair_mounted(found, &root, &uuid, log);
+    let repaired = repair_mounted(found, &root, &uuid, speech, log);
     let unmounted = install::run_when_free(log, "umount", &[&install::path(&root)]);
     let said = repaired?;
     unmounted?;
@@ -268,7 +293,7 @@ fn on_partition(efi: &str, log: &mut Log) -> Esp {
 }
 
 /// Makes `found`'s EFI system partition again, as FAT32 labelled as an
-/// install labels it, empty: [`install::grub_on`] and the Rescue step
+/// install labels it, empty: [`install::startup_on`] and the Rescue step
 /// fill it as an install does.
 fn make_again(found: &Found, log: &mut Log) -> Result<(), String> {
     let device = install::path(&disks::device(&found.efi));
@@ -304,6 +329,7 @@ fn repair_mounted(
     found: &Found,
     root: &Path,
     uuid: &str,
+    speech: bool,
     log: &mut Log,
 ) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
@@ -344,9 +370,21 @@ fn repair_mounted(
     let menu = install::fill_menu(&menu, uuid, console.as_deref());
     let disk =
         BootDisk { disk: found.disk.clone(), efi: found.efi.clone(), bios_boot: found.bios_boot };
-    // A system that has serial console settings keeps them.
-    install::grub_on(&disk, &slot, &menu, &install::serial_arguments(serial), true, log)?;
-    // grub_on leaves an install's state, slot A's; the one kept goes back.
+    let arguments = install::serial_arguments(serial);
+    let startup = Startup {
+        slot: &slot,
+        root,
+        uuid,
+        menu: &menu,
+        console: console.as_deref(),
+        serial: &arguments,
+        // A system that has serial console settings keeps them.
+        keep_serial: true,
+        speech,
+    };
+    let entries = machine::boot_entries();
+    install::startup_on(&disk, &startup, entries, log)?;
+    // startup_on leaves an install's state, slot A's; the one kept goes back.
     if kept != State::installed() {
         let esp = Path::new(install::WORK).join("esp");
         install::mount(&found.efi, &esp, &["-t", "fat"], log)?;
@@ -360,29 +398,18 @@ fn repair_mounted(
     if remade {
         said.push(rescue_back(found, log));
     }
-    let bios = if found.bios_boot { " and for a BIOS" } else { "" };
+    let bios = if found.bios_boot { ", and GRUB for a BIOS" } else { "" };
     said.push(format!(
-        "{}: GRUB is back on the disk for UEFI{bios}, with its start menu for the root {uuid}, \
-         slot {} by default, and no starts counted as not seen through.",
+        "{}: Dukovo's boot manager is back on the disk for UEFI{bios}, with its start settings \
+         for the root {uuid}, slot {} by default, and no starts counted as not seen through.",
         found.disk,
         kept.default.letter().to_uppercase()
     ));
-    if machine::boot_entries() {
-        let listed = log.run("efiboot", &[])?;
-        let numbered = number(&found.disk, &found.efi);
-        match numbered {
-            Some(at) if !install::earlier_entries(&listed).is_empty() => {
-                install::boot_entry(&found.disk, at, log)?;
-                said.push(
-                    "Dukovo's boot entry is first in the firmware's boot order again.".into(),
-                );
-            }
-            _ => said.push(
-                "The firmware starts the disk by its usual path, with no entry of Dukovo's to \
-                 put first."
-                    .into(),
-            ),
-        }
+    if entries {
+        said.push("Dukovo's boot entry is first in the firmware's boot order again.".into());
+    }
+    if owner_keys_alone(root) {
+        said.push(OWN_KEYS_ALONE.into());
     }
     Ok(said)
 }
@@ -416,9 +443,6 @@ mod tests {
                 root: "sda4".into()
             }]
         );
-        assert_eq!(number("sda", "sda2"), Some(2));
-        assert_eq!(number("nvme0n1", "nvme0n1p1"), Some(1));
-        assert_eq!(number("sda", "sdb1"), None);
     }
 
     #[test]
@@ -464,6 +488,20 @@ mod tests {
         assert!(unknown.starts_with("No installed Dukovo was found"), "{unknown}");
         assert!(unknown.contains("set it to AHCI, not RAID"), "{unknown}");
         assert!(SECURE_BOOT_ON.contains("turn Secure Boot off"));
+    }
+
+    #[test]
+    fn a_system_on_the_owners_keys_alone_is_told_to_sign_before_secure_boot_is_on() {
+        let root = std::env::temp_dir().join(format!("repair-own-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("@state/secureboot")).unwrap();
+        assert!(!owner_keys_alone(&root), "no note: Dukovo's keys or none");
+        fs::write(root.join(OWN_NOTE), "keep-dukovo\n").unwrap();
+        assert!(!owner_keys_alone(&root), "Dukovo's certificate stayed in db");
+        fs::write(root.join(OWN_NOTE), "alone\n").unwrap();
+        assert!(owner_keys_alone(&root));
+        assert!(OWN_KEYS_ALONE.contains("`secureboot sign`"));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

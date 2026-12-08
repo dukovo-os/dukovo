@@ -262,6 +262,7 @@ dependencies = [
  "radix-btrfs",
  "radix-cap",
  "radix-crosec",
+ "radix-display",
  "radix-elf",
  "radix-ena",
  "radix-exfat",
@@ -491,6 +492,14 @@ name = "radix-crosec"
 version = "1.0.0-alpha.1"
 
 [[package]]
+name = "radix-display"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "radix-abi",
+ "radix-mm",
+]
+
+[[package]]
 name = "radix-elf"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -545,6 +554,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "radix-hal",
  "radix-klog",
+ "radix-look",
 ]
 
 [[package]]
@@ -704,6 +714,10 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "radix-sync",
 ]
+
+[[package]]
+name = "radix-look"
+version = "1.0.0-alpha.1"
 
 [[package]]
 name = "radix-mana"

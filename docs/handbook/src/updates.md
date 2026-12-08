@@ -76,6 +76,11 @@ newer release ends the reminder. An update that fixes a security advisory, or
 whose advisories could not all be read, is never put off
 ([UPD-107](../../errors/UPD-107.md)).
 
+Each slot's startup files are also written to the EFI system partition,
+where Dukovo's boot manager reads them. If a partition has too little
+room, the update is not staged and nothing is changed (UPD-110): the line
+says how much room there is and how much the files need.
+
 Once a day, and ten minutes after each start, the *updated* service
 checks for you. By default it only tells you, at the console, that an
 update is ready: nothing is installed and the computer never restarts
@@ -332,7 +337,7 @@ Each text in a report is on one line of at most 512 characters, and a
 report is at most 16 KiB. A canary with no report at all is not green.
 
 `./ob release canaries` on the maintainer's machine lists each canary
-with its colour, the reasons it is not green, the time of its last
+with its color, the reasons it is not green, the time of its last
 report, the release it runs and its override. `./ob release canary NAME
 red REASON` and `green REASON` hold or free the waves by hand, and `auto`
 goes back to the rule above. To retire a canary, take `canary` out of
@@ -365,6 +370,10 @@ A release must be signed by the root your system trusts and newer than
 the version that runs. `sysupdate stage` with no folder or file stages
 what the channel offers; it also takes a repository folder, as `ob
 release` makes one, or an update file.
+
+On a computer that starts with Secure Boot on and holds your own keys
+without Dukovo's certificate, the stage does not offer the slot until you
+sign what it wrote with `secureboot sign` ([Secure Boot](secure-boot.md#updates-with-your-own-keys)).
 
 ## Trying and proving
 
@@ -442,16 +451,27 @@ troubleshooting](logs.md#when-a-start-failed)).
 
 When the computer starts, the start menu stays hidden for a second;
 press Esc or F4 then, or hold Shift as the computer starts, to show it.
-It shows by itself after a start that did not finish. It is drawn in
-Dukovo's colours, as the install stick's menu is; on a serial terminal
-it is GRUB's plain menu. Its
-**Troubleshooting** menu starts Dukovo once in another way, changing no
-setting:
+It shows by itself after a start that did not finish. On a UEFI computer
+Dukovo's own boot manager draws it: the mark and the name on deep navy,
+in the same look as the screen that follows it, with only the chosen
+entry in a blue box. On a serial terminal it is plain text. On a computer
+with a BIOS, GRUB draws it in the same colors, in the console's font.
+The arrow keys, Home and End choose an entry and Enter starts it; the
+number keys start the entry of that number; and **E** shows the words
+that start it, for this start only, and starts it with the changes you
+make, saving nothing (it says so when Secure Boot is on, which refuses the
+change; [Secure Boot](secure-boot.md)). Its **Troubleshooting** menu, which the right arrow opens and
+Esc or the left arrow leaves, starts Dukovo once in another way, changing
+no setting:
 
 - **Start with all of the kernel's messages**, in place of the startup
   screen, to see where a start stops.
 - **Start only the essentials**: only Dukovo's own services start, none
   an app or you added. `elevate service NAME start` starts one by hand.
+- **Start without the desktop (text consoles only)**: a desktop you set
+  to start when you sign in is not started, and you are at your
+  console's prompt. `desktop` starts it by hand. See
+  [The desktop](desktop.md).
 - **Start with the previous firmware**, when the version before this one
   names another firmware set: its CPU microcode in place of the new.
 - **Start the previous version**.
@@ -462,6 +482,23 @@ setting:
   test shows there too. `hardware check` tests memory while the system
   runs, and says where to look for more; see
   [Checking the hardware](hardware-check.md).
+
+After a start that did not finish, a UEFI computer shows **Dukovo did not
+finish starting last time** (or **the last 2 times**) in place of the
+menu, says **Nothing has been changed. Pick what to try:** and offers
+**Start normally**, which starts by itself when you do nothing,
+**Go back to the previous version** when there is one, **Start only the
+essentials**, **Rescue: repair, restore or reinstall** and **More
+choices**, which shows the whole menu. When an update has used up its
+tries, the screen says instead that Start normally goes back to the
+version, or for a firmware update the firmware, before it. If a start
+cannot begin at all, a
+file the update left is missing or damaged, say, the screen says
+**could not start**, tells why, and ten seconds later starts the other
+version if it is whole, or shows the menu with Rescue chosen. It never
+waits for a key, so a computer nobody is at starts something. A BIOS
+computer's menu shows the whole menu after such a start instead, and
+stops at GRUB's message when a start fails.
 
 After three starts in a row that do not finish, **Rescue** starts by
 itself. Once you sign in, it says why it may have started and what
@@ -537,33 +574,36 @@ up, even with a service failing.
 
 ### Repair startup
 
-If no Dukovo menu shows at all, because GRUB or its menu is gone from
-the EFI system partition or the firmware lost its boot entry, start the
-install stick and choose **Repair startup of an installed Dukovo**, or
-press R at its menu. It finds Dukovo on your disks, puts GRUB, the
-start menu and the boot entry back, and keeps which version starts.
-Nothing else on the disk changes. Pull the stick when it says so, and
-press Enter to restart.
+If no Dukovo menu shows at all, because the boot manager (or GRUB, on a
+computer with a BIOS) or its files are gone from the EFI system partition
+or the firmware lost its boot entry, start the install stick and choose
+**Repair startup of an installed Dukovo**, or press R at its menu. It
+finds Dukovo on your disks and puts back what starts it: on a UEFI
+computer the boot manager, the startup files of each version, the start
+settings and the firmware's boot entry, and on a BIOS computer GRUB and
+its menu. It keeps which version starts. Nothing else on the disk
+changes. Pull the stick when it says so, and press Enter to restart.
 
-If the EFI system partition, the small partition GRUB and the menu are
-on, cannot be read at all, as when something overwrote its start, Repair
-startup says so and asks before it does more. Making the partition again
+If the EFI system partition, the small partition the boot manager and the
+menu are on, cannot be read at all, as when something overwrote its start,
+Repair startup says so and asks before it does more. Making the partition again
 erases it, including the startup files of Windows or another system that
 share it, so it waits for you to type the name of the disk, such as
 `sda`, and press Enter. Pressing Enter alone, or typing anything else,
 leaves the partition as it is. Once you have typed the name, it makes
-the partition again as FAT32, puts GRUB, the start menu and Rescue's
-files from the stick on it, and your system, files and settings, which
+the partition again as FAT32, puts the boot manager (or GRUB), the start
+menu and Rescue's files from the stick on it, and your system, files and settings, which
 are on another partition, are as they were.
 
 If it finds no Dukovo, a setting of the computer's firmware may hide the
 disks: when the disk controller is set to RAID, or to IDE, only Windows
 sees them. Repair startup says so when it finds that, and the setting to
 change, usually called SATA Mode, SATA Operation or Storage
-Configuration, to AHCI. It also says when Secure Boot is on, which the
-firmware's settings turn off (Dukovo is not signed for Secure Boot
-before 1.0); the chapter on supported hardware lists the firmware
-settings of the computers Dukovo has been tried on.
+Configuration, to AHCI. It also says when Secure Boot is on, which a
+firmware that does not hold Dukovo's certificate answers by refusing the
+startup files, and which the firmware's settings turn off ([Secure
+Boot](secure-boot.md)); the chapter on supported hardware lists the
+firmware settings of the computers Dukovo has been tried on.
 
 ## Checking the system's files
 
@@ -626,8 +666,83 @@ or the last start did not get as far as the health check seeing it
 through; then it shows for 10 seconds and starts Dukovo by itself.
 Besides the version that starts, it offers the previous version, which
 starts once without becoming the default, and, while an update is being
-tried, the version without the update. Its last entry, Rescue, is the
-next section.
+tried, the version without the update. On a computer that has Windows it
+offers **Windows Boot Manager** too and always shows, for at least five
+seconds, remembering which you chose last; where the firmware has a menu
+of its own settings, it offers **UEFI firmware settings**. Its last entry,
+Rescue, is the next section.
+
+On a UEFI computer the menu is Dukovo's boot manager's (see [Moving to the
+boot manager](#moving-to-the-boot-manager) for a computer that has not
+yet moved), and the same menu starts a restart that asks for one start of
+something else: `reboot --into previous`, `rescue`, `windows` or
+`firmware` restarts once into that and starts as usual after it. On a BIOS
+computer GRUB shows the menu, and `--into previous`, `rescue` and
+`windows`, which are the boot manager's, are refused there, as on a UEFI
+computer that GRUB still starts.
+
+## Moving to the boot manager
+
+A computer installed with a version from before the boot manager, such as
+1.0.0-alpha.1, starts through GRUB. A UEFI computer installed since starts
+through Dukovo's own boot manager, which draws the menu in Dukovo's look,
+falls back to the other version when a start cannot begin, and is the
+program later releases sign. A computer moves by itself, in the
+background, once its updates allow it: you do nothing, and nothing about
+how it starts changes while it moves. A computer with a BIOS keeps GRUB.
+
+The move waits until both versions the computer holds have the files the
+boot manager starts from, so a computer that updates to the first
+version with the boot manager keeps GRUB until its next update has
+proved itself. Then, at a start that
+the health check sees through:
+
+1. The computer writes the files the boot manager needs, on every EFI
+   system partition, and reads each back: the startup files of both
+   versions, the start settings and the boot manager itself. GRUB is
+   still what starts the computer.
+2. It asks the firmware to start the boot manager once, at the next
+   start, through the firmware's *BootNext*. Any start after that goes
+   where it always went.
+3. If the boot manager started that start and the health check sees it
+   through, the boot manager becomes the first entry in the firmware's
+   order and takes GRUB's place at the file the firmware starts a disk by.
+4. If GRUB started that start instead, the firmware did not start the boot
+   manager: the move gives up, GRUB goes on starting the computer, and a
+   newer release of the boot manager tries again.
+
+A computer whose firmware cannot be written to, as some virtual machines
+and cloud images, takes step 3 at once, after step 1.
+
+`boot-setup status` says where a computer is. It says what started this
+computer, where the move stands, the firmware's entries that start the
+boot manager, and, for each EFI system partition, whether the boot manager
+files are those of the running release and which version each folder of
+startup files holds:
+
+```
+$ boot-setup status
+Started by: Dukovo's boot manager
+Move from GRUB: done, with the boot manager of Dukovo 1.2.0
+Firmware entry: Boot0003 Dukovo: HD(1,GPT,5f0c2d1e-...,0x800,0x100000)/File(\EFI\Dukovo\boot.efi)
+EFI system partition sda1:
+  EFI/Dukovo/boot.efi: the running release's boot manager
+  EFI/BOOT/BOOTX64.EFI: the running release's boot manager
+  EFI/Dukovo/a: Dukovo 1.2.0
+  EFI/Dukovo/b: Dukovo 1.1.4
+```
+
+Before the move it says *Move from GRUB: not made*. After step 2 it says
+the boot manager is tried once through *BootNext* and the next start
+decides, and when the move gave up, *given up* and the version of the
+boot manager that did not start. `log sysupdate` says what each step did.
+
+**Repair startup** (see above) puts the boot manager, the startup files of
+each version, the start settings and the firmware's entry back on a UEFI
+computer, whether it has moved or not, so a disk whose boot manager is gone
+starts again. If the update that stages the startup files stops with
+[UPD-110](../../errors/UPD-110.md), the EFI system partition has too
+little room for them.
 
 ## Rescue
 

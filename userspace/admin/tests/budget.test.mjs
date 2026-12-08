@@ -21,8 +21,13 @@ const LIMIT = 150_000;
 // next: a change that adds to it raises this number and says what grew. The
 // manifest's link in index.html is 51 bytes of it, and the two more sheets
 // the entry of Websites names (dialogs.css and the tried change's banner) 38
-// bytes in pages.js.
-const START_PLAN = 149_947;
+// bytes in pages.js. The entry of AI clients, its icon and the read of its
+// count when a request moves are 633 bytes, less than the 734 of the eight
+// rules of console.css that a later rule of the same selector repeated in
+// full, which left with them. The Server page's entry, hidden until its
+// badge says the machine has a BMC, and the navigation's rule for a hidden
+// entry are 3 bytes more than the rules of console.css they made shorter.
+const START_PLAN = 149_840;
 
 /** The files `index.html` names: its scripts and style sheets, as paths on disk. */
 function pageFiles() {
@@ -128,8 +133,11 @@ test('each page with its style sheets is within 150 KB beyond the shell', () => 
 // Hardware's row is 6,000 more than the plan's: the disks' rows and the memory test at the next restart, and 2,000 more for the BMC's temperatures and fans in the temperatures' rows and the page's reads of a BMC; the BMC card and its model are read when the page finds a BMC and are not in the row.
 // It is 1,700 more than that for the Hardware errors card's frame, its buttons' place and its read; the card's rows and words
 // are read with its first answer and are not in the row.
+// It is 1,000 more for lib/how.js, which the task words it reads take in to name the client that asked for a task,
+// and 500 more for the Screens card; its list and its model are read when its button is pressed and are not in the row.
 // It is 2,500 more again for the Battery and UPS card, its model and its bar (ADR 0741), which a machine
 // with neither never reads.
+// Move's is 500 more than 107,000 for lib/how.js too.
 // Storage's row is what the page brings now, with 1,000 of room: the RAID cards' words and drawing (raid-model.js and raid.js) are read
 // with the first answer that lists a controller and are not in it; the row holds the read, the banner, the disk cards' words and the sheet's rules.
 // Storage's row is 100 more than that, for the limit line and the option of its class that lib/chart.js gained for the Server page's cooling chart.
@@ -149,12 +157,12 @@ test('each page with its style sheets is within 150 KB beyond the shell', () => 
 const PAGE_LIMITS = {
   updates: 82_700,
   apps: 62_700,
-  hardware: 67_200,
+  hardware: 68_700,
   certificates: 60_000,
   report: 67_000,
   alerts: 65_000,
   security: 149_900,
-  move: 107_000,
+  move: 107_500,
   reliability: 22_000,
   terminal: 149_908,
   'add-app': 56_000,

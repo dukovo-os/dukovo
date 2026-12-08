@@ -21,8 +21,8 @@ port and text table
 
 A braille display shows the consoles through *brltty*(1), which
 *brailled*(8) starts when it finds one plugged in by USB (ADR 0326).
-braille changes the settings, in *braille.toml*(5), which brailled reads
-every two seconds.
+braille changes the settings, in *braille.toml*(5), and tells brailled,
+which reads them again at once.
 
 *status*, or no command, shows the settings and the display brailled
 would use now:
@@ -58,6 +58,13 @@ BRLTTY's driver codes.
 Each command with no value shows the setting. Only root changes the
 settings.
 
+In a desktop (*desktop*(1)) the display shows what the desktop's
+screen reader reads, *desktop-reader*(8), which the window server
+starts for a display whether or not the reader speaks: the window
+that has the keyboard and what it holds, a terminal's rows with its
+cursor. What the display's keys type goes to the window with the
+keyboard.
+
 # EXIT STATUS
 
 0 when it did as asked; 1 for a driver, port or table that is not one,
@@ -85,4 +92,4 @@ Show German text:
 # SEE ALSO
 
 *brailled*(8), *braille.toml*(5), *brltty*(1), *consoled*(8), *reader*(1),
-*systools*(1)
+*desktop-reader*(8), *systools*(1)

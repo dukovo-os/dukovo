@@ -32,11 +32,18 @@ use super::{Card, kmalloc, values};
 /// The bytes a TCP socket holds each way: the most it offers the other
 /// end, and the most it sends before an answer.
 pub const TCP_BUFFER: usize = 65_536;
-/// The bytes of datagrams a UDP socket holds each way, and how many
-/// datagrams: the longest the loopback interface carries fits, 65,507
-/// bytes, as on Linux.
+/// The bytes of datagrams a UDP socket holds each way: the longest the
+/// loopback interface carries fits, 65,507 bytes, as on Linux.
 pub const UDP_BUFFER: usize = TCP_BUFFER;
-pub const UDP_DATAGRAMS: usize = 16;
+/// How many datagrams a UDP socket holds that its program has not read:
+/// enough that its bytes fill before its count does, for datagrams of 256
+/// bytes or more, as Linux counts only bytes. What does not fit is lost,
+/// for the sender cannot be made to wait (ADR 1060).
+pub const UDP_RECEIVE_DATAGRAMS: usize = UDP_BUFFER / 256;
+/// How many datagrams a UDP socket holds that the stack has not sent yet:
+/// a program that sends more waits for room, so this paces it and loses
+/// nothing.
+pub const UDP_SEND_DATAGRAMS: usize = 16;
 
 /// The bytes of messages a ping socket holds each way on an interface,
 /// and how many: the longest it sends is a quarter of them, an echo
@@ -140,8 +147,8 @@ pub fn lend_tcp() -> Option<(TcpLeases, TcpMemory)> {
 
 /// Memory for a UDP socket, lent from the heap.
 pub fn lend_udp() -> Option<(UdpLeases, UdpMemory)> {
-    let receive_meta = values(|| udp::PacketMetadata::EMPTY, UDP_DATAGRAMS)?;
-    let transmit_meta = values(|| udp::PacketMetadata::EMPTY, UDP_DATAGRAMS)?;
+    let receive_meta = values(|| udp::PacketMetadata::EMPTY, UDP_RECEIVE_DATAGRAMS)?;
+    let transmit_meta = values(|| udp::PacketMetadata::EMPTY, UDP_SEND_DATAGRAMS)?;
     let receive = buffer()?;
     let Some(transmit) = buffer() else {
         keep(receive);

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0451. An update is built into the spare slot and sealed before anything names it
 
-- Status: Accepted
+- Status: Accepted; the files a UEFI machine starts from are on the EFI system partition, a folder per slot, since [0962](0962-the-startup-files-are-on-the-efi-system-partition-a-folder-per-slot.md)
 - Date: 2026-11-11
 
 ## Context

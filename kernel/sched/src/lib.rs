@@ -17,7 +17,12 @@
 //! - [`Topology`]: the CPUs' cores, packages and NUMA nodes, and from them
 //!   where a waking thread runs and what load balancing moves;
 //! - [`HaltPoll`]: how long an idle CPU polls before it halts, within the
-//!   bounds of a virtual CPU or of one that waits in hardware;
+//!   bounds of a virtual CPU or of one that waits in hardware, and
+//!   [`haltpoll::Others`], which ends the poll once no other CPU has work;
+//! - [`TickPause`]: whether an idle CPU stops its tick as it halts, or
+//!   lets the armed one come first;
+//! - [`HandOn`]: whether a thread that wakes another keeps it on its own
+//!   CPU, because it waits once it has handed its work on;
 //! - [`account`]: user and system time from the timer's samples, and the
 //!   load averages;
 //! - [`bandwidth`]: a resource domain's CPU quota, its pool and grants.
@@ -42,9 +47,11 @@ pub mod bandwidth;
 pub mod cpuset;
 pub mod fair;
 pub mod haltpoll;
+pub mod handon;
 pub mod idle;
 pub mod resched;
 pub mod rt;
+pub mod tickless;
 pub mod topology;
 pub mod weight;
 
@@ -57,8 +64,10 @@ pub use fair::{
     BASE_SLICE_NS, Entity, FairQueue, Placement, mul_div, mul_div_unsigned, virtual_ns,
 };
 pub use haltpoll::HaltPoll;
+pub use handon::HandOn;
 pub use resched::Resched;
 pub use rt::{RR_QUANTUM_NS, RtEntry, RtQueue};
+pub use tickless::TickPause;
 pub use topology::{
     CpuLoad, Level, Loads, MAX_NODES, Place, Topology, interval_ticks, is_cache_hot, should_pull,
 };

@@ -46,6 +46,22 @@ pub fn parse(bytes: &[u8]) -> Option<Vec<(String, String)>> {
     Some(variables)
 }
 
+/// The comment lines of the block `bytes`, in order, without the padding
+/// at its end: what a block written again keeps besides its variables.
+/// Empty for a block without [`SIGNATURE`].
+#[must_use]
+pub fn comments(bytes: &[u8]) -> Vec<&str> {
+    let Some(rest) = bytes.strip_prefix(SIGNATURE) else { return Vec::new() };
+    let mut lines: Vec<&[u8]> = rest.split(|&b| b == b'\n').collect();
+    // The padding is the last piece: no newline ends it.
+    lines.pop();
+    lines
+        .into_iter()
+        .filter(|line| line.first() == Some(&b'#'))
+        .filter_map(|line| core::str::from_utf8(line).ok())
+        .collect()
+}
+
 /// The value of the variable `name` among `variables`: the last line of
 /// it, as GRUB sets them in order.
 #[must_use]
@@ -130,6 +146,15 @@ mod tests {
         let mut saved = b"# GRUB Environment Block\nsaved_entry=dukovo\n".to_vec();
         saved.resize(BLOCK, b'#');
         assert_eq!(get(&parse(&saved).unwrap(), "saved_entry"), Some("dukovo"));
+    }
+
+    #[test]
+    fn keeps_the_comments_and_not_the_padding() {
+        let block = write(&["# one", "# two"], &[("a", "1"), ("b", "#not")]).unwrap();
+        assert_eq!(comments(&block), ["# one", "# two"]);
+        let bare = write(&[], &[("a", "1")]).unwrap();
+        assert_eq!(comments(&bare), Vec::<&str>::new());
+        assert_eq!(comments(b"no signature\n# one\n"), Vec::<&str>::new());
     }
 
     #[test]

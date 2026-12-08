@@ -56,8 +56,9 @@ manifest's number to 2 and nothing else.
 The names of what later versions bring are reserved, and a manifest
 that uses one is refused: *entries*, where an app shows up on the
 desktop and which files and links it opens (Dukovo 1.6, ADR 0760),
-*actions*, what it can do there (1.4), *display*, its windows (1.1),
-and *plugins* (1.10).
+*actions*, what it can do there (1.4), *display*, what its windows ask
+of the desktop (with a later release; to show windows at all is the
+permission *display*, below), and *plugins* (1.10).
 
 # FIELDS
 
@@ -451,6 +452,12 @@ defines these:
 |  *notifications*
 :  Show notifications
 :  always, unless you turn it off
+|  *display*
+:  Show windows
+:  at install
+|  *clipboard.read*
+:  Read the clipboard while not in front
+:  on first use
 |  *processes.debug*
 :  Trace or debug your other programs
 :  with a warning
@@ -467,14 +474,23 @@ defines these:
    the clock, and reach every person's files
 :  by an administrator
 
-These are reserved, and defined in the manifest version of the release
-that brings them: *devices.usb* (1.6), *devices.camera* (1.6.6),
-*devices.microphone* (1.7), *devices.bluetooth* (1.6.5),
-*devices.scanner* (1.7.1), *devices.gpu-compute* (1.6),
-*devices.hardware* (1.8), *display* (1.1), *screen.capture* (1.5.2),
-*input.control* (1.5), *shortcuts.global* (1.5), *clipboard.read* (1.1),
-*background* (1.1), *location* (1.6), *contacts*, *calendar*,
-*reminders* and *mail* (1.5.6) and *ai.ask* (1.10).
+A program whose bundle was given *display* finds the desktop it was
+started in, if there is one, through WAYLAND_DISPLAY (*desktop*(1),
+APPS); without it, nothing of the desktop is in its sandbox. It reads
+the clipboard while one of its windows has the keyboard, as every
+program with a window does. With *clipboard.read* it also reads it, and
+hears of each change, while another program's window has the keyboard,
+as a clipboard manager does.
+
+These are reserved, each until the release that brings it: *devices.usb*
+(1.6), *devices.camera* (1.6.6), *devices.microphone* (1.7),
+*devices.bluetooth* (1.6.5), *devices.scanner* (1.7.1),
+*devices.gpu-compute* (1.6), *devices.hardware* (1.8), *screen.capture*
+(1.5.2), *input.control* (1.5), *shortcuts.global* (1.5), *background*
+(1.6), *location* (1.6), *contacts*, *calendar*, *reminders* and *mail*
+(1.5.6) and *ai.ask* (1.10). A release defines a
+permission in the manifest version there is then: a Dukovo that lacks
+it refuses the bundle and names the permission and its release.
 
 Dukovo may later narrow what a permission gives, or ask again, when that
 protects people: a bundle keeps installing and running, perhaps with

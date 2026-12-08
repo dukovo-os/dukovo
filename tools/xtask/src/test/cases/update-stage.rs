@@ -5,7 +5,7 @@
 //! system's disk, under UEFI (ADRs 0451 to 0454). *sysupdate stage*
 //! builds a signed test update, this build under a newer version, into
 //! slot B from a FAT disk that holds only the files it changes, while
-//! slot A runs. At the restart GRUB takes one of the update's three
+//! slot A runs. At the restart the boot manager takes one of the update's three
 //! tries and starts slot B; the health check finds the essential
 //! services running for 10 seconds and makes it the default, with slot
 //! A the previous version, and *sysupdate verify* reads it back against
@@ -66,6 +66,17 @@ pub fn seen_through(vm: &mut Vm) -> Result<(), String> {
 /// How long a command typed at tty1 may take, in seconds: a stage reads
 /// the whole slot twice.
 const COMMAND_SECONDS: u64 = 300;
+
+/// Waits for the start-trouble screen the boot manager shows, on the serial
+/// port too, after a start that was not seen through: its title is "Dukovo
+/// did not finish starting last time", or "the last N times". The words
+/// are the boot manager's (`words::did_not_finish`). The menu's cursor
+/// moves are left out of the cleaned log, so the test expects the words and
+/// never a line with its columns. A start from a hidden menu says nothing
+/// here: the boot manager draws nothing then.
+pub fn start_trouble(vm: &mut Vm) -> Result<(), String> {
+    vm.expect("did not finish starting")
+}
 
 /// Waits for an installed system that started `slot` (`a` or `b`) to show
 /// tty1.

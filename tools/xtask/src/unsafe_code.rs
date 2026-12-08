@@ -26,7 +26,8 @@ use crate::{Ctx, Error, Result};
 
 /// The crates that may use `unsafe`, as docs/coding-standard.md lists
 /// them with their reasons: the kernel's core, the user-space runtime and
-/// `sysapi`, and the test program that makes raw calls on purpose.
+/// `sysapi`, the test program that makes raw calls on purpose, and
+/// `efiapi`, through which the boot programs call the firmware.
 const ALLOWED: &[&str] = &[
     "radix-arch-x86_64",
     "radix-arch-riscv64",
@@ -40,6 +41,7 @@ const ALLOWED: &[&str] = &[
     "radix-rt",
     "usertests",
     "sysapi",
+    "efiapi",
 ];
 
 /// The line every target of a crate outside [`ALLOWED`] starts with.

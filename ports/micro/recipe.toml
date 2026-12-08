@@ -5,10 +5,10 @@
 # programs (Ctrl-S saves, Ctrl-Q quits, the mouse selects): a bundle of the
 # Dukovo catalog, not of the image (ADR 0370), built with Go for Radix (ADR
 # 0600). Its command runs with the access of whoever runs it, as
-# command-line tools do. Its clipboard is its own: Dukovo has no display
-# server for it to share one with. It does not notice a file another
-# program changes while it is open, as Radix's event queue does not watch
-# files (ADR 0353).
+# command-line tools do. It gives each copy to its terminal (OSC 52), which
+# in the desktop puts it on the clipboard, and pastes from its own register
+# (ADR 0892). It does not notice a file another program changes while it is
+# open, as Radix's event queue does not watch files (ADR 0353).
 name = "micro"
 version = "2.0.15"
 summary = "a text editor for the terminal, with the keys other programs use"

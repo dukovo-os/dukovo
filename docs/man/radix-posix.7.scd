@@ -813,7 +813,10 @@ anonymous memory reads as zeros when touched again (*radix-address-space*(2)'s
 blocks of each size up to 4 KiB for its next *malloc*, as glibc's
 tcache does, and, as glibc, ends the process with SIGABRT on a double
 *free* of a block it keeps or on a write to a kept block's link to the
-next. There are no huge pages, and
+next. A block above 32 KiB is a mapping of its own. The last four of
+those that were freed, of up to 16 MiB together, are kept with their
+pages for the next *malloc* of their size or a little less, so *free*
+does not give their memory back at once. There are no huge pages, and
 <sys/mman.h> has no *MAP_HUGETLB*; *mmap* given Linux's number for it
 fails with ENOMEM, or EINVAL for a file, as on Linux when none is
 reserved.
@@ -829,6 +832,18 @@ smaller size takes the pages past the new end from every mapping, and
 growing the file again gives zeros. A file opened for reading alone maps
 for reading alone. The filesystem holds files and hard links, not
 folders or symbolic links.
+
+Each *open* of */devices/memory/new* makes a memory file with no name
+(ADR 0851), as Linux's *memfd_create* does: a file as those of
+*/dev/shm*, which only the descriptor the open returned reaches, and the
+processes it is handed to. It belongs to the user that opened it, with
+mode 0600, and is gone with its last descriptor and mapping. Its pages
+are charged to the resource domain of the program that made it, not to
+the room of */dev/shm*: a *write* that its limit refuses fails with
+ENOSPC, and a page touched through a mapping gets SIGBUS, in whichever
+process touched it. A service has the file, and a bundle's program in
+its sandbox too, which has no */dev/shm*; a service that holds a class
+of devices in place of _/devices_ has neither (*service.toml*(5)).
 
 Named semaphores (*sem_open*, *sem_close*, *sem_unlink*) are files
 *sem.*_NAME_ there, which each process maps once however often it opens
@@ -982,7 +997,8 @@ foreground. The tests are:
 	empty, or too large, the descriptors that ride with a record, a
 	named one that listens and accepts, the end, and *poll*. *shm*
 	shares memory across processes: files in _/dev/shm_
-	opened by name, their sizes and SIGBUS, process-shared and named
+	opened by name, their sizes and SIGBUS, files with no name from
+	_/devices/memory/new_, process-shared and named
 	semaphores, and System V segments and semaphore sets with their
 	counts, waits, undos and removals. *events* makes event queues and
 	checks the descriptors they take and refuse, a change's errors and

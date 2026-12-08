@@ -560,6 +560,21 @@ pub trait UserMode: crate::Threads {
     /// [`UserMode::copy_from_user`]; a page must be writable.
     fn copy_to_user(dst: u64, src: &[u8]) -> bool;
 
+    /// Copies `len` bytes of the running thread's user memory from `src`
+    /// into RAM at `phys`, as [`UserMode::copy_from_user`] into a buffer
+    /// and [`UserMode::write_frames`] from it would, in one copy: a write
+    /// to a file whose pages are frames. `phys..phys + len` must be RAM
+    /// the caller holds. Returns `false` as `copy_from_user` does; the RAM
+    /// then holds what was read before the fault.
+    fn copy_user_to_frames(phys: u64, src: u64, len: usize) -> bool;
+
+    /// Copies `len` bytes of RAM at `phys` into the running thread's user
+    /// memory at `dst`, as [`UserMode::read_frames`] into a buffer and
+    /// [`UserMode::copy_to_user`] from it would, in one copy.
+    /// `phys..phys + len` must be RAM the caller holds. Returns `false` as
+    /// `copy_to_user` does.
+    fn copy_frames_to_user(dst: u64, phys: u64, len: usize) -> bool;
+
     /// Compares the 32-bit word of the running thread's user memory at
     /// `address` (4-byte aligned) with `expected` and, if they are equal,
     /// writes `new` there, as one atomic step that other CPUs see whole:
@@ -606,6 +621,13 @@ pub trait UserMode: crate::Threads {
 
     /// Copies RAM at `phys` into `dst`.
     fn read_frames(phys: u64, dst: &mut [u8]);
+
+    /// [`UserMode::read_frames`] into a `dst` that is mapped
+    /// write-combining, such as a framebuffer: by the copy
+    /// [`Cpu::copy_in_order`](crate::Cpu::copy_in_order) is.
+    fn read_frames_in_order(phys: u64, dst: &mut [u8]) {
+        Self::read_frames(phys, dst);
+    }
 
     /// The frequency of the cycle counter programs can read (x86-64: the
     /// TSC), in hertz, or 0 if unknown.

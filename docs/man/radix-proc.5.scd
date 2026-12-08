@@ -320,7 +320,9 @@ _/processes/stat_
 	512-byte sectors; *timer_writes*, *ipis*, *halts* and *polls*, the
 	events that cost an exit to the host under a hypervisor (writes of
 	the timer hardware, interrupts sent to other CPUs, idle periods that
-	halted and idle periods a wake-up ended while the CPU polled);
+	halted and idle periods a wake-up ended while the CPU polled), and
+	*poll_ns*, the nanoseconds idle CPUs polled before they halted or
+	were woken;
 	*preemptions*, *migrations* and *faults*, what leaves a thread's
 	memory out of a CPU's caches and TLB (switches away from a thread
 	that could have gone on, moves of a thread to another CPU than the
@@ -328,6 +330,10 @@ _/processes/stat_
 	*moves_up*, the moves of a thread running alone on a slower core to
 	a faster idle one, on a processor whose cores differ in speed
 	(*dukovo-boot*(7)'s *hybrid*), since boot;
+	*kept* and *let_go*, the threads that stayed on the CPU of the
+	thread that woke them while another CPU sat idle, because that
+	thread had handed its work on and was to wait, and those of them
+	that went to an idle CPU after all because it went on, since boot;
 	*mutex_contended*, *mutex_waits*, *mutex_handoffs* and *mutex_wakes*,
 	the times a thread found a kernel mutex taken, the times it slept
 	waiting for one, the times a mutex was handed to a sleeping waiter,

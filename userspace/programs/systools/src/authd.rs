@@ -782,13 +782,14 @@ impl Authd {
                     };
                     (self.set(files, name, &change, peer), now)
                 }
-                Request::Session { name, password, term, command } => {
+                Request::Session { name, password, term, command, console } => {
+                    let at_terminal = signin::At { term, console: *console };
                     let (answer, at) = self.session(
                         i,
                         &files,
                         name,
                         password,
-                        term,
+                        at_terminal,
                         command.as_deref(),
                         peer,
                         now,
@@ -802,8 +803,18 @@ impl Authd {
                     }
                     (answer, at)
                 }
-                Request::Elevate { mode, password, ask, term, directory, language, command } => {
-                    let asked = Elevation { mode: *mode, term, directory, language, command };
+                Request::Elevate {
+                    mode,
+                    password,
+                    ask,
+                    term,
+                    directory,
+                    display,
+                    language,
+                    command,
+                } => {
+                    let mode = *mode;
+                    let asked = Elevation { mode, term, directory, display, language, command };
                     self.elevate(i, &files, &asked, password.as_deref(), *ask, peer, now)
                 }
                 Request::Unlock { password, ask } => {
@@ -1173,11 +1184,11 @@ impl Authd {
         }
     }
 
-    /// Starts `name`'s session on the terminal client `i` sent, if
-    /// `password` is theirs: root's to ask, as sign-in programs run as
-    /// root. It runs `command` with the shell's `-c` when there is one,
-    /// and the shell as a login shell otherwise. The client then waits
-    /// for the session's end.
+    /// Starts `name`'s session on the terminal client `i` sent, which is
+    /// as `at` says, if `password` is theirs: root's to ask, as sign-in
+    /// programs run as root. It runs `command` with the shell's `-c` when
+    /// there is one, and the shell as a login shell otherwise. The client
+    /// then waits for the session's end.
     #[allow(clippy::too_many_arguments)]
     fn session(
         &mut self,
@@ -1185,7 +1196,7 @@ impl Authd {
         files: &Files,
         name: &str,
         password: &[u8],
-        term: &str,
+        at: signin::At<'_>,
         command: Option<&str>,
         peer: Peer,
         now: Instant,
@@ -1246,7 +1257,7 @@ impl Authd {
             let _ = File::from(copy).write_all(text.as_bytes());
         }
         let domain = self.people.of(user);
-        match signin::start(names, user, &groups, &terminal, term, command, domain) {
+        match signin::start(names, user, &groups, &terminal, at, command, domain) {
             Ok(process) => {
                 audit!(
                     "{name} signed in on {tty}: session process {process}, for process {} (user {})",
@@ -1473,7 +1484,9 @@ impl Authd {
             }
         };
         let relay = descriptors.pop();
-        let env = elevate::environment(&root, &user, asked.term, asked.language, &plan.shown);
+        let mut env = elevate::environment(&root, &user, asked.term, asked.language, &plan.shown);
+        // A help screen is a console's: its commands show no windows.
+        env.extend(elevate::display(asked.display, peer.user).filter(|_| !in_help));
         // Anywhere else, in the asker's own domain, as their sessions run
         // (ADR 0946).
         let domain = help_domain.or_else(|| self.people.of(&user));
@@ -2546,6 +2559,7 @@ impl Authd {
         self.wrong.retain(|(account, _), _| account != name);
         self.remove_keyring(&user);
         console::removed(name);
+        self.console.account_gone(name);
         // Its own /tmp goes with it (ADR 0255); its sign-in records stay,
         // root's to read.
         let tmp = format!("{}/{}", signin::TMP, user.uid);
@@ -2633,6 +2647,7 @@ impl Authd {
         if let Err(why) = console::renamed(name, new) {
             eprintln!("authd: {why}");
         }
+        self.console.account_gone(name);
         self.wrong.retain(|(account, _), _| account != name);
         audit!(
             "renamed the account {name} ({}) to {new}, its home {}, for process {} (user {})",
@@ -3148,6 +3163,8 @@ struct Elevation<'a> {
     mode: Mode,
     term: &'a str,
     directory: &'a [u8],
+    /// The socket of the desktop the asker is in; empty for none.
+    display: &'a [u8],
     language: &'a [String],
     command: &'a [Vec<u8>],
 }
@@ -3601,6 +3618,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     own_dir(signins::DIR, 0o711)?;
     own_dir(keyring::FOLDER, 0o700)?;
     own_dir(console::FOLDER, 0o700)?;
+    own_dir(console::clients::FOLDER, 0o700)?;
     let dir = Path::new(accounts::SOCKET).parent().unwrap_or(Path::new("/"));
     own_dir(&dir.to_string_lossy(), 0o755)?;
     record_boot();

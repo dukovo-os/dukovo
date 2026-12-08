@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0505. The installed system's start menu in the design's colours
 
-- Status: Accepted
+- Status: Superseded by [0964](0964-the-boot-menu-s-look-keys-and-start-trouble-screen.md)
 - Date: 2026-11-12
 
 ## Context

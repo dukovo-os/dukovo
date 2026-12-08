@@ -98,7 +98,7 @@ fn repair(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_screen(&[
         "vda2 could not be read: it is made again, as FAT32.",
         &format!("Rescue of Dukovo {VERSION} is on vda2 again."),
-        "GRUB is back on the disk for UEFI",
+        "Dukovo's boot manager is back on the disk for UEFI",
         "Startup is repaired.",
     ])?;
     restart(vm)?;

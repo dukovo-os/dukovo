@@ -29,7 +29,7 @@
 //! [`radix_kaslr_choose`] seeds before anything else (`random.rs`).
 //!
 //! The `nokaslr` flag turns all of it off, which `ob run --gdb` uses so
-//! that the debugger's symbols match.
+//! that the debugger's symbols match; lockdown refuses it (ADR 0968).
 
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
@@ -81,7 +81,8 @@ fn table() -> Option<Table<'static>> {
 }
 
 /// Whether the command line in the boot information at `info_phys` (below
-/// 4 GiB, mapped one to one) has `nokaslr`.
+/// 4 GiB, mapped one to one) has `nokaslr`, which lockdown refuses: the
+/// stub's word on Secure Boot is taken first.
 fn disabled(info_phys: u32) -> bool {
     if info_phys == 0 || !info_phys.is_multiple_of(8) {
         return false;
@@ -93,10 +94,10 @@ fn disabled(info_phys: u32) -> bool {
     let total = unsafe { (address as *const u32).read() } as usize;
     // SAFETY: as above, for the whole structure.
     let bytes = unsafe { core::slice::from_raw_parts(address as *const u8, total) };
-    BootInfo::parse(bytes)
-        .ok()
-        .and_then(|info| info.command_line())
-        .is_some_and(|line| CommandLine::new(line).has("nokaslr"))
+    BootInfo::parse(bytes).is_ok_and(|info| {
+        crate::entry::lock_down(&info);
+        info.command_line().is_some_and(|line| CommandLine::new(line).has("nokaslr"))
+    })
 }
 
 /// Picks the slide. Called by the boot trampoline, at the link address,

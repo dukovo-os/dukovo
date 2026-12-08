@@ -11,7 +11,7 @@ acceleration, Wi-Fi and Bluetooth, and full audio come in later releases.
 
 <div class="hwkinds">
 <div><span class="hwpill hw-ok">Works</span><h3>Virtual machines and clouds</h3><p>QEMU and KVM, VMware, Hyper-V and Azure, AWS, Google Cloud and VirtualBox. Every paravirtual disk and network card they offer has a driver.</p></div>
-<div><span class="hwpill hw-ok">Works</span><h3>Desktops on a wired network</h3><p>NVMe and SATA disks, Intel, Realtek, Broadcom and Killer Ethernet up to 10 Gb/s, and every kind of USB port. The screen is a text console until the desktop arrives in 1.1.</p></div>
+<div><span class="hwpill hw-ok">Works</span><h3>Desktops on a wired network</h3><p>NVMe and SATA disks, Intel, Realtek, Broadcom and Killer Ethernet up to 10 Gb/s, and every kind of USB port. After signing in at the text console, `desktop` starts the desktop; see [The desktop](desktop.md).</p></div>
 <div><span class="hwpill hw-part">Partly</span><h3>Servers</h3><p>One- and two-socket Xeon and EPYC servers work with their onboard SATA and NVMe disks and 1 to 10 Gb/s ports, every PCIe slot found and each device on its NUMA node, and with the disks behind a Broadcom MegaRAID controller (Dell PERC). The BMC's sensors, event log, watchdog and identify light work through IPMI, and the firmware's hardware error reports are read, with a failing memory module named by its slot. Other RAID and SAS controllers (Broadcom HBAs, HPE Smart Array from Gen8), 10 to 100 Gb/s cards (Intel, Broadcom, QLogic, Mellanox), storage networks over iSCSI and NVMe over TCP, installs over the network, PCIe error recovery, disk hot-swap and firmware updates come before 1.0.</p></div>
 <div><span class="hwpill hw-part">Partly</span><h3>Laptops</h3><p>Everything a desktop has, plus SD card readers and USB-C port status. Connect with an Ethernet port, a USB Ethernet adapter or a phone's USB tethering until Wi-Fi arrives.</p></div>
 <div><span class="hwpill hw-plan">Planned</span><h3>Gaming and graphics work</h3><p>Every graphics card shows a picture through the firmware's framebuffer. Acceleration for AMD, Intel and NVIDIA comes later, and so do several monitors and HDR.</p></div>
@@ -123,6 +123,7 @@ the exact chips.
 | Device | Status | Driver |
 | --- | --- | --- |
 | Built-in PS/2 keyboards | Works | i8042 |
+| A virtual machine's virtio keyboard, mouse and tablet | Works | virtio |
 | Touchpads and touchscreens: I2C-HID, Synaptics, Elantech and ALPS, TrackPoints | Planned | |
 | Fingerprint readers and the Fingerprint app | Planned | |
 
@@ -131,6 +132,7 @@ the exact chips.
 | Device | Status | Driver |
 | --- | --- | --- |
 | Any graphics card: one screen at its native resolution through the firmware's framebuffer, without acceleration | Partly | |
+| A virtual machine's virtio graphics card: up to 16 screens, each plugged in, resized and pulled out while the system runs, without acceleration | Works | virtio |
 | AMD Radeon, every GCN and RDNA card and APU, with Vulkan | Planned | |
 | Intel graphics from Haswell, with Vulkan and OpenGL | Planned | |
 | NVIDIA RTX 20 series and later, and older cards through NVK | Planned | |
@@ -189,7 +191,7 @@ the exact chips.
 
 | Device | Status | Driver |
 | --- | --- | --- |
-| QEMU and KVM: virtio disk, network, SCSI, console and sound | Works | virtio |
+| QEMU and KVM: virtio disk, network, SCSI, console, sound and graphics | Works | virtio |
 | VMware: VMXNET3, PVSCSI and the VMware Tools features | Works | vmxnet3(4), pvscsi(4), vmware(4) |
 | Hyper-V and Azure: VMBus network and storage, Azure MANA | Works | hyperv, mana(4) |
 | Amazon Web Services: ENA network and NVMe disks | Works | ena(4) |
@@ -217,7 +219,8 @@ or an ASIX chip, which work), a dock, or a phone's USB tethering.
 **Does my graphics card work?** Every graphics card shows the console
 and, once it arrives, the desktop, through the picture the firmware sets
 up: one screen at its native resolution, with no 3D acceleration. Native
-drivers come later.
+drivers come later. A virtual machine with a virtio graphics card has
+up to 16 screens already; see [Screens](screens.md).
 
 **My disks are in "RAID On" or Intel RST mode.** Intel VMD, the mode
 recent laptops ship in, works as it is. On older machines, set SATA
@@ -226,8 +229,12 @@ RAID cards come before 1.0; until then, use disks on NVMe slots or on
 the board's own SATA controller in AHCI mode, and Btrfs RAID across plain
 disks covers most uses.
 
-**Do I need to turn off Secure Boot?** Yes, for 1.0. Signed boot comes in
-a later release. Cloud images boot without it.
+**Do I need to turn off Secure Boot?** To start the install stick, yes,
+unless the firmware is in setup mode, which checks nothing: Dukovo's boot
+programs are signed, and a firmware trusts them only once Dukovo's
+certificate is in it. After installing, Dukovo can put its certificate
+in the firmware and start with Secure Boot on ([Secure Boot](secure-boot.md)).
+Cloud images start with it on.
 
 **A part of mine is not listed.** Open an issue with the output of
 `lspci -nn` and `lsusb`, as [Reporting a problem](reporting-a-problem.md)
@@ -272,8 +279,9 @@ Open the firmware setup by pressing **F2** at the Dell logo, and set:
   "RAID On" for Intel Rapid Storage, which hides the disks from standard
   AHCI drivers. Windows on the SSD will not boot after this change unless
   it was prepared for it; Dukovo replaces Windows on this machine anyway.
-- **Secure Boot > Secure Boot Enable: off.** Dukovo images are not signed
-  for Secure Boot before 1.0.
+- **Secure Boot > Secure Boot Enable: off,** until Dukovo's certificate is
+  in the firmware: the firmware refuses programs it has no certificate
+  for ([Secure Boot](secure-boot.md)).
 - To test legacy BIOS boot as well, enable **Legacy Option ROMs** and the
   legacy boot list under **General > Boot Sequence**, if your firmware
   version offers them. UEFI is the normal way to boot Dukovo.
@@ -318,10 +326,11 @@ checks of every phase so far:
    - the frame allocator's zones: one node, a `DMA32` zone below 4 GiB and
      a `Normal` zone above, about 7.8 GB free in all.
 3. If the firmware offers legacy boot, repeat in BIOS mode.
-4. Panic test: boot again with the `selftest=page-fault` flag. At the GRUB
-   menu, press an arrow key to stop the countdown, press **e**, add
-   ` selftest=page-fault` to the end of the `multiboot2` line, and press
-   **Ctrl-X**. (Or build a second image with
+4. Panic test: boot again with the `selftest=page-fault` flag. At the
+   boot menu, press an arrow key to stop the countdown, press **E**, add
+   ` selftest=page-fault` to the end of the line, and press **Enter**.
+   Under legacy BIOS, GRUB's menu takes **e**, the flag at the end of the
+   `multiboot2` line, and **Ctrl-X**. (Or build a second image with
    `./ob image --cmdline selftest=page-fault`.) The screen must show the
    panic report with a backtrace naming `radix::selftest::fault`.
 5. Press a key to restart, press **F12** again and boot the stick, since
@@ -491,11 +500,11 @@ BMCs' settings do, says so in an ACPI table, SPCR. With no `console=` the
 kernel takes that port as a console at the firmware's speed, so the
 sign-in is there with no setting, and `serial` names the port. A
 `console=` of any kind, or `spcr=off`, keeps the firmware's port from
-being a console. GRUB's boot menu shows on a computer's serial ports as
+being a console. The boot menu shows on a computer's serial ports as
 the settings say: on the install stick on COM1 to COM4, AMT's port and
 the firmware's port; on an installed system on the ports `serial console`
-names, at their speeds, which GRUB runs only on a PCI card's first port
-and only at 8 data bits and no parity. A change takes effect at the next
+names, at their speeds, which the menu runs only on a PCI card's first
+port and only at 8 data bits and no parity, as GRUB does. A change takes effect at the next
 start ([ADR 0481](https://github.com/dukovo-os/dukovo/blob/main/docs/adr/0481-the-boot-menu-follows-the-serial-console-and-the-stick-installs-on-any-port.md)).
 serial(8) has the details.
 

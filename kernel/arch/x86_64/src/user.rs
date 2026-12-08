@@ -69,6 +69,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use radix_hal::{SignalFrame, SyscallRegs, UserFault, UserFaultKind};
 use radix_sync::{Once, nospec};
 
+use crate::copy;
 use crate::cpu::{self, msr};
 use crate::fpu;
 use crate::interrupts::TrapFrame;
@@ -1202,6 +1203,30 @@ pub fn compare_exchange(address: u64, expected: u32, new: u32) -> Option<u32> {
     if result >> 32 == 0 { Some(result as u32) } else { None }
 }
 
+/// Copies user memory at `src` into RAM at `phys`; see the HAL.
+pub fn copy_user_to_frames(phys: u64, src: u64, len: usize) -> bool {
+    assert!(memory::is_ram(phys..phys + len as u64), "writing {phys:#x}: not RAM");
+    if !user_range(src, len) {
+        return false;
+    }
+    // SAFETY: the destination is RAM (checked above), which the direct map
+    // covers, and the caller holds its frames; the source is in the user
+    // half (checked above), where a fault ends the copy early, as in
+    // `copy_from_user`.
+    unsafe { radix_user_copy(memory::phys_to_virt(phys) as *mut u8, src as *const u8, len) == 0 }
+}
+
+/// Copies RAM at `phys` into user memory at `dst`; see the HAL.
+pub fn copy_frames_to_user(dst: u64, phys: u64, len: usize) -> bool {
+    assert!(memory::is_ram(phys..phys + len as u64), "reading {phys:#x}: not RAM");
+    if !user_range(dst, len) {
+        return false;
+    }
+    // SAFETY: as in `copy_user_to_frames`, the other way round: the RAM is
+    // only read.
+    unsafe { radix_user_copy(dst as *mut u8, memory::phys_to_virt(phys) as *const u8, len) == 0 }
+}
+
 /// Leaves for user mode; see the HAL.
 pub fn enter_user(entry: u64, stack_top: u64, arg: u64) -> ! {
     assert!(entry < USER_TOP && stack_top <= USER_TOP, "entering user mode outside the user half");
@@ -1365,6 +1390,16 @@ pub fn read_frames(phys: u64, dst: &mut [u8]) {
             dst.as_mut_ptr(),
             dst.len(),
         );
+    };
+}
+
+/// Copies RAM at `phys` into `dst`, which is mapped write-combining.
+pub fn read_frames_in_order(phys: u64, dst: &mut [u8]) {
+    let end = phys + dst.len() as u64;
+    assert!(memory::is_ram(phys..end), "reading {phys:#x}: not RAM");
+    // SAFETY: as in `read_frames`.
+    unsafe {
+        copy::in_order(dst.as_mut_ptr(), memory::phys_to_virt(phys) as *const u8, dst.len());
     };
 }
 

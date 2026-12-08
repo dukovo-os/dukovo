@@ -31,9 +31,10 @@
 //! administrator's change; `off` is its undo.
 //!
 //! `hardware.sensors`, `hardware.highest`, `hardware.devices`,
-//! `hardware.errors` and `hardware.power` run as the person, as the commands
-//! answer anyone; with no history, the highest is `[]`. `hardware.memtest`
-//! asks the start menu for the memory to be tested at the next start, and
+//! `hardware.errors`, `hardware.power`, `hardware.screens` and
+//! `hardware.inputs` run as the person, as the commands answer anyone;
+//! with no history, the highest is `[]`. `hardware.memtest` asks the
+//! start menu for the memory to be tested at the next start, and
 //! `hardware.memtest-cancel` takes that back; each is the other's undo.
 //! Both write the start menu's block on the EFI system partitions and a
 //! file of `/system/state/hardware`, which admind may not name, so their
@@ -597,6 +598,53 @@ impl Action for Power {
     }
 }
 
+/// `hardware screens --json`: the graphics cards the system draws
+/// through, their screens and the monitor plugged into each, and which
+/// program has the screens.
+pub struct Screens;
+
+impl Action for Screens {
+    const ID: &'static str = "hardware.screens";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = false;
+    const PATH: &'static str = "/api/1/hardware/screens";
+    const RUNS: Runs = Runs::AsThePerson;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "List the screens";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["hardware", "screens", "--json"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        reads()
+    }
+}
+
+/// `hardware inputs --json`: the keyboards, mice and other input devices
+/// the kernel reads, with what each is and how it is connected.
+pub struct Inputs;
+
+impl Action for Inputs {
+    const ID: &'static str = "hardware.inputs";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = false;
+    const PATH: &'static str = "/api/1/hardware/inputs";
+    const RUNS: Runs = Runs::AsThePerson;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "List the input devices";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["hardware", "inputs", "--json"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        reads()
+    }
+}
+
 /// The read that says what is asked, which each change of the memory
 /// test uses as its probe.
 fn memtest_shown() -> Vec<String> {
@@ -748,7 +796,7 @@ mod tests {
 
     /// Each action of the page: its id, its address, whether it changes
     /// anything, who runs it, and the command its first example makes.
-    const ACTIONS: [(&str, &str, bool, Runs, &[&str]); 16] = [
+    const ACTIONS: [(&str, &str, bool, Runs, &[&str]); 18] = [
         (
             "hardware.show",
             "/api/1/hardware",
@@ -841,6 +889,20 @@ mod tests {
             &["hardware", "power", "--json"],
         ),
         (
+            "hardware.screens",
+            "/api/1/hardware/screens",
+            false,
+            Runs::AsThePerson,
+            &["hardware", "screens", "--json"],
+        ),
+        (
+            "hardware.inputs",
+            "/api/1/hardware/inputs",
+            false,
+            Runs::AsThePerson,
+            &["hardware", "inputs", "--json"],
+        ),
+        (
             "hardware.memtest",
             "/api/1/hardware/memtest/next-start",
             true,
@@ -864,7 +926,7 @@ mod tests {
     ];
 
     /// The reads that take nothing.
-    const READS: [&str; 12] = [
+    const READS: [&str; 14] = [
         "hardware.show",
         "hardware.inventory",
         "hardware.bmc-sensors",
@@ -876,6 +938,8 @@ mod tests {
         "hardware.devices",
         "hardware.errors",
         "hardware.power",
+        "hardware.screens",
+        "hardware.inputs",
         "hardware.memtest-status",
     ];
 
@@ -1196,6 +1260,8 @@ mod tests {
             ("/api/1/hardware/devices", "hardware.devices"),
             ("/api/1/hardware/errors", "hardware.errors"),
             ("/api/1/hardware/power", "hardware.power"),
+            ("/api/1/hardware/screens", "hardware.screens"),
+            ("/api/1/hardware/inputs", "hardware.inputs"),
             ("/api/1/hardware/memtest", "hardware.memtest-status"),
             ("/api/1/hardware/bmc/sensors", "hardware.bmc-sensors"),
             ("/api/1/hardware/bmc/events", "hardware.bmc-events"),
@@ -1244,6 +1310,8 @@ mod tests {
             "/api/1/hardware/bmc/identify/15",
             "/api/1/hardware/errors/x",
             "/api/1/hardware/power/x",
+            "/api/1/hardware/screens/x",
+            "/api/1/hardware/inputs/x",
         ] {
             assert!(matches!(find(REGISTRY, false, path), Found::None), "{path}");
             assert!(matches!(find(REGISTRY, true, path), Found::None), "{path}");
@@ -1267,6 +1335,8 @@ mod tests {
             ("hardware.devices", true, true, true),
             ("hardware.errors", true, true, true),
             ("hardware.power", true, true, true),
+            ("hardware.screens", true, true, true),
+            ("hardware.inputs", true, true, true),
             ("hardware.memtest-status", true, true, true),
             ("hardware.inventory", false, true, false),
             ("hardware.check", false, true, false),
@@ -1313,6 +1383,8 @@ mod tests {
             "hardware.devices",
             "hardware.errors",
             "hardware.power",
+            "hardware.screens",
+            "hardware.inputs",
             "hardware.memtest-status",
         ] {
             for list in ["hardware", "hardware:read", "*"] {
@@ -1374,7 +1446,10 @@ mod tests {
         for area in AREAS {
             assert!(crate::hardware::check::Area::parse(area).is_some(), "{area}");
         }
-        let known: Vec<&str> = crate::hardware::check::Area::ALL.iter().map(|a| a.name()).collect();
+        // The screens are checked by a person at the desktop, not from
+        // the web console.
+        let unattended = crate::hardware::check::Area::UNATTENDED;
+        let known: Vec<&str> = unattended.iter().map(|area| area.name()).collect();
         assert_eq!(known, AREAS);
     }
 
@@ -1483,6 +1558,8 @@ mod tests {
         assert_eq!(argv("hardware.devices", json!({})), ["hardware", "devices", "--json"]);
         assert_eq!(argv("hardware.errors", json!({})), ["hardware", "errors", "--json"]);
         assert_eq!(argv("hardware.power", json!({})), ["hardware", "power", "--json"]);
+        assert_eq!(argv("hardware.screens", json!({})), ["hardware", "screens", "--json"]);
+        assert_eq!(argv("hardware.inputs", json!({})), ["hardware", "inputs", "--json"]);
         assert_eq!(
             argv("hardware.memtest-status", json!({})),
             ["hardware", "memtest", "--status", "--json"]
@@ -1494,6 +1571,8 @@ mod tests {
             "hardware.devices",
             "hardware.errors",
             "hardware.power",
+            "hardware.screens",
+            "hardware.inputs",
             "hardware.memtest-status",
         ] {
             assert_eq!(action(id).runs(), Runs::AsThePerson, "{id}");

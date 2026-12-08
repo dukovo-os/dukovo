@@ -109,6 +109,7 @@ mod admin_errors;
 mod admin_export;
 #[cfg(feature = "lab")]
 mod admin_lab;
+mod admin_mcp;
 mod admin_put_back;
 mod admin_settings;
 mod admind;
@@ -124,6 +125,7 @@ mod balance;
 mod blkid;
 mod blockdev;
 mod bmc;
+mod boot_setup;
 mod braille;
 mod btrfs;
 mod bundled;
@@ -139,6 +141,7 @@ mod crontab;
 mod database;
 mod deadline;
 mod device;
+mod device_changes;
 mod df;
 mod dhcp;
 mod dhcp6;
@@ -245,6 +248,7 @@ mod rgrub;
 mod rtrace;
 mod script;
 mod scrub;
+mod secureboot;
 mod selftest;
 mod sendmail;
 mod sensors;
@@ -286,6 +290,7 @@ mod unlock;
 mod update;
 mod util;
 mod volumed;
+mod wake;
 mod watch;
 mod watchdog;
 mod website;
@@ -456,10 +461,12 @@ const TOOLS: &[(&str, Tool)] = &[
     ("resize-ntfs", ntfs::resize_ntfs),
     ("resolvectl", resolvectl::main),
     ("resolved", resolved::main),
+    ("boot-setup", boot_setup::main),
     ("rgrub-setup", rgrub::main),
     ("rtrace", rtrace::main),
     ("script", script::main),
     ("scrub", scrub::main),
+    ("secureboot", secureboot::main),
     ("sendmail", sendmail::main),
     ("sensors", sensors::main),
     ("serial", serial::main),

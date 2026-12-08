@@ -268,17 +268,41 @@ impl Spares {
     }
 }
 
-/// Starts `user`'s session on `terminal`, acting for them and the
-/// groups `groups`, with the names capability in `names`, in the domain
-/// in slot `domain` if there is one: a login shell, or `command` with the
-/// shell's `-c` if there is one. Returns the number of its first process,
-/// a child of authd's.
+/// The environment variable that names the console a session is at, by
+/// its number, as on Linux: consoled sets it for what it starts on a
+/// console, and a sign-in there has authd set it for the session.
+pub const CONSOLE: &str = "XDG_VTNR";
+
+/// What a sign-in program says of the terminal a session starts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct At<'a> {
+    /// The terminal's type, for `TERM`.
+    pub term: &'a str,
+    /// The console's number, if the terminal is a console of consoled's.
+    pub console: Option<u32>,
+}
+
+impl At<'_> {
+    /// The environment `user`'s session starts with on such a terminal:
+    /// [`environment`], and the console's number where there is one.
+    pub fn environment(&self, user: &User) -> Vec<String> {
+        let mut env = environment(user, self.term);
+        env.extend(self.console.map(|number| format!("{CONSOLE}={number}")));
+        env
+    }
+}
+
+/// Starts `user`'s session on `terminal`, which is as `at` says, acting
+/// for them and the groups `groups`, with the names capability in
+/// `names`, in the domain in slot `domain` if there is one: a login
+/// shell, or `command` with the shell's `-c` if there is one. Returns the
+/// number of its first process, a child of authd's.
 pub fn start(
     names: u32,
     user: &User,
     groups: &[u32],
     terminal: &OwnedFd,
-    term: &str,
+    at: At<'_>,
     command: Option<&str>,
     domain: Option<u32>,
 ) -> Result<u64, String> {
@@ -292,7 +316,7 @@ pub fn start(
         path: FIRST_PROGRAM,
         args: &args,
         folder: b"/",
-        env: environment(user, term),
+        env: at.environment(user),
         descriptors: &[(tty, 0), (tty, 1), (tty, 2)],
         network: true,
         jit: true,
@@ -965,6 +989,18 @@ mod tests {
         }
         assert!(environment(&alice(), "x\ny").iter().any(|e| e == "TERM=dumb"));
         assert!(environment(&alice(), "").iter().any(|e| e == "TERM=dumb"));
+    }
+
+    #[test]
+    fn a_session_at_a_console_is_told_the_console_s_number() {
+        let at_console = At { term: "linux", console: Some(2) }.environment(&alice());
+        assert!(at_console.iter().any(|e| e == "XDG_VTNR=2"), "{at_console:?}");
+        assert!(at_console.iter().any(|e| e == "TERM=linux"));
+        // A serial port's sign-in names no console, and its session is
+        // told of none.
+        let elsewhere = At { term: "vt100", console: None }.environment(&alice());
+        assert_eq!(elsewhere, environment(&alice(), "vt100"));
+        assert!(!elsewhere.iter().any(|e| e.starts_with("XDG_VTNR=")));
     }
 
     #[test]

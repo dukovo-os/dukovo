@@ -11,7 +11,8 @@ import test, { afterEach, beforeEach } from 'node:test';
 import { ApiError } from '../api.js';
 import { setUnlockSeconds } from '../unlock.js';
 import {
-  about, asked, bmcEvents, bmcOf, bmcSensors, broken, clean, devices, diskHealth, inventory, last, memtest, NOW, power, sensors, show, skipped, startTest, storage, task, ups,
+  about, asked, bmcEvents, bmcOf, bmcSensors, broken, clean, devices, diskHealth, inputs, inventory, last, memtest, NOW, power, screens, sensors, show,
+  skipped, startTest, storage, task, ups,
 } from './hardware-fixtures.mjs';
 import {
   buttonOf, openHardware, refusal, settle, useStore,
@@ -600,11 +601,11 @@ test('Temperatures and fans is a table of the processor, the disks and the zones
   assert.equal(world.card('temps').getAttribute('aria-labelledby'), 'temps-h');
 });
 
-test('the cards come in the order of the phone, with the temperatures, the devices and the restart across both columns', async (context) => {
+test('the cards come in the order of the phone, with the temperatures, the devices, the screens, the input devices and the restart across both columns', async (context) => {
   const world = await openHardware(context);
   const cards = world.view.main.querySelector('.hw').children.filter((one) => one.tag === 'section');
-  assert.deepEqual(cards.map((one) => one.id), ['machine', 'check', 'errors', 'temps', 'supplies', 'disks', 'memory', 'devices', 'power']);
-  assert.deepEqual(cards.filter((one) => one.classes.has('hw-wide')).map((one) => one.id), ['temps', 'devices', 'power']);
+  assert.deepEqual(cards.map((one) => one.id), ['machine', 'check', 'errors', 'temps', 'supplies', 'disks', 'memory', 'devices', 'screens', 'inputs', 'power']);
+  assert.deepEqual(cards.filter((one) => one.classes.has('hw-wide')).map((one) => one.id), ['temps', 'devices', 'screens', 'inputs', 'power']);
 });
 
 test('the choice of Fahrenheit changes every temperature at once, is kept, and is the unit the page opens with next time', async (context) => {
@@ -918,7 +919,7 @@ test('a machine with no BMC has no BMC card, and asks for none of its reads', as
 test('a server has a BMC card after the temperatures, with the BMC, its address, what is not well, the rest to open and the last ten entries', async (context) => {
   const world = await openHardware(context, { world: server() });
   const cards = world.view.main.querySelector('.hw').children.filter((one) => one.tag === 'section').map((one) => one.id);
-  assert.deepEqual(cards, ['machine', 'check', 'errors', 'temps', 'bmc', 'supplies', 'disks', 'memory', 'devices', 'power']);
+  assert.deepEqual(cards, ['machine', 'check', 'errors', 'temps', 'bmc', 'supplies', 'disks', 'memory', 'devices', 'screens', 'inputs', 'power']);
   const card = world.card('bmc');
   assert.match(text(card), /Maker\s*Dell/);
   assert.match(text(card), /LAN address\s*10\.1\.2\.3/);
@@ -1002,4 +1003,107 @@ test('a UPS on its battery is a warning, low a failure, and one whose battery sh
 test('a UPS shown with ups=show says the machine stays on', async (context) => {
   const world = await openHardware(context, { world: { reads: { '/api/1/hardware/power': power([ups({ shuts_down: false })]) } } });
   assert.match(text(world.card('supplies')), /this machine stays on: it was started with ups=show\./);
+});
+
+// ---- Screens -------------------------------------------------------------------
+
+const screenTables = (world) => world.card('screens').querySelectorAll('table').map((table) => [text(table.querySelector('caption')), table.querySelectorAll('tbody tr').map((row) => row.querySelectorAll('td').map(text))]);
+
+test('the screens are not read until the card is asked, and then come in a table for each graphics card under who is in front', async (context) => {
+  const world = await openHardware(context);
+  assert.ok(!world.calls.includes('/api/1/hardware/screens'));
+  assert.match(text(world.card('screens')), /Each graphics card and its screens, with the monitor and the mode each shows/);
+  await world.press(world.card('screens'), 'Show the screens');
+  assert.ok(world.calls.includes('/api/1/hardware/screens'));
+  assert.match(text(world.card('screens')), /In front: consoled \(process 41\)/);
+  assert.deepEqual(screenTables(world), [
+    ['firmware0 · Firmware framebuffer, in the mode the firmware set', [
+      ['Screen 1', 'A monitor that does not say what it is', '1280x800 at 60 Hz', '1280x800 at 60 Hz (preferred)', 'Not said', 'No', 'No'],
+    ]],
+    ['virtio0 · Virtio graphics card', [
+      ['Screen 1', 'QEMU MonitorRHT · 260 by 160 mm', '800x600 at 60 Hz', '1024x768 at 74.99 Hz (preferred), 800x600 at 60 Hz', '8 bits a colour', 'No', 'No'],
+      ['Screen 2', 'Nothing plugged in', '—', '—', '—', '—', '—'],
+      ['Screen 3', 'A monitor of DEL', 'Stopped', '3840x2160 at 60 Hz (preferred)', '10 bits a colour', 'Yes', 'Yes'],
+    ]],
+  ]);
+  // Each cell names its column, for the rows that are cards on a phone; the card changes nothing, so it has no button left.
+  const cells = world.card('screens').querySelectorAll('tbody tr')[1].querySelectorAll('td');
+  assert.deepEqual(cells.map((cell) => cell.getAttribute('data-label')), ['Screen', 'Monitor', 'Shows', 'Modes', 'Colour depth', 'HDR', 'Variable refresh']);
+  assert.equal(world.card('screens').querySelectorAll('.st.bad').length, 1);
+  assert.equal(world.card('screens').querySelectorAll('td.muted').length, 1);
+  assert.equal(world.document.activeElement, world.card('screens').querySelector('h2'));
+  assert.equal(buttonOf(world.card('screens'), 'Show the screens'), undefined);
+});
+
+test('a reader may open the screens, and a list that cannot be read leaves the button to try again', async (context) => {
+  const reader = await openHardware(context, { session: { admin: false } });
+  await reader.press(reader.card('screens'), 'Show the screens');
+  assert.equal(screenTables(reader).length, 2);
+  const down = await openHardware(context, { world: { reads: { '/api/1/hardware/screens': refusal('ADM-500', 'down', 500) } } });
+  await down.press(down.card('screens'), 'Show the screens');
+  assert.equal(down.problems.length, 1);
+  assert.equal(down.problems[0][1].slot, down.card('screens').querySelector('.hw-errors'));
+  assert.equal(buttonOf(down.card('screens'), 'Show the screens').getAttribute('aria-disabled'), null);
+  down.answers['/api/1/hardware/screens'] = screens();
+  await down.press(down.card('screens'), 'Show the screens');
+  assert.equal(screenTables(down).length, 2);
+});
+
+test('a machine with no graphics card says so, and names nobody in front', async (context) => {
+  const world = await openHardware(context, { world: { reads: { '/api/1/hardware/screens': { format: 1, front: { holder: 'log', process: null, name: null }, cards: [] } } } });
+  await world.press(world.card('screens'), 'Show the screens');
+  assert.match(text(world.card('screens')), /No graphics card: the system draws on no screen\./);
+  assert.doesNotMatch(text(world.card('screens')), /In front/);
+  assert.equal(world.card('screens').querySelectorAll('table').length, 0);
+});
+
+// ---- Input devices -------------------------------------------------------------
+
+const inputTable = (world) => world.card('inputs').querySelectorAll('table').map((table) => [text(table.querySelector('caption')), table.querySelectorAll('tbody tr').map((row) => row.querySelectorAll('td').map(text))]);
+
+test('the input devices are not read until the card is asked, and then come in one table', async (context) => {
+  const world = await openHardware(context);
+  assert.ok(!world.calls.includes('/api/1/hardware/inputs'));
+  assert.match(text(world.card('inputs')), /Each keyboard, mouse and other input device, with what it is and how it is connected/);
+  await world.press(world.card('inputs'), 'Show the input devices');
+  assert.ok(world.calls.includes('/api/1/hardware/inputs'));
+  assert.deepEqual(inputTable(world), [
+    ['Input devices · 4', [
+      ['PS/2 keyboard/devices/input/0', 'Keyboard', 'PS/2', 'When it sends', '104 keys; lights for Num Lock, Caps Lock, Scroll Lock'],
+      ['USB Optical Mouse/devices/input/2', 'Pointer', 'USB046d:c077 · usb-1-2/0', '125 times a second', '3 buttons; a wheel that also turns sideways'],
+      ['A device that does not say what it is/devices/input/5', 'Tablet', 'Virtual0627:0003 · pci-0000:00:05.0', 'When it sends', '1 button'],
+      ['Media Remote/devices/input/6', 'Keys, Pointer', 'Bus 51234:abcd', '1 time a second', '1 key; 2 buttons; a sideways wheel'],
+    ]],
+  ]);
+  // Each cell names its column, for the rows that are cards on a phone; the card changes nothing, so it has no button left.
+  const cells = world.card('inputs').querySelectorAll('tbody tr')[1].querySelectorAll('td');
+  assert.deepEqual(cells.map((cell) => cell.getAttribute('data-label')), ['Device', 'Is', 'Connected', 'Read', 'Has']);
+  assert.equal(world.card('inputs').querySelectorAll('td.muted').length, 1);
+  assert.doesNotMatch(text(world.card('inputs')), /Ctrl\+Alt\+Delete/);
+  assert.equal(world.document.activeElement, world.card('inputs').querySelector('h2'));
+  assert.equal(buttonOf(world.card('inputs'), 'Show the input devices'), undefined);
+});
+
+test('a reader may open the input devices, and a list that cannot be read leaves the button to try again', async (context) => {
+  const reader = await openHardware(context, { session: { admin: false } });
+  await reader.press(reader.card('inputs'), 'Show the input devices');
+  assert.equal(inputTable(reader)[0][1].length, 4);
+  const down = await openHardware(context, { world: { reads: { '/api/1/hardware/inputs': refusal('ADM-500', 'down', 500) } } });
+  await down.press(down.card('inputs'), 'Show the input devices');
+  assert.equal(down.problems.length, 1);
+  assert.equal(down.problems[0][1].slot, down.card('inputs').querySelector('.hw-errors'));
+  assert.equal(buttonOf(down.card('inputs'), 'Show the input devices').getAttribute('aria-disabled'), null);
+  down.answers['/api/1/hardware/inputs'] = inputs();
+  await down.press(down.card('inputs'), 'Show the input devices');
+  assert.equal(inputTable(down).length, 1);
+});
+
+test('a machine with no input device says so, and the secure key’s hold is said over the table', async (context) => {
+  const none = await openHardware(context, { world: { reads: { '/api/1/hardware/inputs': { format: 1, held: false, readers: 0, devices: [] } } } });
+  await none.press(none.card('inputs'), 'Show the input devices');
+  assert.match(text(none.card('inputs')), /No input device: the system reads no keyboard and no mouse\./);
+  assert.equal(none.card('inputs').querySelectorAll('table').length, 0);
+  const held = await openHardware(context, { world: { reads: { '/api/1/hardware/inputs': inputs({ held: true }) } } });
+  await held.press(held.card('inputs'), 'Show the input devices');
+  assert.match(text(held.card('inputs')), /^Input devicesCtrl\+Alt\+Delete has the consoles in front: only they read a key\.Input devices · 4/);
 });
