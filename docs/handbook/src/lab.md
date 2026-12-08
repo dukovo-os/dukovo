@@ -139,7 +139,10 @@ machine. It builds the writer and the network GRUB the machine boots,
 installs them in `/srv/dukovo-lab`, and runs dnsmasq for the lab
 network as the service `dukovo-lab-dnsmasq`. dnsmasq answers on the lab
 card alone, and only for the machines in the machine files; `./ob lab`
-refuses a card that carries the PC's default route. Installing asks for
+refuses a card that carries the PC's default route. Give machines
+addresses below `10.77.0.15`: `containers/lan` gives the containers of the
+machine at `.N` the ten addresses from `.(100 + 10N)`, so that machines
+that run it at once do not share them. Installing asks for
 sudo, and only when something changed; when the lab network cannot be
 set up, `./ob lab` says why and goes on, for QEMU's tests.
 `./ob lab machines check` then checks AMT, the serial port, the lab

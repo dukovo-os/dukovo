@@ -14,8 +14,10 @@
 # R740 on its fourth port: the card is the one with the lab address, so the
 # R740's cable decides the port, and an OptiPlex that is not the first (the
 # fourth, whose card the lab keeps for another test) is skipped. The spare
-# addresses are .120 to .129 of the lab network 10.77.0.0/24, which the lab's
-# dnsmasq, whose range is static, never gives. That static range means it
+# addresses are a block of ten of the lab network 10.77.0.0/24 for each
+# machine, from its own address's last number N, .(100 + 10N) on, so that
+# machines that run the test at once do not take the same ones; the lab's
+# dnsmasq, whose range is static, never gives them. That static range means it
 # gives an address to no one it does not know, so the DHCP step is skipped,
 # saying so, where nothing answers; QEMU's user network has a DHCP pool and
 # answers it.
@@ -45,7 +47,7 @@ run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 
 root = true
 expect = "installed io.podman.podman"
 
-# The macvlan network and two containers at .120 and .121.
+# The macvlan network and two containers at the first two of the block.
 [[step]]
 run = "sh /users/lab/podman-images/lan.sh {peer} bridge"
 root = true
