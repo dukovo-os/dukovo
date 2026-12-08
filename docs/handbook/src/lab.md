@@ -139,7 +139,10 @@ machine. It builds the writer and the network GRUB the machine boots,
 installs them in `/srv/dukovo-lab`, and runs dnsmasq for the lab
 network as the service `dukovo-lab-dnsmasq`. dnsmasq answers on the lab
 card alone, and only for the machines in the machine files; `./ob lab`
-refuses a card that carries the PC's default route. Installing asks for
+refuses a card that carries the PC's default route. Give machines
+addresses below `10.77.0.15`: `containers/lan` gives the containers of the
+machine at `.N` the ten addresses from `.(100 + 10N)`, so that machines
+that run it at once do not share them. Installing asks for
 sudo, and only when something changed; when the lab network cannot be
 set up, `./ob lab` says why and goes on, for QEMU's tests.
 `./ob lab machines check` then checks AMT, the serial port, the lab
@@ -321,9 +324,9 @@ that installs nginx or Python installs them from it, by the name
 bound to it after it is removed (ADR 0383), so a test of the same boot
 that installed one from a file would be refused. The container tests
 `containers/podman`, `containers/compose`, `containers/service` and
-`containers/lan` pull alpine, busybox, nginx and postgres from Docker Hub
-where the machine reaches it. The lab network has no way out (ADR 0429),
-so `./ob lab` also makes the four images' archives from the boot tests'
+`containers/lan` pull alpine, nginx and postgres from Docker Hub where the
+machine reaches it. The lab network has no way out (ADR 0429), so
+`./ob lab` also makes the three images' archives from the boot tests'
 fixtures, names their folder, `out/lab/images`, in `DUKOVO_LAB_IMAGES`,
 and `lab/tests/containers/copy-pull-images.sh` copies them over with
 `pull-or-load.sh`, which pulls where it can and loads the archive where

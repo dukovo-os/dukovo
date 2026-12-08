@@ -7,14 +7,17 @@
 # spare range, and each reaches the router and the other; an ipvlan network
 # does the same for two more; a macvlan network with `--ipam-driver dhcp`
 # takes its address from the network's DHCP server, where one answers. The
-# networks are removed at the end, so no later test finds them.
+# networks are removed before that last check, so no later test finds them
+# on a machine whose network gives no lease, where the check skips.
 #
 # The machines it is for are QEMU, the first OptiPlex, the Lenovo M75q and the
 # R740 on its fourth port: the card is the one with the lab address, so the
 # R740's cable decides the port, and an OptiPlex that is not the first (the
 # fourth, whose card the lab keeps for another test) is skipped. The spare
-# addresses are .120 to .129 of the lab network 10.77.0.0/24, which the lab's
-# dnsmasq, whose range is static, never gives. That static range means it
+# addresses are a block of ten of the lab network 10.77.0.0/24 for each
+# machine, from its own address's last number N, .(100 + 10N) on, so that
+# machines that run the test at once do not take the same ones; the lab's
+# dnsmasq, whose range is static, never gives them. That static range means it
 # gives an address to no one it does not know, so the DHCP step is skipped,
 # saying so, where nothing answers; QEMU's user network has a DHCP pool and
 # answers it.
@@ -26,8 +29,8 @@ host_needs = ["scp", "ssh"]
 host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
 expect = "copied: io.podman.podman"
 [[step]]
-host = "sh {here}/copy-pull-images.sh {machine} {machine-port:22} busybox"
-expect = "copied: the images busybox"
+host = "sh {here}/copy-pull-images.sh {machine} {machine-port:22} alpine"
+expect = "copied: the images alpine"
 [[step]]
 host = "sh {here}/copy-lan.sh {machine} {machine-port:22}"
 expect = "copied: lan.sh"
@@ -44,7 +47,7 @@ run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 
 root = true
 expect = "installed io.podman.podman"
 
-# The macvlan network and two containers at .120 and .121.
+# The macvlan network and two containers at the first two of the block.
 [[step]]
 run = "sh /users/lab/podman-images/lan.sh {peer} bridge"
 root = true
@@ -60,7 +63,8 @@ expect_not = ["FAILED"]
 
 # The network whose addresses come from DHCP is made on every machine; a
 # container on it has an address where the network's DHCP server answers,
-# and the step is skipped where none does.
+# and where none does, Hull's start fails saying so, which passes here; any
+# other failure to start fails the step.
 [[step]]
 run = "sh /users/lab/podman-images/lan.sh {peer} dhcpnet"
 root = true
@@ -69,8 +73,8 @@ expect_not = ["FAILED"]
 [[step]]
 run = "sh /users/lab/podman-images/lan.sh {peer} dhcp"
 root = true
-expect = "dhcp lease: "
-or_skip = "the network's DHCP server answers no unknown client (the lab's dnsmasq has a static range)"
+expect = "containers-lan: every step passed"
+expect_not = ["FAILED"]
 
 # Everything the steps made goes: the containers and the networks.
 [[step]]
@@ -78,3 +82,11 @@ run = "sh /users/lab/podman-images/lan.sh {peer} down"
 root = true
 expect = "containers-lan: every step passed"
 expect_not = ["FAILED"]
+
+# Last, as a skip ends the test: whether the container on the DHCP network
+# had a lease, which needs a server that gives unknown clients one.
+[[step]]
+run = "sh /users/lab/podman-images/lan.sh {peer} leased"
+root = true
+expect = "dhcp lease: "
+or_skip = "the network's DHCP server answers no unknown client (the lab's dnsmasq has a static range)"
