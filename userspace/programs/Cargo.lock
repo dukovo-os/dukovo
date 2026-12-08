@@ -6009,7 +6009,7 @@ dependencies = [
  "manifest",
  "md-5",
  "mdns-sd",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
  "netproto",
  "object",
  "qrcodegen",
