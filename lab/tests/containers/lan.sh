@@ -22,8 +22,12 @@
 # l2), `dhcpnet` (a macvlan network whose addresses come from the network's
 # DHCP server, which names no subnet, as Podman and hull-network require),
 # `dhcp` (a container on it, which has an address if the server has a pool
-# for unknown clients), and `down`, which removes what the others made,
-# networks included.
+# for unknown clients, and else fails to start saying that no server
+# answered), `down`, which removes what the others made, networks included,
+# and `leased`, which says what `dhcp` found: `dhcp lease: ADDRESS`, or why
+# there is none. `dhcp` keeps that for `leased` because a machine whose
+# network gives no lease skips the test there, which ends it, and `down` is
+# to run on every machine first.
 set -u
 
 folder=/system/state/containers-lan
@@ -73,10 +77,29 @@ fail() {
 	echo "containers-lan: FAILED $1: $2"
 }
 
-# pings NAME ADDRESS: the container NAME pings ADDRESS, which every router
-# and container here answers.
+# counts NAME: the packets the container NAME's link received and sent,
+# from its /proc/net/dev, as "received R sent S".
+counts() {
+	$podman exec "$1" cat /proc/net/dev 2> /dev/null | awk '/^ *eth0:/ { sub(/^ *eth0:/, ""); printf "received %s sent %s", $2, $10 }'
+}
+
+# pings NAME ADDRESS [OTHER]: the container NAME pings ADDRESS, which every
+# router and container here answers; OTHER is the container at ADDRESS. A
+# failure says what NAME's link, and OTHER's, counted while the ping ran,
+# which tells where the packets stopped, and whether four more got through
+# after it, which tells a first exchange's loss from a lasting one; the
+# step fails either way.
 pings() {
-	if $podman exec "$1" ping -c 2 -W 3 "$2" > /tmp/lan-ping 2>&1; then pass "$1-pings-$2" "$(tail -n 1 /tmp/lan-ping)"; else fail "$1-pings-$2" "$(tail -n 2 /tmp/lan-ping | tr '\n' ' ')"; fi
+	from=$(counts "$1")
+	to=${3:+$(counts "$3")}
+	if $podman exec "$1" ping -c 2 -W 3 "$2" > /tmp/lan-ping 2>&1; then
+		pass "$1-pings-$2" "$(tail -n 1 /tmp/lan-ping)"
+		return
+	fi
+	said="$(tail -n 2 /tmp/lan-ping | tr '\n' ' '); $1 was at $from, then $(counts "$1")"
+	if [ -n "${3:-}" ]; then said="$said; $3 was at $to, then $(counts "$3")"; fi
+	$podman exec "$1" ping -c 4 -W 2 "$2" > /tmp/lan-ping 2>&1
+	fail "$1-pings-$2" "$said; four more: $(grep -F 'packets transmitted' /tmp/lan-ping | tail -n 1)"
 }
 
 # serve NAME NETWORK ADDRESS: a container that sleeps, at ADDRESS on
@@ -95,32 +118,41 @@ esac
 setup "$1"
 case "$2" in
 bridge)
+	# From nothing: a run that ended early may have left its containers
+	# and networks in the state folder.
+	$podman rm -f -i a b c d e > /dev/null 2>&1
+	$podman network rm -f lanlab lanlabv lanlabd > /dev/null 2>&1
 	sh "$(dirname "$0")/pull-or-load.sh" alpine "$image" --root "$folder/storage" --runroot "$live/storage" --tmpdir "$live/libpod" --network-config-dir "$folder/networks"
 	$podman network create -d macvlan -o parent="$card" --subnet "$subnet" --gateway "$router" lanlab > /tmp/lan-net 2>&1 && pass net-macvlan "$(tail -n 1 /tmp/lan-net)" || fail net-macvlan "$(tail -n 2 /tmp/lan-net | tr '\n' ' ')"
 	serve a lanlab "$prefix.120"
 	serve b lanlab "$prefix.121"
 	pings a "$router"
-	pings a "$prefix.121"
-	pings b "$prefix.120"
+	pings a "$prefix.121" b
+	pings b "$prefix.120" a
 	;;
 ipvlan)
 	$podman network create -d ipvlan -o parent="$card" --subnet "$subnet" --gateway "$router" lanlabv > /tmp/lan-net 2>&1 && pass net-ipvlan "$(tail -n 1 /tmp/lan-net)" || fail net-ipvlan "$(tail -n 2 /tmp/lan-net | tr '\n' ' ')"
 	serve c lanlabv "$prefix.122"
 	serve d lanlabv "$prefix.123"
 	pings c "$router"
-	pings c "$prefix.123"
+	pings c "$prefix.123" d
 	;;
 dhcpnet)
 	$podman network create -d macvlan -o parent="$card" --ipam-driver dhcp lanlabd > /tmp/lan-net 2>&1 && pass net-dhcp "$(tail -n 1 /tmp/lan-net)" || fail net-dhcp "$(tail -n 2 /tmp/lan-net | tr '\n' ' ')"
 	;;
 dhcp)
+	rm -f "$folder/dhcp"
 	if timeout -k 2 90 /applications/io.podman.podman/bin/podman --root "$folder/storage" --runroot "$live/storage" --tmpdir "$live/libpod" --network-config-dir "$folder/networks" run -d --name e --network lanlabd $image sleep 600 > /tmp/lan-run 2>&1; then
 		leased=$($podman exec e ip -o -4 addr show eth0 | awk '{ print $4 }' | cut -d/ -f1)
-		echo "dhcp lease: $leased"
 		pass dhcp-lease "$leased"
+		echo "dhcp lease: $leased" > "$folder/dhcp"
+	elif unanswered=$(grep -E -m 1 'no DHCP lease for .* sent, ' /tmp/lan-run); then
+		# Hull's start says how many requests went and that no answer
+		# gave a lease; any other failure to start is the test's.
+		pass dhcp-asked "${unanswered#*hull: }"
+		echo "dhcp no lease: ${unanswered#*hull: }" > "$folder/dhcp"
 	else
-		echo "dhcp no answer: $(tail -n 1 /tmp/lan-run)"
-		exit 0
+		fail dhcp-start "$(tail -n 3 /tmp/lan-run | tr '\n' ' ')"
 	fi
 	;;
 down)
@@ -128,6 +160,11 @@ down)
 	$podman network rm -f lanlab lanlabv lanlabd > /dev/null 2>&1
 	remaining=$($podman network ls -q 2> /dev/null | grep -c lanlab)
 	if [ "$remaining" = 0 ]; then pass networks-removed "none of ours remain"; else fail networks-removed "$remaining remain"; fi
+	;;
+leased)
+	if [ -f "$folder/dhcp" ]; then cat "$folder/dhcp"; else echo "dhcp unknown: the dhcp phase did not run"; fi
+	rm -f "$folder/dhcp"
+	exit 0
 	;;
 esac
 if [ "$failed" = 0 ]; then echo "containers-lan: every step passed"; else echo "containers-lan: $failed steps FAILED"; fi
