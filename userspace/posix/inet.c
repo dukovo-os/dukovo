@@ -609,6 +609,29 @@ static void udp(void) {
 	p.events = POLLIN;
 	CHECK(poll(&p, 1, 5000) == 1 && (p.revents & POLLIN));
 	CHECK(recv(b, buffer, sizeof(buffer), 0) == 1);
+	// A burst waits whole for a program that is not reading yet, as many
+	// small datagrams as the socket's bytes hold, in order (ADR 1060): a
+	// log server once lost the records after the 16th of one.
+	enum { BURST = 100 };
+	for(int i = 0; i < BURST; i++) {
+		char datagram[32] = {0};
+		snprintf(datagram, sizeof(datagram), "datagram %03d of the burst", i);
+		CHECK(send(a, datagram, sizeof(datagram), 0) == (ssize_t)sizeof(datagram));
+	}
+	int held = 0;
+	while(held < BURST) {
+		char want[32] = {0};
+		snprintf(want, sizeof(want), "datagram %03d of the burst", held);
+		p.revents = 0;
+		if(poll(&p, 1, 5000) != 1
+				|| recv(b, buffer, sizeof(buffer), MSG_DONTWAIT) != (ssize_t)sizeof(want)
+				|| memcmp(buffer, want, sizeof(want)))
+			break;
+		held++;
+	}
+	if(held != BURST)
+		printf("inet: udp: the burst's datagrams came in order up to %d of %d\n", held, BURST);
+	CHECK(held == BURST);
 	close(a);
 	close(b);
 }
