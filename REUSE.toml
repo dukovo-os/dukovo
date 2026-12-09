@@ -64,6 +64,13 @@ path = [
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The performance page's result files (ADR 1001): JSON, as `ob bench
+# --public` and the lab's export write them, published byte for byte.
+[[annotations]]
+path = "docs/performance/*/*.json"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # Podman's signature policy (ADR 0641), which is JSON and has no comments.
 [[annotations]]
 path = "ports/podman/files/policy.json"
