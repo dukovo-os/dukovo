@@ -67,10 +67,16 @@
       "20261208-064605-b100",
       "20261208-070837-feab",
       "20261208-073036-5744",
+      "20261208-074154-df31",
       "20261208-090434-4274"
     ]
   },
-  "discarded": [],
+  "discarded": [
+    {
+      "run": 5,
+      "reason": "the run's process ended before it recorded the test's result, so it has nothing to compare"
+    }
+  ],
   "rows": [
     {
       "name": "posix_events_idle",
