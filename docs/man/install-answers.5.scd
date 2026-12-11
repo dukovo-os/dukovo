@@ -156,8 +156,9 @@ installer refuses it, as it refuses an ID the release lacks.
 
 *web_console*
 	*true* turns Dukovo Admin, the web console, on; *false* leaves it
-	off; left out, the profile says. Dukovo Admin arrives in release
-	0.16, which turns it on if the saved answers say so.
+	off; left out, the profile says. The installer writes admind's
+	setting into the new system, where *service enable admind* and
+	*service disable admind* change it (*admind*(8)).
 
 *secure_boot*
 	*true* turns Secure Boot on with Dukovo's certificate and

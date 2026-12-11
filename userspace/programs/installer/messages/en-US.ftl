@@ -305,7 +305,7 @@ software-none = This release offers no features yet.
 software-turns-on = turns on { $services }
 software-after = after installing: feature add { $id }
 software-web-console = Turn on Dukovo Admin, the web console
-software-web-console-note = port 9090; Dukovo Admin comes in release 0.16, which turns it on then
+software-web-console-note = port 9090, to this network alone
 
 ## You
 
@@ -371,7 +371,7 @@ review-dhcp = { $card } DHCP
 review-keyboard = keyboard { $layout }
 review-accounts = Accounts
 review-software = Software
-review-web-console-on = web console on (from release 0.16)
+review-web-console-on = web console on
 review-web-console-off = web console off
 review-serial-console = serial console ttyS0
 review-secure-boot = Secure Boot on with Dukovo's certificate
@@ -457,7 +457,7 @@ help-software =
     A profile is a starting set of features. Minimal listens on nothing. Server adds the web console. Cloud and VM is Server, set up at first boot from the cloud's metadata, with the web console off.
     A feature turns on the services it lists, which open their own ports in the firewall while they run. Features that install bundles from a catalog are added after the first boot, with feature add.
     Nothing is locked in: feature list, feature add and feature remove change all of this on the installed system.
-    Dukovo Admin, the web console, arrives in release 0.16. This choice is saved in answers.json, and that release turns it on if you said yes.
+    Dukovo Admin, the web console, answers on port 9090 from this network alone. On the installed system, service disable admind turns it off and service enable admind turns it on.
 help-you =
     The administrator signs in like anyone and elevates to change the system.
     The installed system keeps your answers without the passwords' hashes unless you ask it to keep them, for a repeat install.

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0317. The Software page: profiles, features and the web console switch
 
-- Status: Accepted
+- Status: Accepted; the installer sets the web console at install since [1061](1061-the-installer-turns-the-web-console-on-or-off-in-the-new-system.md)
 - Date: 2026-11-08
 
 ## Context
