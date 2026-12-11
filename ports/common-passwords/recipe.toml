@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The list of common passwords (ADR 1116): the passwords people use most,
+# which authd(8)'s password policy refuses when it is on, in
+# /system/resources/passwords/common.
+#
+# Only data is taken, no code: the list in zxcvbn's data/passwords.txt,
+# which is under the MIT license (LICENSE.txt, which names the copyright
+# holders). build.sh turns it into one lowercase password a line, in byte
+# order, which authd searches by halves.
+name = "common-passwords"
+version = "2017.10.12"
+summary = "the passwords people use most, which the password policy refuses"
+license = "MIT"
+homepage = "https://github.com/dropbox/zxcvbn"
+image = ["system/resources/passwords/common"]
+notices = ["LICENSE.txt"]
+data_only = "only the list of passwords is taken; none of zxcvbn's code is built or installed"
+
+# The commit of zxcvbn's repository the list is taken from.
+[source]
+git = "https://github.com/dropbox/zxcvbn.git"
+commit = "67c4ece9efc40c9d0a1d7d995b2b22a91be500c2"
