@@ -160,8 +160,11 @@ permission *display*, below), and *plugins* (1.10).
 *runtime* = _"native"_ | _"linux"_
 	What its programs are written for, from manifest version 2:
 	*"native"*, Dukovo, the default; or *"linux"*, x86-64 Linux. A
-	Linux bundle's programs are Linux programs or scripts, which *bundle
-	check* and *bundle sign* read the headers of, and they run on the
+	native bundle's programs are Dukovo's, carrying Dukovo's note or
+	naming its dynamic linker, or scripts, which *bundle check*, *bundle
+	sign* and *bundle install* read the headers of (ADR 1062). A
+	Linux bundle's programs are Linux programs or scripts, read the same
+	way, and they run on the
 	Linux base (*org.dukovo.linux-base*) in a Linux view of their own,
 	with linuxd beside them, as *linux run* starts a program (linux(1)):
 	its folder is attached read-only, a program in its sandbox gets its

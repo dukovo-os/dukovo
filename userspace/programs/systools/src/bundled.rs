@@ -777,6 +777,13 @@ fn install_in(
     if let Err(why) = check_services(&checked.manifest, place) {
         stop(&how, &mut refused, why)?;
     }
+    // A program that would run as another system's stops at its first
+    // call (ADR 0610): a native bundle built before Dukovo's note, above
+    // all, which a newer system runs as Linux.
+    let foreign = crate::bundles::foreign_programs(&checked.manifest, Path::new(&unpacked));
+    if let Some(why) = foreign.into_iter().next() {
+        stop(&how, &mut refused, why)?;
+    }
     // The sockets of other bundles it uses (ADR 0477): one it requires
     // and cannot have stops the install, saying why.
     let wanted = socket_uses(shared, &checked.manifest, &checked.key);
