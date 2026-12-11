@@ -249,5 +249,16 @@ mod tests {
         for request in [Request::KeyringLock, Request::KeyringUnlock { password: b"x".to_vec() }] {
             assert_eq!(names(true).forwarded(request), None);
         }
+        // An app, and any program it starts, is refused the rules, the asks
+        // and more time alike on every account, with the one text of
+        // `ONLY`, so `user show`, `user asks` and `user ask` in a sandbox
+        // cannot tell a managed account from a Standard one (ADR 1110).
+        for name in ["sam", "alice"] {
+            let rules =
+                Request::Rules { name: name.into(), change: None, password: None, ask: false };
+            assert_eq!(names(true).forwarded(rules), None);
+        }
+        assert_eq!(names(true).forwarded(Request::Asks), None);
+        assert_eq!(names(true).forwarded(Request::AskTime { minutes: 1 }), None);
     }
 }

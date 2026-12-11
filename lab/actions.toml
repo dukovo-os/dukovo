@@ -1355,6 +1355,90 @@ compares = false
 tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
 
 [[action]]
+id = "accounts.add-managed"
+title = "Add a managed account"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/accounts/add-managed"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.manage"
+title = "Make an account managed"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/accounts/{name}/manage"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.unmanage"
+title = "Make a managed account a Standard one"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/accounts/{name}/unmanage"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.rules"
+title = "Show a managed account's rules"
+area = "accounts"
+changes = false
+method = "GET"
+path = "/api/1/accounts/{name}/rules"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.rules-set"
+title = "Change a managed account's rules"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/accounts/{name}/rules/set"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.asks"
+title = "List the asks of managed people"
+area = "accounts"
+changes = false
+method = "GET"
+path = "/api/1/asks"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.answer"
+title = "Answer an ask of a managed person"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/asks/{id}/answer"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
 id = "account.show"
 title = "Show your account"
 area = "account"

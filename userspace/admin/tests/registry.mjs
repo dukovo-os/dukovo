@@ -28,6 +28,8 @@ const CRATES = {
   'manifest::service': 'userspace/programs/manifest/src/service.rs',
   // The accounts library's limits: `accounts::NAME_MAX`.
   accounts: 'userspace/programs/accounts/src/lib.rs',
+  // A managed account's limits, which the accounts' actions hold managers, hours and more time to.
+  'accounts::managed': 'userspace/programs/accounts/src/managed.rs',
   // systools' own log(1), as `use crate::log` names it.
   log: 'userspace/programs/systools/src/log.rs',
   // update(8)'s checks' limits, which the updates' actions hold a check to: `checks::NAME_MAX`.

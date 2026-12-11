@@ -144,18 +144,20 @@ export function accountRows(ctx) {
     view, kind, own, name, account,
   } = ctx;
   const full = kind === 'full';
+  // A managed account is never an administrator's and never signs in to the console: authd refuses both.
+  const managed = account.managed === true;
   const password = passwordWords(account, view.time.zone);
   const groups = account.groups ?? [];
   return {
     name: row('Full name', account.full_name ? account.full_name : h('span', { class: 'muted' }, 'None'), ' ',
       button('Change', changeName(ctx), own ? 'Change your full name' : `Change the full name of ${name}`, 'full-name')),
     groups: row('Groups', groups.map((group) => h('span', { class: 'acc-chip' }, group)), groups.length === 0 && h('span', { class: 'muted' }, 'None')),
-    admin: row('Administrator', full
+    admin: row('Administrator', full && !managed
       ? rowSwitch({
         label: 'Administrator', on: account.admin === true, action: 'admin', toggle: askAdmin(ctx, account.admin !== true),
       })
-      : [account.admin ? 'Yes' : 'No', account.admin && selfNote()]),
-    console: row('Console', full
+      : [account.admin ? 'Yes' : 'No', account.admin && selfNote(), managed && h('div', { class: 'small muted' }, 'A managed account is never an administrator\'s.')]),
+    console: row('Console', full && !managed
       ? consoleSwitch(ctx)
       : (account.admin || account.console ? 'Can sign in to Dukovo Admin' : 'Cannot sign in to Dukovo Admin')),
     password: row('Password',

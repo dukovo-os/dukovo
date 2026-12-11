@@ -39,6 +39,9 @@ test('an account is told by what it may sign in to', () => {
   assert.equal(canWords(account('sam')), 'Shell');
   assert.equal(canWords(account('sam', { console: true, shell: '' })), 'Console');
   assert.equal(canWords(account('sam', { shell: '' })), 'Files only');
+  assert.equal(canWords(account('kid', { managed: true, managers: ['sam'] })), 'Managed');
+  assert.equal(canWords(account('kid', { managed: null, managers: null })), 'Shell', 'what authd does not tell is not guessed');
+  assert.equal(canWords(account('kid', { managed: true, disabled: true })), 'Disabled');
 });
 
 test('an account that is disabled says so before anything else', () => {
@@ -280,4 +283,9 @@ test('the lists are not changed by sorting them', () => {
   const sessions = [browserSession('b', { since_ms: 2 }), browserSession('a', { since_ms: 1 })];
   signedIn({ sessions }, PRAGUE, NOW);
   assert.deepEqual(sessions.map((one) => one.id), ['b', 'a']);
+});
+
+test('a managed account is said in its line, and one that is not told to be is not', () => {
+  assert.equal(accountLine(account('kid', { uid: 1005, managed: true }), 'UTC', NOW), 'Managed · account 1005');
+  assert.equal(accountLine(account('kid', { uid: 1005, managed: null }), 'UTC', NOW), 'Account 1005');
 });
