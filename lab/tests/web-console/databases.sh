@@ -16,7 +16,7 @@
 # It runs as root, which PostgreSQL's service knows as its administrator.
 set -eu
 
-bin=/applications/org.postgresql.postgresql/bin
+bin=/applications/postgresql/bin
 dumps=/shared/services/org.postgresql.postgresql/postgres/dumps
 sql() {
 	"$bin/psql" -U postgres -d postgres -X -A -t -c "$1"

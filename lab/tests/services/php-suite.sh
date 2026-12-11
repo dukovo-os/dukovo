@@ -18,7 +18,7 @@
 #
 #   php-suite.sh
 
-php=/applications/net.php.php/bin/php
+php=/applications/php/bin/php
 log=/tmp/php-suite.log
 started=/tmp/php-suite.started
 ended=/tmp/php-suite.ended

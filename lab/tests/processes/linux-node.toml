@@ -31,19 +31,19 @@ expect = "copied: org.nodejs.node"
 run = "sh -c 'bundle remove --purge org.nodejs.node@26 > /dev/null 2>&1; bundle remove --purge org.dukovo.linux-base > /dev/null 2>&1; bundle install --yes /users/lab/org.dukovo.linux-base.dkv | tail -1; bundle install --yes /users/lab/org.nodejs.node.dkv | tail -1'"
 expect = ["installed org.dukovo.linux-base 25.8.0, for you", "installed org.nodejs.node@26 26.13.1, for you"]
 [[step]]
-run = "sh -c 'cd /tmp && linux run --allow-jit -- /users/lab/applications/org.nodejs.node@26/bin/node -p \"[process.version, process.platform, process.arch].join(\\\" \\\")\"'"
+run = "sh -c 'cd /tmp && linux run --allow-jit -- /users/lab/applications/node@26/bin/node -p \"[process.version, process.platform, process.arch].join(\\\" \\\")\"'"
 expect = "v26.13.1 linux x64"
 [[step]]
-run = "sh -c 'cd /tmp && linux run --allow-jit -- /users/lab/applications/org.nodejs.node@26/bin/node -p \"let s = 0; for (let n = 2; n < 2e6; n++) { let p = true; for (let d = 2; d * d <= n; d++) if (n % d == 0) { p = false; break } if (p) s += n } s\"; echo node-rc=$?'"
+run = "sh -c 'cd /tmp && linux run --allow-jit -- /users/lab/applications/node@26/bin/node -p \"let s = 0; for (let n = 2; n < 2e6; n++) { let p = true; for (let d = 2; d * d <= n; d++) if (n % d == 0) { p = false; break } if (p) s += n } s\"; echo node-rc=$?'"
 expect = ["142913828922", "node-rc=0"]
 # npm and npx, the bundle's scripts for node, which load npm from the
 # bundle's lib: run with the bundle's node, with the whole bundle in view.
 [[step]]
-run = "sh -c 'cd /tmp && b=/users/lab/applications/org.nodejs.node@26 && linux run --allow $b --allow-jit -- $b/bin/node $b/bin/npm --version && linux run --allow $b --allow-jit -- $b/bin/node $b/bin/npx --version'"
+run = "sh -c 'cd /tmp && b=/users/lab/applications/node@26 && linux run --allow $b --allow-jit -- $b/bin/node $b/bin/npm --version && linux run --allow $b --allow-jit -- $b/bin/node $b/bin/npx --version'"
 expect = ["11.20.0"]
 expect_not = ["Error", "ERR"]
 [[step]]
-run = "sh -c 'cd /tmp && linux run -- /users/lab/applications/org.nodejs.node@26/bin/node -p 1 2>&1 | tail -n 3'"
+run = "sh -c 'cd /tmp && linux run -- /users/lab/applications/node@26/bin/node -p 1 2>&1 | tail -n 3'"
 expect = "run it with linux run --allow-jit"
 # Nothing is left behind.
 [[step]]

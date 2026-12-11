@@ -24,10 +24,10 @@ expect = "installed com.ollama.ollama"
 run = "service ollama enable"
 root = true
 [[step]]
-run = "sh -c 'for i in $(seq 1 30); do /applications/com.ollama.ollama/bin/ollama list > /dev/null 2>&1 && echo answering && break; sleep 1; done'"
+run = "sh -c 'for i in $(seq 1 30); do /applications/ollama/bin/ollama list > /dev/null 2>&1 && echo answering && break; sleep 1; done'"
 expect = "answering"
 [[step]]
-run = "/applications/com.ollama.ollama/bin/ollama --version"
+run = "/applications/ollama/bin/ollama --version"
 expect = "0.40.19"
 # Its first start copied its settings into its data folder: there, every
 # address, then a restart.
@@ -42,7 +42,7 @@ expect = "0.40.19"
 host = "curl -s http://{machine}:{machine-port:11434}/api/tags"
 expect = "models"
 [[step]]
-run = "/applications/com.ollama.ollama/bin/ollama ps"
+run = "/applications/ollama/bin/ollama ps"
 expect = "NAME"
 # Its log is the system's.
 [[step]]

@@ -89,7 +89,7 @@ run = "feature list --json"
 expect = ["{\"format\":1,", "\"id\":\"file-sharing\"", "\"state\":\"added\""]
 [[step]]
 run = "bundle list --json"
-expect = ["{\"format\":1,", "\"id\":\"io.github.burntsushi.ripgrep\""]
+expect = ["{\"format\":1,", "\"id\":\"io.github.burntsushi.ripgrep\",\"folder\":\"ripgrep\""]
 [[step]]
 run = "snap list /users --json"
 root = true

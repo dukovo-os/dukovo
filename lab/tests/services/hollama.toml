@@ -38,7 +38,7 @@ root = true
 host = "sh -c 'for i in $(seq 1 30); do curl -s http://{machine}:{machine-port:4173}/ | grep -q \"hollama-server password\" && echo says-how && exit 0; sleep 1; done; exit 1'"
 expect = "says-how"
 [[step]]
-run = "sh -c 'printf \"%s\\n%s\\n\" lab-hollama-pass lab-hollama-pass | /applications/io.github.fmaclen.hollama/bin/hollama-server password'"
+run = "sh -c 'printf \"%s\\n%s\\n\" lab-hollama-pass lab-hollama-pass | /applications/hollama/bin/hollama-server password'"
 root = true
 # Without the password a 401, once the server has seen the password,
 # which it looks for at most once a second; with it, under any user

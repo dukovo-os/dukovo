@@ -60,13 +60,14 @@ installed() {
 # only the folder itself, so what is left in it still shows. The boot test
 # bundle-leaves-nothing holds the list, with the reason for each, but for
 # that folder, as its bundle's service reads none.
-outlives='/system/state/bundled/(installed|bound|developer-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history|catalogs(/.*)?|services)|/system/state/authd/retired|/shared/services|/shared/[^/]+ d 755 0 0|/system/live/services|/system/state/(log|sign-ins|starts|metrics|hardware|reports|crash|timed|timerd|netd|sshd|consoled|admind)(/.*)?|/system/live/timed(/.*)?|/users/[^/]+/(app-data|app-data/.snapshots|applications|applications/commands)'
+outlives='/system/state/bundled/(installed|bound|developer-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history|names|catalogs(/.*)?|services)|/system/state/authd/retired|/shared/services|/shared/[^/]+ d 755 0 0|/system/live/services|/system/state/(log|sign-ins|starts|metrics|hardware|reports|crash|timed|timerd|netd|sshd|consoled|admind)(/.*)?|/system/live/timed(/.*)?|/users/[^/]+/(app-data|app-data/.snapshots|applications|applications/commands)'
 
 # What a removal that keeps the data of the bundle `$1` leaves besides:
-# its data folder in /shared/services, and its data in each person's
-# app-data and what they said of it, the grants.
+# its data folder in /shared/services, by its ID, and its data in each
+# person's app-data, by its folder's name, the ID's last part (ADR 0930),
+# and what they said of it, the grants.
 kept() {
-	printf '/shared/services/%s(/.*)?|/users/[^/]+/app-data/%s(/.*)?|/system/state/grants(/.*)?' "$1" "$1"
+	printf '/shared/services/%s(/.*)?|/users/[^/]+/app-data/%s(/.*)?|/system/state/grants(/.*)?' "$1" "${1##*.}"
 }
 
 # Whether the records `$2` and `$3` differ only by `$1`: the lines that

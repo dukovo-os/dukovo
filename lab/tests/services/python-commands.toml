@@ -26,29 +26,29 @@ root = true
 expect = "installed org.python.python@3.15"
 # A sum the interpreter works out, so that the typed line never matches.
 [[step]]
-run = "/applications/org.python.python@3.15/bin/python3 -c 'print(6 * 7)'"
+run = "/applications/python@3.15/bin/python3 -c 'print(6 * 7)'"
 expect = "42"
 # Its sqlite3 module is built on the catalog's SQLite, of which it says
 # the version and, from a JSON function, the second of two numbers.
 [[step]]
-run = '''/applications/org.python.python@3.15/bin/python3 -c "import sqlite3; print(sqlite3.sqlite_version, sqlite3.connect(':memory:').execute('select json_extract(json_array(1, 2), \'\$[1]\')').fetchone()[0])"'''
+run = '''/applications/python@3.15/bin/python3 -c "import sqlite3; print(sqlite3.sqlite_version, sqlite3.connect(':memory:').execute('select json_extract(json_array(1, 2), \'\$[1]\')').fetchone()[0])"'''
 expect = "3.54.1 2"
 [[step]]
-run = '''/applications/org.python.python@3.15/bin/python3 -c "import os; os.execv('/applications/org.python.python@3.15/bin/python3', ['python', '--version'])"'''
+run = '''/applications/python@3.15/bin/python3 -c "import os; os.execv('/applications/python@3.15/bin/python3', ['python', '--version'])"'''
 expect = "Python 3.15."
 [[step]]
-run = "/applications/org.python.python@3.15/bin/pip3 --version"
+run = "/applications/python@3.15/bin/pip3 --version"
 expect = "(python 3.15)"
 # Without the network: pip asks the index for nothing.
 [[step]]
-run = '''/applications/org.python.python@3.15/bin/python3 -c "import os; os.execv('/applications/org.python.python@3.15/bin/pip3', ['pip', 'list', '--disable-pip-version-check'])"'''
+run = '''/applications/python@3.15/bin/python3 -c "import os; os.execv('/applications/python@3.15/bin/pip3', ['pip', 'list', '--disable-pip-version-check'])"'''
 expect = "Package"
 # The line's own names, which always run that line.
 [[step]]
-run = '''/applications/org.python.python@3.15/bin/python3 -c "import os; os.execv('/applications/org.python.python@3.15/bin/python3', ['python3.15', '--version'])"'''
+run = '''/applications/python@3.15/bin/python3 -c "import os; os.execv('/applications/python@3.15/bin/python3', ['python3.15', '--version'])"'''
 expect = "Python 3.15."
 [[step]]
-run = '''/applications/org.python.python@3.15/bin/python3 -c "import os; os.execv('/applications/org.python.python@3.15/bin/pip3', ['pip3.15', '--version'])"'''
+run = '''/applications/python@3.15/bin/python3 -c "import os; os.execv('/applications/python@3.15/bin/pip3', ['pip3.15', '--version'])"'''
 expect = "(python 3.15)"
 # The 3.12 line installs beside it.
 [[step]]
@@ -56,10 +56,10 @@ run = "sh -c 'bundle remove --for-everyone --purge org.python.python@3.12 > /dev
 root = true
 expect = "installed org.python.python@3.12"
 [[step]]
-run = '''/applications/org.python.python@3.12/bin/python3 -c "import os; os.execv('/applications/org.python.python@3.12/bin/python3', ['python3.12', '--version'])"'''
+run = '''/applications/python@3.12/bin/python3 -c "import os; os.execv('/applications/python@3.12/bin/python3', ['python3.12', '--version'])"'''
 expect = "Python 3.12.16"
 [[step]]
-run = '''/applications/org.python.python@3.12/bin/python3 -c "import os; os.execv('/applications/org.python.python@3.12/bin/pip3', ['pip3.12', '--version'])"'''
+run = '''/applications/python@3.12/bin/python3 -c "import os; os.execv('/applications/python@3.12/bin/pip3', ['pip3.12', '--version'])"'''
 expect = "(python 3.12)"
 [[step]]
 run = "bundle remove --for-everyone --purge org.python.python@3.12"

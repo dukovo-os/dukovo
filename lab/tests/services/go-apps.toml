@@ -43,35 +43,35 @@ run = "sh -c 'bundle remove --for-everyone --purge io.github.jesseduffield.lazyg
 root = true
 expect = "installed io.github.jesseduffield.lazygit"
 [[step]]
-run = "/applications/io.github.zyedidia.micro/bin/micro -version"
+run = "/applications/micro/bin/micro -version"
 expect = "Version: 2.0.15"
 # micro's options, as it lists them, with the tab width's default.
 [[step]]
-run = '''sh -c "/applications/io.github.zyedidia.micro/bin/micro -options | grep -A 1 -e -tabsize"'''
+run = '''sh -c "/applications/micro/bin/micro -options | grep -A 1 -e -tabsize"'''
 expect = "Default value: '4'"
 [[step]]
-run = "/applications/io.github.junegunn.fzf/bin/fzf --version"
+run = "/applications/fzf/bin/fzf --version"
 expect = "0.75.0 (c7bf2b8)"
 # A list on the standard input, filtered by the letters n, a and n, which
 # only banana has in that order.
 [[step]]
-run = '''sh -c "printf 'apple\nbanana\ncherry\n' | /applications/io.github.junegunn.fzf/bin/fzf -f nan"'''
+run = '''sh -c "printf 'apple\nbanana\ncherry\n' | /applications/fzf/bin/fzf -f nan"'''
 expect = "banana"
 [[step]]
-run = "/applications/io.github.muesli.duf/bin/duf --version"
+run = "/applications/duf/bin/duf --version"
 expect = "duf 0.9.1"
 # duf lists every mount as JSON, and /users, a subvolume of the root's
 # filesystem, is Btrfs. / itself is a tmpfs, the account's view (ADR 0215).
 [[step]]
-run = '''sh -c '/applications/io.github.muesli.duf/bin/duf --json | jq -r ".[] | select(.mount_point == \"/users\") | .fs_type"' '''
+run = '''sh -c '/applications/duf/bin/duf --json | jq -r ".[] | select(.mount_point == \"/users\") | .fs_type"' '''
 expect = "btrfs"
 [[step]]
-run = "/applications/io.github.jesseduffield.lazygit/bin/lazygit --version"
+run = "/applications/lazygit/bin/lazygit --version"
 expect = "version=0.66.3, os=radix"
 # The settings lazygit starts from, as YAML, with the number of lines the
 # panels scroll by.
 [[step]]
-run = "sh -c '/applications/io.github.jesseduffield.lazygit/bin/lazygit --config | grep scrollHeight'"
+run = "sh -c '/applications/lazygit/bin/lazygit --config | grep scrollHeight'"
 expect = "scrollHeight: 2"
 [[step]]
 run = "bundle remove --for-everyone --purge io.github.zyedidia.micro"

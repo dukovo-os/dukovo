@@ -15,7 +15,7 @@
 # own certificate and a renewal of it. Each prints ok-NAME for each check that held and
 # FAIL-NAME for each that did not, then `STEP N of M`, N of M checks having
 # held; what failed is in /tmp/postgresql-service.log.
-bin=/applications/org.postgresql.postgresql/bin
+bin=/applications/postgresql/bin
 step=$1
 held=0
 checked=0

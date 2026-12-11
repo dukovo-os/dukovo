@@ -56,7 +56,7 @@ root = true
 expect = "Active: active (running)"
 # Its settings, checked as root.
 [[step]]
-run = "sh -c '/applications/net.php.php/bin/php-fpm -t 2>&1 | tail -n 1'"
+run = "sh -c '/applications/php/bin/php-fpm -t 2>&1 | tail -n 1'"
 root = true
 expect = "test is successful"
 # The site, and the folder the account php may write in. The folder the

@@ -48,7 +48,7 @@ expect = "signin-503"
 # The administrator, the password on standard input, which the running
 # service makes; the page then serves.
 [[step]]
-run = "sh -c 'printf \"%s\\n\" lab-open-webui-pass | /applications/com.openwebui.open-webui/bin/open-webui-server admin --name Admin --email admin@lab.example && echo admin-made'"
+run = "sh -c 'printf \"%s\\n\" lab-open-webui-pass | /applications/open-webui/bin/open-webui-server admin --name Admin --email admin@lab.example && echo admin-made'"
 root = true
 expect = "admin-made"
 [[step]]

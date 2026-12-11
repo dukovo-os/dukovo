@@ -19,25 +19,25 @@ run = "sh -c 'bundle remove --for-everyone --purge dev.go.go > /dev/null 2>&1; b
 root = true
 expect = "installed dev.go.go"
 [[step]]
-run = "/applications/dev.go.go/bin/go version"
+run = "/applications/go/bin/go version"
 expect = "go1.27.4 radix/amd64"
 # The bundle is its own root, no other toolchain is fetched, and C code is
 # not built, as the system has no C compiler.
 [[step]]
-run = "sh -c 'echo $(/applications/dev.go.go/bin/go env GOROOT CGO_ENABLED GOTOOLCHAIN)'"
-expect = "/applications/dev.go.go 0 local"
+run = "sh -c 'echo $(/applications/go/bin/go env GOROOT CGO_ENABLED GOTOOLCHAIN)'"
+expect = "/applications/go 0 local"
 # Source with spaces out of place, set out as Go writes it.
 [[step]]
-run = '''sh -c "printf 'package main\nfunc  main( ) {}\n' | /applications/dev.go.go/bin/gofmt"'''
+run = '''sh -c "printf 'package main\nfunc  main( ) {}\n' | /applications/go/bin/gofmt"'''
 expect = "func main() {}"
 # A program built and run on the machine prints a sum it works out.
 [[step]]
-run = '''sh -c 'mkdir -p /tmp/lab-go && cd /tmp/lab-go && printf "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(6*7 + 1000) }\n" > sum.go && /applications/dev.go.go/bin/go run sum.go' '''
+run = '''sh -c 'mkdir -p /tmp/lab-go && cd /tmp/lab-go && printf "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(6*7 + 1000) }\n" > sum.go && /applications/go/bin/go run sum.go' '''
 expect = "1042"
 # The lab account's build cache and the program go, so that the next run
 # compiles from nothing too.
 [[step]]
-run = "sh -c '/applications/dev.go.go/bin/go clean -cache && rm -rf /tmp/lab-go && echo cleaned: $((40 + 2))'"
+run = "sh -c '/applications/go/bin/go clean -cache && rm -rf /tmp/lab-go && echo cleaned: $((40 + 2))'"
 expect = "cleaned: 42"
 [[step]]
 run = "bundle remove --for-everyone --purge dev.go.go"

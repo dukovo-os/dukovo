@@ -33,7 +33,7 @@ expect = "copied: the compose project"
 # account's home, which a root step can write and the last step reads: the
 # test removes only what it installed.
 [[step]]
-run = '''sh -c 'for id in io.podman.podman com.docker.compose; do if test -d /applications/$id; then echo "$id present"; else echo "$id absent"; fi; done > /users/lab/lab-compose-bundles; cat /users/lab/lab-compose-bundles' '''
+run = '''sh -c 'for id in io.podman.podman com.docker.compose; do if test -d /applications/${id##*.}; then echo "$id present"; else echo "$id absent"; fi; done > /users/lab/lab-compose-bundles; cat /users/lab/lab-compose-bundles' '''
 root = true
 expect = ["io.podman.podman ", "com.docker.compose "]
 [[step]]
@@ -44,7 +44,7 @@ expect = ["installed io.podman.podman", "installed com.docker.compose"]
 run = "/applications/io.podman.podman/bin/podman --version"
 expect = "podman version 6.2.1"
 [[step]]
-run = "/applications/com.docker.compose/bin/docker-compose --version"
+run = "/applications/compose/bin/docker-compose --version"
 expect = "Docker Compose version v5.8.1"
 # Which images were there before the test is kept the same way. What a run
 # before left of the project goes first, and nothing else.
@@ -52,7 +52,7 @@ expect = "Docker Compose version v5.8.1"
 run = '''sh -c 'for image in docker.io/library/nginx:1.30.8-alpine docker.io/library/postgres:19.0-alpine3.24 docker.io/library/alpine:3.24.4; do if /applications/io.podman.podman/bin/podman image exists $image; then echo "$image present"; else echo "$image absent"; fi; done > ~/lab-compose-images; cat ~/lab-compose-images' '''
 expect = ["library/nginx:1.30.8-alpine ", "library/postgres:19.0-alpine3.24 ", "library/alpine:3.24.4 "]
 [[step]]
-run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose down --volumes > /dev/null 2>&1; echo cleared: $((40 + 2))' '''
+run = '''sh -c 'cd ~/demo && PATH=/applications/compose/bin:$PATH /applications/io.podman.podman/bin/podman compose down --volumes > /dev/null 2>&1; echo cleared: $((40 + 2))' '''
 expect = "cleared: 42"
 
 # The images come from Docker Hub by the project's tags as up pulls them,
@@ -61,7 +61,7 @@ expect = "cleared: 42"
 run = '''sh -c 'cd /users/lab/podman-images && sh pull-or-load.sh --leave alpine docker.io/library/alpine:3.24.4 && sh pull-or-load.sh --leave nginx docker.io/library/nginx:1.30.8-alpine && sh pull-or-load.sh --leave postgres docker.io/library/postgres:19.0-alpine3.24' '''
 expect = ["library/alpine:3.24.4 from", "library/nginx:1.30.8-alpine from", "library/postgres:19.0-alpine3.24 from"]
 [[step]]
-run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose up -d > ~/demo/up.log 2>&1; echo "up exit $?"; tail -n 3 ~/demo/up.log' '''
+run = '''sh -c 'cd ~/demo && PATH=/applications/compose/bin:$PATH /applications/io.podman.podman/bin/podman compose up -d > ~/demo/up.log 2>&1; echo "up exit $?"; tail -n 3 ~/demo/up.log' '''
 expect = "up exit 0"
 [[step]]
 run = "/applications/io.podman.podman/bin/podman ps --format '{{.Names}}'"
@@ -87,15 +87,15 @@ expect = "1"
 
 # ps and logs.
 [[step]]
-run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose ps' '''
+run = '''sh -c 'cd ~/demo && PATH=/applications/compose/bin:$PATH /applications/io.podman.podman/bin/podman compose ps' '''
 expect = ["demo-web-1", "demo-db-1", "demo-tiny-1"]
 [[step]]
-run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose logs tiny' '''
+run = '''sh -c 'cd ~/demo && PATH=/applications/compose/bin:$PATH /applications/io.podman.podman/bin/podman compose logs tiny' '''
 expect = "tiny-up"
 
 # down -v: no container and no volume of the project is left.
 [[step]]
-run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose down -v > /dev/null 2>&1; echo "down exit $?"' '''
+run = '''sh -c 'cd ~/demo && PATH=/applications/compose/bin:$PATH /applications/io.podman.podman/bin/podman compose down -v > /dev/null 2>&1; echo "down exit $?"' '''
 expect = "down exit 0"
 [[step]]
 run = "sh -c '/applications/io.podman.podman/bin/podman ps --all --format \"{{.Names}}\"; /applications/io.podman.podman/bin/podman volume ls --format \"{{.Name}}\"; echo listed'"
@@ -110,13 +110,13 @@ expect_not = ["demo-", "demo_dbdata"]
 run = "sh -c 'readlink /applications/commands/docker && mkdir -p ~/lab-docker && ln -sf /applications/io.podman.podman/bin/podman ~/lab-docker/docker && echo linked'"
 expect = ["/system/commands/bundle", "linked"]
 [[step]]
-run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH ~/lab-docker/docker compose up -d > ~/demo/docker-up.log 2>&1; echo "docker up exit $?"; tail -n 3 ~/demo/docker-up.log' '''
+run = '''sh -c 'cd ~/demo && PATH=/applications/compose/bin:$PATH ~/lab-docker/docker compose up -d > ~/demo/docker-up.log 2>&1; echo "docker up exit $?"; tail -n 3 ~/demo/docker-up.log' '''
 expect = "docker up exit 0"
 [[step]]
 run = "/users/lab/lab-docker/docker ps --format '{{.Names}}'"
 expect = "demo-web-1"
 [[step]]
-run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH ~/lab-docker/docker compose down -v > /dev/null 2>&1; echo "docker down exit $?"' '''
+run = '''sh -c 'cd ~/demo && PATH=/applications/compose/bin:$PATH ~/lab-docker/docker compose down -v > /dev/null 2>&1; echo "docker down exit $?"' '''
 expect = "docker down exit 0"
 
 # What the test made goes: its project's folder, the image it built and the
