@@ -213,12 +213,7 @@ impl Repo {
                         "new"
                     },
                 });
-                if let Some(rebuild) = changes.rebuilds.get(path) {
-                    entry["change"] = "rebuild".into();
-                    entry["replaces"] = rebuild.replaces.clone().into();
-                    entry["files"] = rebuild.files.json();
-                    entry["reason"] = custom["rebuild"]["reason"].clone();
-                }
+                changes.describe_rebuild(path, info, &mut entry);
                 entry
             })
             .collect();
