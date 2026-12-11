@@ -11,7 +11,8 @@
 //! ACC-102, that a change would leave no administrator, and ACC-104 for a
 //! token that an account does not have, are authd's: it refuses `Disable`,
 //! `Remove`, `Set` and `TokenRemoveOf` with the words it gives, which the
-//! command prints as they are.
+//! command prints as they are. So are most of ACC-106 to ACC-109, those of
+//! managed accounts (ADR 1110): this has the two `user add` finds itself.
 //!
 //! The words do not start with the command's name: `main` puts it before the
 //! message.
@@ -56,6 +57,21 @@ pub fn name_taken(name: &str) -> Fail {
     fail(format!("there is an account called {name} already: choose another name (ACC-105)"))
 }
 
+/// ACC-106: `user add --admin --managed`: a managed account is a Standard
+/// one.
+pub fn managed_admin(name: &str) -> Fail {
+    fail(format!(
+        "{name} cannot be an administrator and managed: a managed account is a Standard one \
+         (ACC-106)"
+    ))
+}
+
+/// ACC-107: `user add --managed` with no manager, outside elevate, where
+/// the administrator who runs it would be the manager.
+pub fn no_manager() -> Fail {
+    fail("a managed account has a manager: name one with --manager NAME (ACC-107)".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +84,8 @@ mod tests {
             (no_such_key("ann", "SHA256:abc"), "ACC-104"),
             (no_such_session("ann", "41-1763110000"), "ACC-104"),
             (name_taken("ann"), "ACC-105"),
+            (managed_admin("ann"), "ACC-106"),
+            (no_manager(), "ACC-107"),
         ];
         for (refusal, id) in refusals {
             assert!(refusal.message.ends_with(&format!(" ({id})")), "{}", refusal.message);

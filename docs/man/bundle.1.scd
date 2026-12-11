@@ -93,6 +93,12 @@ computer trusts and installs them from there (CATALOGS), and updates
 them from there, keeping the version each update replaced to go back to
 (UPDATES).
 
+The person of a managed account (*user*(8)) installs for themselves what
+their managers allow. Where the rule is to ask, the first install of an
+app, and an update that asks for more than the version before, stop
+with *waits for a manager's yes* and the number of the ask that went to
+their managers; once one says yes, the install works (ADR 1113).
+
 A signed bundle has _files.sha256_, the SHA-256 of each of its other
 files as *sha256sum*(1) writes them, and _signature_, minisign's Ed25519
 signature of that list, whose first line names the key that made it. The
@@ -1323,4 +1329,4 @@ Your bundles update by themselves from now on, daily, from their catalogs; ...
 
 # SEE ALSO
 
-*bundled*(8), *manifest.json*(5), *service.toml*(5), *consoled*(8), *authd*(8), *elevate*(8), *sha256sum*(1), *zip*(1), *systools*(1)
+*bundled*(8), *manifest.json*(5), *service.toml*(5), *consoled*(8), *authd*(8), *elevate*(8), *user*(8), *sha256sum*(1), *zip*(1), *systools*(1)

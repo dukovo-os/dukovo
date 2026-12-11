@@ -84,6 +84,10 @@ closes the connection, but for a session (below):
 *add* _name_ _full-name_ *admin*|*user* _password_
 	Makes an account (below). Only root may.
 
+*add* _name_ _full-name_ *managed* _managers_ _password_
+	Makes a managed account (MANAGED ACCOUNTS), managed by the people
+	_managers_ names, with commas between them. Only root may.
+
 *needs-owner*
 	*ok yes* if no account can be signed in to yet, which is the case
 	while there is no person's account (a number from 1000) and root's
@@ -161,7 +165,7 @@ closes the connection, but for a session (below):
 	_/users/_*name*. Refused while any process acts for it, as
 	_/processes_ shows. Only root may.
 
-*set* _name_ [*full-name* _text_] [*admin* *yes*|*no*] [*console* *yes*|*no*]
+*set* _name_ [*full-name* _text_] [*admin* *yes*|*no*] [*console* *yes*|*no*] [*managers* _names_]
 	Changes the account's full name, whether it is an administrator's,
 	or whether it is in the group *console*, whose members sign in to
 	the web console without being administrators (WEB CONSOLE). Root
@@ -1220,6 +1224,51 @@ and answered with what consoled says the person chose: *once*,
 *always* or *never*, *cancelled*, or *elsewhere*. Without consoled, or
 after 5 minutes, it is answered *elsewhere* or *cancelled*.
 
+# MANAGED ACCOUNTS
+
+A managed account (ADR 1110) is a Standard account with one to eight
+managers and rules, which authd keeps in _/system/state/authd/managed_;
+*user*(8) says what they are. These requests read and change them:
+
+*rules* _name_
+	The account's rules, as JSON (*user rules --json*). Root, the
+	account and its managers may ask.
+
+*rules* _name_ *password*|*ask*|*none* _password_ _key_ _value_...
+	Changes them: _key_ is *installs*, *places*, *hours* (windows with
+	*;* between them, or empty for any time) or *more* (minutes).
+	Root and the account's managers may; a manager who is not root
+	gives their password, or *ask* lets the console's prompt ask for
+	it, unless their pane typed it in the last 15 minutes, as for
+	*unlock*; the _password_ field is empty but after *password*.
+	Answers *ok password* when one is needed.
+
+*ask-time* _minutes_
+	Asks the managers of the account that asks for more time (ADR 1111):
+	*ok asked* _N_.
+
+*install-check* _number_ *first*|*update* _id_ _key_ _name_ _version_ _publisher_ _asks-for_
+	Whether the person _number_ may install the bundle for themselves,
+	which *bundled*(8) asks (ADR 1113): *ok allowed*, *ok asked* _N_
+	after it filed an ask for their managers, or *no* _why_. Only root
+	may.
+
+*asks*
+	The asks the one who asks may see, as JSON (*user asks --json*).
+
+*answer* _id_ *yes*|*no* *password*|*ask*|*none* _password_
+	Answers an ask: root, or a manager of the account that asked, with
+	their password as for *rules*.
+
+A managed person signs in where their rules allow and within their
+hours, at a console, in the desktop, over SSH and to the shared folders:
+authd checks it after the right password (ADR 1112). Their jobs run
+within their hours only. While one has a session, authd sends a
+notification ten and two minutes before their hours end, then freezes
+their resource domain, so that their programs pause, and thaws it when
+a manager gives more time or their next window starts. Each change of
+rules, answer, pause and thaw is in the audit log.
+
 # ACCOUNTS
 
 An account's name is 1 to 32 lowercase letters, digits, *\_*, *-* and
@@ -1270,6 +1319,14 @@ _/system/state/authd/retired_
 _/system/state/authd/notices_
 	What each person is told at their next sign-in: a line
 	_name_<tab>_text_ each.
+
+_/system/state/authd/managed_
+	The managed accounts' managers and rules: a line _number_ _key_
+	_value_ each; a line of a key authd does not read is kept.
+
+_/system/state/authd/asks_
+	The managed people's asks: a line *next* _N_, then a JSON line
+	each.
 
 _/system/state/authd/jobs_
 	For each person whose jobs have a setting, a line _number_

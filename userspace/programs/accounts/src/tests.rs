@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use super::managed::{Installs, Places, RulesChange, Window};
 use super::request::{
     Answer, BlockedEntry, CONTINUE, Choice, HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted,
-    JOB_TEXT_MAX, KeepRunning, Mode, PROMPT_SHOWN_MAX, Prompt, Prompted, Question, REQUEST_MAX,
-    Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun, ended, ended_status, signal, stopped,
-    stopped_signal,
+    INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind, Mode, PROMPT_SHOWN_MAX,
+    Prompt, Prompted, Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun,
+    ended, ended_status, signal, stopped, stopped_signal,
 };
 use super::*;
 
@@ -321,8 +322,20 @@ fn requests_go_and_come_back() {
         Request::Add {
             name: "bob".into(),
             full_name: "Bob Smith".into(),
-            admin: true,
+            kind: Kind::Administrator,
             password: b"\xffnot utf-8".to_vec(),
+        },
+        Request::Add {
+            name: "dana".into(),
+            full_name: String::new(),
+            kind: Kind::Standard,
+            password: Vec::new(),
+        },
+        Request::Add {
+            name: "dana".into(),
+            full_name: "Dana".into(),
+            kind: Kind::Managed(vec!["chase".into(), "alice".into()]),
+            password: b"her secret".to_vec(),
         },
         Request::NeedsOwner,
         Request::Owner { name: "chase".into(), full_name: String::new(), password: Vec::new() },
@@ -426,6 +439,7 @@ fn requests_go_and_come_back() {
             without_password: None,
             console: None,
             jobs_signed_out: None,
+            managers: None,
         },
         Request::Set {
             name: "bob".into(),
@@ -434,6 +448,7 @@ fn requests_go_and_come_back() {
             without_password: None,
             console: None,
             jobs_signed_out: None,
+            managers: None,
         },
         Request::Set {
             name: "bob".into(),
@@ -442,6 +457,7 @@ fn requests_go_and_come_back() {
             without_password: None,
             console: None,
             jobs_signed_out: None,
+            managers: None,
         },
         Request::Set {
             name: "bob".into(),
@@ -450,6 +466,7 @@ fn requests_go_and_come_back() {
             without_password: Some(true),
             console: None,
             jobs_signed_out: None,
+            managers: None,
         },
         Request::Set {
             name: "bob".into(),
@@ -458,6 +475,7 @@ fn requests_go_and_come_back() {
             without_password: None,
             console: Some(true),
             jobs_signed_out: None,
+            managers: None,
         },
         Request::Set {
             name: "bob".into(),
@@ -466,6 +484,7 @@ fn requests_go_and_come_back() {
             without_password: None,
             console: None,
             jobs_signed_out: Some(false),
+            managers: None,
         },
         Request::Set {
             name: "bob".into(),
@@ -474,6 +493,7 @@ fn requests_go_and_come_back() {
             without_password: None,
             console: None,
             jobs_signed_out: Some(true),
+            managers: None,
         },
         Request::Job {
             owner: "alice".into(),
@@ -604,6 +624,9 @@ fn requests_go_and_come_back() {
     for request in requests {
         assert_eq!(Request::decode(&request.encode()), Ok(request));
     }
+    for request in managed_requests() {
+        assert_eq!(Request::decode(&request.encode()), Ok(request));
+    }
     assert_eq!(
         Request::Check { name: "a".into(), password: b"b".to_vec() }.encode(),
         b"check\0a\0b\0"
@@ -685,6 +708,7 @@ fn requests_go_and_come_back() {
             without_password: None,
             console: None,
             jobs_signed_out: None,
+            managers: None,
         }
         .encode(),
         b"set\0bob\0full-name\0Bob\0admin\0no\0"
@@ -697,6 +721,7 @@ fn requests_go_and_come_back() {
             without_password: None,
             console: Some(false),
             jobs_signed_out: None,
+            managers: None,
         }
         .encode(),
         b"set\0bob\0console\0no\0"
@@ -1270,4 +1295,140 @@ mod hashes {
             assert!(verify(b"x", bad).is_err(), "{bad}");
         }
     }
+}
+
+fn install_check() -> InstallCheck {
+    InstallCheck {
+        number: 1002,
+        update: false,
+        id: "org.example.meander".into(),
+        key: "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3".into(),
+        name: "Meander".into(),
+        version: "1.4.0".into(),
+        publisher: "Example Games".into(),
+        asks_for: vec!["network".into(), "your access".into()],
+    }
+}
+
+/// The requests of managed accounts (ADR 1110), each of its forms.
+fn managed_requests() -> Vec<Request> {
+    let change = RulesChange {
+        installs: Some(Installs::Never),
+        places: Some(Places::parse("screen ssh").unwrap()),
+        hours: Some(vec![
+            Window::parse("mon-fri 07:00-20:00").unwrap(),
+            Window::parse("sat,sun 08:00-21:30").unwrap(),
+        ]),
+        more: Some(30),
+    };
+    vec![
+        Request::Set {
+            name: "dana".into(),
+            full_name: None,
+            admin: None,
+            without_password: None,
+            console: None,
+            jobs_signed_out: None,
+            managers: Some(vec!["chase".into(), "alice".into()]),
+        },
+        Request::Set {
+            name: "dana".into(),
+            full_name: None,
+            admin: None,
+            without_password: None,
+            console: None,
+            jobs_signed_out: None,
+            managers: Some(Vec::new()),
+        },
+        Request::Rules { name: "dana".into(), change: None, password: None, ask: false },
+        Request::Rules {
+            name: "dana".into(),
+            change: Some(change),
+            password: Some(b"s3cret".to_vec()),
+            ask: false,
+        },
+        Request::Rules {
+            name: "dana".into(),
+            change: Some(RulesChange { hours: Some(Vec::new()), ..RulesChange::default() }),
+            password: None,
+            ask: true,
+        },
+        Request::Rules {
+            name: "dana".into(),
+            change: Some(RulesChange { more: Some(0), ..RulesChange::default() }),
+            password: None,
+            ask: false,
+        },
+        Request::AskTime { minutes: 30 },
+        Request::InstallCheck(install_check()),
+        Request::InstallCheck(InstallCheck {
+            update: true,
+            asks_for: Vec::new(),
+            ..install_check()
+        }),
+        Request::Asks,
+        Request::AnswerAsk { id: 7, yes: true, password: None, ask: true },
+        Request::AnswerAsk { id: 8, yes: false, password: Some(b"s3cret".to_vec()), ask: false },
+    ]
+}
+
+#[test]
+fn managed_requests_are_written_as_their_man_page_shows() {
+    assert_eq!(
+        Request::Add {
+            name: "dana".into(),
+            full_name: "Dana".into(),
+            kind: Kind::Managed(vec!["chase".into(), "alice".into()]),
+            password: b"her secret".to_vec(),
+        }
+        .encode(),
+        b"add\0dana\0Dana\0managed\0chase,alice\0her secret\0"
+    );
+    assert_eq!(
+        Request::Rules { name: "dana".into(), change: None, password: None, ask: false }.encode(),
+        b"rules\0dana\0"
+    );
+    let change = RulesChange { installs: Some(Installs::Ask), ..RulesChange::default() };
+    assert_eq!(
+        Request::Rules { name: "dana".into(), change: Some(change), password: None, ask: true }
+            .encode(),
+        b"rules\0dana\0ask\0\0installs\0ask\0"
+    );
+    assert_eq!(
+        Request::AnswerAsk { id: 7, yes: true, password: None, ask: false }.encode(),
+        b"answer\x007\0yes\0none\0\0"
+    );
+}
+
+#[test]
+fn malformed_managed_requests_are_refused() {
+    for bytes in [
+        // A change that changes nothing, or a key twice.
+        b"rules\0dana\0none\0\0".as_slice(),
+        b"rules\0dana\0none\0\0installs\0ask\0installs\0never\0",
+        // A rule that is no rule, a window across midnight, too many minutes.
+        b"rules\0dana\0none\0\0installs\0sometimes\0",
+        b"rules\0dana\0none\0\0hours\0mon 20:00-07:00\0",
+        b"rules\0dana\0none\0\0more\x00241\0",
+        b"ask-time\x000\0",
+        b"ask-time\x00241\0",
+        b"answer\x007\0maybe\0none\0\0",
+        b"install-check\x001002\0again\0id\0key\0name\x001\0who\0\0",
+        // A name with a control character, to be shown to a manager.
+        b"install-check\x001002\0first\0id\0key\0Mean\x1b[2Jder\x001\0who\0\0",
+    ] {
+        assert!(Request::decode(bytes).is_err(), "{:?}", String::from_utf8_lossy(bytes));
+    }
+    let long = "x".repeat(INSTALL_FIELD_MAX + 1);
+    let check = InstallCheck { name: long, ..install_check() };
+    assert!(Request::decode(&Request::InstallCheck(check).encode()).is_err());
+}
+
+#[test]
+fn the_passwords_of_managed_requests_stay_out_of_their_debug() {
+    let shown = format!(
+        "{:?}",
+        Request::AnswerAsk { id: 7, yes: true, password: Some(b"s3cret".to_vec()), ask: false }
+    );
+    assert!(!shown.contains("s3cret") && shown.contains("password: true"));
 }

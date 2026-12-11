@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Program;
 use std::time::{Duration, Instant};
 
-use accounts::request::{Answer, Request};
+use accounts::request::{Answer, Kind, Request};
 
 use self::config::{Account, Command, Config, MetaData, UserData, WriteFile};
 use crate::args::{Arg, Args};
@@ -733,6 +733,7 @@ fn set_account(account: &Account, dry_run: bool) -> bool {
             without_password: Some(true),
             console: None,
             jobs_signed_out: None,
+            managers: None,
         })
     {
         return false;
@@ -768,7 +769,7 @@ fn add_request(account: &Account) -> Option<Request> {
     Some(Request::Add {
         name: account.name.clone(),
         full_name: account.full_name.clone(),
-        admin: account.admin,
+        kind: if account.admin { Kind::Administrator } else { Kind::Standard },
         password,
     })
 }

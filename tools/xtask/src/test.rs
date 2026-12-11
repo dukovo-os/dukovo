@@ -12151,7 +12151,7 @@ fn accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // disabled, enabled, renamed and removed.
     for said in [
         "authd: made the account alice (1000), an administrator's, for process ",
-        "authd: made the account bob (1001), a user's, for process ",
+        "authd: made the account bob (1001), a Standard account, for process ",
         "authd: a wrong password for alice, from process ",
         "authd: a wrong password for nobody, from process ",
         "authd: disabled the account bob (1001), for process ",

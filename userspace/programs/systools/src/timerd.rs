@@ -30,7 +30,7 @@
 //! Boot tests `timers` and `crontab` cover it.
 
 pub(crate) mod crontab;
-mod next;
+pub(crate) mod next;
 mod plan;
 pub(crate) mod protocol;
 mod run;

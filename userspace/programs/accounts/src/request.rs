@@ -12,6 +12,7 @@
 //! check\0alice\0secret\0
 //! passwd\0alice\0old secret\0new secret\0
 //! add\0bob\0Bob Smith\0admin\0his secret\0
+//! add\0dana\0Dana\0managed\0chase,alice\0her secret\0
 //! needs-owner\0
 //! owner\0chase\0Chase\0her secret\0
 //! session\0alice\0secret\0linux\0
@@ -21,6 +22,13 @@
 //! remove\0bob\0
 //! rename\0bob\0robert\0
 //! set\0bob\0full-name\0Bob Smith\0admin\0no\0
+//! set\0dana\0managers\0chase\0
+//! rules\0dana\0
+//! rules\0dana\0password\0secret\0installs\0never\0hours\0mon-fri 07:00-20:00;sat,sun 08:00-21:00\0
+//! ask-time\030\0
+//! install-check\01002\0first\0org.example.meander\0RWQf6...\0Meander\01.4.0\0Example Games\0network\0
+//! asks\0
+//! answer\07\0yes\0ask\0\0
 //! elevate\0command\0ask\0\0linux\0/users/alice\0\0LANG=C.UTF-8\0--\0dmesg\0-w\0
 //! unlock\0password\0secret\0
 //! forget\0
@@ -112,6 +120,7 @@
 //! as `none` is.
 
 use crate::console::Console;
+use crate::managed::{self, Installs, Places, RulesChange};
 use crate::wipe;
 
 /// The hexadecimal of `bytes`.
@@ -196,8 +205,9 @@ pub enum Request {
         name: String,
         /// Its full name, which may be empty.
         full_name: String,
-        /// Whether it is an administrator's.
-        admin: bool,
+        /// Whether it is an administrator's, a Standard one or a managed
+        /// one.
+        kind: Kind,
         /// Its password, which may be empty.
         password: Vec<u8>,
     },
@@ -355,6 +365,9 @@ pub enum Request {
         /// Whether its jobs may run while its person is signed out (ADR
         /// 0478): `false` bars it, whatever they chose.
         jobs_signed_out: Option<bool>,
+        /// Its managers, by name, which make it managed (ADR 1110); none
+        /// makes it a Standard account again.
+        managers: Option<Vec<String>>,
     },
     /// Run a command as an administrator, with the admin set (ADR 0219):
     /// an administrator's to ask, and after their password unless their
@@ -689,6 +702,194 @@ pub enum Request {
         /// The session.
         id: String,
     },
+    /// The rules of the managed account `name`, or with `change` a change
+    /// to them (ADR 1110). Root, the account and its managers read them;
+    /// root and its managers change them, a manager with their password
+    /// unless their terminal pane typed it in the last 15 minutes.
+    Rules {
+        /// The account.
+        name: String,
+        /// What changes, or `None` to read them.
+        change: Option<RulesChange>,
+        /// The manager's password, when it came.
+        password: Option<Vec<u8>>,
+        /// Whether the console may ask for the password, as for
+        /// [`Request::Unlock`].
+        ask: bool,
+    },
+    /// More time past their hours, which the managed person who asks
+    /// asks their managers for (ADR 1111).
+    AskTime {
+        /// How many minutes, 1 to [`managed::MORE_MAX`].
+        minutes: u32,
+    },
+    /// Whether a person may install a bundle for themselves, which
+    /// bundled(8) asks before it does, and which files an ask for a
+    /// managed person whose rule is to ask (ADR 1113): bundled's to ask.
+    InstallCheck(InstallCheck),
+    /// The asks the one who asks may see: their own, those of the
+    /// accounts they manage, or every one for root (ADR 1111).
+    Asks,
+    /// Answers the ask `id`: root's, or a manager's of the account that
+    /// asked, with their password as for [`Request::Rules`].
+    AnswerAsk {
+        /// The ask.
+        id: u64,
+        /// Whether the answer is yes.
+        yes: bool,
+        /// The manager's password, when it came.
+        password: Option<Vec<u8>>,
+        /// Whether the console may ask for the password.
+        ask: bool,
+    },
+}
+
+/// What kind of account [`Request::Add`] makes (ADR 1110).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// An administrator's, in the admins group.
+    Administrator,
+    /// A Standard account.
+    Standard,
+    /// A Standard account with rules its managers, named here, set.
+    Managed(Vec<String>),
+}
+
+/// The longest field of an [`InstallCheck`] that a person reads, in bytes:
+/// bundled cuts names to fewer characters than this for its sheets.
+pub const INSTALL_FIELD_MAX: usize = 200;
+
+/// What bundled(8) says of a bundle a person is about to install for
+/// themselves, for [`Request::InstallCheck`] (ADR 1113).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallCheck {
+    /// The person's number.
+    pub number: u32,
+    /// Whether it replaces a version they have, and then asks for
+    /// [`InstallCheck::asks_for`] more than that one did.
+    pub update: bool,
+    /// Its ID.
+    pub id: String,
+    /// Its publisher's key, as bundled writes it.
+    pub key: String,
+    /// Its name.
+    pub name: String,
+    /// Its version.
+    pub version: String,
+    /// Its publisher's name, as its manifest gives it.
+    pub publisher: String,
+    /// What it asks for, as its sheet names it: everything for a first
+    /// install, what is more for an update.
+    pub asks_for: Vec<String>,
+}
+
+impl InstallCheck {
+    /// The request's fields, after its verb.
+    fn fields(&self) -> [Vec<u8>; 8] {
+        let kind: &[u8] = if self.update { b"update" } else { b"first" };
+        [
+            self.number.to_string().into_bytes(),
+            kind.to_vec(),
+            self.id.clone().into_bytes(),
+            self.key.clone().into_bytes(),
+            self.name.clone().into_bytes(),
+            self.version.clone().into_bytes(),
+            self.publisher.clone().into_bytes(),
+            self.asks_for.join("\n").into_bytes(),
+        ]
+    }
+
+    /// The check in `fields`, after its verb; `None` for fields that are
+    /// not one, or a text a person reads longer than
+    /// [`INSTALL_FIELD_MAX`] or holding a control character.
+    fn from_fields(fields: &[&[u8]]) -> Option<InstallCheck> {
+        let [number, kind, id, key, name, version, publisher, asks_for] = fields else {
+            return None;
+        };
+        let text = |field: &[u8]| {
+            let text = std::str::from_utf8(field).ok()?;
+            let shown = text.len() <= INSTALL_FIELD_MAX && !text.chars().any(char::is_control);
+            shown.then(|| text.to_string())
+        };
+        let update = match *kind {
+            b"first" => false,
+            b"update" => true,
+            _ => return None,
+        };
+        let asks_for = std::str::from_utf8(asks_for).ok()?;
+        let asks_for: Vec<String> = asks_for
+            .split('\n')
+            .filter(|item| !item.is_empty())
+            .map(|item| text(item.as_bytes()))
+            .collect::<Option<_>>()?;
+        Some(InstallCheck {
+            number: std::str::from_utf8(number).ok()?.parse().ok()?,
+            update,
+            id: text(id)?,
+            key: text(key)?,
+            name: text(name)?,
+            version: text(version)?,
+            publisher: text(publisher)?,
+            asks_for,
+        })
+    }
+}
+
+/// The fields of a change to a managed account's rules, after the
+/// account's name and the password: a key and a value each.
+fn rules_fields(change: &RulesChange) -> Vec<Vec<u8>> {
+    let mut fields = Vec::new();
+    if let Some(installs) = change.installs {
+        fields.extend([b"installs".to_vec(), installs.word().as_bytes().to_vec()]);
+    }
+    if let Some(places) = change.places {
+        fields.extend([b"places".to_vec(), places.to_string().into_bytes()]);
+    }
+    if let Some(hours) = &change.hours {
+        fields.extend([b"hours".to_vec(), managed::windows_text(hours).into_bytes()]);
+    }
+    if let Some(more) = change.more {
+        fields.extend([b"more".to_vec(), more.to_string().into_bytes()]);
+    }
+    fields
+}
+
+/// The change in `pairs`, as [`rules_fields`] made them; `None` for pairs
+/// that are not one, or that change nothing.
+fn rules_change(pairs: &[&[u8]]) -> Option<RulesChange> {
+    let (pairs, rest) = pairs.as_chunks::<2>();
+    if !rest.is_empty() || pairs.is_empty() {
+        return None;
+    }
+    let mut change = RulesChange::default();
+    for [key, value] in pairs {
+        let value = std::str::from_utf8(value).ok()?;
+        match *key {
+            b"installs" if change.installs.is_none() => {
+                change.installs = Some(Installs::parse(value)?);
+            }
+            b"places" if change.places.is_none() => {
+                change.places = Some(Places::parse(value).ok()?);
+            }
+            b"hours" if change.hours.is_none() => {
+                change.hours = Some(managed::parse_windows(value).ok()?);
+            }
+            b"more" if change.more.is_none() => {
+                let minutes: u32 = value.parse().ok()?;
+                if minutes > managed::MORE_MAX {
+                    return None;
+                }
+                change.more = Some(minutes);
+            }
+            _ => return None,
+        }
+    }
+    Some(change)
+}
+
+/// The managers' names, as a field gives them: with commas between.
+fn names_of(field: &str) -> Vec<String> {
+    field.split(',').filter(|name| !name.is_empty()).map(str::to_string).collect()
 }
 
 /// What a helper signs in to a help session with (ADR 0540).
@@ -1168,6 +1369,9 @@ pub const JOB_BARRED: &str =
     "its owner is signed out, and an administrator barred their jobs from running then";
 /// Why a job did not run: its owner's account is disabled.
 pub const JOB_DISABLED: &str = "its owner's account is disabled";
+/// Why a job did not run: its owner's account is managed, and outside its
+/// sign-in hours (ADR 1112).
+pub const JOB_OUT_OF_HOURS: &str = "its owner is outside their sign-in hours";
 /// Why a job did not run: its owner is no person's account, nor root's.
 pub const JOB_NO_USER: &str = "its owner is no person's account";
 
@@ -1328,9 +1532,23 @@ impl Mode {
     }
 }
 
-/// What `ok` says to an `elevate` or `unlock` request that needs a
-/// password and came without one.
+/// What `ok` says to an `elevate`, `unlock`, `rules` or `answer` request
+/// that needs a password and came without one.
 pub const NEEDS_PASSWORD: &str = "password";
+
+/// What `ok` says to a [`Request::InstallCheck`] for a person who may
+/// install the bundle.
+pub const INSTALL_ALLOWED: &str = "allowed";
+
+/// What `ok` says, followed by the ask's number, to a
+/// [`Request::InstallCheck`] or [`Request::AskTime`] that filed an ask
+/// for the person's managers: `asked 12`.
+pub const ASKED: &str = "asked ";
+
+/// The number of the ask an answer of [`ASKED`] names.
+pub fn asked(answer: &str) -> Option<u64> {
+    answer.strip_prefix(ASKED)?.parse().ok()
+}
 
 /// Why a wrong password, or a name there is not, is refused: the same
 /// words for both.
@@ -1373,6 +1591,8 @@ impl Request {
         let id_text;
         let hexed;
         let number;
+        let joined;
+        let owned: Vec<Vec<u8>>;
         // A secret's hexadecimal, wiped once the request is made.
         let mut secret_hex = Vec::new();
         let fields: Vec<&[u8]> = match self {
@@ -1380,13 +1600,19 @@ impl Request {
             Request::Passwd { name, current, new } => {
                 vec![b"passwd", name.as_bytes(), current, new]
             }
-            Request::Add { name, full_name, admin, password } => vec![
-                b"add",
-                name.as_bytes(),
-                full_name.as_bytes(),
-                if *admin { b"admin" } else { b"user" },
-                password,
-            ],
+            Request::Add { name, full_name, kind, password } => {
+                let mut fields: Vec<&[u8]> = vec![b"add", name.as_bytes(), full_name.as_bytes()];
+                match kind {
+                    Kind::Administrator => fields.push(b"admin"),
+                    Kind::Standard => fields.push(b"user"),
+                    Kind::Managed(managers) => {
+                        joined = managers.join(",");
+                        fields.extend([b"managed".as_slice(), joined.as_bytes()]);
+                    }
+                }
+                fields.push(password);
+                fields
+            }
             Request::NeedsOwner => vec![b"needs-owner"],
             Request::Owner { name, full_name, password } => {
                 vec![b"owner", name.as_bytes(), full_name.as_bytes(), password]
@@ -1428,7 +1654,15 @@ impl Request {
                 vec![b"socket-group", name.as_bytes(), whose.as_bytes()]
             }
             Request::Rename { name, new } => vec![b"rename", name.as_bytes(), new.as_bytes()],
-            Request::Set { name, full_name, admin, without_password, console, jobs_signed_out } => {
+            Request::Set {
+                name,
+                full_name,
+                admin,
+                without_password,
+                console,
+                jobs_signed_out,
+                managers,
+            } => {
                 let mut fields: Vec<&[u8]> = vec![b"set", name.as_bytes()];
                 if let Some(full_name) = full_name {
                     fields.extend([b"full-name".as_slice(), full_name.as_bytes()]);
@@ -1446,6 +1680,10 @@ impl Request {
                 if let Some(allowed) = jobs_signed_out {
                     let word: &[u8] = if *allowed { b"allowed" } else { b"never" };
                     fields.extend([b"jobs-signed-out".as_slice(), word]);
+                }
+                if let Some(managers) = managers {
+                    joined = managers.join(",");
+                    fields.extend([b"managers".as_slice(), joined.as_bytes()]);
                 }
                 fields
             }
@@ -1626,6 +1864,33 @@ impl Request {
                 vec![b"ssh-help", connection.as_bytes(), b"code", code.as_bytes()]
             }
             Request::SshHelpEnded { id } => vec![b"ssh-help-ended", id.as_bytes()],
+            Request::Rules { name, change, password, ask } => {
+                let mut fields: Vec<&[u8]> = vec![b"rules", name.as_bytes()];
+                if let Some(change) = change {
+                    fields.extend(password_fields(password, *ask));
+                    owned = rules_fields(change);
+                    fields.extend(owned.iter().map(Vec::as_slice));
+                }
+                fields
+            }
+            Request::AskTime { minutes } => {
+                number = minutes.to_string();
+                vec![b"ask-time", number.as_bytes()]
+            }
+            Request::InstallCheck(check) => {
+                owned = check.fields().into();
+                let mut fields: Vec<&[u8]> = vec![b"install-check"];
+                fields.extend(owned.iter().map(Vec::as_slice));
+                fields
+            }
+            Request::Asks => vec![b"asks"],
+            Request::AnswerAsk { id, yes, password, ask } => {
+                id_text = id.to_string();
+                let answer: &[u8] = if *yes { b"yes" } else { b"no" };
+                let mut fields: Vec<&[u8]> = vec![b"answer", id_text.as_bytes(), answer];
+                fields.extend(password_fields(password, *ask));
+                fields
+            }
             Request::SshHelp { connection, proof: HelpProof::Key { signed, signature } } => {
                 hexed = [hex(signed), hex(signature), String::new()];
                 vec![
@@ -1667,7 +1932,13 @@ impl Request {
             [b"add", name, full_name, kind @ (b"admin" | b"user"), password] => Ok(Request::Add {
                 name: text(name)?,
                 full_name: text(full_name)?,
-                admin: kind == b"admin",
+                kind: if kind == b"admin" { Kind::Administrator } else { Kind::Standard },
+                password: password.to_vec(),
+            }),
+            [b"add", name, full_name, b"managed", managers, password] => Ok(Request::Add {
+                name: text(name)?,
+                full_name: text(full_name)?,
+                kind: Kind::Managed(names_of(&text(managers)?)),
                 password: password.to_vec(),
             }),
             [b"needs-owner"] => Ok(Request::NeedsOwner),
@@ -1702,6 +1973,7 @@ impl Request {
                 let (mut full_name, mut admin, mut without_password) = (None, None, None);
                 let mut console = None;
                 let mut jobs_signed_out = None;
+                let mut managers = None;
                 let (pairs, rest) = settings.as_chunks::<2>();
                 if !rest.is_empty() || pairs.is_empty() {
                     return Err(malformed());
@@ -1727,6 +1999,9 @@ impl Request {
                         {
                             jobs_signed_out = Some(value == b"allowed");
                         }
+                        (b"managers", value) if managers.is_none() => {
+                            managers = Some(names_of(&text(value)?));
+                        }
                         _ => return Err(malformed()),
                     }
                 }
@@ -1737,6 +2012,7 @@ impl Request {
                     without_password,
                     console,
                     jobs_signed_out,
+                    managers,
                 })
             }
             [b"owner", name, full_name, password] => Ok(Request::Owner {
@@ -1998,6 +2274,30 @@ impl Request {
             }
             [b"help-end"] => Ok(Request::HelpEnd),
             [b"ssh-help-ended", id] => Ok(Request::SshHelpEnded { id: text(id)? }),
+            [b"rules", name] => {
+                Ok(Request::Rules { name: text(name)?, change: None, password: None, ask: false })
+            }
+            [b"rules", name, kind, password, ref pairs @ ..] => {
+                let (password, ask) = password_of(kind, password).ok_or_else(malformed)?;
+                let change = rules_change(pairs).ok_or_else(malformed)?;
+                Ok(Request::Rules { name: text(name)?, change: Some(change), password, ask })
+            }
+            [b"ask-time", minutes] => {
+                let minutes: u32 = text(minutes)?.parse().map_err(|_| malformed())?;
+                if !(1..=managed::MORE_MAX).contains(&minutes) {
+                    return Err(malformed());
+                }
+                Ok(Request::AskTime { minutes })
+            }
+            [b"install-check", ref fields @ ..] => {
+                Ok(Request::InstallCheck(InstallCheck::from_fields(fields).ok_or_else(malformed)?))
+            }
+            [b"asks"] => Ok(Request::Asks),
+            [b"answer", id, answer @ (b"yes" | b"no"), kind, password] => {
+                let id = text(id)?.parse().map_err(|_| malformed())?;
+                let (password, ask) = password_of(kind, password).ok_or_else(malformed)?;
+                Ok(Request::AnswerAsk { id, yes: answer == b"yes", password, ask })
+            }
             [b"help-log"] => Ok(Request::HelpLog { id: None }),
             [b"help-log", id] => Ok(Request::HelpLog { id: Some(text(id)?) }),
             [b"help-allow-elevate", password] => {
@@ -2037,7 +2337,10 @@ impl Request {
                 wipe(current);
                 wipe(new);
             }
-            Request::Elevate { password, .. } | Request::Unlock { password, .. } => {
+            Request::Elevate { password, .. }
+            | Request::Unlock { password, .. }
+            | Request::Rules { password, .. }
+            | Request::AnswerAsk { password, .. } => {
                 if let Some(password) = password {
                     wipe(password);
                 }
@@ -2101,7 +2404,10 @@ impl Request {
             | Request::HelpLog { .. }
             | Request::SshHelpKey { .. }
             | Request::SshHelpEnded { .. }
-            | Request::SshHelp { proof: HelpProof::Key { .. }, .. } => {}
+            | Request::SshHelp { proof: HelpProof::Key { .. }, .. }
+            | Request::AskTime { .. }
+            | Request::InstallCheck(_)
+            | Request::Asks => {}
         }
     }
 }
@@ -2117,8 +2423,8 @@ impl std::fmt::Debug for Request {
         match self {
             Request::Check { name, .. } => write!(f, "Check {{ name: {name:?} }}"),
             Request::Passwd { name, .. } => write!(f, "Passwd {{ name: {name:?} }}"),
-            Request::Add { name, full_name, admin, .. } => {
-                write!(f, "Add {{ name: {name:?}, full_name: {full_name:?}, admin: {admin} }}")
+            Request::Add { name, full_name, kind, .. } => {
+                write!(f, "Add {{ name: {name:?}, full_name: {full_name:?}, kind: {kind:?} }}")
             }
             Request::NeedsOwner => write!(f, "NeedsOwner"),
             Request::Reset { name, .. } => write!(f, "Reset {{ name: {name:?} }}"),
@@ -2142,12 +2448,20 @@ impl std::fmt::Debug for Request {
             Request::Rename { name, new } => {
                 write!(f, "Rename {{ name: {name:?}, new: {new:?} }}")
             }
-            Request::Set { name, full_name, admin, without_password, console, jobs_signed_out } => {
+            Request::Set {
+                name,
+                full_name,
+                admin,
+                without_password,
+                console,
+                jobs_signed_out,
+                managers,
+            } => {
                 write!(
                     f,
                     "Set {{ name: {name:?}, full_name: {full_name:?}, admin: {admin:?}, \
                      without_password: {without_password:?}, console: {console:?}, \
-                     jobs_signed_out: {jobs_signed_out:?} }}"
+                     jobs_signed_out: {jobs_signed_out:?}, managers: {managers:?} }}"
                 )
             }
             Request::Owner { name, full_name, .. } => {
@@ -2249,6 +2563,19 @@ impl std::fmt::Debug for Request {
             Request::HelpAllowElevate { .. } => write!(f, "HelpAllowElevate"),
             Request::SshHelpKey { .. } => write!(f, "SshHelpKey"),
             Request::SshHelpEnded { id } => write!(f, "SshHelpEnded {{ id: {id:?} }}"),
+            Request::Rules { name, change, password, ask } => write!(
+                f,
+                "Rules {{ name: {name:?}, change: {change:?}, password: {}, ask: {ask} }}",
+                password.is_some()
+            ),
+            Request::AskTime { minutes } => write!(f, "AskTime {{ minutes: {minutes} }}"),
+            Request::InstallCheck(check) => write!(f, "{check:?}"),
+            Request::Asks => write!(f, "Asks"),
+            Request::AnswerAsk { id, yes, password, ask } => write!(
+                f,
+                "AnswerAsk {{ id: {id}, yes: {yes}, password: {}, ask: {ask} }}",
+                password.is_some()
+            ),
             Request::SshHelp { connection, proof } => {
                 let proof = match proof {
                     HelpProof::Code(_) => "code",

@@ -94,6 +94,28 @@ impl People {
             resource_domain::usage(&SYS, kept.slot(0)).is_ok_and(|usage| usage.threads > 0)
         });
     }
+
+    /// The numbers of the people with a domain, in order.
+    pub(super) fn numbers(&self) -> Vec<u32> {
+        let mut numbers: Vec<u32> = self.kept.keys().copied().collect();
+        numbers.sort_unstable();
+        numbers
+    }
+
+    /// Freezes the domain of the person `number`, or thaws it (ADR 0941):
+    /// a freeze waits up to `wait_ns` for their threads to stop, and those
+    /// still in a call then stop as it returns.
+    ///
+    /// # Errors
+    ///
+    /// When they have no domain, or the kernel refuses, in words.
+    pub(super) fn freeze(&self, number: u32, frozen: bool, wait_ns: u64) -> Result<(), String> {
+        let kept = self.kept.get(&number).ok_or("they have no domain")?;
+        let wait_ns = if frozen { wait_ns } else { 0 };
+        resource_domain::set_frozen(&SYS, kept.slot(0), frozen, wait_ns)
+            .map(drop)
+            .map_err(|status| sys::status_name(status.0))
+    }
 }
 
 /// The name of `user`'s domain below `people`: their name, or their
