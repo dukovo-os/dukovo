@@ -20,6 +20,8 @@ accounts userspace/defaults/group userspace/defaults/passwd userspace/posix/acco
 accounts userspace/posix/authd.h userspace/programs/accounts/
 accounts userspace/programs/systools/src/account.rs userspace/programs/systools/src/authd.rs
 accounts userspace/programs/systools/src/authd/ userspace/programs/systools/src/account/
+accounts userspace/programs/accounts/src/group.rs userspace/programs/systools/src/authd/groups.rs
+accounts userspace/programs/systools/src/group.rs userspace/programs/systools/src/account_errors.rs
 admin-commands userspace/programs/systools/src/systemctl.rs userspace/programs/systools/src/journalctl.rs
 admin-commands userspace/programs/systools/src/hostnamectl.rs userspace/programs/systools/src/sendmail.rs
 admin-commands userspace/programs/systools/src/mail.rs userspace/programs/systools/src/log.rs

@@ -68,8 +68,10 @@ an account, which an administrator is inside *elevate*(8): *elevate
 user add bob*.
 
 A name is 1 to 32 lowercase letters, digits, *\_*, *-* and *.*, starting
-with a letter or *\_*, and one no user or group has. *authd*(8) says what
-an account gets.
+with a letter or *\_*, and one no user or group has. The names
+*console*, *elevate-without-password*, *nobody* and *nogroup* are kept for
+the system's groups, and an account is not given one of them. *authd*(8)
+says what an account gets.
 
 *user list* lists the people's accounts, those numbered from 1000, with
 their numbers, whether each is an administrator's, whether it is
@@ -189,6 +191,14 @@ nothing of the admin set: their elevated commands end, and elevate
 asks them nothing more. With no _name_, and *--full-name* alone, it
 changes the caller's own full name, which *authd*(8) lets anyone do; the
 other options need a _name_ and root.
+
+The groups an account is in besides its own are *group*(8)'s to make.
+A line of the group file that is longer than the C library reads whole,
+510 bytes without its newline, is refused: *--admin*, *--console* and
+*--elevate-without-password* put the account's name in the line of
+*admins*, *console* or *elevate-without-password*, and are refused with
+*ACC-113* when the line would pass it. Give the group fewer members, or
+members with shorter names.
 
 An account signs in to the web console if it is an administrator's, or
 a member of the group *console*, which *--console* puts it in and
@@ -497,5 +507,5 @@ saying why.
 
 # SEE ALSO
 
-*passwd*(1), *login*(1), *authd*(8), *admind*(8), *dukovo-admin*(7), *crontab*(1),
+*group*(8), *passwd*(1), *login*(1), *authd*(8), *admind*(8), *dukovo-admin*(7), *crontab*(1),
 *bundle*(1), *elevate*(8), *id*(1), *tar*(1), *systools*(1)

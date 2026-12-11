@@ -13,11 +13,17 @@
 // starts itself as alice, with a root that acts for her and has no bypass
 // right: she changes her own password, given hers, but not bob's, makes
 // no account, checks no password but hers, and cannot read the hashes or
-// change the account files. Last, root changes accounts (ADR 0220): their
-// settings; disabling bob ends what runs for him at once, and enabling
-// him opens his account again; renaming waits until nothing runs for it,
-// and moves its home; removing it retires its number, and keeps,
-// archives or deletes its home as asked.
+// change the account files. Before she starts, root makes a group of
+// people's accounts with group(8) (ADR 1114), changes its members and its
+// name, and is refused what is not a custom group's to change, a member
+// that cannot be one and a line of the group file the C library would
+// read in two; alice reads the groups and changes none. Last, root
+// changes accounts (ADR 0220): their settings; disabling bob ends what
+// runs for him at once, and enabling him opens his account again;
+// renaming waits until nothing runs for it, and moves its home, and his
+// name in the group; removing him takes him out of it, and retires his
+// number, as removing the group retires its own, which no account gets;
+// his home is kept, archived or deleted as asked.
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -37,6 +43,8 @@
 #define USER "/system/commands/user"
 #define PASSWD "/system/commands/passwd"
 #define ID "/system/commands/id"
+#define GROUP_COMMAND "/system/commands/group"
+#define GROUP_FILE "/system/settings/group"
 #define PASSWORDS "/system/state/authd/passwords"
 #define RETIRED "/system/state/authd/retired"
 // Where bob says he is ready.
@@ -44,6 +52,10 @@
 #define ALICE 1000
 #define BOB 1001
 #define ADMINS 10
+// The number of the first group people make: the lowest no account has.
+#define FAMILY 1002
+// The words of the refusal that only an administrator changes groups.
+#define NOT_ADMINISTRATOR "group: only an administrator, inside elevate, changes groups"
 // What authd answers a wrong password, and a name there is not.
 #define WRONG "no the name or the password is wrong\n"
 // The wait before that answer, at first, in milliseconds.
@@ -143,6 +155,11 @@ static void making(void) {
 	ACCOUNT(1, "x\n", "", "user: there is an account called alice already", USER, "add", "alice");
 	ACCOUNT(1, "x\n", "", "user: there is an account called root already", USER, "add", "root");
 	ACCOUNT(1, "x\n", "", "user: there is a group admins already", USER, "add", "admins");
+	// The names the system keeps for its groups are no account's.
+	ACCOUNT(1, "x\n", "", "user: console is kept for the system's own groups", USER, "add",
+			"console");
+	ACCOUNT(1, "x\n", "", "user: nobody is kept for the system's own groups", USER, "add",
+			"nobody");
 	ACCOUNT(1, "x\n", "", "user: `Mallory` cannot be a name", USER, "add", "Mallory");
 	ACCOUNT(1, "x\n", "", "no colon or line break", USER, "add", "--full-name", "a:b", "carol");
 	ACCOUNT(1, "", "", "the standard input ended before a password", USER, "add", "carol");
@@ -232,6 +249,154 @@ static void changing(void) {
 	ACCOUNT(1, "x\n", "", "passwd: there is no account called nobody", PASSWD, "nobody");
 }
 
+// What `group list` writes when the one custom group is `name`, number
+// `number`, with `members`.
+static void group_table(char *table, size_t size, const char *name, int number,
+		const char *members) {
+	snprintf(table, size, "%-16s %6s  %s\n%-16s %6d  %s\n", "NAME", "NUMBER", "MEMBERS", name,
+			number, members);
+}
+
+// Makes a hand-made group, `wide`, whose line of the group file is 506
+// bytes: it fits, and one more name in it would not.
+static void make_wide_group(void) {
+	char line[600];
+	size_t len = snprintf(line, sizeof(line), "wide:x:1500:");
+	for(int i = 1; i <= 99; i++)
+		len += snprintf(line + len, sizeof(line) - len, i < 99 ? "m%03d," : "m%03d\n", i);
+	CHECK(len == 506 + 1);
+	FILE *file = fopen(GROUP_FILE, "a");
+	CHECK(file != NULL);
+	CHECK(fputs(line, file) >= 0);
+	CHECK(fclose(file) == 0);
+}
+
+// group(8) makes a group of people's accounts and changes its members and
+// name, and refuses what it does not change (ADR 1114).
+static void grouping(void) {
+	char table[512];
+	ACCOUNT(0, "",
+			"Made the group family, number 1002.\n"
+			"Its members: alice, bob. Each has it from their next sign-in.\n",
+			"", GROUP_COMMAND, "add", "--members", "alice,bob", "family");
+	CHECK(holds(GROUP_FILE, "\nfamily:x:1002:alice,bob\n"));
+	OWNED(GROUP_FILE, 0644, 0);
+	struct group *gr = getgrnam("family");
+	CHECK(gr && gr->gr_gid == FAMILY && gr->gr_mem[0] && !strcmp(gr->gr_mem[0], "alice"));
+	CHECK(gr && gr->gr_mem[0] && gr->gr_mem[1] && !strcmp(gr->gr_mem[1], "bob") &&
+			!gr->gr_mem[2]);
+	CONTAINS("1002(family)", ID, "bob");
+
+	// What anyone reads of the groups: the custom ones in the list, any
+	// one by its name, and the JSON the console reads.
+	group_table(table, sizeof(table), "family", FAMILY, "alice, bob");
+	OUTPUT("", table, GROUP_COMMAND, "list");
+	OUTPUT("", "Name:     family\nNumber:   1002\nKind:     custom\nMembers:  alice, bob\n",
+			GROUP_COMMAND, "show", "family");
+	OUTPUT("", "Name:     admins\nNumber:   10\nKind:     system\nMembers:  alice\n",
+			GROUP_COMMAND, "show", "admins");
+	OUTPUT("",
+			"Name:     bob\nNumber:   1001\nKind:     account (the own group of the account "
+			"bob)\nMembers:  none\n",
+			GROUP_COMMAND, "show", "bob");
+	OUTPUT("",
+			"{\"groups\":[{\"name\":\"family\",\"number\":1002,"
+			"\"members\":[\"alice\",\"bob\"]}]}\n",
+			GROUP_COMMAND, "list", "--json");
+	OUTPUT("",
+			"{\"name\":\"family\",\"number\":1002,\"kind\":\"custom\","
+			"\"members\":[\"alice\",\"bob\"]}\n",
+			GROUP_COMMAND, "show", "--json", "family");
+
+	// Members out, the same out again, and the name changed, which keeps
+	// its number.
+	OUTPUT("", "family's members: bob. A change counts from each person's next sign-in.\n",
+			GROUP_COMMAND, "members", "--remove", "alice", "family");
+	CHECK(holds(GROUP_FILE, "\nfamily:x:1002:bob\n"));
+	OUTPUT("", "family's members: bob. A change counts from each person's next sign-in.\n",
+			GROUP_COMMAND, "members", "--remove", "alice", "family");
+	OUTPUT("", "Renamed the group family to household.\n", GROUP_COMMAND, "rename", "family",
+			"household");
+	CHECK(holds(GROUP_FILE, "\nhousehold:x:1002:bob\n") && !holds(GROUP_FILE, "family"));
+	CHECK(getgrnam("family") == NULL);
+	gr = getgrnam("household");
+	CHECK(gr && gr->gr_gid == FAMILY && gr->gr_mem[0] && !strcmp(gr->gr_mem[0], "bob"));
+	CONTAINS("1002(household)", ID, "bob");
+
+	// Members in at the end, set, and none.
+	OUTPUT("",
+			"household's members: bob, alice. A change counts from each person's next "
+			"sign-in.\n",
+			GROUP_COMMAND, "members", "household", "--add", "alice");
+	OUTPUT("", "household's members: bob. A change counts from each person's next sign-in.\n",
+			GROUP_COMMAND, "members", "household", "--remove", "alice");
+	OUTPUT("", "household has no members.\n", GROUP_COMMAND, "members", "--set", "",
+			"household");
+	CHECK(holds(GROUP_FILE, "\nhousehold:x:1002:\n"));
+	OUTPUT("",
+			"household's members: bob, alice. A change counts from each person's next "
+			"sign-in.\n",
+			GROUP_COMMAND, "members", "household", "--set", "bob, alice");
+	OUTPUT("", "household's members: bob. A change counts from each person's next sign-in.\n",
+			GROUP_COMMAND, "members", "household", "--set", "bob");
+	OUTPUT("", "household's members: bob. A change counts from each person's next sign-in.\n",
+			GROUP_COMMAND, "members", "household");
+	CHECK(holds(GROUP_FILE, "\nhousehold:x:1002:bob\n"));
+
+	// A group that is not there is found by the command (ACC-110).
+	const char *none = "group: there is no group called nothing; `group list` shows the groups "
+			   "(ACC-110)";
+	ACCOUNT(1, "", "", none, GROUP_COMMAND, "show", "nothing");
+	ACCOUNT(1, "", "", none, GROUP_COMMAND, "remove", "nothing");
+	ACCOUNT(1, "", "", none, GROUP_COMMAND, "rename", "nothing", "other");
+	ACCOUNT(1, "", "", none, GROUP_COMMAND, "members", "nothing", "--add", "alice");
+	// Names that are taken or kept (ACC-111).
+	ACCOUNT(1, "", "", "there is a group called bob already: choose another name (ACC-111)",
+			GROUP_COMMAND, "add", "bob");
+	ACCOUNT(1, "", "", "there is a group called household already", GROUP_COMMAND, "add",
+			"household");
+	ACCOUNT(1, "", "", "admins is kept for the system's own groups: choose another name (ACC-111)",
+			GROUP_COMMAND, "add", "admins");
+	ACCOUNT(1, "", "", "nogroup is kept for the system's own groups", GROUP_COMMAND, "add",
+			"nogroup");
+	ACCOUNT(1, "", "", "names that end in -socket are kept for apps' socket groups (ACC-111)",
+			GROUP_COMMAND, "add", "web-socket");
+	ACCOUNT(1, "", "", "(ACC-111)", GROUP_COMMAND, "rename", "household", "bob");
+	// Groups the command does not change (ACC-112).
+	ACCOUNT(1, "", "", "admins is a system group: `user set --admin NAME` puts an account in it",
+			GROUP_COMMAND, "members", "admins", "--add", "bob");
+	ACCOUNT(1, "", "", "alice is the own group of the account alice, which goes with it",
+			GROUP_COMMAND, "remove", "alice");
+	ACCOUNT(1, "", "", "admins is a system group", GROUP_COMMAND, "rename", "admins", "other");
+	// Members that cannot be (ACC-113), and accounts there are not
+	// (ACC-101); nothing changes.
+	ACCOUNT(1, "", "", "root is not a person's account (ACC-113)", GROUP_COMMAND, "members",
+			"household", "--add", "root");
+	ACCOUNT(1, "", "", "root is not a person's account (ACC-113)", GROUP_COMMAND, "add",
+			"--members", "alice,root", "zzz");
+	ACCOUNT(1, "", "", "there is no account called nobody", GROUP_COMMAND, "members",
+			"household", "--add", "nobody");
+	CHECK(!holds(GROUP_FILE, "zzz") && holds(GROUP_FILE, "\nhousehold:x:1002:bob\n"));
+	// A mistake in the command line has no ID, and exits with 2.
+	ACCOUNT(2, "", "", "group: --set gives all the members, so it cannot go with --add",
+			GROUP_COMMAND, "members", "household", "--set", "bob", "--add", "alice");
+	ACCOUNT(2, "", "", "cannot be a name", GROUP_COMMAND, "add", "Mallory");
+	ACCOUNT(2, "", "", "which? list, show, add, remove, rename or members", GROUP_COMMAND);
+
+	// A line the C library would read in two is refused, and the file
+	// stays as it was.
+	make_wide_group();
+	ACCOUNT(1, "", "", "programs read 511 at most", GROUP_COMMAND, "members", "wide", "--add",
+			"alice");
+	CHECK(holds(GROUP_FILE, ",m098,m099\n") && !holds(GROUP_FILE, "m099,alice"));
+	CONTAINS("Removed the group wide. Its number, 1500, is never given again",
+			GROUP_COMMAND, "remove", "wide");
+	CHECK(!holds(GROUP_FILE, "wide") && holds(RETIRED, "1500:wide:"));
+	// What is left is the one group, bob its only member.
+	group_table(table, sizeof(table), "household", FAMILY, "bob");
+	OUTPUT("", table, GROUP_COMMAND, "list");
+}
+
 // As alice, with a root that acts for her.
 static int alice(void) {
 	check_start("accounttest (alice)");
@@ -258,6 +423,15 @@ static int alice(void) {
 	CHECK_ERROR(open(PASSWORDS, O_RDONLY | O_CLOEXEC), EACCES);
 	CHECK_ERROR(open("/system/settings/passwd", O_WRONLY | O_CLOEXEC), EACCES);
 	CHECK(holds("/system/settings/passwd", "\nalice:x:1000:"));
+	// She reads the groups, and changes none.
+	char table[512];
+	group_table(table, sizeof(table), "household", FAMILY, "bob");
+	ACCOUNT(0, "", table, "", GROUP_COMMAND, "list");
+	ACCOUNT(1, "", "", NOT_ADMINISTRATOR, GROUP_COMMAND, "add", "x");
+	ACCOUNT(1, "", "", NOT_ADMINISTRATOR, GROUP_COMMAND, "members", "household", "--add", "alice");
+	ACCOUNT(1, "", "", NOT_ADMINISTRATOR, GROUP_COMMAND, "remove", "household");
+	ACCOUNT(1, "", "", NOT_ADMINISTRATOR, GROUP_COMMAND, "rename", "household", "mine");
+	CHECK(holds(GROUP_FILE, "\nhousehold:x:1002:bob\n") && !holds(GROUP_FILE, "\nx:"));
 	// Her home is hers, and bob's is closed to her.
 	CHECK(access("/users/alice/documents", W_OK) == 0);
 	CHECK_ERROR(open("/users/bob", O_RDONLY | O_DIRECTORY | O_CLOEXEC), EACCES);
@@ -343,6 +517,8 @@ static void lifecycle(void) {
 	OUTPUT("", "Renamed bob to robert, home /users/robert.\n", USER, "rename", "bob", "robert");
 	CHECK(holds("/system/settings/passwd", "\nrobert:x:1001:1001:Bob Smith:/users/robert:"));
 	CHECK(holds("/system/settings/group", "\nrobert:x:1001:\n"));
+	// His name is changed in the groups he is in, too.
+	CHECK(holds(GROUP_FILE, "\nhousehold:x:1002:robert\n"));
 	CHECK(holds(PASSWORDS, "\nrobert::\n"));
 	OWNED("/users/robert", 0700, BOB);
 	CHECK_ERROR(access("/users/bob", F_OK), ENOENT);
@@ -355,10 +531,18 @@ static void lifecycle(void) {
 			"--delete-home", "robert");
 	CHECK(!holds("/system/settings/passwd", "robert") && !holds(PASSWORDS, "robert"));
 	CHECK(!holds("/system/settings/group", "robert"));
+	CHECK(holds(GROUP_FILE, "\nhousehold:x:1002:\n"));
 	CHECK(holds(RETIRED, "1001:robert:"));
 	OWNED(RETIRED, 0600, 0);
 	CHECK_ERROR(access("/users/robert", F_OK), ENOENT);
-	ACCOUNT(0, "\n", "Made carol, number 1002, home /users/carol\n", "With no password", USER,
+	// A removed group's number is retired as an account's is, and the
+	// next account made does not get it.
+	OUTPUT("",
+			"Removed the group household. Its number, 1002, is never given again: files of the "
+			"group keep it until chgrp gives them another.\n",
+			GROUP_COMMAND, "remove", "household");
+	CHECK(!holds(GROUP_FILE, "household") && holds(RETIRED, "1002:household:"));
+	ACCOUNT(0, "\n", "Made carol, number 1003, home /users/carol\n", "With no password", USER,
 			"add", "carol");
 	CONTAINS("carol is removed: its home is archived in /users/.removed/carol-", USER, "remove",
 			"--archive-home", "carol");
@@ -370,15 +554,15 @@ static void lifecycle(void) {
 	CHECK_ERROR(access("/users/carol", F_OK), ENOENT);
 	// A home kept is still the removed account's, and a new account of
 	// the same name is told so.
-	ACCOUNT(0, "\n", "Made dave, number 1003, home /users/dave\n", "", USER, "add", "dave");
+	ACCOUNT(0, "\n", "Made dave, number 1004, home /users/dave\n", "", USER, "add", "dave");
 	OUTPUT("",
-			"dave is removed: its home, /users/dave, is kept, its files still number 1003's, "
+			"dave is removed: its home, /users/dave, is kept, its files still number 1004's, "
 			"which no account gets again.\n",
 			USER, "remove", "--keep-home", "dave");
-	OWNED("/users/dave", 0700, 1003);
+	OWNED("/users/dave", 0700, 1004);
 	ACCOUNT(0, "\n",
-			"Made dave, number 1004, home /users/dave; its home was there already, and is user "
-			"1003's: `elevate chown -R dave: /users/dave` gives it to dave\n",
+			"Made dave, number 1005, home /users/dave; its home was there already, and is user "
+			"1004's: `elevate chown -R dave: /users/dave` gives it to dave\n",
 			"", USER, "add", "dave");
 }
 
@@ -396,6 +580,7 @@ int main(int argc, char **argv) {
 	RUN(reading);
 	RUN(checking);
 	RUN(changing);
+	RUN(grouping);
 	// She notes the commands she runs, for the `commands` test, too.
 	int notes = open(COMMANDS_RUN, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
 	CHECK(notes >= 0 && fchmod(notes, 0666) == 0);

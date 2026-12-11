@@ -48,7 +48,7 @@ interfaces and sockets from *radix-sysfs*(5) and *radix-proc*(5), and
 (*radix-network*(2)), as *netd*(8) does by DHCP or as *network*(5) says;
 *shutdown*(8), *reboot*(8), *poweroff*(8), *halt*(8) and *service*(8)
 ask Spark over its control socket (*spark*(8)); *authd*(8) keeps the
-accounts, which *user*(8) makes and lists and whose passwords
+accounts, which *user*(8) makes and lists, *group*(8) puts in groups, and whose passwords
 *passwd*(1) changes, starts the sessions of those who sign in with
 *login*(1), records them for *last*(1), *lastb*(1) and *lastlog*(8),
 and runs the commands an administrator runs with *elevate*(8), or
@@ -142,6 +142,8 @@ error that starts with the tool's name.
 :  memory in use and free
 |  *getfacl*(1), *setfacl*(1)
 :  show and change files' access lists
+|  *group*(8)
+:  make groups of people's accounts and set their members
 |  *halt*(8), *poweroff*(8), *reboot*(8)
 :  halt, power off or restart the machine
 |  *hardware*(8)

@@ -137,7 +137,7 @@ impl Input {
 }
 
 /// What authd's answer comes to: done, saying what it said, or failed.
-fn done(answer: Answer, say: impl FnOnce(&str)) -> Result<i32, Fail> {
+pub(crate) fn done(answer: Answer, say: impl FnOnce(&str)) -> Result<i32, Fail> {
     match answer {
         Answer::Done(text) => {
             say(&text);
