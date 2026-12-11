@@ -128,7 +128,14 @@ pub enum Request {
     /// Links the commands of the asker's add-ons anew: their own, or
     /// everyone's for an administrator (ADR 0388).
     AddOns,
+    /// The folder names of the apps `ids`, at most [`FOLDERS_MAX`], that
+    /// are installed for the asker or for everyone (ADR 0930): what an
+    /// app given other apps' data finds their folders by.
+    Folders { ids: Vec<String> },
 }
+
+/// The most apps one `folders` request names.
+pub const FOLDERS_MAX: usize = 64;
 
 /// Which bundle `run` asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,6 +154,16 @@ fn whose(everyone: bool) -> &'static str {
 fn checked_id(id: &str) -> Result<String, String> {
     manifest::bundle::check_full_id(id).map_err(|why| format!("{id:?}: {why}"))?;
     Ok(id.into())
+}
+
+/// The name of an app's folder: its full ID, from before names, or its
+/// folder name (ADR 0930).
+fn checked_folder(name: &str) -> Result<String, String> {
+    if manifest::bundle::check_full_id(name).is_ok() {
+        return Ok(name.into());
+    }
+    super::names::check_folder(name)?;
+    Ok(name.into())
 }
 
 /// An ID or a command's name, as `bundle default` takes them.
@@ -301,6 +318,13 @@ impl Request {
                 whose(*everyone)
             ),
             Request::AddOns => "add-ons\n".into(),
+            Request::Folders { ids } => {
+                let mut line = "folders".to_string();
+                for id in ids {
+                    line += &format!("\t{id}");
+                }
+                line + "\n"
+            }
         }
     }
 
@@ -430,6 +454,11 @@ impl Request {
                 permission: checked_permission(permission)?,
             }),
             ["watch", id] => Ok(Request::Watch { id: checked_id(id)? }),
+            ["folders", ids @ ..] if (1..=FOLDERS_MAX).contains(&ids.len()) => {
+                Ok(Request::Folders {
+                    ids: ids.iter().map(|id| checked_id(id)).collect::<Result<_, _>>()?,
+                })
+            }
             _ => Err("not a request bundled knows".into()),
         }
     }
@@ -440,6 +469,8 @@ impl Request {
 pub struct Listed {
     pub place: Place,
     pub id: String,
+    /// The name of its folder (ADR 0930).
+    pub folder: String,
     pub version: String,
     pub key: PublicKey,
     /// When it was installed, in seconds since 1970.
@@ -526,6 +557,14 @@ pub struct Found {
     pub key: PublicKey,
     /// The SHA-256 of its signed list, in hex.
     pub list: String,
+    /// The name of its folder in its place: its full ID, from before
+    /// names, or its folder name (ADR 0930).
+    pub folder: String,
+    /// The name its new folders take, its data's and its copies', its
+    /// add-ons' and its temporary folder's: its folder name where names
+    /// are in force, else its full ID. A folder its ID names is found
+    /// first.
+    pub name: String,
 }
 
 /// A command of a line's add-ons, as `run` finds it (ADR 0388): the
@@ -670,6 +709,8 @@ pub enum Answer {
     Lines(Lines),
     /// The add-on command to run.
     AddOn(AddOn),
+    /// The folder name of an app a `folders` request named (ADR 0930).
+    Folder { id: String, name: String },
     /// What the asker said of one of its permissions.
     Granted(Grant),
     /// A permission the person took away, on a `watch` connection.
@@ -711,9 +752,10 @@ impl Answer {
             Answer::Question => b"question\n".to_vec(),
             Answer::Document(text) => format!("document {}\n{text}", text.len()).into_bytes(),
             Answer::Listed(l) => format!(
-                "listed\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "listed\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 l.place,
                 l.id,
+                l.folder,
                 one_line(&l.version),
                 l.key.encoded(),
                 l.when,
@@ -743,10 +785,17 @@ impl Answer {
                 one_line(&l.name)
             )
             .into_bytes(),
-            Answer::Found(f) => {
-                format!("found\t{}\t{}\t{}\t{}\n", f.place, f.id, f.key.encoded(), f.list)
-                    .into_bytes()
-            }
+            Answer::Found(f) => format!(
+                "found\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                f.place,
+                f.id,
+                f.key.encoded(),
+                f.list,
+                f.folder,
+                f.name
+            )
+            .into_bytes(),
+            Answer::Folder { id, name } => format!("folder\t{id}\t{name}\n").into_bytes(),
             Answer::Lines(l) => format!(
                 "lines\t{}\t{}\t{}\t{}\t{}\n",
                 l.id,
@@ -918,13 +967,21 @@ impl Answer {
                 linux,
             })));
         }
-        if let ["found", at, id, key, list] = words.as_slice() {
+        if let ["found", at, id, key, list, folder, name] = words.as_slice() {
             return Ok(Some(Answer::Found(Found {
                 place: place(at)?,
                 id: checked_id(id).map_err(|why| bad(&why))?,
                 key: PublicKey::decode(key).map_err(|why| bad(&why))?,
                 list: checked_list(list).map_err(|_| bad("a found bundle's list"))?,
+                folder: checked_folder(folder).map_err(|why| bad(&why))?,
+                name: checked_folder(name).map_err(|why| bad(&why))?,
             })));
+        }
+        if let ["folder", id, name] = words.as_slice() {
+            return Ok(Some(Answer::Folder {
+                id: checked_id(id).map_err(|why| bad(&why))?,
+                name: checked_folder(name).map_err(|why| bad(&why))?,
+            }));
         }
         if let ["granted", permission, said, since, given, asked] = words.as_slice() {
             let permission = checked_permission(permission).map_err(|why| bad(&why))?;
@@ -1000,6 +1057,7 @@ impl Answer {
             "listed",
             place_word,
             id,
+            folder,
             version,
             key,
             when,
@@ -1050,6 +1108,7 @@ impl Answer {
             return Ok(Some(Answer::Listed(Listed {
                 place,
                 id: checked_id(id).map_err(|why| bad(&why))?,
+                folder: checked_folder(folder).map_err(|why| bad(&why))?,
                 version: one_line(version),
                 key: PublicKey::decode(key).map_err(|why| bad(&why))?,
                 when: when.parse().map_err(|_| bad("a listed bundle's time"))?,
@@ -1229,6 +1288,7 @@ mod tests {
             Request::Default { name: "org.nodejs.node".into(), line: None, everyone: true },
             Request::AddOns,
             Request::AutomaticForEveryone,
+            Request::Folders { ids: vec!["org.example.notes".into(), "org.nodejs.node@22".into()] },
         ] {
             let line = request.line();
             assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
@@ -1286,6 +1346,8 @@ mod tests {
             "tonight\ton\tsure\t1000",
             "tonight\ton\task\t1000\tNotes",
             "history",
+            "folders",
+            "folders\tnotes",
         ] {
             assert!(Request::read(bad).is_err(), "{bad:?}");
         }
@@ -1345,6 +1407,7 @@ mod tests {
         let listed = Listed {
             place: Place::User(1000),
             id: "org.example.notes".into(),
+            folder: "notes".into(),
             version: "0.1.0".into(),
             key: key(),
             when: 1_793_000_000,
@@ -1442,13 +1505,19 @@ mod tests {
                 id: "org.example.notes@2".into(),
                 key: key(),
                 list: "cd".repeat(32),
+                folder: "notes-2@2".into(),
+                name: "notes-2@2".into(),
             }),
+            // From before names, and where they are not in force.
             Answer::Found(Found {
                 place: Place::Everyone,
                 id: "org.example.notes".into(),
                 key: key(),
                 list: "ab".repeat(32),
+                folder: "org.example.notes".into(),
+                name: "org.example.notes".into(),
             }),
+            Answer::Folder { id: "org.nodejs.node@22".into(), name: "node@22".into() },
             Answer::Granted(Grant {
                 permission: "files.folder".into(),
                 said: Said::Allow,
@@ -1550,6 +1619,10 @@ mod tests {
             b"ok fine",
             b"sheet 99999999\n",
             b"found\teveryone\torg.example.notes\tRWnope\tab\n",
+            b"found\teveryone\torg.example.notes\tRWnope\tab\tnotes\tnotes\n",
+            b"folder\torg.example.notes\t.previous-notes\n",
+            b"folder\torg.example.notes\tnotes/x\n",
+            b"folder\tnotes\tnotes\n",
             b"granted\tfiles.folder\tmaybe\t1\t-\t-\n",
             b"granted\tfiles.folder\tallow\t1\tsecrets=read\t-\n",
             b"revoked\tfiles.everything\n",
@@ -1572,6 +1645,7 @@ mod tests {
         let row = Answer::Listed(Listed {
             place: Place::Everyone,
             id: "org.example.notes".into(),
+            folder: "notes".into(),
             version: "0.1.0".into(),
             key: key(),
             when: 1_793_000_000,

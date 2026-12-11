@@ -24,6 +24,8 @@ pub(crate) struct List {
 #[derive(Serialize)]
 struct Bundle {
     id: String,
+    /// The name of its folder (ADR 0930).
+    folder: String,
     name: String,
     version: String,
     for_everyone: bool,
@@ -120,6 +122,7 @@ impl List {
             .into_iter()
             .map(|row| Bundle {
                 id: row.id,
+                folder: row.folder,
                 name: row.name,
                 version: row.version,
                 for_everyone: row.place == Place::Everyone,
@@ -206,13 +209,15 @@ mod tests {
     fn row(place: Place, id: &str, version: &str, flags: Flags) -> Listed {
         let mut random = [9u8; 40];
         random[0] = 1;
+        let name = id.rsplit('.').next().unwrap();
         Listed {
             place,
             id: id.into(),
+            folder: name.into(),
             version: version.into(),
             key: SecretKey::generate(&random).unwrap().public(),
             when: 1_793_000_000,
-            name: id.rsplit('.').next().unwrap().into(),
+            name: name.into(),
             flags,
             catalog: None,
             held: false,
