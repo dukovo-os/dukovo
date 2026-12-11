@@ -185,8 +185,9 @@ has *authd*(8) change it as the person's own change, which takes the
 mark away. A password the policy refuses (*ACC-116*), or the same one
 again, is said and asked for again, up to three times; then the session
 ends with nothing run, and the mark stays. A session with no terminal,
-such as *ssh* without *-t*, SFTP or the web console, is refused before
-it starts (*ACC-115*); a person signs in with a terminal to change it.
+such as *ssh* without *-t* or SFTP, is refused before it starts
+(*ACC-115*); a person signs in with a terminal, or at the web console,
+to change it.
 
 # OPTIONS
 

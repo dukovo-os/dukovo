@@ -350,8 +350,7 @@ static void guest(void) {
 	SAYS(0, "", "alice is changed: asks for a new password at its next sign-in.\n", "", USER,
 			"set", "--change-password", "alice");
 	STATUS(0, "/bin/sh", "-c", SSH "alice@127.0.0.1 true 2>/dev/null; test $? -ne 0");
-	CHECK(log_says("with a terminal, at the machine or with ssh -t, which asks for a new one "
-		       "(ACC-115)",
+	CHECK(log_says("sign in with it at the machine, with ssh -t or in the web console (ACC-115)",
 			30));
 	SAYS(0, "", "alice is changed: does not ask for a new password.\n", "", USER, "set",
 			"--no-change-password", "alice");

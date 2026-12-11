@@ -55,6 +55,7 @@ const ANY_ID = 1;
 const SIGN_IN_ROUTES = [
   ["POST /api/1/sign-in", { name: NAME, password: PASSWORD }],
   ["POST /api/1/sign-in/code", { ticket: "00", code: "000000" }],
+  ["POST /api/1/sign-in/new-password", { ticket: "00", password: PASSWORD }],
   ["POST /api/1/sign-in/passkey/options", {}],
   ["POST /api/1/sign-in/passkey", { credential: {} }],
 ];

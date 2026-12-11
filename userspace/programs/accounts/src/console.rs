@@ -158,6 +158,10 @@ pub enum Console {
     /// `passkey` and `recovery`, joined by commas), or `ok needs-step
     /// TICKET` when the sign-in rules ask for one the account has not
     /// got; a wrong password is answered once the next try may be made.
+    /// An account whose password is to be changed at its next sign-in is
+    /// answered `ok new-password TICKET` in place of `done` or
+    /// `needs-step`, and after its second step `ok new-password` in place
+    /// of `ok done` (ADR 1115).
     Begin {
         /// The browser's address.
         from: String,
@@ -180,6 +184,15 @@ pub enum Console {
         ticket: Vec<u8>,
         /// The code typed.
         code: Vec<u8>,
+    },
+    /// The new password of sign-in `ticket`, whose account is to have
+    /// its password changed at its next sign-in (ADR 1115). The answer
+    /// is `ok done` or `ok needs-step`, what the sign-in needs next.
+    NewPassword {
+        /// The sign-in's ticket.
+        ticket: Vec<u8>,
+        /// The new password typed.
+        password: Vec<u8>,
     },
     /// A passkey challenge, for `purpose`, for relying party
     /// `relying_party`. The answer is `ok` and the challenge, then the
@@ -561,6 +574,9 @@ impl Console {
                 words(&[b"trusted", hex(ticket).as_bytes(), hex(token).as_bytes()])
             }
             Console::Code { ticket, code } => words(&[b"code", hex(ticket).as_bytes(), code]),
+            Console::NewPassword { ticket, password } => {
+                words(&[b"new-password", hex(ticket).as_bytes(), password])
+            }
             Console::Challenge { purpose, relying_party } => {
                 let (kind, value) = purpose.fields();
                 words(&[b"challenge", kind, &value, relying_party.as_bytes()])
@@ -723,6 +739,9 @@ impl Console {
             }
             [b"code", ticket, code] => {
                 Console::Code { ticket: from_hex(ticket)?, code: code.to_vec() }
+            }
+            [b"new-password", ticket, password] => {
+                Console::NewPassword { ticket: from_hex(ticket)?, password: password.to_vec() }
             }
             [b"challenge", kind, value, party] => Console::Challenge {
                 purpose: Purpose::decode(kind, value)?,
@@ -890,6 +909,7 @@ impl Console {
             Console::Begin { .. }
                 | Console::Trusted { .. }
                 | Console::Code { .. }
+                | Console::NewPassword { .. }
                 | Console::Challenge { .. }
                 | Console::Passkey { .. }
                 | Console::Start { .. }
@@ -924,6 +944,10 @@ impl Console {
             Console::Code { ticket, code } => {
                 wipe(ticket);
                 wipe(code);
+            }
+            Console::NewPassword { ticket, password } => {
+                wipe(ticket);
+                wipe(password);
             }
             Console::Challenge { purpose: Purpose::SignIn(ticket), .. }
             | Console::Passkey { purpose: Purpose::SignIn(ticket), .. }
@@ -974,6 +998,7 @@ impl Console {
             Console::Begin { .. } => "begin",
             Console::Trusted { .. } => "trusted",
             Console::Code { .. } => "code",
+            Console::NewPassword { .. } => "new-password",
             Console::Challenge { .. } => "challenge",
             Console::Passkey { .. } => "passkey",
             Console::Start { .. } => "start",
@@ -1093,6 +1118,7 @@ mod tests {
             },
             Console::Trusted { ticket: vec![9; 32], token: vec![0; 32] },
             Console::Code { ticket: vec![9; 32], code: b"123456".to_vec() },
+            Console::NewPassword { ticket: vec![9; 32], password: b"a\x01b".to_vec() },
             Console::Challenge {
                 purpose: Purpose::SignIn(vec![9; 32]),
                 relying_party: "duke-nas.local".into(),
@@ -1247,6 +1273,8 @@ mod tests {
             &[&b"begin"[..], b"a", b"b"][..],
             &[b"trusted", b"zz", b"00"],
             &[b"code", b"123", b"1"],
+            &[b"new-password", b"zz", b"secret"],
+            &[b"new-password", b"00"],
             &[b"challenge", b"alone", b"\xff", b"party"],
             &[b"challenge", b"other", b"", b"party"],
             &[b"passkey", b"alone", b"", b"00"],

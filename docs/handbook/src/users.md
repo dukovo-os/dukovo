@@ -400,10 +400,11 @@ sign-in asks for his password and a new one, twice. Changing it takes the
 mark away; `user set --no-change-password bob` takes it away without.
 `user add --change-password bob` marks a new account.
 
-This works where a terminal can ask: at the machine's screen, and with
-`ssh -t`. An SSH command run without a terminal, and the web console,
-refuse the account until the password is changed, and say why (ACC-115).
-The web console will ask for the new password itself in a later change.
+This works where the sign-in can ask: at the machine's screen, with
+`ssh -t`, and at the web console, which asks after the password and the
+second step. An SSH command run without a terminal, and a passkey alone
+at the web console, refuse the account until the password is changed,
+and say why (ACC-115).
 Resetting a password from the startup-trouble menu takes away the mark and
 the end date both, since whoever resets it is at the machine.
 

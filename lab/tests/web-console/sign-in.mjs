@@ -7,9 +7,12 @@
 // session, in dark and in light. The account, an administrator that
 // sign-in.toml made for this engine alone, adds an authenticator app and
 // is then asked for its codes: a wrong one, one used already, one that
-// trusts the browser for 30 days, and the recovery codes. Each engine has
-// an account of its own so that an engine that fails halfway does not
-// leave the next one an app whose secret it cannot know.
+// trusts the browser for 30 days, and the recovery codes. An account an
+// administrator asked to choose a new password chooses it after its
+// password, before its session starts (ADR 1115). Each engine has
+// accounts of its own so that an engine that fails halfway does not
+// leave the next one an app whose secret it cannot know, or a password
+// it changed.
 
 import {
   SECOND_STEP,
@@ -42,6 +45,10 @@ const PASSWORD = "lab-console-password";
 // so may not use the console.
 const PLAIN = "wc-signin-plain";
 
+// The password that the accounts sign-in.toml marks to choose a new one
+// choose.
+const NEW_PASSWORD = "lab-console-chosen-password";
+
 // The calls that lab/coverage.toml says this test covers, which the
 // browser must have made by the end. GET /api/1/health is read below with
 // the page's own request, as it is no call of the page's.
@@ -49,6 +56,7 @@ const ROUTES = [
   "GET /api/1/fingerprint",
   "POST /api/1/sign-in",
   "POST /api/1/sign-in/code",
+  "POST /api/1/sign-in/new-password",
   "GET /api/1/session",
   "POST /api/1/sign-out",
   "GET /api/1/account/second-step",
@@ -286,6 +294,61 @@ async function removeTheApp(t, page, name) {
 }
 
 /**
+ * An account an administrator marked to choose a new password is asked
+ * for it once its password is right: two that differ are caught by the
+ * page, the one it has is refused by the server, and a new one signs it
+ * in. The mark is gone then: the new password signs in with nothing asked.
+ */
+async function newPasswordAtSignIn(t, page, name) {
+  const answer = await signIn(page, name, PASSWORD);
+  const body = await answer.json();
+  ensure(
+    answer.status() === 200 && typeof body.new_password?.ticket === "string" && !body.done,
+    `the console did not ask ${name} for a new password: ${answer.status()} ${JSON.stringify(body)}`,
+  );
+  ensure(!(await cookieNamed(page, "__Host-dukovo")), "a session was started before the new password came");
+  await t.see(page.getByRole("heading", { name: "Choose a new password" }));
+  await look(t, page, "new-password-asked");
+  const fresh = page.getByLabel("New password", { exact: true });
+  const again = page.getByLabel("The same again", { exact: true });
+  const change = page.getByRole("button", { name: "Change password and sign in", exact: true });
+
+  // Two that differ: the page says so, and asks the server nothing.
+  await fresh.fill(NEW_PASSWORD);
+  await again.fill(`${NEW_PASSWORD}-not`);
+  await change.click();
+  await t.see(alertWith(page, "The two passwords are not the same"));
+
+  // The password the account has now is no new one.
+  await fresh.fill(PASSWORD);
+  await again.fill(PASSWORD);
+  const same = await mustRefuse(await press(page, change, "/api/1/sign-in/new-password"), 403, "ADM-110");
+  ensure(same.detail.includes("the password it has now"), `the same password was refused as: ${same.detail}`);
+  await t.see(alertWith(page, "ADM-110"));
+  await look(t, page, "new-password-refused");
+
+  await fresh.fill(NEW_PASSWORD);
+  await again.fill(NEW_PASSWORD);
+  const chosen = await press(page, change, "/api/1/sign-in/new-password");
+  ensure(
+    chosen.status() === 200 && (await chosen.json()).done === true,
+    `the new password was not taken: the console answered ${chosen.status()}`,
+  );
+  await t.see(signOutButton(page));
+  await signOut(t, page);
+
+  // The old password opens it no more, and the new one asks nothing.
+  await mustRefuse(await signIn(page, name, PASSWORD), 401, "ADM-101");
+  const next = await signIn(page, name, NEW_PASSWORD);
+  ensure(
+    next.status() === 200 && (await next.json()).done === true,
+    `${name} was asked again once its new password was chosen`,
+  );
+  await t.see(signOutButton(page));
+  await signOut(t, page);
+}
+
+/**
  * Ten sign-in requests a minute is all one address may make: the next is
  * told to wait, and the page says so in words. The requests are ones with
  * no password, which ask authd nothing and so cost no account anything.
@@ -328,6 +391,7 @@ export default async function check(t) {
   await recoveryCodesAtSignIn(t, page, name, codes);
   await newRecoveryCodes(t, page, name, codes);
   await removeTheApp(t, page, name);
+  await newPasswordAtSignIn(t, page, `wc-signin-new-${t.engine}`);
   await waitMessage(t, page, name);
 
   mustHaveCalled(seen, ROUTES);

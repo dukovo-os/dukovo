@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 // The sign-in page (SignIn boards 1, 2 and 4): the account's name and
-// password, a passkey alone, then the second step the account asks for. The
+// password, a passkey alone, then the second step the account asks for, and
+// a new password when an administrator asked the account to choose one. The
 // session's cookie is set by the server when the last of them is done; this
 // page only tells the router that it is.
 
@@ -145,7 +146,7 @@ export async function showSignIn(page, { notice, onSignedIn }) {
         try {
           const answer = await post('/api/1/sign-in', { name, password: password.value });
           if (answer.step) stepForm(name, answer.step);
-          else onSignedIn();
+          else signedInOrNewPassword(name, answer, false);
         } catch (error) {
           showError(problem, error, password);
         }
@@ -204,15 +205,16 @@ export async function showSignIn(page, { notice, onSignedIn }) {
         busy([submit, ...others], async () => {
           clearError(problem, code);
           try {
+            let answer;
             if (way === 'passkey') {
               status.textContent = 'Follow the browser\'s prompt to use your passkey.';
               const { publicKey } = await post('/api/1/sign-in/passkey/options', { ticket });
               const credential = await getAssertion(publicKey);
-              await post('/api/1/sign-in/passkey', { ticket, trust, credential });
+              answer = await post('/api/1/sign-in/passkey', { ticket, trust, credential });
             } else {
-              await post('/api/1/sign-in/code', { ticket, code: code.value.replace(/[\s-]/g, ''), trust });
+              answer = await post('/api/1/sign-in/code', { ticket, code: code.value.replace(/[\s-]/g, ''), trust });
             }
-            onSignedIn();
+            signedInOrNewPassword(name, answer, trust);
           } catch (error) {
             showError(problem, passkeyProblem(error), code);
           } finally {
@@ -234,6 +236,58 @@ export async function showSignIn(page, { notice, onSignedIn }) {
         h('h1', { id: 'h-step', class: 'dialog-title' }, 'This browser cannot finish signing in'),
         h('p', {}, `The second step of ${name} is a passkey. ${PASSKEYS_NEED_A_NAME}`),
         back)), back);
+  }
+
+  // The server's answer once the password, and the second step if there
+  // is one, are right: signed in, or a new password to choose first, which
+  // keeps the step's "Trust this browser" for when it is done.
+  function signedInOrNewPassword(name, answer, trust) {
+    if (answer.new_password) newPasswordForm(name, answer.new_password, trust);
+    else onSignedIn();
+  }
+
+  // An account an administrator asked to choose a new password chooses it
+  // here, after its second step and before its session starts (ADR 1115).
+  // The server's password policy decides; the two fields agree here first.
+  function newPasswordForm(name, { ticket }, trust) {
+    const fresh = h('input', {
+      id: 'new-password', class: 'input', type: 'password', required: true, autocomplete: 'new-password',
+    });
+    const again = h('input', {
+      id: 'new-password-again', class: 'input', type: 'password', required: true, autocomplete: 'new-password',
+    });
+    const problem = errorSlot('new-password-error');
+    const submit = h('button', { class: 'btn default block', type: 'submit' }, 'Change password and sign in');
+    const form = h('form', { class: 'dialog narrow', 'aria-labelledby': 'h-new-password' },
+      h('div', { class: 'dialog-body roomy' },
+        lockup(machine),
+        h('h1', { id: 'h-new-password', class: 'dialog-title' }, 'Choose a new password'),
+        h('p', { class: 'muted' }, `An administrator asked ${name} to choose a new password before signing in.`),
+        h('div', { class: 'field' },
+          h('label', { for: 'new-password' }, 'New password'), fresh,
+          h('span', { class: 'hint' }, 'It becomes the password at the server\'s console and over SSH too.')),
+        h('div', { class: 'field' }, h('label', { for: 'new-password-again' }, 'The same again'), again),
+        problem,
+        submit));
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      busy([submit], async () => {
+        clearError(problem, fresh);
+        clearError(problem, again);
+        if (fresh.value !== again.value) {
+          showError(problem, { title: 'The two passwords are not the same', detail: 'Type the new one twice.' }, again);
+          return;
+        }
+        try {
+          await post('/api/1/sign-in/new-password', { ticket, password: fresh.value, trust });
+          onSignedIn();
+        } catch (error) {
+          showError(problem, error, fresh);
+        }
+      });
+    });
+    show(form, fresh);
   }
 
   credentialsForm();

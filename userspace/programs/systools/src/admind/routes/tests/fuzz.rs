@@ -480,6 +480,12 @@ fn seeds(actions: &[&'static dyn Registered]) -> Vec<Seed> {
             Some(json!({ "ticket": "0a0b02", "code": "123456", "trust": true })),
         ),
         Seed::new(
+            "sign-in new password",
+            "POST",
+            "/api/1/sign-in/new-password",
+            Some(json!({ "ticket": "0a0b02", "password": "violet-otter-42", "trust": true })),
+        ),
+        Seed::new(
             "passkey options",
             "POST",
             "/api/1/sign-in/passkey/options",

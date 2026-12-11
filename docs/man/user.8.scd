@@ -261,9 +261,11 @@ without an end date is not given one: Rescue and recovery need one
 (*ACC-102*).
 
 *user set --change-password* marks the account: at its next sign-in with
-a terminal, *login*(1) asks for a new password before anything runs.
+a terminal, *login*(1) asks for a new password before anything runs, and
+the web console asks for it after the password and the second step.
 Sessions without a terminal, a command run with *ssh*(1) without *-t*,
-SFTP and the web console, are refused until it is changed (*ACC-115*).
+SFTP, and a passkey alone at the web console, are refused until it is
+changed (*ACC-115*).
 Its person changing their own password takes the mark away, and so does
 *user set --no-change-password*; an administrator setting the password
 with *passwd*(1) does not, which is how an administrator gives a person

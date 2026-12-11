@@ -322,12 +322,14 @@ pub(super) fn ended_words(name: &str, day: Day) -> String {
     )
 }
 
-/// Why `name` signs in only with a terminal now: its password is to be
-/// changed first, which a session without one cannot ask for (ACC-115).
+/// Why `name` signs in only where a new password can be asked for: its
+/// password is to be changed first, which a session without a terminal,
+/// or a passkey alone, cannot ask for (ACC-115). Short enough for the
+/// log's 200 bytes after sshd's words before it.
 pub(super) fn change_first_words(name: &str) -> String {
     format!(
-        "the password of {name} must be changed first: sign in with a terminal, at the machine \
-         or with ssh -t, which asks for a new one (ACC-115)"
+        "the password of {name} must be changed first: sign in with it at the machine, with ssh \
+         -t or in the web console (ACC-115)"
     )
 }
 

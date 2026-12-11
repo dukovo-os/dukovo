@@ -2470,14 +2470,8 @@ impl Authd {
         if let Some(why) = password_policy::refusal(name, new) {
             return (Answer::Refused(why), now);
         }
-        if let Err(why) = set_password(files, name, new, false) {
+        if let Err(why) = password_changed(files, user, new, own) {
             return (Answer::Refused(why), now);
-        }
-        let mut lifecycle = files.lifecycle.clone();
-        let mut facts = lifecycle.set_password_changed(user.uid, lifecycle::wall_now());
-        facts |= own && lifecycle.set_change_password(user.uid, false);
-        if facts && let Err(why) = lifecycle.write() {
-            eprintln!("authd: {why}");
         }
         let empty = if new.is_empty() { ", to an empty one" } else { "" };
         let unmarked = if own && marked { ", as its next sign-in asked" } else { "" };
@@ -3274,6 +3268,20 @@ fn retire(number: u32, name: &str, day: &str) -> Result<(), String> {
 
 /// Puts the hash of `password` in `name`'s line of the passwords file. A
 /// disabled account stays disabled, unless `enable`.
+/// Gives `user` the password `new` as a change of password: when it is
+/// its person's own (`own`), the mark to change it goes (ADR 1115), and
+/// the time of the change is recorded either way.
+fn password_changed(files: &Files, user: &User, new: &[u8], own: bool) -> Result<(), String> {
+    set_password(files, &user.name, new, false)?;
+    let mut lifecycle = files.lifecycle.clone();
+    let mut facts = lifecycle.set_password_changed(user.uid, lifecycle::wall_now());
+    facts |= own && lifecycle.set_change_password(user.uid, false);
+    if facts && let Err(why) = lifecycle.write() {
+        eprintln!("authd: {why}");
+    }
+    Ok(())
+}
+
 fn set_password(files: &Files, name: &str, password: &[u8], enable: bool) -> Result<(), String> {
     let hash = hash_of(password)?;
     let mut passwords = files.passwords.clone();

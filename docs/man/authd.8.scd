@@ -926,7 +926,9 @@ answered for the user the connection gives.
 	step* _ticket_ _kinds_, when a second step comes, _kinds_ being
 	*app*, *passkey* and *recovery*, joined by commas, or *ok needs-step*
 	_ticket_, when the sign-in rules (*admin.toml*(5)) ask for a step the
-	account has not got, so that its session may only add one. A ticket
+	account has not got, so that its session may only add one. An
+	account marked to change its password is answered *ok new-password*
+	_ticket_ in place of *done* or *needs-step*. A ticket
 	is 32 random bytes, in hexadecimal, that only the process it was given to
 	may use, once, for 5 minutes; authd keeps 128, and lets the oldest go
 	first.
@@ -936,7 +938,20 @@ answered for the user the connection gives.
 	this browser", which skips it, or a code. A code is the app's 6
 	digits, taken from the step before, now or after, each step once
 	(RFC 6238), or a recovery code, taken once; a wrong one waits as a
-	wrong password does and is recorded.
+	wrong password does and is recorded. The answer is *ok done*, or
+	*ok new-password* for an account marked to change its password; a
+	passkey's second step is answered the same.
+
+*new-password* _ticket_ _password_
+	The new password of a sign-in that answered *new-password*, after
+	its second step if it has one: never before, so that a password
+	alone sets no other. The password policy rules it (*ACC-116*), and
+	the one the account has is refused; a refusal leaves the sign-in
+	asking until its ticket is too old. It is set as the person's own
+	change, which takes the mark away, and the keyring is sealed under
+	it with the password the sign-in began with, which authd keeps
+	until then and no longer. The answer is *ok done* or *ok
+	needs-step*, what the sign-in needs next.
 
 *challenge* _purpose_ _value_ _relying-party_, *passkey* _purpose_ _value_ _answer_...
 	A passkey's second step, a passkey alone and a passkey that unlocks
@@ -1366,10 +1381,12 @@ the mark below, with the password it sets.
 An account may also be marked to change its password at its next
 sign-in: a session with a terminal starts *login --session*
 with *--change-password* (*login*(1)), which asks for a new one before
-anything else runs. A session without one, an SSH command run without a
-terminal, SFTP, forwarding, and the web console, is refused after the
-password is right, with *the password of* _name_ *must be changed
-first* and what to do (*ACC-115*). Jobs, shares, the screen lock and
+anything else runs. The web console asks for it after the password and
+the second step, before the session starts (*console new-password*). A
+session without a terminal, an SSH command run without one, SFTP and
+forwarding, and a passkey alone at the web console, is refused after the
+password or passkey is right, with *the password of* _name_ *must be
+changed first* and what to do (*ACC-115*). Jobs, shares, the screen lock and
 *elevate* in a running session do not ask. A *passwd* from the account
 itself takes the mark away; root's does not. authd also records when each
 password was set, for *lifecycle*.

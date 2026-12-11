@@ -5,12 +5,13 @@
 # sign-in page and its fingerprint note, a wrong password and an account
 # that may not use the console, then an administrator who adds an
 # authenticator app and is asked for its code: a wrong one, one used
-# already, one that trusts the browser, and the recovery codes. Each page
-# is checked in dark and light. admind is the console's service and
+# already, one that trusts the browser, and the recovery codes; and an
+# account marked to choose a new password, which it chooses after its
+# password (ADR 1115). Each page is checked in dark and light. admind is the console's service and
 # starts with the machine; the browser reaches its port 9090 through the
 # lab's forward. Each engine signs in as an account of its own, which
 # this test makes and removes, so no script needs the lab's password.
-about = "Browsers sign in to the web console with a password and the second step of an authenticator app, a recovery code and a trusted browser, in dark and light"
+about = "Browsers sign in to the web console with a password and the second step of an authenticator app, a recovery code and a trusted browser, and choose a new password when an administrator asked for one, in dark and light"
 time = "30m"
 host_needs = ["curl"]
 
@@ -18,6 +19,11 @@ host_needs = ["curl"]
 run = "sh -c 'for engine in chromium firefox webkit; do echo lab-console-password | user add --admin wc-signin-$engine || exit 1; done'"
 root = true
 expect = ["Made wc-signin-chromium", "Made wc-signin-firefox", "Made wc-signin-webkit"]
+# Accounts marked to choose a new password at their next sign-in.
+[[step]]
+run = "sh -c 'for engine in chromium firefox webkit; do echo lab-console-password | user add --admin --change-password wc-signin-new-$engine || exit 1; done'"
+root = true
+expect = ["Made wc-signin-new-chromium", "Made wc-signin-new-firefox", "Made wc-signin-new-webkit"]
 # An account that is no administrator and not in group console.
 [[step]]
 run = "sh -c 'echo lab-console-password | user add wc-signin-plain'"
@@ -33,6 +39,6 @@ expect = '{"ok":true}'
 browser = "sign-in.mjs"
 port = 9090
 [[step]]
-run = "sh -c 'for name in wc-signin-chromium wc-signin-firefox wc-signin-webkit wc-signin-plain; do user remove --delete-home --yes $name || exit 1; done'"
+run = "sh -c 'for name in wc-signin-chromium wc-signin-firefox wc-signin-webkit wc-signin-new-chromium wc-signin-new-firefox wc-signin-new-webkit wc-signin-plain; do user remove --delete-home --yes $name || exit 1; done'"
 root = true
 expect = ["wc-signin-chromium is removed", "wc-signin-plain is removed"]

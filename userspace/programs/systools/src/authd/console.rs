@@ -78,8 +78,8 @@ use serde_json::json;
 use super::blocking::Failed;
 use super::proofs::{self, Ceremony, CodeRefusal, Expected};
 use super::{
-    Authd, Files, Notices, Peer, Session, Wrong, person, record, replace, shown, signal_command,
-    wait_after,
+    Authd, Files, Notices, Peer, Session, Wrong, password_changed, password_policy, person, record,
+    replace, shown, signal_command, wait_after,
 };
 use crate::admin_settings::{SecondStep, Settings};
 use crate::{elevate, signin, util};
@@ -176,6 +176,46 @@ struct SignIn {
     process: u64,
     given: Instant,
     stage: Stage,
+    /// The password it began with, kept only while its account is to
+    /// choose a new one (ADR 1115): the keyring is resealed under the new
+    /// one with it, and the same one is refused.
+    kept: Option<Kept>,
+}
+
+impl SignIn {
+    /// Moves the sign-in on to `next`, [`Stage::Done`] or
+    /// [`Stage::NeedsStep`], by way of a new password when its account is
+    /// to choose one: the word of authd's answer for what comes now.
+    fn reach(&mut self, next: Stage) -> &'static str {
+        if self.kept.is_some() {
+            self.stage = Stage::NewPassword(Box::new(next));
+            return "new-password";
+        }
+        let word = if next == Stage::NeedsStep { "needs-step" } else { "done" };
+        self.stage = next;
+        word
+    }
+
+    /// Moves the sign-in on from its new password, which was set, to what
+    /// it held for after it, and forgets the password it began with.
+    fn chosen(&mut self) -> &'static str {
+        self.kept = None;
+        let stage = std::mem::replace(&mut self.stage, Stage::NeedsStep);
+        let next = match stage {
+            Stage::NewPassword(next) => *next,
+            other => other,
+        };
+        self.reach(next)
+    }
+}
+
+/// A password kept for a moment, wiped as it goes.
+struct Kept(Vec<u8>);
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        accounts::wipe(&mut self.0);
+    }
 }
 
 /// How far a sign-in is.
@@ -189,6 +229,9 @@ enum Stage {
     NeedsStep,
     /// Done, and how, for the audit log: `password and app code`.
     Done(String),
+    /// Done but for the new password the account is to choose (ADR 1115),
+    /// after its second step: then it is this, `Done` or `NeedsStep`.
+    NewPassword(Box<Stage>),
 }
 
 /// What a passkey challenge was given for.
@@ -867,9 +910,9 @@ fn may_sign_in(files: &Files, user: &User) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `user` may start a sign-in to the web console with its
-/// password as it is: not while it is to be changed, which a terminal
-/// asks for (ADR 1115).
+/// Whether `user` may sign in to the web console with a passkey alone:
+/// not while its password is to be changed, which a sign-in with the
+/// password asks for (ADR 1115).
 fn changed_first(files: &Files, user: &User) -> Result<(), String> {
     if files.lifecycle.must_change(user.uid) {
         return Err(super::lifecycle::change_first_words(&user.name));
@@ -1045,6 +1088,9 @@ impl Authd {
             }
             Console::Trusted { ticket, token } => self.console_trusted(ticket, token, peer, now),
             Console::Code { ticket, code } => self.console_code(files, ticket, code, peer, now),
+            Console::NewPassword { ticket, password } => {
+                self.console_new_password(files, ticket, password, peer, now)
+            }
             Console::Challenge { purpose, relying_party } => {
                 self.console_challenge(purpose, relying_party, peer, now)
             }
@@ -1197,7 +1243,7 @@ impl Authd {
             return no(request::WRONG_PASSWORD, now);
         };
         // Said only to someone who knows the password.
-        if let Err(why) = may_sign_in(files, &user).and_then(|()| changed_first(files, &user)) {
+        if let Err(why) = may_sign_in(files, &user) {
             audit!("refused {} the web console from {}: {why}", user.name, shown(from));
             return no(why, now);
         }
@@ -1207,21 +1253,27 @@ impl Authd {
         };
         let admin = accounts::is_admin(&user, &files.groups);
         let stage = stage_for(settings.sign_in.second_step, admin, &store);
-        let sign_in = SignIn {
+        // A new password, when the account is to choose one, comes after
+        // the second step: a password alone never sets another.
+        let marked = files.lifecycle.must_change(user.uid);
+        let mut sign_in = SignIn {
             name: user.name,
             from: from.into(),
             process: peer.process,
             given: now,
             stage: stage.clone(),
+            kept: marked.then(|| Kept(password.to_vec())),
+        };
+        let (word, kinds) = match stage {
+            Stage::Step(kinds) => ("step", Some(kinds)),
+            next => (sign_in.reach(next), None),
         };
         match self.console.add_sign_in(sign_in) {
             Ok(ticket) => {
-                let ticket = hex(&ticket);
-                let answer = match stage {
-                    Stage::Done(_) => format!("done {ticket}"),
-                    Stage::Step(kinds) => format!("step {ticket} {kinds}"),
-                    Stage::NeedsStep => format!("needs-step {ticket}"),
-                };
+                let mut answer = format!("{word} {}", hex(&ticket));
+                if let Some(kinds) = kinds {
+                    let _ = write!(answer, " {kinds}");
+                }
                 (Answer::Done(answer), now)
             }
             Err(why) => no(why, now),
@@ -1249,10 +1301,11 @@ impl Authd {
         if !store.trusts(token, unix_now()) {
             return no("this browser is no longer trusted: give a second step", now);
         }
-        if let Some(sign_in) = self.console.sign_in(ticket, peer, now) {
-            sign_in.stage = Stage::Done("password, on a browser trusted for 30 days".into());
+        let how = "password, on a browser trusted for 30 days";
+        match self.console.sign_in(ticket, peer, now) {
+            Some(sign_in) => (Answer::Done(sign_in.reach(Stage::Done(how.into())).into()), now),
+            None => no(NO_SIGN_IN, now),
         }
-        (Answer::Done("done".into()), now)
     }
 
     /// `console-code`: an app's code or a recovery code as the second
@@ -1288,10 +1341,13 @@ impl Authd {
                 if how != "app code" {
                     audit!("{name} signed in from {} with {how}", shown(&from));
                 }
-                if let Some(sign_in) = self.console.sign_in(ticket, peer, now) {
-                    sign_in.stage = Stage::Done(format!("password and {how}"));
+                match self.console.sign_in(ticket, peer, now) {
+                    Some(sign_in) => {
+                        let word = sign_in.reach(Stage::Done(format!("password and {how}")));
+                        (Answer::Done(word.into()), now)
+                    }
+                    None => no(NO_SIGN_IN, now),
                 }
-                (Answer::Done("done".into()), now)
             }
             Err(CodeRefusal::NotACode) => no(not_a_code, now),
             Err(refusal) => {
@@ -1308,6 +1364,59 @@ impl Authd {
                 };
                 (Answer::Refused(why.into()), next)
             }
+        }
+    }
+
+    /// `console-new-password`: the new password of a sign-in whose
+    /// account is to choose one (ADR 1115), after its second step. The
+    /// password policy rules it as it rules `passwd`, the one the account
+    /// has is refused, and the keyring is resealed under it with the
+    /// password the sign-in began with. A refusal leaves the sign-in
+    /// asking, until its ticket is too old.
+    fn console_new_password(
+        &mut self,
+        files: &Files,
+        ticket: &[u8],
+        new: &[u8],
+        peer: Peer,
+        now: Instant,
+    ) -> (Answer, Instant) {
+        let (name, from, same) = match self.console.sign_in(ticket, peer, now) {
+            Some(SignIn { stage: Stage::NewPassword(_), name, from, kept, .. }) => {
+                let same = kept.as_ref().is_some_and(|kept| kept.0 == new);
+                (name.clone(), from.clone(), same)
+            }
+            Some(_) => return no("that sign-in is not one that asks for a new password", now),
+            None => return no(NO_SIGN_IN, now),
+        };
+        let Some(user) = files.user(&name).cloned() else {
+            return no(format!("there is no account {}", shown(&name)), now);
+        };
+        if let Err(why) = may_sign_in(files, &user) {
+            return no(why, now);
+        }
+        if same {
+            return no("that is the password it has now: the new one is another", now);
+        }
+        if let Some(why) = password_policy::refusal(&name, new) {
+            return no(why, now);
+        }
+        if let Err(why) = password_changed(files, &user, new, true) {
+            return no(why, now);
+        }
+        audit!(
+            "the password of {name} was changed, as its next sign-in asked, at the web console \
+             from {}",
+            shown(&from)
+        );
+        let kept = self.console.sign_ins.get_mut(ticket).and_then(|sign_in| sign_in.kept.take());
+        if let Some(said) = self.reseal_keyring(&user, kept.as_ref().map(|k| k.0.as_slice()), new) {
+            eprintln!("authd: {said}");
+        }
+        drop(kept);
+        match self.console.sign_in(ticket, peer, now) {
+            Some(sign_in) => (Answer::Done(sign_in.chosen().into()), now),
+            None => no(NO_SIGN_IN, now),
         }
     }
 
@@ -1420,10 +1529,13 @@ impl Authd {
         if let Err(why) = store.write(&name) {
             return no(why, now);
         }
-        if let Some(sign_in) = self.console.sign_in(ticket, peer, now) {
-            sign_in.stage = Stage::Done(format!("password and passkey \"{}\"", shown(&passkey)));
+        match self.console.sign_in(ticket, peer, now) {
+            Some(sign_in) => {
+                let how = format!("password and passkey \"{}\"", shown(&passkey));
+                (Answer::Done(sign_in.reach(Stage::Done(how)).into()), now)
+            }
+            None => no(NO_SIGN_IN, now),
         }
-        (Answer::Done("done".into()), now)
     }
 
     /// A sign-in with a passkey alone: its user handle names the account,
@@ -1469,6 +1581,7 @@ impl Authd {
             process: peer.process,
             given: now,
             stage,
+            kept: None,
         };
         match self.console.add_sign_in(sign_in) {
             Ok(ticket) => (Answer::Done(format!("done {} {}", hex(&ticket), user.name)), now),
@@ -1503,6 +1616,9 @@ impl Authd {
         };
         let needs_step = match self.console.sign_in(ticket, peer, now).map(|s| &s.stage) {
             Some(Stage::Step(_)) => return no("the sign-in's second step has not come", now),
+            Some(Stage::NewPassword(_)) => {
+                return no("the sign-in's new password has not been chosen", now);
+            }
             Some(Stage::NeedsStep) => true,
             Some(Stage::Done(_)) => false,
             None => return no(NO_SIGN_IN, now),

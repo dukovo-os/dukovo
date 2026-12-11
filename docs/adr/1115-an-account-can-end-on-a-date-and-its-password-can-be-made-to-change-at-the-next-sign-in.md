@@ -27,8 +27,9 @@ Two things in authd decide how this can be built:
   (ADR 0220). The same place can tell them it ended.
 - A session that has a terminal is started by `login --session`, which
   runs before the shell. A session with no terminal, an SSH command
-  without `-t`, SFTP or the web console, has nothing that could ask a
-  question before it starts.
+  without `-t` or SFTP, has nothing that could ask a question before it
+  starts. The web console's sign-in is a series of steps in authd
+  (ADR 0514): a password, a second step, then the session.
 
 ## Decision
 
@@ -116,9 +117,14 @@ Two things in authd decide how this can be built:
 - The boot tests `accounts` and `signin` end an account, open it, change a
   marked password at a console, and check the refusals; the SSH test
   checks that `ssh bob true` is refused with ACC-115.
-- The web console shows an account's end date and mark, and asks for the
-  new password, in the next change. `docs/deferred.md` lists it, and a
-  password that expires after a time.
+- The web console asks a marked account for its new password after the
+  password and the second step, never before the second step: a password
+  alone must not set another. authd keeps the password the sign-in began
+  with until then, to reseal the keyring under the new one; a passkey
+  alone is refused with ACC-115, as Windows asks for the password, not a
+  PIN, when one must change. The console's pages show and set an
+  account's end date and mark. `docs/deferred.md` lists a password that
+  expires after a time.
 
 ## Alternatives considered
 
