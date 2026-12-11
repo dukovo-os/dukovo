@@ -127,7 +127,7 @@ what a hidden tile holds.
 # TIMES AND CHOICES
 
 mosaic keeps what it remembers in
-_~/app-data/org.dukovo.mosaic/scores.json_: for each of Small, Medium
+_~/app-data/mosaic/scores.json_: for each of Small, Medium
 and Large, in each kind of board, the five best times with their dates,
 and the games won and played, and the choices the menu last had, which
 are the choices it opens on. Custom boards keep no times.
@@ -155,7 +155,7 @@ fails is also said once, and the game goes on.
 
 *HOME*
 	The folder the times are kept in: the bundle's own folder,
-	_~/app-data/org.dukovo.mosaic_.
+	_~/app-data/mosaic_.
 
 # EXIT STATUS
 

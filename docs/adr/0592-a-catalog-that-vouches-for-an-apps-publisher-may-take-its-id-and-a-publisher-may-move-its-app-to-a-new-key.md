@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0592. A catalog that vouches for an app's publisher may take its ID, and a publisher may move its app to a new key
 
-- Status: Accepted
+- Status: Accepted; its folder paths are by short name since ADR 0930
 - Date: 2026-11-20
 
 ## Context

@@ -96,7 +96,7 @@ it:
 
 ```
 $ elevate service shop start
-started postgres (/applications/org.postgresql.postgresql/bin/postgres) as process 212
+started postgres (/applications/postgresql/bin/postgres) as process 212
 postgres is ready (listening on 5432) 2.1 s after its start
 started shop (/applications/commands/shop) as process 220
 shop is ready (listening on 8080) 0.4 s after its start
@@ -107,7 +107,7 @@ line the failed program wrote:
 
 ```
 $ elevate service shop start
-started postgres (/applications/org.postgresql.postgresql/bin/postgres) as process 212
+started postgres (/applications/postgresql/bin/postgres) as process 212
 postgres (process 212) exited with code 0x1
 service: shop waits for postgres, which could not start: it exited with code 0x1 ("FATAL: data directory has wrong ownership"); Spark tries postgres again in 0.1 s
 ```
@@ -172,7 +172,7 @@ nginx - nginx web server
     Needs: after netd, resolved
   Started: by boot
     Holds: its own view, acting for org.nginx.nginx
-           reads /applications/org.nginx.nginx, /shared/www
+           reads /applications/nginx, /shared/www
            changes /system/state/org.nginx.nginx
            listens on 80 (open), 443 (open); connects out
    Limits: memory up to 256M; CPU weight 100; at most 4096 threads; 65536 open files
@@ -183,7 +183,7 @@ nginx - nginx web server
 Processes: 3 (57 nginx, 58 nginx, 59 nginx), 12.3M of memory, 1.2 s of CPU
   Restart: on-failure, 0 restarts so far
 
-Nov 13 10:42:03 spark: started nginx (/applications/org.nginx.nginx/bin/nginx-service) as process 57
+Nov 13 10:42:03 spark: started nginx (/applications/nginx/bin/nginx-service) as process 57
 Nov 13 10:42:13 spark: nginx is ready (listening) 10.4 s after its start
 ```
 
@@ -624,7 +624,9 @@ nginx's settings are in its data folder,
 server on port 80 and, turned off, the same server over HTTPS, and it
 includes the files of `/system/settings/websites`, one for each website (see
 *Websites, a file each*); the other files are nginx's own, which
-`nginx.conf` includes. Edit them through
+`nginx.conf` includes. The pages of nginx's own (`root html;`) are
+relative to nginx's folder, which nginx takes from its program's path,
+`/applications/nginx`. Edit the settings through
 elevate, check them, have nginx read them again, and see what it said:
 
 ```
@@ -1074,7 +1076,7 @@ Valkey's settings are in
 `/shared/services/io.valkey.valkey/valkey/conf/valkey.conf`, which
 holds the settings that differ from Valkey's own, each with a comment;
 every setting, with Valkey's words on each, is in
-`/applications/io.valkey.valkey/doc/valkey.conf`. Valkey does not read
+`/applications/valkey/doc/valkey.conf`. Valkey does not read
 its settings again on a reload: edit them, then restart it, which saves
 its data as it stops:
 

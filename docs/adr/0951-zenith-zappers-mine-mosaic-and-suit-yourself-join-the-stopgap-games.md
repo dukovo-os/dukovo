@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0951. Zenith Zappers, Mine Mosaic and Suit Yourself join the stopgap games
 
-- Status: Accepted
+- Status: Accepted; its folder paths are by short name since ADR 0930
 - Date: 2026-12-02
 
 ## Context

@@ -134,13 +134,13 @@ card that is face up; a face-down card is only counted.
 
 # FILES
 
-_~/app-data/org.dukovo.suits/stats.json_
+_~/app-data/suits/stats.json_
 	The statistics for each game and choice (played, won, the streaks,
 	the best time and the fewest moves) and the choices the menu last
 	had. A save keeps the larger counts and the better bests of this
 	file and what it finds there.
 
-_~/app-data/org.dukovo.suits/game.json_
+_~/app-data/suits/game.json_
 	The game under way: its deal, the moves made, the moves that can be
 	redone and the time so far. It is written when the window closes,
 	loses the keyboard or goes to the menu, emptied when the game ends,
@@ -157,7 +157,7 @@ once on its standard error, and it starts afresh.
 	bundle that has the permission to show windows (*desktop*(1)).
 
 *HOME*
-	Where the bundle's own folder, _~/app-data/org.dukovo.suits_, is.
+	Where the bundle's own folder, _~/app-data/suits_, is.
 
 # EXIT STATUS
 

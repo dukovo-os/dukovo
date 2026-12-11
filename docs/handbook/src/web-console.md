@@ -1294,7 +1294,11 @@ $ ansible-galaxy collection install https://github.com/dukovo-os/ansible/release
 ```
 
 Put the task in a play's `tasks`. Ansible needs Python on the machine: see
-[Python](python.md). Every other action's task is the module
+[Python](python.md). The task that installs an app for everyone,
+`apps.install`, is the module `bundle` of the collection, with `id`,
+`for_everyone: true` and `state: present`: it installs nothing when the app is
+there, whatever its folder's name, and otherwise installs the newest version
+the catalogs list. Every other action's task is the module
 `ansible.builtin.command` with the command's words as `argv`. That module
 cannot tell a change from none, so such a change task reports "changed"
 each time it runs, and a read has `changed_when: false`. A read whose

@@ -197,12 +197,12 @@ connections with `poll`, where on Linux it uses epoll.
 The bundle brings a `php.ini`: PHP's `php.ini-production`, naming the
 system's root certificates for `openssl.cafile` and `curl.cainfo`
 (dukovo-certificates(7)). PHP finds it beside its program, in the
-bundle's `etc` folder, `/applications/net.php.php/etc/php.ini`. `php -i`
+bundle's `etc` folder, `/applications/php/etc/php.ini`. `php -i`
 says which it read:
 
 ```
 $ php -i | grep 'Loaded Configuration'
-Loaded Configuration File => /applications/net.php.php/etc/php.ini
+Loaded Configuration File => /applications/php/etc/php.ini
 ```
 
 The bundle's folder is sealed, so to change a setting for yourself, copy
@@ -210,7 +210,7 @@ the file, change the copy and tell PHP where it is with `PHPRC`, the
 folder it is in, or with `-c` for one run:
 
 ```
-$ mkdir ~/php && cp /applications/net.php.php/etc/php.ini ~/php/
+$ mkdir ~/php && cp /applications/php/etc/php.ini ~/php/
 $ export PHPRC=~/php
 ```
 
@@ -291,10 +291,10 @@ the tree has it, with `run-tests.php`. The bundle's folder is sealed and
 `run-tests.php` writes beside the tests it runs, so run it on a copy:
 
 ```
-$ cp -R /applications/net.php.php/tests /tmp/php-tests
+$ cp -R /applications/php/tests /tmp/php-tests
 $ chmod -R u+w /tmp/php-tests
 $ cd /tmp/php-tests
-$ TEST_PHP_EXECUTABLE=/applications/net.php.php/bin/php \
+$ TEST_PHP_EXECUTABLE=/applications/php/bin/php \
     php run-tests.php -j4 -q --offline Zend/tests ext/standard/tests/array
 ```
 

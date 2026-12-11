@@ -232,8 +232,9 @@ administrator's inside *elevate*(8).
 	address from _/system/live/admind/issue_, or *https://HOST:PORT* when
 	there is none, for you to fill in. *Ansible* is the YAML of one task,
 	for a playbook: a task of the module *dukovo.system.service* for the
-	services' start, stop, restart, enable and disable, which says whether
-	it changed anything, and of *ansible.builtin.command* for every other
+	services' start, stop, restart, enable and disable, and of
+	*dukovo.system.bundle* for *apps.install*, which say whether they
+	changed anything, and of *ansible.builtin.command* for every other
 	action. *Files* lists the files a change writes, or *none*.
 
 	```

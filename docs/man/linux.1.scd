@@ -100,7 +100,9 @@ The program's root holds, each at its path:
 - its data folder, _~/app-data/linux/NAME_, where _NAME_ is the program's
   file name, which it may change, made if it is not there, mode 0700. It
   is the program's *HOME*, with *XDG_CONFIG_HOME*, *XDG_DATA_HOME*,
-  *XDG_CACHE_HOME* and *XDG_STATE_HOME* beneath it.
+  *XDG_CACHE_HOME* and *XDG_STATE_HOME* beneath it. No app's data folder
+  is _~/app-data/linux_: *bundled*(8) never gives an app that name, so
+  _org.example.linux_ is _linux-2_.
 - the folder the program's file is in, read-only, at its real path, unless
   the folder it was started in holds it.
 - what you allow it (below).

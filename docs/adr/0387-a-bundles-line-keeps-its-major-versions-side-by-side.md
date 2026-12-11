@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0387. A bundle's line keeps its major versions side by side
 
-- Status: Accepted
+- Status: Accepted; its folder paths are by short name since ADR 0930
 - Date: 2026-11-03
 
 ## Context

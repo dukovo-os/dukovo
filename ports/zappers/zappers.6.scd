@@ -128,7 +128,7 @@ follows the desktop's scheme; high contrast draws with whole colors only.
 # SCORES AND CHOICES
 
 zappers keeps what it remembers in
-_~/app-data/org.dukovo.zappers/scores.json_: for each speed the best
+_~/app-data/zappers/scores.json_: for each speed the best
 score and the furthest stage reached, and the choices the menu last had.
 Each save reads the file again and keeps the higher of each, so two
 copies running at once lose nothing; a save writes a new file and renames
@@ -144,7 +144,7 @@ error and starts with no scores.
 
 *HOME*
 	The folder the scores are kept in: the bundle's own folder,
-	_~/app-data/org.dukovo.zappers_.
+	_~/app-data/zappers_.
 
 # EXIT STATUS
 

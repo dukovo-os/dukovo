@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0223. bundled installs bundles, seals them, and removes them
 
-- Status: Accepted; a removal leaves only its data and the records that outlive a bundle since [0591](0591-removing-a-bundle-leaves-only-its-data-and-its-services-accounts-come-back-to-it.md)
+- Status: Accepted; a removal leaves only its data and the records that outlive a bundle since [0591](0591-removing-a-bundle-leaves-only-its-data-and-its-services-accounts-come-back-to-it.md); its folder paths are by short name since ADR 0930
 - Date: 2026-10-31
 
 ## Context

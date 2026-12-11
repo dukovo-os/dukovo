@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0442. ls names each file's app and marks subvolumes
 
-- Status: Accepted
+- Status: Accepted; its folder paths are by short name since ADR 0930
 - Date: 2026-11-09
 
 ## Context
