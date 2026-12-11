@@ -257,19 +257,24 @@ impl Asks {
     }
 
     /// Lapses the waiting asks of `account` at `now`: it is no longer
-    /// managed.
-    pub(super) fn lapse(&mut self, account: u32, now: i64) {
+    /// managed. Whether one waited.
+    pub(super) fn lapse(&mut self, account: u32, now: i64) -> bool {
+        let mut lapsed = false;
         for ask in
             self.asks.iter_mut().filter(|a| a.account == account && a.state == State::Waiting)
         {
             ask.state = State::Lapsed;
             ask.answered = Some(now);
+            lapsed = true;
         }
+        lapsed
     }
 
-    /// Forgets every ask of `account`: it was removed.
-    pub(super) fn forget(&mut self, account: u32) {
+    /// Forgets every ask of `account`: it was removed. Whether it had one.
+    pub(super) fn forget(&mut self, account: u32) -> bool {
+        let before = self.asks.len();
         self.asks.retain(|ask| ask.account != account);
+        self.asks.len() != before
     }
 }
 
@@ -385,9 +390,12 @@ mod tests {
     fn an_account_no_longer_managed_has_no_ask_waiting() {
         let mut asks = Asks::default();
         let id = asks.file(1002, What::Time { minutes: 30 }, 0).unwrap();
-        asks.lapse(1002, 10);
+        assert!(asks.lapse(1002, 10));
         assert_eq!(asks.get(id).unwrap().state, State::Lapsed);
-        asks.forget(1002);
+        // Nothing more lapses, and the file need not be written.
+        assert!(!asks.lapse(1002, 20));
+        assert!(asks.forget(1002));
         assert!(asks.of(|_| true).is_empty());
+        assert!(!asks.forget(1002));
     }
 }

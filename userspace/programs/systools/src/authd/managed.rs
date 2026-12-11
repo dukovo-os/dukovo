@@ -392,12 +392,14 @@ impl Managed {
     }
 
     /// Takes away every line of `number`, and `number` from the managers
-    /// of the others: its account is gone.
-    pub(super) fn forget(&mut self, number: u32) {
+    /// of the others: its account is gone. Whether a line went.
+    pub(super) fn forget(&mut self, number: u32) -> bool {
+        let before = self.lines.len();
         self.lines.retain(|line| line.number() != Some(number));
         self.lines.retain(
             |line| !matches!(line, Line::Fact { fact: Fact::Manager(m), .. } if *m == number),
         );
+        self.lines.len() != before
     }
 }
 
@@ -569,9 +571,11 @@ mod tests {
     #[test]
     fn a_removed_account_leaves_no_line_and_manages_nothing() {
         let mut managed = Managed::parse(FILE);
-        managed.forget(1000);
+        assert!(managed.forget(1000));
         assert_eq!(managed.accounts(), [1003]);
         assert_eq!(managed.rules(1003).unwrap().managers, [1001]);
+        // An account that was never managed changes nothing.
+        assert!(!managed.forget(1999));
     }
 
     #[test]

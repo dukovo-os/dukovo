@@ -588,16 +588,17 @@ impl Authd {
             Ok(managed) => managed,
             Err(why) => return refused(why),
         };
-        let Some(rules) = managed.rules(user.uid) else {
+        let rules = managed.rules(user.uid);
+        if let Some(why) = not_told(name, user.uid, rules.as_ref(), change.is_some(), peer) {
+            return refused(why);
+        }
+        let manages = rules.as_ref().is_some_and(|rules| rules.managers.contains(&peer.user));
+        let Some(rules) = rules else {
             return refused(format!(
                 "{name} is not managed: user set {name} --managers NAME makes it managed (ACC-106)"
             ));
         };
-        let manages = rules.managers.contains(&peer.user);
         let Some(change) = change else {
-            if !(peer.is_root() || peer.user == user.uid || manages) {
-                return refused(format!("only {name}, its managers and root read its rules"));
-            }
             let frozen = self.times.people.get(&user.uid).is_some_and(|time| time.frozen);
             let shown = shown_rules(files, &user, &rules, frozen);
             return match serde_json::to_string(&shown) {
@@ -719,14 +720,12 @@ impl Authd {
     /// Forgets what authd keeps of the managed account `number`, which
     /// was removed, and of it as a manager.
     pub(super) fn forget_managed(&mut self, number: u32) {
-        let forgotten = Managed::read().and_then(|mut managed| {
-            managed.forget(number);
-            managed.write()
-        });
-        let asks = Asks::read().and_then(|mut asks| {
-            asks.forget(number);
-            asks.write()
-        });
+        // A file is written only when it changes, so that an account that
+        // was never managed leaves none behind.
+        let forgotten = Managed::read()
+            .and_then(|mut managed| if managed.forget(number) { managed.write() } else { Ok(()) });
+        let asks = Asks::read()
+            .and_then(|mut asks| if asks.forget(number) { asks.write() } else { Ok(()) });
         for result in [forgotten, asks] {
             if let Err(why) = result {
                 eprintln!("authd: {why}");
@@ -738,8 +737,7 @@ impl Authd {
     /// Lapses the waiting asks of `number`, which is no longer managed.
     pub(super) fn lapse_asks(&mut self, number: u32) {
         let lapsed = Asks::read().and_then(|mut asks| {
-            asks.lapse(number, wall_now());
-            asks.write()
+            if asks.lapse(number, wall_now()) { asks.write() } else { Ok(()) }
         });
         if let Err(why) = lapsed {
             eprintln!("authd: {why}");
@@ -866,6 +864,28 @@ impl Authd {
     }
 }
 
+/// Why `peer` is not told of the rules of `name`, account `number`, which
+/// has `rules` when it is managed: root, the account and its managers learn
+/// whether it is managed, and anyone else has one refusal for an account
+/// that is managed and for one that is not.
+fn not_told(
+    name: &str,
+    number: u32,
+    rules: Option<&Rules>,
+    changes: bool,
+    peer: Peer,
+) -> Option<String> {
+    let manages = rules.is_some_and(|rules| rules.managers.contains(&peer.user));
+    if peer.is_root() || peer.user == number || manages {
+        return None;
+    }
+    Some(if changes {
+        format!("only {name}'s managers, and root, change its rules")
+    } else {
+        format!("only {name}, its managers and root read its rules")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -892,6 +912,26 @@ mod tests {
         assert_eq!(more_until(&hours, 30, noon, &zone), 20 * 3600 + 30 * 60);
         let night = 22 * 3600;
         assert_eq!(more_until(&hours, 30, night, &zone), night + 30 * 60);
+    }
+
+    #[test]
+    fn only_root_the_account_and_its_managers_learn_whether_it_is_managed() {
+        let managed = rules(&[], None);
+        let peer = |user| Peer { process: 7, user };
+        for changes in [false, true] {
+            // Account 1001, managed by 1000, and account 1002, not managed.
+            for (number, rules) in [(1001, Some(&managed)), (1002, None)] {
+                assert_eq!(not_told("sam", number, rules, changes, peer(0)), None);
+                assert_eq!(not_told("sam", number, rules, changes, peer(number)), None);
+            }
+            assert_eq!(not_told("sam", 1001, Some(&managed), changes, peer(1000)), None);
+            // Someone else, even 1000 of an account it does not manage, is
+            // refused alike whether the account is managed or not.
+            let of_managed = not_told("sam", 1001, Some(&managed), changes, peer(1003));
+            assert!(of_managed.is_some());
+            assert_eq!(not_told("sam", 1002, None, changes, peer(1003)), of_managed);
+            assert_eq!(not_told("sam", 1002, None, changes, peer(1000)), of_managed);
+        }
     }
 
     #[test]
