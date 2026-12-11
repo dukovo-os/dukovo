@@ -6,12 +6,25 @@
 // test can press a button and see which call it made. Not a test itself, and
 // never installed.
 
+import assert from 'node:assert/strict';
 import { ApiError } from '../api.js';
+import { checkArgs, formFor } from '../lib/schema-model.js';
 import { setUnlockSeconds } from '../unlock.js';
 import {
   account, asksShown, lastlog, NOW, people, peopleAsAPerson, rules, rulesShown, sessionsAnswer, shown, time,
 } from './accounts-fixtures.mjs';
 import { usePage } from './fake-dom.mjs';
+import { inputSchemas } from './registry.mjs';
+
+/** The input schema of each action, from admind's registry. */
+const SCHEMAS = inputSchemas();
+
+/** Fails the test unless `args` are what admind takes for `action`: a page that sends what admind would refuse fails its test. */
+function heldToSchema(action, args) {
+  const form = formFor(SCHEMAS.get(action));
+  assert.ok(form.ok, `${action} has a schema the console reads: ${form.why}`);
+  assert.deepEqual(checkArgs(form, args ?? {}).map((one) => one.words), [], `${action} ${JSON.stringify(args)}`);
+}
 
 /** Lets what is waiting on a promise run, as a click does. */
 export const settle = async () => {
@@ -112,6 +125,7 @@ export async function openAccounts(context, {
         return typeof value === 'function' ? value(body) : (value ?? {});
       },
       run: async (action, args, options = {}) => {
+        if (action.startsWith('accounts.group')) heldToSchema(action, args);
         ran.push([action, args, options]);
         const value = world.answers?.[action];
         if (value instanceof Error) {

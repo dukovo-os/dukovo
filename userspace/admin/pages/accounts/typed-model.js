@@ -66,6 +66,21 @@ export function nameProblem(name, taken = []) {
   return taken.includes(name) ? `An account is already called ${name}.` : '';
 }
 
+/**
+ * Why `name` cannot be the name of a group, new or renamed, in words, or an
+ * empty text when it can: the rule of `accounts::check_name`, which `group`
+ * applies to a group's name too, and that `taken` (the names of the groups
+ * and of the accounts) has not got it. The names the system keeps are the
+ * command's to refuse, with its words.
+ */
+export function groupNameProblem(name, taken = []) {
+  if (name === '') return 'A name needs a letter at least.';
+  if (name.length > NAME_MAX) return `A name has at most ${NAME_MAX} characters.`;
+  if (!/^[a-z_][a-z0-9_.-]*$/.test(name)) return 'Use lowercase letters, digits, _, - and ., starting with a letter.';
+  if (name === HELP_NAME) return `${HELP_NAME} is kept for the helpers who sign in to help sessions: choose another name.`;
+  return taken.includes(name) ? `There is a group or an account called ${name} already: choose another name.` : '';
+}
+
 /** Why `text` cannot be a full name, or an empty text: no colon or line break, and 256 bytes at most (`accounts::check_full_name`). */
 export function fullNameProblem(text) {
   if (/[:\r\n]/.test(text)) return 'A full name cannot hold a colon or a line break.';

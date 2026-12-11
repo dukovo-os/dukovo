@@ -26,9 +26,12 @@
 # wrote with the modes sshd(8) needs and the page's Remove changed to one line,
 # the full name and the console right that `user show` gives, the first
 # sign-in that `lastlog` records, and the folder that the second account left.
-# The last steps remove every account. The script runs each engine one after
-# the other, so that an engine the lab PC lacks is skipped within it and the
-# steps after it still run.
+# The page makes a group of two of these accounts, sets other members, renames
+# it and removes it (ADR 1114), reading what `group list --json` says after
+# each; the step after the second browser step removes a group of the page that
+# a failed run left. The last steps remove every account. The script runs each
+# engine one after the other, so that an engine the lab PC lacks is skipped
+# within it and the steps after it still run.
 #
 # The console's actions (lab/actions.toml) that this test uses through its
 # page, by id: accounts.list, accounts.list-all, accounts.last, accounts.show,
@@ -36,9 +39,11 @@
 # accounts.enable, accounts.remove, accounts.key-add, accounts.key-remove,
 # accounts.token-revoke, accounts.steps-reset, accounts.end, accounts.add-managed,
 # accounts.manage, accounts.unmanage, accounts.rules, accounts.rules-set,
-# accounts.asks, accounts.answer, account.show, account.name, account.password,
-# account.key-add, account.key-remove.
-about = "The web console's Accounts page and Your account in each engine: the list against user list and lastlog, Add an account and its first sign-in, Can sign in to Dukovo Admin off, a new password, Disable and Enable, SSH keys and the only way in, Revoke, Remove second steps, the guards of the account in use, the sessions and terminals of an account ended by the person and by an administrator, a reader, and the phone"
+# accounts.asks, accounts.answer, accounts.groups, accounts.group-add,
+# accounts.group-members, accounts.group-rename, accounts.group-remove,
+# account.show, account.name, account.password, account.key-add,
+# account.key-remove.
+about = "The web console's Accounts page and Your account in each engine: the list against user list and lastlog, Add an account and its first sign-in, Can sign in to Dukovo Admin off, a new password, Disable and Enable, SSH keys and the only way in, Revoke, Remove second steps, the guards of the account in use, the sessions and terminals of an account ended by the person and by an administrator, a reader, the groups made, given members, renamed and removed, and the phone"
 time = "30m"
 host_needs = ["curl"]
 
@@ -56,6 +61,10 @@ expect = ["wc-acc-chromium", "wc-acc-r-firefox", "wc-acc-s-webkit"]
 run = "user show wc-acc-r-chromium --json"
 root = true
 expect = ["wc-acc-r-chromium", "keys"]
+# What the page reads of the groups is what `group list` prints, for anyone.
+[[step]]
+run = "group list --json"
+expect = ["\"groups\""]
 
 # The console answers within seconds of the boot; its last answer is shown so
 # that a console that refuses this address says so in the failure.
@@ -94,6 +103,13 @@ expect = ["/users/wc-acc-k-", "0"]
 [[step]]
 browser = "accounts-sessions.mjs"
 port = 9090
+
+# The groups the page made are gone, with the name it renamed one to, and a
+# run that failed between New group and Remove leaves none: this removes any.
+[[step]]
+run = '''sh -c 'for g in $(group list --json | grep -o "wc-grp-[a-z0-9-]*"); do group remove --yes $g || exit 1; done; echo "left $(group list --json | grep -c wc-grp- || true)"' '''
+root = true
+expect = ["left 0"]
 
 # The machine as it was: the accounts, and the home folder that the page kept.
 [[step]]
