@@ -220,9 +220,9 @@ managers, people whose accounts are not managed, and rules they set:
 - when: their sign-in hours, windows of the week in the machine's time
   zone, or any time.
 
-Root makes an account managed with *user add --managed* or *user set
---managers*, names its managers, and makes it Standard again with *user
-set --not-managed*. With *--managed* and no *--manager*, the administrator
+Root makes an account managed with *user add --managed*, or with
+*user set --managers*, and names its managers; *user set --not-managed*
+makes it Standard again. With *--managed* and no *--manager*, the administrator
 who runs it inside *elevate*(8) manages it. A managed account is never an
 administrator and never signs in to the web console, and an account that
 is the only manager of another is not removed (*ACC-106* to *ACC-108*).
@@ -230,22 +230,16 @@ Nothing asks for or keeps a person's age.
 
 A preset sets the rules by what a person needs:
 
-[[ *Preset*
-:< *Installs*
-:< *Signs in*
-:< *Hours*
-|  *strict*
-:  ask
-:  screen
-:  daily 07:00-20:00
-|  *balanced*
-:  ask
-:  screen
-:  any time
-|  *light*
-:  allowed
-:  screen, ssh
-:  any time
+*strict*
+	Installs: ask a manager. Signs in: at this machine. Hours: daily
+	07:00-20:00.
+
+*balanced*
+	Installs: ask a manager. Signs in: at this machine. Hours: any time.
+
+*light*
+	Installs: allowed. Signs in: at this machine and over SSH. Hours:
+	any time.
 
 *user rules* shows an account's rules, and how long its person may stay
 signed in now: root, the person and their managers read them. With a
