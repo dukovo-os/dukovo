@@ -433,8 +433,104 @@ pub fn bundle_target(data: &[u8], verified: bool) -> Result<(String, Value), Str
     if verified {
         custom["owner"] = "verified".into();
     }
+    let commands = commands_of(&manifest);
+    if !commands.is_empty() {
+        custom["commands"] = json!(commands);
+    }
     info["custom"] = custom;
     Ok((format!("bundles/{id}-{version}.{}", dkv::EXTENSION), info))
+}
+
+/// The names of the commands a bundle's `manifest` lists, sorted, each
+/// once.
+fn commands_of(manifest: &Value) -> Vec<String> {
+    let mut names: Vec<String> = manifest["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|command| command["name"].as_str().map(str::to_string))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Fills `custom.commands` of each target in `listed` that has none, from
+/// the manifest of its bundle in `store`, when the store has it. A store
+/// that lacks the file leaves the target as it is.
+fn fill_commands(listed: &mut BTreeMap<String, Value>, store: &Path) -> Result<(), String> {
+    for (path, target) in listed.iter_mut() {
+        if !target["custom"]["id"].is_string() || !target["custom"]["commands"].is_null() {
+            continue;
+        }
+        let file = store.join(path);
+        let data = match std::fs::read(&file) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        };
+        let listing: TargetFile = serde_json::from_value(target.clone())
+            .map_err(|e| format!("{path}: the targets list it wrongly ({e})"))?;
+        tuf::metadata::check_file(&data, Some(listing.length), Some(&listing.hashes)).map_err(
+            |e| format!("{}: not the bytes the targets list for {path} ({e})", file.display()),
+        )?;
+        // A target that is no bundle has no commands to list.
+        let Ok(manifest) = read_manifest(&data) else { continue };
+        let commands = commands_of(&manifest);
+        if !commands.is_empty() {
+            target["custom"]["commands"] = json!(commands);
+        }
+    }
+    Ok(())
+}
+
+/// How a word belongs to a bundle: its short name, or a command of it.
+/// The short name comes first, so that it is the one said when a bundle
+/// has the word both ways.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Belongs {
+    ShortName,
+    Command,
+}
+
+/// Checks that each word of the targets in `listed` names one bundle (ADR
+/// 0931). A target's words are its short name, the last label of its
+/// `custom.id` without `@LINE`, and its commands. Lines of one base ID
+/// share their words.
+///
+/// # Errors
+///
+/// If a word belongs to two base IDs: the error names the first such word
+/// and both bundles, in order.
+fn check_words(listed: &BTreeMap<String, Value>) -> Result<(), String> {
+    let mut words: BTreeMap<&str, BTreeMap<&str, Belongs>> = BTreeMap::new();
+    for target in listed.values() {
+        let Some(id) = target["custom"]["id"].as_str() else { continue };
+        let base = id.split('@').next().unwrap_or(id);
+        let short = base.rsplit('.').next().unwrap_or(base);
+        let commands = target["custom"]["commands"].as_array().into_iter().flatten();
+        let own = std::iter::once((short, Belongs::ShortName))
+            .chain(commands.filter_map(Value::as_str).map(|c| (c, Belongs::Command)));
+        for (word, kind) in own {
+            let held = words.entry(word).or_default().entry(base).or_insert(kind);
+            *held = (*held).min(kind);
+        }
+    }
+    for (word, owners) in &words {
+        let mut owners = owners.iter();
+        if let (Some(first), Some(second)) = (owners.next(), owners.next()) {
+            let say = |(base, how): (&&str, &Belongs)| match how {
+                Belongs::ShortName => format!("{base}'s short name"),
+                Belongs::Command => format!("a command of {base}"),
+            };
+            return Err(format!(
+                "`{word}` is {} and {}: a word of the catalog names one bundle",
+                say(first),
+                say(second)
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn read_manifest(data: &[u8]) -> Result<Value, String> {
@@ -787,6 +883,48 @@ impl Repo {
         Ok(changes)
     }
 
+    /// The targets as they would be listed with `changes`: those of `old`
+    /// less the paths taken out, with the paths added. Each one that lists
+    /// no commands is given those of its bundle in `store`, when there is
+    /// one that has it ([`fill_commands`]). Each word of the catalog names
+    /// one bundle ([`check_words`]).
+    fn next_listed(
+        old: Option<&Loaded<Targets>>,
+        changes: &Changes,
+        store: Option<&Path>,
+    ) -> Result<BTreeMap<String, Value>, String> {
+        let mut listed: BTreeMap<String, Value> = match old {
+            Some(old) => {
+                let file: Value = serde_json::from_slice(&old.bytes).map_err(|e| e.to_string())?;
+                serde_json::from_value(file["signed"]["targets"].clone())
+                    .map_err(|e| e.to_string())?
+            }
+            None => BTreeMap::new(),
+        };
+        for path in &changes.removed {
+            listed.remove(path);
+        }
+        listed.extend(changes.added.clone());
+        if let Some(store) = store {
+            fill_commands(&mut listed, store)?;
+        }
+        check_words(&listed)?;
+        Ok(listed)
+    }
+
+    /// Checks that signing `changes` would keep each word of the catalog,
+    /// a short name or a command, to one bundle, so that a clash shows
+    /// before the key is asked for. As [`Repo::sign_targets`] does, it
+    /// reads the commands of the targets that list none from `store`.
+    ///
+    /// # Errors
+    ///
+    /// If the targets cannot be read, the store's bytes are not those they
+    /// list, or one word belongs to two bundles.
+    pub fn check_words(&self, changes: &Changes, store: Option<&Path>) -> Result<(), String> {
+        Repo::next_listed(self.targets()?.as_ref(), changes, store).map(drop)
+    }
+
     /// Signs the next targets with `changes`, with one key: one touch of a
     /// YubiKey for the whole batch. The new bundles' bytes are put in
     /// `store`, to be published. The targets delegate the list of flaws
@@ -801,7 +939,9 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// If there is no root yet, nothing can sign for targets, the `python`
+    /// If there is no root yet, nothing can sign for targets, a word of the
+    /// catalog would name two bundles ([`Repo::check_words`]), a file of
+    /// the store is not the bytes the targets list, the `python`
     /// role would not follow from the new targets and is not signed again
     /// (which is found before the key is asked for), or a file cannot be
     /// written.
@@ -823,17 +963,7 @@ impl Repo {
             .ok_or("nothing here can sign for targets: plug in one of the catalog's YubiKeys")?;
         let old = self.targets()?;
         let version = old.as_ref().map_or(1, |t| t.signed.version + 1);
-        let mut listed: BTreeMap<String, Value> = match &old {
-            Some(old) => {
-                let file: Value = serde_json::from_slice(&old.bytes).map_err(|e| e.to_string())?;
-                serde_json::from_value(file["signed"]["targets"].clone())
-                    .map_err(|e| e.to_string())?
-            }
-            None => BTreeMap::new(),
-        };
-        for path in &changes.removed {
-            listed.remove(path);
-        }
+        let mut listed = Repo::next_listed(old.as_ref(), changes, Some(store))?;
         for file in bundles {
             let data = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
             let (path, info) = bundle_target(&data, false)?;
@@ -849,7 +979,6 @@ impl Repo {
                 write(&store.join(&path), &data)?;
             }
         }
-        listed.extend(changes.added.clone());
         for path in &changes.verified {
             if let Some(target) = listed.get_mut(path) {
                 target["custom"]["owner"] = "verified".into();
@@ -1764,7 +1893,21 @@ mod tests {
     /// A bundle of the line `line`, if it is not empty.
     fn bundle_in(dir: &Path, id: &str, line: &str, version: &str, content: &[u8]) -> PathBuf {
         let line = if line.is_empty() { String::new() } else { format!(r#", "line": "{line}""#) };
-        let manifest = format!(r#"{{"id": "{id}", "version": "{version}", "name": "Test"{line}}}"#);
+        pack(dir, id, version, &line, content)
+    }
+
+    /// A bundle whose manifest lists the commands `names`, each as a
+    /// command of that name.
+    fn bundle_commanding(dir: &Path, id: &str, names: &[&str], content: &[u8]) -> PathBuf {
+        let commands: Vec<Value> =
+            names.iter().map(|n| json!({"name": n, "path": "bin/tool"})).collect();
+        pack(dir, id, "1.0.0", &format!(r#", "commands": {}"#, json!(commands)), content)
+    }
+
+    /// A bundle whose manifest holds `extra` after its name.
+    fn pack(dir: &Path, id: &str, version: &str, extra: &str, content: &[u8]) -> PathBuf {
+        let manifest =
+            format!(r#"{{"id": "{id}", "version": "{version}", "name": "Test"{extra}}}"#);
         let path = dir.join(format!("{id}-{version}-{}.dkv", content.len()));
         let mut zip = dkv::zip::Writer::new(std::fs::File::create(&path).unwrap());
         let sbom = format!(
@@ -1792,6 +1935,144 @@ mod tests {
         let (_, owned) = bundle_target(&data, true).unwrap();
         assert_eq!(owned["custom"]["owner"], "verified");
         assert_eq!(owned["custom"]["id"], "org.dukovo.ripgrep");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bundles_commands_are_listed_by_name_sorted_and_once() {
+        let dir = scratch("commands");
+        let commands = |names: &[&str]| {
+            let file = bundle_commanding(&dir, "org.example.tools", names, b"x");
+            let (_, info) = bundle_target(&std::fs::read(file).unwrap(), false).unwrap();
+            info["custom"].get("commands").cloned()
+        };
+        assert_eq!(commands(&["zip", "ab", "zip", "ab"]), Some(json!(["ab", "zip"])));
+        assert_eq!(commands(&["one"]), Some(json!(["one"])));
+        assert_eq!(commands(&[]), None);
+        let plain = bundle(&dir, "org.example.plain", "1.0.0", b"x");
+        let (_, info) = bundle_target(&std::fs::read(plain).unwrap(), false).unwrap();
+        assert_eq!(info["custom"].get("commands"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Targets of `words`, each a full ID and its commands.
+    fn listing(words: &[(&str, &[&str])]) -> BTreeMap<String, Value> {
+        words
+            .iter()
+            .enumerate()
+            .map(|(n, (id, commands))| {
+                let custom = json!({"id": id, "version": "1.0.0", "commands": commands});
+                (format!("bundles/{n}.dkv"), json!({"length": 1, "hashes": {}, "custom": custom}))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_word_that_two_bundles_have_is_refused_by_name() {
+        let refused = |words: &[(&str, &[&str])]| check_words(&listing(words)).unwrap_err();
+        assert_eq!(
+            refused(&[("org.example.notes", &[]), ("com.example.jot", &["notes"])]),
+            "`notes` is a command of com.example.jot and org.example.notes's short name: a word \
+             of the catalog names one bundle"
+        );
+        assert_eq!(
+            refused(&[("org.b.tool", &["rg"]), ("org.a.tool2", &["rg"])]),
+            "`rg` is a command of org.a.tool2 and a command of org.b.tool: a word of the \
+             catalog names one bundle"
+        );
+        assert_eq!(
+            refused(&[("org.b.notes", &[]), ("org.a.notes", &[])]),
+            "`notes` is org.a.notes's short name and org.b.notes's short name: a word of the \
+             catalog names one bundle"
+        );
+        // The same targets give the same error, in whatever order.
+        let first = refused(&[("org.b.x", &["w"]), ("org.a.y", &["w"]), ("org.c.z", &["w"])]);
+        let second = refused(&[("org.c.z", &["w"]), ("org.a.y", &["w"]), ("org.b.x", &["w"])]);
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn lines_of_one_id_share_their_words() {
+        assert!(
+            check_words(&listing(&[
+                ("org.nodejs.node@20", &["node", "npm"]),
+                ("org.nodejs.node@22", &["node", "npm"]),
+                ("org.nodejs.node@22", &["node", "npx"]),
+                ("org.example.other", &["other-tool"]),
+            ]))
+            .is_ok()
+        );
+        // A bundle whose command is its own short name is one bundle's.
+        assert!(check_words(&listing(&[("org.example.rg", &["rg"])])).is_ok());
+    }
+
+    #[test]
+    fn signing_refuses_a_clash_before_anything_is_written() {
+        let dir = scratch("clash");
+        let notes = bundle(&dir, "org.example.notes", "1.0.0", b"a");
+        let (repo, store, both, _) = catalog_of(&dir, &[notes]);
+        let jot = bundle_commanding(&dir, "com.example.jot", &["notes"], b"b");
+        let changes = repo.changes(std::slice::from_ref(&jot), &[], &[], Some(&store)).unwrap();
+        let said = "`notes` is a command of com.example.jot and org.example.notes's short name";
+        let shown = repo.check_words(&changes, Some(&store)).unwrap_err();
+        assert!(shown.starts_with(said), "{shown}");
+        let err = repo
+            .sign_targets(&changes, std::slice::from_ref(&jot), &store, &both, 182)
+            .unwrap_err();
+        assert!(err.starts_with(said), "{err}");
+        assert_eq!(repo.targets().unwrap().unwrap().signed.version, 1);
+        assert!(!store.join("bundles/com.example.jot-1.0.0.dkv").exists());
+        // Another command goes through.
+        let fine = bundle_commanding(&dir, "com.example.jot", &["jot"], b"c");
+        let changes = repo.changes(std::slice::from_ref(&fine), &[], &[], Some(&store)).unwrap();
+        repo.sign_targets(&changes, &[fine], &store, &both, 182).unwrap();
+        assert_eq!(repo.targets().unwrap().unwrap().signed.version, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_are_filled_in_from_the_store_for_targets_that_list_none() {
+        let dir = scratch("fill");
+        let file = bundle_commanding(&dir, "org.example.tools", &["two", "one"], b"x");
+        let data = std::fs::read(&file).unwrap();
+        let (path, info) = bundle_target(&data, false).unwrap();
+        let store = dir.join("store");
+        let mut bare = info.clone();
+        bare["custom"].as_object_mut().unwrap().remove("commands");
+        let listed = || BTreeMap::from([(path.clone(), bare.clone())]);
+        // A store without the file leaves the target as it is.
+        let mut said = listed();
+        fill_commands(&mut said, &store).unwrap();
+        assert_eq!(said, listed());
+        write(&store.join(&path), &data).unwrap();
+        fill_commands(&mut said, &store).unwrap();
+        assert_eq!(said[&path], info);
+        // A target that lists commands is not read again.
+        let mut listing = BTreeMap::from([(path.clone(), info.clone())]);
+        write(&store.join(&path), b"other bytes").unwrap();
+        fill_commands(&mut listing, &store).unwrap();
+        assert_eq!(listing[&path], info);
+        // Other bytes than those listed are refused.
+        let mut other = listed();
+        let err = fill_commands(&mut other, &store).unwrap_err();
+        assert!(err.contains("not the bytes the targets list"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_clash_with_a_commands_of_a_stored_bundle_is_found_from_the_store() {
+        let dir = scratch("clash-store");
+        let tools = bundle_commanding(&dir, "org.example.tools", &["jot"], b"x");
+        let data = std::fs::read(&tools).unwrap();
+        let (path, mut info) = bundle_target(&data, false).unwrap();
+        info["custom"].as_object_mut().unwrap().remove("commands");
+        let store = dir.join("store");
+        write(&store.join(&path), &data).unwrap();
+        let mut listed = BTreeMap::from([(path, info)]);
+        listed.extend(listing(&[("com.example.jot", &[])]));
+        assert!(check_words(&listed).is_ok());
+        fill_commands(&mut listed, &store).unwrap();
+        assert!(check_words(&listed).unwrap_err().contains("`jot`"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

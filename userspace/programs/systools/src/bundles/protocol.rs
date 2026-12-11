@@ -38,7 +38,13 @@ pub fn why_ok(text: &str) -> bool {
     (1..=WHY_MAX).contains(&text.chars().count()) && !text.chars().any(char::is_control)
 }
 
-/// What bundle asks bundled.
+/// What bundle asks bundled. The `id` of a request that a person makes
+/// of a bundle (`info`, `remove`, `run`, `grant`, `revoke`, `update`,
+/// `rollback`, `forget`, `hold`, `tonight`, `history`, and `get` and
+/// `sheet` of a catalog's) is a word that names it: its full ID, its
+/// folder's name or a command (ADR 0931), which bundled turns into its
+/// full ID. Those that programs make (`ask`, `watch`, `folders`) take
+/// full IDs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// Installs the archive sent with the request, for everyone or for the
@@ -140,7 +146,8 @@ pub const FOLDERS_MAX: usize = 64;
 /// Which bundle `run` asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Find {
-    /// The bundle of this ID.
+    /// The bundle of this ID, or of this folder's name, or of this
+    /// command (ADR 0931).
     Id(String),
     /// The bundle that adds this command.
     Command(String),
@@ -154,6 +161,29 @@ fn whose(everyone: bool) -> &'static str {
 fn checked_id(id: &str) -> Result<String, String> {
     manifest::bundle::check_full_id(id).map_err(|why| format!("{id:?}: {why}"))?;
     Ok(id.into())
+}
+
+/// Checks a word that names a bundle (ADR 0931): a full ID, an app's
+/// folder name (`notes-2`, `node@24`), or a command's name. Which bundle
+/// it names is bundled's to find.
+///
+/// # Errors
+///
+/// When `word` is none of these.
+pub fn check_bundle_word(word: &str) -> Result<(), String> {
+    if manifest::bundle::check_full_id(word).is_ok()
+        || super::names::check_folder(word).is_ok()
+        || manifest::bundle::check_command_name(word).is_ok()
+    {
+        return Ok(());
+    }
+    Err(format!("{word:?} is neither a bundle's ID nor its folder's name nor a command"))
+}
+
+/// A word that names a bundle ([`check_bundle_word`]).
+fn checked_bundle(word: &str) -> Result<String, String> {
+    check_bundle_word(word)?;
+    Ok(word.into())
 }
 
 /// The name of an app's folder: its full ID, from before names, or its
@@ -351,7 +381,7 @@ impl Request {
                 Ok(Request::Install { everyone: everyone(place)?, yes: yes(answer)? })
             }
             ["get", id, catalog, place, answer, rest @ ..] if rest.len() <= 1 => Ok(Request::Get {
-                id: checked_id(id)?,
+                id: checked_bundle(id)?,
                 catalog: if *catalog == "-" { None } else { Some(checked_catalog(catalog)?) },
                 everyone: everyone(place)?,
                 yes: yes(answer)?,
@@ -366,7 +396,7 @@ impl Request {
                 json: true,
             }),
             ["sheet", id, from] => Ok(Request::Sheet {
-                id: checked_id(id)?,
+                id: checked_bundle(id)?,
                 from: if *from == "-" { None } else { Some(checked_catalog(from)?) },
             }),
             ["catalogs"] => Ok(Request::Catalogs),
@@ -383,7 +413,7 @@ impl Request {
             }),
             ["catalog-remove", name] => Ok(Request::CatalogRemove { name: checked_catalog(name)? }),
             ["update", place, mode, answer, ids @ ..] => Ok(Request::Update {
-                ids: ids.iter().map(|id| checked_id(id)).collect::<Result<_, _>>()?,
+                ids: ids.iter().map(|id| checked_bundle(id)).collect::<Result<_, _>>()?,
                 everyone: everyone(place)?,
                 check: match *mode {
                     "check" => true,
@@ -393,13 +423,13 @@ impl Request {
                 yes: yes(answer)?,
             }),
             ["rollback", id, place] => {
-                Ok(Request::Rollback { id: checked_id(id)?, everyone: everyone(place)? })
+                Ok(Request::Rollback { id: checked_bundle(id)?, everyone: everyone(place)? })
             }
             ["forget", id, place] => {
-                Ok(Request::Forget { id: checked_id(id)?, everyone: everyone(place)? })
+                Ok(Request::Forget { id: checked_bundle(id)?, everyone: everyone(place)? })
             }
             ["hold", id, place, state, by, rest @ ..] => Ok(Request::Hold {
-                id: checked_id(id)?,
+                id: checked_bundle(id)?,
                 everyone: everyone(place)?,
                 on: on(state)?,
                 by: by.parse().map_err(|_| "who asked is not a user ID".to_string())?,
@@ -410,7 +440,7 @@ impl Request {
                 },
             }),
             ["tonight", state, answer, by, ids @ ..] => Ok(Request::Tonight {
-                ids: ids.iter().map(|id| checked_id(id)).collect::<Result<_, _>>()?,
+                ids: ids.iter().map(|id| checked_bundle(id)).collect::<Result<_, _>>()?,
                 on: on(state)?,
                 yes: yes(answer)?,
                 by: by.parse().map_err(|_| "who asked is not a user ID".to_string())?,
@@ -419,22 +449,22 @@ impl Request {
                 Ok(Request::Automatic { everyone: everyone(place)?, on: on(state)? })
             }
             ["automatic"] => Ok(Request::AutomaticForEveryone),
-            ["history", id] => {
-                Ok(Request::History { id: if *id == "-" { None } else { Some(checked_id(id)?) } })
-            }
+            ["history", id] => Ok(Request::History {
+                id: if *id == "-" { None } else { Some(checked_bundle(id)?) },
+            }),
             ["list"] => Ok(Request::List),
-            ["info", id] => Ok(Request::Info { id: checked_id(id)?, json: false }),
-            ["info", id, "json"] => Ok(Request::Info { id: checked_id(id)?, json: true }),
+            ["info", id] => Ok(Request::Info { id: checked_bundle(id)?, json: false }),
+            ["info", id, "json"] => Ok(Request::Info { id: checked_bundle(id)?, json: true }),
             ["remove", id, place, data] => {
                 let purge = match *data {
                     "purge" => true,
                     "keep-data" => false,
                     _ => return Err(format!("{data:?} is neither purge nor keep-data")),
                 };
-                Ok(Request::Remove { id: checked_id(id)?, everyone: everyone(place)?, purge })
+                Ok(Request::Remove { id: checked_bundle(id)?, everyone: everyone(place)?, purge })
             }
             ["developer-key", key] => Ok(Request::DeveloperKey { key: PublicKey::decode(key)? }),
-            ["run", "id", id] => Ok(Request::Run { find: Find::Id(checked_id(id)?) }),
+            ["run", "id", id] => Ok(Request::Run { find: Find::Id(checked_bundle(id)?) }),
             ["run", "command", name] => {
                 manifest::bundle::check_command_name(name)?;
                 Ok(Request::Run { find: Find::Command((*name).into()) })
@@ -447,10 +477,10 @@ impl Request {
             ["grant", id, permission, words] => {
                 let permission = checked_permission(permission)?;
                 let words = read_words(&permission, words)?;
-                Ok(Request::Grant { id: checked_id(id)?, permission, words })
+                Ok(Request::Grant { id: checked_bundle(id)?, permission, words })
             }
             ["revoke", id, permission] => Ok(Request::Revoke {
-                id: checked_id(id)?,
+                id: checked_bundle(id)?,
                 permission: checked_permission(permission)?,
             }),
             ["watch", id] => Ok(Request::Watch { id: checked_id(id)? }),
@@ -1172,6 +1202,18 @@ mod tests {
             Request::List,
             Request::Info { id: "org.example.notes".into(), json: false },
             Request::Info { id: "org.example.notes".into(), json: true },
+            // A folder's name, or a command, names a bundle (ADR 0931).
+            Request::Info { id: "notes-2".into(), json: false },
+            Request::Remove { id: "node@24".into(), everyone: false, purge: false },
+            Request::Run { find: Find::Id("rg".into()) },
+            Request::Get {
+                id: "Notes".into(),
+                catalog: None,
+                everyone: false,
+                yes: true,
+                sha256: None,
+            },
+            Request::Sheet { id: "rg".into(), from: None },
             Request::Remove { id: "org.example.notes".into(), everyone: false, purge: true },
             Request::Remove { id: "org.example.notes".into(), everyone: true, purge: false },
             Request::DeveloperKey { key: key() },
@@ -1299,12 +1341,12 @@ mod tests {
             "install\tme",
             "install\tall\tyes",
             "install\tme\tsure",
-            "info\tNotes",
+            "info\tno/tes",
             "info\torg.example.notes\textra",
             "remove\torg.example.notes\tme\tall",
             "developer-key\tRWnope",
             "uninstall\torg.example.notes",
-            "run\tid\tNotes",
+            "run\tid\t-notes",
             "run\tcommand\t-rf",
             "run\tcommand\ta/b",
             "run\tprogram\tnotes",
@@ -1315,7 +1357,7 @@ mod tests {
             "grant\torg.example.notes\tfiles.folder",
             "revoke\torg.example.notes",
             "watch\tNotes",
-            "get\tRipgrep\t-\tme\task",
+            "get\tRip/grep\t-\tme\task",
             "get\tio.github.burntsushi.ripgrep\tDukovo\tme\task",
             "get\torg.nginx.nginx\t-\teveryone\tyes\tabcd",
             "get\torg.nginx.nginx\t-\teveryone\tyes\t",
@@ -1325,14 +1367,14 @@ mod tests {
             "search-json\trip\t",
             "sheet",
             "sheet\torg.nginx.nginx",
-            "sheet\tNginx\t-",
+            "sheet\tng inx\t-",
             "sheet\torg.nginx.nginx\tDukovo",
             "sheet\torg.nginx.nginx\t-\textra",
             "catalog-add\tfeed\tftp://example.org/",
             "catalog-remove\t../x",
             "update\tme\tcheck",
             "update\tme\tmaybe\task",
-            "update\tme\tapply\task\tNotes",
+            "update\tme\tapply\task\t.notes",
             "rollback\torg.example.notes",
             "hold\torg.example.notes\tme\tsometimes\t1000",
             "hold\torg.example.notes\tme\ton",
@@ -1344,7 +1386,7 @@ mod tests {
             "tonight\ton\tyes\tme",
             "tonight\tmaybe\tyes\t1000",
             "tonight\ton\tsure\t1000",
-            "tonight\ton\task\t1000\tNotes",
+            "tonight\ton\task\t1000\tno tes",
             "history",
             "folders",
             "folders\tnotes",

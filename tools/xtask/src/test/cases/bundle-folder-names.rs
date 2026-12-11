@@ -12,14 +12,15 @@
 //! once more, and its program reads the file it kept. org.example.linux
 //! gets linux-2, as linux is the folder of a person's Linux files. The
 //! command `bundle info` names the folders, and `ls --app` the app each
-//! data folder is of. The power button ends it.
+//! data folder is of. `bundle info`, `remove` and `run` take a folder's
+//! name for the bundle's ID (ADR 0931). The power button ends it.
 
 use super::super::*;
 
 /// The test.
 pub const CASE: Case = Case {
     name: "bundle-folder-names",
-    about: "an app's folders are named by the last part of its ID (ADR 0930): org.example.notes gets applications/notes and app-data/notes, com.example.notes notes-2, net.example.notes notes-3 while the first is removed with its data kept, which keeps its name; installed again it is notes and reads its kept file; org.example.linux gets linux-2; bundle info and ls --app name the folders",
+    about: "an app's folders are named by the last part of its ID (ADR 0930): org.example.notes gets applications/notes and app-data/notes, com.example.notes notes-2, net.example.notes notes-3 while the first is removed with its data kept, which keeps its name; installed again it is notes and reads its kept file; org.example.linux gets linux-2; bundle info and ls --app name the folders, and bundle info, remove and run take a folder's name (ADR 0931)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -74,7 +75,7 @@ fn bundle_folder_names(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; jottings; bundle info com.example.notes | grep -e '  In ' -e '  Its data'",
+        "clear; jottings; bundle info notes-2 | grep -e '  In ' -e '  Its data'",
     )?;
     vm.expect_screen(&[
         "home /users/alice/app-data/notes-2",
@@ -83,11 +84,11 @@ fn bundle_folder_names(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "  Its data: /users/alice/app-data/notes-2",
     ])?;
     // Removed, the first keeps its name, and its data stays.
-    answer_prompt(vm, "$", "clear; bundle remove --keep-data org.example.notes | head -1")?;
+    answer_prompt(vm, "$", "clear; bundle remove --keep-data notes | head -1")?;
     vm.expect_screen(&["removed org.example.notes 0.1.0"])?;
     answer_prompt(vm, "$", &install("net.example.notes", "Memos", "memos"))?;
     vm.expect_screen(&["installed net.example.notes 0.1.0, for you"])?;
-    answer_prompt(vm, "$", "clear; memos")?;
+    answer_prompt(vm, "$", "clear; bundle run notes-3")?;
     vm.expect_screen(&["home /users/alice/app-data/notes-3", "nothing kept"])?;
     // Installed again, it has its name and its data back.
     answer_prompt(vm, "$", &install("org.example.notes", "Notes", "notes"))?;

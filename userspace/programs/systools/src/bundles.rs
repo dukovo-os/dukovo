@@ -892,11 +892,11 @@ fn agree(question: &str, yes: &[char]) -> Result<bool, Fail> {
     Ok(line.trim_start().chars().next().is_some_and(|c| yes.contains(&c.to_ascii_lowercase())))
 }
 
-/// Whether `install`'s operand names a file, rather than a bundle's ID
-/// for a catalog: a path, or a name with the packed extension, or what
-/// is there.
+/// Whether `install`'s operand names a file, rather than a bundle of a
+/// catalog: a path, or a name with the packed extension. A word is never
+/// taken for a file of its name in the working folder (ADR 0931).
 fn is_file(what: &str) -> bool {
-    what.contains('/') || what.ends_with(&format!(".{EXTENSION}")) || Path::new(what).exists()
+    what.contains('/') || what.ends_with(&format!(".{EXTENSION}"))
 }
 
 /// `bundle install FILE.dkv`: bundled shows the install sheet, asks, and
@@ -979,10 +979,11 @@ fn sign_unsigned(archive: &str, file: &File) -> Result<Option<(File, PathBuf)>, 
     Ok(Some((signed, path)))
 }
 
-/// `bundle install ID`: bundled fetches the newest version a catalog
-/// lists, then shows its sheet and asks, as for a file; with `sha256`, it
-/// fetches only a file that has it, and says APP-102 when the catalog
-/// lists another.
+/// `bundle install WORD`: bundled fetches the newest version a catalog
+/// lists of the bundle WORD names, by its ID, its short name or a command
+/// (ADR 0931), then shows its sheet and asks, as for a file; with
+/// `sha256`, it fetches only a file that has it, and says APP-102 when
+/// the catalog lists another.
 pub(crate) fn get(
     id: &str,
     from: Option<String>,
@@ -990,9 +991,10 @@ pub(crate) fn get(
     yes: bool,
     sha256: Option<String>,
 ) -> Result<i32, Fail> {
-    bundle::check_full_id(id).map_err(|why| {
+    protocol::check_bundle_word(id).map_err(|why| {
         usage(format!(
-            "{id}: neither a file nor a bundle's ID ({why}); `bundle search` finds a bundle's ID"
+            "{id}: neither a file nor a bundle's ID, name or command ({why}); `bundle search` \
+             finds a bundle"
         ))
     })?;
     if let Some(name) = &from {
@@ -1045,10 +1047,11 @@ fn installing(
     }
 }
 
-/// `id`, checked as a bundle's ID.
-fn checked(id: &str) -> Result<String, Fail> {
-    bundle::check_full_id(id).map_err(|why| usage(format!("{id}: {why}")))?;
-    Ok(id.into())
+/// `word`, checked as a word that names a bundle: its ID, its folder's
+/// name or a command (ADR 0931).
+fn checked(word: &str) -> Result<String, Fail> {
+    protocol::check_bundle_word(word).map_err(usage)?;
+    Ok(word.into())
 }
 
 /// An ID, or one of the commands of its lines, as `bundle default` takes
@@ -1612,7 +1615,7 @@ fn sentence(text: &str) -> String {
 /// permissions, where it is and when it was installed; with `json`, those
 /// facts as bundled's document.
 fn info(id: &str, json: bool) -> Result<i32, Fail> {
-    bundle::check_full_id(id).map_err(usage)?;
+    protocol::check_bundle_word(id).map_err(usage)?;
     let (_stream, mut input) = ask(&Request::Info { id: id.into(), json }, None).map_err(fail)?;
     let mut said = Vec::new();
     loop {
@@ -1648,7 +1651,7 @@ fn info(id: &str, json: bool) -> Result<i32, Fail> {
 /// `bundle remove ID`: removes it, after asking whether to delete its
 /// settings and data unless `--keep-data` or `--purge` answers.
 pub(crate) fn remove(id: &str, everyone: bool, data: Option<bool>) -> Result<i32, Fail> {
-    bundle::check_full_id(id).map_err(usage)?;
+    protocol::check_bundle_word(id).map_err(usage)?;
     let purge = match data {
         Some(purge) => purge,
         // Removing for everyone leaves each person's data.
@@ -1685,7 +1688,7 @@ pub(crate) fn remove(id: &str, everyone: bool, data: Option<bool>) -> Result<i32
 /// `documents=read-write`), after the trusted prompt's yes on this
 /// console (ADR 0224).
 fn grant(id: &str, permission: &str, words: &[String]) -> Result<i32, Fail> {
-    bundle::check_full_id(id).map_err(usage)?;
+    protocol::check_bundle_word(id).map_err(usage)?;
     let found = bundle::permissions::find(permission).ok_or_else(|| {
         usage(format!("{permission} is no permission of manifest.json(5)'s list"))
     })?;
@@ -1700,7 +1703,7 @@ fn grant(id: &str, permission: &str, words: &[String]) -> Result<i32, Fail> {
 /// `bundle revoke ID PERMISSION`: takes a permission away from an app,
 /// now and from now on; a run of it that holds it stops.
 fn revoke(id: &str, permission: &str) -> Result<i32, Fail> {
-    bundle::check_full_id(id).map_err(usage)?;
+    protocol::check_bundle_word(id).map_err(usage)?;
     if bundle::permissions::find(permission).is_none() {
         return Err(usage(format!("{permission} is no permission of manifest.json(5)'s list")));
     }

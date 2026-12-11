@@ -128,13 +128,29 @@ pub const SERIAL: &[&str] = &["ttyACM", "ttyUSB"];
 /// XDG_RUNTIME_DIR.
 const RUNTIME: &str = "runtime";
 
-/// `bundle run [--command NAME] ID [ARGUMENT...]`.
-pub fn run(id: &str, command: Option<&str>, args: Vec<OsString>) -> Result<i32, Fail> {
-    manifest::bundle::check_full_id(id).map_err(util::usage)?;
-    match locate(&Find::Id(id.into()))? {
-        Target::Bundle(found, said) => start(&found, &said, command, args),
-        Target::AddOn(_) => Err(fail("bundled answered out of turn".into())),
+/// `bundle run [--command NAME] WORD [ARGUMENT...]`: WORD is the
+/// bundle's ID, its folder's name, or one of its commands, which runs
+/// unless `--command` names another (ADR 0931).
+pub fn run(word: &str, command: Option<&str>, args: Vec<OsString>) -> Result<i32, Fail> {
+    super::protocol::check_bundle_word(word).map_err(util::usage)?;
+    match locate(&Find::Id(word.into()))? {
+        Target::Bundle(found, said) => {
+            let named = word == found.id || word == found.folder || word == found.name;
+            let command = command.or((!named).then_some(word));
+            start(&found, &said, command, args)
+        }
+        Target::AddOn(add_on) if command.is_none() => run_add_on(&add_on, word, args),
+        Target::AddOn(_) => Err(fail(format!(
+            "{word} is an add-on's command, which runs only as itself: leave out --command"
+        ))),
     }
+}
+
+/// Whether `find` names a bundle by a word that is not an ID: its
+/// folder's name or a command, which bundled turns into the bundle it
+/// names (ADR 0931), and which can name an add-on's command too.
+fn by_word(find: &Find) -> bool {
+    matches!(find, Find::Id(word) if manifest::bundle::check_full_id(word).is_err())
 }
 
 /// A bundle's command, run as `name` through its link (`notes` for
@@ -256,7 +272,7 @@ pub(crate) fn locate(find: &Find) -> Result<Target, Fail> {
     let mut lines = None;
     let mut add_on = None;
     let mut said = Vec::new();
-    let command = matches!(find, Find::Command(_));
+    let command = matches!(find, Find::Command(_)) || by_word(find);
     loop {
         let first = found.is_none() && lines.is_none() && add_on.is_none();
         match answer(&mut input)? {
@@ -282,7 +298,10 @@ pub(crate) fn locate(find: &Find) -> Result<Target, Fail> {
         return locate(&Find::Id(full));
     }
     let found = found.ok_or_else(|| fail("bundled found nothing".into()))?;
+    // bundled turns a word into the bundle it names, so its answer stands;
+    // a command the bundle lacks fails when it starts.
     let asked = match find {
+        Find::Id(_) if by_word(find) => true,
         Find::Id(id) => found.id == *id || super::registry::base_id(&found.id) == id,
         Find::Command(_) => true,
     };
@@ -1624,6 +1643,17 @@ pub(crate) mod sandbox {
 mod tests {
     use super::*;
     use crate::bundles::grants::Said;
+
+    #[test]
+    fn a_word_that_is_no_id_is_left_to_bundled_to_turn_into_one() {
+        for id in ["org.example.notes", "org.nodejs.node@24"] {
+            assert!(!by_word(&Find::Id(id.into())), "{id}");
+        }
+        for word in ["notes", "notes-2", "node@24", "rg"] {
+            assert!(by_word(&Find::Id(word.into())), "{word}");
+        }
+        assert!(!by_word(&Find::Command("rg".into())));
+    }
 
     #[test]
     fn a_run_stops_for_a_withdrawal_and_for_a_permission_it_holds() {
