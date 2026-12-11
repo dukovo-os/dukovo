@@ -121,7 +121,7 @@ export function keyLine(type = 'ssh-ed25519', comment = 'laptop') {
 export const shown = (name, more = {}) => {
   const found = peopleWithKid().find((one) => one.name === name);
   return {
-    account: { ...found, since_ms: at(2025, 10, 19, 8), password_changed_ms: at(2025, 10, 19, 8, 5) },
+    account: { ...found, since_ms: at(2025, 10, 19, 8), expires: null, change_password: false, password_changed_ms: at(2025, 10, 19, 8, 5) },
     keys: [key('laptop', 'pR8x'), key('phone', 'Lm3d')],
     steps: { app: true, passkeys: [{ name: 'Security key', id: 'abc' }], recovery_left: 8, trusted_browsers: 2 },
     tokens: [

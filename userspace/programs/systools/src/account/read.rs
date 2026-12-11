@@ -10,8 +10,10 @@
 //! root's to read, so they are null for anyone else; the second steps and
 //! tokens are null where authd does not answer; the keys where the file
 //! cannot be read safely; the sessions where `/processes` cannot be read;
-//! and when the password last changed, which the account files do not
-//! keep, is always null. A session's address is null where the sign-in was
+//! and the end date, the mark to change the password and when it last
+//! changed (ADR 1115), which authd tells root and the account itself, are
+//! null where it does not answer: with no end date, `expires` is null
+//! too, and `change_password` says it was answered. A session's address is null where the sign-in was
 //! at the machine itself, or no record of it is kept. Whether an account is
 //! managed, and by whom, is root's to read in the list, as whether it is
 //! disabled is, so that the list is the same for every person; one account
@@ -22,6 +24,7 @@ use std::fmt::Write as _;
 use std::fs;
 
 use accounts::console::Console;
+use accounts::lifecycle::Lifecycle;
 use accounts::request::{Answer, Request};
 use accounts::signins;
 use accounts::{Password, Table, User};
@@ -185,8 +188,26 @@ struct Detail {
     row: Row,
     /// When its home folder was made, if its filesystem keeps that.
     since_ms: Option<i64>,
-    /// When its password last changed, which the account files do not keep.
+    /// The last day it is usable, `YYYY-MM-DD`: null with no end date, or
+    /// where authd does not answer.
+    expires: Option<String>,
+    /// Whether its password is to be changed at its next sign-in: null
+    /// where authd does not answer.
+    change_password: Option<bool>,
+    /// When its password was last set, if authd recorded it.
     password_changed_ms: Option<i64>,
+}
+
+/// What authd tells of `user`'s end date and mark: to root, and to the
+/// account itself; the others are refused, and are told nothing.
+fn lifecycle_of(user: &User, asker: u32) -> Option<Lifecycle> {
+    if asker != 0 && user.uid != asker {
+        return None;
+    }
+    match ask(&Request::Lifecycle { name: user.name.clone() }) {
+        Ok(Answer::Done(text)) => Lifecycle::parse(&text),
+        _ => None,
+    }
 }
 
 /// A key of `authorized_keys`.
@@ -326,12 +347,17 @@ pub(super) fn show(args: &mut Args) -> Result<i32, Fail> {
     let sessions = proc::processes().ok().map(|processes| {
         sessions_of(&session::of(&processes, user.uid, sessions::boot_seconds(), &records))
     });
+    let lifecycle = lifecycle_of(&user, asker);
     let show = Show {
         format: 1,
         account: Detail {
             row: row(&user, &accounts, passwords().as_ref(), managing(&user.name)),
             since_ms: since_ms(&user),
-            password_changed_ms: None,
+            expires: lifecycle.and_then(|l| l.expires).map(|day| day.to_string()),
+            change_password: lifecycle.map(|l| l.change_password),
+            password_changed_ms: lifecycle
+                .and_then(|l| l.password_changed)
+                .map(|at| at.saturating_mul(1000)),
         },
         keys,
         steps,
@@ -360,12 +386,12 @@ fn kind(row: &Row) -> &'static str {
 /// `show` as a person reads it. `when` writes a time, in seconds since the
 /// epoch, by a strftime(3) format.
 fn words(show: &Show, when: &dyn Fn(i64, &str) -> String) -> String {
-    let Detail { row, since_ms, .. } = &show.account;
+    let Detail { row, since_ms, expires, change_password, password_changed_ms } = &show.account;
     let day = |ms: i64| when(ms / 1000, "%Y-%m-%d %H:%M");
     let yes = |yes: bool| if yes { "yes" } else { "no" };
     let mut out = format!("{} (account {})\n", row.name, row.uid);
     let mut line = |name: &str, text: &str| {
-        let _ = writeln!(out, "  {name:<12}{text}");
+        let _ = writeln!(out, "  {name:<22}{text}");
     };
     line("Full name", &row.full_name);
     line("Kind", kind(row));
@@ -379,8 +405,19 @@ fn words(show: &Show, when: &dyn Fn(i64, &str) -> String) -> String {
     if let Some(disabled) = row.disabled {
         line("Disabled", yes(disabled));
     }
+    // What authd answered of the end date: with `change_password` there,
+    // no end date is `never`.
+    if change_password.is_some() {
+        line("Ends", expires.as_deref().unwrap_or("never"));
+    }
     if let Some(password) = row.password {
         line("Password", password);
+    }
+    if let Some(ms) = password_changed_ms {
+        line("Password changed", &day(*ms));
+    }
+    if let Some(change) = change_password {
+        line("Must change password", yes(*change));
     }
     if let Some(ms) = since_ms {
         line("Since", &day(*ms));
@@ -565,7 +602,10 @@ mod tests {
         let show = Show { account: Detail { row, ..shown().account }, ..shown() };
         let utc = |seconds: i64, format: &str| util::time_text(seconds, format, true);
         let text = words(&show, &utc);
-        assert!(text.contains("  Kind        managed\n  Managed by  owner\n"), "{text}");
+        assert!(
+            text.contains("  Kind                  managed\n  Managed by            owner\n"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -611,7 +651,9 @@ mod tests {
             account: Detail {
                 row: row(owner, &accounts, Some(&passwords), Managing::Standard),
                 since_ms: Some(1_760_900_000_000),
-                password_changed_ms: None,
+                expires: Some("2027-06-30".into()),
+                change_password: Some(true),
+                password_changed_ms: Some(1_764_000_000_000),
             },
             keys: Some(keys_of(KEYS)),
             steps: Some(steps),
@@ -633,7 +675,13 @@ mod tests {
             steps: None,
             tokens: None,
             sessions: None,
-            account: Detail { since_ms: None, ..shown().account },
+            account: Detail {
+                since_ms: None,
+                expires: None,
+                change_password: None,
+                password_changed_ms: None,
+                ..shown().account
+            },
             ..shown()
         };
         let value = serde_json::to_value(show).unwrap();
@@ -642,6 +690,23 @@ mod tests {
         }
         assert_eq!(value["account"]["since_ms"], Value::Null);
         assert_eq!(value["account"]["password_changed_ms"], Value::Null);
+        assert_eq!(value["account"]["expires"], Value::Null);
+        assert_eq!(value["account"]["change_password"], Value::Null);
+    }
+
+    #[test]
+    fn an_account_with_no_end_says_never() {
+        let utc = |seconds: i64, format: &str| util::time_text(seconds, format, true);
+        let account = Detail {
+            expires: None,
+            change_password: Some(false),
+            password_changed_ms: None,
+            ..shown().account
+        };
+        let text = words(&Show { account, ..shown() }, &utc);
+        assert!(text.contains("  Ends                  never\n"), "{text}");
+        assert!(text.contains("  Must change password  no\n"), "{text}");
+        assert!(!text.contains("Password changed"), "{text}");
     }
 
     #[test]
@@ -652,17 +717,20 @@ mod tests {
             words(&shown(), &utc),
             format!(
                 "owner (account 1000)\n\
-                 \x20 Full name   Ann Owner\n\
-                 \x20 Kind        administrator\n\
-                 \x20 Console     yes\n\
-                 \x20 Groups      admins, owner, photos\n\
-                 \x20 Home        /users/owner\n\
-                 \x20 Shell       /system/commands/nukesh\n\
-                 \x20 Disabled    no\n\
-                 \x20 Password    set\n\
-                 \x20 Since       2025-10-19 18:53\n\
-                 \x20 Second step an authenticator app, passkeys Security key, 8 recovery codes \
-                 left, 2 trusted browsers\n\
+                 \x20 Full name             Ann Owner\n\
+                 \x20 Kind                  administrator\n\
+                 \x20 Console               yes\n\
+                 \x20 Groups                admins, owner, photos\n\
+                 \x20 Home                  /users/owner\n\
+                 \x20 Shell                 /system/commands/nukesh\n\
+                 \x20 Disabled              no\n\
+                 \x20 Ends                  2027-06-30\n\
+                 \x20 Password              set\n\
+                 \x20 Password changed      2025-11-24 16:00\n\
+                 \x20 Must change password  yes\n\
+                 \x20 Since                 2025-10-19 18:53\n\
+                 \x20 Second step           an authenticator app, passkeys Security key, 8 \
+                 recovery codes left, 2 trusted browsers\n\
                  Keys:\n\
                  \x20 SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA  ssh-ed25519  laptop\n\
                  \x20 {job}  ssh-ed25519  a job  (with options: not taken)\n\
@@ -686,15 +754,18 @@ mod tests {
             account: Detail {
                 row: Row { disabled: None, password: None, ..shown().account.row },
                 since_ms: None,
+                expires: None,
+                change_password: None,
                 password_changed_ms: None,
             },
             ..shown()
         };
         let text = words(&show, &utc);
-        assert!(text.contains("Second step not given\n"), "{text}");
+        assert!(text.contains("Second step           not given\n"), "{text}");
         assert!(text.contains("Keys:\n  not read\n"), "{text}");
         assert!(text.contains("Tokens:\n  not given\n"), "{text}");
         assert!(text.ends_with("Sessions:\n  not read\n"), "{text}");
         assert!(!text.contains("Disabled") && !text.contains("Password"));
+        assert!(!text.contains("Ends") && !text.contains("Must change"));
     }
 }

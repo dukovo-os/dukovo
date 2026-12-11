@@ -117,14 +117,14 @@ impl Line {
 
 /// The accounts' end dates and marks, as the file has them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Lifecycle {
+pub(crate) struct Lifecycle {
     lines: Vec<Line>,
 }
 
 impl Lifecycle {
     /// The file in `text`; its lines that cannot be read are said in the
     /// log, the first time.
-    pub(super) fn parse(text: &str) -> Lifecycle {
+    pub(crate) fn parse(text: &str) -> Lifecycle {
         let lines: Vec<Line> = text
             .lines()
             .map(|text| {
@@ -194,7 +194,7 @@ impl Lifecycle {
     }
 
     /// The last usable day of the account `number`, if it ends.
-    pub(super) fn expires(&self, number: u32) -> Option<Day> {
+    pub(crate) fn expires(&self, number: u32) -> Option<Day> {
         self.facts(number).find_map(|fact| match fact {
             Fact::Expires(day) => Some(day),
             _ => None,
@@ -279,7 +279,7 @@ fn split(line: &str) -> Option<(u32, &str, &str)> {
 
 /// The machine's time zone, which end dates are in: UTC when it cannot be
 /// read, which the log says.
-pub(super) fn zone() -> TimeZone {
+pub(crate) fn zone() -> TimeZone {
     crate::timerd::next::load_zone(None).unwrap_or_else(|why| {
         eprintln!("authd: {why}; end dates are read in UTC");
         TimeZone::UTC
@@ -287,7 +287,7 @@ pub(super) fn zone() -> TimeZone {
 }
 
 /// Now, in seconds since 1970.
-pub(super) fn wall_now() -> i64 {
+pub(crate) fn wall_now() -> i64 {
     i64::try_from(util::now_ns() / 1_000_000_000).unwrap_or(i64::MAX)
 }
 
@@ -307,7 +307,7 @@ fn date(day: Day) -> Option<Date> {
 
 /// The day an account whose last day is `day` ended, if it ended by `now`
 /// in `zone`.
-pub(super) fn ended(day: Option<Day>, now: i64, zone: &TimeZone) -> Option<Day> {
+pub(crate) fn ended(day: Option<Day>, now: i64, zone: &TimeZone) -> Option<Day> {
     let day = day?;
     end_of(day, zone).is_some_and(|end| now >= end).then_some(day)
 }

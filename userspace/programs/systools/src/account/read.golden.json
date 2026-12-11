@@ -14,7 +14,9 @@
     "managed": false,
     "managers": [],
     "since_ms": 1760900000000,
-    "password_changed_ms": null
+    "expires": "2027-06-30",
+    "change_password": true,
+    "password_changed_ms": 1764000000000
   },
   "keys": [
     {

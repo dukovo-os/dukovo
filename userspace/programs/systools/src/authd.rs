@@ -372,7 +372,7 @@ mod groups;
 mod help;
 mod jobs;
 mod keyring;
-mod lifecycle;
+pub(crate) mod lifecycle;
 mod managed;
 pub(crate) mod managing;
 mod password_policy;
