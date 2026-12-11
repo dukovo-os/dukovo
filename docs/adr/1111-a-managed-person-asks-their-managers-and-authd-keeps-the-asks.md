@@ -1,0 +1,46 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# 1111. A managed person asks their managers, and authd keeps the asks
+
+- Status: Accepted
+- Date: 2026-12-11
+
+## Context
+
+A rule that only refuses teaches a person to look for a way around it.
+The rules of a managed account (ADR 1110) let its person ask instead: for
+an app, or for more time. The asks need one queue that every place where
+a person asks fills, and that every place where a manager answers reads:
+the `user` command now, the web console and the desktop later.
+
+## Decision
+
+- authd(8) keeps the asks in `/system/state/authd/asks`, root's, mode
+  0600: a first line `next N`, then one JSON line for each ask, with its
+  number, the account, its kind (`install` or `time`, and later
+  `permission`), when it was asked, and its state: `waiting`, `yes`, `no`
+  or `lapsed`. A line that cannot be read is said in the log and left
+  out, and its number is not given again.
+- An ask for what waits already is the ask that waits; an ask for time
+  takes the minutes of the one before. A person has at most 20 asks
+  waiting. An ask lapses after seven days, and goes 30 days after it
+  was answered or lapsed.
+- `user ask time MINUTES` asks for time; bundled(8) asks for an app
+  (ADR 1113). The managers are told by a notification and at their next
+  sign-in.
+- Root, and a manager of the account that asked, answer, the manager
+  after their password as for a change of rules. A yes to time gives the
+  minutes from the end of the hours the person is in, or from now; a yes
+  to an app lets that app, from that publisher's key, install. The
+  person is told the answer.
+- Root sees every ask; a manager those of the accounts they manage; a
+  person their own.
+
+## Consequences
+
+- An account made Standard again has no ask waiting: its asks lapse. A
+  removed account's asks go.
+- A later kind of ask is one more `kind`, with its own fields.

@@ -9,7 +9,7 @@ user - make, list, disable, remove, rename and change accounts
 
 # SYNOPSIS
 
-*user add* [*--admin*] [*--full-name* _name_] _name_
+*user add* [*--admin* | *--managed* [*--manager* _name_]... [*--preset* _preset_]] [*--full-name* _name_] _name_
 
 *user list* [*--json*]
 
@@ -23,9 +23,19 @@ user - make, list, disable, remove, rename and change accounts
 
 *user rename* _name_ _new-name_
 
-*user set* [*--full-name* _name_] [*--admin* | *--no-admin*] [*--elevate-without-password* | *--elevate-with-password*] [*--console* | *--no-console*] [*--jobs-signed-out* *never* | *allowed*] [*--yes*] _name_
+*user set* [*--full-name* _name_] [*--admin* | *--no-admin*] [*--elevate-without-password* | *--elevate-with-password*] [*--console* | *--no-console*] [*--jobs-signed-out* *never* | *allowed*] [*--managers* _names_ [*--preset* _preset_] | *--not-managed*] [*--yes*] _name_
 
 *user set* *--full-name* _name_
+
+*user rules* [*--json*] [_name_]
+
+*user rules* [*--preset* _preset_] [*--installs* *allowed* | *ask* | *never*] [*--places* _places_] [*--hours* _window_]... [*--no-hours*] [*--more* _minutes_] _name_
+
+*user ask time* _minutes_
+
+*user asks* [*--json*]
+
+*user answer* _ask_ *yes* | *no*
 
 *user key add* [_name_] _line_
 
@@ -197,6 +207,68 @@ _name_ (*admin*(8)), and whatever uses it stops working; *ACC-104* when
 the account has no such token. A person removes their own with *admin
 token remove*.
 
+# MANAGED ACCOUNTS
+
+An account is an administrator's, a Standard one, or a managed one
+(ADR 1110). A managed account is a Standard account with one to eight
+managers, people whose accounts are not managed, and rules they set:
+
+- what its person installs for themselves: *allowed*, *ask* a manager
+  first, or *never*;
+- where they sign in: at this machine (*screen*), over SSH (*ssh*), to the
+  shared folders (*shares*), or a list of them;
+- when: their sign-in hours, windows of the week in the machine's time
+  zone, or any time.
+
+Root makes an account managed with *user add --managed* or *user set
+--managers*, names its managers, and makes it Standard again with *user
+set --not-managed*. With *--managed* and no *--manager*, the administrator
+who runs it inside *elevate*(8) manages it. A managed account is never an
+administrator and never signs in to the web console, and an account that
+is the only manager of another is not removed (*ACC-106* to *ACC-108*).
+Nothing asks for or keeps a person's age.
+
+A preset sets the rules by what a person needs:
+
+[[ *Preset*
+:< *Installs*
+:< *Signs in*
+:< *Hours*
+|  *strict*
+:  ask
+:  screen
+:  daily 07:00-20:00
+|  *balanced*
+:  ask
+:  screen
+:  any time
+|  *light*
+:  allowed
+:  screen, ssh
+:  any time
+
+*user rules* shows an account's rules, and how long its person may stay
+signed in now: root, the person and their managers read them. With a
+change it sets them: root does, and so do its managers, who type their
+own password unless their terminal typed it for *elevate* or *user* in
+the last 15 minutes. Each change goes in the audit log, and the person
+is told of it.
+
+A person signs in within their hours only, and only where their rules
+let them; a refusal says when they may sign in next (*ACC-109*). Ten and
+two minutes before their hours end, a notification says so. Then their
+programs are paused, not closed: nothing is lost, and they go on when a
+manager gives more time with *--more* or *user answer*, or when their next
+window starts. Their jobs (*crontab*(1)) run within their hours only.
+
+*user ask time* asks one's managers for more minutes. *bundle install*
+(*bundle*(1)) asks them for an app, when the rule is *ask* and no manager
+allowed it before; an update that asks for more than the version before
+asks again. *user asks* lists the asks one may see: one's own, those of
+the accounts one manages, or for root every one. *user answer* says yes or
+no to one, with the manager's password as above; a yes to an app lets its
+person install it. An ask waits seven days, and is kept 30.
+
 An administrator does not disable, remove or rename the account they
 are signed in with: another administrator does. Nothing disables or
 removes the last administrator whose account is enabled, or makes them
@@ -229,6 +301,47 @@ resets a disabled administrator's password and enables the account.
 	they chose, and their jobs wait for them to sign in, which tells
 	them how many did not run; *allowed* takes the bar away. An
 	account is allowed unless it was barred. *authd*(8) keeps it.
+
+*--managed*
+	With *user add*: make a managed account, with the managers that
+	*--manager* names.
+
+*--manager* _name_
+	With *user add --managed*: a manager of the account. Give it once
+	for each, up to eight.
+
+*--managers* _names_
+	With *user set*: make the account managed by the people _names_
+	lists, with commas between them, in place of its managers before.
+	It leaves the *console* group.
+
+*--not-managed*
+	With *user set*: make a managed account a Standard one again. Its
+	rules go, and its asks that wait lapse.
+
+*--preset* *strict* | *balanced* | *light*
+	The rules of the preset, as above. With *user rules*, the options
+	beside it set what they name in its place.
+
+*--installs* *allowed* | *ask* | *never*
+	With *user rules*: what the person installs for themselves.
+
+*--places* _places_
+	With *user rules*: where the person signs in, from *screen*, *ssh*
+	and *shares*, with commas between them.
+
+*--hours* _window_
+	With *user rules*: a window of the sign-in hours, as
+	_mon-fri 07:00-20:00_, _daily 09:00-21:00_ or _sat,sun 08:00-12:00_.
+	Give it once for each window, up to 14; they take the place of the
+	hours before. A window ends by midnight: _24:00_ is its end.
+
+*--no-hours*
+	With *user rules*: the person signs in at any time.
+
+*--more* _minutes_
+	With *user rules*: more time, up to 240 minutes, from the end of the
+	hours the person is in, or from now; *0* takes it away.
 
 *--elevate-without-password*
 	With *user set*: the administrator elevates without typing a
@@ -334,6 +447,30 @@ $ user show | grep -A3 Keys
 $ user key remove SHA256:Zk...
 ```
 
+Make a managed account for Sam, managed by Alice, with the balanced
+rules, and give Sam school-night hours:
+
+```
+$ elevate user add --managed --manager alice --preset balanced sam
+Making a managed account, managed by alice, for sam.
+New password:
+The same again:
+Made sam, number 1002, home /users/sam
+sam has the balanced rules.
+$ user rules --hours "sun-thu 07:00-21:00" --hours "fri,sat 08:00-22:30" sam
+Password for alice:
+The rules of sam are changed: hours any time -> sun-thu 07:00-21:00; fri-sat 08:00-22:30.
+```
+
+Answer what Sam asked for:
+
+```
+$ user asks
+   7  19:42 today  sam: 30 more minutes  (waiting)
+$ user answer 7 yes
+Said yes to ask 7.
+```
+
 End a session of Bob's that was left open:
 
 ```
@@ -350,6 +487,12 @@ _/system/state/authd/retired_
 _/users/.removed_
 	The archives of removed accounts' homes, root's alone.
 
+_/system/state/authd/managed_
+	The managed accounts' managers and rules, root's alone (ADR 1110).
+
+_/system/state/authd/asks_
+	The asks of managed people, root's alone (ADR 1111).
+
 # EXIT STATUS
 
 0 when the account was made, listed, shown or changed; 1 when it was not,
@@ -358,4 +501,4 @@ saying why.
 # SEE ALSO
 
 *passwd*(1), *login*(1), *authd*(8), *admind*(8), *dukovo-admin*(7), *crontab*(1),
-*elevate*(8), *id*(1), *tar*(1), *systools*(1)
+*bundle*(1), *elevate*(8), *id*(1), *tar*(1), *systools*(1)

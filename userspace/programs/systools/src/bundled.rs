@@ -510,6 +510,66 @@ struct How<'a> {
 /// What an update that asks for more says, when nobody is there to ask.
 const WAITS: &str = "waits for your yes: it asks for more than ";
 
+/// What an install of a managed person's says when it waits for one of
+/// their managers (ADR 1113).
+const MANAGER_WAITS: &str = "waits for a manager's yes: ";
+
+/// A bundle a person wants, for [`managed_check`].
+struct Wanted<'a> {
+    manifest: &'a Manifest,
+    key: &'a PublicKey,
+    /// Whether it updates a version they have.
+    update: bool,
+    /// What it asks for: everything for a first install, what is more for
+    /// an update.
+    asks_for: Vec<String>,
+}
+
+/// Asks authd whether the person `uid` may install `wanted` for
+/// themselves (ADR 1113). For a managed person whose rule is to ask, and
+/// whom no manager allowed it, authd files an ask for their managers, and
+/// the install stops with [`MANAGER_WAITS`]; it stops too where their
+/// managers allow no installs.
+fn managed_check(uid: u32, wanted: &Wanted<'_>) -> Result<(), String> {
+    use accounts::request::{self, Answer as Said, INSTALL_FIELD_MAX, InstallCheck};
+    // As a sheet shows them: what is longer is cut, as no one reads it.
+    let field = |text: String| -> String {
+        let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        if text.len() <= INSTALL_FIELD_MAX {
+            return text;
+        }
+        let mut end = INSTALL_FIELD_MAX;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text[..end].to_string()
+    };
+    let manifest = wanted.manifest;
+    let check = InstallCheck {
+        number: uid,
+        update: wanted.update,
+        id: manifest.full_id(),
+        key: wanted.key.encoded(),
+        name: field(manifest.name.0.clone()),
+        version: manifest.version.0.clone(),
+        publisher: field(manifest.publisher.name.0.clone()),
+        asks_for: wanted.asks_for.iter().cloned().map(field).collect(),
+    };
+    let answer = crate::account::ask(&accounts::request::Request::InstallCheck(check))
+        .map_err(|fail| format!("not installed: {}", fail.message))?;
+    match answer {
+        Said::Done(text) if text == request::INSTALL_ALLOWED => Ok(()),
+        Said::Done(text) => match request::asked(&text) {
+            Some(id) => Err(format!(
+                "{MANAGER_WAITS}ask {id} is with your managers, and once one says yes, install it \
+                 again"
+            )),
+            None => Err(format!("not installed: authd said {text}")),
+        },
+        Said::Refused(why) => Err(format!("not installed: {why}")),
+    }
+}
+
 fn install(
     shared: &Shared,
     talk: Option<&mut Connection>,
@@ -831,6 +891,24 @@ fn install_in(
             refusal: refused.as_deref(),
         };
         return send_sheet(shared, talk, asker, &facts, &wanted, &file);
+    }
+    // A managed person installs what a manager allows (ADR 1113): a first
+    // install, or an update that asks for more, is asked of authd, which
+    // files an ask for their managers when their rule is to ask. An update
+    // that asks for no more is of an app a manager allowed already.
+    if let Place::User(uid) = place
+        && !how.dry
+        && (before.is_none() || !more.is_empty())
+    {
+        let asks_for =
+            if before.is_some() { more.clone() } else { asks_more(None, &checked.manifest) };
+        let wanted = Wanted {
+            manifest: &checked.manifest,
+            key: &checked.key,
+            update: before.is_some(),
+            asks_for,
+        };
+        managed_check(uid, &wanted)?;
     }
     if how.dry {
         if more.is_empty() {
@@ -4236,7 +4314,7 @@ fn update_place(shared: &Shared, place: Place, ids: &[String]) {
                 ),
             },
             Err(why) => {
-                let waits = why.starts_with(WAITS);
+                let waits = why.starts_with(WAITS) || why.starts_with(MANAGER_WAITS);
                 eprintln!("bundled: {id} {to} for {}: {why}", whom(place));
                 // Said once for each version, not each day.
                 let said = history::read(&state(history::HISTORY)).iter().any(|e| {

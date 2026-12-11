@@ -279,6 +279,17 @@ impl Authd {
         if files.disabled(owner) {
             return refused(request::JOB_DISABLED);
         }
+        // A managed person's jobs run in their hours only, as they do
+        // (ADR 1112), and one that does not is missed.
+        if !super::managing::in_hours(user) {
+            let mut jobs = Jobs::read();
+            let now = util::now_ns() as i64 / 1_000_000_000;
+            jobs.change(user.uid, |kept| kept.count_missed(now));
+            if let Err(why) = jobs.write() {
+                eprintln!("authd: cannot count {}'s job: {why}", shown(owner));
+            }
+            return refused(request::JOB_OUT_OF_HOURS);
+        }
         let signed_in = self.signed_in(user.uid);
         if user.uid != 0 && !signed_in {
             let mut jobs = Jobs::read();

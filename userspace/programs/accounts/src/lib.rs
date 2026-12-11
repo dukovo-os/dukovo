@@ -29,6 +29,7 @@ pub mod console;
 pub mod forwarding;
 #[cfg(feature = "hash")]
 pub mod hash;
+pub mod managed;
 #[cfg(feature = "ntlm")]
 pub mod ntlm;
 pub mod request;

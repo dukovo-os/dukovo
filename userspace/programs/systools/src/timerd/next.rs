@@ -107,7 +107,7 @@ fn first_on(calendar: &Calendar, day: Date, from: i64, zone: &TimeZone) -> Optio
 /// repeat it, and the first minute after the clocks skip to, when they
 /// skip it. Local times are in order, and so are their moments, the
 /// skipped ones all at the skip's end.
-fn moment(local: DateTime, zone: &TimeZone) -> Option<i64> {
+pub(crate) fn moment(local: DateTime, zone: &TimeZone) -> Option<i64> {
     // Seconds since 1970 of the local time, as if it were UTC.
     let wall = local.to_zoned(TimeZone::UTC).ok()?.timestamp().as_second();
     match zone.to_ambiguous_timestamp(local).offset() {

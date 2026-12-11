@@ -156,6 +156,28 @@ boot. The install stick runs the live system, which keeps no accounts,
 so `--user` needs `--installed`. `--password-file` takes the password from a file instead, for
 scripts.
 
+## Managed accounts
+
+A managed account is one whose person installs, signs in and stays as far
+as the people who manage it allow: a child's in a family, a pupil's at
+school, or anyone's who wants the help. It is a Standard account with
+managers and rules, and nothing about it asks for an age.
+
+```
+$ elevate user add --managed --manager alice --preset balanced sam
+$ user rules --hours "sun-thu 07:00-21:00" --hours "fri,sat 08:00-22:30" sam
+$ user rules sam
+```
+
+The rules say whether Sam installs apps freely, asks a manager first, or
+installs none; where Sam signs in (at the machine, over SSH, to the shared
+folders); and when. When Sam's time is up, Sam's programs pause where they
+are, and go on when a manager gives more time or the next day's hours
+start: nothing is closed or lost. Sam asks for more with `user ask time
+30`, and asks for an app by installing it; the managers see the asks with
+`user asks` and answer with `user answer 7 yes`. Sam can read Sam's own
+rules, and is told each time they change. user(8) has the rest.
+
 ## Disabling, removing and renaming accounts
 
 Disabling an account ends everything it runs at once, its sessions on

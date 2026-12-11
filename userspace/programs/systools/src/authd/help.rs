@@ -329,7 +329,9 @@ impl Authd {
             | Request::Unlock { .. }
             | Request::SharePassword { .. }
             | Request::HelpStart { .. }
-            | Request::HelpAllowElevate { .. } => HELP_NO_PASSWORDS,
+            | Request::HelpAllowElevate { .. }
+            | Request::Rules { change: Some(_), .. }
+            | Request::AnswerAsk { .. } => HELP_NO_PASSWORDS,
             Request::Passwd { .. } => HELP_NO_PASSWORDS,
             Request::KeyringSet { .. }
             | Request::KeyringGet { .. }

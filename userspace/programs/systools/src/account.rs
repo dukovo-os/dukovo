@@ -18,7 +18,8 @@ use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 
-use accounts::request::{Answer, Request};
+use accounts::managed::Preset;
+use accounts::request::{Answer, Kind, Request};
 use accounts::{User, wipe};
 
 use crate::account_errors;
@@ -28,6 +29,7 @@ use crate::util::{self, Fail, fail, usage};
 
 pub(crate) mod keys;
 mod read;
+mod rules;
 mod second;
 pub(crate) mod session;
 mod steps_json;
@@ -184,7 +186,8 @@ pub fn passwd(args: &mut Args) -> Result<i32, Fail> {
 /// user(8): makes, lists, disables, enables, removes, renames and
 /// changes accounts.
 pub fn user(args: &mut Args) -> Result<i32, Fail> {
-    let help = "Usage: user add [--admin] [--full-name NAME] name\n       \
+    let help = "Usage: user add [--admin | --managed [--manager NAME]... [--preset PRESET]]\n                \
+                [--full-name NAME] name\n       \
                 user list [--json]\n       \
                 user show [--json] [name]\n       \
                 user disable [--yes] name\n       \
@@ -194,8 +197,16 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
                 user set [--full-name NAME] [--admin | --no-admin]\n                \
                          [--elevate-without-password | --elevate-with-password]\n                \
                          [--console | --no-console] [--jobs-signed-out never | allowed]\n                \
+                         [--managers NAME,... [--preset PRESET] | --not-managed]\n                \
                          [--yes] name\n       \
                 user set --full-name NAME\n       \
+                user rules [--json] [name]\n       \
+                user rules [--preset strict | balanced | light] [--installs allowed | ask | never]\n                \
+                           [--places screen,ssh,shares] [--hours WINDOW]... [--no-hours]\n                \
+                           [--more MINUTES] name\n       \
+                user ask time MINUTES\n       \
+                user asks [--json]\n       \
+                user answer ask yes | no\n       \
                 user key add [name] line\n       \
                 user key remove [name] fingerprint\n       \
                 user end name session\n       \
@@ -209,8 +220,8 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
             }
             Some(other) => Err(args.unknown(&other)),
             None => Err(usage(format!(
-                "which? add, list, show, disable, enable, remove, rename, set, key, end, steps or \
-                 token\n{help}"
+                "which? add, list, show, disable, enable, remove, rename, set, rules, ask, asks, \
+                 answer, key, end, steps or token\n{help}"
             ))),
         };
     };
@@ -223,6 +234,10 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
         Some("remove") => remove(args),
         Some("rename") => rename(args),
         Some("set") => set(args),
+        Some("rules") => rules::rules(args),
+        Some("ask") => rules::ask_for(args),
+        Some("asks") => rules::asks(args),
+        Some("answer") => rules::answer(args),
         Some("key") => keys::key(args),
         Some("end") => session::end(args),
         Some("steps") => second::steps(args),
@@ -529,8 +544,12 @@ fn rename(args: &mut Args) -> Result<i32, Fail> {
 fn set(args: &mut Args) -> Result<i32, Fail> {
     let (mut full_name, mut admin, mut without_password) = (None, None, None);
     let (mut console, mut jobs_signed_out) = (None, None);
+    let (mut managers, mut preset) = (None::<Vec<String>>, None);
     let (names, _) = operands_between(args, "user set needs a name", 0, 1, |args, arg| {
         match arg {
+            Arg::Long(l) if l == "managers" => managers = Some(manager_names(&args.text()?)?),
+            Arg::Long(l) if l == "not-managed" => managers = Some(Vec::new()),
+            Arg::Long(l) if l == "preset" => preset = Some(preset_of(&args.text()?)?),
             Arg::Long(l) if l == "full-name" => full_name = Some(args.text()?),
             Arg::Long(l) if l == "admin" => admin = Some(true),
             Arg::Long(l) if l == "no-admin" => admin = Some(false),
@@ -558,12 +577,17 @@ fn set(args: &mut Args) -> Result<i32, Fail> {
         && without_password.is_none()
         && console.is_none()
         && jobs_signed_out.is_none()
+        && managers.is_none()
     {
         return Err(usage(
             "say what to change: --full-name, --admin, --no-admin, --elevate-without-password, \
-             --elevate-with-password, --console, --no-console or --jobs-signed-out"
+             --elevate-with-password, --console, --no-console, --jobs-signed-out, --managers or \
+             --not-managed"
                 .into(),
         ));
+    }
+    if preset.is_some() && managers.as_ref().is_none_or(Vec::is_empty) {
+        return Err(usage("--preset goes with --managers, as an account becomes managed".into()));
     }
     if let Some(full_name) = &full_name {
         accounts::check_full_name(full_name).map_err(fail)?;
@@ -575,7 +599,8 @@ fn set(args: &mut Args) -> Result<i32, Fail> {
         None if admin.is_some()
             || without_password.is_some()
             || console.is_some()
-            || jobs_signed_out.is_some() =>
+            || jobs_signed_out.is_some()
+            || managers.is_some() =>
         {
             return Err(usage(
                 "user set needs a name for all but --full-name, which changes your own".into(),
@@ -591,18 +616,44 @@ fn set(args: &mut Args) -> Result<i32, Fail> {
         without_password,
         console,
         jobs_signed_out,
+        managers,
     };
     let answer = ask(&set)?;
+    if let (Answer::Done(_), Some(preset)) = (&answer, preset) {
+        rules::apply_preset(&name, preset)?;
+    }
     done(answer, |changed| println!("{name} is changed: {changed}."))
+}
+
+/// The managers' names `text` lists, with commas between them.
+fn manager_names(text: &str) -> Result<Vec<String>, Fail> {
+    let names: Vec<String> =
+        text.split(',').map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect();
+    if names.is_empty() {
+        return Err(usage(
+            "--managers names one manager at least; --not-managed makes an account Standard".into(),
+        ));
+    }
+    Ok(names)
+}
+
+/// The preset `word` names.
+fn preset_of(word: &str) -> Result<Preset, Fail> {
+    Preset::parse(word)
+        .ok_or_else(|| usage(format!("--preset is strict, balanced or light, not `{word}`")))
 }
 
 /// `user add`: makes an account, with its group, its password and its
 /// home.
 fn add(args: &mut Args) -> Result<i32, Fail> {
     let (mut admin, mut full_name, mut name) = (false, String::new(), None::<OsString>);
+    let (mut managed, mut managers, mut preset) = (false, Vec::new(), None);
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long(l) if l == "admin" => admin = true,
+            Arg::Long(l) if l == "managed" => managed = true,
+            Arg::Long(l) if l == "manager" => managers.extend(manager_names(&args.text()?)?),
+            Arg::Long(l) if l == "preset" => preset = Some(preset_of(&args.text()?)?),
             Arg::Long(l) if l == "full-name" => full_name = args.text()?,
             Arg::Operand(operand) if name.is_none() => name = Some(operand),
             other => return Err(args.unknown(&other)),
@@ -610,6 +661,20 @@ fn add(args: &mut Args) -> Result<i32, Fail> {
     }
     let name = name.ok_or_else(|| usage("user add needs a name".into()))?;
     let name = name.into_string().map_err(|_| fail("a name is letters and digits".into()))?;
+    if admin && (managed || !managers.is_empty()) {
+        return Err(account_errors::managed_admin(&name));
+    }
+    if (!managers.is_empty() || preset.is_some()) && !managed {
+        return Err(usage("--manager and --preset go with --managed".into()));
+    }
+    // An administrator who makes a managed account names no one else:
+    // they manage it.
+    if managed && managers.is_empty() {
+        match std::env::var("SUDO_USER") {
+            Ok(own) if !own.is_empty() => managers.push(own),
+            _ => return Err(account_errors::no_manager()),
+        }
+    }
     accounts::check_name(&name).map_err(fail)?;
     accounts::check_full_name(&full_name).map_err(fail)?;
     if Accounts::read()?.users.entries().any(|u| u.name == name) {
@@ -617,12 +682,27 @@ fn add(args: &mut Args) -> Result<i32, Fail> {
     }
     let mut input = Input::new();
     if let Input::Terminal = input {
-        let kind = if admin { "an administrator's account" } else { "an account" };
+        let kind = match (admin, managed) {
+            (true, _) => "an administrator's account".to_string(),
+            (false, true) => format!("a managed account, managed by {},", managers.join(", ")),
+            (false, false) => "an account".to_string(),
+        };
         eprintln!("Making {kind} for {name}.");
     }
     let password = input.new_password(&name)?;
-    let answer = ask(&Request::Add { name, full_name, admin, password })?;
-    done(answer, |text| println!("{}", capitalized(text)))
+    let kind = match (admin, managed) {
+        (true, _) => Kind::Administrator,
+        (false, true) => Kind::Managed(managers),
+        (false, false) => Kind::Standard,
+    };
+    let answer = ask(&Request::Add { name: name.clone(), full_name, kind, password })?;
+    let made = matches!(answer, Answer::Done(_));
+    let status = done(answer, |text| println!("{}", capitalized(text)))?;
+    if made && let Some(preset) = preset {
+        rules::apply_preset(&name, preset)?;
+        println!("{name} has the {} rules.", preset.word());
+    }
+    Ok(status)
 }
 
 /// `text` with a capital first letter, as a sentence starts.

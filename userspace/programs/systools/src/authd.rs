@@ -73,10 +73,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use accounts::hash::{self, Cost};
+use accounts::managed::Place as Where;
 use accounts::ntlm::{self, Refusal};
 use accounts::request::{
-    self, Answer, Mode, Prompt, Prompted, Question, REQUEST_MAX, Relay, Request, SSH_TICKET_LENGTH,
-    SshProof, SshRun,
+    self, Answer, Kind, Mode, Prompt, Prompted, Question, REQUEST_MAX, Relay, Request,
+    SSH_TICKET_LENGTH, SshProof, SshRun,
 };
 use accounts::rescue;
 use accounts::signins::{self, Event, Latest, Place, Record, Seat};
@@ -89,6 +90,8 @@ use crate::args::Args;
 use crate::elevate::{self, Plan};
 use crate::util::{self, Fail};
 use crate::{proc, sessions, signin, sshkeys, sys};
+
+use self::managed::Managed;
 
 /// How long a connection has to send its request.
 const REQUEST_TIME: Duration = Duration::from_secs(10);
@@ -267,6 +270,8 @@ struct Authd {
     helps: Vec<help::Help>,
     /// The domains of the people with sessions (ADR 0630).
     people: people::People,
+    /// The time of the managed people with sessions (ADR 1112).
+    times: managing::Times,
 }
 
 /// What a ticket for a password over SSH holds (ADR 0348).
@@ -356,11 +361,14 @@ macro_rules! audit {
 }
 
 // dukovo-check(8) reads blocking.toml(5) with the code authd does.
+mod asks;
 pub(crate) mod blocking;
 pub(crate) mod console;
 mod help;
 mod jobs;
 mod keyring;
+mod managed;
+pub(crate) mod managing;
 mod people;
 pub(crate) mod proofs;
 mod rescue_mode;
@@ -725,8 +733,8 @@ impl Authd {
                 Request::Passwd { name, current, new } => {
                     self.passwd(&files, name, current, new, peer, now)
                 }
-                Request::Add { name, full_name, admin, password } => {
-                    (add(files, name, full_name, *admin, password, peer), now)
+                Request::Add { name, full_name, kind, password } => {
+                    (add(files, name, full_name, kind, password, peer), now)
                 }
                 Request::NeedsOwner => {
                     let needs = if needs_owner(&files) { "yes" } else { "no" };
@@ -741,7 +749,7 @@ impl Authd {
                         let why = "this computer has an account to sign in with already";
                         (Answer::Refused(why.into()), now)
                     } else {
-                        (add(files, name, full_name, true, password, peer), now)
+                        (add(files, name, full_name, &Kind::Administrator, password, peer), now)
                     }
                 }
                 Request::Reset { name, password } => {
@@ -772,6 +780,7 @@ impl Authd {
                     without_password,
                     console,
                     jobs_signed_out,
+                    managers,
                 } => {
                     let change = Change {
                         full_name: full_name.as_deref(),
@@ -779,6 +788,7 @@ impl Authd {
                         without_password: *without_password,
                         console: *console,
                         jobs_signed_out: *jobs_signed_out,
+                        managers: managers.as_deref(),
                     };
                     (self.set(files, name, &change, peer), now)
                 }
@@ -907,6 +917,15 @@ impl Authd {
                         let why = "only an administrator, inside elevate, ends the share sessions";
                         (Answer::Refused(why.into()), now)
                     }
+                }
+                Request::Rules { name, change, password, ask } => {
+                    self.rules(&files, name, change.as_ref(), password.as_deref(), *ask, peer, now)
+                }
+                Request::AskTime { minutes } => (managing::ask_time(&files, *minutes, peer), now),
+                Request::InstallCheck(check) => (managing::install_check(&files, check, peer), now),
+                Request::Asks => (managing::asks(&files, peer), now),
+                Request::AnswerAsk { id, yes, password, ask } => {
+                    self.answer_ask(&files, *id, *yes, password.as_deref(), *ask, peer, now)
                 }
                 Request::Prompted { id, typed } => {
                     let from =
@@ -1053,8 +1072,10 @@ impl Authd {
         let choosing = matches!(request, Request::Choose { .. });
         let answer = match (typed, choosing) {
             (Prompted::Password(typed), false) => {
-                if let Request::Elevate { password, ask, .. } | Request::Unlock { password, ask } =
-                    &mut request
+                if let Request::Elevate { password, ask, .. }
+                | Request::Unlock { password, ask }
+                | Request::Rules { password, ask, .. }
+                | Request::AnswerAsk { password, ask, .. } = &mut request
                 {
                     *password = Some(typed.clone());
                     *ask = false;
@@ -1234,6 +1255,11 @@ impl Authd {
         let Some(user) = files.user(name) else {
             return (Answer::Refused(format!("there is no account {}", shown(name))), now);
         };
+        // A managed person signs in at this machine in their hours only
+        // (ADR 1112), which only one who knows the password learns.
+        if let Err(why) = managing::may_sign_in(user, Where::Screen) {
+            return (Answer::Refused(why), now);
+        }
         // Open before the session's first program runs, which may need it.
         self.open_keyring_at_sign_in(files, user, password);
         let groups =
@@ -1250,6 +1276,7 @@ impl Authd {
         lines.extend(theirs.iter().cloned());
         let missed = jobs::missed_at_sign_in(user);
         lines.extend(missed.iter().map(|(line, _)| line.clone()));
+        lines.extend(managing::hours_line(user));
         if !lines.is_empty()
             && let Ok(copy) = terminal.try_clone()
         {
@@ -1819,6 +1846,10 @@ impl Authd {
                 shown(from)
             );
             return refused(&format!("the account {} is disabled", user.name));
+        }
+        if let Err(why) = managing::may_sign_in(&user, Where::Shares) {
+            audit!("refused {} a share sign-in from {}: {why}", user.name, shown(from));
+            return refused(&why);
         }
         let groups =
             accounts::other_groups(&user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
@@ -2505,6 +2536,14 @@ impl Authd {
         if let Err(why) = leaves_an_administrator(&files, name) {
             return Answer::Refused(why);
         }
+        match Managed::read() {
+            Ok(managed) => {
+                if let Err(why) = managing::leaves_unmanaged(&files, &managed, &user) {
+                    return Answer::Refused(why);
+                }
+            }
+            Err(why) => return Answer::Refused(why),
+        }
         // Nothing signs in to it from now on, whatever fails later.
         if let Err(why) = mark_disabled(&files, name, true) {
             return Answer::Refused(why);
@@ -2556,6 +2595,7 @@ impl Authd {
         {
             eprintln!("authd: {why}");
         }
+        self.forget_managed(user.uid);
         self.wrong.retain(|(account, _), _| account != name);
         self.remove_keyring(&user);
         console::removed(name);
@@ -2663,7 +2703,8 @@ impl Authd {
     /// it elevates without a password, whether it signs in to the web
     /// console, or whether its jobs may run while it is signed out.
     fn set(&mut self, files: Files, name: &str, change: &Change<'_>, peer: Peer) -> Answer {
-        let Change { full_name, admin, without_password, console, jobs_signed_out } = *change;
+        let Change { full_name, admin, without_password, console, jobs_signed_out, managers } =
+            *change;
         let Some(user) = files.user(name).cloned() else {
             return Answer::Refused(format!("there is no account {}", shown(name)));
         };
@@ -2672,7 +2713,8 @@ impl Authd {
             && admin.is_none()
             && without_password.is_none()
             && console.is_none()
-            && jobs_signed_out.is_none();
+            && jobs_signed_out.is_none()
+            && managers.is_none();
         if !peer.is_root() && !own {
             let why = "only an administrator, inside elevate, changes an account's settings; \
                        anyone changes their own full name";
@@ -2686,8 +2728,52 @@ impl Authd {
         {
             return Answer::Refused(why);
         }
+        let mut managed = match Managed::read() {
+            Ok(managed) => managed,
+            Err(why) => return Answer::Refused(why),
+        };
+        let was_managed = managed.rules(user.uid).is_some();
+        let managers_named = managers.unwrap_or_default();
+        let managers = match managers {
+            Some(named) => match managing::check_managers(&files, &managed, name, named) {
+                Ok(numbers) => Some(numbers),
+                Err(why) => return Answer::Refused(why),
+            },
+            None => None,
+        };
+        let will_be_managed = managers.as_ref().map_or(was_managed, |numbers| !numbers.is_empty());
+        let will_be_admin = admin.unwrap_or_else(|| accounts::is_admin(&user, &files.groups));
+        if will_be_managed && will_be_admin {
+            return Answer::Refused(format!(
+                "{name} would be an administrator and managed: a managed account is a Standard \
+                 one, so take away one or the other first (ACC-106)"
+            ));
+        }
+        if will_be_managed && console == Some(true) {
+            return Answer::Refused(format!(
+                "{name} is managed, and a managed account does not sign in to the web console \
+                 (ACC-106)"
+            ));
+        }
         let Files { mut users, mut groups, .. } = files;
         let mut changed = Vec::new();
+        if let Some(numbers) = &managers {
+            managed.set_managers(user.uid, numbers);
+            if let Err(why) = managed.write() {
+                return Answer::Refused(why);
+            }
+            match managers_named {
+                [] if was_managed => changed.push("a Standard account, managed by no one".into()),
+                [] => {}
+                named => changed.push(format!("managed by {}", named.join(", "))),
+            }
+            if will_be_managed && accounts::may_use_console(&user, &groups) {
+                if let Err(why) = accounts::set_console(&mut groups, name, false) {
+                    return Answer::Refused(why);
+                }
+                changed.push("not in the console group".into());
+            }
+        }
         if let Some(full_name) = full_name {
             if let Err(why) = accounts::check_full_name(full_name) {
                 return Answer::Refused(why);
@@ -2746,6 +2832,14 @@ impl Authd {
                 }
                 .into(),
             );
+        }
+        // Someone no longer managed has no ask waiting, and is let go on
+        // if their hours paused them.
+        if was_managed && !will_be_managed {
+            self.lapse_asks(user.uid);
+        }
+        if managers.is_some() {
+            self.times.look_again();
         }
         // Someone who is no longer an administrator keeps nothing of the
         // admin set.
@@ -2865,6 +2959,7 @@ fn ssh_password_person<'a>(files: &'a Files, name: &str) -> Result<&'a User, Str
     if files.disabled(name) {
         return Err(format!("the account {name} is disabled"));
     }
+    managing::may_sign_in(user, Where::Ssh)?;
     Ok(user)
 }
 
@@ -2895,6 +2990,7 @@ fn ssh_person<'a>(files: &'a Files, name: &str, key: &[u8]) -> Result<&'a User, 
     if files.disabled(name) {
         return Err(format!("the account {name} is disabled"));
     }
+    managing::may_sign_in(user, Where::Ssh)?;
     let kind = sshkeys::algorithm_of(key).unwrap_or_default();
     if !sshkeys::ALGORITHMS.contains(&kind) {
         return Err(format!("authd does not check {} keys", shown(kind)));
@@ -3177,6 +3273,8 @@ struct Change<'a> {
     without_password: Option<bool>,
     console: Option<bool>,
     jobs_signed_out: Option<bool>,
+    /// The account's managers: none makes it a Standard account (ADR 1110).
+    managers: Option<&'a [String]>,
 }
 
 /// The account of `peer`, if it is an administrator's, or why not.
@@ -3217,13 +3315,28 @@ fn add(
     files: Files,
     name: &str,
     full_name: &str,
-    admin: bool,
+    kind: &Kind,
     password: &[u8],
     peer: Peer,
 ) -> Answer {
     if !peer.is_root() {
         return Answer::Refused("only an administrator, inside elevate, makes accounts".into());
     }
+    let mut managed = match Managed::read() {
+        Ok(managed) => managed,
+        Err(why) => return Answer::Refused(why),
+    };
+    let managers = match kind {
+        Kind::Managed(named) if named.is_empty() => {
+            return Answer::Refused("a managed account has a manager at least (ACC-107)".into());
+        }
+        Kind::Managed(named) => match managing::check_managers(&files, &managed, name, named) {
+            Ok(numbers) => numbers,
+            Err(why) => return Answer::Refused(why),
+        },
+        Kind::Administrator | Kind::Standard => Vec::new(),
+    };
+    let admin = *kind == Kind::Administrator;
     let Files { mut users, mut groups, mut passwords, .. } = files;
     let retired = match read_text(accounts::RETIRED) {
         Ok(text) => accounts::retired(&text),
@@ -3236,19 +3349,35 @@ fn add(
     let number = user.uid;
     // A line left from an account of that name before goes.
     passwords.retain_entries(|p| p.name != name);
-    // The hash and the group first, the user last: an account is there
-    // once its user is, and a failure before leaves none.
-    let made = hash_of(password)
+    // Lines of a number before it was this account's go too: the rules
+    // first, then the hash and the group, the user last. An account is
+    // there once its user is, and a failure before leaves none.
+    let before = managed.text();
+    managed.forget(number);
+    managed.set_managers(number, &managers);
+    let rules_written = managed.text() != before;
+    let mut user_written = false;
+    let made = (if rules_written { managed.write() } else { Ok(()) })
+        .and_then(|()| hash_of(password))
         .and_then(|hash| {
             passwords.push(Password { name: name.into(), hash });
             replace(accounts::PASSWORDS, &passwords.text(), 0o600)
         })
         .and_then(|()| replace(accounts::GROUP, &groups.text(), 0o644))
         .and_then(|()| replace(accounts::PASSWD, &users.text(), 0o644))
-        .and_then(|()| make_home(&user));
+        .and_then(|()| {
+            user_written = true;
+            make_home(&user)
+        });
     match made {
         Ok(home_note) => {
-            let kind = if admin { "an administrator's" } else { "a user's" };
+            let kind = match kind {
+                Kind::Administrator => "an administrator's".to_string(),
+                Kind::Standard => "a Standard account".to_string(),
+                Kind::Managed(named) => {
+                    format!("a managed account, managed by {}", named.join(", "))
+                }
+            };
             audit!(
                 "made the account {name} ({number}), {kind}, for process {} (user {})",
                 peer.process,
@@ -3256,7 +3385,16 @@ fn add(
             );
             Answer::Done(format!("made {name}, number {number}, home {}{home_note}", user.home))
         }
-        Err(why) => Answer::Refused(why),
+        Err(why) => {
+            // An account not made is managed by no one.
+            if rules_written && !user_written {
+                managed.forget(number);
+                if let Err(again) = managed.write() {
+                    eprintln!("authd: {again}");
+                }
+            }
+            Answer::Refused(why)
+        }
     }
 }
 
@@ -3452,6 +3590,7 @@ impl Authd {
             self.end_orphaned_helps(now);
             self.tidy_prompts(now);
             self.clients.retain(|c| !c.done);
+            let time_next = self.keep_time(now);
             let listening = self.clients.len() < CLIENTS_MAX;
             let mut fds = vec![
                 PollFd::optional(listening.then(|| self.listener.as_fd()), libc::POLLIN),
@@ -3488,6 +3627,7 @@ impl Authd {
                 .flatten()
                 .chain(self.helps.iter().map(help::Help::next))
                 .chain(self.console.next_check(now))
+                .chain(time_next)
                 .min();
             let timeout = next.map(|at| {
                 at.saturating_duration_since(now).min(Duration::from_secs(60))
@@ -3669,6 +3809,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         blocking: blocking::Blocking::default(),
         helps: Vec::new(),
         people: people::People::default(),
+        times: managing::Times::default(),
     };
     authd.start_blocking();
     authd.run_loop().map_err(|e| util::failed(&"authd", e))?;
