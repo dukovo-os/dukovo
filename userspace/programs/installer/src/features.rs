@@ -12,9 +12,17 @@
 //! so the Software page and [`check`] read the features from the live
 //! `/system`, before anything is written, and [`turn_on`] reads them
 //! again from the new system's slot.
+//!
+//! The Software page's other switch, Dukovo Admin, the web console, is
+//! no feature: its service, admind, is on in the release's own settings.
+//! [`set_web_console`] writes its file into the new system's settings
+//! only when the answers differ from the release, as `service disable
+//! admind` would. The install log names what either one turned on or
+//! off; the lab tests install/with-reader, a Minimal install, and
+//! install/erase-disk, a Server one, check admind on the installed disk.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use manifest::{feature, service};
 
@@ -31,6 +39,9 @@ const SERVICES: &str = "resources/default-settings/spark/services";
 /// Where the settings keep the service files Spark starts, below
 /// `/system/settings`.
 const SETTINGS_SERVICES: &str = "spark/services";
+
+/// The service of Dukovo Admin, the web console.
+const WEB_CONSOLE: &str = "admind";
 
 /// A feature the release offers.
 #[derive(Clone, Debug)]
@@ -131,21 +142,10 @@ pub fn check_offered(answers: &Answers, offered: &[Offered]) -> Result<Vec<Offer
 /// cannot be written.
 pub fn turn_on(answers: &Answers, target: &Target, log: &mut Log) -> Result<(), String> {
     let chosen = check(answers, target.slot)?;
-    if chosen.is_empty() {
-        return Ok(());
-    }
-    let dir = target.settings.join(SETTINGS_SERVICES);
-    settings::make_dir(&target.settings.join("spark"), 0o755)?;
-    settings::make_dir(&dir, 0o755)?;
     for offered in &chosen {
         for name in &offered.feature.services {
-            let from = target.slot.join(SERVICES).join(format!("{name}.toml"));
-            let text = fs::read_to_string(&from)
-                .map_err(|err| format!("reading {}: {err}", from.display()))?;
-            let text = service::with_enabled(&text, true);
-            // The file Spark will read must still read, enabled.
-            service::from_toml(&text).map_err(|err| format!("{}: {err}", from.display()))?;
-            settings::write_file(&dir.join(format!("{name}.toml")), &text, 0o644)?;
+            let (text, from) = release_service(target, name)?;
+            write_service(target, name, &text, &from, true)?;
         }
         log.note(&format!(
             "feature {}: {} turned on",
@@ -154,6 +154,54 @@ pub fn turn_on(answers: &Answers, target: &Target, log: &mut Log) -> Result<(), 
         ));
     }
     Ok(())
+}
+
+/// Turns Dukovo Admin, the web console, on or off in the new system's
+/// settings, as the answers say, when the release's own admind file
+/// says otherwise. One the release already agrees with stays the
+/// release's, so that later releases' changes to it still apply.
+///
+/// # Errors
+///
+/// If admind's file is not in the slot or does not read, or a file
+/// cannot be written.
+pub fn set_web_console(answers: &Answers, target: &Target, log: &mut Log) -> Result<(), String> {
+    let on = answers.web_console();
+    let (text, from) = release_service(target, WEB_CONSOLE)?;
+    let release = service::from_toml(&text).map_err(|err| format!("{}: {err}", from.display()))?;
+    if release.enabled == on {
+        return Ok(());
+    }
+    write_service(target, WEB_CONSOLE, &text, &from, on)?;
+    log.note(&format!("web console: {WEB_CONSOLE} turned {}", if on { "on" } else { "off" }));
+    Ok(())
+}
+
+/// The text of service `name`'s file in the new slot, and its path.
+fn release_service(target: &Target, name: &str) -> Result<(String, PathBuf), String> {
+    let from = target.slot.join(SERVICES).join(format!("{name}.toml"));
+    let text =
+        fs::read_to_string(&from).map_err(|err| format!("reading {}: {err}", from.display()))?;
+    Ok((text, from))
+}
+
+/// Writes service `name`'s file `text`, read from `from`, into the new
+/// system's settings with `enabled` set to `on`, which Spark keeps over
+/// the release's at the first boot.
+fn write_service(
+    target: &Target,
+    name: &str,
+    text: &str,
+    from: &Path,
+    on: bool,
+) -> Result<(), String> {
+    let text = service::with_enabled(text, on);
+    // The file Spark will read must still read, with its new setting.
+    service::from_toml(&text).map_err(|err| format!("{}: {err}", from.display()))?;
+    let dir = target.settings.join(SETTINGS_SERVICES);
+    settings::make_dir(&target.settings.join("spark"), 0o755)?;
+    settings::make_dir(&dir, 0o755)?;
+    settings::write_file(&dir.join(format!("{name}.toml")), &text, 0o644)
 }
 
 #[cfg(test)]
@@ -228,6 +276,49 @@ mod tests {
         }
         let logged = fs::read_to_string(dir.join("install.log")).unwrap();
         assert!(logged.contains("feature file-sharing: smbd and nfsd turned on"), "{logged}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_install_turns_the_web_console_off_only_when_the_answers_say() {
+        let dir = std::env::temp_dir().join(format!("features-console-{}", std::process::id()));
+        let slot = dir.join("slot");
+        fs::create_dir_all(slot.join(SERVICES)).unwrap();
+        let admind = "service_version = 2\nprogram = \"/system/commands/admind\"\n";
+        fs::write(slot.join(SERVICES).join("admind.toml"), admind).unwrap();
+        let settings = dir.join("settings");
+        let state = dir.join("state");
+        fs::create_dir_all(&settings).unwrap();
+        let target = Target { slot: &slot, settings: &settings, state: &state };
+        let mut log = Log::create(&dir.join("install.log"), false).unwrap();
+        let written = settings.join(SETTINGS_SERVICES).join("admind.toml");
+
+        // Server's web console is the release's own: nothing is written.
+        set_web_console(&adding(&[]), &target, &mut log).unwrap();
+        assert!(!written.exists());
+
+        // Minimal's is off.
+        let minimal = Answers { profile: Profile::Minimal, ..adding(&[]) };
+        assert!(!minimal.web_console());
+        set_web_console(&minimal, &target, &mut log).unwrap();
+        let text = fs::read_to_string(&written).unwrap();
+        assert!(!service::from_toml(&text).unwrap().enabled, "{text}");
+        assert!(text.contains("program = \"/system/commands/admind\""), "{text}");
+        let logged = fs::read_to_string(dir.join("install.log")).unwrap();
+        assert!(logged.contains("web console: admind turned off"), "{logged}");
+
+        // A release whose admind is off, and answers that turn it on.
+        fs::remove_file(&written).unwrap();
+        let off = format!("{admind}enabled = false\n");
+        fs::write(slot.join(SERVICES).join("admind.toml"), off).unwrap();
+        let on = Answers { web_console: Some(true), ..minimal };
+        set_web_console(&on, &target, &mut log).unwrap();
+        assert!(service::from_toml(&fs::read_to_string(&written).unwrap()).unwrap().enabled);
+
+        // A release without admind is refused, naming the file.
+        fs::remove_file(slot.join(SERVICES).join("admind.toml")).unwrap();
+        let err = set_web_console(&on, &target, &mut log).unwrap_err();
+        assert!(err.contains("admind.toml"), "{err}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

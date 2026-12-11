@@ -1377,10 +1377,7 @@ fn the_software_page_picks_a_profile_and_its_features() {
     assert_eq!(app.page, Page::You, "{:?}", app.problem);
     answer_you_here(&mut app);
     let shown = screen(&app);
-    assert!(
-        shown.contains("Software  Minimal · File sharing · web console on (from release 0.16)"),
-        "{shown}"
-    );
+    assert!(shown.contains("Software  Minimal · File sharing · web console on"), "{shown}");
     // Back from You is the Software page, as it was left.
     app.page = Page::You;
     press(&mut app, KeyCode::Esc);
