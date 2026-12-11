@@ -8,7 +8,9 @@
 # minute, as the service dukovo-catalog-publish): the catalog's public
 # keys and metadata, from the source tree, and the bundles and Python
 # packages they sign (ADR 0916), which are added to the store and never
-# replaced. catalog-repo then
+# replaced. A publish that fails takes back the files it added, which
+# nothing served lists, so that a later deploy may bring other bytes
+# under their names (ADR 0937). catalog-repo then
 # signs a snapshot and timestamp with the online key, lays out the
 # catalog and reads it back with the client before it is served
 # (site.sh). A new version of a bundle starts its waves with the
@@ -29,6 +31,11 @@ fi
 . "$(dirname "$0")/site.sh"
 
 rm -f "$incoming/ready" "$incoming/result"
+
+# The files this run adds to the store, one a line, for a failed run to
+# take back.
+added=$home/store.added
+: >"$added"
 
 # Each step's failure is checked here: `set -e` does not hold in a
 # function whose status is tested.
@@ -62,7 +69,8 @@ publish() {
 		name=${file##*/}
 		case $name in .* | *.partial) continue ;; esac
 		if [ ! -e "$folder/$name" ]; then
-			cp "$file" "$folder/$name.partial" &&
+			printf '%s\n' "$folder/$name" >>"$added" &&
+				cp "$file" "$folder/$name.partial" &&
 				mv "$folder/$name.partial" "$folder/$name" || return 1
 		fi
 	done
@@ -78,11 +86,33 @@ publish() {
 	rm -rf "$home/repo.old"
 }
 
+# Takes the files this run added out of the store again, and the deploy's
+# copies of them out of the incoming folder, which a deploy counts as the
+# server's and would not send again. Only while what is served is what
+# was served before the run: no catalog served lists them then.
+take_back() {
+	if [ "$(readlink "$site/catalog" 2>/dev/null || true)" != "$served" ]; then
+		echo "What is served changed, so the files this deploy added stay in the store."
+		return
+	fi
+	count=0
+	while IFS= read -r file; do
+		rm -f "$file" "$file.partial" "$incoming/store/${file#"$home"/store/}"
+		count=$((count + 1))
+	done <"$added"
+	if [ "$count" -gt 0 ]; then
+		echo "Took the files this deploy added out of the store again ($count): nothing lists them."
+	fi
+}
+
+served=$(readlink "$site/catalog" 2>/dev/null || true)
 if output=$(publish 2>&1); then
 	status=published
 else
 	status=failed
+	output=$(printf '%s\n%s' "$output" "$(take_back 2>&1)")
 fi
+rm -f "$added"
 printf '%s\n%s\n' "$status" "$output" >"$incoming/result.partial"
 # The deploy that waits for it is another account.
 chmod 0664 "$incoming/result.partial"
