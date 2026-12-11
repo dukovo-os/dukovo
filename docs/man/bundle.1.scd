@@ -124,7 +124,8 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	Given a folder, it also checks that each program the manifest names
 	is there, for each architecture, and may be run, that a Linux
 	bundle's programs are Linux programs or scripts and none is
-	Dukovo's (ADR 0625), and that its icon is there. It prints _file_*: ok:* _id_ _version_ when all is well,
+	Dukovo's (ADR 0625), that a native bundle's are Dukovo's or scripts
+	and none would run as Linux (ADR 1062), and that its icon is there. It prints _file_*: ok:* _id_ _version_ when all is well,
 	and exits with 1 when anything is wrong.
 
 *schema*
@@ -242,7 +243,11 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	installs after a warning, and from then on only that key may install
 	that ID. A bundle that runs services installs only for everyone:
 	its services run as accounts of their own, which the sheet names
-	(*bundled*(8), ADR 0385). A file with no signature is refused, unless
+	(*bundled*(8), ADR 0385). A bundle with a program that would run as
+	another system's is refused, saying which (ADR 1062): a native
+	bundle built for an earlier Dukovo, whose programs lack the note
+	that marks Dukovo's, would run them as Linux programs, which stop
+	at their first call. A file with no signature is refused, unless
 	*--unsigned* says to install it anyway (UNSIGNED BUNDLES).
 
 *install* _id_ [*--from* _catalog_] [*--sha256* _hex_] [*--for-everyone*] [*--yes*]

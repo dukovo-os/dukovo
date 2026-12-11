@@ -78,8 +78,8 @@ edge to edge and the keys' hints on a steel bar along the bottom (ADR
   Cloud and VM; the release's features as boxes to tick, each with the
   services it turns on, and those that install bundles dimmed, to add
   after the first boot with *feature add*; and whether to turn on the
-  web console, which the profile chooses until it is changed and which
-  release 0.16 brings (ADR 0317). Server and Cloud also write the server
+  web console, which the profile chooses until it is changed (ADRs
+  0317, 1061). Server and Cloud also write the server
   preset into the new system's settings: jobs that run while their owner
   is signed out, the *throughput* performance profile (*vm-guest* under
   a hypervisor), updates that stage by themselves and restart at 03:30,

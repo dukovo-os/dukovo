@@ -72,7 +72,7 @@ pub struct Answers {
     #[serde(default, skip_serializing_if = "Features::is_empty")]
     pub features: Features,
     /// Whether Dukovo Admin, the web console, is turned on: the profile's
-    /// choice if not given. Saved for release 0.16, which brings it.
+    /// choice if not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_console: Option<bool>,
     /// Whether the installed system keeps a console on a serial port, with

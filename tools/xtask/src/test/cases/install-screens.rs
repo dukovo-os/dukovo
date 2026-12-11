@@ -117,7 +117,7 @@ fn screens(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         "Erase     vda",
         "alice (Alice Liddell), administrator",
         "America/Denver",
-        "web console on (from release 0.16)",
+        "web console on",
         "Type vda to confirm",
     ])?;
     vm.expect_screen(&[HOSTNAME])?;
