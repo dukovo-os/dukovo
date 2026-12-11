@@ -276,6 +276,20 @@ impl Changes {
         }
     }
 
+    /// Marks `entry`, which describes the added path `path` that lists
+    /// `info`, as a version's next build when it is one (ADR 0595): its
+    /// `change` is `rebuild`, with the build it `replaces`, its `files`
+    /// that differ and its `reason`. A plan and `status --json` describe
+    /// a next build the same way.
+    pub fn describe_rebuild(&self, path: &str, info: &Value, entry: &mut Value) {
+        if let Some(rebuild) = self.rebuilds.get(path) {
+            entry["change"] = "rebuild".into();
+            entry["replaces"] = rebuild.replaces.clone().into();
+            entry["files"] = rebuild.files.json();
+            entry["reason"] = info["custom"]["rebuild"]["reason"].clone();
+        }
+    }
+
     /// One line for each change.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {

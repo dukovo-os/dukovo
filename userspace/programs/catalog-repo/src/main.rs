@@ -657,7 +657,8 @@ fn served(repo: &Repo, options: &Options, url: &str) -> Result<(), String> {
 
 /// `status --json`: what `status` prints, as JSON, and what `sign` would
 /// change with the bundles in `--bundles`: the bundles it would add or
-/// take out, the publishers it would mark verified, and the versions
+/// take out, each next build among those added described as a plan
+/// describes it, the publishers it would mark verified, and the versions
 /// packed again that it would keep as signed.
 fn status_json(repo: &Repo, options: &Options) -> Result<(), String> {
     println!("{}", status_value(repo, options)?);
@@ -703,7 +704,11 @@ fn status_value(repo: &Repo, options: &Options) -> Result<Value, String> {
         .added
         .iter()
         .map(|(path, info)| {
-            json!({ "path": path, "id": info["custom"]["id"], "version": info["custom"]["version"] })
+            let custom = &info["custom"];
+            let mut entry =
+                json!({ "path": path, "id": custom["id"], "version": custom["version"] });
+            changes.describe_rebuild(path, info, &mut entry);
+            entry
         })
         .collect();
     let targets = repo.targets()?.map_or_default(|t| t.signed.signed.targets);
@@ -1153,6 +1158,26 @@ mod tests {
         assert!(error.contains("markupsafe-3.0.4-py3-none-any.whl"), "{error}");
         assert_eq!(status["unsigned"]["wheels"], json!([]));
         assert_eq!(status["unsigned"]["added"], bat, "the bundles are listed still");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn status_describes_a_packed_next_build_as_a_plan_does() {
+        let dir = scratch("status-next");
+        let (repo, _) = catalog(&dir, &[bundle(&dir.join("old"), "org.dukovo.rg", "1", b"rg")]);
+        let bundles = dir.join("bundles");
+        let next = bundle(&bundles, "org.dukovo.rg", "1_2", b"rg, linked again");
+        std::fs::write(next.with_extension("reason"), "Linked with the C library fix\n").unwrap();
+        let bundles_s = bundles.display().to_string();
+        let status = status_value(&repo, &options(&["--bundles", &bundles_s, "--json", "status"]));
+        let unsigned = &status.unwrap()["unsigned"];
+        let added = json!([{
+            "path": "bundles/org.dukovo.rg-1_2.dkv", "id": "org.dukovo.rg", "version": "1_2",
+            "change": "rebuild", "replaces": "1", "files": null,
+            "reason": "Linked with the C library fix"
+        }]);
+        assert_eq!(unsigned["added"], added);
+        assert_eq!(unsigned["rebuilt"], json!([]), "a next build is not a version kept as signed");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
