@@ -23,14 +23,15 @@
 //! machine with no BMC. This guest has no Btrfs root and no
 //! backup place, so snapshots.browse is ADM-123 or BAK-105, backups.show
 //! is BAK-101 and move.plan, which finds no backups, ADM-123: admin-backups
-//! and admin-move call them with what they need, and accounts.show, which
-//! names an account this guest has not made, ACC-101: admin-accounts makes
-//! it. apps.sheet, which names an app that no catalog of the guest lists, is
-//! APP-101, or APP-103 when the guest can read none: admin-updates reads the
-//! sheet of an app of a catalog it adds. websites.check and websites.plan are
-//! answered 200 here, though the guest has no nginx and the example's owner is
-//! no account: their commands end with status 1 and print the JSON that says
-//! why, which is an answer (admin-websites has nginx and the sites).
+//! and admin-move call them with what they need, and accounts.show and
+//! accounts.rules, which name an account this guest has not made, ACC-101:
+//! admin-accounts makes it. apps.sheet, which names an app that no catalog
+//! of the guest lists, is APP-101, or APP-103 when the guest can read none:
+//! admin-updates reads the sheet of an app of a catalog it adds.
+//! websites.check and websites.plan are answered 200 here, though the guest
+//! has no nginx and the example's owner is no account: their commands end
+//! with status 1 and print the JSON that says why, which is an answer
+//! (admin-websites has nginx and the sites).
 //! databases.list is answered 200 too: its command tells a PostgreSQL that
 //! is not installed with empty lists and status 0. A change an
 //! administrator makes is ADM-122 for bob and ADM-106 for alice while her
@@ -100,7 +101,7 @@ const ROUTE: &str = "admin-actions";
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-actions",
-    about: "Each action of the web console is called through its route and typed as its shown command, and both do the same: the list of GET /api/1/actions is the one admin actions --json prints; a read is 200 for bob and alice, or the machine's own refusal for one that names what this guest has not (snapshots.browse, backups.show, move.plan, accounts.show, apps.sheet); a change or a read an administrator runs ADM-122 for bob and ADM-106 for alice locked, by POST for a change and for a read that takes or answers with a secret; console.export, which a person runs with their own rights, copies the settings for bob and for alice locked and changes nothing the second time; a name in an address that is none ADM-125 with its field; a token made with admin token add reads and changes within its scopes, is ADM-124 outside them, ADM-108 with a cookie and ADM-115 once removed; POST /api/1/show and admin show give the command that, typed in alice's elevated pane, prints what a read's route answers and leaves the example service as the route's change did; the undo of examples.undo puts a change back; console.reach changes admin.toml keeping its comments, has admind read it again, and puts back the same by its undo and by its shown command, and refuses a word that is no reach with ADM-125 and the field reach; admind's log has a line for each change and none for a read that worked; each change's answer says changed, which is true for a restart and a renewal, which compare nothing, and false for the second run of each change whose compares is true, from the state the first left, with changed nothing at the end of its log line; certificate.renew makes the machine's certificate anew, which the console then serves, with its fingerprint in the issue file (ADR 0514)",
+    about: "Each action of the web console is called through its route and typed as its shown command, and both do the same: the list of GET /api/1/actions is the one admin actions --json prints; a read is 200 for bob and alice, or the machine's own refusal for one that names what this guest has not (snapshots.browse, backups.show, move.plan, accounts.show, accounts.rules, apps.sheet); a change or a read an administrator runs ADM-122 for bob and ADM-106 for alice locked, by POST for a change and for a read that takes or answers with a secret; console.export, which a person runs with their own rights, copies the settings for bob and for alice locked and changes nothing the second time; a name in an address that is none ADM-125 with its field; a token made with admin token add reads and changes within its scopes, is ADM-124 outside them, ADM-108 with a cookie and ADM-115 once removed; POST /api/1/show and admin show give the command that, typed in alice's elevated pane, prints what a read's route answers and leaves the example service as the route's change did; the undo of examples.undo puts a change back; console.reach changes admin.toml keeping its comments, has admind read it again, and puts back the same by its undo and by its shown command, and refuses a word that is no reach with ADM-125 and the field reach; admind's log has a line for each change and none for a read that worked; each change's answer says changed, which is true for a restart and a renewal, which compare nothing, and false for the second run of each change whose compares is true, from the state the first left, with changed nothing at the end of its log line; certificate.renew makes the machine's certificate anew, which the console then serves, with its fingerprint in the issue file (ADR 0514)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, admind among them.
@@ -571,6 +572,8 @@ fn seen(document: &Value, name: &str) -> Result<Seen, String> {
 ///   ADM-123, 422. `admin-move` plans a move from a folder it has made.
 /// - `accounts.show` shows the account `lab-made`, which this guest has
 ///   not made: ACC-101, 422. `admin-accounts` makes it, and shows it.
+/// - `accounts.rules` reads the rules of the same account: ACC-101, 422.
+///   `admin-accounts` makes it managed, and reads them.
 /// - `apps.show` shows the app `org.example.notes`, which no catalog of
 ///   this guest lists and nobody installed: bundle info ends with its own
 ///   words, ADM-123, 422. `admin-updates` installs apps and shows one.
@@ -602,7 +605,7 @@ fn may_refuse(id: &str) -> &'static [(u16, &'static str)] {
         "snapshots.browse" | "snapshots.browse-all" => &[(422, "ADM-123"), (422, "BAK-105")],
         "backups.show" | "backups.key" => &[(422, "BAK-101")],
         "move.plan" => &[(422, "ADM-123")],
-        "accounts.show" => &[(422, "ACC-101")],
+        "accounts.show" | "accounts.rules" => &[(422, "ACC-101")],
         "apps.show" | "updates.slots" => &[(422, "ADM-123")],
         "apps.sheet" => &[(422, "APP-101"), (422, "APP-103")],
         "reports.redact" => &[(422, "RPT-101")],
