@@ -55,6 +55,14 @@ export const groupsShown = (groups = [
   { name: 'club', number: 1008, members: [] },
 ]) => ({ groups });
 
+/** `user policy --json`: the password policy, off, or on as `more` says (a policy that is on has its three fields). */
+export const policyShown = (more = {}) => ({ format: 1, on: false, ...more });
+
+/** The password policy turned on with what it asks when nothing else is said. */
+export const policyOn = (more = {}) => policyShown({
+  on: true, least: 15, common: true, name: true, ...more,
+});
+
 /** The rules of kid, as `user rules --json` gives them: the balanced rules, signed in and allowed until 8 PM. */
 export const rulesShown = (more = {}) => ({
   format: 1,
@@ -121,7 +129,7 @@ export function keyLine(type = 'ssh-ed25519', comment = 'laptop') {
 export const shown = (name, more = {}) => {
   const found = peopleWithKid().find((one) => one.name === name);
   return {
-    account: { ...found, since_ms: at(2025, 10, 19, 8), password_changed_ms: at(2025, 10, 19, 8, 5) },
+    account: { ...found, since_ms: at(2025, 10, 19, 8), expires: null, change_password: false, password_changed_ms: at(2025, 10, 19, 8, 5) },
     keys: [key('laptop', 'pR8x'), key('phone', 'Lm3d')],
     steps: { app: true, passkeys: [{ name: 'Security key', id: 'abc' }], recovery_left: 8, trusted_browsers: 2 },
     tokens: [
@@ -133,6 +141,12 @@ export const shown = (name, more = {}) => {
     }],
     ...more,
   };
+};
+
+/** `user show --json` of `name` with the end date and the mark `lifecycle` says (`expires`, `change_password`, `password_changed_ms`), as authd answers them to an administrator. */
+export const shownWith = (name, lifecycle) => {
+  const whole = shown(name);
+  return { ...whole, account: { ...whole.account, ...lifecycle } };
 };
 
 /** The sessions route's answer (13.3): two console sessions, one of them the caller's, and a terminal. */

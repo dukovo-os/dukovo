@@ -10,7 +10,8 @@
 //! others may write. alice can neither turn sshd on nor ask authd about
 //! keys. *service sshd enable* starts sshd, which makes its host key and
 //! listens on port 22; the guest's own client signs in as alice and root
-//! is refused. QEMU forwards a port of the host's loopback to port 22,
+//! is refused, and so is alice's command, with no terminal to ask on, once
+//! she is marked to change her password (ADR 1115). QEMU forwards a port of the host's loopback to port 22,
 //! and the host's client, checking the host key the guest showed, signs
 //! in as alice: a command's output, error and exit status come back
 //! apart, 4 MiB through *cat* come back whole, a terminal is a
@@ -56,7 +57,7 @@ const NETDEV: &str = "user,id=n0,guestfwd=tcp:10.0.2.100:80-cmd:out/test/sshd/ke
 
 pub const CASE: Case = Case {
     name: "sshd",
-    about: "sshd and service enable against the host's OpenSSH client through a port QEMU forwards: keys from authorized_keys, one behind an option passed over; the host key made and checked; commands with their output, error and exit status, 4 MiB through cat, a terminal and a shell on it, one for a client with no TERM, sessions one after another over a ControlMaster's connection, LANG passed on; root, another person, an unsafe file and a key not listed refused; the guest's own client signing in; last(1); sftp, scp and scp -O copying files there and back; ssh -W to an address and a name; ssh -R with a MiB each way, on the loopback alone, a low port refused; sshd_config with a mistake refused and kept out of a reload; passwords turned on by a reload, a wrong one and a denied user refused, lastb(1), forwarding cut to one way; service disable closing the port; alice's sessions in one domain of hers, people/alice, which they divide but cannot change (ADRs 0347 to 0349, 0630)",
+    about: "sshd and service enable against the host's OpenSSH client through a port QEMU forwards: keys from authorized_keys, one behind an option passed over; the host key made and checked; commands with their output, error and exit status, 4 MiB through cat, a terminal and a shell on it, one for a client with no TERM, sessions one after another over a ControlMaster's connection, LANG passed on; root, another person, an unsafe file and a key not listed refused; the guest's own client signing in, and refused a command once alice is marked to change her password (ACC-115); last(1); sftp, scp and scp -O copying files there and back; ssh -W to an address and a name; ssh -R with a MiB each way, on the loopback alone, a low port refused; sshd_config with a mistake refused and kept out of a reload; passwords turned on by a reload, a wrong one and a denied user refused, lastb(1), forwarding cut to one way; service disable closing the port; alice's sessions in one domain of hers, people/alice, which they divide but cannot change (ADRs 0347 to 0349, 0630)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // Every service, as on a machine, netd setting the card up by DHCP.

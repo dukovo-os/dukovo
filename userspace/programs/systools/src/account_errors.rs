@@ -17,6 +17,8 @@
 //! ACC-111 to ACC-113, those of groups (ADR 1114), are all authd's, which
 //! group(8) prints as they are; only ACC-110 is found by the command, as
 //! ACC-101 is by `user`, so that a mistyped name does not need authd.
+//! ACC-114 to ACC-116, those of an account's end, its password to change
+//! and the password policy (ADR 1115, ADR 1116), are authd's too.
 //!
 //! The words do not start with the command's name: `main` puts it before the
 //! message.

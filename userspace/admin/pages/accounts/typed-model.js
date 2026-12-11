@@ -88,16 +88,37 @@ export function fullNameProblem(text) {
 }
 
 /**
+ * Why `text` cannot be the last day of an account, in words, or an empty
+ * text when it can: a real day of the calendar from 2000 to 9999, written as
+ * `YYYY-MM-DD` (`accounts::lifecycle::Day::parse`), and not before `today`
+ * when `today` is given, since an account made on a day that is past has
+ * ended already. A text that is empty is no day, and is the caller's to take
+ * for none.
+ */
+export function dayProblem(text, today = null) {
+  const found = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (found === null) return 'Write the day as 2027-06-30.';
+  const [year, month, day] = found.slice(1).map(Number);
+  if (year < 2000) return 'Choose a day from the year 2000 on.';
+  const real = new Date(Date.UTC(year, month - 1, day));
+  if (month < 1 || month > 12 || day < 1 || real.getUTCMonth() !== month - 1 || real.getUTCDate() !== day) return `${text} is no day of the calendar.`;
+  return today !== null && text < today ? 'That day is past: choose a day that has not come yet.' : '';
+}
+
+/**
  * The arguments of `accounts.add`: the name, and the full name, the right to
- * administer and the password when they are given. This is the one place a
- * typed password is put in a call's arguments.
+ * administer, the last day, the mark that has a new password asked for at
+ * the first sign-in and the password when they are given. This is the one
+ * place a typed password is put in a call's arguments.
  */
 export function addArgs({
-  name, fullName = '', admin = false, password = '',
+  name, fullName = '', admin = false, password = '', expires = '', changePassword = false,
 }) {
   const args = { name };
   if (fullName !== '') args.full_name = fullName;
   if (admin) args.admin = true;
+  if (expires !== '') args.expires = expires;
+  if (changePassword) args.change_password = true;
   if (password !== '') args.password = password;
   return args;
 }

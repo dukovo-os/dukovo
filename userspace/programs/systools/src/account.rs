@@ -7,10 +7,12 @@
 //! and keeps, archives or deletes a removed account's home itself.
 //!
 //! A password is typed at the terminal, unseen, and again to be sure. No
-//! rules are forced on it: an empty or short one gets a plain warning
-//! and a question, and the person who answers decides. With no terminal,
-//! as in a script, each comes as a line of the standard input, with
-//! neither the second time nor the question.
+//! rules are forced on it unless an administrator turned the password
+//! policy on (ADR 1116): an empty, short or common one gets a plain
+//! warning and a question, and the person who answers decides. With no
+//! terminal, as in a script, each comes as a line of the standard input,
+//! with neither the second time nor the question. With the policy on, a
+//! password it refuses is refused here first, as authd would.
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
@@ -19,15 +21,19 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 
 use accounts::managed::Preset;
+use accounts::policy::{self, Common, Policy};
 use accounts::request::{Answer, Kind, Request};
 use accounts::{User, wipe};
 
 use crate::account_errors;
 use crate::args::{Arg, Args};
+use crate::authd;
 use crate::prompt;
 use crate::util::{self, Fail, fail, usage};
 
+mod ends;
 pub(crate) mod keys;
+mod password_policy;
 mod read;
 mod rules;
 mod second;
@@ -109,8 +115,9 @@ impl Input {
     }
 
     /// A new password for `name`: asked twice at a terminal, which must
-    /// agree, then warned about if it is empty or short, and kept only if
-    /// the person says so.
+    /// agree, then refused if the password policy refuses it, or with no
+    /// policy warned about if it is empty, short or common, and kept only
+    /// if the person says so.
     pub(crate) fn new_password(&mut self, name: &str) -> Result<Vec<u8>, Fail> {
         let mut password = self.password("New password: ")?;
         if let Input::Terminal = self {
@@ -122,8 +129,14 @@ impl Input {
                 return Err(fail("the two were not the same; nothing changed".into()));
             }
         }
-        let text = String::from_utf8_lossy(&password).into_owned();
-        if let Some(warning) = accounts::password_warning(name, &text) {
+        let warning = match policy_says(name, &password) {
+            Ok(warning) => warning,
+            Err(why) => {
+                wipe(&mut password);
+                return Err(fail(why));
+            }
+        };
+        if let Some(warning) = warning {
             eprintln!("{warning}");
             if let Input::Terminal = self
                 && !prompt::confirm("Use it anyway?")
@@ -133,6 +146,22 @@ impl Input {
             }
         }
         Ok(password)
+    }
+}
+
+/// What the password policy says of `password` as `name`'s new one (ADR
+/// 1116), as authd will: its refusal while it is on, and while it is off
+/// the warning an empty, short or common password gets. authd alone
+/// decides: a policy this cannot read is left to it.
+fn policy_says(name: &str, password: &[u8]) -> Result<Option<String>, String> {
+    let read = |path: &str| std::fs::read_to_string(path);
+    let common = read(policy::COMMON).unwrap_or_default();
+    match read(policy::POLICY) {
+        Ok(text) => match Policy::parse(&text).0.refusal(name, password, &Common(&common)) {
+            Some(why) => Err(why),
+            None => Ok(None),
+        },
+        Err(_) => Ok(policy::warning(name, password, &Common(&common))),
     }
 }
 
@@ -187,7 +216,7 @@ pub fn passwd(args: &mut Args) -> Result<i32, Fail> {
 /// changes accounts.
 pub fn user(args: &mut Args) -> Result<i32, Fail> {
     let help = "Usage: user add [--admin | --managed [--manager NAME]... [--preset PRESET]]\n                \
-                [--full-name NAME] name\n       \
+                [--full-name NAME] [--expires DATE] [--change-password] name\n       \
                 user list [--json]\n       \
                 user show [--json] [name]\n       \
                 user disable [--yes] name\n       \
@@ -198,8 +227,12 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
                          [--elevate-without-password | --elevate-with-password]\n                \
                          [--console | --no-console] [--jobs-signed-out never | allowed]\n                \
                          [--managers NAME,... [--preset PRESET] | --not-managed]\n                \
-                         [--yes] name\n       \
+                         [--expires DATE | --expires never]\n                \
+                         [--change-password | --no-change-password] [--yes] name\n       \
                 user set --full-name NAME\n       \
+                user policy [--json]\n       \
+                user policy on [--least N] [--allow-common] [--allow-name]\n       \
+                user policy off\n       \
                 user rules [--json] [name]\n       \
                 user rules [--preset strict | balanced | light] [--installs allowed | ask | never]\n                \
                            [--places screen,ssh,shares] [--hours WINDOW]... [--no-hours]\n                \
@@ -220,8 +253,8 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
             }
             Some(other) => Err(args.unknown(&other)),
             None => Err(usage(format!(
-                "which? add, list, show, disable, enable, remove, rename, set, rules, ask, asks, \
-                 answer, key, end, steps or token\n{help}"
+                "which? add, list, show, disable, enable, remove, rename, set, policy, rules, ask, \
+                 asks, answer, key, end, steps or token\n{help}"
             ))),
         };
     };
@@ -234,6 +267,7 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
         Some("remove") => remove(args),
         Some("rename") => rename(args),
         Some("set") => set(args),
+        Some("policy") => password_policy::policy(args),
         Some("rules") => rules::rules(args),
         Some("ask") => rules::ask_for(args),
         Some("asks") => rules::asks(args),
@@ -545,7 +579,11 @@ fn set(args: &mut Args) -> Result<i32, Fail> {
     let (mut full_name, mut admin, mut without_password) = (None, None, None);
     let (mut console, mut jobs_signed_out) = (None, None);
     let (mut managers, mut preset) = (None::<Vec<String>>, None);
-    let (names, _) = operands_between(args, "user set needs a name", 0, 1, |args, arg| {
+    let mut wanted = ends::Wanted::default();
+    let (names, yes) = operands_between(args, "user set needs a name", 0, 1, |args, arg| {
+        if wanted.take(args, arg, true)? {
+            return Ok(true);
+        }
         match arg {
             Arg::Long(l) if l == "managers" => managers = Some(manager_names(&args.text()?)?),
             Arg::Long(l) if l == "not-managed" => managers = Some(Vec::new()),
@@ -578,11 +616,12 @@ fn set(args: &mut Args) -> Result<i32, Fail> {
         && console.is_none()
         && jobs_signed_out.is_none()
         && managers.is_none()
+        && wanted.is_empty()
     {
         return Err(usage(
             "say what to change: --full-name, --admin, --no-admin, --elevate-without-password, \
-             --elevate-with-password, --console, --no-console, --jobs-signed-out, --managers or \
-             --not-managed"
+             --elevate-with-password, --console, --no-console, --jobs-signed-out, --managers, \
+             --not-managed, --expires, --change-password or --no-change-password"
                 .into(),
         ));
     }
@@ -600,7 +639,8 @@ fn set(args: &mut Args) -> Result<i32, Fail> {
             || without_password.is_some()
             || console.is_some()
             || jobs_signed_out.is_some()
-            || managers.is_some() =>
+            || managers.is_some()
+            || !wanted.is_empty() =>
         {
             return Err(usage(
                 "user set needs a name for all but --full-name, which changes your own".into(),
@@ -609,6 +649,21 @@ fn set(args: &mut Args) -> Result<i32, Fail> {
         None => own_name()?,
     };
     Accounts::read()?.user(&name)?;
+    // A last day that is past ends the account at once: what the person
+    // asked for is made sure of.
+    if let Some(day) = wanted.day().filter(|&day| ends::is_past(day, ends::today())) {
+        if !yes && !prompt::interactive() {
+            return Err(usage(format!(
+                "{name}'s account would end at once, as its last day, {day}, is past: say --yes \
+                 to end it"
+            )));
+        }
+        let question =
+            format!("{name}'s account ends at once: its last day, {day}, is past. End it?");
+        if !yes && !prompt::confirm(&question) {
+            return Err(fail("nothing changed".into()));
+        }
+    }
     let set = Request::Set {
         name: name.clone(),
         full_name,
@@ -617,6 +672,7 @@ fn set(args: &mut Args) -> Result<i32, Fail> {
         console,
         jobs_signed_out,
         managers,
+        lifecycle: wanted.change(),
     };
     let answer = ask(&set)?;
     if let (Answer::Done(_), Some(preset)) = (&answer, preset) {
@@ -648,7 +704,11 @@ fn preset_of(word: &str) -> Result<Preset, Fail> {
 fn add(args: &mut Args) -> Result<i32, Fail> {
     let (mut admin, mut full_name, mut name) = (false, String::new(), None::<OsString>);
     let (mut managed, mut managers, mut preset) = (false, Vec::new(), None);
+    let mut wanted = ends::Wanted::default();
     while let Some(arg) = args.next()? {
+        if wanted.take(args, &arg, false)? {
+            continue;
+        }
         match arg {
             Arg::Long(l) if l == "admin" => admin = true,
             Arg::Long(l) if l == "managed" => managed = true,
@@ -675,6 +735,11 @@ fn add(args: &mut Args) -> Result<i32, Fail> {
             _ => return Err(account_errors::no_manager()),
         }
     }
+    if wanted.day().is_some_and(|day| ends::is_past(day, ends::today())) {
+        return Err(usage(
+            "--expires names a day that is past: an account made now would have ended".into(),
+        ));
+    }
     accounts::check_name(&name).map_err(fail)?;
     accounts::check_full_name(&full_name).map_err(fail)?;
     if Accounts::read()?.users.entries().any(|u| u.name == name) {
@@ -695,7 +760,8 @@ fn add(args: &mut Args) -> Result<i32, Fail> {
         (false, true) => Kind::Managed(managers),
         (false, false) => Kind::Standard,
     };
-    let answer = ask(&Request::Add { name: name.clone(), full_name, kind, password })?;
+    let lifecycle = wanted.change();
+    let answer = ask(&Request::Add { name: name.clone(), full_name, kind, password, lifecycle })?;
     let made = matches!(answer, Answer::Done(_));
     let status = done(answer, |text| println!("{}", capitalized(text)))?;
     if made && let Some(preset) = preset {
@@ -726,6 +792,7 @@ fn list(args: &mut Args) -> Result<i32, Fail> {
         read::list(&accounts)?;
         return Ok(0);
     }
+    let ended = ended_names(&accounts);
     let mut out = io::stdout().lock();
     writeln!(
         out,
@@ -744,12 +811,12 @@ fn list(args: &mut Args) -> Result<i32, Fail> {
         } else {
             "user"
         };
-        // Whether it is disabled is root's to read.
-        let state = match &accounts.disabled {
-            None => "-",
-            Some(_) if accounts.is_disabled(&user.name) => "disabled",
-            Some(_) => "enabled",
-        };
+        // Whether it is disabled, and whether it has ended, are root's to
+        // read.
+        let state = state(
+            accounts.disabled.as_ref().map(|_| accounts.is_disabled(&user.name)),
+            ended.contains(&user.name),
+        );
         let line = format!(
             "{:<16} {:>6}  {kind:<13}  {state:<8}  {:<20} {}",
             user.name, user.uid, user.home, user.full_name
@@ -757,4 +824,57 @@ fn list(args: &mut Args) -> Result<i32, Fail> {
         writeln!(out, "{}", line.trim_end())?;
     }
     Ok(0)
+}
+
+/// The state `user list` shows for an account: `-` where whether it is
+/// disabled is not the caller's to read, `disabled` for a disabled one,
+/// which an account that has also ended is, `ended`, or `enabled`.
+fn state(disabled: Option<bool>, ended: bool) -> &'static str {
+    match disabled {
+        None => "-",
+        Some(true) => "disabled",
+        Some(false) if ended => "ended",
+        Some(false) => "enabled",
+    }
+}
+
+/// The names of the people's accounts that have ended (ADR 1115), as
+/// root asks authd for each one's end date: none for anyone else, who
+/// is told nothing of the others, and none for an account whose end
+/// authd does not answer.
+fn ended_names(accounts: &Accounts) -> Vec<String> {
+    if accounts.disabled.is_none() {
+        return Vec::new();
+    }
+    let (now, zone) = (authd::lifecycle::wall_now(), authd::lifecycle::zone());
+    accounts
+        .users
+        .entries()
+        .filter(|user| user.is_person())
+        .filter(|user| {
+            let Ok(Answer::Done(text)) = ask(&Request::Lifecycle { name: user.name.clone() })
+            else {
+                return false;
+            };
+            let lifecycle = accounts::lifecycle::Lifecycle::parse(&text);
+            authd::lifecycle::ended(lifecycle.and_then(|l| l.expires), now, &zone).is_some()
+        })
+        .map(|user| user.name.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_shows_the_state_root_reads() {
+        assert_eq!(state(None, false), "-");
+        assert_eq!(state(None, true), "-");
+        assert_eq!(state(Some(false), false), "enabled");
+        assert_eq!(state(Some(false), true), "ended");
+        assert_eq!(state(Some(true), false), "disabled");
+        // Disabled shows first.
+        assert_eq!(state(Some(true), true), "disabled");
+    }
 }

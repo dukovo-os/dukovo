@@ -165,13 +165,14 @@ fn probe_answer(name: &str, calls: &Calls) -> Value {
     json!({ "status": status, "output": format!("{output}\n"), "errors": errors })
 }
 
-/// What the test authd answers: four accounts that sign in, as
+/// What the test authd answers: six accounts that sign in, as
 /// `chase` (an administrator), `alice` (who has a second step), `eve`
-/// (who needs to add one) and `dave` (who is not an administrator), with
-/// the password `right`, and chase with `elsewhere` too, which starts
-/// another authd session, as a second browser's sign-in does; the code
-/// `123456`;
-/// the trusted browser `aa55bb66`.
+/// (who needs to add one), `dave` (who is not an administrator), `frank`
+/// (who is to choose a new password) and `gina` (who has a second step
+/// and is to choose one after it), with the password `right`, and chase
+/// with `elsewhere` too, which starts another authd session, as a second
+/// browser's sign-in does; the code `123456`; the new password
+/// `violet-otter-42`; the trusted browser `aa55bb66`.
 fn script(calls: Calls) -> Arc<fixture::Script> {
     let answers: Arc<fixture::Answer> = {
         let calls = Arc::clone(&calls);
@@ -190,13 +191,23 @@ fn script(calls: Calls) -> Arc<fixture::Script> {
                 ("alice", "right") => vec!["ok step 0a0b02 app,recovery".into()],
                 ("eve", "right") => vec!["ok needs-step 0a0b03".into()],
                 ("dave", "right") => vec!["ok done 0a0b04".into()],
+                ("frank", "right") => vec!["ok new-password 0a0b05".into()],
+                ("gina", "right") => vec!["ok step 0a0b06 app".into()],
                 ("bob", "right") => no("bob may not use the web console"),
                 _ => no(WRONG_PASSWORD),
             },
-            "trusted" if asked.text(1) == "aa55bb66" => ok(),
+            "trusted" if asked.text(1) == "aa55bb66" => vec!["ok done".into()],
             "trusted" => no("that browser is not trusted"),
-            "code" if asked.text(1) == "123456" => ok(),
+            "code" if asked.text(1) == "123456" && asked.text(0) == "0a0b06" => {
+                vec!["ok new-password".into()]
+            }
+            "code" if asked.text(1) == "123456" => vec!["ok done".into()],
             "code" => no("that code is not right"),
+            "new-password" if asked.text(1) == "violet-otter-42" => vec!["ok done".into()],
+            "new-password" => no(
+                "the password policy refuses it: it has 5 characters, and the policy asks for 15 \
+                 at least (ACC-116)",
+            ),
             "start" => {
                 let session = format!("{:0<32}", asked.text(0));
                 let trust = if asked.text(1) == "trust" { " aa55bb66" } else { "" };
@@ -785,7 +796,7 @@ fn every_route_is_found_by_its_own_verb_and_no_other_and_no_route_is_in_the_tabl
         ];
         assert_eq!(entry.verb == Verb::Get, reads.contains(&entry.route), "{}", entry.path);
     }
-    assert_eq!(TABLE.len(), 62 + usize::from(cfg!(feature = "lab")));
+    assert_eq!(TABLE.len(), 63 + usize::from(cfg!(feature = "lab")));
     // The MCP server takes a POST and nothing else, and nothing under it.
     assert!(matches!(lookup(Verb::Get, MCP), Lookup::WrongVerb));
     assert!(
@@ -822,9 +833,13 @@ fn before_sign_in_only_health_fingerprint_the_description_and_the_sign_in_routes
     for open in [Route::Health, Route::Fingerprint, Route::OpenApi] {
         assert_eq!(access(open), Access::Anyone);
     }
-    for sign in
-        [Route::SignIn, Route::SignInCode, Route::SignInPasskeyOptions, Route::SignInPasskey]
-    {
+    for sign in [
+        Route::SignIn,
+        Route::SignInCode,
+        Route::SignInNewPassword,
+        Route::SignInPasskeyOptions,
+        Route::SignInPasskey,
+    ] {
         assert_eq!(access(sign), Access::SignIn);
     }
     // What a session that may only add a second step can use.
@@ -1597,6 +1612,56 @@ fn a_browser_that_is_trusted_is_trusted_for_30_days_and_skips_the_step_until_it_
         // A trust cookie that is not hexadecimal is no cookie.
         let odd = post("/api/1/sign-in", &body).with("cookie", Some("__Host-dukovo-trust=zz"));
         assert!(send(&world, odd).await.json()["step"].is_object());
+    });
+}
+
+#[test]
+fn an_account_that_is_to_choose_a_password_is_asked_for_it_before_its_session_starts() {
+    run(async {
+        let world = world("new-password");
+        let body = json!({ "name": "frank", "password": "right" });
+        let answered = send(&world, post("/api/1/sign-in", &body)).await;
+        assert_eq!(answered.json(), json!({ "new_password": { "ticket": "0a0b05" } }));
+        assert!(answered.cookies().is_empty());
+        let new = |password: &str| {
+            post(
+                "/api/1/sign-in/new-password",
+                &json!({ "ticket": "0a0b05", "password": password }),
+            )
+        };
+        // Another address has no such sign-in.
+        let other = send_from(&world, "192.0.2.8", new("violet-otter-42")).await;
+        assert_eq!((other.status, other.error().as_str()), (401, "ADM-107"));
+        // A refusal leaves the sign-in asking, with authd's words.
+        let refused = send(&world, new("short")).await;
+        assert_eq!((refused.status, refused.error().as_str()), (403, "ADM-110"));
+        assert!(refused.body.contains("ACC-116"), "{}", refused.body);
+        assert!(refused.cookies().is_empty());
+        let chosen = send(&world, new("violet-otter-42")).await;
+        assert_eq!((chosen.status, chosen.json()), (200, json!({ "done": true })));
+        assert!(chosen.cookie(SESSION_COOKIE).is_some());
+        // The ticket is spent.
+        assert_eq!(send(&world, new("violet-otter-42")).await.error(), "ADM-107");
+    });
+}
+
+#[test]
+fn a_new_password_comes_after_the_second_step_and_trusts_the_browser_when_asked() {
+    run(async {
+        let world = world("step-then-new-password");
+        let body = json!({ "name": "gina", "password": "right" });
+        let answered = send(&world, post("/api/1/sign-in", &body)).await;
+        assert_eq!(answered.json()["step"]["ticket"], "0a0b06");
+        // Before the step, the new password is authd's to refuse: the
+        // test's authd is asked nothing of the kind.
+        let code = json!({ "ticket": "0a0b06", "code": "123456", "trust": true });
+        let stepped = send(&world, post("/api/1/sign-in/code", &code)).await;
+        assert_eq!(stepped.json(), json!({ "new_password": { "ticket": "0a0b06" } }));
+        assert!(stepped.cookies().is_empty());
+        let asked = json!({ "ticket": "0a0b06", "password": "violet-otter-42", "trust": true });
+        let chosen = send(&world, post("/api/1/sign-in/new-password", &asked)).await;
+        assert_eq!(chosen.json(), json!({ "done": true }));
+        assert_eq!(chosen.cookie(TRUST_COOKIE).as_deref(), Some("aa55bb66"));
     });
 }
 

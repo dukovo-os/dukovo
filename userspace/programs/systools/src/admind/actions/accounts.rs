@@ -113,6 +113,52 @@ pub(super) const FINGERPRINT: Field = Field::text(
     Some(FINGERPRINT_PATTERN),
 );
 
+/// What an end date matches: a day as `YYYY-MM-DD`, as far as a pattern can
+/// say a day.
+const DAY_PATTERN: &str = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$";
+
+/// What a changed end date matches: a day, or `never`.
+const DAY_OR_NEVER_PATTERN: &str = "^(never|[0-9]{4}-[0-9]{2}-[0-9]{2})$";
+
+/// The end date field of an account made: the last day it is usable.
+const EXPIRES_OF_NEW: Field = Field::text(
+    "expires",
+    "The last day the account is usable, as 2027-06-30. Left out, it does not end.",
+    10,
+    10,
+    Some(DAY_PATTERN),
+);
+
+/// The end date field of an account changed.
+const EXPIRES: Field = Field::text(
+    "expires",
+    "The last day the account is usable, as 2027-06-30, or never to take the end date away. A \
+     day that is past ends what runs for the account at once.",
+    5,
+    10,
+    Some(DAY_OR_NEVER_PATTERN),
+);
+
+/// The field of the mark that has a password changed at the next sign-in.
+const CHANGE_PASSWORD: Field = Field::flag(
+    "change_password",
+    "Whether the account is asked for a new password at its next sign-in.",
+);
+
+/// An end date, which `user add` takes as a day and `user set` as a day or
+/// `never` (`lasting`).
+fn check_expires(expires: &str, lasting: bool) -> Result<(), Bad> {
+    let read = if lasting {
+        accounts::lifecycle::Expiry::parse(expires).map(|_| ())
+    } else {
+        accounts::lifecycle::Day::parse(expires).map(|_| ())
+    };
+    read.map_err(|why| Bad {
+        field: "expires",
+        why: format!("{}. Nothing was done.", capitalized(&why)),
+    })
+}
+
 /// An account's name, which `accounts::check_name` takes.
 fn check_name(name: &str) -> Result<(), Bad> {
     accounts::check_name(name).map_err(|_| Bad {
@@ -349,6 +395,13 @@ pub struct Added {
     /// is left out, and the account signs in with none until one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<Secret>,
+    /// The last day it is usable, as `YYYY-MM-DD`; it does not end when
+    /// this is left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+    /// Whether it is asked for a new password at its first sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_password: Option<bool>,
 }
 
 impl Args for Added {
@@ -358,6 +411,8 @@ impl Args for Added {
         Field::flag("admin", "Whether it is an administrator's account.").optional(),
         Field::secret("password", "Its password. Left out, it has none yet.", PASSWORD_CHARS)
             .optional(),
+        EXPIRES_OF_NEW.optional(),
+        CHANGE_PASSWORD.optional(),
     ];
 
     fn check(&self) -> Result<(), Bad> {
@@ -368,12 +423,15 @@ impl Args for Added {
         if let Some(password) = &self.password {
             check_password("password", password)?;
         }
+        if let Some(expires) = &self.expires {
+            check_expires(expires, false)?;
+        }
         Ok(())
     }
 }
 
-/// `user add [--admin] [--full-name TEXT] NAME`: makes an account, with its
-/// password on the input.
+/// `user add [--admin] [--full-name TEXT] [--expires DAY] [--change-password]
+/// NAME`: makes an account, with its password on the input.
 pub struct Add;
 
 impl Action for Add {
@@ -382,7 +440,7 @@ impl Action for Add {
     const CHANGES: bool = true;
     const PATH: &'static str = "/api/1/accounts/add";
     const RUNS: Runs = Runs::AsAdministrator;
-    const ERRORS: &'static [&'static str] = &["ACC-105"];
+    const ERRORS: &'static [&'static str] = &["ACC-105", "ACC-116"];
     const TESTS: Tests = TESTS;
     const TITLE: &'static str = "Add an account";
     type Args = Added;
@@ -394,6 +452,12 @@ impl Action for Add {
         }
         if let Some(full_name) = &args.full_name {
             argv.extend(["--full-name".to_string(), full_name.clone()]);
+        }
+        if let Some(expires) = &args.expires {
+            argv.extend(["--expires".to_string(), expires.clone()]);
+        }
+        if args.change_password == Some(true) {
+            argv.push("--change-password".into());
         }
         argv.push(args.name.clone());
         argv
@@ -441,12 +505,18 @@ impl Action for Add {
             full_name: Some("Made by the test".into()),
             admin: None,
             password: Some(Secret::from("lab-pass-1".to_string())),
+            expires: None,
+            change_password: None,
         };
         Examples {
             good: vec![good],
             // A name that is taken is the command's to refuse (ACC-105), not
             // the check's, so it is no bad example: those the check refuses.
-            bad: vec![json!({ "name": "Bad Name" })],
+            bad: vec![
+                json!({ "name": "Bad Name" }),
+                json!({ "name": "lab-made", "expires": "never" }),
+                json!({ "name": "lab-made", "expires": "2027-02-30" }),
+            ],
             undo: Some(Undo {
                 action: "accounts.remove",
                 args: json!({ "name": "lab-made", "home": "delete" }),
@@ -467,6 +537,12 @@ pub struct Setting {
     /// Whether it signs in to the console without being an administrator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console: Option<bool>,
+    /// The last day it is usable, as `YYYY-MM-DD`, or `never`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+    /// Whether it is asked for a new password at its next sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_password: Option<bool>,
 }
 
 impl Args for Setting {
@@ -479,6 +555,8 @@ impl Args for Setting {
             "Whether it signs in to Dukovo Admin without being an administrator.",
         )
         .optional(),
+        EXPIRES.optional(),
+        CHANGE_PASSWORD.optional(),
     ];
 
     fn check(&self) -> Result<(), Bad> {
@@ -486,10 +564,20 @@ impl Args for Setting {
         if let Some(full_name) = &self.full_name {
             check_full_name(full_name)?;
         }
-        if self.full_name.is_none() && self.admin.is_none() && self.console.is_none() {
+        if let Some(expires) = &self.expires {
+            check_expires(expires, true)?;
+        }
+        if self.full_name.is_none()
+            && self.admin.is_none()
+            && self.console.is_none()
+            && self.expires.is_none()
+            && self.change_password.is_none()
+        {
             return Err(Bad {
                 field: "full_name",
-                why: "Say what to change: full_name, admin or console. Nothing was changed.".into(),
+                why: "Say what to change: full_name, admin, console, expires or change_password. \
+                      Nothing was changed."
+                    .into(),
             });
         }
         Ok(())
@@ -497,7 +585,13 @@ impl Args for Setting {
 }
 
 /// `user set [--full-name TEXT] [--admin | --no-admin] [--console |
-/// --no-console] --yes NAME`: changes an account.
+/// --no-console] [--expires DAY | never] [--change-password |
+/// --no-change-password] --yes NAME`: changes an account.
+///
+/// It names no file and has no probe, as a change of a password has none: an
+/// end date and the mark are in authd's state, which neither the list nor
+/// admind's view of the tree shows, so a comparison of the account files
+/// and the list would say that a change of them did nothing.
 pub struct Set;
 
 impl Action for Set {
@@ -527,6 +621,14 @@ impl Action for Set {
             Some(false) => argv.push("--no-console".into()),
             None => {}
         }
+        if let Some(expires) = &args.expires {
+            argv.extend(["--expires".to_string(), expires.clone()]);
+        }
+        match args.change_password {
+            Some(true) => argv.push("--change-password".into()),
+            Some(false) => argv.push("--no-change-password".into()),
+            None => {}
+        }
         argv.extend(["--yes".to_string(), args.name.clone()]);
         argv
     }
@@ -542,18 +644,6 @@ impl Action for Set {
         Some(args.name.clone())
     }
 
-    fn files(_: &Setting) -> Vec<String> {
-        account_files()
-    }
-
-    fn probe(_: &Setting) -> Option<Vec<String>> {
-        Some(list_argv())
-    }
-
-    fn probed(args: &Setting, output: &str) -> Option<String> {
-        picked(&args.name, output)
-    }
-
     fn examples() -> Examples<Setting> {
         Examples {
             good: vec![Setting {
@@ -561,11 +651,14 @@ impl Action for Set {
                 full_name: None,
                 admin: None,
                 console: Some(false),
+                expires: None,
+                change_password: None,
             }],
             bad: vec![
                 json!({ "name": "lab-made" }),
                 json!({ "admin": "yes", "name": "lab-made" }),
                 json!({ "full_name": "a:b", "name": "lab-made" }),
+                json!({ "expires": "2027-02-30", "name": "lab-made" }),
             ],
             undo: Some(Undo {
                 action: "accounts.set",
@@ -603,7 +696,7 @@ impl Action for Password {
     const CHANGES: bool = true;
     const PATH: &'static str = "/api/1/accounts/{name}/password";
     const RUNS: Runs = Runs::AsAdministrator;
-    const ERRORS: &'static [&'static str] = &["ACC-101"];
+    const ERRORS: &'static [&'static str] = &["ACC-101", "ACC-116"];
     const TESTS: Tests = TESTS;
     const TITLE: &'static str = "Change an account's password";
     type Args = NewPassword;
@@ -1968,7 +2061,7 @@ mod tests {
             (true, Runs::AsAdministrator, false, false, "/api/1/accounts/add")
         );
         assert!(add.posts() && add.compares());
-        assert_eq!(add.errors(), ["ACC-105"]);
+        assert_eq!(add.errors(), ["ACC-105", "ACC-116"]);
         let plain = add.prepare(json!({ "name": "ann", "password": "pass word" })).unwrap();
         assert_eq!(plain.argv, ["user", "add", "ann"]);
         assert_eq!(plain.input.as_ref().map(Secret::bytes), Some(&b"pass word\n"[..]));
@@ -2033,7 +2126,7 @@ mod tests {
                 true,
                 Runs::AsAdministrator,
                 "/api/1/accounts/{name}/password",
-                ["ACC-101"].as_slice()
+                ["ACC-101", "ACC-116"].as_slice()
             )
         );
         assert!(password.posts() && !password.compares() && !password.secret_answer());
@@ -2060,7 +2153,7 @@ mod tests {
                 ["ACC-101", "ACC-102", "ACC-106"].as_slice()
             )
         );
-        assert!(set.compares());
+        assert!(!set.compares());
         let argv =
             |args: Value| set.prepare(args).map(|prepared| prepared.argv).map_err(|f| f.detail);
         assert_eq!(
@@ -2083,17 +2176,92 @@ mod tests {
         );
         let (kind, field, why) = refused("accounts.set", json!({ "name": "ann" }));
         assert_eq!((kind, field), (Kind::BadValue, Some("full_name")));
-        assert_eq!(why, "Say what to change: full_name, admin or console. Nothing was changed.");
-        let prepared = set.prepare(json!({ "name": "ann", "admin": true })).unwrap();
-        assert_eq!(prepared.files, ["/system/settings/passwd", "/system/settings/group"]);
         assert_eq!(
-            prepared.probe.as_deref(),
-            Some(&["user", "list", "--json"].map(String::from)[..])
+            why,
+            "Say what to change: full_name, admin, console, expires or change_password. Nothing \
+             was changed."
         );
+        // An end date and the mark are in authd's state, which no file of
+        // admind's view or the list shows, so a change compares nothing.
+        let prepared = set.prepare(json!({ "name": "ann", "admin": true })).unwrap();
+        assert!(prepared.files.is_empty() && prepared.probe.is_none());
         for bad in [json!("yes"), json!(1), json!("true")] {
             let args = json!({ "name": "ann", "admin": bad });
             assert_eq!(refused("accounts.set", args).0, Kind::BadRequest);
         }
+    }
+
+    #[test]
+    fn an_end_date_and_the_mark_are_options_of_the_command() {
+        let argv = |id: &str, args: Value| action(id).prepare(args).unwrap().argv;
+        let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            argv(
+                "accounts.add",
+                json!({
+                    "name": "ann", "admin": true, "expires": "2027-06-30", "change_password": true
+                })
+            ),
+            words(&[
+                "user",
+                "add",
+                "--admin",
+                "--expires",
+                "2027-06-30",
+                "--change-password",
+                "ann"
+            ])
+        );
+        // `change_password: false` is what the command does without a flag.
+        assert_eq!(
+            argv("accounts.add", json!({ "name": "ann", "change_password": false })),
+            words(&["user", "add", "ann"])
+        );
+        assert_eq!(
+            argv("accounts.set", json!({ "name": "ann", "expires": "2027-06-30" })),
+            words(&["user", "set", "--expires", "2027-06-30", "--yes", "ann"])
+        );
+        assert_eq!(
+            argv(
+                "accounts.set",
+                json!({ "name": "ann", "expires": "never", "change_password": false })
+            ),
+            words(&["user", "set", "--expires", "never", "--no-change-password", "--yes", "ann"])
+        );
+        assert_eq!(
+            argv("accounts.set", json!({ "name": "ann", "change_password": true })),
+            words(&["user", "set", "--change-password", "--yes", "ann"])
+        );
+    }
+
+    #[test]
+    fn an_end_date_is_a_day_of_the_calendar_and_only_a_change_may_say_never() {
+        for id in ["accounts.add", "accounts.set"] {
+            for good in ["2027-06-30", "2028-02-29", "2000-01-01", "9999-12-31"] {
+                let args = json!({ "name": "ann", "expires": good });
+                assert!(action(id).prepare(args).is_ok(), "{id}: {good}");
+            }
+            for (bad, why) in [
+                ("2027-02-30", "2027-02-30 is no day of the calendar. Nothing was done."),
+                ("2027-13-01", "2027-13-01 is no day of the calendar. Nothing was done."),
+                ("1999-12-31", "1999-12-31 is not a day from 2000 to 9999. Nothing was done."),
+            ] {
+                let args = json!({ "name": "ann", "expires": bad });
+                assert_eq!(
+                    refused(id, args),
+                    (Kind::BadValue, Some("expires"), why.to_string()),
+                    "{id}: {bad}"
+                );
+            }
+            for bad in ["2027-6-30", "tomorrow", "", "2027-06-30 "] {
+                let args = json!({ "name": "ann", "expires": bad });
+                assert_eq!(refused(id, args).1, Some("expires"), "{id}: {bad:?}");
+            }
+        }
+        // A new account has no end date to take away.
+        let never = json!({ "name": "ann", "expires": "never" });
+        assert_eq!(refused("accounts.add", never.clone()).1, Some("expires"));
+        assert!(action("accounts.set").prepare(never).is_ok());
     }
 
     #[test]
@@ -2325,11 +2493,6 @@ mod tests {
         // A change to the account moves what is picked.
         let demoted = LIST.replacen("\"admin\": true", "\"admin\": false", 1);
         assert_ne!(add.probed(&ann, &demoted), Some(picked.clone()));
-        let set = action("accounts.set");
-        assert_eq!(
-            set.probed(&json!({ "name": "ann", "console": true }), LIST),
-            Some(picked.clone())
-        );
         assert_eq!(
             action("accounts.remove").probed(&json!({ "name": "ann", "home": "keep" }), LIST),
             Some(picked)
@@ -2482,8 +2645,17 @@ mod tests {
                 args: json!({ "name": "lab-made", "home": "delete" })
             })
         );
-        assert_eq!(bad, [json!({ "name": "Bad Name" })]);
-        assert!(action("accounts.add").prepare(bad[0].clone()).is_err());
+        assert_eq!(
+            bad,
+            [
+                json!({ "name": "Bad Name" }),
+                json!({ "name": "lab-made", "expires": "never" }),
+                json!({ "name": "lab-made", "expires": "2027-02-30" }),
+            ]
+        );
+        for args in &bad {
+            assert!(action("accounts.add").prepare(args.clone()).is_err(), "{args}");
+        }
         let (good, bad, undo) = action("accounts.set").example_values();
         assert_eq!(good, [json!({ "name": "lab-made", "console": false })]);
         assert_eq!(

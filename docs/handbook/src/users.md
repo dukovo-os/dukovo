@@ -366,6 +366,70 @@ A new password seals your keyring under it; one an administrator sets
 without your old password empties the keyring unless it is open
 ([Your keyring](keyring.md)).
 
+## An account that ends
+
+An account can end on a date: for a guest, a contractor, a child's account
+for a school term. `elevate user set --expires 2027-06-30 bob` makes the
+30th of June the last day bob can use it. The account works through that
+day and ends at midnight after it, by the machine's clock and time zone.
+From then on nothing signs in to it, at the machine, over SSH or in the
+web console, its jobs do not run, and what it was running ends. Its files,
+keys and password stay. Ten minutes and two minutes before the end, bob is
+told by a notification to save his work, and in the last seven days each
+sign-in says when the account ends.
+
+`user add --expires DATE` makes an account with an end date. `user show
+bob` says when it ends, and `elevate user list` shows `ended` in the
+state of an account that has. To open it again, give it a later date, or
+none: `elevate user set --expires never bob`. A date that is past ends the
+account at once, so `user set` asks first, and a script says `--yes`.
+
+`user enable` does not give an account a new end date: an account that is
+both disabled and ended is enabled, is told it has ended, and signs in
+only after its end date is changed. An administrator's account that has
+an end date does not count as one that is left: the computer always keeps
+one administrator whose account is enabled and does not end, since Rescue
+and recovery need one (ACC-102).
+
+## A new password at the next sign-in
+
+When you give someone an account, or set their password for them, they
+should choose their own. `elevate user set --change-password bob` marks
+the account: at bob's next sign-in, before anything else runs, the
+sign-in asks for his password and a new one, twice. Changing it takes the
+mark away; `user set --no-change-password bob` takes it away without.
+`user add --change-password bob` marks a new account.
+
+This works where the sign-in can ask: at the machine's screen, with
+`ssh -t`, and at the web console, which asks after the password and the
+second step. An SSH command run without a terminal, and a passkey alone
+at the web console, refuse the account until the password is changed,
+and say why (ACC-115).
+Resetting a password from the startup-trouble menu takes away the mark and
+the end date both, since whoever resets it is at the machine.
+
+## The password policy
+
+Dukovo forces nothing on a password unless you ask: a short, empty or
+common password gets a warning, and its person decides. An administrator
+can turn on a password policy for every new password on the machine:
+
+```
+$ user policy
+The password policy is off: a new password gets a warning if it is empty, short or common, and its person decides.
+$ elevate user policy on
+The password policy is on: a new password has 15 characters at least, and is refused if it is one of the passwords people use most or holds the account's name.
+```
+
+The rules are those of NIST SP 800-63B-4: at least 15 characters (`--least
+N` asks for 8 to 64), no password from a list of the ones people use most
+(`--allow-common` lets them through), and none that holds the account's
+name (`--allow-name`). There is no rule about capital letters, digits or
+symbols, and no password is asked to change after a time: both make
+people choose passwords that are easier to guess. `elevate user policy
+off` turns it off. A refusal says which rule it broke (ACC-116) and
+changes nothing; a password already set is not checked again.
+
 ## A lost administrator's password
 
 If you lose the password of the only administrator, hold Shift as the

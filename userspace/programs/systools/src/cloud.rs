@@ -44,6 +44,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Program;
 use std::time::{Duration, Instant};
 
+use accounts::lifecycle::LifecycleChange;
 use accounts::request::{Answer, Kind, Request};
 
 use self::config::{Account, Command, Config, MetaData, UserData, WriteFile};
@@ -734,6 +735,7 @@ fn set_account(account: &Account, dry_run: bool) -> bool {
             console: None,
             jobs_signed_out: None,
             managers: None,
+            lifecycle: LifecycleChange::default(),
         })
     {
         return false;
@@ -771,6 +773,7 @@ fn add_request(account: &Account) -> Option<Request> {
         full_name: account.full_name.clone(),
         kind: if account.admin { Kind::Administrator } else { Kind::Standard },
         password,
+        lifecycle: LifecycleChange::default(),
     })
 }
 

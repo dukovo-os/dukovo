@@ -292,25 +292,47 @@ impl At<'_> {
     }
 }
 
+/// What a session's first program, `login --session`, does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct First<'a> {
+    /// The command it runs with the shell's `-c`, if there is one; a
+    /// login shell otherwise.
+    pub command: Option<&'a [u8]>,
+    /// Whether it asks for a new password first, as the account's is to
+    /// be changed at its next sign-in (ADR 1115).
+    pub change_password: bool,
+}
+
+impl<'a> First<'a> {
+    /// login's arguments.
+    fn args(&self) -> Vec<&'a [u8]> {
+        let mut args: Vec<&[u8]> = vec![b"login", b"--session"];
+        if self.change_password {
+            args.push(b"--change-password");
+        }
+        if let Some(command) = self.command {
+            args.extend([b"--command".as_slice(), command]);
+        }
+        args
+    }
+}
+
 /// Starts `user`'s session on `terminal`, which is as `at` says, acting
 /// for them and the groups `groups`, with the names capability in
-/// `names`, in the domain in slot `domain` if there is one: a login
-/// shell, or `command` with the shell's `-c` if there is one. Returns the
-/// number of its first process, a child of authd's.
+/// `names`, in the domain in slot `domain` if there is one: `login
+/// --session`, which does what `first` says. Returns the number of its
+/// first process, a child of authd's.
 pub fn start(
     names: u32,
     user: &User,
     groups: &[u32],
     terminal: &OwnedFd,
     at: At<'_>,
-    command: Option<&str>,
+    first: First<'_>,
     domain: Option<u32>,
 ) -> Result<u64, String> {
     let tty = terminal.as_fd();
-    let mut args: Vec<&[u8]> = vec![b"login", b"--session"];
-    if let Some(command) = command {
-        args.extend([b"--command".as_slice(), command.as_bytes()]);
-    }
+    let args = first.args();
     let program = Program {
         what: "the session",
         path: FIRST_PROGRAM,
@@ -424,8 +446,9 @@ pub fn web_terminal_environment(user: &User, term: &str, language: &[String]) ->
 /// an SSH session on a terminal starts: `login --session` on `tty`, which
 /// becomes its controlling terminal, acting for them and the groups
 /// `groups`, with the names capability in `names`, in the environment
-/// `env`, in the domain in slot `domain` if there is one. Returns the
-/// number of its first process, a child of authd's.
+/// `env`, in the domain in slot `domain` if there is one; with
+/// `change_password`, login asks for a new password first (ADR 1115).
+/// Returns the number of its first process, a child of authd's.
 pub fn start_web_terminal(
     names: u32,
     user: &User,
@@ -433,12 +456,14 @@ pub fn start_web_terminal(
     tty: &OwnedFd,
     env: Vec<String>,
     domain: Option<u32>,
+    change_password: bool,
 ) -> Result<u64, String> {
     let tty = tty.as_fd();
+    let args = First { command: None, change_password }.args();
     let program = Program {
         what: "the console terminal's shell",
         path: FIRST_PROGRAM,
-        args: &[b"login", b"--session"],
+        args: &args,
         folder: b"/",
         env,
         descriptors: &[(tty, 0), (tty, 1), (tty, 2)],
@@ -453,16 +478,16 @@ pub fn start_web_terminal(
 
 /// Starts `user`'s session over SSH (ADR 0347), acting for them and the
 /// groups `groups`, with the names capability in `names`: `login
-/// --session`, with `command` if the client asked for one, on `io`, in
-/// the environment `env`, in the domain in slot `domain` if there is one.
-/// Returns the number of its first process, a child of authd's.
+/// --session`, which does what `first` says, on `io`, in the environment
+/// `env`, in the domain in slot `domain` if there is one. Returns the
+/// number of its first process, a child of authd's.
 pub fn start_ssh(
     names: u32,
     user: &User,
     groups: &[u32],
     io: &SshIo,
     env: Vec<String>,
-    command: Option<&[u8]>,
+    first: First<'_>,
     domain: Option<u32>,
 ) -> Result<u64, String> {
     let descriptors = match io {
@@ -474,10 +499,7 @@ pub fn start_ssh(
             [(input.as_fd(), 0), (output.as_fd(), 1), (error.as_fd(), 2)]
         }
     };
-    let mut args: Vec<&[u8]> = vec![b"login", b"--session"];
-    if let Some(command) = command {
-        args.extend([b"--command".as_slice(), command]);
-    }
+    let args = first.args();
     let program = Program {
         what: "the SSH session",
         path: FIRST_PROGRAM,
@@ -1057,5 +1079,22 @@ mod tests {
             block[..16].chunks(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
         assert_eq!(words, [process::EXEC_VERSION, 2, 1, 2]);
         assert_eq!(&block[16..], b"p\0-s\0A=1\0/\0/p\0");
+    }
+
+    #[test]
+    fn login_asks_for_a_new_password_before_the_shell_or_the_command() {
+        let args = |first: First<'_>| first.args().concat();
+        assert_eq!(args(First::default()), b"login--session");
+        let changes = First { command: None, change_password: true };
+        assert_eq!(changes.args(), [b"login".as_slice(), b"--session", b"--change-password"]);
+        let both = First { command: Some(b"ls -l"), change_password: true };
+        assert_eq!(
+            both.args(),
+            [b"login".as_slice(), b"--session", b"--change-password", b"--command", b"ls -l"]
+        );
+        assert_eq!(
+            args(First { command: Some(b"ls"), change_password: false }),
+            b"login--session--commandls"
+        );
     }
 }

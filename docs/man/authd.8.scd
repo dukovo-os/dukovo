@@ -81,12 +81,15 @@ closes the connection, but for a session (below):
 	empty _current_; a user changes only their own, given the one it
 	has.
 
-*add* _name_ _full-name_ *admin*|*user* _password_
-	Makes an account (below). Only root may.
+*add* _name_ _full-name_ *admin*|*user* _password_ [_pair_]...
+	Makes an account (below). Only root may. Each _pair_ is a key and
+	its value, as two fields: *expires* _DAY_ or *never*, and
+	*change-password* *yes* or *no* (ACCOUNTS THAT END).
 
-*add* _name_ _full-name_ *managed* _managers_ _password_
+*add* _name_ _full-name_ *managed* _managers_ _password_ [_pair_]...
 	Makes a managed account (MANAGED ACCOUNTS), managed by the people
-	_managers_ names, with commas between them. Only root may.
+	_managers_ names, with commas between them. Only root may. The
+	pairs are those of *add* above.
 
 *needs-owner*
 	*ok yes* if no account can be signed in to yet, which is the case
@@ -205,9 +208,10 @@ closes the connection, but for a session (below):
 	_/users/_*name*. Refused while any process acts for it, as
 	_/processes_ shows. Only root may.
 
-*set* _name_ [*full-name* _text_] [*admin* *yes*|*no*] [*console* *yes*|*no*] [*managers* _names_]
+*set* _name_ [*full-name* _text_] [*admin* *yes*|*no*] [*console* *yes*|*no*] [*managers* _names_] [*expires* _DAY_|*never*] [*change-password* *yes*|*no*]
 	Changes the account's full name, whether it is an administrator's,
-	or whether it is in the group *console*, whose members sign in to
+	its end date and whether its password is to be changed at its next
+	sign-in (ACCOUNTS THAT END), or whether it is in the group *console*, whose members sign in to
 	the web console without being administrators (WEB CONSOLE). Root
 	changes any; anyone changes their own full name, as Linux's chfn
 	lets them. Someone made no longer an administrator keeps nothing of
@@ -922,7 +926,9 @@ answered for the user the connection gives.
 	step* _ticket_ _kinds_, when a second step comes, _kinds_ being
 	*app*, *passkey* and *recovery*, joined by commas, or *ok needs-step*
 	_ticket_, when the sign-in rules (*admin.toml*(5)) ask for a step the
-	account has not got, so that its session may only add one. A ticket
+	account has not got, so that its session may only add one. An
+	account marked to change its password is answered *ok new-password*
+	_ticket_ in place of *done* or *needs-step*. A ticket
 	is 32 random bytes, in hexadecimal, that only the process it was given to
 	may use, once, for 5 minutes; authd keeps 128, and lets the oldest go
 	first.
@@ -932,7 +938,20 @@ answered for the user the connection gives.
 	this browser", which skips it, or a code. A code is the app's 6
 	digits, taken from the step before, now or after, each step once
 	(RFC 6238), or a recovery code, taken once; a wrong one waits as a
-	wrong password does and is recorded.
+	wrong password does and is recorded. The answer is *ok done*, or
+	*ok new-password* for an account marked to change its password; a
+	passkey's second step is answered the same.
+
+*new-password* _ticket_ _password_
+	The new password of a sign-in that answered *new-password*, after
+	its second step if it has one: never before, so that a password
+	alone sets no other. The password policy rules it (*ACC-116*), and
+	the one the account has is refused; a refusal leaves the sign-in
+	asking until its ticket is too old. It is set as the person's own
+	change, which takes the mark away, and the keyring is sealed under
+	it with the password the sign-in began with, which authd keeps
+	until then and no longer. The answer is *ok done* or *ok
+	needs-step*, what the sign-in needs next.
 
 *challenge* _purpose_ _value_ _relying-party_, *passkey* _purpose_ _value_ _answer_...
 	A passkey's second step, a passkey alone and a passkey that unlocks
@@ -1311,6 +1330,96 @@ their resource domain, so that their programs pause, and thaws it when
 a manager gives more time or their next window starts. Each change of
 rules, answer, pause and thaw is in the audit log.
 
+*lifecycle* _name_
+	The end date of _name_'s account, whether its password is to be
+	changed at its next sign-in, and when it was last set, as *ok
+	expires=*_DAY_ *change-password=yes* *password-changed=*_SECONDS_,
+	with *-* for a date or time there is none of, and *no* for the mark
+	when it is not set; _SECONDS_ are since 1970. Root asks this of any
+	account, and a person of their own; anyone else is refused.
+
+*password-policy* *off*
+
+*password-policy* *least* _N_ *common* *yes*|*no* *name* *yes*|*no*
+	Turns the password policy off, or on with the least length _N_
+	(8 to 64) and whether it refuses the common passwords and the
+	account's name (THE PASSWORD POLICY). Only root may. Each field of
+	both, as of every request, ends in a NUL byte. The answer is *ok*
+	and what the policy is now: *on:* and its words, or *off:*.
+
+# ACCOUNTS THAT END
+
+An account may have an end date, its last usable day (ADR 1115): it is
+usable through that day, and ends at the midnight after it, in the
+machine's time zone, which authd reads each time it checks, so a change
+of the zone or of daylight time moves the end with the clock. Once it
+has ended, nothing signs in to it, at a console, over SSH, to a share or
+the web console, and a job of it does not run, as for a disabled account;
+the right password is answered *no the account* _name_ *has ended: its
+last day was* _DAY_ and what an administrator does (*ACC-114*), which
+only someone who knows it learns. A disabled account that has ended is
+answered as disabled.
+
+When an account ends, authd ends what runs for it, as *disable* does,
+and the web console's sessions of it, and writes it in the audit log.
+It looks at the end dates of the people who are signed in only, when
+the next is due, so nothing wakes while no one is. Ten minutes and two
+minutes before the end, such a person gets a notification, *bob's
+account ends at 00:00*, which tells them to save their work. In the last
+7 days before it, a sign-in at a console or over SSH says *This account
+ends after Wednesday 2027-06-30, at midnight.*
+
+An account that has an end date does not count as the administrator
+that must be left (*ACC-102*): *disable*, *remove*, taking the
+administrator right away, and giving an end date to the last
+administrator who is enabled and has none are refused, since Rescue and
+recovery need one that does not end. *enable* does not clear an end
+date: an account that has ended is enabled, and the answer says it is
+still ended. The startup-trouble menu's *reset* clears the end date and
+the mark below, with the password it sets.
+
+An account may also be marked to change its password at its next
+sign-in: a session with a terminal starts *login --session*
+with *--change-password* (*login*(1)), which asks for a new one before
+anything else runs. The web console asks for it after the password and
+the second step, before the session starts (*console new-password*). A
+session without a terminal, an SSH command run without one, SFTP and
+forwarding, and a passkey alone at the web console, is refused after the
+password or passkey is right, with *the password of* _name_ *must be
+changed first* and what to do (*ACC-115*). Jobs, shares, the screen lock and
+*elevate* in a running session do not ask. A *passwd* from the account
+itself takes the mark away; root's does not. authd also records when each
+password was set, for *lifecycle*.
+
+authd keeps these in _/system/state/authd/lifecycle_, root's alone, a
+line each of _NUMBER KEY VALUE_ as the managed accounts' file has:
+*expires* _YYYY-MM-DD_, *change-password* *yes*, and *password-changed*
+_SECONDS_. A line whose key it does not know is kept as it is, and one
+whose value it cannot read is kept, said once in the log, and taken as
+no fact. Numbers are never given again, so a rename keeps the lines and a
+removal drops them.
+
+# THE PASSWORD POLICY
+
+Unless an administrator turned it on, authd forces nothing on a
+password (ADR 0218). _/system/settings/password-policy_ holds it when it
+is on (ADR 1116): *least* _N_, *common* *yes*|*no* and *name*
+*yes*|*no*, one a line, mode 0644 so that *user policy* and *passwd*(1)
+can tell a person before they send a password. Absent, it is off. With
+it on, authd refuses a new password that has fewer than _N_ characters
+(15 unless the file says another), that is in
+_/system/resources/passwords/common_, which holds the passwords people
+use most, lowercase, one a line, in byte order, or that holds the
+account's name when that has 3 characters or more, with *ACC-116*. The
+rules apply to *add*, to *passwd*, root's too, and to *reset*; not to the
+owner's first password, as no policy can be set before the first account.
+It asks for nothing else: no mix of kinds of characters, and no change
+after a time (NIST SP 800-63B-4). A policy file authd cannot read refuses
+every new password until it is mended or removed, but for *reset*, which
+passes over it and says so in the log, as recovery waits on nothing. A
+list of common passwords that is not there is said once in the log, and
+the other rules hold. Each change of the policy is in the audit log.
+
 # ACCOUNTS
 
 An account's name is 1 to 32 lowercase letters, digits, *\_*, *-* and
@@ -1354,6 +1463,16 @@ _/system/settings/group_
 
 _/system/state/authd/passwords_
 	The passwords' hashes, a disabled account's with *!* in front.
+
+_/system/state/authd/lifecycle_
+	The accounts' end dates, the marks to change a password and when
+	each password was set, root's alone (ACCOUNTS THAT END).
+
+_/system/settings/password-policy_
+	The password policy, when it is on (THE PASSWORD POLICY).
+
+_/system/resources/passwords/common_
+	The passwords people use most.
 
 _/system/state/authd/retired_
 	The numbers of removed accounts, which no account gets again: a

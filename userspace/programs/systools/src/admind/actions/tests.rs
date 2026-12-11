@@ -600,13 +600,13 @@ fn the_list_says_which_changes_compare_a_probe_and_which_always_changed() {
             "backups.add",
             "backups.remove",
             "accounts.add",
-            "accounts.set",
             "accounts.remove",
             "accounts.add-managed",
             "accounts.group-add",
             "accounts.group-remove",
             "accounts.group-rename",
             "accounts.group-members",
+            "accounts.password-policy-set",
             "account.name",
             "account.key-add",
             "account.key-remove",
@@ -1448,6 +1448,9 @@ const CODE_DECIDES: &[(&str, &str)] = &[
     // Members are names as `check_name` takes them, which `help` is not.
     ("accounts.group-add", "members"),
     ("accounts.group-members", "members"),
+    // A policy that is off has no length or rule, which the schema says in
+    // the words of each field and cannot say as a rule between fields.
+    ("accounts.password-policy-set", "on"),
     ("account.name", "full_name"),
     ("account.password", "current"),
     ("account.password", "new"),
@@ -1670,6 +1673,12 @@ const BEYOND_THE_SCHEMA: &[(&str, &str)] = &[
     // is not a kind Dukovo takes or has options before it: the code's.
     ("accounts.add", r#"{"name":"root"}"#),
     ("accounts.set", r#"{"name":"lab-made"}"#),
+    // A policy that is off has no length and no rule to say.
+    ("accounts.password-policy-set", r#"{"least":12,"on":false}"#),
+    ("accounts.password-policy-set", r#"{"common":true,"on":false}"#),
+    // A day that is no day of the calendar, which the parser says.
+    ("accounts.add", r#"{"expires":"2027-02-30","name":"lab-made"}"#),
+    ("accounts.set", r#"{"expires":"2027-02-30","name":"lab-made"}"#),
     ("accounts.key-add", r#"{"line":"ssh-dss AAAAB3NzaC1kc3MAAACBAP","name":"lab-made"}"#),
     (
         "accounts.key-add",

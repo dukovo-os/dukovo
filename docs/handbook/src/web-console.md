@@ -231,6 +231,15 @@ What happens next depends on the account:
 - With a passkey, you may skip the password: **Sign in with a passkey**
   asks the passkey, which checks you with its PIN, fingerprint or face,
   and signs you in with nothing typed.
+- If an administrator asked the account to choose a new password (see "One
+  account"), the page asks for it once the password and the second step, if
+  there is one, are right, and before anything else: **Choose a new
+  password** says **An administrator asked NAME to choose a new password
+  before signing in.** Type the new password twice and press **Change
+  password and sign in**. It becomes the password at the machine's own console
+  and over SSH too, and the password policy, if one is on, rules it as it rules
+  any other (see "Password policy"). Choosing it takes the mark away. A passkey
+  alone does not sign in an account that is asked: sign in with the password.
 
 A wrong name or password always gets **The name or the password is wrong**
 (ADM-101), whichever is wrong, and only after a wait that grows from the
@@ -2850,6 +2859,8 @@ console and opens **Add an account**:
 | **Administrator** | Off. An administrator can change everything once they unlock the console, and run commands as root with `elevate` |
 | **Can sign in to this console** | On. An administrator always can, and the switch is then on and cannot be changed |
 | **Password** and **Password, again** | Optional. **Leave it empty to give one later; the account cannot sign in until it has one or an SSH key.** Two that differ are **The two are not the same** and nothing is asked |
+| **Last day** | Optional, for an account that is not managed. The last day the account can be used, written as `2027-06-30`; left empty, it does not end. A text that is no day of the calendar, or a day that is past, is told under the field |
+| **Ask for a new password at first sign-in** | Off. On, the person types a new password of their own before anything else, which suits an account given a password to start with |
 
 **Add** makes the account with `user add`. The password goes in the one request
 that makes the account, to the command's standard input, and nowhere else: not
@@ -2865,6 +2876,9 @@ first sign-in"). At a terminal:
 elevate user add NAME
 elevate user set --console NAME
 ```
+
+With a **Last day** and the box, the first command is `elevate user add
+--expires 2027-06-30 --change-password NAME`.
 
 ### One account
 
@@ -2882,7 +2896,10 @@ account says **NAME is disabled: nothing signs in to the account.**
 | **Groups** | The groups, for reading |
 | **Administrator** | A switch. It asks first, **Make NAME an administrator?** or **Take away NAME's administrator right?**; taking it away from the last administrator is refused (ACC-102) |
 | **Console** | **Can sign in to Dukovo Admin**, a switch, on and fixed for an administrator, who always can |
-| **Password** | **Set, changed Oct 19**, **Set** or **None**, and **Never expires. Dukovo never forces a change.** **Change…** takes a new password twice: **NAME is not told the new password: give it to them yourself.** The old password stops working, and the console shows neither |
+| **Password** | **Set** or **None**, and **It does not expire on a schedule: it is changed when its person chooses to, or when an administrator asks for it.** **Change…** takes a new password twice: **NAME is not told the new password: give it to them yourself.** The old password stops working, and the console shows neither |
+| **Password last changed** | When the password was set, **3:06 AM**, **Yesterday 7:40 PM**, **Nov 8 9:05 PM** or, in another year, **Oct 19, 2025**. The person sees it on their own account too, which has no other row of these; it is not there where the machine did not record it |
+| **Ends** | For an administrator looking at another account: **Never**, or the account's last day, **2027-06-30**, with **Ended** in warm colors and **Nothing signs in to the account.** once the day is past. **Change…** opens **Change when NAME ends**: type a day as `2027-06-30`, or leave it empty for no end. A day that is past says **That day is past: the account ends at once, and what it runs stops now.** and does that when it is saved, as `user set --expires` does after the question. After its last day an account is like a disabled one: nothing signs in to it. It ends at the midnight after that day, in the machine's time zone |
+| **New password** | A switch, **Ask for a new password at next sign-in**, for another account. On, the person is asked for a new password at their next sign-in (see "Signing in"), and the mark is taken off once they have chosen one. It is `user set --change-password` and `--no-change-password` |
 | **Second step** | **Authenticator app and 1 passkey**, with **8 of 10 recovery codes left** and **2 trusted browsers**, or **None**; **Remove second steps…** (see "When someone loses their phone") |
 | **Shell** | The program their login runs |
 
@@ -2933,6 +2950,33 @@ rules away; **Make managed** does the reverse for a Standard account. On
 **Accounts**, **Asks** lists what the managed people asked for, those that wait
 first, with **Yes** and **No** on each. The same is `user rules`, `user asks`
 and `user answer`; see *user*(8).
+
+### Password policy
+
+An administrator sees **Password policy** under the groups: whether the policy
+is on, and what it asks. **Off: a new password gets a warning if it is empty,
+short or common, and its person decides.** is what a machine does until the
+policy is turned on. **On: at least 15 characters, common passwords refused,
+passwords that hold the account's name refused.** is what turning it on asks
+for, and the card says it each time in the same words. Under it, **NIST SP
+800-63B-4 says that length matters most, and that a list of common passwords
+stops the ones that are tried first; it asks for no changes on a schedule, and
+the policy forces none.** An administrator who has not unlocked the console
+reads the card, and **Change…** asks to unlock first; a reader is shown no
+card.
+
+**Change…** opens **Password policy**: a switch, **Turn the password policy
+on**, and with it on **Least length**, from 8 to 64 characters and 15 to begin
+with, **Refuse common passwords** and **Refuse passwords that hold the
+account's name**. A length that is no whole number from 8 to 64 is told under
+the field. Turned off, the policy has no length or rule, and a new password
+gets its warning again. The policy is checked when a password is set: when a
+person changes theirs, an administrator sets one, an account is made with one,
+or a person chooses the new password an administrator asked for. A password
+that is set already stays as it is. A password that the policy refuses is
+ACC-116, with what it asks. At a terminal it is `user policy` to read, and
+`elevate user policy on --least 12 --allow-common` and `elevate user policy
+off`; see *user*(8).
 
 ### Groups
 

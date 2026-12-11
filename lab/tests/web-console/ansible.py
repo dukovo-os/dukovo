@@ -86,7 +86,11 @@ the browser test web-console/accounts uses. The groups' changes are left out
 the same way (SET_UP): their examples make, rename, fill and remove the group
 lab-group, which a task that runs twice cannot do (the second `group add` is
 ACC-111), and name the account lab-made, which only the boot test makes.
-accounts.groups reads what any machine has and is run.
+accounts.groups reads what any machine has and is run. So is the password
+policy's change (SET_UP): its example turns the policy on and its undo off,
+and the round ends with the example, which would leave the policy on for the
+tests after this one, which set passwords of their own.
+accounts.password-policy reads what any machine has and is run.
 
 Nor are ssh.on and ssh.off, since Ansible's tasks run over SSH: ssh.off,
 and the undo of ssh.on, stop sshd under them. Nor are the Security page's
@@ -288,6 +292,7 @@ SET_UP = {
     "accounts.remove", "accounts.key-add", "accounts.key-remove", "accounts.token-revoke", "accounts.steps-reset",
     "accounts.end", "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules-set",
     "accounts.answer", "accounts.group-add", "accounts.group-remove", "accounts.group-rename", "accounts.group-members",
+    "accounts.password-policy-set",
     "account.name", "account.password", "account.key-add", "account.key-remove",
     "security.unblock", "private.add", "private.remove",
     "updates.apply", "updates.unstage", "updates.undo", "updates.hold", "updates.unhold", "updates.later",

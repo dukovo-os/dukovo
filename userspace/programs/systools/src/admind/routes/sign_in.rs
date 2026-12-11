@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The routes that sign a browser in (ADR 0514): a password, a second step
-//! when the account has one, or a passkey alone, and then the session.
+//! when the account has one, or a passkey alone, a new password when the
+//! account is to choose one (ADR 1115), and then the session.
 //!
 //! authd decides every step: whether the password is right, whether the
 //! account may use the console, whether a code or a passkey is. admind
@@ -40,6 +41,27 @@ enum Next {
     Step(String, Vec<String>),
     /// The sign-in rules want a second step the account has not got.
     NeedsStep(String),
+    /// The account is to choose a new password before its session starts.
+    NewPassword(String),
+}
+
+/// What authd's answer to a second step or a new password says is next:
+/// the session, which may only add a second step with `needs_step`, or
+/// the new password the account is to choose first.
+#[derive(Debug, PartialEq, Eq)]
+enum Then {
+    Start { needs_step: bool },
+    NewPassword,
+}
+
+/// What authd's answer `text` to a second step or a new password says.
+fn then(text: &str) -> Option<Then> {
+    match text {
+        "done" => Some(Then::Start { needs_step: false }),
+        "needs-step" => Some(Then::Start { needs_step: true }),
+        "new-password" => Some(Then::NewPassword),
+        _ => None,
+    }
 }
 
 /// Whether `text` is hexadecimal, as authd writes a ticket.
@@ -53,6 +75,7 @@ fn next(text: &str) -> Option<Next> {
     match words[..] {
         ["done", ticket] if is_hex(ticket) => Some(Next::Done(ticket.into())),
         ["needs-step", ticket] if is_hex(ticket) => Some(Next::NeedsStep(ticket.into())),
+        ["new-password", ticket] if is_hex(ticket) => Some(Next::NewPassword(ticket.into())),
         ["step", ticket, kinds] if is_hex(ticket) => {
             Some(Next::Step(ticket.into(), kinds.split(',').map(str::to_string).collect()))
         }
@@ -164,7 +187,26 @@ pub async fn password(cx: &Context<'_>) -> Outcome {
     match next(&text).ok_or_else(authd_unreadable)? {
         Next::Done(ticket) => start(cx, &ticket, &name, false, false).await,
         Next::NeedsStep(ticket) => start(cx, &ticket, &name, true, false).await,
+        Next::NewPassword(ticket) => Ok(ask_new_password(cx, &ticket, &name)),
         Next::Step(ticket, kinds) => second_step(cx, ticket, name, kinds).await,
+    }
+}
+
+/// Asks the browser for the new password of the sign-in `ticket`, of the
+/// account `name`, which is to choose one before its session starts (ADR
+/// 1115): the ticket is this address's until it comes.
+fn ask_new_password(cx: &Context<'_>, ticket: &str, name: &str) -> Reply {
+    cx.shared.tickets.borrow_mut().give(ticket, name, cx.peer, Instant::now());
+    Reply::json(json!({ "new_password": { "ticket": ticket } }))
+}
+
+/// Goes on with the sign-in `ticket` of `name` as authd's answer `text`
+/// to a second step or a new password says: the session, trusted for 30
+/// days with `trust`, or the new password first.
+async fn go_on(cx: &Context<'_>, text: &str, ticket: &str, name: &str, trust: bool) -> Outcome {
+    match then(text).ok_or_else(authd_unreadable)? {
+        Then::Start { needs_step } => start(cx, ticket, name, needs_step, trust).await,
+        Then::NewPassword => Ok(ask_new_password(cx, ticket, name)),
     }
 }
 
@@ -185,7 +227,7 @@ async fn second_step(
             .await
             .map_err(|why| Failure::new(Kind::AuthdSilent, why))?;
         match answer {
-            Answer::Done(_) => return start(cx, &ticket, &name, false, false).await,
+            Answer::Done(text) => return go_on(cx, &text, &ticket, &name, false).await,
             Answer::Refused(_) => forgotten = true,
         }
     }
@@ -210,8 +252,33 @@ pub async fn code(cx: &Context<'_>) -> Outcome {
     let console =
         Console::Code { ticket: ticket_bytes(&body.ticket)?, code: body.code.as_bytes().to_vec() };
     let what = format!("a second step of {}'s sign-in", shown(&name));
-    ask(cx, console, Attempt::Code, &what).await?;
-    start(cx, &body.ticket, &name, false, body.trust).await
+    let text = ask(cx, console, Attempt::Code, &what).await?;
+    go_on(cx, &text, &body.ticket, &name, body.trust).await
+}
+
+/// `POST /api/1/sign-in/new-password`: the new password of a sign-in
+/// whose account is to choose one (ADR 1115), after its second step.
+/// authd rules it as `passwd` does; a refusal leaves the sign-in asking.
+pub async fn new_password(cx: &Context<'_>) -> Outcome {
+    #[derive(Deserialize)]
+    struct Body {
+        ticket: Text,
+        password: Text,
+        #[serde(default)]
+        trust: bool,
+    }
+    let body: Body = cx.json()?;
+    let name = name_of(cx, &body.ticket)?;
+    let console = Console::NewPassword {
+        ticket: ticket_bytes(&body.ticket)?,
+        password: body.password.as_bytes().to_vec(),
+    };
+    let what = format!("a new password for {}'s sign-in", shown(&name));
+    let text = ask(cx, console, Attempt::Other, &what).await?;
+    match then(&text).ok_or_else(authd_unreadable)? {
+        Then::Start { needs_step } => start(cx, &body.ticket, &name, needs_step, body.trust).await,
+        Then::NewPassword => Err(authd_unreadable()),
+    }
 }
 
 /// `POST /api/1/sign-in/passkey/options`: what the browser asks a passkey
@@ -258,8 +325,8 @@ pub async fn passkey(cx: &Context<'_>) -> Outcome {
     let name = name_of(cx, ticket)?;
     let console = Console::Passkey { purpose: Purpose::SignIn(ticket_bytes(ticket)?), assertion };
     let what = format!("a passkey for {}'s sign-in", shown(&name));
-    ask(cx, console, Attempt::Passkey, &what).await?;
-    start(cx, ticket, &name, false, body.trust).await
+    let text = ask(cx, console, Attempt::Passkey, &what).await?;
+    go_on(cx, &text, ticket, &name, body.trust).await
 }
 
 /// Has authd start the session of the sign-in `ticket`, which is done, for
@@ -324,6 +391,8 @@ mod tests {
     fn authds_answer_to_the_password_says_what_is_next() {
         assert_eq!(next("done 0a0b"), Some(Next::Done("0a0b".into())));
         assert_eq!(next("needs-step 0a0b"), Some(Next::NeedsStep("0a0b".into())));
+        assert_eq!(next("new-password 0a0b"), Some(Next::NewPassword("0a0b".into())));
+        assert_eq!(next("new-password zz"), None);
         assert_eq!(
             next("step 0a0b app,passkey,recovery"),
             Some(Next::Step(
@@ -334,6 +403,16 @@ mod tests {
         for wrong in ["", "done", "done zz", "done 0a 0b", "step 0a0b", "later 0a0b", "done  0a0b"]
         {
             assert_eq!(next(wrong), None, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn authds_answer_to_a_second_step_or_a_new_password_says_what_is_next() {
+        assert_eq!(then("done"), Some(Then::Start { needs_step: false }));
+        assert_eq!(then("needs-step"), Some(Then::Start { needs_step: true }));
+        assert_eq!(then("new-password"), Some(Then::NewPassword));
+        for wrong in ["", "done 0a0b", "Done", "new-password 0a0b", "step"] {
+            assert_eq!(then(wrong), None, "{wrong:?}");
         }
     }
 

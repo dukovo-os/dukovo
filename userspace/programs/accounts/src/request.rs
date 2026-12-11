@@ -126,7 +126,9 @@
 
 use crate::console::Console;
 use crate::group::Members;
+use crate::lifecycle::LifecycleChange;
 use crate::managed::{self, Installs, Places, RulesChange};
+use crate::policy::{self, Policy};
 use crate::wipe;
 
 /// The hexadecimal of `bytes`.
@@ -216,6 +218,9 @@ pub enum Request {
         kind: Kind,
         /// Its password, which may be empty.
         password: Vec<u8>,
+        /// Its end date, and whether its password is to be changed at its
+        /// first sign-in (ADR 1115).
+        lifecycle: LifecycleChange,
     },
     /// Whether the machine needs its owner's account made: `ok yes` when
     /// no account can be signed in to, `ok no` otherwise. Anyone may ask.
@@ -404,6 +409,23 @@ pub enum Request {
         /// Its managers, by name, which make it managed (ADR 1110); none
         /// makes it a Standard account again.
         managers: Option<Vec<String>>,
+        /// Its end date, and whether its password is to be changed at its
+        /// next sign-in (ADR 1115).
+        lifecycle: LifecycleChange,
+    },
+    /// The end date of account `name`, whether its password is to be
+    /// changed at its next sign-in, and when it was last set (ADR 1115):
+    /// root's to ask, and the account's own. The answer is a
+    /// [`crate::lifecycle::Lifecycle`]'s text.
+    Lifecycle {
+        /// The account.
+        name: String,
+    },
+    /// Turns the password policy on, as `policy` says, or with `None` off
+    /// (ADR 1116): root's to ask.
+    PasswordPolicy {
+        /// The policy.
+        policy: Option<Policy>,
     },
     /// Run a command as an administrator, with the admin set (ADR 0219):
     /// an administrator's to ask, and after their password unless their
@@ -1416,6 +1438,8 @@ pub const JOB_BARRED: &str =
     "its owner is signed out, and an administrator barred their jobs from running then";
 /// Why a job did not run: its owner's account is disabled.
 pub const JOB_DISABLED: &str = "its owner's account is disabled";
+/// Why a job did not run: its owner's account ended (ADR 1115).
+pub const JOB_ENDED: &str = "its owner's account has ended";
 /// Why a job did not run: its owner's account is managed, and outside its
 /// sign-in hours (ADR 1112).
 pub const JOB_OUT_OF_HOURS: &str = "its owner is outside their sign-in hours";
@@ -1622,6 +1646,22 @@ fn password_of(kind: &[u8], password: &[u8]) -> Option<(Option<Vec<u8>>, bool)> 
     }
 }
 
+/// The lifecycle change in `pairs`, the fields after an `add`'s
+/// password: none for none, and `None` for pairs that are not one.
+fn lifecycle_of(pairs: &[&[u8]]) -> Option<LifecycleChange> {
+    let (pairs, rest) = pairs.as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let mut lifecycle = LifecycleChange::default();
+    for [key, value] in pairs {
+        if !lifecycle.take(key, value).ok()? {
+            return None;
+        }
+    }
+    Some(lifecycle)
+}
+
 impl Request {
     /// What is sent.
     pub fn encode(&self) -> Vec<u8> {
@@ -1647,7 +1687,7 @@ impl Request {
             Request::Passwd { name, current, new } => {
                 vec![b"passwd", name.as_bytes(), current, new]
             }
-            Request::Add { name, full_name, kind, password } => {
+            Request::Add { name, full_name, kind, password, lifecycle } => {
                 let mut fields: Vec<&[u8]> = vec![b"add", name.as_bytes(), full_name.as_bytes()];
                 match kind {
                     Kind::Administrator => fields.push(b"admin"),
@@ -1658,6 +1698,9 @@ impl Request {
                     }
                 }
                 fields.push(password);
+                // Its lifecycle's pairs come after the password.
+                owned = lifecycle.fields();
+                fields.extend(owned.iter().map(Vec::as_slice));
                 fields
             }
             Request::NeedsOwner => vec![b"needs-owner"],
@@ -1723,6 +1766,7 @@ impl Request {
                 console,
                 jobs_signed_out,
                 managers,
+                lifecycle,
             } => {
                 let mut fields: Vec<&[u8]> = vec![b"set", name.as_bytes()];
                 if let Some(full_name) = full_name {
@@ -1746,7 +1790,24 @@ impl Request {
                     joined = managers.join(",");
                     fields.extend([b"managers".as_slice(), joined.as_bytes()]);
                 }
+                owned = lifecycle.fields();
+                fields.extend(owned.iter().map(Vec::as_slice));
                 fields
+            }
+            Request::Lifecycle { name } => vec![b"lifecycle", name.as_bytes()],
+            Request::PasswordPolicy { policy: None } => vec![b"password-policy", b"off"],
+            Request::PasswordPolicy { policy: Some(policy) } => {
+                number = policy.least.to_string();
+                let yes = |yes: bool| -> &[u8] { if yes { b"yes" } else { b"no" } };
+                vec![
+                    b"password-policy",
+                    b"least",
+                    number.as_bytes(),
+                    b"common",
+                    yes(policy.common),
+                    b"name",
+                    yes(policy.name),
+                ]
             }
             Request::Elevate {
                 mode,
@@ -1990,18 +2051,24 @@ impl Request {
                 current: current.to_vec(),
                 new: new.to_vec(),
             }),
-            [b"add", name, full_name, kind @ (b"admin" | b"user"), password] => Ok(Request::Add {
-                name: text(name)?,
-                full_name: text(full_name)?,
-                kind: if kind == b"admin" { Kind::Administrator } else { Kind::Standard },
-                password: password.to_vec(),
-            }),
-            [b"add", name, full_name, b"managed", managers, password] => Ok(Request::Add {
-                name: text(name)?,
-                full_name: text(full_name)?,
-                kind: Kind::Managed(names_of(&text(managers)?)),
-                password: password.to_vec(),
-            }),
+            [b"add", name, full_name, kind @ (b"admin" | b"user"), password, ref pairs @ ..] => {
+                Ok(Request::Add {
+                    name: text(name)?,
+                    full_name: text(full_name)?,
+                    kind: if kind == b"admin" { Kind::Administrator } else { Kind::Standard },
+                    password: password.to_vec(),
+                    lifecycle: lifecycle_of(pairs).ok_or_else(malformed)?,
+                })
+            }
+            [b"add", name, full_name, b"managed", managers, password, ref pairs @ ..] => {
+                Ok(Request::Add {
+                    name: text(name)?,
+                    full_name: text(full_name)?,
+                    kind: Kind::Managed(names_of(&text(managers)?)),
+                    password: password.to_vec(),
+                    lifecycle: lifecycle_of(pairs).ok_or_else(malformed)?,
+                })
+            }
             [b"needs-owner"] => Ok(Request::NeedsOwner),
             [b"reset", name, password] => {
                 Ok(Request::Reset { name: text(name)?, password: password.to_vec() })
@@ -2053,11 +2120,15 @@ impl Request {
                 let mut console = None;
                 let mut jobs_signed_out = None;
                 let mut managers = None;
+                let mut lifecycle = LifecycleChange::default();
                 let (pairs, rest) = settings.as_chunks::<2>();
                 if !rest.is_empty() || pairs.is_empty() {
                     return Err(malformed());
                 }
                 for [key, value] in pairs {
+                    if lifecycle.take(key, value).map_err(|()| malformed())? {
+                        continue;
+                    }
                     match (*key, *value) {
                         (b"full-name", value) if full_name.is_none() => {
                             full_name = Some(text(value)?);
@@ -2092,7 +2163,23 @@ impl Request {
                     console,
                     jobs_signed_out,
                     managers,
+                    lifecycle,
                 })
+            }
+            [b"lifecycle", name] => Ok(Request::Lifecycle { name: text(name)? }),
+            [b"password-policy", b"off"] => Ok(Request::PasswordPolicy { policy: None }),
+            [b"password-policy", b"least", least, b"common", common, b"name", name] => {
+                let yes = |value: &[u8]| match value {
+                    b"yes" => Ok(true),
+                    b"no" => Ok(false),
+                    _ => Err(malformed()),
+                };
+                let least = text(least)?.parse().map_err(|_| malformed())?;
+                if !policy::LEAST.contains(&least) {
+                    return Err(malformed());
+                }
+                let policy = Policy { least, common: yes(common)?, name: yes(name)? };
+                Ok(Request::PasswordPolicy { policy: Some(policy) })
             }
             [b"owner", name, full_name, password] => Ok(Request::Owner {
                 name: text(name)?,
@@ -2471,6 +2558,8 @@ impl Request {
             | Request::GroupRename { .. }
             | Request::GroupMembers { .. }
             | Request::Set { .. }
+            | Request::Lifecycle { .. }
+            | Request::PasswordPolicy { .. }
             | Request::ShareSignIn { .. }
             | Request::EndShares
             | Request::NfsWorker { .. }
@@ -2506,9 +2595,11 @@ impl std::fmt::Debug for Request {
         match self {
             Request::Check { name, .. } => write!(f, "Check {{ name: {name:?} }}"),
             Request::Passwd { name, .. } => write!(f, "Passwd {{ name: {name:?} }}"),
-            Request::Add { name, full_name, kind, .. } => {
-                write!(f, "Add {{ name: {name:?}, full_name: {full_name:?}, kind: {kind:?} }}")
-            }
+            Request::Add { name, full_name, kind, lifecycle, .. } => write!(
+                f,
+                "Add {{ name: {name:?}, full_name: {full_name:?}, kind: {kind:?}, lifecycle: \
+                 {lifecycle:?} }}"
+            ),
             Request::NeedsOwner => write!(f, "NeedsOwner"),
             Request::Reset { name, .. } => write!(f, "Reset {{ name: {name:?} }}"),
             Request::Disable { name } => write!(f, "Disable {{ name: {name:?} }}"),
@@ -2549,13 +2640,19 @@ impl std::fmt::Debug for Request {
                 console,
                 jobs_signed_out,
                 managers,
+                lifecycle,
             } => {
                 write!(
                     f,
                     "Set {{ name: {name:?}, full_name: {full_name:?}, admin: {admin:?}, \
                      without_password: {without_password:?}, console: {console:?}, \
-                     jobs_signed_out: {jobs_signed_out:?}, managers: {managers:?} }}"
+                     jobs_signed_out: {jobs_signed_out:?}, managers: {managers:?}, \
+                     lifecycle: {lifecycle:?} }}"
                 )
+            }
+            Request::Lifecycle { name } => write!(f, "Lifecycle {{ name: {name:?} }}"),
+            Request::PasswordPolicy { policy } => {
+                write!(f, "PasswordPolicy {{ policy: {policy:?} }}")
             }
             Request::Owner { name, full_name, .. } => {
                 write!(f, "Owner {{ name: {name:?}, full_name: {full_name:?} }}")

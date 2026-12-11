@@ -67,15 +67,13 @@ export function accountLine(account, zone, now = Date.now()) {
 }
 
 /**
- * The password row in words: "Set, changed Oct 19", "Set", "None", or null
- * when the answer does not say (a person who is not root is not told
- * of another's).
+ * The password row in words: "Set", "None", or null when the answer does not
+ * say (a person who is not root is not told of another's). When it was last
+ * changed is a row of its own.
  */
-export function passwordWords(account, zone, now = Date.now()) {
+export function passwordWords(account) {
   if (account.password === 'none') return 'None';
-  if (account.password !== 'set') return null;
-  if (!Number.isFinite(account.password_changed_ms)) return 'Set';
-  return `Set, changed ${dayWords(account.password_changed_ms, zone, now)}`;
+  return account.password === 'set' ? 'Set' : null;
 }
 
 // ---- the second step, keys and tokens -------------------------------------------

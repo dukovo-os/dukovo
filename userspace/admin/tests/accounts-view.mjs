@@ -19,6 +19,9 @@ import { inputSchemas } from './registry.mjs';
 /** The input schema of each action, from admind's registry. */
 const SCHEMAS = inputSchemas();
 
+/** The actions whose every call is held to the registry's schema: the groups', the password policy's, and the account's own `add` and `set`. */
+const CHECKED = /^accounts\.(group|password-policy|add$|set$)/;
+
 /** Fails the test unless `args` are what admind takes for `action`: a page that sends what admind would refuse fails its test. */
 function heldToSchema(action, args) {
   const form = formFor(SCHEMAS.get(action));
@@ -125,7 +128,7 @@ export async function openAccounts(context, {
         return typeof value === 'function' ? value(body) : (value ?? {});
       },
       run: async (action, args, options = {}) => {
-        if (action.startsWith('accounts.group')) heldToSchema(action, args);
+        if (CHECKED.test(action)) heldToSchema(action, args);
         ran.push([action, args, options]);
         const value = world.answers?.[action];
         if (value instanceof Error) {

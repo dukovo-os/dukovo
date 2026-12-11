@@ -279,6 +279,9 @@ impl Authd {
         if files.disabled(owner) {
             return refused(request::JOB_DISABLED);
         }
+        if files.ended(user).is_some() {
+            return refused(request::JOB_ENDED);
+        }
         // A managed person's jobs run in their hours only, as they do
         // (ADR 1112), and one that does not is missed.
         if !super::managing::in_hours(user) {

@@ -750,6 +750,7 @@ fn paths() -> (Vec<String>, Vec<&'static str>) {
     let routes = [
         "/api/1/sign-in",
         "/api/1/sign-in/code",
+        "/api/1/sign-in/new-password",
         "/api/1/sign-in/passkey/options",
         "/api/1/sign-in/passkey",
         "/api/1/session",

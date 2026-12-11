@@ -188,7 +188,7 @@ fn place_words(place: Place) -> &'static str {
 
 /// Sends a notification, from a thread of its own, so that authd waits
 /// for no other service: one that is not sent is said in the log.
-fn notify(title: String, body: String) {
+pub(super) fn notify(title: String, body: String) {
     let sent = std::thread::Builder::new().name("notify".into()).spawn(move || {
         if let Err(fail) = notifyd::send("authd", &title, &body, Urgency::Normal) {
             eprintln!("authd: a notification was not sent: {}", fail.message);

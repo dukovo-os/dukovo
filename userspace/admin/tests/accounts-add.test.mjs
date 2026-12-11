@@ -26,13 +26,16 @@ async function openDialog(context, more = {}) {
   await settle();
   const inputs = app.dialog().querySelectorAll('input');
   const of = (type) => inputs.filter((one) => one.getAttribute('type') === type);
-  const [name, full] = of('text');
+  const [name, full, ends] = of('text');
   const [administrator, standard, managed, strict, balanced, light] = of('radio');
-  // The first of the boxes is the console's switch; the rest are the managers.
-  const [signIn, ...managers] = of('checkbox');
+  // The first of the boxes is the console's switch, the last the mark that asks for a new password; the rest are the managers.
+  const boxes = of('checkbox');
+  const [signIn] = boxes;
+  const mark = boxes.at(-1);
+  const managers = boxes.slice(1, -1);
   const [password, again] = of('password');
   return {
-    app, name, full, administrator, standard, managed, strict, balanced, light, signIn, managers, password, again,
+    app, name, full, ends, mark, administrator, standard, managed, strict, balanced, light, signIn, managers, password, again,
   };
 }
 
@@ -144,6 +147,70 @@ test('a password left empty is not sent, and an account made without one is told
   type(name, 'sam2');
   await app.submit();
   assert.deepEqual(app.ran('accounts.add'), [{ name: 'sam2' }]);
+});
+
+test('Add an account asks for a last day, left empty, and for a new password at first sign-in, off to begin with', async (context) => {
+  const { app, ends, mark } = await openDialog(context);
+  const labels = app.dialog().querySelectorAll('label').map((one) => one.textContent);
+  assert.ok(labels.includes('Last day'));
+  assert.ok(labels.includes('Ask for a new password at first sign-in'));
+  assert.equal(ends.value, '');
+  assert.equal(mark.getAttribute('role'), 'switch');
+  assert.equal(mark.hasAttribute('checked'), false, 'off to begin with');
+  assert.ok(app.dialog().textContent.includes('Left empty, it does not end.'));
+});
+
+test('an account is made with its last day and the mark, which are in the one call', async (context) => {
+  const { app, name, ends, mark, password, again } = await openDialog(context);
+  type(name, 'sam2');
+  type(ends, '2027-06-30');
+  mark.checked = true;
+  type(password, SECRET);
+  type(again, SECRET);
+  await app.submit();
+  assert.deepEqual(app.ran('accounts.add'), [{
+    name: 'sam2', expires: '2027-06-30', change_password: true, password: SECRET,
+  }]);
+});
+
+test('a last day that is no day, or is past, is told under the field and nothing is asked', async (context) => {
+  const { app, name, ends } = await openDialog(context);
+  type(name, 'sam2');
+  for (const [typed, words] of [
+    ['June 30', 'Write the day as 2027-06-30.'],
+    ['2027-02-30', '2027-02-30 is no day of the calendar.'],
+    ['2026-11-13', 'That day is past: choose a day that has not come yet.'],
+  ]) {
+    type(ends, typed);
+    await app.submit();
+    assert.ok(app.dialog().textContent.includes(words), typed);
+    assert.equal(app.ran('accounts.add').length, 0, typed);
+  }
+  // Today is the last day it can be used.
+  type(ends, '2026-11-14');
+  await app.submit();
+  assert.deepEqual(app.ran('accounts.add'), [{ name: 'sam2', expires: '2026-11-14' }]);
+});
+
+test('a managed account is given neither a last day nor the mark, which its managers do not set', async (context) => {
+  const { ends, mark, managed } = await openDialog(context, { world: withKid });
+  choose(managed);
+  assert.equal(ends.closest('.field').hidden, true);
+  assert.equal(mark.closest('.field').hidden, true);
+});
+
+test('the command shown has the last day and the mark, and no password', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const { app, name, ends, mark, password } = await openDialog(context, { prefs: { commands: 'shown' } });
+  type(name, 'sam2');
+  type(ends, '2027-06-30');
+  mark.checked = true;
+  type(password, SECRET);
+  app.dialog().querySelector('form').fire('input');
+  context.mock.timers.tick(400);
+  assert.deepEqual(app.panels.at(-1), ['accounts.add', {
+    name: 'sam2', expires: '2027-06-30', change_password: true, password: '',
+  }]);
 });
 
 test('two passwords that differ ask nothing, and keep what was typed for the person to put right', async (context) => {

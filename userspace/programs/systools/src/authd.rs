@@ -73,6 +73,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use accounts::hash::{self, Cost};
+use accounts::lifecycle::{Day, Expiry, LifecycleChange};
 use accounts::managed::Place as Where;
 use accounts::ntlm::{self, Refusal};
 use accounts::request::{
@@ -91,6 +92,7 @@ use crate::elevate::{self, Plan};
 use crate::util::{self, Fail};
 use crate::{proc, sessions, signin, sshkeys, sys};
 
+use self::lifecycle::Lifecycle;
 use self::managed::Managed;
 
 /// How long a connection has to send its request.
@@ -272,6 +274,8 @@ struct Authd {
     people: people::People,
     /// The time of the managed people with sessions (ADR 1112).
     times: managing::Times,
+    /// The ends of the accounts of the people signed in (ADR 1115).
+    ends: lifecycle::Ends,
 }
 
 /// What a ticket for a password over SSH holds (ADR 0348).
@@ -368,8 +372,10 @@ mod groups;
 mod help;
 mod jobs;
 mod keyring;
+pub(crate) mod lifecycle;
 mod managed;
 pub(crate) mod managing;
+mod password_policy;
 mod people;
 pub(crate) mod proofs;
 mod rescue_mode;
@@ -406,6 +412,8 @@ struct Files {
     /// The sharing passwords' NT hashes (ADR 0228), read as the
     /// passwords are.
     sharing: Table<Password>,
+    /// The accounts' end dates and marks (ADR 1115).
+    lifecycle: Lifecycle,
 }
 
 impl Files {
@@ -421,6 +429,7 @@ impl Files {
             groups: accounts::groups(&read(accounts::GROUP)?),
             passwords: accounts::passwords(&read(accounts::PASSWORDS)?),
             sharing: accounts::passwords(&read(accounts::SHARING)?),
+            lifecycle: Lifecycle::parse(&read(lifecycle::LIFECYCLE)?),
         })
     }
 
@@ -456,6 +465,19 @@ impl Files {
     /// Whether `name`'s account is disabled (ADR 0220).
     fn disabled(&self, name: &str) -> bool {
         self.passwords.entries().any(|p| p.name == name && p.is_disabled())
+    }
+
+    /// The last day of `user`'s account, if it has ended (ADR 1115).
+    fn ended(&self, user: &User) -> Option<Day> {
+        let day = self.lifecycle.expires(user.uid)?;
+        lifecycle::ended(Some(day), lifecycle::wall_now(), &lifecycle::zone())
+    }
+
+    /// The line `user` is told as they sign in, when their account ends
+    /// within a week (ADR 1115).
+    fn end_line(&self, user: &User) -> Option<String> {
+        let day = self.lifecycle.expires(user.uid)?;
+        lifecycle::end_line(Some(day), lifecycle::wall_now(), &lifecycle::zone())
     }
 }
 
@@ -724,8 +746,9 @@ impl Authd {
                 Request::Passwd { name, current, new } => {
                     self.passwd(&files, name, current, new, peer, now)
                 }
-                Request::Add { name, full_name, kind, password } => {
-                    (add(files, name, full_name, kind, password, peer), now)
+                Request::Add { name, full_name, kind, password, lifecycle } => {
+                    let made = Made { name, full_name, kind, password, lifecycle: *lifecycle };
+                    (add(files, &made, peer), now)
                 }
                 Request::NeedsOwner => {
                     let needs = if needs_owner(&files) { "yes" } else { "no" };
@@ -740,7 +763,10 @@ impl Authd {
                         let why = "this computer has an account to sign in with already";
                         (Answer::Refused(why.into()), now)
                     } else {
-                        (add(files, name, full_name, &Kind::Administrator, password, peer), now)
+                        let kind = &Kind::Administrator;
+                        let lifecycle = LifecycleChange::default();
+                        let made = Made { name, full_name, kind, password, lifecycle };
+                        (add(files, &made, peer), now)
                     }
                 }
                 Request::Reset { name, password } => {
@@ -780,6 +806,7 @@ impl Authd {
                     console,
                     jobs_signed_out,
                     managers,
+                    lifecycle,
                 } => {
                     let change = Change {
                         full_name: full_name.as_deref(),
@@ -788,9 +815,12 @@ impl Authd {
                         console: *console,
                         jobs_signed_out: *jobs_signed_out,
                         managers: managers.as_deref(),
+                        lifecycle: *lifecycle,
                     };
                     (self.set(files, name, &change, peer), now)
                 }
+                Request::Lifecycle { name } => (lifecycle_of(&files, name, peer), now),
+                Request::PasswordPolicy { policy } => (password_policy::set(*policy, peer), now),
                 Request::Session { name, password, term, command, console } => {
                     let at_terminal = signin::At { term, console: *console };
                     let (answer, at) = self.session(
@@ -1164,10 +1194,11 @@ impl Authd {
             Some(_) => password_is(files, name, password),
         };
         let key = (name.to_string(), source);
-        match right {
+        let ended = files.user(name).and_then(|user| files.ended(user));
+        match (right, ended) {
             // Said only to someone who knows the password, as Linux's
             // login tells of an expired account.
-            Ok(true) if files.disabled(name) => {
+            (Ok(true), _) if files.disabled(name) => {
                 self.wrong.remove(&key);
                 audit!(
                     "refused {} to process {} (user {}): the account is disabled",
@@ -1183,11 +1214,21 @@ impl Authd {
                 );
                 Err((Answer::Refused(why), now))
             }
-            Ok(true) => {
+            (Ok(true), Some(day)) => {
+                self.wrong.remove(&key);
+                audit!(
+                    "refused {} to process {} (user {}): the account ended after {day}",
+                    shown(name),
+                    peer.process,
+                    peer.user
+                );
+                Err((Answer::Refused(lifecycle::ended_words(&shown(name), day)), now))
+            }
+            (Ok(true), None) => {
                 self.wrong.remove(&key);
                 Ok(())
             }
-            Ok(false) => {
+            (Ok(false), _) => {
                 let wrong = self.wrong.entry(key).or_insert(Wrong { count: 0, next: now });
                 wrong.count += 1;
                 wrong.next = now + wait_after(wrong.count);
@@ -1200,7 +1241,7 @@ impl Authd {
                 );
                 Err((Answer::Refused(request::WRONG_PASSWORD.into()), wrong.next))
             }
-            Err(why) => Err((Answer::Refused(why), now)),
+            (Err(why), _) => Err((Answer::Refused(why), now)),
         }
     }
 
@@ -1276,6 +1317,7 @@ impl Authd {
         let missed = jobs::missed_at_sign_in(user);
         lines.extend(missed.iter().map(|(line, _)| line.clone()));
         lines.extend(managing::hours_line(user));
+        lines.extend(files.end_line(user));
         if !lines.is_empty()
             && let Ok(copy) = terminal.try_clone()
         {
@@ -1283,10 +1325,15 @@ impl Authd {
             let _ = File::from(copy).write_all(text.as_bytes());
         }
         let domain = self.people.of(user);
-        match signin::start(names, user, &groups, &terminal, at, command, domain) {
+        let change_password = files.lifecycle.must_change(user.uid);
+        let first = signin::First { command: command.map(str::as_bytes), change_password };
+        match signin::start(names, user, &groups, &terminal, at, first, domain) {
             Ok(process) => {
+                let changes =
+                    if change_password { ", which asks for a new password first" } else { "" };
                 audit!(
-                    "{name} signed in on {tty}: session process {process}, for process {} (user {})",
+                    "{name} signed in on {tty}: session process {process}{changes}, for process {} \
+                     (user {})",
                     peer.process,
                     peer.user
                 );
@@ -1846,6 +1893,14 @@ impl Authd {
             );
             return refused(&format!("the account {} is disabled", user.name));
         }
+        if let Some(day) = files.ended(&user) {
+            audit!(
+                "refused {} a share sign-in from {}: the account ended after {day}",
+                user.name,
+                shown(from)
+            );
+            return refused(&lifecycle::ended_words(&user.name, day));
+        }
         if let Err(why) = managing::may_sign_in(&user, Where::Shares) {
             audit!("refused {} a share sign-in from {}: {why}", user.name, shown(from));
             return refused(&why);
@@ -2027,6 +2082,16 @@ impl Authd {
             _ => None,
         };
         let shell = command.is_none() && forwarder.is_none();
+        // A new password is asked for on a terminal alone (ADR 1115).
+        let change_password = files.lifecycle.must_change(user.uid);
+        if change_password && terminal.is_none() {
+            audit!(
+                "refused {} {what} over SSH from {from} with {with}: the password must be \
+                 changed first, which needs a terminal",
+                user.name
+            );
+            return refused(lifecycle::change_first_words(&user.name));
+        }
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
         let language: Vec<String> =
@@ -2047,12 +2112,16 @@ impl Authd {
         if let Some(tty) = terminal.as_ref().filter(|_| shell) {
             let mut lines = theirs.clone();
             lines.extend(missed.iter().map(|(line, _)| line.clone()));
+            lines.extend(files.end_line(user));
             greet(tty, user, &lines);
         }
         let domain = self.people.of(user);
         let started = match forwarder {
             Some(pipes) => signin::start_forwarder(names, user, &groups, pipes, env, domain),
-            None => signin::start_ssh(names, user, &groups, &io, env, command, domain),
+            None => {
+                let first = signin::First { command, change_password };
+                signin::start_ssh(names, user, &groups, &io, env, first, domain)
+            }
         };
         let process = match started {
             Ok(process) => process as i32,
@@ -2235,7 +2304,12 @@ impl Authd {
         let person = files
             .users
             .entries()
-            .find(|u| u.uid == uid && u.is_person() && !files.disabled(&u.name))
+            .find(|u| {
+                u.uid == uid
+                    && u.is_person()
+                    && !files.disabled(&u.name)
+                    && files.ended(u).is_none()
+            })
             .cloned();
         let (user, groups) = match person {
             Some(user) => {
@@ -2304,17 +2378,38 @@ impl Authd {
                  elevate passwd {name}"
             ));
         }
-        // The owner gets back in: a disabled account is enabled too.
+        if let Some(why) = password_policy::recovery_refusal(name, password) {
+            return Answer::Refused(why);
+        }
+        // The owner gets back in: a disabled account is enabled too, and
+        // one that ended no longer ends (ADR 1115).
         if let Err(why) = set_password(files, name, password, true) {
             return Answer::Refused(why);
         }
+        let had_end = files.lifecycle.expires(user.uid).is_some();
+        let mut lifecycle = files.lifecycle.clone();
+        lifecycle.set_expires(user.uid, None);
+        lifecycle.set_change_password(user.uid, false);
+        lifecycle.set_password_changed(user.uid, lifecycle::wall_now());
+        if let Err(why) = lifecycle.write() {
+            eprintln!("authd: {why}");
+        }
+        self.ends.look_again();
         let emptied = self.reseal_keyring(user, None, password);
         // The new password opens the account at once.
         self.wrong.retain(|(account, _), _| account != name);
         let empty = if password.is_empty() { ", to an empty one" } else { "" };
-        let enabled = if files.disabled(name) { ", and the account enabled," } else { "" };
+        let mut also = Vec::new();
+        if files.disabled(name) {
+            also.push("the account enabled");
+        }
+        if had_end {
+            also.push("its end date taken away");
+        }
+        let also =
+            if also.is_empty() { String::new() } else { format!(", and {},", also.join(" and ")) };
         audit!(
-            "the password of {name} was reset{empty}{enabled} from the startup-trouble menu, by \
+            "the password of {name} was reset{empty}{also} from the startup-trouble menu, by \
              process {} (user {})",
             peer.process,
             peer.user
@@ -2364,12 +2459,24 @@ impl Authd {
                 return refused;
             }
         }
-        if let Err(why) = set_password(files, name, new, false) {
+        // A person's own change takes away the mark to change it (ADR
+        // 1115), and only a new password does.
+        let own = !peer.is_root();
+        let marked = files.lifecycle.must_change(user.uid);
+        if own && marked && new == current {
+            let why = "that is the password it has now: the new one is another";
+            return (Answer::Refused(why.into()), now);
+        }
+        if let Some(why) = password_policy::refusal(name, new) {
+            return (Answer::Refused(why), now);
+        }
+        if let Err(why) = password_changed(files, user, new, own) {
             return (Answer::Refused(why), now);
         }
         let empty = if new.is_empty() { ", to an empty one" } else { "" };
+        let unmarked = if own && marked { ", as its next sign-in asked" } else { "" };
         audit!(
-            "the password of {name} was changed{empty}, by process {} (user {})",
+            "the password of {name} was changed{empty}{unmarked}, by process {} (user {})",
             peer.process,
             peer.user
         );
@@ -2554,7 +2661,7 @@ impl Authd {
                 return Answer::Refused(format!("{name} is disabled but not removed: {why}"));
             }
         };
-        let Files { mut users, mut groups, mut passwords, mut sharing } = files;
+        let Files { mut users, mut groups, mut passwords, mut sharing, mut lifecycle } = files;
         // The group of the sockets its service offered, whose number is
         // retired with the account's (ADR 0477).
         let socket_group =
@@ -2595,6 +2702,11 @@ impl Authd {
             eprintln!("authd: {why}");
         }
         self.forget_managed(user.uid);
+        if lifecycle.forget(user.uid)
+            && let Err(why) = lifecycle.write()
+        {
+            eprintln!("authd: {why}");
+        }
         self.wrong.retain(|(account, _), _| account != name);
         self.remove_keyring(&user);
         console::removed(name);
@@ -2637,7 +2749,7 @@ impl Authd {
                  and what runs for them has ended"
             ));
         }
-        let Files { mut users, mut groups, mut passwords, mut sharing } = files;
+        let Files { mut users, mut groups, mut passwords, mut sharing, .. } = files;
         let (before, after) = match accounts::rename(&mut users, &mut groups, name, new) {
             Ok(both) => both,
             Err(why) => return Answer::Refused(why),
@@ -2700,10 +2812,19 @@ impl Authd {
 
     /// Changes `name`'s full name, whether it is an administrator, whether
     /// it elevates without a password, whether it signs in to the web
-    /// console, or whether its jobs may run while it is signed out.
+    /// console, whether its jobs may run while it is signed out, its
+    /// managers, its end date, or whether it asks for a new password at its
+    /// next sign-in.
     fn set(&mut self, files: Files, name: &str, change: &Change<'_>, peer: Peer) -> Answer {
-        let Change { full_name, admin, without_password, console, jobs_signed_out, managers } =
-            *change;
+        let Change {
+            full_name,
+            admin,
+            without_password,
+            console,
+            jobs_signed_out,
+            managers,
+            lifecycle: ends,
+        } = *change;
         let Some(user) = files.user(name).cloned() else {
             return Answer::Refused(format!("there is no account {}", shown(name)));
         };
@@ -2713,7 +2834,8 @@ impl Authd {
             && without_password.is_none()
             && console.is_none()
             && jobs_signed_out.is_none()
-            && managers.is_none();
+            && managers.is_none()
+            && ends.is_empty();
         if !peer.is_root() && !own {
             let why = "only an administrator, inside elevate, changes an account's settings; \
                        anyone changes their own full name";
@@ -2722,7 +2844,10 @@ impl Authd {
         if !user.is_person() {
             return Answer::Refused(format!("{name} is not a person's account"));
         }
-        if admin == Some(false)
+        // An administrator with an end date does not last, and one that
+        // does must be left.
+        let ending = matches!(ends.expires, Some(Expiry::After(_)));
+        if (admin == Some(false) || ending)
             && let Err(why) = leaves_an_administrator(&files, name)
         {
             return Answer::Refused(why);
@@ -2754,7 +2879,7 @@ impl Authd {
                  (ACC-106)"
             ));
         }
-        let Files { mut users, mut groups, .. } = files;
+        let Files { mut users, mut groups, mut lifecycle, .. } = files;
         let mut changed = Vec::new();
         if let Some(numbers) = &managers {
             managed.set_managers(user.uid, numbers);
@@ -2816,6 +2941,45 @@ impl Authd {
             .and_then(|()| replace(accounts::PASSWD, &users.text(), 0o644));
         if let Err(why) = written {
             return Answer::Refused(why);
+        }
+        let (mut new_end, mut facts) = (false, false);
+        // A last day that is past ends the account at once, as disabling
+        // it does; one to come ends it then (ADR 1115).
+        let mut ended_now = None;
+        if let Some(expires) = ends.expires {
+            new_end = lifecycle.set_expires(user.uid, expires.day());
+            facts |= new_end;
+            let now = lifecycle::wall_now();
+            ended_now = lifecycle::ended(expires.day(), now, &lifecycle::zone());
+            changed.push(match expires {
+                Expiry::Never => "never ends".to_string(),
+                Expiry::After(day) if ended_now.is_some() => format!("ended after {day}"),
+                Expiry::After(day) => format!("ends after {day}"),
+            });
+        }
+        if let Some(change) = ends.change_password {
+            facts |= lifecycle.set_change_password(user.uid, change);
+            changed.push(
+                if change {
+                    "asks for a new password at its next sign-in"
+                } else {
+                    "does not ask for a new password"
+                }
+                .into(),
+            );
+        }
+        if facts && let Err(why) = lifecycle.write() {
+            return Answer::Refused(why);
+        }
+        if new_end {
+            self.ends.look_again();
+        }
+        if let Some(day) = ended_now {
+            self.end_console_sessions(name, &format!("the account ended: its last day was {day}"));
+            match self.end(&user) {
+                Ok(ended) => changed.push(format!("{ended} of its processes ended")),
+                Err(why) => return Answer::Refused(format!("{name} has ended, but {why}")),
+            }
         }
         if let Some(allowed) = jobs_signed_out {
             let mut kept = jobs::Jobs::read();
@@ -2887,21 +3051,26 @@ fn share_source(from: &str) -> String {
     format!("smb {from}")
 }
 
-/// Refuses a change that would leave no enabled administrator: account
-/// `name` disabled, removed or no longer one when it is the only enabled
-/// account in the administrators' group. Rescue and recovery need one, at
-/// a terminal as from the web console (ACC-102).
+/// Refuses a change that would leave no lasting administrator: account
+/// `name` disabled, removed, given an end date or no longer one when it is
+/// the only account in the administrators' group that is enabled and has
+/// no end date (ADR 1115). Rescue and recovery need one, at a terminal as
+/// from the web console (ACC-102).
 fn leaves_an_administrator(files: &Files, name: &str) -> Result<(), String> {
     let counts = |user: &User| {
-        user.is_person() && accounts::is_admin(user, &files.groups) && !files.disabled(&user.name)
+        user.is_person()
+            && accounts::is_admin(user, &files.groups)
+            && !files.disabled(&user.name)
+            && files.lifecycle.expires(user.uid).is_none()
     };
     let Some(user) = files.user(name) else { return Ok(()) };
     if !counts(user) || files.users.entries().any(|other| other.name != name && counts(other)) {
         return Ok(());
     }
     Err(format!(
-        "that would leave no administrator: {name} is the only one whose account is enabled, \
-         and Rescue and recovery need one; make another account an administrator first (ACC-102)"
+        "that would leave no administrator: {name} is the only one whose account is enabled and \
+         has no end date, and Rescue and recovery need one; make another account an \
+         administrator first (ACC-102)"
     ))
 }
 
@@ -2918,6 +3087,21 @@ fn person<'a>(files: &'a Files, name: &str, peer: Peer, what: &str) -> Result<&'
     Ok(user)
 }
 
+/// The end date of `name`'s account, its mark and when its password was
+/// last set (ADR 1115): root's to ask, and the account's own.
+fn lifecycle_of(files: &Files, name: &str, peer: Peer) -> Answer {
+    let user = files.user(name);
+    if !peer.is_root() && user.is_none_or(|user| user.uid != peer.user) {
+        let why = "only an administrator, inside elevate, or the account itself reads its end \
+                   date";
+        return Answer::Refused(why.into());
+    }
+    match user {
+        Some(user) => Answer::Done(files.lifecycle.of(user.uid).text()),
+        None => Answer::Refused(format!("there is no account {}", shown(name))),
+    }
+}
+
 /// Whether process `leader` leads a session that authd started for
 /// `name`, at a terminal or over SSH, which `user end` may end: not an
 /// elevated command, which acts as root.
@@ -2928,7 +3112,6 @@ fn started_for(sessions: &HashMap<i32, Session>, name: &str, leader: u64) -> boo
         .is_some_and(|session| session.name == name && !session.elevated)
 }
 
-/// Enables `name`'s account again, with the password it had.
 /// An SSH session's request, as sshd sent it (ADR 0347).
 struct SshAsked<'a> {
     connection: &'a str,
@@ -2957,6 +3140,9 @@ fn ssh_password_person<'a>(files: &'a Files, name: &str) -> Result<&'a User, Str
     };
     if files.disabled(name) {
         return Err(format!("the account {name} is disabled"));
+    }
+    if let Some(day) = files.ended(user) {
+        return Err(lifecycle::ended_words(name, day));
     }
     managing::may_sign_in(user, Where::Ssh)?;
     Ok(user)
@@ -2988,6 +3174,9 @@ fn ssh_person<'a>(files: &'a Files, name: &str, key: &[u8]) -> Result<&'a User, 
     };
     if files.disabled(name) {
         return Err(format!("the account {name} is disabled"));
+    }
+    if let Some(day) = files.ended(user) {
+        return Err(lifecycle::ended_words(name, day));
     }
     managing::may_sign_in(user, Where::Ssh)?;
     let kind = sshkeys::algorithm_of(key).unwrap_or_default();
@@ -3022,6 +3211,7 @@ fn ssh_key(files: &Files, name: &str, key: &[u8], peer: Peer) -> Answer {
     }
 }
 
+/// Enables `name`'s account again, with the password it had.
 fn enable(files: &Files, name: &str, peer: Peer) -> Answer {
     if let Err(why) = person(files, name, peer, "enables accounts") {
         return Answer::Refused(why);
@@ -3033,7 +3223,14 @@ fn enable(files: &Files, name: &str, peer: Peer) -> Answer {
         return Answer::Refused(why);
     }
     audit!("enabled the account {name}, for process {} (user {})", peer.process, peer.user);
-    Answer::Done(String::new())
+    // Its end is another matter, said rather than undone.
+    match files.user(name).and_then(|user| files.ended(user)) {
+        Some(day) => Answer::Done(format!(
+            "{name} is enabled, but its account ended after {day}: elevate user set --expires \
+             DATE {name} gives it a new end date"
+        )),
+        None => Answer::Done(String::new()),
+    }
 }
 
 /// Marks `name`'s account disabled, or not, in the passwords file. One
@@ -3071,6 +3268,20 @@ fn retire(number: u32, name: &str, day: &str) -> Result<(), String> {
 
 /// Puts the hash of `password` in `name`'s line of the passwords file. A
 /// disabled account stays disabled, unless `enable`.
+/// Gives `user` the password `new` as a change of password: when it is
+/// its person's own (`own`), the mark to change it goes (ADR 1115), and
+/// the time of the change is recorded either way.
+fn password_changed(files: &Files, user: &User, new: &[u8], own: bool) -> Result<(), String> {
+    set_password(files, &user.name, new, false)?;
+    let mut lifecycle = files.lifecycle.clone();
+    let mut facts = lifecycle.set_password_changed(user.uid, lifecycle::wall_now());
+    facts |= own && lifecycle.set_change_password(user.uid, false);
+    if facts && let Err(why) = lifecycle.write() {
+        eprintln!("authd: {why}");
+    }
+    Ok(())
+}
+
 fn set_password(files: &Files, name: &str, password: &[u8], enable: bool) -> Result<(), String> {
     let hash = hash_of(password)?;
     let mut passwords = files.passwords.clone();
@@ -3274,6 +3485,17 @@ struct Change<'a> {
     jobs_signed_out: Option<bool>,
     /// The account's managers: none makes it a Standard account (ADR 1110).
     managers: Option<&'a [String]>,
+    /// Its end date, and its mark to change its password (ADR 1115).
+    lifecycle: LifecycleChange,
+}
+
+/// What `user add` makes: an account, as [`add`] makes it.
+struct Made<'a> {
+    name: &'a str,
+    full_name: &'a str,
+    kind: &'a Kind,
+    password: &'a [u8],
+    lifecycle: LifecycleChange,
 }
 
 /// The account of `peer`, if it is an administrator's, or why not.
@@ -3307,19 +3529,17 @@ fn signal_command(process: i32, signal: libc::c_int) {
 /// sixteen 0x5a bytes, at `Cost::DEFAULT`, which a test checks.
 const DECOY: &str = "$argon2id$v=19$m=65536,t=3,p=4$WlpaWlpaWlpaWlpaWlpaWg$TyqYhTrIdMW7XU4wCjpoNu3vkL+MZnQHSLWCDwvtyOE";
 
-/// Makes the account `name`: its user, its own group of the same number,
-/// its password's hash, and its home; in the administrators' group if
-/// `admin`. Root's to ask (from 13b.6, an administrator inside elevate).
-fn add(
-    files: Files,
-    name: &str,
-    full_name: &str,
-    kind: &Kind,
-    password: &[u8],
-    peer: Peer,
-) -> Answer {
+/// Makes the account `made` names: its user, its own group of the same
+/// number, its password's hash, its home, and its end date and mark (ADR
+/// 1115); in the administrators' group if it is an administrator's. Root's
+/// to ask (from 13b.6, an administrator inside elevate).
+fn add(files: Files, made: &Made<'_>, peer: Peer) -> Answer {
+    let Made { name, full_name, kind, password, lifecycle: change } = *made;
     if !peer.is_root() {
         return Answer::Refused("only an administrator, inside elevate, makes accounts".into());
+    }
+    if let Some(why) = password_policy::refusal(name, password) {
+        return Answer::Refused(why);
     }
     let mut managed = match Managed::read() {
         Ok(managed) => managed,
@@ -3336,7 +3556,7 @@ fn add(
         Kind::Administrator | Kind::Standard => Vec::new(),
     };
     let admin = *kind == Kind::Administrator;
-    let Files { mut users, mut groups, mut passwords, .. } = files;
+    let Files { mut users, mut groups, mut passwords, mut lifecycle, .. } = files;
     let retired = match read_text(accounts::RETIRED) {
         Ok(text) => accounts::retired(&text),
         Err(err) => return Answer::Refused(format!("cannot read {}: {err}", accounts::RETIRED)),
@@ -3349,14 +3569,19 @@ fn add(
     // A line left from an account of that name before goes.
     passwords.retain_entries(|p| p.name != name);
     // Lines of a number before it was this account's go too: the rules
-    // first, then the hash and the group, the user last. An account is
-    // there once its user is, and a failure before leaves none.
+    // and its end first, then the hash and the group, the user last. An
+    // account is there once its user is, and a failure before leaves none.
     let before = managed.text();
     managed.forget(number);
     managed.set_managers(number, &managers);
     let rules_written = managed.text() != before;
+    let mut facts = lifecycle.forget(number);
+    facts |= lifecycle.set_expires(number, change.expires.and_then(Expiry::day));
+    facts |= lifecycle.set_change_password(number, change.change_password == Some(true));
+    facts |= lifecycle.set_password_changed(number, lifecycle::wall_now());
     let mut user_written = false;
     let made = (if rules_written { managed.write() } else { Ok(()) })
+        .and_then(|()| if facts { lifecycle.write() } else { Ok(()) })
         .and_then(|()| hash_of(password))
         .and_then(|hash| {
             passwords.push(Password { name: name.into(), hash });
@@ -3377,20 +3602,34 @@ fn add(
                     format!("a managed account, managed by {}", named.join(", "))
                 }
             };
+            let mut ends = String::new();
+            if let Some(day) = change.expires.and_then(Expiry::day) {
+                ends = format!(", which ends after {day}");
+            }
+            if change.change_password == Some(true) {
+                ends.push_str(", which asks for a new password at its first sign-in");
+            }
             audit!(
-                "made the account {name} ({number}), {kind}, for process {} (user {})",
+                "made the account {name} ({number}), {kind}{ends}, for process {} (user {})",
                 peer.process,
                 peer.user
             );
             Answer::Done(format!("made {name}, number {number}, home {}{home_note}", user.home))
         }
         Err(why) => {
-            // An account not made is managed by no one.
+            // An account not made is managed by no one, and has no end.
             if rules_written && !user_written {
                 managed.forget(number);
                 if let Err(again) = managed.write() {
                     eprintln!("authd: {again}");
                 }
+            }
+            if facts
+                && !user_written
+                && lifecycle.forget(number)
+                && let Err(again) = lifecycle.write()
+            {
+                eprintln!("authd: {again}");
             }
             Answer::Refused(why)
         }
@@ -3590,6 +3829,7 @@ impl Authd {
             self.tidy_prompts(now);
             self.clients.retain(|c| !c.done);
             let time_next = self.keep_time(now);
+            let ends_next = self.keep_ends(now);
             let listening = self.clients.len() < CLIENTS_MAX;
             let mut fds = vec![
                 PollFd::optional(listening.then(|| self.listener.as_fd()), libc::POLLIN),
@@ -3627,6 +3867,7 @@ impl Authd {
                 .chain(self.helps.iter().map(help::Help::next))
                 .chain(self.console.next_check(now))
                 .chain(time_next)
+                .chain(ends_next)
                 .min();
             let timeout = next.map(|at| {
                 at.saturating_duration_since(now).min(Duration::from_secs(60))
@@ -3809,6 +4050,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         helps: Vec::new(),
         people: people::People::default(),
         times: managing::Times::default(),
+        ends: lifecycle::Ends::default(),
     };
     authd.start_blocking();
     authd.run_loop().map_err(|e| util::failed(&"authd", e))?;
@@ -3843,6 +4085,7 @@ mod tests {
             ),
             passwords: accounts::passwords(&passwords),
             sharing: accounts::passwords(""),
+            lifecycle: Lifecycle::default(),
         }
     }
 
@@ -3862,6 +4105,40 @@ mod tests {
         for name in ["bob", "carol", "nobody"] {
             assert_eq!(leaves_an_administrator(&one, name), Ok(()), "{name}");
         }
+    }
+
+    #[test]
+    fn an_administrator_with_an_end_date_does_not_last() {
+        let mut files = three_accounts(&[]);
+        files.lifecycle = Lifecycle::parse("1001 expires 2099-12-31\n");
+        // bob ends one day, so alice is the only one who lasts, and bob
+        // and carol change nothing of it.
+        let refused = leaves_an_administrator(&files, "alice").unwrap_err();
+        assert!(refused.contains("enabled and has no end date"), "{refused}");
+        assert_eq!(leaves_an_administrator(&files, "bob"), Ok(()));
+        assert_eq!(leaves_an_administrator(&files, "carol"), Ok(()));
+    }
+
+    #[test]
+    fn root_and_the_account_itself_read_its_end_date() {
+        let mut files = three_accounts(&[]);
+        files.lifecycle = Lifecycle::parse("1001 expires 2027-06-30\n1001 change-password yes\n");
+        let (root, bob) = (Peer { process: 9, user: 0 }, Peer { process: 9, user: 1001 });
+        let said = "expires=2027-06-30 change-password=yes password-changed=-";
+        for peer in [root, bob] {
+            assert_eq!(lifecycle_of(&files, "bob", peer), Answer::Done(said.into()));
+        }
+        let carol = Peer { process: 9, user: 1002 };
+        // Anyone else gets one refusal, whether the account is there or not.
+        let refused = lifecycle_of(&files, "bob", carol);
+        assert!(
+            matches!(&refused, Answer::Refused(why) if why.starts_with("only an administrator"))
+        );
+        assert_eq!(lifecycle_of(&files, "nobody", carol), refused);
+        assert_eq!(
+            lifecycle_of(&files, "nobody", root),
+            Answer::Refused("there is no account nobody".into())
+        );
     }
 
     #[test]

@@ -54,6 +54,18 @@
 // the accounts that accounts.toml made, sets other members, renames it and
 // removes it, each time reading what the command says of it; a reader sees the
 // table and no button.
+//
+// An account's last day and the mark that has a new password asked for at its
+// next sign-in (ADR 1115) are read from `user show --json` (`expires`,
+// `change_password`, `password_changed_ms`) and set by Add an account…'s Last
+// day, by Ends' Change… and by the switch Ask for a new password at next
+// sign-in (`user set --expires` and `--change-password`, `POST
+// /api/1/accounts/{name}/set`). The administrator sets a day, which the
+// command says back, clears it, sets the mark and clears it, and is warned
+// that a day that is past ends the account at once. The Password policy card
+// (ADR 1116) reads `user policy --json` (`GET /api/1/password-policy`) and
+// turns the policy on with its rules and off (`user policy on` and `off`,
+// `POST /api/1/password-policy`); a reader is shown no card.
 
 import { createHash, generateKeyPairSync } from "node:crypto";
 
@@ -84,6 +96,11 @@ const SECOND = "lab-second-password-2";
 // reader gives themselves on their own page.
 const FRESH_FULL = "Lab New";
 const READER_FULL = "Lab Reader";
+
+// The last day that Add an account gives the new account, and the one that
+// Ends sets after it: far enough ahead that no run of this test meets it.
+const LAST_DAY = "2099-12-31";
+const LATER_DAY = "2098-06-30";
 
 // The comments of the keys, which accounts.toml looks for in the files after.
 const KEY_ONE = "lab-key-one";
@@ -134,6 +151,8 @@ const ROUTES = {
   groupMembers: "POST /api/1/groups/{name}/members",
   groupRename: "POST /api/1/groups/{name}/rename",
   groupRemove: "POST /api/1/groups/{name}/remove",
+  policy: "GET /api/1/password-policy",
+  policySet: "POST /api/1/password-policy",
 };
 
 /** The path of a route as the table names it, for the account `name`. */
@@ -383,6 +402,70 @@ async function groups(t, page, who) {
   await t.gone(groupRow(page, renamed));
 }
 
+// --- The password policy ---
+
+/** What `GET /api/1/password-policy` says: what `user policy --json` says. */
+async function readPolicy(page) {
+  const answer = await fetchAsPage(page, "GET", pathOf(ROUTES.policy));
+  ensure(answer.status === 200 && typeof answer.json?.on === "boolean", `${ROUTES.policy} was answered ${answer.status}: ${answer.text}`);
+  return answer.json;
+}
+
+/** Reads the policy until `test(policy)` holds, for up to `seconds`. */
+async function policyBecomes(page, test, what, seconds = 30) {
+  const until = Date.now() + seconds * 1000;
+  for (;;) {
+    const policy = await readPolicy(page);
+    if (test(policy)) return policy;
+    ensure(Date.now() < until, `the password policy did not ${what} within ${seconds} seconds`);
+    await sleep(1000);
+  }
+}
+
+/**
+ * The card says what `user policy --json` says; Change… turns the policy on
+ * with its least length and a rule left off, refusing a length that is not
+ * from 8 to 64, and turns it off again, reading the command's answer after
+ * each. The policy is off when this ends.
+ */
+async function passwordPolicy(t, page) {
+  await unlockNow(page);
+  await openAccounts(t, page);
+  const card = page.locator("#password-policy");
+  await t.see(card.getByRole("heading", { name: "Password policy", exact: true }));
+  await t.see(card.getByText(/NIST SP 800-63B-4 says that length matters most/));
+  await policyBecomes(page, (one) => one.on === false, "be off before the test");
+  await t.see(card.getByText(/^Off: a new password gets a warning/));
+
+  await buttonOf(card, "Change…").click();
+  const dialog = dialogOf(page, "Password policy");
+  await t.see(dialog);
+  await dialog.getByRole("switch", { name: "Turn the password policy on", exact: true }).check();
+  const least = dialog.getByLabel("Least length", { exact: true });
+  ensure((await least.inputValue()) === "15", `Least length starts with "${await least.inputValue()}", not 15`);
+  await least.fill("7");
+  await buttonOf(dialog, "Save").click();
+  await t.see(dialog.getByText("Write a whole number from 8 to 64."));
+  await least.fill("12");
+  await dialog.getByRole("switch", { name: "Refuse common passwords", exact: true }).uncheck();
+  await mustSucceed(await confirm(page, dialog, "Save", pathOf(ROUTES.policySet)), ROUTES.policySet);
+  await t.gone(dialog);
+  const on = await policyBecomes(page, (one) => one.on === true, "be on");
+  ensure(on.least === 12 && on.common === false && on.name === true, `the policy is ${JSON.stringify(on)}, and the page asked for at least 12, common passwords allowed and names refused`);
+  await t.see(card.getByText("On: at least 12 characters, common passwords allowed, passwords that hold the account's name refused."));
+  await lookAll(t, page, "accounts-policy");
+
+  await buttonOf(card, "Change…").click();
+  const off = dialogOf(page, "Password policy");
+  await t.see(off);
+  ensure((await off.getByLabel("Least length", { exact: true }).inputValue()) === "12", "the dialog does not start with the least length the policy has");
+  await off.getByRole("switch", { name: "Turn the password policy on", exact: true }).uncheck();
+  await mustSucceed(await confirm(page, off, "Save", pathOf(ROUTES.policySet)), ROUTES.policySet);
+  await t.gone(off);
+  await policyBecomes(page, (one) => one.on === false, "be off");
+  await t.see(card.getByText(/^Off: a new password gets a warning/));
+}
+
 // --- An account is added ---
 
 /** Add an account… makes an account with a full name and a password, refuses what it should first, and offers a key for it. */
@@ -401,7 +484,19 @@ async function addFresh(t, page, who, key) {
   await buttonOf(dialog, "Add").click();
   await t.see(dialog.getByText(`An account is already called ${who.admin}.`));
 
+  // A last day that is no day, or is past, is told under its field; the box that asks for a new password is off.
   await name.fill(who.fresh);
+  const last = dialog.getByLabel("Last day", { exact: true });
+  await last.fill("June 30");
+  await buttonOf(dialog, "Add").click();
+  await t.see(dialog.getByText("Write the day as 2027-06-30."));
+  await last.fill("2001-01-01");
+  await buttonOf(dialog, "Add").click();
+  await t.see(dialog.getByText("That day is past: choose a day that has not come yet."));
+  await last.fill(LAST_DAY);
+  const mark = dialog.getByRole("switch", { name: "Ask for a new password at first sign-in", exact: true });
+  await t.see(mark);
+  ensure(!(await mark.isChecked()), "Ask for a new password at first sign-in is on to begin with");
   await dialog.getByLabel("Full name", { exact: true }).fill(FRESH_FULL);
   // Two passwords that differ ask nothing either.
   await dialog.getByLabel("Password", { exact: true }).fill(FIRST);
@@ -427,6 +522,8 @@ async function addFresh(t, page, who, key) {
   const shown = await accountBecomes(page, who.fresh, (one) => one.keys.length === 1, "have its key");
   ensure(shown.account.full_name === FRESH_FULL, `${who.fresh} has the full name "${shown.account.full_name}"`);
   ensure(shown.account.console === true, `${who.fresh} has no console right after Add an account with Can sign in on`);
+  ensure(shown.account.expires === LAST_DAY, `${who.fresh} ends on ${shown.account.expires}, and Add an account gave ${LAST_DAY}`);
+  ensure(shown.account.change_password === false, `${who.fresh} is marked for a new password, which Add an account did not ask`);
   ensure(shown.keys[0].fingerprint === key.whole, `the key of ${who.fresh} is ${shown.keys[0].fingerprint}, not ${key.whole}`);
 }
 
@@ -446,7 +543,9 @@ async function oneAccount(t, page, who, key) {
   await t.see(page.getByText(new RegExp(`^Account ${shown.account.uid}`)));
   ensure((await rowText(page, "Full name")).startsWith(FRESH_FULL), "the row Full name does not say the full name");
   ensure((await rowText(page, "Second step")).startsWith("None"), "the row Second step does not say None for an account with none");
-  ensure((await rowText(page, "Password")).includes("Never expires. Dukovo never forces a change."), "the row Password does not say it never expires");
+  ensure((await rowText(page, "Password")).includes("It does not expire on a schedule"), "the row Password does not say it never expires on a schedule");
+  ensure((await rowText(page, "Password last changed")) !== "", "the row Password last changed is empty");
+  ensure((await rowText(page, "Ends")).startsWith(LAST_DAY), `the row Ends does not say ${LAST_DAY}, which Add an account gave`);
   await t.see(page.locator("#keys").getByText(KEY_ONE, { exact: true }));
   await t.see(page.locator("#keys").getByText(key.short));
   await t.see(page.locator("#tokens").getByText(`${who.fresh} has no API token.`));
@@ -497,6 +596,68 @@ async function newPassword(t, page, who) {
   const works = await signInAs(t, who.fresh, SECOND);
   ensure(works.answer.status() === 200, `${who.fresh} was not signed in with the new password: ${works.answer.status()}`);
   await works.page.context().close();
+}
+
+// --- The last day and the mark ---
+
+/** The answer of the POST that sets something of the account `name` through `accounts.set`, which the press that `press` makes asks for. */
+async function setBy(page, name, press) {
+  const answered = page.waitForResponse((answer) => answer.request().method() === "POST" && new URL(answer.url()).pathname === pathOf(ROUTES.set, name));
+  await press();
+  return mustSucceed(await answered, ROUTES.set);
+}
+
+/**
+ * Ends says the last day Add an account gave; Change… sets another, clears it
+ * and warns that a day that is past ends the account at once; the switch sets
+ * the mark and clears it. What `user show` says is read after each.
+ */
+async function lastDay(t, page, who) {
+  await unlockNow(page);
+  await openAccounts(t, page, who.fresh);
+  await t.see(page.getByText("Password last changed", { exact: true }));
+  const ends = page.locator("dl.rows dt").filter({ hasText: /^Ends$/ });
+  await t.see(ends);
+
+  await buttonOf(page, `Change when ${who.fresh} ends`).click();
+  const dialog = dialogOf(page, `Change when ${who.fresh} ends`);
+  await t.see(dialog);
+  const day = dialog.getByLabel("Last day", { exact: true });
+  ensure((await day.inputValue()) === LAST_DAY, `Change when ${who.fresh} ends starts with "${await day.inputValue()}", not ${LAST_DAY}`);
+  // A day that is past warns, and a day that is not does not; the dialog is left without asking.
+  await day.fill("2001-01-01");
+  await t.see(dialog.getByText("That day is past: the account ends at once, and what it runs stops now."));
+  await day.fill(LATER_DAY);
+  await t.gone(dialog.getByText("That day is past: the account ends at once"));
+  await day.fill("June 30");
+  await buttonOf(dialog, "Save").click();
+  await t.see(dialog.getByText("Write the day as 2027-06-30."));
+  await day.fill(LATER_DAY);
+  await mustSucceed(await confirm(page, dialog, "Save", pathOf(ROUTES.set, who.fresh)), ROUTES.set);
+  await t.gone(dialog);
+  await accountBecomes(page, who.fresh, (one) => one.account.expires === LATER_DAY, `end on ${LATER_DAY}`);
+  await t.see(page.locator("dl.rows dd").filter({ hasText: new RegExp(`^${LATER_DAY}`) }));
+
+  // The mark is set, and read back; it is cleared again, since the account signs in with its password after this.
+  const mark = page.getByRole("switch", { name: "Ask for a new password at next sign-in", exact: true });
+  await t.see(mark);
+  ensure((await mark.getAttribute("aria-checked")) === "false", `${who.fresh} is marked for a new password to begin with`);
+  await setBy(page, who.fresh, () => mark.click());
+  await accountBecomes(page, who.fresh, (one) => one.account.change_password === true, "be asked for a new password");
+  await t.see(page.getByRole("switch", { name: "Ask for a new password at next sign-in", exact: true, checked: true }));
+  await setBy(page, who.fresh, () => page.getByRole("switch", { name: "Ask for a new password at next sign-in", exact: true }).click());
+  await accountBecomes(page, who.fresh, (one) => one.account.change_password === false, "not be asked for a new password");
+
+  // An empty day takes the end away.
+  await buttonOf(page, `Change when ${who.fresh} ends`).click();
+  const clear = dialogOf(page, `Change when ${who.fresh} ends`);
+  await t.see(clear);
+  await clear.getByLabel("Last day", { exact: true }).fill("");
+  await mustSucceed(await confirm(page, clear, "Save", pathOf(ROUTES.set, who.fresh)), ROUTES.set);
+  await t.gone(clear);
+  await accountBecomes(page, who.fresh, (one) => one.account.expires === null, "have no last day");
+  await t.see(page.locator("dl.rows dd").filter({ hasText: /^Never/ }));
+  await lookAll(t, page, "accounts-ends");
 }
 
 // --- Disable and Enable ---
@@ -734,6 +895,7 @@ async function reader(t, who) {
   await t.see(page.locator("#groups").getByRole("heading", { name: "Groups", exact: true }));
   ensure((await buttonOf(page, "New group…").count()) === 0, "a reader's list has New group…");
   ensure((await page.locator("#groups").getByRole("button").count()) === 0, "a reader's groups have a button");
+  ensure((await page.locator("#password-policy").count()) === 0, "a reader's list has the password policy");
   await lookAll(t, page, "accounts-reader");
 
   const blocked = await fetchAsPage(page, "GET", pathOf(ROUTES.last));
@@ -804,11 +966,13 @@ async function administrator(t, who) {
 
   await theList(t, page, who);
   await groups(t, page, who);
+  await passwordPolicy(t, page);
   await addFresh(t, page, who, first);
   await firstSignIn(t, who);
   await oneAccount(t, page, who, first);
   await consoleRight(t, page, who);
   await newPassword(t, page, who);
+  await lastDay(t, page, who);
   const later = await disableAndEnable(t, page, who);
   await theKeys(t, page, who, second);
   await revoke(t, page, who, later);

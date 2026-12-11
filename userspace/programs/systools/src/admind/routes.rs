@@ -263,6 +263,7 @@ pub(super) enum Route {
     OpenApi,
     SignIn,
     SignInCode,
+    SignInNewPassword,
     SignInPasskeyOptions,
     SignInPasskey,
     Session,
@@ -358,6 +359,7 @@ pub(super) const TABLE: &[Entry] = &[
     entry(Verb::Get, "/api/1/openapi.json", Route::OpenApi, Access::Anyone),
     entry(Verb::Post, "/api/1/sign-in", Route::SignIn, Access::SignIn),
     entry(Verb::Post, "/api/1/sign-in/code", Route::SignInCode, Access::SignIn),
+    entry(Verb::Post, "/api/1/sign-in/new-password", Route::SignInNewPassword, Access::SignIn),
     entry(
         Verb::Post,
         "/api/1/sign-in/passkey/options",
@@ -1007,6 +1009,7 @@ async fn dispatch(
         (Route::OpenApi, _) => Ok(Reply::json(openapi::document(cx.shared.actions.get()))),
         (Route::SignIn, _) => sign_in::password(cx).await,
         (Route::SignInCode, _) => sign_in::code(cx).await,
+        (Route::SignInNewPassword, _) => sign_in::new_password(cx).await,
         (Route::SignInPasskeyOptions, _) => sign_in::passkey_options(cx).await,
         (Route::SignInPasskey, _) => sign_in::passkey(cx).await,
         (Route::Session, Some(live)) => session::show(cx, &live).await,

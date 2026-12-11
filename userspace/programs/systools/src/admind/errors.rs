@@ -500,10 +500,14 @@ pub enum Attempt {
 }
 
 /// The sentences authd refuses with when an account may not use the
-/// console: root's, a disabled account's, and one that is neither an
-/// administrator nor in the `console` group.
-const NOT_ALLOWED: [&str; 3] =
-    ["does not sign in to the web console", "may not use the web console", "is disabled"];
+/// console: root's, a disabled account's, one that has ended (ACC-114),
+/// and one that is neither an administrator nor in the `console` group.
+const NOT_ALLOWED: [&str; 4] = [
+    "does not sign in to the web console",
+    "may not use the web console",
+    "is disabled",
+    "has ended: its last day was",
+];
 
 /// How authd ends its refusal of a session when it holds as many as it
 /// may, which is the console being full as much as admind's own limit.
@@ -740,6 +744,13 @@ mod tests {
                 Kind::NotAllowed,
             ),
             (Attempt::Passkey, "the account bob is disabled", Kind::NotAllowed),
+            (
+                Attempt::Password,
+                "the account bob has ended: its last day was 2020-01-01; an administrator gives it \
+                 a new end date with elevate user set --expires DATE bob, or none with --expires \
+                 never (ACC-114)",
+                Kind::NotAllowed,
+            ),
             (Attempt::Code, "that code is not right", Kind::WrongCode),
             (Attempt::Code, "that code was used already: give the app's next one", Kind::WrongCode),
             (Attempt::Code, "unlocking takes the app's 6 digits", Kind::WrongCode),
@@ -783,9 +794,11 @@ mod tests {
 
     #[test]
     fn the_words_told_apart_are_still_authds() {
-        // authd words its refusals in authd/console.rs; a sentence changed
-        // there would turn its kind into a plain refusal here, quietly.
-        let authd = include_str!("../authd/console.rs");
+        // authd words its refusals in authd/console.rs, and an ended
+        // account's in authd/lifecycle.rs; a sentence changed there would
+        // turn its kind into a plain refusal here, quietly.
+        let authd =
+            [include_str!("../authd/console.rs"), include_str!("../authd/lifecycle.rs")].concat();
         for phrase in NOT_ALLOWED.into_iter().chain([
             FULL,
             NOT_ADMIN,

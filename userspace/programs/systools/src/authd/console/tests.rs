@@ -393,6 +393,7 @@ fn a_sign_in_is_its_admind_process_and_lasts_5_minutes() {
         process: 10,
         given: now,
         stage: Stage::Step("app".into()),
+        kept: None,
     };
     let ticket = state.add_sign_in(sign_in).unwrap();
     assert!(state.sign_in(&ticket, admind(10), now).is_some());
@@ -405,6 +406,43 @@ fn a_sign_in_is_its_admind_process_and_lasts_5_minutes() {
     );
     state.tidy(now + SIGN_IN_TIME);
     assert!(state.sign_ins.is_empty());
+}
+
+/// A sign-in of chase's at its second step, from admind process 10,
+/// that keeps `kept` when the account is to choose a new password.
+fn at_step(kept: Option<&[u8]>) -> SignIn {
+    SignIn {
+        name: "chase".into(),
+        from: "192.0.2.7".into(),
+        process: 10,
+        given: Instant::now(),
+        stage: Stage::Step("app".into()),
+        kept: kept.map(|password| Kept(password.to_vec())),
+    }
+}
+
+#[test]
+fn a_sign_in_that_is_to_choose_a_password_asks_for_it_after_the_second_step() {
+    let done = || Stage::Done("password and app code".into());
+    // Marked: the new password comes between the step and the session.
+    let mut sign_in = at_step(Some(b"first"));
+    assert_eq!(sign_in.reach(done()), "new-password");
+    assert_eq!(sign_in.stage, Stage::NewPassword(Box::new(done())));
+    assert!(sign_in.kept.is_some());
+    assert_eq!(sign_in.chosen(), "done");
+    assert_eq!(sign_in.stage, done());
+    assert!(sign_in.kept.is_none());
+    // An account that must add a second step adds it after its password.
+    let mut sign_in = at_step(Some(b""));
+    assert_eq!(sign_in.reach(Stage::NeedsStep), "new-password");
+    assert_eq!(sign_in.chosen(), "needs-step");
+    assert_eq!(sign_in.stage, Stage::NeedsStep);
+    // Not marked: straight on.
+    let mut sign_in = at_step(None);
+    assert_eq!(sign_in.reach(done()), "done");
+    assert_eq!(sign_in.stage, done());
+    let mut sign_in = at_step(None);
+    assert_eq!(sign_in.reach(Stage::NeedsStep), "needs-step");
 }
 
 #[test]

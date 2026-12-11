@@ -30,9 +30,11 @@ pub mod forwarding;
 pub mod group;
 #[cfg(feature = "hash")]
 pub mod hash;
+pub mod lifecycle;
 pub mod managed;
 #[cfg(feature = "ntlm")]
 pub mod ntlm;
+pub mod policy;
 pub mod request;
 pub mod rescue;
 pub mod signins;
@@ -411,7 +413,8 @@ pub fn check_full_name(full_name: &str) -> Result<(), String> {
 
 /// The plain warning a password gets before it is taken, if it gets one:
 /// for an empty one, and one shorter than [`SHORT`] characters. Dukovo
-/// forces no rules on passwords (ADR 0218): the person warned decides.
+/// forces no rules on passwords (ADR 0218) unless an administrator turns
+/// the password policy on (ADR 1116): the person warned decides.
 pub fn password_warning(name: &str, password: &str) -> Option<String> {
     let length = password.chars().count();
     if length == 0 {

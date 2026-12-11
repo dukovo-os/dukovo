@@ -753,6 +753,7 @@ fn own_kinds(route: Route) -> &'static [Kind] {
         | Route::StopTask => JOURNAL,
         Route::SignIn
         | Route::SignInCode
+        | Route::SignInNewPassword
         | Route::SignInPasskeyOptions
         | Route::SignInPasskey
         | Route::Session
@@ -1130,6 +1131,9 @@ fn summary(route: Route) -> &'static str {
         Route::SignIn => "Signs in with a name and a password: the session, or the second step.",
         Route::SignInCode => {
             "Gives an app's code or a recovery code, the second step of a sign-in."
+        }
+        Route::SignInNewPassword => {
+            "Gives the new password an account is to choose, after the second step of a sign-in."
         }
         Route::SignInPasskeyOptions => {
             "Asks what a passkey is to answer, for a second step or a sign-in alone."

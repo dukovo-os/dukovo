@@ -9,7 +9,7 @@ user - make, list, disable, remove, rename and change accounts
 
 # SYNOPSIS
 
-*user add* [*--admin* | *--managed* [*--manager* _name_]... [*--preset* _preset_]] [*--full-name* _name_] _name_
+*user add* [*--admin* | *--managed* [*--manager* _name_]... [*--preset* _preset_]] [*--full-name* _name_] [*--expires* _date_] [*--change-password*] _name_
 
 *user list* [*--json*]
 
@@ -23,9 +23,15 @@ user - make, list, disable, remove, rename and change accounts
 
 *user rename* _name_ _new-name_
 
-*user set* [*--full-name* _name_] [*--admin* | *--no-admin*] [*--elevate-without-password* | *--elevate-with-password*] [*--console* | *--no-console*] [*--jobs-signed-out* *never* | *allowed*] [*--managers* _names_ [*--preset* _preset_] | *--not-managed*] [*--yes*] _name_
+*user set* [*--full-name* _name_] [*--admin* | *--no-admin*] [*--elevate-without-password* | *--elevate-with-password*] [*--console* | *--no-console*] [*--jobs-signed-out* *never* | *allowed*] [*--managers* _names_ [*--preset* _preset_] | *--not-managed*] [*--expires* _date_ | *--expires* *never*] [*--change-password* | *--no-change-password*] [*--yes*] _name_
 
 *user set* *--full-name* _name_
+
+*user policy* [*--json*]
+
+*user policy on* [*--least* _n_] [*--allow-common*] [*--allow-name*]
+
+*user policy off*
 
 *user rules* [*--json*] [_name_]
 
@@ -62,8 +68,10 @@ already with *ACC-105*.
 and its home, _/users/_*name*. It asks for the password twice, unseen,
 at the terminal; with no terminal, as in a script, the password is the
 first line of the standard input, asked once. No rules are forced on it:
-an empty password, or one shorter than 8 characters, gets a warning,
-and at a terminal the question whether to keep it. Only root may make
+an empty password, or one shorter than 8 characters, or one of the
+passwords people use most, gets a warning, and at a terminal the
+question whether to keep it, unless an administrator turned the password
+policy on, which refuses such a password instead (*user policy*). Only root may make
 an account, which an administrator is inside *elevate*(8): *elevate
 user add bob*.
 
@@ -75,8 +83,9 @@ says what an account gets.
 
 *user list* lists the people's accounts, those numbered from 1000, with
 their numbers, whether each is an administrator's, whether it is
-enabled or disabled, which only root reads (*-* to others), their homes
-and full names.
+enabled, disabled or ended, which only root reads (*-* to others), their
+homes and full names. An account that is disabled and has ended shows
+as disabled.
 
 With *--json* it writes one JSON array on the standard output instead,
 which the web console reads (*admind*(8)): an object for each of those
@@ -99,7 +108,8 @@ their own, with no _name_. With *--json* it writes one JSON object:
              "admin": true, "console": true, "groups": ["admins", "alice"],
              "disabled": null, "password": null,
              "managed": false, "managers": [],
-             "since_ms": 1760900000000, "password_changed_ms": null},
+             "since_ms": 1760900000000, "expires": "2027-06-30",
+             "change_password": false, "password_changed_ms": 1764000000000},
  "keys": [{"type": "ssh-ed25519", "comment": "laptop",
            "fingerprint": "SHA256:...", "line": 3, "options": false}],
  "steps": {"app": true, "passkeys": [{"name": "Security key", "id": "..."}],
@@ -111,8 +121,14 @@ their own, with no _name_. With *--json* it writes one JSON object:
 
 *account* has the fields of *user list --json* and two more: *since\_ms*,
 when the account's home folder was made, null where its filesystem keeps
-no such time; and *password\_changed\_ms*, which is always null, since the
-account files do not keep when a password last changed. *keys* are those
+no such time; *expires*, the last day the account is usable, as
+_2027-06-30_, which is null when it has no end date; *change\_password*,
+whether its password is to be changed at its next sign-in; and
+*password\_changed\_ms*, when its password was last set, null for a
+password set before *authd*(8) kept the time. They are what *authd*(8)
+tells root and the account itself, so *change\_password* is null where it
+gave none, and *expires* and *password\_changed\_ms* are then null too.
+*keys* are those
 of _~/.ssh/authorized\_keys_, each with its _line_ in the file and
 *options* true for a line that has options before its key, which *authd*(8)
 passes over; it is null where the file cannot be read safely (not the
@@ -129,7 +145,10 @@ and *other* where the terminal says no more; and *id* the number of the
 session's leader and the second it began, the one *user end* takes.
 *from* is null where the sign-in was at the machine itself or no record
 of it is kept; *sessions* is null where the processes cannot be read. Without *--json* the same is written for a person to read. A
-field the machine does not say is null, never a value made up for it.
+field the machine does not say is null, never a value made up for it. The
+text has the lines *Ends* (the last day, or *never*), *Password changed*
+(in the machine's time zone) and *Must change password* (*yes* or *no*)
+where *authd*(8) gave them.
 
 *user key add* adds a public key to an account's _~/.ssh/authorized\_keys_,
 and *user key remove* takes one away, by the fingerprint that *user show*
@@ -220,6 +239,58 @@ _name_ (*admin*(8)), and whatever uses it stops working; *ACC-104* when
 the account has no such token. A person removes their own with *admin
 token remove*.
 
+# ACCOUNTS THAT END
+
+*user set --expires* _date_ gives the account an end date, _YYYY-MM-DD_
+(ADR 1115). The account is usable through that day, and ends at the
+midnight after it, in the machine's time zone, which is read each time
+it matters: a change of the zone moves the end with it. From then on
+nothing signs in to it, as to a disabled account, and everything it runs
+ends. A person who is signed in is told by a notification 10 minutes and
+2 minutes before, and in the last 7 days is told when it ends as they
+sign in. Someone who knows the password of an ended account is told so
+(*ACC-114*); anyone else is told the password is wrong.
+
+*user set --expires never* takes the end date away, which opens an
+account that ended. *user enable* does not: an account that is disabled
+and ended is enabled and still ended, and says so. A _date_ before today
+ends the account at once, so *user set* asks first at a terminal, and
+with no terminal needs *--yes*. *user add --expires* makes an account
+that ends on its date. An account that is the only enabled administrator
+without an end date is not given one: Rescue and recovery need one
+(*ACC-102*).
+
+*user set --change-password* marks the account: at its next sign-in with
+a terminal, *login*(1) asks for a new password before anything runs, and
+the web console asks for it after the password and the second step.
+Sessions without a terminal, a command run with *ssh*(1) without *-t*,
+SFTP, and a passkey alone at the web console, are refused until it is
+changed (*ACC-115*).
+Its person changing their own password takes the mark away, and so does
+*user set --no-change-password*; an administrator setting the password
+with *passwd*(1) does not, which is how an administrator gives a person
+a first password to change. The startup-trouble menu's reset of a
+password clears the end date and the mark both.
+
+# THE PASSWORD POLICY
+
+*user policy* shows the password policy (ADR 1116), which anyone may
+read, and says whether it is on or off. It is off unless an administrator
+turned it on, and Dukovo then forces nothing on a password (ADR 0218):
+an empty, short or common one gets a warning, and its person decides.
+With *--json* it writes _{"format": 1, "on": true, "least": 15,
+"common": true, "name": true}_, or _{"format": 1, "on": false}_.
+
+*user policy on* turns it on, and *user policy off* turns it off, which
+only root does, as an administrator inside *elevate*(8). On, *authd*(8)
+refuses every new password, in *user add*, *passwd*(1) and the login
+that asks for one, that has fewer characters than the least length
+(15 by default), that is one of the passwords people use most
+(_/system/resources/passwords/common_), or that holds the account's
+name. It asks for nothing else: no mix of kinds of characters, and no
+change after a time, as NIST SP 800-63B-4 advises. A refusal is
+*ACC-116*. A password already set is not checked again.
+
 # MANAGED ACCOUNTS
 
 An account is an administrator's, a Standard one, or a managed one
@@ -300,6 +371,31 @@ resets a disabled administrator's password and enables the account.
 
 *--no-admin*
 	With *user set*: the account is no longer an administrator's.
+
+*--expires* _date_
+	With *user add* and *user set*: the last day the account is usable,
+	as _2027-06-30_: a real day from 2000 to 9999. With *user set*,
+	*never* takes the end date away.
+
+*--change-password*
+	With *user add* and *user set*: the account's password is to be
+	changed at its next sign-in with a terminal.
+
+*--no-change-password*
+	With *user set*: takes that mark away. It does not go with
+	*--change-password*.
+
+*--least* _n_
+	With *user policy on*: the least length of a password, from 8 to
+	64 characters; 15 when not given.
+
+*--allow-common*
+	With *user policy on*: a password that is one of the common ones
+	is let through.
+
+*--allow-name*
+	With *user policy on*: a password that holds the account's name
+	is let through.
 
 *--jobs-signed-out* *never* | *allowed*
 	Whether the account's person may have their jobs run while they
@@ -390,8 +486,9 @@ resets a disabled administrator's password and enables the account.
 	terminal it asks first.
 
 *-y*, *--yes*
-	Go on without asking before deleting a home. *user disable* and
-	*user set* take it and ask nothing.
+	Go on without asking before deleting a home, or before ending an
+	account at once with *user set --expires* and a day that is past.
+	*user disable* takes it and asks nothing.
 
 # EXAMPLES
 
@@ -485,7 +582,41 @@ $ elevate user show bob
 $ elevate user end bob 4123-1763110000
 ```
 
+Give Bob's account an end date, then take it away:
+
+```
+$ elevate user set --expires 2027-06-30 bob
+bob is changed: ends after 2027-06-30.
+$ elevate user set --expires never bob
+```
+
+Have Bob choose a new password at his next sign-in:
+
+```
+$ elevate passwd bob
+$ elevate user set --change-password bob
+```
+
+Turn the password policy on, with the default rules, and see it:
+
+```
+$ elevate user policy on
+The password policy is on: a new password has 15 characters at least, and is refused if it is one of the passwords people use most or holds the account's name.
+$ user policy
+The password policy is on: a new password has 15 characters at least, and is refused if it is one of the passwords people use most or holds the account's name.
+```
+
 # FILES
+
+_/system/settings/password-policy_
+	The password policy, when it is on; absent, it is off. *authd*(8)
+	writes it, and anyone reads it.
+
+_/system/resources/passwords/common_
+	The passwords people use most, one a line, lowercase.
+
+_/system/state/authd/lifecycle_
+	The accounts' end dates and marks, root's alone (ADR 1115).
 
 _/system/state/authd/retired_
 	The numbers of removed accounts, which no account gets again: a
@@ -502,10 +633,10 @@ _/system/state/authd/asks_
 
 # EXIT STATUS
 
-0 when the account was made, listed, shown or changed; 1 when it was not,
-saying why.
+0 when the account was made, listed, shown or changed, or the policy shown
+or set; 1 when it was not, saying why.
 
 # SEE ALSO
 
-*group*(8), *passwd*(1), *login*(1), *authd*(8), *admind*(8), *dukovo-admin*(7), *crontab*(1),
+*group*(8), *passwd*(1), *login*(1), *dukovo-check*(8), *authd*(8), *admind*(8), *dukovo-admin*(7), *crontab*(1),
 *bundle*(1), *elevate*(8), *id*(1), *tar*(1), *systools*(1)
