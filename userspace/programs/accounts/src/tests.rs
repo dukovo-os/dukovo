@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use super::group::Members;
+use super::lifecycle::{Day, Expiry, LifecycleChange};
 use super::managed::{Installs, Places, RulesChange, Window};
 use super::request::{
     Answer, BlockedEntry, CONTINUE, Choice, HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted,
@@ -378,18 +379,21 @@ fn requests_go_and_come_back() {
             full_name: "Bob Smith".into(),
             kind: Kind::Administrator,
             password: b"\xffnot utf-8".to_vec(),
+            lifecycle: LifecycleChange::default(),
         },
         Request::Add {
             name: "dana".into(),
             full_name: String::new(),
             kind: Kind::Standard,
             password: Vec::new(),
+            lifecycle: LifecycleChange::default(),
         },
         Request::Add {
             name: "dana".into(),
             full_name: "Dana".into(),
             kind: Kind::Managed(vec!["chase".into(), "alice".into()]),
             password: b"her secret".to_vec(),
+            lifecycle: LifecycleChange::default(),
         },
         Request::NeedsOwner,
         Request::Owner { name: "chase".into(), full_name: String::new(), password: Vec::new() },
@@ -507,6 +511,7 @@ fn requests_go_and_come_back() {
             console: None,
             jobs_signed_out: None,
             managers: None,
+            lifecycle: LifecycleChange::default(),
         },
         Request::Set {
             name: "bob".into(),
@@ -516,6 +521,7 @@ fn requests_go_and_come_back() {
             console: None,
             jobs_signed_out: None,
             managers: None,
+            lifecycle: LifecycleChange::default(),
         },
         Request::Set {
             name: "bob".into(),
@@ -525,6 +531,7 @@ fn requests_go_and_come_back() {
             console: None,
             jobs_signed_out: None,
             managers: None,
+            lifecycle: LifecycleChange::default(),
         },
         Request::Set {
             name: "bob".into(),
@@ -534,6 +541,7 @@ fn requests_go_and_come_back() {
             console: None,
             jobs_signed_out: None,
             managers: None,
+            lifecycle: LifecycleChange::default(),
         },
         Request::Set {
             name: "bob".into(),
@@ -543,6 +551,7 @@ fn requests_go_and_come_back() {
             console: Some(true),
             jobs_signed_out: None,
             managers: None,
+            lifecycle: LifecycleChange::default(),
         },
         Request::Set {
             name: "bob".into(),
@@ -552,6 +561,7 @@ fn requests_go_and_come_back() {
             console: None,
             jobs_signed_out: Some(false),
             managers: None,
+            lifecycle: LifecycleChange::default(),
         },
         Request::Set {
             name: "bob".into(),
@@ -561,6 +571,7 @@ fn requests_go_and_come_back() {
             console: None,
             jobs_signed_out: Some(true),
             managers: None,
+            lifecycle: LifecycleChange::default(),
         },
         Request::Job {
             owner: "alice".into(),
@@ -808,6 +819,7 @@ fn requests_go_and_come_back() {
             console: None,
             jobs_signed_out: None,
             managers: None,
+            lifecycle: LifecycleChange::default(),
         }
         .encode(),
         b"set\0bob\0full-name\0Bob\0admin\0no\0"
@@ -821,6 +833,7 @@ fn requests_go_and_come_back() {
             console: Some(false),
             jobs_signed_out: None,
             managers: None,
+            lifecycle: LifecycleChange::default(),
         }
         .encode(),
         b"set\0bob\0console\0no\0"
@@ -1429,6 +1442,7 @@ fn managed_requests() -> Vec<Request> {
             console: None,
             jobs_signed_out: None,
             managers: Some(vec!["chase".into(), "alice".into()]),
+            lifecycle: LifecycleChange::default(),
         },
         Request::Set {
             name: "dana".into(),
@@ -1438,6 +1452,7 @@ fn managed_requests() -> Vec<Request> {
             console: None,
             jobs_signed_out: None,
             managers: Some(Vec::new()),
+            lifecycle: LifecycleChange::default(),
         },
         Request::Rules { name: "dana".into(), change: None, password: None, ask: false },
         Request::Rules {
@@ -1479,6 +1494,7 @@ fn managed_requests_are_written_as_their_man_page_shows() {
             full_name: "Dana".into(),
             kind: Kind::Managed(vec!["chase".into(), "alice".into()]),
             password: b"her secret".to_vec(),
+            lifecycle: LifecycleChange::default(),
         }
         .encode(),
         b"add\0dana\0Dana\0managed\0chase,alice\0her secret\0"
@@ -1530,4 +1546,94 @@ fn the_passwords_of_managed_requests_stay_out_of_their_debug() {
         Request::AnswerAsk { id: 7, yes: true, password: Some(b"s3cret".to_vec()), ask: false }
     );
     assert!(!shown.contains("s3cret") && shown.contains("password: true"));
+}
+
+#[test]
+fn lifecycle_and_policy_requests_go_and_come_back_as_their_man_page_shows() {
+    let june = Day::parse("2027-06-30").unwrap();
+    let ends = LifecycleChange { expires: Some(Expiry::After(june)), change_password: Some(true) };
+    let requests = [
+        (
+            Request::Add {
+                name: "erin".into(),
+                full_name: String::new(),
+                kind: Kind::Standard,
+                password: b"pw".to_vec(),
+                lifecycle: ends,
+            },
+            b"add\0erin\0\0user\0pw\0expires\x002027-06-30\0change-password\0yes\0".as_slice(),
+        ),
+        (
+            Request::Add {
+                name: "erin".into(),
+                full_name: String::new(),
+                kind: Kind::Managed(vec!["chase".into()]),
+                password: Vec::new(),
+                lifecycle: LifecycleChange { change_password: Some(false), ..ends },
+            },
+            b"add\0erin\0\0managed\0chase\0\0expires\x002027-06-30\0change-password\0no\0",
+        ),
+        (
+            Request::Set {
+                name: "erin".into(),
+                full_name: None,
+                admin: None,
+                without_password: None,
+                console: None,
+                jobs_signed_out: None,
+                managers: None,
+                lifecycle: LifecycleChange { expires: Some(Expiry::Never), change_password: None },
+            },
+            b"set\0erin\0expires\0never\0",
+        ),
+        (
+            Request::Set {
+                name: "erin".into(),
+                full_name: Some("Erin".into()),
+                admin: None,
+                without_password: None,
+                console: None,
+                jobs_signed_out: None,
+                managers: None,
+                lifecycle: ends,
+            },
+            b"set\0erin\0full-name\0Erin\0expires\x002027-06-30\0change-password\0yes\0",
+        ),
+        (Request::Lifecycle { name: "erin".into() }, b"lifecycle\0erin\0"),
+        (Request::PasswordPolicy { policy: None }, b"password-policy\0off\0"),
+        (
+            Request::PasswordPolicy {
+                policy: Some(policy::Policy { least: 15, common: true, name: false }),
+            },
+            b"password-policy\0least\x0015\0common\0yes\0name\0no\0",
+        ),
+    ];
+    for (request, bytes) in requests {
+        assert_eq!(request.encode(), bytes, "{request:?}");
+        assert_eq!(Request::decode(bytes), Ok(request));
+    }
+}
+
+#[test]
+fn lifecycle_and_policy_requests_that_are_not_are_refused() {
+    for bytes in [
+        // A key twice, a key with no value, a day that is not one.
+        b"add\0erin\0\0user\0pw\0expires\0never\0expires\0never\0".as_slice(),
+        b"add\0erin\0\0user\0pw\0expires\0",
+        b"add\0erin\0\0user\0pw\0expires\x002027-02-30\0",
+        b"add\0erin\0\0user\0pw\0change-password\0maybe\0",
+        b"add\0erin\0\0user\0pw\0admin\0yes\0",
+        b"set\0erin\0expires\0tomorrow\0",
+        b"set\0erin\0change-password\0yes\0change-password\0no\0",
+        b"lifecycle\0",
+        b"lifecycle\0erin\0bob\0",
+        // A least length out of its range, and the policy's keys out of
+        // order.
+        b"password-policy\0least\x007\0common\0yes\0name\0yes\0",
+        b"password-policy\0least\x0065\0common\0yes\0name\0yes\0",
+        b"password-policy\0common\0yes\0least\x0015\0name\0yes\0",
+        b"password-policy\0on\0",
+    ] {
+        assert!(Request::decode(bytes).is_err(), "{:?}", String::from_utf8_lossy(bytes));
+    }
 }

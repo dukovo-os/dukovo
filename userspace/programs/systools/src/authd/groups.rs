@@ -148,6 +148,7 @@ mod tests {
             ),
             passwords: accounts::passwords(""),
             sharing: accounts::passwords(""),
+            lifecycle: super::super::Lifecycle::default(),
         }
     }
 

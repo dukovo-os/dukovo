@@ -314,7 +314,9 @@ impl Authd {
         greet(tty, user, &theirs);
         let env = signin::web_terminal_environment(user, term, language);
         let domain = self.people.of(user);
-        let process = signin::start_web_terminal(names, user, &groups, tty, env, domain)?;
+        let change_password = files.lifecycle.must_change(user.uid);
+        let process =
+            signin::start_web_terminal(names, user, &groups, tty, env, domain, change_password)?;
         if !theirs.is_empty()
             && let Err(why) = notices.without(&user.name).write()
         {

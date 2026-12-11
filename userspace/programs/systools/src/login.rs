@@ -17,6 +17,13 @@
 //! than a terminal, and with `--command` runs that command with the
 //! shell's `-c`, as Linux's sshd runs one, instead of a login shell.
 //!
+//! When the account's password is to be changed at this sign-in (ADR
+//! 1115), authd adds `--change-password`: before anything else runs,
+//! login asks for the current password and a new one, twice, and has
+//! authd change it as the person's own change, which takes the mark away,
+//! as Linux's login does for a password that expired. Three refusals, or
+//! the input's end, end the session with nothing run.
+//!
 //! While the failure notice of a start that failed its health check is
 //! shown (ADR 0501), login offers three keys after it, read one at a time
 //! (ADR 0532): `Q` draws the QR code of the notice's support page, for a
@@ -55,6 +62,10 @@ use crate::{authd, prompt, signin};
 /// How long login waits for authd to answer at all, as at boot, when
 /// the consoles may come up before it.
 const AUTHD_WAIT: Duration = Duration::from_secs(30);
+
+/// How many times a session that must change its password asks for a new
+/// one before it ends.
+const CHANGE_TRIES: u32 = 3;
 
 /// Connects to authd, waiting for it for up to [`AUTHD_WAIT`].
 fn connect() -> Result<UnixStream, Fail> {
@@ -491,16 +502,52 @@ fn console() -> Result<i32, Fail> {
     }
 }
 
+/// Has the person choose a new password, which their account asks for
+/// at this sign-in (ADR 1115): their current one, then a new one twice,
+/// which authd sets as their own change. Whether it changed: not after
+/// [`CHANGE_TRIES`] refusals.
+fn change_password() -> Result<bool, Fail> {
+    let name = crate::account::own_name()?;
+    println!("The password of {name} must be changed now, before this session starts.");
+    for _ in 0..CHANGE_TRIES {
+        let mut input = Input::Terminal;
+        let changed = input.password("Current password: ").and_then(|current| {
+            let new = input.new_password(&name)?;
+            ask(&Request::Passwd { name: name.clone(), current, new })
+        });
+        match changed {
+            Ok(Answer::Done(said)) => {
+                println!("The password of {name} is changed.");
+                // What became of their keyring (ADR 0393).
+                if !said.is_empty() {
+                    println!("{said}");
+                }
+                println!();
+                return Ok(true);
+            }
+            Ok(Answer::Refused(why)) => println!("{}.\n", capitalized(&why)),
+            Err(why) => println!("{}.\n", capitalized(&why.message)),
+        }
+    }
+    println!("The password of {name} is not changed, and the session ends.");
+    Ok(false)
+}
+
 /// The first program of a session, as its user: the terminal, if it
-/// has one, becomes the session's, then the shell runs as a login shell
-/// in the home, or runs `command` if there is one.
-fn session(command: Option<OsString>) -> Result<i32, Fail> {
+/// has one, becomes the session's; with `change_password`, the person
+/// chooses a new password; then the shell runs as a login shell in the
+/// home, or runs `command` if there is one.
+fn session(command: Option<OsString>, change_password: bool) -> Result<i32, Fail> {
     // authd made the process in a group of its own, so it can start a
     // session.
     sysapi::process::new_session().map_err(|e| util::failed(&"setsid", e))?;
     let input = Standard::Input.fd();
     if input.is_terminal() {
         terminal::take_control(input).map_err(|e| util::failed(&"the terminal", e))?;
+    }
+    // Only on a terminal, where authd asks for it: nothing runs first.
+    if change_password && (!input.is_terminal() || !self::change_password()?) {
+        return Ok(1);
     }
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty());
     let shell = shell.unwrap_or_else(|| accounts::SHELL.into());
@@ -531,18 +578,21 @@ fn session(command: Option<OsString>) -> Result<i32, Fail> {
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let mut in_session = false;
     let mut command = None;
+    let mut change = false;
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long(name) if name == "session" => in_session = true,
             Arg::Long(name) if name == "command" => command = Some(args.value()?),
+            Arg::Long(name) if name == "change-password" => change = true,
             other => return Err(args.unknown(&other)),
         }
     }
-    if command.is_some() && !in_session {
-        return Err(fail("--command runs only in a session (--session)".into()));
+    if (command.is_some() || change) && !in_session {
+        let what = if change { "--change-password" } else { "--command" };
+        return Err(fail(format!("{what} runs only in a session (--session)")));
     }
     let _ = io::stdout().flush();
-    if in_session { session(command) } else { console() }
+    if in_session { session(command, change) } else { console() }
 }
 
 #[cfg(test)]

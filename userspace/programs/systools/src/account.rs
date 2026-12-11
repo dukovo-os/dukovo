@@ -7,10 +7,12 @@
 //! and keeps, archives or deletes a removed account's home itself.
 //!
 //! A password is typed at the terminal, unseen, and again to be sure. No
-//! rules are forced on it: an empty or short one gets a plain warning
-//! and a question, and the person who answers decides. With no terminal,
-//! as in a script, each comes as a line of the standard input, with
-//! neither the second time nor the question.
+//! rules are forced on it unless an administrator turned the password
+//! policy on (ADR 1116): an empty, short or common one gets a plain
+//! warning and a question, and the person who answers decides. With no
+//! terminal, as in a script, each comes as a line of the standard input,
+//! with neither the second time nor the question. With the policy on, a
+//! password it refuses is refused here first, as authd would.
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
@@ -18,7 +20,9 @@ use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 
+use accounts::lifecycle::LifecycleChange;
 use accounts::managed::Preset;
+use accounts::policy::{self, Common, Policy};
 use accounts::request::{Answer, Kind, Request};
 use accounts::{User, wipe};
 
@@ -109,8 +113,9 @@ impl Input {
     }
 
     /// A new password for `name`: asked twice at a terminal, which must
-    /// agree, then warned about if it is empty or short, and kept only if
-    /// the person says so.
+    /// agree, then refused if the password policy refuses it, or with no
+    /// policy warned about if it is empty, short or common, and kept only
+    /// if the person says so.
     pub(crate) fn new_password(&mut self, name: &str) -> Result<Vec<u8>, Fail> {
         let mut password = self.password("New password: ")?;
         if let Input::Terminal = self {
@@ -122,8 +127,14 @@ impl Input {
                 return Err(fail("the two were not the same; nothing changed".into()));
             }
         }
-        let text = String::from_utf8_lossy(&password).into_owned();
-        if let Some(warning) = accounts::password_warning(name, &text) {
+        let warning = match policy_says(name, &password) {
+            Ok(warning) => warning,
+            Err(why) => {
+                wipe(&mut password);
+                return Err(fail(why));
+            }
+        };
+        if let Some(warning) = warning {
             eprintln!("{warning}");
             if let Input::Terminal = self
                 && !prompt::confirm("Use it anyway?")
@@ -133,6 +144,22 @@ impl Input {
             }
         }
         Ok(password)
+    }
+}
+
+/// What the password policy says of `password` as `name`'s new one (ADR
+/// 1116), as authd will: its refusal while it is on, and while it is off
+/// the warning an empty, short or common password gets. authd alone
+/// decides: a policy this cannot read is left to it.
+fn policy_says(name: &str, password: &[u8]) -> Result<Option<String>, String> {
+    let read = |path: &str| std::fs::read_to_string(path);
+    let common = read(policy::COMMON).unwrap_or_default();
+    match read(policy::POLICY) {
+        Ok(text) => match Policy::parse(&text).0.refusal(name, password, &Common(&common)) {
+            Some(why) => Err(why),
+            None => Ok(None),
+        },
+        Err(_) => Ok(policy::warning(name, password, &Common(&common))),
     }
 }
 
@@ -617,6 +644,7 @@ fn set(args: &mut Args) -> Result<i32, Fail> {
         console,
         jobs_signed_out,
         managers,
+        lifecycle: LifecycleChange::default(),
     };
     let answer = ask(&set)?;
     if let (Answer::Done(_), Some(preset)) = (&answer, preset) {
@@ -695,7 +723,8 @@ fn add(args: &mut Args) -> Result<i32, Fail> {
         (false, true) => Kind::Managed(managers),
         (false, false) => Kind::Standard,
     };
-    let answer = ask(&Request::Add { name: name.clone(), full_name, kind, password })?;
+    let lifecycle = LifecycleChange::default();
+    let answer = ask(&Request::Add { name: name.clone(), full_name, kind, password, lifecycle })?;
     let made = matches!(answer, Answer::Done(_));
     let status = done(answer, |text| println!("{}", capitalized(text)))?;
     if made && let Some(preset) = preset {

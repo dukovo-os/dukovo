@@ -854,12 +854,25 @@ fn may_sign_in(files: &Files, user: &User) -> Result<(), String> {
     if files.disabled(&user.name) {
         return Err(format!("the account {} is disabled", user.name));
     }
+    if let Some(day) = files.ended(user) {
+        return Err(super::lifecycle::ended_words(&user.name, day));
+    }
     if !accounts::may_use_console(user, &files.groups) {
         return Err(format!(
             "{} may not use the web console: an administrator lets them with `elevate user set \
              --console {}`",
             user.name, user.name
         ));
+    }
+    Ok(())
+}
+
+/// Whether `user` may start a sign-in to the web console with its
+/// password as it is: not while it is to be changed, which a terminal
+/// asks for (ADR 1115).
+fn changed_first(files: &Files, user: &User) -> Result<(), String> {
+    if files.lifecycle.must_change(user.uid) {
+        return Err(super::lifecycle::change_first_words(&user.name));
     }
     Ok(())
 }
@@ -1184,7 +1197,7 @@ impl Authd {
             return no(request::WRONG_PASSWORD, now);
         };
         // Said only to someone who knows the password.
-        if let Err(why) = may_sign_in(files, &user) {
+        if let Err(why) = may_sign_in(files, &user).and_then(|()| changed_first(files, &user)) {
             audit!("refused {} the web console from {}: {why}", user.name, shown(from));
             return no(why, now);
         }
@@ -1431,7 +1444,7 @@ impl Authd {
             audit!("refused a passkey that is no account's, from {}", shown(from));
             return no(unknown, now);
         };
-        if let Err(why) = may_sign_in(files, &user) {
+        if let Err(why) = may_sign_in(files, &user).and_then(|()| changed_first(files, &user)) {
             audit!("refused {} the web console from {}: {why}", user.name, shown(from));
             return no(why, now);
         }
