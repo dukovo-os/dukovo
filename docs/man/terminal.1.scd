@@ -21,12 +21,11 @@ shell of its own. With a _command_, the first tab runs that in place of
 the shell; a tab closes when what it runs ends, a window with its last
 tab, and terminal with its last window.
 
-It is the bundle *org.dukovo.terminal* of the Dukovo catalog
-(*bundle*(1)). Its command runs with your access, as the shell it
-starts has to, and comes to the desktop as a program of your own. So
-its first run asks you once, with a warning, whether it may: in the
-pane it was typed in, or, started in the desktop, at the system's own
-prompt, which Ctrl+Alt+Delete shows.
+It is a program of the system, _/system/commands/terminal_, in every
+Dukovo, and is updated with it (ADR 1063). It runs with your access, as
+the shell it starts has to, and comes to the desktop as a program of
+your own. The desktop knows its windows as the app
+*org.dukovo.terminal*.
 
 A program in a tab finds an xterm: _TERM_ is *xterm-256color* and
 _COLORTERM_ is *truecolor*. terminal reads xterm's control sequences,
@@ -215,7 +214,7 @@ terminal hangs up on its tabs and ends with status 1.
 	Says how terminal is used.
 
 *--version*
-	Says which version of the bundle this is.
+	Says which version of terminal this is.
 
 # ENVIRONMENT
 
@@ -252,10 +251,9 @@ place. 2 for an option terminal does not know.
 
 # EXAMPLES
 
-Install it, and start the desktop with it:
+Start the desktop with it:
 
 ```
-bundle install terminal
 desktop terminal
 ```
 
@@ -267,5 +265,5 @@ terminal top
 
 # SEE ALSO
 
-*desktop*(1), *windowd*(1), *windowd.json*(5), *bundle*(1), *nukesh*(1),
+*desktop*(1), *windowd*(1), *windowd.json*(5), *nukesh*(1),
 *reader*(1), *desktop-reader*(8), *dukovo-accessibility*(7)

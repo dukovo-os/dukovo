@@ -21,7 +21,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::config::{Firmware, Media};
-use crate::image::{self, ImageSpec, LiveStart, Menu, crc32};
+use crate::image::{self, ImageSpec, Menu, crc32};
 use crate::process::{self, step};
 use crate::qemu::{self, Machine, Serial};
 use crate::{
@@ -609,10 +609,6 @@ const GO_APPS_FILES: u8 = 44;
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds Caddy's bundle alone,
 /// with the `caddy` test's script ([`cases::caddy::make_disk`]).
 const CADDY_FILES: u8 = 45;
-
-/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the terminal's
-/// bundle alone ([`cases::desktop_terminal::make_disk`]).
-const TERMINAL_FILES: u8 = 62;
 
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// two desktop games alone ([`cases::desktop_games::make_disk`]).
@@ -2186,7 +2182,6 @@ fn needs_packing(case: &Case) -> bool {
                 | PODMAN_FILES
                 | POSTGRESQL_FILES
                 | POSTGRESQL_SERVICE_FILES
-                | TERMINAL_FILES
                 | PYTHON_FILES
                 | PYTHON_WHEELS_FILES
                 | WEBSITES_FILES
@@ -4279,7 +4274,7 @@ pub fn build_test_image(
             live: None,
             release,
             rescue: None,
-            menu: if kind.is_stick() { Menu::Live(LiveStart::Try) } else { Menu::Tests },
+            menu: if kind.is_stick() { Menu::Live } else { Menu::Tests },
             staging: dir.join(format!("{name}-root")),
             output: output.clone(),
             iso,
@@ -4347,12 +4342,12 @@ fn cmdline_slot() -> String {
 
 /// How many places of a test image hold the command line: an installed
 /// system's GRUB configuration once, for every entry of its slot's menu
-/// (`dukovo_cmdline`, ADR 0451), or the live menu's Install Dukovo,
-/// Install Dukovo with speech, Repair startup (ADR 0503), Try Dukovo and
-/// Install Dukovo (serial console) (dukovo-boot(7)); and under UEFI the
-/// boot manager's `start.env` (an installed system's, a stick's) or the
-/// test image's `.flags`.
-const CMDLINE_ENTRIES: usize = 6;
+/// (`dukovo_cmdline`, ADR 0451), or the live menu's Try Dukovo, Install
+/// Dukovo Desktop, Install Dukovo Server (ADR 1063), Install Dukovo with
+/// speech, Install Dukovo (serial console) and Repair startup (ADR 0503)
+/// (dukovo-boot(7)); and under UEFI the boot manager's `start.env` (an
+/// installed system's, a stick's) or the test image's `.flags`.
+const CMDLINE_ENTRIES: usize = 7;
 
 /// A copy of a test image with `cmdline` in its command-line slots, one
 /// in each menu entry that holds it.
@@ -4366,7 +4361,7 @@ pub fn with_cmdline(image: &[u8], cmdline: &str) -> Result<Vec<u8>, String> {
         .collect();
     if found.is_empty() || found.len() > CMDLINE_ENTRIES {
         return Err(format!(
-            "the test image holds the command-line slot {} times, not one to six",
+            "the test image holds the command-line slot {} times, not one to {CMDLINE_ENTRIES}",
             found.len()
         ));
     }
@@ -4422,15 +4417,16 @@ fn utf8_length(first: u8) -> usize {
 }
 
 /// Where *Boot from first disk* is in the install stick's menu, counted
-/// from 0: after *Install Dukovo*, *Install Dukovo with speech*, *Repair
-/// startup* (ADR 0503), *Try Dukovo*, *Install Dukovo (serial console)*
-/// and *Test the memory* (ADR 0488) (dukovo-boot(7)). The image's tests
+/// from 0: after *Try Dukovo*, *Install Dukovo Desktop* and *Install
+/// Dukovo Server* (ADR 1063), *Install Dukovo with speech*, *Install
+/// Dukovo (serial console)*, *Repair startup* (ADR 0503) and *Test the
+/// memory* (ADR 0488) (dukovo-boot(7)). The image's tests
 /// hold the menu to it.
-pub(crate) const FIRST_DISK_ENTRY: usize = 6;
+pub(crate) const FIRST_DISK_ENTRY: usize = 7;
 
 /// A copy of a test image whose menus let *Boot from first disk*, entry
 /// [`FIRST_DISK_ENTRY`], start. GRUB's, for a BIOS, starts it when nobody
-/// chooses: its `set default=try` becomes `set default=6`, padded with
+/// chooses: its `set default=try` becomes `set default=7`, padded with
 /// spaces to its length. The boot manager's, for UEFI, has no such
 /// default, so its start settings wait 30 seconds where they started Try
 /// at once, and the case chooses the entry by keys
@@ -4439,7 +4435,7 @@ pub(crate) const FIRST_DISK_ENTRY: usize = 6;
 /// else in the image moves.
 fn booting_first_disk(mut image: Vec<u8>) -> Result<Vec<u8>, String> {
     const TRY: &[u8] = b"\nset default=try\n";
-    const FIRST_DISK: &[u8] = b"\nset default=6  \n";
+    const FIRST_DISK: &[u8] = b"\nset default=7  \n";
     const _: () = assert!(FIRST_DISK[13] == b'0' + FIRST_DISK_ENTRY as u8);
     const AT_ONCE: &[u8] = b"\nstart_timeout=0\nstart_default=try\n#";
     const WAITS: &[u8] = b"\nstart_timeout=30\nstart_default=try\n";
@@ -6030,11 +6026,6 @@ fn make_disks(
         }
         if disk.fat == CADDY_FILES {
             cases::caddy::make_disk(ctx, disk, &image.path)?;
-            made.push(image);
-            continue;
-        }
-        if disk.fat == TERMINAL_FILES {
-            cases::desktop_terminal::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -13388,18 +13379,17 @@ mod tests {
         let filled = String::from_utf8(with_cmdline(&twice, "kdb").unwrap()).unwrap();
         assert_eq!(filled.matches("kdb ").count(), 2);
         assert!(filled.contains("radix startup-trouble kdb "));
-        // The live menu's five entries that start Dukovo are filled too,
-        // and the boot manager's startup image's flags: six in all.
-        let six_times = format!("{slot}{slot}{slot}{slot}{slot}{slot}").into_bytes();
+        // The live menu's six entries that start Dukovo are filled too,
+        // and the boot manager's startup image's flags: seven in all.
+        let seven_times = slot.repeat(7).into_bytes();
         assert_eq!(
-            String::from_utf8(with_cmdline(&six_times, "x").unwrap())
+            String::from_utf8(with_cmdline(&seven_times, "x").unwrap())
                 .unwrap()
                 .matches("x ")
                 .count(),
-            6
+            7
         );
-        let seven_times = format!("{slot}{slot}{slot}{slot}{slot}{slot}{slot}").into_bytes();
-        assert!(with_cmdline(&seven_times, "x").is_err());
+        assert!(with_cmdline(&slot.repeat(8).into_bytes(), "x").is_err());
         // Padded by bytes, so a line with wider characters fills it too.
         let wide = String::from_utf8(with_cmdline(&image, "hostname=Dukovó").unwrap()).unwrap();
         assert_eq!(wide.len(), image.len());

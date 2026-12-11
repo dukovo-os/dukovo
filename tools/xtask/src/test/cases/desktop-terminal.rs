@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The terminal, as a person meets it (ADRs 0860 to 0866). Dukovo's
-//! root is on a disk, and the terminal's bundle on a second one, as `ob
-//! ports` packed it. Alice signs in at the console as the owner,
-//! installs the bundle, answers its first run's question once, and
-//! starts the desktop with `terminal` in it. The host works it with the
+//! The terminal, as a person meets it (ADRs 0861 to 0866), a program of
+//! the system (ADR 1063). Alice signs in at the console as the owner and
+//! starts the desktop with `terminal` in it, nothing installed and
+//! nothing asked. The host works it with the
 //! keys and the pointer, and reads two things: the system's log, in
 //! which `logger` in a tab says which shell a line was typed to, and
 //! the screen, pixel for pixel where a colour says enough:
@@ -45,26 +44,16 @@ use super::super::*;
 use super::desktop_windows::{CARD_AND_TABLET, REST, click, point};
 use crate::screen::Image;
 
-/// The terminal's bundle file starts with this, on the disk `ob ports`
-/// packed it to.
-pub(in crate::test) const BUNDLE_PREFIX: &str = "org.dukovo.terminal-";
-
-/// The version of the terminal's bundle, as its recipe has it.
+/// The terminal's version, its crate's.
 const VERSION: &str = "1.1.0";
 
-/// The bundles' disk and where Spark mounts it.
-const LABEL: &str = "BUNDLES";
-const VOLUME: &str = "/volumes/vdb";
-
-pub(super) const DISKS: &[Disk] = &[
-    Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
-    Disk { fat: TERMINAL_FILES, ..bundle_files_disk(16 * 1024, LABEL) },
-];
+pub(super) const DISKS: &[Disk] =
+    &[Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) }];
 
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-terminal",
-    about: "the terminal, the catalog's bundle org.dukovo.terminal (ADRs 0860 to 0866): alice installs it from a disk, answers its first run's question, and starts the desktop with it; its window shows with a tab in the title bar; what is typed reaches a shell on a terminal of its own that finds an xterm with 24-bit colour; Ctrl+Shift+T opens a second tab with another shell; a 24-bit colour shows, scrolls away, and is back among the lines kept; a word selected with two clicks and copied with Ctrl+C is pasted with Ctrl+V into the other tab's shell, and so is what a program copied by OSC 52 (ADR 0892); with the full title bar chosen in windowd.json the tabs lie beneath the bar, and are back in it without; the window server is started again and the window is back with both tabs and their shells; closing the tabs ends the desktop",
+    about: "the terminal, a program of the system (ADRs 0861 to 0866, 1063): alice starts the desktop with it, nothing installed and nothing asked; its window shows with a tab in the title bar; what is typed reaches a shell on a terminal of its own that finds an xterm with 24-bit colour; Ctrl+Shift+T opens a second tab with another shell; a 24-bit colour shows, scrolls away, and is back among the lines kept; a word selected with two clicks and copied with Ctrl+C is pasted with Ctrl+V into the other tab's shell, and so is what a program copied by OSC 52 (ADR 0892); with the full title bar chosen in windowd.json the tabs lie beneath the bar, and are back in it without; the window server is started again and the window is back with both tabs and their shells; closing the tabs ends the desktop",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -78,11 +67,6 @@ pub const CASE: Case = Case {
     disks: DISKS,
     second: None,
 };
-
-/// Makes the disk of the terminal's bundle.
-pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
-    make_bundle_disk(ctx, disk, path, |name| name.starts_with(BUNDLE_PREFIX))
-}
 
 /// The terminal's ground (its `palette::GROUND`), which no pixel of the
 /// desktop or of a window's frame has.
@@ -265,32 +249,16 @@ pub(super) fn window_shows(vm: &mut Vm) -> Result<(), String> {
     settled(vm).map(|_| ())
 }
 
-/// Alice signs in at the console as the owner, installs the terminal's
-/// bundle from the second of [`DISKS`], and answers its first run's
-/// question once: from here on `terminal` is a command of hers.
-pub(super) fn alice_installs_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
+/// Alice signs in as the owner, and the terminal, a program of the
+/// system, runs at once: nothing to install, and nothing asked.
+pub(super) fn alice_signs_in_to_the_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
-    vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
-    vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
-    answer_prompt(
-        vm,
-        "$",
-        &format!(
-            "clear; bundle install --yes {VOLUME}/{BUNDLE_PREFIX}{VERSION}.dkv | grep installed"
-        ),
-    )?;
-    vm.expect_screen(&[&format!("installed org.dukovo.terminal {VERSION}, for you")])?;
-    // Its command runs with her access: its first run asks, with a
-    // warning, in the pane it is typed in.
     answer_prompt(vm, "$", "clear; terminal --version; echo \"version $?\"")?;
-    vm.expect_screen(&["[warning] ", "A: always"])?;
-    vm.type_text("a")?;
-    vm.expect_anywhere("bundled: alice allowed org.dukovo.terminal runs-with-your-access")?;
     vm.expect_screen(&[&format!("terminal {VERSION}"), "version 0"])
 }
 
 fn desktop_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
-    alice_installs_terminal(vm, case)?;
+    alice_signs_in_to_the_terminal(vm, case)?;
 
     answer_prompt(vm, "$", "clear; desktop terminal; echo \"desktop $?\"")?;
     // The pointer starts in the screen's middle, over the text: it

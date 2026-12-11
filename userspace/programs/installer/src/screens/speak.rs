@@ -312,7 +312,9 @@ fn field_words(field: &Field, place: Option<(usize, usize)>) -> String {
             }
             words.push(state(&field.kind));
         }
-        Kind::Toggle(_) => words.extend([messages::text("speak-check-box"), state(&field.kind)]),
+        Kind::Toggle(_) | Kind::Under(_) => {
+            words.extend([messages::text("speak-check-box"), state(&field.kind)]);
+        }
         Kind::Input { value, masked, hint } => {
             words.push(messages::text(if *masked { "speak-password" } else { "speak-edit" }));
             if value.is_empty() {
@@ -341,7 +343,7 @@ fn field_words(field: &Field, place: Option<(usize, usize)>) -> String {
 fn value_of(kind: &Kind) -> Value {
     match kind {
         Kind::Input { value, masked, .. } => Value::Typed { text: value.clone(), masked: *masked },
-        Kind::Choice(_) | Kind::Toggle(_) => Value::State(state(kind)),
+        Kind::Choice(_) | Kind::Toggle(_) | Kind::Under(_) => Value::State(state(kind)),
         Kind::Cycle(value) => Value::State(value.clone()),
         Kind::Action => Value::None,
     }
@@ -352,7 +354,7 @@ fn state(kind: &Kind) -> String {
     messages::text(match kind {
         Kind::Choice(true) => "speak-chosen",
         Kind::Choice(false) => "speak-not-chosen",
-        Kind::Toggle(true) => "speak-checked",
+        Kind::Toggle(true) | Kind::Under(true) => "speak-checked",
         _ => "speak-not-checked",
     })
 }

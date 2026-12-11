@@ -6,8 +6,14 @@ time = "5m"
 boot = "stick"
 disk = "8G"
 
-# The stick's menu starts the installer by itself; From a setup file
+# The stick's menu, which starts Try by itself, starts the installer
+# for the Desktop edition with its entry (ADR 1063); From a setup file
 # offers the web, chosen as the stick holds no setup file.
+[[step]]
+serial = "Install Dukovo Desktop"
+early = true
+[[step]]
+keys = ["down", "ret"]
 [[step]]
 serial = "consoled: install: the installer's screens on tty1"
 [[step]]

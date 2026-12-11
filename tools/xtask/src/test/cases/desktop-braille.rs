@@ -3,8 +3,7 @@
 
 //! A braille display in the desktop (ADRs 0882, 0883), with no speech:
 //! the display of the `braille` case, answered by the test. Alice
-//! signs in at the console, installs the terminal, and starts the
-//! desktop with it. Nothing reads the screens to her yet, and the
+//! signs in at the console and starts the desktop with the terminal. Nothing reads the screens to her yet, and the
 //! desktop runs no reader. Then the display is plugged in: consoled
 //! tells the window server that a display reads, the window server
 //! starts desktop-reader(8), and what the reader is on is what the
@@ -25,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use super::super::*;
 use super::braille::Display;
-use super::desktop_terminal::{DISKS, alice_installs_terminal, window_shows};
+use super::desktop_terminal::{DISKS, alice_signs_in_to_the_terminal, window_shows};
 use super::desktop_windows::{REST, point};
 
 /// The machine's graphics card with its tablet, and the braille
@@ -75,7 +74,7 @@ fn serve_for(display: &mut Display, time: Duration) -> Result<(), String> {
 }
 
 fn desktop_braille(vm: &mut Vm, case: &Case) -> Result<(), String> {
-    alice_installs_terminal(vm, case)?;
+    alice_signs_in_to_the_terminal(vm, case)?;
     vm.expect_anywhere("brailled: looking for a braille display")?;
     answer_prompt(vm, "$", "clear; desktop terminal; echo \"desktop $?\"")?;
     vm.expect("consoled: the screens are lent to another program")?;

@@ -4839,7 +4839,7 @@ mod tests {
             checked.push(recipe.name);
         }
         checked.sort();
-        assert!(checked.contains(&"terminal".to_owned()), "only {checked:?} were checked");
+        assert!(checked.contains(&"meander".to_owned()), "only {checked:?} were checked");
     }
 
     /// A recipe for curl 8.23.0, pinned by a release archive, with `rest`

@@ -160,6 +160,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/smbd", "smbd"),
     ("system/commands/sshd", "sshd"),
     ("system/commands/systools", "systools"),
+    ("system/commands/terminal", "terminal"),
     ("system/commands/windowd", "windowd"),
     ("system/tests/posix/display-test", "display-test"),
     ("system/tests/posix/fuse-test", "fuse-test"),

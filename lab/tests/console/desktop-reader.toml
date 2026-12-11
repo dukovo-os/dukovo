@@ -13,16 +13,13 @@
 # display are the boot tests': desktop-reader and desktop-braille.
 about = "the desktop's screen reader runs in the desktop while reader is on, says what a terminal's shell writes on the machine's sound output, and is ended when reader is turned off (ADRs 0881, 0882)"
 time = "6m"
-host_needs = ["scp"]
 
+# The bundle a lab machine may still have from before the terminal was
+# the system's, taken away, so that `terminal` is the system's own.
 [[step]]
-host = "sh {here}/../services/copy-bundle.sh org.dukovo.terminal {machine} {machine-port:22}"
-expect = "copied: org.dukovo.terminal"
-# From nothing: a run before may have left it installed.
-[[step]]
-run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.terminal > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.terminal.dkv | tail -1'"
+run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.terminal > /dev/null 2>&1; command -v terminal'"
 root = true
-expect = "installed org.dukovo.terminal"
+expect = "/system/commands/terminal"
 [[step]]
 run = '''sh -c 'reader on && sleep 1; reader status | grep -E "^readerd:"; audio volume 30' '''
 root = true
@@ -41,7 +38,7 @@ serial = "authd: lab signed in on pts/"
 # The words after the command are written so that the typed line does not
 # hold what the screen is read for.
 [[step]]
-type = "desktop /applications/terminal/bin/terminal; echo \"desktop ended\"\": $?\"\n"
+type = "desktop terminal; echo \"desktop ended\"\": $?\"\n"
 [[step]]
 serial = "consoled: the screens are lent to another program"
 # The terminal's window shows and has the keyboard a moment after the

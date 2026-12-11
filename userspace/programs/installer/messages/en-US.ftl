@@ -294,12 +294,13 @@ rdisk-efi-second = A BIOS's GRUB looks on partition 2 of { $disk }: make the EFI
 
 software-intro = What is this machine for?
 software-minimal = Minimal
-software-minimal-note = the base system, Nukesh, admin commands and updates; nothing listening
+software-desktop = Desktop
+software-desktop-note = for a person at this machine: the desktop and the terminal; nothing listening; pick features below
 software-server = Server
-software-server-note = Minimal and the web console, set to run unattended: updates at 03:30; pick features below
-software-cloud = Cloud and VM
-software-cloud-note = Server, set up at first boot from the cloud's data; web console off
-software-base = Every profile has Go, WireGuard, sqlite3, git and the admin commands. Nothing is locked in: feature add and feature remove change it later.
+software-server-note = the web console, set to run unattended: updates at 03:30; pick features below
+software-cloud = Cloud setup
+software-cloud-note = set up at first boot from the cloud's data; web console off
+software-base = Both have Go, WireGuard, sqlite3, git and the admin commands, and run in a virtual machine as on hardware. Nothing is locked in: feature add and feature remove change it later.
 software-features = Features:
 software-none = This release offers no features yet.
 software-turns-on = turns on { $services }
@@ -454,7 +455,7 @@ help-rdisk =
     Dukovo needs a Dukovo root and an EFI system partition on the same GPT disk. Swap is optional, and a BIOS boot partition lets a BIOS start the disk. Data partitions are mounted at /volumes/<partition>.
     Enter is done. Esc goes back to the Disk step and keeps the changes.
 help-software =
-    A profile is a starting set of features. Minimal listens on nothing. Server adds the web console. Cloud and VM is Server, set up at first boot from the cloud's metadata, with the web console off.
+    Desktop is for a person at the machine: nothing listens, and the desktop and the terminal are there, as in every Dukovo. Server adds the web console and runs unattended. Cloud setup is Server, set up at first boot from the cloud's metadata, with the web console off.
     A feature turns on the services it lists, which open their own ports in the firewall while they run. Features that install bundles from a catalog are added after the first boot, with feature add.
     Nothing is locked in: feature list, feature add and feature remove change all of this on the installed system.
     Dukovo Admin, the web console, answers on port 9090 from this network alone. On the installed system, service disable admind turns it off and service enable admind turns it on.

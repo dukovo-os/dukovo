@@ -492,7 +492,7 @@ desktop-apps tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace
 desktop-apps userspace/programs/manifest/ userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
 desktop-apps userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 desktop-apps userspace/programs/accounts/ userspace/programs/systools/src/signin.rs
-desktop-braille userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/terminal/ ports/jetbrains-mono/
+desktop-braille userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/jetbrains-mono/ tools/xtask/src/userspace.rs
 desktop-braille userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/consoled/ userspace/programs/window-protocols/
 desktop-braille userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-braille kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
@@ -538,7 +538,7 @@ desktop-more-games tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/
 desktop-more-games userspace/programs/desktop-reader/ userspace/programs/reading/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
 desktop-more-games userspace/programs/audio/ userspace/programs/systools/src/reader.rs userspace/programs/systools/src/signals.rs
 desktop-more-games userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
-desktop-reader userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/terminal/ ports/jetbrains-mono/
+desktop-reader userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/jetbrains-mono/ tools/xtask/src/userspace.rs
 desktop-reader userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/consoled/ userspace/programs/window-protocols/
 desktop-reader userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-reader kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
@@ -567,14 +567,13 @@ desktop-session tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs usersp
 desktop-session userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 desktop-session userspace/programs/accounts/ userspace/programs/systools/src/signin.rs userspace/programs/systools/src/notifyd.rs
 desktop-session userspace/programs/systools/src/signals.rs userspace/programs/nukesh/
-desktop-terminal userspace/programs/terminal/ ports/terminal/ ports/jetbrains-mono/ userspace/programs/windowd/ userspace/programs/consoled/
+desktop-terminal userspace/programs/terminal/ ports/jetbrains-mono/ tools/xtask/src/userspace.rs userspace/programs/windowd/ userspace/programs/consoled/
 desktop-terminal userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-terminal kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
 desktop-terminal kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
 desktop-terminal tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/ userspace/programs/sysapi/
 desktop-terminal kernel/lib/tty/ kernel/radix/src/fs/tty.rs userspace/programs/nukesh/ userspace/programs/systools/src/logger.rs
-desktop-terminal tools/xtask/src/bundles.rs tools/xtask/src/ports.rs tools/xtask/src/licenses.rs userspace/programs/dkv/ userspace/programs/manifest/
-desktop-terminal userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
+desktop-terminal tools/xtask/src/licenses.rs
 desktop-terminal userspace/programs/systools/src/signals.rs
 desktop-window userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
 desktop-window userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/

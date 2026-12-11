@@ -52,18 +52,20 @@ fn live_entries_and_hotkeys() {
     assert_eq!(
         titles(&plan.entries),
         [
-            "Install Dukovo 1.2.1",
-            "Install Dukovo 1.2.1 with speech",
-            "Repair startup of an installed Dukovo",
             "Try Dukovo 1.2.1 (live console)",
+            "Install Dukovo Desktop 1.2.1",
+            "Install Dukovo Server 1.2.1",
+            "Install Dukovo 1.2.1 with speech",
             "Install Dukovo 1.2.1 (serial console)",
+            "Repair startup of an installed Dukovo",
             "Test the memory (memtest86+)",
             "Boot from first disk",
         ]
     );
     let hotkeys: Vec<Option<char>> = plan.entries.iter().map(|entry| entry.hotkey).collect();
-    assert_eq!(hotkeys, [None, Some('s'), Some('r'), None, None, Some('m'), None]);
-    assert_eq!(plan.default, 0);
+    assert_eq!(hotkeys, [None, None, None, Some('s'), None, Some('r'), Some('m'), None]);
+    // Desktop's install starts when nobody chooses, under Try.
+    assert_eq!(plan.entries[plan.default].id, "install");
     assert_eq!(plan.show, Show::Menu { timeout: 10 });
     assert_eq!(plan.notice, None);
     assert_eq!(plan.rescue_count_write, None);
@@ -100,11 +102,12 @@ fn live_entries_start_the_live_image_with_their_words() {
     assert_eq!(
         after,
         [
-            "install console-sign-in=off quiet-flag",
-            "install speech console-sign-in=off quiet-flag",
-            "install repair-startup console-sign-in=off quiet-flag",
             "console-sign-in=off quiet-flag",
+            "install edition=desktop console-sign-in=off quiet-flag",
+            "install edition=server console-sign-in=off quiet-flag",
+            "install speech console-sign-in=off quiet-flag",
             "install serial-console=any console-sign-in=off quiet-flag",
+            "install repair-startup console-sign-in=off quiet-flag",
         ]
     );
     assert_eq!(
@@ -124,7 +127,11 @@ fn speech_turned_on_in_the_menu_starts_the_live_system_speaking() {
         Launch::Image { request, .. } => request.after,
         other => panic!("{other:?}"),
     };
-    assert_eq!(after("install"), "install speech console-sign-in=off quiet-flag");
+    assert_eq!(after("install"), "install edition=desktop speech console-sign-in=off quiet-flag");
+    assert_eq!(
+        after("install-server"),
+        "install edition=server speech console-sign-in=off quiet-flag"
+    );
     // The entry that speaks already says so once.
     assert_eq!(after("install-speech"), "install speech console-sign-in=off quiet-flag");
     assert_eq!(
@@ -184,6 +191,6 @@ fn a_stick_has_no_slot_and_edits_its_entries_words() {
     let edit = plan.edit(action_of(&plan, "install")).unwrap();
     assert_eq!(edit.before, "");
     assert_eq!(edit.flags, "live");
-    assert_eq!(edit.after, "install console-sign-in=off quiet-flag");
+    assert_eq!(edit.after, "install edition=desktop console-sign-in=off quiet-flag");
     assert_eq!(plan.start(action_of(&plan, "install")).step.slot_write, None);
 }

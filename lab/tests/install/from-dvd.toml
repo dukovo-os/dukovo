@@ -6,8 +6,14 @@ time = "30m"
 boot = "dvd"
 disk = "8G"
 
-# The disc's menu starts the installer by itself, from the release on
+# The disc's menu, which starts Try by itself, starts the installer
+# for the Desktop edition with its entry (ADR 1063), from the release on
 # the disc; a setup file can come only from the web.
+[[step]]
+serial = "Install Dukovo Desktop"
+early = true
+[[step]]
+keys = ["down", "ret"]
 [[step]]
 serial = "spark: mounted the ISO 9660 filesystem of cd0"
 [[step]]
@@ -54,8 +60,8 @@ screenshot = "disks"
 [[step]]
 keys = ["spc", "ret"]
 
-# Software: the Server profile, File sharing ticked, then Next past the
-# web console's box and Back.
+# Software: the Desktop edition, the disc's first entry, File sharing
+# ticked, then Next past the web console's box and Back.
 [[step]]
 screen = ["Step 4 of 6", "What is this machine for?", "[ ] File sharing"]
 [[step]]
