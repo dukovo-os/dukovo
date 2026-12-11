@@ -27,6 +27,7 @@
 
 pub mod console;
 pub mod forwarding;
+pub mod group;
 #[cfg(feature = "hash")]
 pub mod hash;
 pub mod managed;
@@ -123,6 +124,14 @@ pub const NAME_MAX: usize = 32;
 pub const PASSWORD_MAX: usize = 1024;
 /// A password shorter than this, in characters, is taken after a warning.
 pub const SHORT: usize = 8;
+/// The longest line of [`GROUP`], in bytes without its newline: the C
+/// library, mlibc, reads the file in lines of at most 511 bytes with the
+/// newline (`fgets` into 512 bytes, `options/posix/generic/grp.cpp`). A
+/// longer line is cut in two, the first part read as a group whose last
+/// member's name is cut short, which may be another account's name.
+pub const LINE_MAX: usize = 510;
+/// The longest name a line that tells of one shows: see [`shown`].
+pub const SHOWN_MAX: usize = 64;
 
 /// A user: a line of [`PASSWD`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -371,6 +380,24 @@ pub fn check_name(name: &str) -> Result<(), String> {
     }
 }
 
+/// `name`, from a request or a command's arguments, as a line shows it: it
+/// may hold anything, and a newline in it would start a line of its own,
+/// which a log would take for another. A control character shows as `?`,
+/// and only the first [`SHOWN_MAX`] characters show.
+pub fn shown(name: &str) -> String {
+    name.chars().take(SHOWN_MAX).map(|c| if c.is_control() { '?' } else { c }).collect()
+}
+
+/// Why `name` cannot be a new account's name, beyond [`check_name`]: it is
+/// one of the names the system keeps for its groups ([`group::RESERVED`]),
+/// which an account's own group would take.
+fn check_not_reserved(name: &str) -> Result<(), String> {
+    if group::RESERVED.contains(&name) {
+        return Err(format!("{name} is kept for the system's own groups: choose another name"));
+    }
+    Ok(())
+}
+
 /// Why `full_name` cannot be an account's full name, if it cannot: it
 /// cannot hold a colon or a line break, which end the passwd file's
 /// fields and lines.
@@ -465,6 +492,7 @@ pub fn add(
     if groups.entries().any(|g| g.name == name) {
         return Err(format!("there is a group {name} already"));
     }
+    check_not_reserved(name)?;
     let number = free_number(users, groups, retired).ok_or("every account number is taken")?;
     if admin {
         set_admin(groups, name, true)?;
@@ -619,7 +647,8 @@ pub fn set_console(groups: &mut Table<Group>, name: &str, member: bool) -> Resul
 }
 
 /// Lists `name` among the members of the group `group`, made with the
-/// number `gid` if there is none, or takes it out.
+/// number `gid` if there is none, or takes it out. A member is not put in
+/// a group whose line would grow past [`LINE_MAX`].
 fn set_member(
     groups: &mut Table<Group>,
     group: &str,
@@ -630,7 +659,10 @@ fn set_member(
     if let Some(found) = groups.entries_mut().find(|g| g.name == group) {
         let listed = found.members.iter().any(|m| m == name);
         if member && !listed {
-            found.members.push(name.into());
+            let mut longer = found.clone();
+            longer.members.push(name.into());
+            group::check_line(&longer)?;
+            *found = longer;
         } else if !member {
             found.members.retain(|m| m != name);
         }
@@ -692,6 +724,7 @@ pub fn rename(
     if groups.entries().any(|g| g.name == new) {
         return Err(format!("there is a group {new} already"));
     }
+    check_not_reserved(new)?;
     let user = users
         .entries_mut()
         .find(|u| u.name == name)

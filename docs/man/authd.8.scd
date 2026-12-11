@@ -159,6 +159,46 @@ closes the connection, but for a session (below):
 	of its service is removed. Answers *ok* and its number. Only root
 	may.
 
+*group-add* _name_ _members_
+	Makes the group _name_ (ADR 1114), as *group*(8) asks: the lowest
+	number from 1000 that no user and no group has and no removed
+	account or group had, so that a group's number is never an
+	account's. _members_ are the names of people's accounts, with
+	commas between them, or empty. The name is one an account's may be
+	and that no group or account has, and is none of *root*, *admins*,
+	*elevate-without-password*, *console*, *nobody* and *nogroup*, nor
+	ends in *-socket* (*ACC-111*). A member is an account of a person,
+	a number from 1000 to 59999, in at most 32 groups besides its own
+	(*ACC-101*, *ACC-113*), and the group's line in the group file is
+	at most 510 bytes without its newline, as the C library reads no
+	more of a line (*ACC-113*). Answers *ok* and the number. Only root
+	may.
+
+*group-remove* _name_
+	Removes the group _name_ and adds its number to the retired ones,
+	before it writes the group file, so that the number is never given
+	again to an account or a group and files of the group keep it. A
+	group with members is removed. Only a group *group-add* makes is
+	removed: another is refused (*ACC-112*), as is one that is not there
+	(*ACC-110*). Answers *ok* and the number. Only root may.
+
+*group-rename* _name_ _new_
+	Renames the group _name_, which keeps its number, so that its files
+	keep their group. _new_ is taken as for *group-add*. Answers *ok*.
+	Only root may.
+
+*group-members* _name_ *set* _members_
+*group-members* _name_ *change* _add_ _remove_
+	Changes the members of the group _name_: *set* gives all of them,
+	and *change* takes the names of _remove_ out and puts those of
+	_add_ in, both lists with commas between the names, in the order
+	given and each once. A member is one as for *group-add*; a line
+	that is longer than 510 bytes already, written by hand, may lose
+	members. A change that changes nothing writes nothing. Answers
+	*ok* and the members after, with commas between them. Only root
+	may. A change counts from each member's next sign-in, since a
+	session takes its groups as it starts.
+
 *rename* _name_ _new_
 	Renames the account, its own group, its name in other groups, its
 	hash's line and its notices, and moves its home if it is
@@ -173,7 +213,9 @@ closes the connection, but for a session (below):
 	lets them. Someone made no longer an administrator keeps nothing of
 	the admin set: their elevated commands end and their panes lock.
 	Someone who may no longer sign in to the web console is signed out
-	of it.
+	of it. Putting an account in *admins*, *console* or
+	*elevate-without-password* is refused when the group's line in the
+	group file would pass 510 bytes without its newline (*ACC-113*).
 
 *session* _name_ _password_ _term_ [_command_ [_console_]]
 	Starts _name_'s session, if _password_ is theirs, on the terminal
@@ -1291,6 +1333,7 @@ still root's, and gives the home to its user last, so that a user
 already running cannot put a link where a folder is to go.
 
 Each account made, disabled, enabled, removed, renamed or changed, each
+group made, removed, renamed or given other members, each
 password changed and each wrong password is a security event in the
 audit log (*logd*(8)), with the process and user that asked. A name a request gave is shown as at most 64 characters,
 with *?* for each control character, so that it cannot start a line of
@@ -1403,7 +1446,7 @@ exits with 1 if it cannot start.
 
 # SEE ALSO
 
-*login*(1), *sshd*(8), *help-session*(1), *dukovo-rescue*(8), *elevate*(8), *sudo*(8), *user*(8), *passwd*(1), *keyring*(1), *id*(1), *last*(1),
+*login*(1), *sshd*(8), *help-session*(1), *dukovo-rescue*(8), *elevate*(8), *sudo*(8), *user*(8), *group*(8), *passwd*(1), *keyring*(1), *id*(1), *last*(1),
 *lastlog*(8), *consoled*(8), *admind*(8), *admin.toml*(5), *dukovo-admin*(7), *service*(8),
 *timerd*(8), *crontab*(1), *service.toml*(5), *blocking.toml*(5), *firewall*(8), *spark*(8),
 *logd*(8), *radix-names*(2), *radix-firewall*(2), *radix-posix*(7), *systools*(1)

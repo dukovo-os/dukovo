@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use super::group::Members;
 use super::managed::{Installs, Places, RulesChange, Window};
 use super::request::{
     Answer, BlockedEntry, CONTINUE, Choice, HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted,
@@ -120,6 +121,59 @@ fn administrators_come_and_go() {
     assert_eq!(groups.text(), "alice:x:1000:\nadmins:x:10:bob\n");
     let mut taken = self::groups("staff:x:10:\n");
     assert!(set_admin(&mut taken, "alice", true).unwrap_err().contains("another group"));
+}
+
+#[test]
+fn a_system_group_stays_within_the_line_the_c_library_reads() {
+    // 15 members of 32 characters fill "admins:x:10:" to 506 bytes.
+    let names: Vec<String> = (0..16).map(|n| format!("{}{n:x}", "a".repeat(31))).collect();
+    let mut groups = groups("");
+    for name in &names[..15] {
+        set_admin(&mut groups, name, true).unwrap();
+    }
+    let before = groups.clone();
+    assert_eq!(before.text().len(), 507);
+    let refused = set_admin(&mut groups, &names[15], true).unwrap_err();
+    assert!(
+        refused.starts_with("the group file's line for admins would be 540 bytes"),
+        "{refused}"
+    );
+    assert_eq!(groups, before);
+    // A member there already, and one taken out, change no length check.
+    set_admin(&mut groups, &names[0], true).unwrap();
+    set_admin(&mut groups, &names[0], false).unwrap();
+    assert_eq!(groups.entries().next().unwrap().members.len(), 14);
+}
+
+#[test]
+fn the_names_of_the_systems_groups_are_no_accounts() {
+    let mut users = users(
+        "root:x:0:0:root:/:/system/commands/nukesh
+",
+    );
+    let mut groups = groups(
+        "root:x:0:
+",
+    );
+    for name in ["console", "elevate-without-password", "nobody", "nogroup"] {
+        let refused = add(&mut users, &mut groups, name, "", false, &[]).unwrap_err();
+        assert_eq!(
+            refused,
+            format!("{name} is kept for the system's own groups: choose another name")
+        );
+    }
+    add(&mut users, &mut groups, "alice", "", false, &[]).unwrap();
+    let refused = rename(&mut users, &mut groups, "alice", "console").unwrap_err();
+    assert!(refused.contains("kept for the system's own groups"), "{refused}");
+    assert_eq!(groups.text(), "root:x:0:\nalice:x:1000:\n");
+}
+
+#[test]
+fn names_show_on_one_line() {
+    assert_eq!(shown("alice"), "alice");
+    assert_eq!(shown("x\n<86>spark: forged"), "x?<86>spark: forged");
+    assert_eq!(shown("\u{1b}[2J\r\t"), "?[2J??");
+    assert_eq!(shown(&"é".repeat(100)).chars().count(), SHOWN_MAX);
 }
 
 #[test]
@@ -432,6 +486,19 @@ fn requests_go_and_come_back() {
         },
         Request::SocketGroup { name: "web-socket".into(), whose: "org.example.web".into() },
         Request::Rename { name: "bob".into(), new: "robert".into() },
+        Request::GroupAdd { name: "family".into(), members: vec!["alice".into(), "bob".into()] },
+        Request::GroupAdd { name: "family".into(), members: Vec::new() },
+        Request::GroupRemove { name: "family".into() },
+        Request::GroupRename { name: "family".into(), new: "household".into() },
+        Request::GroupMembers {
+            name: "family".into(),
+            change: Members::Set(vec!["alice".into(), "bob".into()]),
+        },
+        Request::GroupMembers { name: "family".into(), change: Members::Set(Vec::new()) },
+        Request::GroupMembers {
+            name: "family".into(),
+            change: Members::Change { add: vec!["carol".into()], remove: vec!["bob".into()] },
+        },
         Request::Set {
             name: "bob".into(),
             full_name: Some("Bob Smith".into()),
@@ -700,6 +767,38 @@ fn requests_go_and_come_back() {
         Request::Rename { name: "bob".into(), new: "rob".into() }.encode(),
         b"rename\0bob\0rob\0"
     );
+    // A group's members go joined by commas, as a managed account's
+    // managers do.
+    assert_eq!(
+        Request::GroupAdd { name: "family".into(), members: vec!["alice".into(), "bob".into()] }
+            .encode(),
+        b"group-add\0family\0alice,bob\0"
+    );
+    assert_eq!(
+        Request::GroupMembers {
+            name: "family".into(),
+            change: Members::Change { add: vec!["carol".into()], remove: Vec::new() },
+        }
+        .encode(),
+        b"group-members\0family\0change\0carol\0\0"
+    );
+    assert_eq!(
+        Request::decode(b"group-members\0family\0set\0alice,,bob\0"),
+        Ok(Request::GroupMembers {
+            name: "family".into(),
+            change: Members::Set(vec!["alice".into(), "bob".into()]),
+        })
+    );
+    for malformed in [
+        &b"group-add\0family\0"[..],
+        b"group-remove\0family\0x\0",
+        b"group-rename\0family\0",
+        b"group-members\0family\0add\0bob\0",
+        b"group-members\0family\0set\0bob\0x\0",
+        b"group-members\0family\0change\0bob\0",
+    ] {
+        assert!(Request::decode(malformed).is_err(), "{malformed:?}");
+    }
     assert_eq!(
         Request::Set {
             name: "bob".into(),

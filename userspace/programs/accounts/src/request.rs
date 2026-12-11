@@ -21,6 +21,11 @@
 //! enable\0bob\0
 //! remove\0bob\0
 //! rename\0bob\0robert\0
+//! group-add\0family\0alice,bob\0
+//! group-remove\0family\0
+//! group-rename\0family\0household\0
+//! group-members\0family\0set\0alice,bob\0
+//! group-members\0family\0change\0carol\0bob\0
 //! set\0bob\0full-name\0Bob Smith\0admin\0no\0
 //! set\0dana\0managers\0chase\0
 //! rules\0dana\0
@@ -120,6 +125,7 @@
 //! as `none` is.
 
 use crate::console::Console;
+use crate::group::Members;
 use crate::managed::{self, Installs, Places, RulesChange};
 use crate::wipe;
 
@@ -347,6 +353,36 @@ pub enum Request {
         name: String,
         /// Its new name.
         new: String,
+    },
+    /// Make the group `name` (ADR 1114) with `members`, people's accounts.
+    /// Root's to ask; the answer is `ok` and its number.
+    GroupAdd {
+        /// The group.
+        name: String,
+        /// Its members.
+        members: Vec<String>,
+    },
+    /// Remove the group `name` that people made, whose number is never
+    /// given again. Root's to ask; the answer is `ok` and its number.
+    GroupRemove {
+        /// The group.
+        name: String,
+    },
+    /// Rename the group `name` that people made to `new`, keeping its
+    /// number. Root's to ask.
+    GroupRename {
+        /// The group.
+        name: String,
+        /// Its new name.
+        new: String,
+    },
+    /// Change the members of the group `name` that people made. Root's to
+    /// ask; the answer is `ok` and its members after, joined by commas.
+    GroupMembers {
+        /// The group.
+        name: String,
+        /// The change.
+        change: Members,
     },
     /// Change account `name`'s settings, those given. Root's to ask, but
     /// anyone may change their own full name, as with chfn(1).
@@ -890,6 +926,17 @@ fn rules_change(pairs: &[&[u8]]) -> Option<RulesChange> {
 /// The managers' names, as a field gives them: with commas between.
 fn names_of(field: &str) -> Vec<String> {
     field.split(',').filter(|name| !name.is_empty()).map(str::to_string).collect()
+}
+
+/// The fields of a [`Request::GroupMembers`] change: `set` and the
+/// members, or `change`, those put in and those taken out.
+fn members_fields(change: &Members) -> Vec<Vec<u8>> {
+    match change {
+        Members::Set(members) => vec![b"set".to_vec(), members.join(",").into_bytes()],
+        Members::Change { add, remove } => {
+            vec![b"change".to_vec(), add.join(",").into_bytes(), remove.join(",").into_bytes()]
+        }
+    }
 }
 
 /// What a helper signs in to a help session with (ADR 0540).
@@ -1654,6 +1701,20 @@ impl Request {
                 vec![b"socket-group", name.as_bytes(), whose.as_bytes()]
             }
             Request::Rename { name, new } => vec![b"rename", name.as_bytes(), new.as_bytes()],
+            Request::GroupAdd { name, members } => {
+                joined = members.join(",");
+                vec![b"group-add", name.as_bytes(), joined.as_bytes()]
+            }
+            Request::GroupRemove { name } => vec![b"group-remove", name.as_bytes()],
+            Request::GroupRename { name, new } => {
+                vec![b"group-rename", name.as_bytes(), new.as_bytes()]
+            }
+            Request::GroupMembers { name, change } => {
+                owned = members_fields(change);
+                let mut fields: Vec<&[u8]> = vec![b"group-members", name.as_bytes()];
+                fields.extend(owned.iter().map(Vec::as_slice));
+                fields
+            }
             Request::Set {
                 name,
                 full_name,
@@ -1969,6 +2030,24 @@ impl Request {
                 Ok(Request::SocketGroup { name: text(name)?, whose: text(whose)? })
             }
             [b"rename", name, new] => Ok(Request::Rename { name: text(name)?, new: text(new)? }),
+            [b"group-add", name, members] => {
+                Ok(Request::GroupAdd { name: text(name)?, members: names_of(&text(members)?) })
+            }
+            [b"group-remove", name] => Ok(Request::GroupRemove { name: text(name)? }),
+            [b"group-rename", name, new] => {
+                Ok(Request::GroupRename { name: text(name)?, new: text(new)? })
+            }
+            [b"group-members", name, b"set", members] => Ok(Request::GroupMembers {
+                name: text(name)?,
+                change: Members::Set(names_of(&text(members)?)),
+            }),
+            [b"group-members", name, b"change", add, remove] => Ok(Request::GroupMembers {
+                name: text(name)?,
+                change: Members::Change {
+                    add: names_of(&text(add)?),
+                    remove: names_of(&text(remove)?),
+                },
+            }),
             [b"set", name, ref settings @ ..] => {
                 let (mut full_name, mut admin, mut without_password) = (None, None, None);
                 let mut console = None;
@@ -2387,6 +2466,10 @@ impl Request {
             | Request::Service { .. }
             | Request::SocketGroup { .. }
             | Request::Rename { .. }
+            | Request::GroupAdd { .. }
+            | Request::GroupRemove { .. }
+            | Request::GroupRename { .. }
+            | Request::GroupMembers { .. }
             | Request::Set { .. }
             | Request::ShareSignIn { .. }
             | Request::EndShares
@@ -2447,6 +2530,16 @@ impl std::fmt::Debug for Request {
             }
             Request::Rename { name, new } => {
                 write!(f, "Rename {{ name: {name:?}, new: {new:?} }}")
+            }
+            Request::GroupAdd { name, members } => {
+                write!(f, "GroupAdd {{ name: {name:?}, members: {members:?} }}")
+            }
+            Request::GroupRemove { name } => write!(f, "GroupRemove {{ name: {name:?} }}"),
+            Request::GroupRename { name, new } => {
+                write!(f, "GroupRename {{ name: {name:?}, new: {new:?} }}")
+            }
+            Request::GroupMembers { name, change } => {
+                write!(f, "GroupMembers {{ name: {name:?}, change: {change:?} }}")
             }
             Request::Set {
                 name,

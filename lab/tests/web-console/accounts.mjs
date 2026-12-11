@@ -44,6 +44,16 @@
 // contrast, forced colours and less motion, each checked by axe (console.mjs's
 // lookAll). The sessions and terminals of an account, which wait on the
 // sessions route (13.3), are accounts-sessions.mjs, a step of their own.
+//
+// The Groups section (ADR 1114) lists what `group list --json` says (`GET
+// /api/1/groups`) and changes it by New group… (`group add`, `POST
+// /api/1/groups`), Members… (`group members --set`, `POST
+// /api/1/groups/{name}/members`), Rename… (`group rename`, `POST
+// /api/1/groups/{name}/rename`) and Remove… (`group remove`, `POST
+// /api/1/groups/{name}/remove`). The administrator makes a group of two of
+// the accounts that accounts.toml made, sets other members, renames it and
+// removes it, each time reading what the command says of it; a reader sees the
+// table and no button.
 
 import { createHash, generateKeyPairSync } from "node:crypto";
 
@@ -119,6 +129,11 @@ const ROUTES = {
   ownPassword: "POST /api/1/account/password",
   ownKeyAdd: "POST /api/1/account/keys/add",
   ownKeyRemove: "POST /api/1/account/keys/remove",
+  groups: "GET /api/1/groups",
+  groupAdd: "POST /api/1/groups",
+  groupMembers: "POST /api/1/groups/{name}/members",
+  groupRename: "POST /api/1/groups/{name}/rename",
+  groupRemove: "POST /api/1/groups/{name}/remove",
 };
 
 /** The path of a route as the table names it, for the account `name`. */
@@ -252,7 +267,7 @@ async function theList(t, page, who) {
   await t.see(rowOf(page, who.admin).getByText("Now, this browser", { exact: true }));
   await t.see(page.getByText(/A session lasts \d+ hours?\./));
   await t.see(page.getByText("Service accounts made by apps (postgres, nginx and others) are on each app's page."));
-  // The groups are chips with their counts, and no link: no page manages them.
+  // The groups of the line are chips with their counts, and no link; the groups people make are the section below.
   const groups = page.getByRole("group", { name: "Groups", exact: true });
   await t.see(groups.getByText(/^admins · \d+$/));
   ensure((await groups.getByRole("link").count()) === 0, "a group of the line of groups is a link");
@@ -264,6 +279,108 @@ async function theList(t, page, who) {
   const mine = all.json.find((account) => account.name === who.admin);
   ensure(mine?.disabled === false && mine?.password === "set", `${ROUTES.listAll} has ${JSON.stringify(mine)} for ${who.admin}, which is enabled and has a password`);
   await lookAll(t, page, "accounts-list");
+}
+
+// --- The groups ---
+
+/** The groups of the machine as the command says them, by `GET /api/1/groups`: `{name, number, members}` each. */
+async function readGroups(page) {
+  const answer = await fetchAsPage(page, "GET", pathOf(ROUTES.groups));
+  ensure(answer.status === 200 && Array.isArray(answer.json?.groups), `${ROUTES.groups} was answered ${answer.status}: ${answer.text}`);
+  return answer.json.groups;
+}
+
+/** Reads the groups until the one called `name` is there with `members` (any order), or is gone when `members` is null. Gives it. */
+async function groupBecomes(page, name, members, seconds = 30) {
+  const until = Date.now() + seconds * 1000;
+  for (;;) {
+    const found = (await readGroups(page)).find((group) => group.name === name) ?? null;
+    if (members === null ? found === null : found !== null && [...found.members].sort().join(",") === [...members].sort().join(",")) return found;
+    ensure(Date.now() < until, `the group ${name} did not ${members === null ? "go" : `have the members ${members.join(", ")}`} within ${seconds} seconds`);
+    await sleep(1000);
+  }
+}
+
+/** The row of the table of groups that is `name`'s. */
+const groupRow = (page, name) => page.locator("#groups").getByRole("row").filter({ has: page.getByText(name, { exact: true }) });
+
+/**
+ * New group… makes a group of two people, Members… sets two others, Rename…
+ * gives it another name and Remove… asks first and takes it away; the command
+ * says what each did. A name that cannot be one, a name an account has and
+ * a name the system keeps are refused with words, and the dialog stays.
+ */
+async function groups(t, page, who) {
+  await unlockNow(page);
+  await openAccounts(t, page);
+  const section = page.locator("#groups");
+  await t.see(section.getByRole("heading", { name: "Groups", exact: true }));
+  const name = `wc-grp-${t.engine}`;
+  const renamed = `wc-grp-r-${t.engine}`;
+
+  await buttonOf(page, "New group…").click();
+  const made = dialogOf(page, "New group");
+  await t.see(made);
+  const field = made.getByLabel("Name", { exact: true });
+  await field.fill("Bad Name");
+  await buttonOf(made, "Make the group").click();
+  await t.see(made.getByText("Use lowercase letters, digits, _, - and ., starting with a letter."));
+  await field.fill(who.admin);
+  await buttonOf(made, "Make the group").click();
+  await t.see(made.getByText(`There is a group or an account called ${who.admin} already`));
+  // The names the system keeps are the command's to refuse: its words are shown and nothing is made.
+  await field.fill("admins");
+  const kept = await confirm(page, made, "Make the group", pathOf(ROUTES.groupAdd));
+  ensure(kept.status() === 422, `a group called admins was answered ${kept.status()}: ${await kept.text()}`);
+  await t.see(made.getByText(/ACC-111/));
+  await field.fill(name);
+  await made.getByLabel(who.admin, { exact: true }).check();
+  await made.getByLabel(who.reader, { exact: true }).check();
+  await mustSucceed(await confirm(page, made, "Make the group", pathOf(ROUTES.groupAdd)), ROUTES.groupAdd);
+  await t.gone(made);
+  await t.see(groupRow(page, name));
+  const group = await groupBecomes(page, name, [who.admin, who.reader]);
+  await t.see(groupRow(page, name).getByText([who.admin, who.reader].sort().join(", "), { exact: true }));
+  await t.see(section.getByText("A change counts from each person's next sign-in."));
+  await lookAll(t, page, "accounts-groups");
+
+  // Members… shows who is in the group ticked, and sets exactly who is ticked.
+  await buttonOf(page, `Change the members of ${name}`).click();
+  const members = dialogOf(page, `Members of ${name}`);
+  await t.see(members);
+  ensure(await members.getByLabel(who.admin, { exact: true }).isChecked(), `${who.admin} is not ticked in the members of ${name}`);
+  await members.getByLabel(who.admin, { exact: true }).uncheck();
+  await members.getByLabel(who.withApp, { exact: true }).check();
+  await mustSucceed(await confirm(page, members, "Save", pathOf(ROUTES.groupMembers, name)), ROUTES.groupMembers);
+  await t.gone(members);
+  await groupBecomes(page, name, [who.reader, who.withApp]);
+
+  // Rename… keeps the number, and a name the system keeps is refused.
+  await buttonOf(page, `Rename the group ${name}`).click();
+  const rename = dialogOf(page, `Rename ${name}`);
+  await t.see(rename);
+  const next = rename.getByLabel("New name", { exact: true });
+  await next.fill("console");
+  const refused = await confirm(page, rename, "Rename", pathOf(ROUTES.groupRename, name));
+  ensure(refused.status() === 422, `renaming ${name} to console was answered ${refused.status()}: ${await refused.text()}`);
+  await t.see(rename.getByText(/ACC-111/));
+  await next.fill(renamed);
+  await mustSucceed(await confirm(page, rename, "Rename", pathOf(ROUTES.groupRename, name)), ROUTES.groupRename);
+  await t.gone(rename);
+  const same = await groupBecomes(page, renamed, [who.reader, who.withApp]);
+  ensure(same.number === group.number, `${renamed} has the number ${same.number}, and ${name} had ${group.number}`);
+  await groupBecomes(page, name, null);
+
+  // Remove… asks first, says what becomes of the number, and takes the group away.
+  await buttonOf(page, `Remove the group ${renamed}`).click();
+  const remove = dialogOf(page, `Remove ${renamed}?`);
+  await t.see(remove);
+  await t.see(remove.getByText(new RegExp(`Its number, ${group.number}, is never given again`)));
+  ensure((await readGroups(page)).some((one) => one.name === renamed), `${renamed} was removed by the question`);
+  await mustSucceed(await confirm(page, remove, "Remove the group", pathOf(ROUTES.groupRemove, renamed)), ROUTES.groupRemove);
+  await t.gone(remove);
+  await groupBecomes(page, renamed, null);
+  await t.gone(groupRow(page, renamed));
 }
 
 // --- An account is added ---
@@ -613,6 +730,10 @@ async function reader(t, who) {
   ensure((await buttonOf(page, "Add an account…").count()) === 0, "a reader's list has Add an account…");
   await t.see(page.getByRole("columnheader", { name: "Can", exact: true }));
   await t.see(rowOf(page, who.reader).getByText("Your account", { exact: true }));
+  // The groups are read by everyone; the changes are an administrator's.
+  await t.see(page.locator("#groups").getByRole("heading", { name: "Groups", exact: true }));
+  ensure((await buttonOf(page, "New group…").count()) === 0, "a reader's list has New group…");
+  ensure((await page.locator("#groups").getByRole("button").count()) === 0, "a reader's groups have a button");
   await lookAll(t, page, "accounts-reader");
 
   const blocked = await fetchAsPage(page, "GET", pathOf(ROUTES.last));
@@ -682,6 +803,7 @@ async function administrator(t, who) {
   const second = makeKey(KEY_TWO);
 
   await theList(t, page, who);
+  await groups(t, page, who);
   await addFresh(t, page, who, first);
   await firstSignIn(t, who);
   await oneAccount(t, page, who, first);

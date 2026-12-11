@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 # Users and administration
 
 This chapter describes accounts, signing in and administering. The full
-references are login(1), authd(8), user(8), passwd(1), elevate(8) and,
+references are login(1), authd(8), user(8), group(8), passwd(1), elevate(8) and,
 for building an image with an account in it, ob(1).
 
 ## Accounts
@@ -296,6 +296,65 @@ Linux keeps them, so they go with a Btrfs or ext4 disk moved between the
 two; FAT, exFAT and NTFS keep none (an NTFS keeps a file's streams as
 its `user.` attributes instead). See setfacl(1) and getfacl(1).
 
+## Groups
+
+A group lets several people share files and folders. An administrator
+makes one, with the accounts that belong in it, and Dukovo gives it the
+lowest free number from 1000, as an account's:
+
+```
+$ elevate group add --members alice,bob family
+Made the group family, number 1002.
+Its members: alice, bob. Each has it from their next sign-in.
+$ group list
+NAME             NUMBER  MEMBERS
+family             1002  alice, bob
+$ group show family
+Name:     family
+Number:   1002
+Kind:     custom
+Members:  alice, bob
+```
+
+`elevate group members --add carol family` puts carol in it,
+`--remove bob` takes bob out, and `--set alice,carol` names them all.
+`elevate group rename family household` renames it, and its files keep
+it, since the number stays. Anyone may `group list` and `group show`.
+Only the groups made with `group add` are changed with `group`: an
+account's own group goes with the account, and the system's groups,
+`admins`, `console` and `elevate-without-password`, are changed with
+`user set --admin`, `--console` and `--elevate-without-password`.
+
+To share a folder with the group, give the folder to it, and let the
+group write in it. The `2` in `2770` makes what is made in the folder
+belong to the group too:
+
+```
+$ chgrp family /shared/photos
+$ chmod 2770 /shared/photos
+```
+
+Everyone in `family` now reads and changes what is in `/shared/photos`,
+and nobody else opens it. See chgrp(1) and chmod(1).
+
+A change counts from each member's next sign-in, as on Linux: a session
+takes its groups when it starts, and what is already running keeps the
+groups it had. When access must end at once, `elevate user end NAME
+SESSION` ends the person's session (see `user show NAME` for its
+number), and they have the new groups when they sign in again.
+
+A person's account is in at most 32 groups besides its own, and the
+group file's line for a group is at most 510 bytes, which the C library
+reads whole: a group with many members, or with long names, is refused
+(ACC-113). A managed account may be in a group like any other. A
+service is not given a group here: its service file names the groups it
+has.
+
+`elevate group remove family` removes a group, with its members. Its
+number is retired, as a removed account's is, so that no account or group
+gets it again, and files of the group keep it until `chgrp` gives them
+another group. See group(8).
+
 ## Changing a password
 
 `passwd` changes yours, given the one you have; an administrator,
@@ -338,7 +397,7 @@ recovery key.
 | `/system/settings/group` | The groups, in Linux's format |
 | `/system/state/authd/passwords` | The passwords' Argon2id hashes, which only the authd service reads |
 | `/system/state/authd/notices` | What each person is told at their next sign-in, such as a password reset |
-| `/system/state/authd/retired` | The numbers of removed accounts, which no account gets again |
+| `/system/state/authd/retired` | The numbers of removed accounts and groups, which no account or group gets again |
 | `/system/state/sign-ins` | Who signed in, when, and the wrong passwords typed: a file for each account, which that person reads, and one of the computer's starts and stops |
 | `/system/live/authd/tmp` | Each person's own `/tmp`, a folder named by their account's number |
 | `/users/.removed` | The archived homes of removed accounts |
@@ -350,6 +409,7 @@ hand stays. A hash is in the format Linux's libxcrypt reads, so a
 password hash can move between Dukovo and Linux.
 
 Making, disabling, enabling, removing, renaming and changing an
-account, changing a password and each wrong password are security
+account, making, removing, renaming and changing the members of a
+group, changing a password and each wrong password are security
 events in the audit log: `log --audit` shows them (see
 [Logs, monitoring and troubleshooting](logs.md)).

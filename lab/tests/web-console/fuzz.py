@@ -176,14 +176,17 @@ WEBSITES = {
     # takes that site away, with its folder when asked, which nothing brings back.
     "websites.remove",
 }
-# The changes of the Accounts page to an account that is there: their examples name the account lab-made,
-# which accounts.add's example makes and its undo, accounts.remove, takes away again, so that none is there
-# when they run. The boot test admin-accounts makes lab-made and runs each on it, and the browser test
+# The changes of the Accounts page to an account or a group that is there: their examples name the account
+# lab-made, which accounts.add's example makes and its undo, accounts.remove, takes away again, so that none
+# is there when they run, and the group lab-group, which accounts.group-add's example makes and its undo,
+# accounts.group-remove, takes away again, which leaves accounts.group-add the one of them that runs. The boot
+# test admin-accounts makes lab-made and lab-group and runs each on them, and the browser test
 # web-console/accounts uses them.
 ACCOUNTS = {
     "accounts.set", "accounts.password", "accounts.disable", "accounts.enable", "accounts.remove",
     "accounts.key-add", "accounts.key-remove", "accounts.token-revoke", "accounts.steps-reset", "accounts.end",
     "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules-set", "accounts.answer",
+    "accounts.group-remove", "accounts.group-rename", "accounts.group-members",
 }
 # The other changes that web-console/ansible.py leaves out at its SET_UP, for the reasons it gives there:
 # certificate.get asks Let's Encrypt for names that are not this machine's, and the certificate shop the

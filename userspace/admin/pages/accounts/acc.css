@@ -12,6 +12,9 @@
 .acc-sessions:empty, .acc-extra:empty { display: none; }
 .acc-errors:empty, .acc-command:empty { display: none; }
 
+/* The captions only a screen reader reads are absolute: held in a box of their own, one below the fold does not make the document taller than its window. */
+.acc-list, .acc-list .tbl-box { position: relative; }
+
 /* Grey bars stand where words are read; they are still, and nothing reads them. */
 .acc-loading { display: flex; flex-direction: column; gap: .857rem; }
 .acc-bar { display: block; height: .857rem; width: 100%; border-radius: .214rem; background: var(--sunken); }
@@ -73,6 +76,11 @@
 .acc-asks td small { display: block; color: var(--muted); }
 .acc-asks td .btns { display: flex; gap: .429rem; }
 
+/* The Groups (ADR 1114): the table is the keys' table, with the buttons of a row in one cell */
+.acc-groups-section .tbl-box { align-self: stretch; }
+.acc-groups-section td .btns { flex-wrap: nowrap; gap: .429rem; }
+.acc-groups-section .tbl td { overflow-wrap: anywhere; }
+
 /* The phone (7.9): the table becomes a card a row, one account is one column, and the buttons are 44 px tall and fill the width. */
 @container (max-width: 51.4rem) {
   .acc-list .tbl-box, .acc-section .tbl-box { border: 0; }
@@ -86,7 +94,7 @@
   .acc-switch { min-height: 3.143rem; }
   .acc-window { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .acc-window input:first-child, .acc-window .btn { grid-column: 1 / -1; }
-  .acc-asks td .btns .btn { flex: 1; }
+  .acc-asks td .btns .btn, .acc-groups-section td .btns .btn { flex: 1; }
   .acc-mini td.end { width: auto; text-align: left; }
   .acc-mini td.end .btn { width: 100%; }
 }

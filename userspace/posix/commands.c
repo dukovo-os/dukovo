@@ -48,6 +48,7 @@ static const char *const ELSEWHERE[][2] = {
 		{"authd", "the accounts boot test's service: it keeps the accounts and checks passwords"},
 		{"user", "the accounts boot test's: it makes and lists accounts through authd"},
 		{"passwd", "the accounts boot test's: it changes passwords through authd"},
+		{"group", "the accounts boot test's: it makes groups and sets their members through authd"},
 		{"login", "the signin boot test's: consoled runs it on each console to sign people in"},
 		{"elevate", "the elevate boot test's: it runs commands as an administrator through authd"},
 		{"sudo", "the elevate boot test's: it runs elevate as sudo"},

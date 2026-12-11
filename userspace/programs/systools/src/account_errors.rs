@@ -1,18 +1,22 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The refusals of user(8) and passwd(1) that have an ID of their own,
-//! ACC-101, ACC-103, ACC-104 (a key, a session) and ACC-105, each as the
-//! failure a command exits with. The ID ends the line in parentheses, as the other tools' IDs do
-//! (`NET-181`): the web console reads it from the last line of the
-//! command's error output when its action names it, and the support
-//! center's page for it is found by it.
+//! The refusals of user(8), passwd(1) and group(8) that have an ID of their
+//! own, ACC-101, ACC-103, ACC-104 (a key, a session), ACC-105 and ACC-110
+//! (a group), each as the failure a command exits with. The ID ends the
+//! line in parentheses, as the other tools' IDs do (`NET-181`): the web
+//! console reads it from the last line of the command's error output when
+//! its action names it, and the support center's page for it is found by
+//! it.
 //!
 //! ACC-102, that a change would leave no administrator, and ACC-104 for a
 //! token that an account does not have, are authd's: it refuses `Disable`,
 //! `Remove`, `Set` and `TokenRemoveOf` with the words it gives, which the
 //! command prints as they are. So are most of ACC-106 to ACC-109, those of
 //! managed accounts (ADR 1110): this has the two `user add` finds itself.
+//! ACC-111 to ACC-113, those of groups (ADR 1114), are all authd's, which
+//! group(8) prints as they are; only ACC-110 is found by the command, as
+//! ACC-101 is by `user`, so that a mistyped name does not need authd.
 //!
 //! The words do not start with the command's name: `main` puts it before the
 //! message.
@@ -72,6 +76,11 @@ pub fn no_manager() -> Fail {
     fail("a managed account has a manager: name one with --manager NAME (ACC-107)".into())
 }
 
+/// ACC-110: a `group` subcommand for a name that no group has.
+pub fn no_such_group(name: &str) -> Fail {
+    fail(accounts::group::no_such_group(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +95,7 @@ mod tests {
             (name_taken("ann"), "ACC-105"),
             (managed_admin("ann"), "ACC-106"),
             (no_manager(), "ACC-107"),
+            (no_such_group("family"), "ACC-110"),
         ];
         for (refusal, id) in refusals {
             assert!(refusal.message.ends_with(&format!(" ({id})")), "{}", refusal.message);
@@ -103,6 +113,9 @@ mod tests {
         assert!(key.contains("`user show ann`"));
         assert!(no_such_session("ann", "41-7").message.contains("no session 41-7"));
         assert!(name_taken("ann").message.starts_with("there is an account called ann already"));
+        let group = no_such_group("family").message;
+        assert!(group.starts_with("there is no group called family"));
+        assert!(group.contains("`group list`"));
         let refused = key_refused("keys of the kind ssh-dss are not taken").message;
         assert!(
             refused.starts_with("keys of the kind ssh-dss are not taken: Dukovo takes Ed25519")

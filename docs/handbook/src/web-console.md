@@ -2816,8 +2816,8 @@ passwd(1), lastlog(8)); "Users and administration" says what the commands do.
 ### The list
 
 Above the table are two lines. **Groups** lists the machine's groups, each with
-how many accounts are in it, **admins · 2**; they are for reading, and no page
-manages them. The second line is the console's sign-in rules, **Administrators
+how many accounts are in it, **admins · 2**; the line is for reading, and the
+groups that people make are changed in "Groups", below the table. The second line is the console's sign-in rules, **Administrators
 give a second step. A session lasts 12 hours. These are the console's rules; SSH
 has its own, on Security.** with **Change**, which goes to **Security**.
 
@@ -2933,6 +2933,34 @@ rules away; **Make managed** does the reverse for a Standard account. On
 **Accounts**, **Asks** lists what the managed people asked for, those that wait
 first, with **Yes** and **No** on each. The same is `user rules`, `user asks`
 and `user answer`; see *user*(8).
+
+### Groups
+
+Under the table, **Groups** lists the groups that administrators make of
+people's accounts, each with its name and its members. Anyone who signs in
+reads it, since the group file is public. A group is how people share a folder:
+`chgrp family photos; chmod 2770 photos` gives it to the group. The system's own
+groups (`admins`, `console` and the others) and the group each account has of
+its own are not here; they go with the account, or with `user set`.
+
+An administrator who has unlocked the console changes the groups. **New group…**
+asks for a name, which follows the rule of an account's name, and the members,
+chosen from the people's accounts by name. Each row has **Rename…**, **Members…**
+and **Remove…**. **Members…** shows who is in the group ticked and saves exactly
+who is ticked, so unticking every box empties the group. **Rename…** keeps the
+group's number, so the files of the group keep it. **Remove…** asks first: the
+group's number is never given again, and files of the group keep it until
+`chgrp` gives them another. A name that an account or a group has, or that the
+system keeps (`root`, `admins`, `console`, `nobody` and names ending in
+`-socket`), is refused with ACC-111; a person who would be in more than 32 groups,
+or a group line too long for programs to read, with ACC-113.
+
+Under the table, **A change counts from each person's next sign-in.** A session
+takes its groups when it starts, as on Linux; `user end` ends a session at once
+when access must go now. The picker shows names and nothing more: it does not
+say what kind of account a person has, and a managed account is a member of a
+group like any other. The same is `group list`, `group add`, `group members`,
+`group rename` and `group remove`; see *group*(8).
 
 ### When someone loses their phone
 

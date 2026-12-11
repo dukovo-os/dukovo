@@ -646,6 +646,37 @@ command reads it from its standard input, and it is one line of at most
 	is *yes* or *no*. ACC-109 when the ask is answered already, or is not
 	the caller's to answer.
 
+Groups, which administrators make of people's accounts (ADR 1114), are
+five more in the area *accounts*. A group's name follows the rule of an
+account's. A change names */system/settings/group* and compares the group's row
+of *group list --json*, so *changed* says whether the group was moved. A change
+counts from each person's next sign-in.
+
+*GET /api/1/groups* (*accounts.groups*, area *accounts*)
+	*group list --json*, as the person: the groups that administrators
+	made, each with its *name*, its *number* and its *members*.
+
+*POST /api/1/groups* (*accounts.group-add*, area *accounts*)
+	*group add [--members NAMES] NAME*: *name*, and optional *members*
+	(people's accounts, with commas between the names). ACC-101 for a
+	member that is no account, ACC-111 for a name that a group, an account
+	or the system has, ACC-113 for a member that is not a person's account,
+	one in more than 32 groups, or a line too long for programs to read.
+
+*POST /api/1/groups/{name}/remove* (*accounts.group-remove*, area *accounts*)
+	*group remove --yes NAME*: takes the group away. Its number is
+	retired and never given again. ACC-110 when there is no such group,
+	ACC-112 for a group that *group* does not change.
+
+*POST /api/1/groups/{name}/rename* (*accounts.group-rename*, area *accounts*)
+	*group rename NAME NEW*: *new* is the name it is given; the number
+	stays. ACC-110, ACC-111, ACC-112.
+
+*POST /api/1/groups/{name}/members* (*accounts.group-members*, area *accounts*)
+	*group members --set NAMES NAME*: *members* are the members the group
+	has after the change, empty for none. ACC-101, ACC-110, ACC-112,
+	ACC-113.
+
 Your account adds five, in the area *account*. Each runs as the person,
 with the person's own rights, and none takes the name of an account: the
 commands take the caller's own when none is given. The two passwords of a

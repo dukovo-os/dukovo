@@ -45,7 +45,8 @@
 //! `authd` keeps the accounts, which `user` and `passwd` change, `login`
 //! signs people in through it, and `elevate`, and `sudo` in front of it,
 //! run a command as an administrator (ADRs 0218, 0250 and 0219); `last`,
-//! `lastb` and `lastlog` show the sign-ins it records (ADR 0254);
+//! `lastb` and `lastlog` show the sign-ins it records (ADR 0254), and
+//! `group` makes the groups people share files through (ADR 1114);
 //! `serial-console` runs the installer, a shell or the sign-in on the
 //! PC's serial ports, those a `console=ttyS<n>` flag names or the one the
 //! firmware sends its console to (ADRs 0318, 0480 and 0481); `serial` lists
@@ -168,6 +169,7 @@ mod fstrim;
 #[cfg(feature = "fuzz")]
 pub mod fuzz;
 mod git_credential;
+mod group;
 mod guest_agent;
 mod hardware;
 mod help_session;
@@ -376,6 +378,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("free", memory::free),
     ("getfacl", facl::getfacl),
     ("git-credential-keyring", git_credential::main),
+    ("group", group::main),
     ("guest-agent", guest_agent::main),
     ("halt", power::halt),
     ("hardware", hardware::main),
@@ -526,10 +529,12 @@ const TOOLS: &[(&str, Tool)] = &[
 /// (`update advisories`, ADR 0534); alerts, whose exit status 1 says
 /// that the channel it was to change is not there, or that a test through
 /// a channel failed; and database and website, whose exit status 1 says
-/// that PostgreSQL or nginx, or what was asked of it, refused, with an ID.
+/// that PostgreSQL or nginx, or what was asked of it, refused, with an ID;
+/// and group, as a mistake in `group members --set` with `--add` is one of
+/// the command line, which an administrator's script tells from a refusal.
 const USAGE_TWO: &[&str] = &[
-    "alerts", "database", "getfacl", "pgrep", "ping", "pkill", "setfacl", "update", "website",
-    "which",
+    "alerts", "database", "getfacl", "group", "pgrep", "ping", "pkill", "setfacl", "update",
+    "website", "which",
 ];
 
 /// The tool named `name`.

@@ -57,6 +57,7 @@ pub mod checks;
 mod console;
 mod databases;
 mod firewall;
+mod groups;
 mod hardware;
 #[cfg(any(test, feature = "lab"))]
 pub mod lab;
@@ -1225,6 +1226,11 @@ registry![
     accounts::RulesSet,
     accounts::Asks,
     accounts::Answer,
+    groups::List,
+    groups::Add,
+    groups::Remove,
+    groups::Rename,
+    groups::Members,
     account::Show,
     account::Name,
     account::Password,

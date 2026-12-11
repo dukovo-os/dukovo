@@ -1439,6 +1439,66 @@ compares = false
 tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
 
 [[action]]
+id = "accounts.groups"
+title = "List the groups"
+area = "accounts"
+changes = false
+method = "GET"
+path = "/api/1/groups"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::groups::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.group-add"
+title = "Make a group"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/groups"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::groups::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.group-remove"
+title = "Remove a group"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/groups/{name}/remove"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::groups::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.group-rename"
+title = "Rename a group"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/groups/{name}/rename"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::groups::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.group-members"
+title = "Set a group's members"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/groups/{name}/members"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::groups::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
 id = "account.show"
 title = "Show your account"
 area = "account"

@@ -20,6 +20,7 @@ accounts userspace/defaults/group userspace/defaults/passwd userspace/posix/acco
 accounts userspace/posix/authd.h userspace/programs/accounts/
 accounts userspace/programs/systools/src/account.rs userspace/programs/systools/src/authd.rs
 accounts userspace/programs/systools/src/authd/ userspace/programs/systools/src/account/
+accounts userspace/programs/systools/src/group.rs userspace/programs/systools/src/account_errors.rs
 admin-commands userspace/programs/systools/src/systemctl.rs userspace/programs/systools/src/journalctl.rs
 admin-commands userspace/programs/systools/src/hostnamectl.rs userspace/programs/systools/src/sendmail.rs
 admin-commands userspace/programs/systools/src/mail.rs userspace/programs/systools/src/log.rs
@@ -50,6 +51,7 @@ admin-actions userspace/programs/systools/src/admin_settings.rs userspace/progra
 admin-accounts userspace/programs/systools/src/admind.rs userspace/programs/systools/src/admind/ userspace/programs/systools/src/authd.rs
 admin-accounts userspace/programs/systools/src/authd/ userspace/programs/accounts/ userspace/admin/
 admin-accounts userspace/programs/systools/src/account.rs userspace/programs/systools/src/account/ userspace/programs/systools/src/account_errors.rs
+admin-accounts userspace/programs/systools/src/group.rs
 admin-accounts userspace/programs/systools/src/last.rs userspace/programs/systools/src/last/ userspace/programs/systools/src/sshkeys.rs
 admin-accounts userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/ssh_server.rs userspace/programs/systools/src/ssh_server/
 admin-accounts userspace/programs/sshd/ ports/openssh/ ports/uutils-coreutils/ ports/netcat/
