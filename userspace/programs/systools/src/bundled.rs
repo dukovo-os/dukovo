@@ -5781,6 +5781,7 @@ mod tests {
             owner: false,
             withdrawn: None,
             rebuild_reason: None,
+            commands: Vec::new(),
         };
         let said = |wanted: Option<&str>| another_file("dukovo", &entry.id, &entry, wanted);
         // None named, the same in either case: it goes on.

@@ -62,11 +62,14 @@ pub const ROOT_FILE: &str = "root.json";
 pub const OFF_FILE: &str = "off";
 
 /// In a catalog's state: the client's metadata, the root it started from,
-/// the index, the list of flaws, the rollouts fetched, and files on their
+/// the index, its commands, the list of flaws, the rollouts fetched, and files on their
 /// way in.
 const TUF_DIR: &str = "tuf";
 const FIRST_ROOT: &str = "first-root.json";
 const INDEX: &str = "index";
+/// The commands of the bundles the index lists, in a file of its own so
+/// that the index keeps the lines the release before reads (ADR 0454).
+const COMMANDS: &str = "commands";
 const FLAWS: &str = "flaws.json";
 const ROLLOUTS: &str = "rollouts";
 const DOWNLOADS: &str = "downloads";
@@ -192,6 +195,9 @@ pub struct Entry {
     /// (its target's `custom.rebuild.reason`): one line, at most
     /// [`REASON_MAX`] bytes.
     pub rebuild_reason: Option<String>,
+    /// The names of its commands (its target's `custom.commands`), sorted,
+    /// each once.
+    pub commands: Vec<String>,
 }
 
 /// How bad a withdrawn version is (ADR 0593), the lesser first.
@@ -300,6 +306,23 @@ fn rebuild_reason(custom: &serde_json::Value) -> Option<String> {
     usable.then(|| why.into())
 }
 
+/// The commands a target's `custom.commands` names: the names that fit,
+/// sorted, each once. Anything else in it is left out.
+fn commands_of(custom: &serde_json::Value) -> Vec<String> {
+    let Some(items) = custom.get("commands").and_then(|c| c.as_array()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = items
+        .iter()
+        .filter_map(|item| item.as_str())
+        .filter(|name| manifest::bundle::check_command_name(name).is_ok())
+        .map(String::from)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// What bundled keeps of a catalog's targets, as it last read them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Index {
@@ -355,6 +378,7 @@ impl Index {
                     owner: text("owner").as_deref() == Some("verified"),
                     withdrawn: custom.get("withdrawn").map(|w| Withdrawal::of(w, read)),
                     rebuild_reason: rebuild_reason(custom),
+                    commands: commands_of(custom),
                     id,
                 })
             })
@@ -389,6 +413,36 @@ impl Index {
             out.push('\n');
         }
         out
+    }
+
+    /// The file of the commands of the entries that have any: a line for
+    /// each, its path and its commands, apart by tabs.
+    #[must_use]
+    pub fn commands_text(&self) -> String {
+        let mut out = String::new();
+        for e in self.entries.iter().filter(|e| !e.commands.is_empty()) {
+            out += &format!("{}\t{}\n", e.path, e.commands.join("\t"));
+        }
+        out
+    }
+
+    /// Sets the commands of the entries from a commands file, by path. A
+    /// line that does not read, or names no entry's path, is left out, and
+    /// so is a name that does not fit.
+    pub fn read_commands(&mut self, text: &str) {
+        for line in text.lines() {
+            let mut fields = line.split('\t');
+            let Some(path) = fields.next() else { continue };
+            let mut names: Vec<String> = fields
+                .filter(|name| manifest::bundle::check_command_name(name).is_ok())
+                .map(String::from)
+                .collect();
+            names.sort();
+            names.dedup();
+            if let Some(entry) = self.entries.iter_mut().find(|e| e.path == path) {
+                entry.commands = names;
+            }
+        }
     }
 
     /// Reads an index's file.
@@ -447,6 +501,7 @@ impl Index {
                         },
                         withdrawn,
                         rebuild_reason: rebuilt.map(String::from),
+                        commands: Vec::new(),
                     })
                 }
                 _ => Err(format!("{line:?} is no line of an index")),
@@ -532,6 +587,44 @@ impl Index {
         })
     }
 
+    /// The newest version of each bundle, by ID, that `word` names, of
+    /// those it has not withdrawn: its short name is `word`, or one of its
+    /// commands is. The short name is the last label of the ID, before its
+    /// line. A `word` of the form `NAME@LINE` names only that line's
+    /// bundle, by its short name.
+    // Nothing but the tests asks yet: `bundle install` takes it up (ADR
+    // 0931).
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[must_use]
+    pub fn matching(&self, word: &str) -> Vec<&Entry> {
+        let (name, line) = match word.split_once('@') {
+            Some((name, line)) => (name, Some(line)),
+            None => (word, None),
+        };
+        let mut hits: Vec<&Entry> = Vec::new();
+        for entry in self.entries.iter().filter(|e| e.withdrawn.is_none()) {
+            let (base, entry_line) = match entry.id.split_once('@') {
+                Some((base, entry_line)) => (base, Some(entry_line)),
+                None => (entry.id.as_str(), None),
+            };
+            let short = base.rsplit('.').next().unwrap_or(base);
+            let hit = match line {
+                Some(line) => short == name && entry_line == Some(line),
+                None => short == name || entry.commands.iter().any(|c| c == word),
+            };
+            if !hit {
+                continue;
+            }
+            match hits.iter_mut().find(|h| h.id == entry.id) {
+                Some(hit) if compare_versions(&hit.version, &entry.version).is_lt() => *hit = entry,
+                Some(_) => {}
+                None => hits.push(entry),
+            }
+        }
+        hits.sort_by(|a, b| a.id.cmp(&b.id));
+        hits
+    }
+
     /// The newest version of each bundle whose ID or name holds every one
     /// of `words`, in any case, of those it has not withdrawn.
     #[must_use]
@@ -570,7 +663,11 @@ pub fn state_dir(state: &Path, name: &str) -> PathBuf {
 #[must_use]
 pub fn read_index(state: &Path, name: &str) -> Option<Index> {
     let text = std::fs::read_to_string(state_dir(state, name).join(INDEX)).ok()?;
-    Index::read(&text).ok()
+    let mut index = Index::read(&text).ok()?;
+    if let Ok(commands) = std::fs::read_to_string(state_dir(state, name).join(COMMANDS)) {
+        index.read_commands(&commands);
+    }
+    Some(index)
 }
 
 /// The list of flaws bundled last fetched from catalog `name`, if it
@@ -727,6 +824,7 @@ pub fn open_dir(dir: &Path, url: &str, root: Option<&[u8]>) -> Result<Open, Stri
     if let Some(root) = root {
         let _ = std::fs::remove_dir_all(&tuf_dir);
         let _ = std::fs::remove_file(dir.join(INDEX));
+        let _ = std::fs::remove_file(dir.join(COMMANDS));
         tuf::init(&tuf_dir, root).map_err(|e| e.to_string())?;
     }
     let base = Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
@@ -749,6 +847,7 @@ pub fn open_dir(dir: &Path, url: &str, root: Option<&[u8]>) -> Result<Open, Stri
     .unwrap_or_default();
     let index = Index::of(&top.signed, top.version, tuf::time::now(), expires);
     write_whole(&dir.join(INDEX), index.text().as_bytes())?;
+    write_whole(&dir.join(COMMANDS), index.commands_text().as_bytes())?;
     // The list of flaws, while it is good; one that cannot be had is not
     // kept, so that nothing tells of flaws from an old one.
     let flaws = dir.join(FLAWS);
@@ -911,6 +1010,7 @@ mod tests {
             owner: false,
             withdrawn: None,
             rebuild_reason: None,
+            commands: Vec::new(),
         }
     }
 
@@ -1178,6 +1278,122 @@ mod tests {
         assert!(index.newest("org.nodejs").is_none());
         assert_eq!(index.search(&["node".into()]).len(), 2);
         assert_eq!(Index::read(&index.text()).unwrap(), index);
+    }
+
+    #[test]
+    fn commands_are_read_from_the_target_and_bad_ones_dropped() {
+        let commands = |extra: &str| index_with(extra).entries[0].commands.clone();
+        assert_eq!(
+            commands(r#", "commands": ["rg", "a", "rg", "b.c"]"#),
+            ["a", "b.c", "rg"].map(String::from)
+        );
+        assert_eq!(
+            commands(r#", "commands": ["ok", 7, null, "", "-x", "a b", "a/b", "x@1"]"#),
+            ["ok"].map(String::from)
+        );
+        assert!(commands("").is_empty());
+        assert!(commands(r#", "commands": "rg""#).is_empty());
+        assert!(commands(r#", "commands": {"rg": 1}"#).is_empty());
+    }
+
+    fn with_commands(id: &str, version: &str, sha: char, commands: &[&str]) -> Entry {
+        Entry {
+            commands: commands.iter().map(|c| (*c).into()).collect(),
+            ..entry(id, version, sha)
+        }
+    }
+
+    #[test]
+    fn the_commands_file_round_trips_and_ignores_what_does_not_fit() {
+        let mut index = index_of(vec![
+            with_commands("io.github.burntsushi.ripgrep", "15.2.0", 'a', &["rg"]),
+            entry("io.github.sharkdp.bat", "0.26.1", 'b'),
+            with_commands("org.example.tools", "1.0.0", 'c', &["one", "two"]),
+        ]);
+        let text = index.commands_text();
+        assert_eq!(
+            text,
+            "bundles/io.github.burntsushi.ripgrep-15.2.0.dkv\trg\n\
+             bundles/org.example.tools-1.0.0.dkv\tone\ttwo\n"
+        );
+        let mut read = Index::read(&index.text()).unwrap();
+        assert!(read.entries.iter().all(|e| e.commands.is_empty()));
+        read.read_commands(&text);
+        assert_eq!(read, index);
+        // A path no entry has, a line with no commands, a name that does
+        // not fit and a blank line change nothing else.
+        let messy = format!(
+            "bundles/gone-1.0.0.dkv\told\n\n{text}bundles/io.github.sharkdp.bat-0.26.1.dkv\t-x\t\n"
+        );
+        let mut read = Index::read(&index.text()).unwrap();
+        read.read_commands(&messy);
+        assert_eq!(read, index);
+        index.entries[1].commands = vec!["bat".into()];
+        read.read_commands("bundles/io.github.sharkdp.bat-0.26.1.dkv\tbat\tbat\n");
+        assert_eq!(read, index);
+    }
+
+    #[test]
+    fn read_index_adds_the_commands_file_when_it_is_there() {
+        let dir = scratch("commands-file");
+        let index = index_of(vec![with_commands("org.example.tools", "1.0.0", 'c', &["one"])]);
+        let folder = state_dir(&dir, "dukovo");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(INDEX), index.text()).unwrap();
+        // Without the file, or with one that cannot be read: none.
+        let bare = read_index(&dir, "dukovo").unwrap();
+        assert!(bare.entries[0].commands.is_empty());
+        std::fs::create_dir(folder.join(COMMANDS)).unwrap();
+        assert!(read_index(&dir, "dukovo").unwrap().entries[0].commands.is_empty());
+        std::fs::remove_dir(folder.join(COMMANDS)).unwrap();
+        std::fs::write(folder.join(COMMANDS), index.commands_text()).unwrap();
+        assert_eq!(read_index(&dir, "dukovo").unwrap(), index);
+        std::fs::write(folder.join(COMMANDS), [0xff, 0xfe]).unwrap();
+        assert!(read_index(&dir, "dukovo").unwrap().entries[0].commands.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_word_names_bundles_by_short_name_line_or_command() {
+        let mut withdrawn = with_commands("org.example.gone", "1.0.0", 'g', &["rg"]);
+        withdrawn.withdrawn = Some(Withdrawal { kind: Kind::Broken, reason: "x".into(), since: 1 });
+        let index = index_of(vec![
+            with_commands("io.github.burntsushi.ripgrep", "14.1.0", 'a', &["rg"]),
+            with_commands("io.github.burntsushi.ripgrep", "15.2.0", 'b', &["rg"]),
+            entry("org.nodejs.node@20", "20.18.0", 'c'),
+            entry("org.nodejs.node@22", "22.11.0", 'd'),
+            entry("org.nodejs.node@22", "22.12.0", 'e'),
+            with_commands("org.example.meander", "1.0.0", 'f', &["meander", "mn"]),
+            with_commands("com.example.meander", "2.0.0", 'h', &[]),
+            withdrawn,
+        ]);
+        let ids = |word: &str| -> Vec<(String, String)> {
+            index.matching(word).iter().map(|e| (e.id.clone(), e.version.clone())).collect()
+        };
+        let pair = |id: &str, version: &str| (id.to_string(), version.to_string());
+        // By command, the newest version.
+        assert_eq!(ids("rg"), [pair("io.github.burntsushi.ripgrep", "15.2.0")]);
+        // By short name.
+        assert_eq!(ids("ripgrep"), [pair("io.github.burntsushi.ripgrep", "15.2.0")]);
+        // By the short name of an ID with lines: each line's newest.
+        assert_eq!(
+            ids("node"),
+            [pair("org.nodejs.node@20", "20.18.0"), pair("org.nodejs.node@22", "22.12.0")]
+        );
+        // By name and line.
+        assert_eq!(ids("node@22"), [pair("org.nodejs.node@22", "22.12.0")]);
+        assert!(ids("node@24").is_empty());
+        assert!(ids("rg@22").is_empty());
+        // Nothing, or only what is withdrawn.
+        assert!(ids("zzz").is_empty());
+        assert!(ids("org").is_empty());
+        assert!(ids("gone").is_empty());
+        // A word two IDs share is theirs both, in order of ID.
+        assert_eq!(
+            ids("meander"),
+            [pair("com.example.meander", "2.0.0"), pair("org.example.meander", "1.0.0")]
+        );
+        assert_eq!(ids("mn"), [pair("org.example.meander", "1.0.0")]);
     }
 
     fn index_of(entries: Vec<Entry>) -> Index {
