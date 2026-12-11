@@ -389,7 +389,7 @@ fn postgresql_service(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
     // For everyone, through elevate: the service waits to be enabled.
     unlock(vm)?;
-    install(vm, POSTGRESQL_FILE, "org.postgresql.postgresql", 1800)?;
+    install(vm, POSTGRESQL_FILE, "postgresql", 1800)?;
     vm.expect_anywhere("authd: made the account postgres (")?;
     // Enabled, it makes its cluster and starts.
     unlock(vm)?;
@@ -408,7 +408,7 @@ fn postgresql_service(vm: &mut Vm, case: &Case) -> Result<(), String> {
     run_step(vm, SCRIPT, "parallel", 1, 300)?;
     // PHP's bundle, which is large: installed last.
     unlock(vm)?;
-    install(vm, PHP_FILE, "net.php.php", 1800)?;
+    install(vm, PHP_FILE, "php", 1800)?;
     run_answering_until(vm, "clear; php -v | head -n 1", "PHP 8.5.12 (cli)", 120)?;
     run_step(vm, SCRIPT, "php", 6, 300)?;
     unlock(vm)?;

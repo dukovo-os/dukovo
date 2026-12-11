@@ -127,7 +127,7 @@ fn ls_grants(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; echo x > downloads/d.txt; reach downloads/d.txt app-data/org.example.notes | tr \
+        "clear; echo x > downloads/d.txt; reach downloads/d.txt app-data/notes | tr \
          -s ' '",
     )?;
     vm.expect_screen(&["None of them reaches it.", "Notes read and write its own data"])?;

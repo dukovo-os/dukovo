@@ -90,7 +90,7 @@ fn catalog_bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
         vm,
         "$",
         "clear; bundle list | cut -c1-40; cd \
-         applications/io.github.burntsushi.ripgrep; ls licenses; grep -c '^PackageName: ' \
+         applications/ripgrep; ls licenses; grep -c '^PackageName: ' \
          sbom.spdx; grep -q 'PackageName: regex-automata' sbom.spdx && echo 'sbom: crates'",
     )?;
     vm.expect_screen(&[

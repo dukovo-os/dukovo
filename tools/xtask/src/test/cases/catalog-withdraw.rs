@@ -117,16 +117,16 @@ fn catalog_withdraw(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&[
         "bundle: org.example.spinner was stopped: catalog test withdrew 1.0.0: it sends",
     ])?;
-    // The NAME column starts at 49 here: its row's end, from the name on,
+    // The NAME column starts at 58 here: its row's end, from the name on,
     // fits in 80 columns.
     answer_prompt(
         vm,
         "$",
-        "clear; bundle list | cut -c1-40; bundle list | grep spinner | cut -c49-",
+        "clear; bundle list | cut -c1-42; bundle list | grep spinner | cut -c58-",
     )?;
     vm.expect_screen(&[
-        "org.example.spinner  1.0.0    you",
-        "org.example.tally    1.0.0    you",
+        "org.example.spinner  spinner  1.0.0    you",
+        "org.example.tally    tally    1.0.0    you",
         "spinner, stopped by catalog test: it sends",
     ])?;
     answer_prompt(vm, "$", "clear; spinner")?;
@@ -135,7 +135,7 @@ fn catalog_withdraw(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // tally went back to 1.0.0 with the data 1.0.0 left (ADR 0384), and
     // its history says so.
     answer_prompt(vm, "$", "clear; tally")?;
-    vm.expect_screen(&["org.example.tally: brought back the data 1.0.0 left", "tally 1.0.0 ran"])?;
+    vm.expect_screen(&["tally: brought back the data 1.0.0 left", "tally 1.0.0 ran"])?;
     vm.expect_screen_without("tally 1.1.0 ran")?;
     answer_prompt(vm, "$", "clear; bundle history org.example.tally")?;
     vm.expect_screen(&[

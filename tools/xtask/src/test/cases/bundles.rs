@@ -52,7 +52,10 @@ fn make_bundle(file: &str) -> String {
 /// A row of `bundle list`, as it lines the test's bundle up: from no
 /// catalog, so with no flaws to tell (ADR 0389).
 fn listed(version: &str, whose: &str, name: &str) -> String {
-    format!("{:17}  {:7}  {whose:9}  {:5}  {name}", "org.example.notes", version, "-")
+    format!(
+        "{:17}  {:6}  {:7}  {whose:9}  {:5}  {name}",
+        "org.example.notes", "notes", version, "-"
+    )
 }
 
 fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
@@ -85,8 +88,8 @@ fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; ls -ld applications/org.example.notes | cut -c1-10; stat -c '%U %a' \
-         applications/org.example.notes/bin/notes; touch applications/org.example.notes/x; echo \
+        "clear; ls -ld applications/notes | cut -c1-10; stat -c '%U %a' \
+         applications/notes/bin/notes; touch applications/notes/x; echo \
          \"touch $?\"; bundle list; bundle info org.example.notes | tail -3",
     )?;
     vm.expect_screen(&[
@@ -94,11 +97,11 @@ fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "root 555",
         "Permission denied",
         "touch 1",
-        &format!("{:17}  {:7}  {:9}  {:5}  NAME", "ID", "VERSION", "FOR", "FLAWS"),
+        &format!("{:17}  {:6}  {:7}  {:9}  {:5}  NAME", "ID", "FOLDER", "VERSION", "FOR", "FLAWS"),
         &listed("0.1.0", "you", "notes"),
         "  Installed on ",
-        "  In /users/alice/applications/org.example.notes",
-        "  Its data: /users/alice/app-data/org.example.notes",
+        "  In /users/alice/applications/notes",
+        "  Its data: /users/alice/app-data/notes",
     ])?;
     // Bob gets her file, and is warned of its key: no, then yes.
     answer_prompt(
@@ -128,9 +131,9 @@ fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; elevate bundle install --for-everyone --yes notes.dkv | tail -1; ls /applications",
+        "clear; elevate bundle install --for-everyone --yes notes.dkv | tail -1; ls -d /applications/notes",
     )?;
-    vm.expect_screen(&["installed org.example.notes 0.1.0, for everyone", "org.example.notes"])?;
+    vm.expect_screen(&["installed org.example.notes 0.1.0, for everyone", "/applications/notes"])?;
     vm.press(&["alt-f2"])?;
     answer_prompt(
         vm,
@@ -148,7 +151,7 @@ fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; mkdir app-data/org.example.notes; echo kept > app-data/org.example.notes/notes; \
+        "clear; mkdir app-data/notes; echo kept > app-data/notes/notes; \
          bundle remove org.example.notes",
     )?;
     answer_prompt(vm, "[k]eep or [d]elete:", "d")?;
@@ -165,13 +168,13 @@ fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; mkdir app-data/org.example.notes; bundle remove --keep-data org.example.notes; ls \
-         app-data",
+        "clear; mkdir app-data/notes; bundle remove --keep-data org.example.notes; ls -d \
+         app-data/notes",
     )?;
     vm.expect_screen(&[
         "removed org.example.notes 0.1.0",
         "its settings and data stay; a later version of it picks them up",
-        "org.example.notes",
+        "app-data/notes",
     ])?;
     vm.press(&["alt-f1"])?;
     answer_prompt(
@@ -203,12 +206,7 @@ fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
          app-data/.set-aside",
     )?;
     // The answer is long, and wraps: its kept data is seen in its folder.
-    vm.expect_screen(&[
-        "status 1",
-        "bound here",
-        "of org.example.notes for you",
-        "org.example.notes-2",
-    ])?;
+    vm.expect_screen(&["status 1", "bound here", "of org.example.notes for you", "notes-2"])?;
     answer_prompt(
         vm,
         "$",

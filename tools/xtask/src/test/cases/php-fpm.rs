@@ -94,8 +94,8 @@ fn php_fpm(vm: &mut Vm, case: &Case) -> Result<(), String> {
              -e 'as the account' -e installed; cd"
         ),
     )?;
-    answer_prompt_within(vm, "$", "clear; ls -d /applications/net.php.php*", 1800)?;
-    vm.expect_screen(&["/applications/net.php.php"])?;
+    answer_prompt_within(vm, "$", "clear; ls -d /applications/php*", 1800)?;
+    vm.expect_screen(&["/applications/php"])?;
     vm.expect_anywhere("authd: made the account php (")?;
     // Enabled, they start.
     unlock(vm)?;

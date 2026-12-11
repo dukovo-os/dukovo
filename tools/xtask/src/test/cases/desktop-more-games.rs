@@ -199,7 +199,7 @@ fn zappers(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; grep -e '\"speed\"' -e '\"effects\"' app-data/org.dukovo.zappers/scores.json; \
+        "clear; grep -e '\"speed\"' -e '\"effects\"' app-data/zappers/scores.json; \
          echo \"scores $?\"",
     )?;
     vm.expect_screen(&["\"speed\": \"normal\"", "\"effects\": \"full\"", "scores 0"])
@@ -247,7 +247,7 @@ fn mosaic(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; grep -e '\"size\"' -e '\"played\": 1' app-data/org.dukovo.mosaic/scores.json; \
+        "clear; grep -e '\"size\"' -e '\"played\": 1' app-data/mosaic/scores.json; \
          echo \"scores $?\"",
     )?;
     vm.expect_screen(&["\"size\": \"medium\"", "\"played\": 1", "scores 0"])
@@ -283,7 +283,7 @@ fn suits(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; grep -e '\"Klondike\"' app-data/org.dukovo.suits/game.json; echo \"game $?\"",
+        "clear; grep -e '\"Klondike\"' app-data/suits/game.json; echo \"game $?\"",
     )?;
     vm.expect_screen(&["\"Klondike\"", "game 0"])
 }

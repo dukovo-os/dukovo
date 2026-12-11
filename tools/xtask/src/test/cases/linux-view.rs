@@ -137,15 +137,15 @@ fn linux_view(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
-    // For herself, in ~/applications: the base is found by its ID where
+    // For herself, in ~/applications: the base is found by its name where
     // bundle run finds the bundles of the person that runs the program.
     answer_prompt(
         vm,
         "$",
         &format!("clear; cd {VOLUME}; bundle install --yes {FILE} | tail -1; cd"),
     )?;
-    answer_prompt_within(vm, "$", "clear; ls -d ~/applications/org.dukovo.linux-base*", 300)?;
-    vm.expect_screen(&["/users/alice/applications/org.dukovo.linux-base"])?;
+    answer_prompt_within(vm, "$", "clear; ls -d ~/applications/linux-base*", 300)?;
+    vm.expect_screen(&["/users/alice/applications/linux-base"])?;
 
     // The program runs as it is: Nukesh finds that it is a dynamic program
     // of Linux's and runs it through linux run.

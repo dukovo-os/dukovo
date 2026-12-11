@@ -84,9 +84,11 @@ const OUTLIVES: &[&str] = &[
     // everyone and for each person, and to its catalog, outlive the bundle
     // (ADR 0383), so that a later bundle of the ID from another key is
     // refused; the versions catalogs and feeds withdrew are kept for good
-    // (ADR 0593); the history says what bundled did. The rest are empty
-    // once nothing is installed, which `bundle list` shows.
-    "/system/state/bundled/(installed|bound|developer-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history)",
+    // (ADR 0593); the names of the apps' folders are kept for good, so that
+    // an ID gets the same folder again (ADR 0930); the history says what
+    // bundled did. The rest are empty once nothing is installed, which
+    // `bundle list` shows.
+    "/system/state/bundled/(installed|bound|names|developer-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history)",
     // One file for each service's file bundled wrote, in a folder that
     // stays.
     "/system/state/bundled/services",

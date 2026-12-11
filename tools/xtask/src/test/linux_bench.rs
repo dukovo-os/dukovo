@@ -134,13 +134,8 @@ fn linux_bench(vm: &mut Vm, case: &Case) -> Result<(), String> {
             cases::linux_view::FILE
         ),
     )?;
-    answer_prompt_within(
-        vm,
-        "$",
-        "clear; ls -d ~/applications/org.dukovo.linux-base*",
-        INSTALL_SECONDS,
-    )?;
-    vm.expect_screen(&["/users/alice/applications/org.dukovo.linux-base"])?;
+    answer_prompt_within(vm, "$", "clear; ls -d ~/applications/linux-base*", INSTALL_SECONDS)?;
+    vm.expect_screen(&["/users/alice/applications/linux-base"])?;
 
     run_within(vm, &run_command(), RUN_SECONDS)?;
     let screen = vm.screen()?;

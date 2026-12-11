@@ -38,7 +38,7 @@ const MODULES: usize = 45;
 const CHECKS: usize = 26;
 
 /// PHP's program, by its path, as a script names it.
-const PROGRAM: &str = "/applications/net.php.php/bin/php";
+const PROGRAM: &str = "/applications/php/bin/php";
 
 /// Tests of PHP's own suite for what the port changes in PHP: a socket that
 /// accept(2) gives is blocking, as the kernel makes it, when the listening
@@ -245,7 +245,7 @@ fn php(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt_within(
         vm,
         "$",
-        "clear; echo \"installed $(ls -d /applications/net.php.php* | wc -l)\"",
+        "clear; echo \"installed $(ls -d /applications/php* | wc -l)\"",
         1800,
     )?;
     vm.expect_screen(&["installed 1"])?;
@@ -279,7 +279,7 @@ fn php(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // Its php.ini and its program are beside each other in
     // /applications: the kernel gave PHP the program's path.
     answer_prompt(vm, "$", "clear; php -i | grep 'Loaded Configuration'")?;
-    vm.expect_screen(&["Loaded Configuration File => /applications/net.php.php/etc/php.ini"])?;
+    vm.expect_screen(&["Loaded Configuration File => /applications/php/etc/php.ini"])?;
     answer_prompt(vm, "$", "clear; php -r 'echo \"binary \", PHP_BINARY, \"\\n\";'")?;
     vm.expect_screen(&[&format!("binary {PROGRAM}")])?;
     // What php.ini's settings say, and a certificate bundle to find.
@@ -313,7 +313,7 @@ fn php(vm: &mut Vm, case: &Case) -> Result<(), String> {
     run_within(
         vm,
         &format!(
-            "clear; sh -c 'cd /applications/net.php.php/tests && for f in run-tests.php $(cat \
+            "clear; sh -c 'cd /applications/php/tests && for f in run-tests.php $(cat \
              {VOLUME}/files.txt); do mkdir -p /tmp/t/$(dirname $f) && cp $f /tmp/t/$f; done'"
         ),
         300,

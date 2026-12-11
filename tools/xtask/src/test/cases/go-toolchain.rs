@@ -154,7 +154,7 @@ fn go_toolchain(vm: &mut Vm, case: &Case) -> Result<(), String> {
         &format!("cd {VOLUME}; bundle install --yes {FILE}"),
         INSTALL_SECONDS,
     )?;
-    succeeds(vm, "applications", "cd; ls -d ~/applications/dev.go.go", QUICK_SECONDS)?;
+    succeeds(vm, "applications", "cd; ls -d ~/applications/go", QUICK_SECONDS)?;
 
     // go runs with the access of whoever runs it: its first run asks, with
     // a warning, and is allowed always.
@@ -169,7 +169,7 @@ fn go_toolchain(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // is not built, as the system has no C compiler.
     succeeds(vm, "env", "go env GOROOT GOOS GOARCH CGO_ENABLED GOTOOLCHAIN", QUICK_SECONDS)?;
     answer_prompt(vm, "$", "clear; echo environment $(cat /tmp/env)")?;
-    vm.expect_screen(&["environment /users/alice/applications/dev.go.go radix amd64 0 local"])?;
+    vm.expect_screen(&["environment /users/alice/applications/go radix amd64 0 local"])?;
 
     // gofmt, a command of its own, asks on its first run too. It lists the
     // file that is not formatted, rewrites it, and then lists nothing; the
