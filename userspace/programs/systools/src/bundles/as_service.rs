@@ -84,6 +84,19 @@ pub fn run(id: &str, program: &str, service: &str, args: &[&str]) -> Result<Ran,
     spark_run::read(&ask_spark(&line)?)
 }
 
+/// Where bundle `id`, installed for everyone, is: its folder in
+/// `/applications`, which is named by its short name or, on a system that
+/// has not moved it yet, by its ID (ADR 0930).
+///
+/// # Errors
+///
+/// When bundled could not be asked, or says `id` is not installed for
+/// everyone.
+pub fn everyone_folder(id: &str) -> Result<String, String> {
+    let found = installed_for_everyone(id)?;
+    Ok(format!("{}/{}", crate::bundled::EVERYONE, found.folder))
+}
+
 /// Refuses every caller but root, `euid`.
 fn root_only(euid: u32) -> Result<(), String> {
     if euid == 0 {

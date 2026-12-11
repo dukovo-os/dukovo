@@ -906,7 +906,7 @@ access_log /shared/services/org.nginx.nginx/nginx/logs/sites/shop.example.org.lo
         assert!(made.contains("certificates = [\"shop.example.org\"]"), "{made}");
         assert!(
             made.contains(
-                "[permissions]\nfiles.read = [\"/applications/org.nginx.nginx\", \"/shared/www\", \"/system/live/certd\"]"
+                "[permissions]\nfiles.read = [\"/applications/nginx\", \"/shared/www\", \"/system/live/certd\"]"
             ),
             "{made}"
         );

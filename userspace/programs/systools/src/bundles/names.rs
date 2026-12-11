@@ -34,6 +34,12 @@ pub const LAST_SUFFIX: u32 = 999;
 pub const MARK: &str = "resources/bundled/folder-names";
 /// The file in a slot that only a slot holding a system has.
 const SYSTEM: &str = "startup/radix";
+/// The bundles the system finds, for everyone, by the path of their ID:
+/// Podman, which container services run as
+/// `/applications/io.podman.podman/bin/podman` and hold in their views
+/// (ADR 0641). bundled keeps a link at such an ID to its folder, as a
+/// move leaves one at each bundle's ID.
+pub const BY_ID: [&str; 1] = ["io.podman.podman"];
 
 /// The short name of the ID `base_id`: its last label, as
 /// `meander` of `org.dukovo.meander`.
@@ -139,6 +145,20 @@ pub fn entry_at(parent: &str, full_id: &str, folder: &str) -> String {
     if by_id.is_ok_and(|st| st.is_dir()) { full_id.into() } else { folder.into() }
 }
 
+/// Leaves a link at `id` in `place`, a place for everyone, that leads to
+/// `folder`, the bundle's folder, when `id` is one of [`BY_ID`], its
+/// folder is not named by it, and nothing has that name.
+///
+/// # Errors
+///
+/// When `place` cannot be searched, or the link cannot be made.
+pub fn link_by_id(place: &Dir, id: &str, folder: &str) -> io::Result<()> {
+    if id == folder || !BY_ID.contains(&id) || place.stat_at(id)?.is_some() {
+        return Ok(());
+    }
+    place.symlink(folder, id)
+}
+
 /// What a move did with a folder named by an ID.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Moved {
@@ -223,6 +243,26 @@ mod tests {
         std::fs::create_dir_all(&path).unwrap();
         let dir = Dir::open(path.to_str().unwrap()).unwrap();
         (path, dir)
+    }
+
+    #[test]
+    fn podman_is_found_by_its_id_where_container_services_look_for_it() {
+        assert_eq!(
+            format!("{}/{}", crate::bundled::EVERYONE, BY_ID[0]),
+            manifest::service::PODMAN_BUNDLE
+        );
+        let (path, place) = scratch("by-id");
+        std::fs::create_dir(path.join("podman")).unwrap();
+        std::fs::create_dir(path.join("notes")).unwrap();
+        link_by_id(&place, "io.podman.podman", "podman").unwrap();
+        link_by_id(&place, "org.example.notes", "notes").unwrap();
+        assert_eq!(place.read_link("io.podman.podman").unwrap().as_deref(), Some("podman"));
+        assert_eq!(place.stat_at("org.example.notes").unwrap().map(|st| st.st_ino), None);
+        // Once there, or with its folder by its ID, it is left as it is.
+        link_by_id(&place, "io.podman.podman", "podman").unwrap();
+        link_by_id(&place, "io.podman.podman", "io.podman.podman").unwrap();
+        assert_eq!(place.read_link("io.podman.podman").unwrap().as_deref(), Some("podman"));
+        std::fs::remove_dir_all(&path).unwrap();
     }
 
     #[test]

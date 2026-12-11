@@ -17,10 +17,12 @@
 //! runs in the bundle's sandbox: a process of its own whose root is a
 //! view (ADR 0215) of the system's commands, libraries, resources and
 //! settings, read-only, the devices every program has, the bundle's
-//! folder, read-only, its data folder, `~/app-data/ID`, which it may
-//! change, and a `/tmp` of its own, each at its real path; with the
-//! network only as its manifest asks, a clean environment, and the
-//! terminal as descriptors 0 to 2. One that was given `display` also
+//! folder, read-only, its data folder, `~/app-data/NAME`, which it may
+//! change, and a `/tmp` of its own, `/tmp/.app-NAME`, each at its real
+//! path. NAME is the app's folder name, which bundled gives it (ADR
+//! 0930); a data folder by its ID, from before names, is taken first. It
+//! runs with the network only as its manifest asks, a clean environment,
+//! and the terminal as descriptors 0 to 2. One that was given `display` also
 //! finds the desktop it was started in, through a socket of its own
 //! (`bundles::desktop`, ADR 0841).
 //!
@@ -1869,11 +1871,11 @@ mod tests {
         .iter()
         .map(|(k, v)| ((*k).into(), (*v).into()))
         .collect();
-        let env = environment(&user, "/users/alice/app-data/org.example.notes", &caller);
+        let env = environment(&user, "/users/alice/app-data/notes", &caller);
         assert_eq!(
             env,
             [
-                "HOME=/users/alice/app-data/org.example.notes",
+                "HOME=/users/alice/app-data/notes",
                 "USER=alice",
                 "LOGNAME=alice",
                 "PATH=/system/commands",

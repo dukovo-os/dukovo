@@ -18,7 +18,7 @@
 //! The first playbook, python.yml, installs Python on the machine, which
 //! has none, with `ansible.builtin.raw`: the bundle org.python.python, from
 //! its file on the first disk, for everyone; Ansible then runs its modules
-//! with the interpreter at /applications/org.python.python@3.15/bin/python3,
+//! with the interpreter at /applications/python@3.15/bin/python3,
 //! by its path. The second, site.yml, makes `ansible.builtin.setup` say the
 //! system is Dukovo, and runs each module of the collection as alice
 //! through elevate: it gathers Dukovo's facts, adds the feature

@@ -23,7 +23,7 @@
 //! asks whether it would.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::updates::check_why;
 use super::{Action, Ansible, Args, Bad, Examples, Field, Nothing, Runs, Tests, Undo};
@@ -47,10 +47,6 @@ const UPDATE_TESTS: Tests = Tests { browser: "web-console/updates", ..TESTS };
 /// The tests of the actions that read the catalogs and install from them,
 /// whose page is the one that adds an app.
 const CATALOG_TESTS: Tests = Tests { browser: "web-console/add-app", ..TESTS };
-
-/// Where the apps everyone has are: a folder of each, by its ID with its
-/// line. admind does not see it, which is why a change here names no file.
-const FOLDER: &str = "/applications";
 
 /// The most characters of an app's ID with its line: the ID is at most
 /// 255, which `check_full_id` holds, and its line three numbers.
@@ -972,17 +968,22 @@ impl Action for Install {
         Some(args.id.clone())
     }
 
-    /// Run again once the app is there, it does nothing: its folder is the
-    /// sign that it was done.
+    /// The collection's module, which installs the app for everyone when
+    /// everyone's list has no row of it and otherwise does nothing: a
+    /// playbook run again changes nothing. The hash of the sheet is left
+    /// out, as a playbook installs the newest version the catalogs list
+    /// on each machine it runs on.
     fn ansible(args: &Installing) -> Ansible {
-        let mut task = Ansible::command(
+        let mut params = Map::new();
+        params.insert("id".into(), args.id.clone().into());
+        params.insert("for_everyone".into(), true.into());
+        params.insert("state".into(), "present".into());
+        Ansible::module(
             format!("{}: {}", Self::TITLE, args.id),
-            &Self::argv(args),
+            "dukovo.system.bundle",
+            params,
             true,
-            true,
-        );
-        task.params.insert("creates".into(), format!("{FOLDER}/{}", args.id).into());
-        task
+        )
     }
 
     fn probe(_: &Installing) -> Option<Vec<String>> {
@@ -1517,12 +1518,19 @@ mod tests {
                 Some(&["bundle", "list", "--json"].map(String::from)[..])
             );
         }
-        // Ansible: the command, as root, that does nothing when the app's folder is there.
+        // Ansible: the collection's module, as root, which does nothing when
+        // the app is installed, whatever its folder's name, and newest.
         assert!(with.ansible.become_root);
-        assert_eq!(with.ansible.params["creates"], "/applications/org.nodejs.node@22");
+        assert_eq!(with.ansible.module, "dukovo.system.bundle");
         let yaml = super::super::show::yaml(&with.ansible);
-        assert!(yaml.contains("    creates: \"/applications/org.nodejs.node@22\"\n"), "{yaml}");
-        assert!(yaml.contains("  become: true\n"), "{yaml}");
+        assert!(
+            yaml.contains(
+                "  dukovo.system.bundle:\n    for_everyone: true\n    id: \"org.nodejs.node@22\"\n    \
+                 state: \"present\"\n  become: true\n"
+            ),
+            "{yaml}"
+        );
+        assert!(!yaml.contains("sha256") && !yaml.contains("creates"), "{yaml}");
         for hash in [
             "xyz",
             "",

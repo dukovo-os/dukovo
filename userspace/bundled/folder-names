@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# This system finds apps' folders by their short names (ADR 0930).
+#
+# bundled(8) looks for this file in the machine's other system, the one
+# an update or a rollback starts next: while that system has none, it is
+# one that finds apps' folders by their IDs, and bundled keeps making
+# them so. What the file holds is not read.

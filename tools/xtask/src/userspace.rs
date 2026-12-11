@@ -434,6 +434,12 @@ pub const POINTERS_DIR: &str = "system/resources/pointers";
 pub const REPORT: &str = "userspace/report";
 pub const REPORT_DIR: &str = "system/resources/report";
 
+/// The mark that this system finds apps' folders by their short names
+/// (bundled(8), ADR 0930), and where in the boot archive it goes: where
+/// bundled looks for it in the machine's other system.
+pub const BUNDLED: &str = "userspace/bundled";
+pub const BUNDLED_DIR: &str = "system/resources/bundled";
+
 /// The console's pages (admind(8), ADR 0514), and where in the boot
 /// archive they go: the folder admind serves. Its `manifest.txt` lists
 /// the SHA-256 of each file, and the folder `tests` beside the pages,
@@ -834,6 +840,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_tree(ctx, TROUBLESHOOT, TROUBLESHOOT_DIR, &[], &mut files)?;
     install_tree(ctx, TUNE, TUNE_DIR, &[], &mut files)?;
     install_tree(ctx, REPORT, REPORT_DIR, &[], &mut files)?;
+    install_tree(ctx, BUNDLED, BUNDLED_DIR, &[], &mut files)?;
     install_tree(ctx, THEMES, THEMES_DIR, &[], &mut files)?;
     install_tree(ctx, POINTERS, POINTERS_DIR, &[], &mut files)?;
     install_admin(ctx, &mut files)?;

@@ -8,8 +8,9 @@
 //! Each is the release and commit of its port's recipe, fetched with
 //! [`ports::fetch`], built as upstream builds it for Linux with the host's
 //! Clang at `-O2`, without the port's patches (they adapt it to Radix) and
-//! with only what the benchmarks use. The prefix is the bundle's, so the
-//! paths the benchmarks use are the same on both systems. A server's build
+//! with only what the benchmarks use. The prefix is the bundle's folder by
+//! its ID, which serverbench looks in first, as it does on a Dukovo that
+//! has not moved apps' folders to their names (ADR 0930). A server's build
 //! is kept in `target/bench/linux-servers/<bundle id>` with a stamp of
 //! what it was built from, and is not made again while the stamp holds.
 //!

@@ -7,8 +7,11 @@
 //! ran left it, so that going back to that version brings its data back
 //! too. It runs as the person, so it copies only what they may read.
 //!
-//! - `~/app-data/.snapshots/ID/.ran` says which version last ran.
-//! - `~/app-data/.snapshots/ID/VERSION` is the data that version left.
+//! - `~/app-data/.snapshots/FOLDER/.ran` says which version last ran.
+//! - `~/app-data/.snapshots/FOLDER/VERSION` is the data that version left.
+//!
+//! FOLDER is the name of the app's data folder, `~/app-data/FOLDER`: its
+//! short name, or its ID where it was not moved (ADR 0930).
 //!
 //! Going to a newer version, the data is copied and goes on with it.
 //! Going back to an older one whose data is kept, the two change places,
@@ -94,19 +97,20 @@ fn prune(copies: &Path, now: SystemTime) {
     }
 }
 
-/// Brings the data of app `id` in `app_data` to `version`, which is about
-/// to run, `now`: what is to be said of it, if anything.
+/// Brings the data of an app, the folder `folder` in `app_data`, to
+/// `version`, which is about to run, `now`: what is to be said of it, if
+/// anything.
 ///
 /// # Errors
 ///
 /// If a copy cannot be made or put back: the data is then as it was.
 pub fn carry(
     app_data: &Path,
-    id: &str,
+    folder: &str,
     version: &str,
     now: SystemTime,
 ) -> Result<Option<String>, String> {
-    carry_with(app_data, id, version, now, false)
+    carry_with(app_data, folder, version, now, false)
 }
 
 /// As [`carry`], for the data folder `id` in `/shared/services/ID` of a
@@ -127,12 +131,12 @@ pub fn carry_owned(
 
 fn carry_with(
     app_data: &Path,
-    id: &str,
+    folder: &str,
     version: &str,
     now: SystemTime,
     owners: bool,
 ) -> Result<Option<String>, String> {
-    let copies = app_data.join(SNAPSHOTS).join(id);
+    let copies = app_data.join(SNAPSHOTS).join(folder);
     let failed = |what: &Path, e: io::Error| format!("{}: {e}", what.display());
     fs::DirBuilder::new()
         .recursive(true)
@@ -159,7 +163,7 @@ fn carry_with(
         mark(version)?;
         return Ok(None);
     }
-    let data = app_data.join(id);
+    let data = app_data.join(folder);
     let kept = copies.join(&ran);
     let back = copies.join(version);
     let going_back = compare_versions(version, &ran) == Ordering::Less && back.is_dir();
@@ -172,7 +176,7 @@ fn carry_with(
         }
         touch(&kept, now);
         format!(
-            "{id}: brought back the data {version} left, and kept what {ran} left for {} days",
+            "{folder}: brought back the data {version} left, and kept what {ran} left for {} days",
             KEPT_FOR.as_secs() / 86_400
         )
     } else {
@@ -182,7 +186,7 @@ fn carry_with(
         }
         touch(&kept, now);
         format!(
-            "{id}: kept a copy of the data {ran} left, for {} days, to go back to",
+            "{folder}: kept a copy of the data {ran} left, for {} days, to go back to",
             KEPT_FOR.as_secs() / 86_400
         )
     };

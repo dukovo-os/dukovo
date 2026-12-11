@@ -22,7 +22,7 @@ use std::time::Duration;
 use super::answer::{Fetch, Reply};
 use super::change::{self, AddRequest, Ctx, OVERRIDE, SERVICE};
 use super::conf::{self, Facts, Kind};
-use super::host::{BUNDLE_CONF, Checked, Host, NGINX, PHP_FPM, Paths, Rule, STATE, Svc};
+use super::host::{Checked, Host, NGINX, PHP_FPM, Paths, Rule, STATE, Svc};
 use super::plan::{LOGS, NGINX_HOME, SETTINGS};
 use super::stage::{CONF, conf_view};
 use crate::bundles::sizes;
@@ -31,12 +31,15 @@ use crate::logd;
 
 /// The text of nginx's service file as the bundle writes it.
 pub const NGINX_SERVICE: &str = "service_version = 1\ndescription = \"nginx\"\n\
-    program = \"/applications/org.nginx.nginx/bin/nginx-service\"\n\
+    program = \"/applications/nginx/bin/nginx-service\"\n\
     enabled = true\n\n[permissions]\nnetwork.outbound = false\nnetwork.listen = [\"80\", \"443\"]\n\
-    files.read = [\"/applications/org.nginx.nginx\", \"/shared/www\"]\n\
+    files.read = [\"/applications/nginx\", \"/shared/www\"]\n\
     files.read-write = [\"/shared/services/org.nginx.nginx\"]\n\n\
     [[sockets]]\nport = 80\naddress = \"0.0.0.0\"\nname = \"http\"\nnon-blocking = true\n\n\
     [[sockets]]\nport = 80\naddress = \"::\"\nname = \"http6\"\nnon-blocking = true\n";
+
+/// Where the nginx bundle is: its folder, by its short name (ADR 0930).
+pub const NGINX_FOLDER: &str = "/applications/nginx";
 
 /// The bundle's own `nginx.conf`.
 pub const NGINX_CONF: &str = include_str!("../../../../../ports/nginx/nginx.conf");
@@ -148,7 +151,7 @@ impl Fake {
             cut_walks: Cell::new(false),
         };
         fake.put(SERVICE, NGINX_SERVICE);
-        fake.put(BUNDLE_CONF, NGINX_CONF);
+        fake.put(&format!("{NGINX_FOLDER}/conf/nginx.conf"), NGINX_CONF);
         fake.put(&conf_view(), NGINX_CONF);
         // nginx's service makes the folder of the sites' logs when it starts.
         fs::create_dir_all(fake.real(LOGS)).expect("the sites' logs folder");
@@ -507,6 +510,13 @@ impl Host for Fake {
 
     fn installed(&self, _bundle: &str, service: &str) -> bool {
         self.cell(service).is_ok_and(|cell| cell.get().is_some())
+    }
+
+    fn bundle_folder(&self, bundle: &str) -> Result<String, String> {
+        match bundle {
+            super::host::NGINX_BUNDLE if self.nginx.get().is_some() => Ok(NGINX_FOLDER.into()),
+            _ => Err(format!("{bundle} is not installed for everyone")),
+        }
     }
 
     fn state(&self, service: &str) -> Result<Option<Svc>, String> {

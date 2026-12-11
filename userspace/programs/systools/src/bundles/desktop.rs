@@ -374,7 +374,7 @@ mod tests {
 
         /// A folder for one app's socket, as the runner makes it.
         fn folder(&self) -> String {
-            let folder = self.root.join(".app-org.example.notes.display-1");
+            let folder = self.root.join(".app-notes.display-1");
             std::fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
             folder.to_str().unwrap().to_owned()
         }

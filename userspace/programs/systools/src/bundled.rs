@@ -897,6 +897,12 @@ fn install_in(
         Ok(Some(st)) if same(&st, &made) => {}
         _ => return Err(format!("{path}/{at} changed as it was installed")),
     }
+    if place == Place::Everyone {
+        // What the system finds by its ID's path is found there too.
+        if let Err(e) = names::link_by_id(places, &id, &at) {
+            eprintln!("bundled: no link at {path}/{id} to {at}: {e}");
+        }
+    }
     let previous = registry.installed(place, replaced).map(|i| i.version.clone());
     // trust said each binding to another key moves to this one. What the
     // old publisher's feed withdrew is not said of the new one's versions.

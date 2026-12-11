@@ -348,6 +348,9 @@ mod tests {
         fn installed(&self, _: &str, _: &str) -> bool {
             true
         }
+        fn bundle_folder(&self, _: &str) -> Result<String, String> {
+            Err("not asked".into())
+        }
         fn state(&self, _: &str) -> Result<Option<super::super::host::Svc>, String> {
             Ok(None)
         }
