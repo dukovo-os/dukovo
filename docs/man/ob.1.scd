@@ -2297,7 +2297,12 @@ _target/userspace/_).
 	the targets list already, packed again as other bytes, is not an
 	error but is kept as signed, listed on a line that starts with *=*,
 	and the rest of the batch is signed. The new bundles wait in
-	_out/catalog/store/_.
+	_out/catalog/store/_. Each target lists the names of its bundle's
+	commands as *custom.commands*, and no word, a short name (the last
+	part of an ID) or a command, may belong to two IDs (ADR 0931): a
+	clash is refused before anything is asked, naming the word and both
+	IDs. A target signed before lists its commands once its bundle is
+	in _out/catalog/store/_.
 
 	A pack of a listed version is compared with the newest build the
 	targets list of it, file by file, by the signed _files.sha256_

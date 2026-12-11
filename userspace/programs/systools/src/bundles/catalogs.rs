@@ -592,9 +592,6 @@ impl Index {
     /// commands is. The short name is the last label of the ID, before its
     /// line. A `word` of the form `NAME@LINE` names only that line's
     /// bundle, by its short name.
-    // Nothing but the tests asks yet: `bundle install` takes it up (ADR
-    // 0931).
-    #[cfg_attr(not(test), allow(dead_code))]
     #[must_use]
     pub fn matching(&self, word: &str) -> Vec<&Entry> {
         let (name, line) = match word.split_once('@') {

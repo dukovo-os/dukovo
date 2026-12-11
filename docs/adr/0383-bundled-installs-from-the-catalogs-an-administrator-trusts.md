@@ -7,7 +7,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 - Status: Accepted; an app's sheet can be read before its install, and
   the install pinned to it, since
-  [0569](0569-websites-databases-and-apps-are-added-from-the-web-console-through-website-8-database-8-and-the-catalog-s-sheet.md)
+  [0569](0569-websites-databases-and-apps-are-added-from-the-web-console-through-website-8-database-8-and-the-catalog-s-sheet.md); a bundle is named by its short name or a command since
+  [0931](0931-a-bundle-is-named-by-its-short-name-or-a-command-and-the-catalog-keeps-each-such-word-to-one-bundle.md)
 - Date: 2026-11-03
 
 ## Context

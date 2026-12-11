@@ -128,11 +128,17 @@ pub const SERIAL: &[&str] = &["ttyACM", "ttyUSB"];
 /// XDG_RUNTIME_DIR.
 const RUNTIME: &str = "runtime";
 
-/// `bundle run [--command NAME] ID [ARGUMENT...]`.
-pub fn run(id: &str, command: Option<&str>, args: Vec<OsString>) -> Result<i32, Fail> {
-    manifest::bundle::check_full_id(id).map_err(util::usage)?;
-    match locate(&Find::Id(id.into()))? {
-        Target::Bundle(found, said) => start(&found, &said, command, args),
+/// `bundle run [--command NAME] WORD [ARGUMENT...]`: WORD is the
+/// bundle's ID, its folder's name, or one of its commands, which runs
+/// unless `--command` names another (ADR 0931).
+pub fn run(word: &str, command: Option<&str>, args: Vec<OsString>) -> Result<i32, Fail> {
+    super::protocol::check_bundle_word(word).map_err(util::usage)?;
+    match locate(&Find::Id(word.into()))? {
+        Target::Bundle(found, said) => {
+            let named = word == found.id || word == found.folder || word == found.name;
+            let command = command.or((!named).then_some(word));
+            start(&found, &said, command, args)
+        }
         Target::AddOn(_) => Err(fail("bundled answered out of turn".into())),
     }
 }

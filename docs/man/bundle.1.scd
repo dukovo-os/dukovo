@@ -253,8 +253,11 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 *install* _id_ [*--from* _catalog_] [*--sha256* _hex_] [*--for-everyone*] [*--yes*]
 	Fetches the newest version of _id_ from the first catalog that lists
 	it, or from _catalog_, and installs it as a file, with the catalog's
-	name on its sheet. bundle takes what it is given for a file when it
-	has a _/_, ends in _.dkv_ or names a file that is there. With
+	name on its sheet. _id_ may also be a bundle's short name, the last
+	part of its ID, with _@LINE_ for a line, or one of its commands:
+	*bundle install meander*, *bundle install rg* (NAMING A BUNDLE).
+	bundle takes what it is given for a file only when it has a _/_ or
+	ends in _.dkv_. With
 	*--sha256*, only the file whose SHA-256 is _hex_, 64 hexadecimal
 	digits, installs, which is the one whose sheet *bundle sheet*
 	showed: if the catalog lists another file by now, a newer
@@ -505,9 +508,29 @@ _org.example.notes_ is in _/applications/notes_ or _~/applications/notes_,
 with its data in _~/app-data/notes_, and a line adds _@LINE_ (_node@24_).
 An ID whose name another ID has first on the computer gets _-2_, _-3_ and on
 to _-999_ after it; _add-ons_, _commands_ and _linux_ are never a name
-(*bundled*(8), FOLDER NAMES). Every command still takes the ID. A folder
-made before names keeps the ID as its name until *bundled* moves it, and
-*list* shows that name in its FOLDER column.
+(*bundled*(8), FOLDER NAMES). A folder made before names keeps the ID as
+its name until *bundled* moves it, and *list* shows that name in its
+FOLDER column.
+
+# NAMING A BUNDLE
+
+Wherever a subcommand takes an installed bundle's _id_ (*info*,
+*remove*, *forget*, *update*, *rollback*, *hold*, *unhold*, *history*,
+*run*, *grant* and *revoke*), a word that names it serves as well: its
+folder's name (_notes-2_, _node@24_), or a command that exactly one of
+your bundles and everyone's adds. The ID is tried first, then the folder,
+then the command; a command that several bundles add, such as the lines
+of one ID, is refused with their IDs to choose from. *run* of a command
+runs that command. A removed bundle whose ID is still bound here is
+named by the folder it had.
+
+*install* and *sheet* of a catalog's bundle take its ID, its short name,
+with _@LINE_ for a line, or one of its commands, which a catalog lists
+since it was signed with them. A word that names one ID installs as that
+ID would, the newest line of it when it names several of its lines; one
+that names the bundles of several IDs, which only catalogs of other
+publishers can list, installs nothing and says their IDs. Dukovo's
+catalog lists no word for two IDs.
 
 # LINES
 

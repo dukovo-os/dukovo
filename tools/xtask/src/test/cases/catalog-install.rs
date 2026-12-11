@@ -11,9 +11,10 @@
 //! turns off, so that nothing here reaches the network; bundle search
 //! finds ripgrep in hers and not bat. The catalog also lists the known flaws of two test
 //! advisories in crates ripgrep links (ADR 0389), which bundle search
-//! flags. Installed by its ID, ripgrep's sheet says it comes from the
-//! catalog, with no warning about its key, and names both flaws; rg runs,
-//! and bundle list flags it too. The daily check, which turning updates
+//! flags. Installed by its command, rg (ADR 0931), ripgrep's sheet says
+//! it comes from the catalog, with no warning about its key, and names
+//! both flaws; rg runs, bundle list flags it too, and bundle info by its
+//! short name says where it is. The daily check, which turning updates
 //! by themselves on starts at once, writes the flaws in the history and
 //! keeps them for the next sign-in. bat's
 //! file, which no catalog lists, shows the warning, and she says no.
@@ -25,7 +26,7 @@
 //! added, Alice installs a file of ripgrep's ID signed by a key nobody
 //! knows, and keeps a note in its data folder. A second such file, which
 //! an administrator installs for everyone once the catalog is added, is
-//! refused, naming the catalog. Alice's install of ripgrep by its ID
+//! refused, naming the catalog. Alice's install of ripgrep by its command
 //! then warns that it replaces the app of that key, and sets its data
 //! aside in `.set-aside` of her `app-data`, where the note is found. A
 //! bundle of an ID no catalog lists moves to a new key with a rollover
@@ -142,10 +143,11 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
         ),
     )?;
     vm.expect_screen(&["belongs to the publisher catalog test vouches for: install it from test"])?;
-    // By its ID: fetched and checked by the client, and trusted as the
-    // catalog's. The key Alice's file of the ID was signed by is not the
-    // catalog's publisher's, so the sheet warns that this replaces it.
-    answer_prompt(vm, "$", "clear; bundle install io.github.burntsushi.ripgrep")?;
+    // By its command, which the catalog lists (ADR 0931): fetched and
+    // checked by the client, and trusted as the catalog's. The key Alice's
+    // file of the ID was signed by is not the catalog's publisher's, so
+    // the sheet warns that this replaces it.
+    answer_prompt(vm, "$", "clear; bundle install rg")?;
     vm.expect_screen(&[
         "ripgrep 15.2.0, for yourself",
         "  From catalog test, which this computer trusts: it lists this very",
@@ -183,11 +185,12 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["[warning] ", "A: always"])?;
     vm.type_text("a")?;
     vm.expect_screen(&["ripgrep 15.2.0"])?;
-    // Flagged where it is listed.
-    answer_prompt(vm, "$", "clear; bundle list")?;
+    // Flagged where it is listed; found by its short name.
+    answer_prompt(vm, "$", "clear; bundle list; bundle info ripgrep | grep '  In '")?;
     vm.expect_screen(&[
         "FOR        FLAWS    NAME",
         "io.github.burntsushi.ripgrep  ripgrep  15.2.0   you        2, high  ripgrep",
+        "  In /users/alice/applications/ripgrep",
     ])?;
     // The daily check, which turning updates by themselves on starts at
     // once, writes the flaws in the history, and the log.

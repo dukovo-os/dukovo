@@ -2073,6 +2073,108 @@ fn set_default(
     })
 }
 
+/// `request` with each word that names a bundle of the asker's or
+/// everyone's turned into its full ID ([`installed_id`]), so that what
+/// serves it sees full IDs as before (ADR 0931). The word of `get` and
+/// `sheet` is a catalog's, which [`fetch_newest`] finds; that of `run`
+/// stays a word unless it names a folder ([`to_run`]).
+fn by_full_id(registry: &Registry, asker: u32, request: Request) -> Result<Request, String> {
+    let id = |word: String| installed_id(registry, asker, &word);
+    let ids = |words: Vec<String>| words.into_iter().map(id).collect::<Result<Vec<_>, _>>();
+    Ok(match request {
+        Request::Info { id: word, json } => Request::Info { id: id(word)?, json },
+        Request::Remove { id: word, everyone, purge } => {
+            Request::Remove { id: id(word)?, everyone, purge }
+        }
+        Request::Grant { id: word, permission, words } => {
+            Request::Grant { id: id(word)?, permission, words }
+        }
+        Request::Revoke { id: word, permission } => Request::Revoke { id: id(word)?, permission },
+        Request::Update { ids: words, everyone, check, yes } => {
+            Request::Update { ids: ids(words)?, everyone, check, yes }
+        }
+        Request::Rollback { id: word, everyone } => Request::Rollback { id: id(word)?, everyone },
+        Request::Forget { id: word, everyone } => Request::Forget { id: id(word)?, everyone },
+        Request::Hold { id: word, everyone, on, by, why } => {
+            Request::Hold { id: id(word)?, everyone, on, by, why }
+        }
+        Request::Tonight { ids: words, on, yes, by } => {
+            Request::Tonight { ids: ids(words)?, on, yes, by }
+        }
+        Request::History { id: Some(word) } => Request::History { id: Some(id(word)?) },
+        Request::Run { find: Find::Id(word) } => {
+            Request::Run { find: to_run(registry, asker, word) }
+        }
+        request => request,
+    })
+}
+
+/// The bundles of `asker` and everyone's.
+fn in_reach(registry: &Registry, asker: u32) -> impl Iterator<Item = &Installed> {
+    registry
+        .installed
+        .iter()
+        .filter(move |i| i.place == Place::User(asker) || i.place == Place::Everyone)
+}
+
+/// The full ID that `word` names, of the bundles of `asker` and
+/// everyone's (ADR 0931): itself, when it is one; else that of the bundle
+/// whose folder it names; else that of the one bundle that adds it as a
+/// command; else an ID bound to a key there whose folder it would name,
+/// as one removed with its data kept is.
+///
+/// # Errors
+///
+/// When it names none of these, or is a command of more than one.
+fn installed_id(registry: &Registry, asker: u32, word: &str) -> Result<String, String> {
+    if manifest::bundle::check_full_id(word).is_ok() {
+        return Ok(word.into());
+    }
+    if let Some(installed) = in_reach(registry, asker).find(|i| registry.folder_of(&i.id) == word) {
+        return Ok(installed.id.clone());
+    }
+    let adds = |i: &&Installed| {
+        installed_manifest(registry, i.place, &i.id)
+            .is_ok_and(|m| m.commands.iter().any(|c| c.name == *word))
+    };
+    let mut adding: Vec<&str> =
+        in_reach(registry, asker).filter(adds).map(|i| i.id.as_str()).collect();
+    adding.sort_unstable();
+    adding.dedup();
+    match adding.as_slice() {
+        [id] => return Ok((*id).into()),
+        [] => {}
+        several => {
+            return Err(format!(
+                "{word} is a command of {}: name one by its ID",
+                several.join(" and ")
+            ));
+        }
+    }
+    registry
+        .bound
+        .iter()
+        .filter(|b| b.place == Place::User(asker) || b.place == Place::Everyone)
+        .find(|b| registry.folder_of(&b.id) == word)
+        .map(|b| b.id.clone())
+        .ok_or_else(|| {
+            format!("{word}: no bundle of yours or everyone's has that ID, folder or command")
+        })
+}
+
+/// What `run`'s word finds (ADR 0931): the bundle of an ID, or of the
+/// folder it names, else the bundle that adds it as a command, which
+/// [`find`] chooses among lines.
+fn to_run(registry: &Registry, asker: u32, word: String) -> Find {
+    if manifest::bundle::check_full_id(&word).is_ok() {
+        return Find::Id(word);
+    }
+    match in_reach(registry, asker).find(|i| registry.folder_of(&i.id) == word) {
+        Some(installed) => Find::Id(installed.id.clone()),
+        None => Find::Command(word),
+    }
+}
+
 /// The bundle to run that `find` names, the asker's own before
 /// everyone's, and what bundled recorded of it; or, when it names an ID
 /// or a command that several lines of an ID have, those lines, for the
@@ -3461,46 +3563,68 @@ struct Fetched {
     file: PathBuf,
 }
 
-/// Fetches the newest version of `id` that `catalog`, or the first catalog
-/// that lists it, lists; or, when `id` came from a catalog already here,
-/// that catalog's. The catalogs are read anew first, and the file is
-/// checked against its length and SHA-256 as it comes. What cannot be done
-/// ends in the ID of its error: APP-101 when no catalog lists it and
-/// APP-103 when none could be read.
+/// Fetches the newest version of `word` that `catalog`, or the first
+/// catalog that lists it, lists; or, when its ID came from a catalog
+/// already here, that catalog's. `word` is a full ID, or a word that the
+/// catalogs read find ([`catalog_id`]). The catalogs are read anew first,
+/// and the file is checked against its length and SHA-256 as it comes.
+/// What cannot be done ends in the ID of its error: APP-101 when no
+/// catalog lists it and APP-103 when none could be read.
 fn fetch_newest(
     shared: &Shared,
     asker: u32,
-    id: &str,
+    word: &str,
     catalog: Option<&str>,
     everyone: bool,
     sha256: Option<&str>,
 ) -> Result<Fetched, String> {
     let place = if everyone { Place::Everyone } else { Place::User(asker) };
-    let bound = {
+    let bound_of = |id: &str| {
         let registry = shared.lock();
         let own = if everyone { None } else { registry.catalog_bound(place, id) };
         own.or_else(|| registry.catalog_bound(Place::Everyone, id)).map(|b| b.catalog.clone())
     };
-    if let (Some(bound), Some(asked)) = (&bound, catalog)
-        && bound != asked
-    {
-        return Err(format!("{id} comes from catalog {bound}, since its first install from it"));
-    }
-    let only = catalog.or(bound.as_deref());
+    let only_for = |id: &str| -> Result<Option<String>, String> {
+        let bound = bound_of(id);
+        if let (Some(bound), Some(asked)) = (&bound, catalog)
+            && bound != asked
+        {
+            return Err(format!(
+                "{id} comes from catalog {bound}, since its first install from it"
+            ));
+        }
+        Ok(catalog.map(String::from).or(bound))
+    };
+    // A full ID reads only the catalog it is bound to; a word, every one,
+    // to find the ID first.
+    let known = manifest::bundle::check_full_id(word).is_ok();
+    let first = if known { only_for(word)? } else { catalog.map(String::from) };
     let _reading = shared.catalogs();
-    let (mut open, failed) = open_for_asker(shared, only)?;
+    let (mut open, failed) = open_for_asker(shared, first.as_deref())?;
     if open.is_empty() {
         return Err(none_read(&failed));
     }
+    let (id, only) = if known {
+        (word.to_string(), first)
+    } else {
+        let indexes: Vec<(&str, &catalogs::Index)> =
+            open.iter().map(|(catalog, read)| (catalog.name.as_str(), &read.index)).collect();
+        let id = catalog_id(&indexes, &failed, word)?;
+        let only = only_for(&id)?;
+        (id, only)
+    };
     let mut chosen = None;
     for (catalog, read) in &mut open {
-        if let Some(entry) = read.index.newest(id).cloned() {
+        if only.as_deref().is_some_and(|only| catalog.name != only) {
+            continue;
+        }
+        if let Some(entry) = read.index.newest(&id).cloned() {
             chosen = Some((catalog.name.clone(), read, entry));
             break;
         }
     }
     let Some((name, read, entry)) = chosen else {
-        let mut why = match only {
+        let mut why = match &only {
             Some(only) => format!("catalog {only} does not list {id}"),
             None => format!("no catalog lists {id}"),
         };
@@ -3509,10 +3633,73 @@ fn fetch_newest(
         }
         return Err(why + " (APP-101)");
     };
-    if let Some(why) = another_file(&name, id, &entry, sha256) {
+    if let Some(why) = another_file(&name, &id, &entry, sha256) {
         return Err(why);
     }
     Ok(Fetched { catalog: name, file: read.fetch(&entry)? })
+}
+
+/// The ID that `word` names in the catalogs read, each a name and its
+/// index (ADR 0931): of the bundles whose short name, or one of whose
+/// commands, it is. One line's full ID when it names one line; the ID,
+/// whose newest line installs, when it names several lines of it. The
+/// catalogs of `failed` are said when it names none.
+///
+/// # Errors
+///
+/// When it names no bundle there (APP-101), or the bundles of several IDs,
+/// which are said, to choose one by its ID.
+fn catalog_id(
+    indexes: &[(&str, &catalogs::Index)],
+    failed: &[Unread],
+    word: &str,
+) -> Result<String, String> {
+    let hits: Vec<(&str, &catalogs::Entry)> = indexes
+        .iter()
+        .flat_map(|(catalog, index)| {
+            index.matching(word).into_iter().map(|entry| (*catalog, entry))
+        })
+        .collect();
+    let mut ids: Vec<&str> = hits.iter().map(|(_, entry)| base_id(&entry.id)).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    match ids.as_slice() {
+        [] => {
+            let mut why = format!("no bundle in your catalogs is called {word}");
+            for note in failed.iter().map(Unread::note) {
+                why += &format!("; {note}");
+            }
+            Err(why + " (APP-101)")
+        }
+        [id] => {
+            let mut full: Vec<&str> = hits.iter().map(|(_, entry)| entry.id.as_str()).collect();
+            full.sort_unstable();
+            full.dedup();
+            Ok(match full.as_slice() {
+                [one] => (*one).to_string(),
+                _ => (*id).to_string(),
+            })
+        }
+        several => {
+            let named: Vec<String> = several
+                .iter()
+                .map(|id| {
+                    let mut from: Vec<&str> = hits
+                        .iter()
+                        .filter(|(_, entry)| base_id(&entry.id) == *id)
+                        .map(|(catalog, _)| *catalog)
+                        .collect();
+                    from.dedup();
+                    format!("{id} (catalog {})", from.join(", "))
+                })
+                .collect();
+            Err(format!(
+                "{} bundles in your catalogs are called {word}: {}; install one by its ID",
+                several.len(),
+                named.join(", ")
+            ))
+        }
+    }
 }
 
 /// Why `entry`, the file `catalog` lists for `id` now, is not the one whose
@@ -5392,6 +5579,7 @@ fn serve(shared: &Shared, stream: UnixStream) {
     }
     let request = String::from_utf8(bytes).map_err(|_| "not text".to_string());
     let request = request.and_then(|line| Request::read(&line));
+    let request = request.and_then(|request| by_full_id(&shared.lock(), asker, request));
     let result = match request {
         Err(why) => Err(why),
         Ok(Request::Install { everyone, yes }) => match fds.pop() {
@@ -6079,6 +6267,123 @@ mod tests {
                  it, or `bundle update org.example.notes` takes a fixed version"
             )
         );
+    }
+
+    /// A catalog's entry of `id` at `version`, with `commands`.
+    fn listed(id: &str, version: &str, commands: &[&str]) -> catalogs::Entry {
+        catalogs::Entry {
+            path: format!("bundles/{id}-{version}.dkv"),
+            sha256: "ab".repeat(32),
+            length: 1,
+            id: id.into(),
+            version: version.into(),
+            name: id.into(),
+            owner: false,
+            withdrawn: None,
+            rebuild_reason: None,
+            commands: commands.iter().map(|c| (*c).into()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_word_finds_the_one_id_of_the_catalogs_that_it_names() {
+        let index = |entries| catalogs::Index { read: 1, expires: 2, version: 1, entries };
+        let dukovo = index(vec![
+            listed("io.github.burntsushi.ripgrep", "15.2.0", &["rg"]),
+            listed("org.nodejs.node@22", "22.12.0", &["node", "npm"]),
+            listed("org.nodejs.node@24", "24.1.0", &["node", "npm"]),
+            listed("org.example.notes", "1.0.0", &["notes"]),
+        ]);
+        let other = index(vec![
+            listed("com.example.notes", "2.0.0", &[]),
+            listed("io.github.burntsushi.ripgrep", "15.1.0", &["rg"]),
+        ]);
+        let both = [("dukovo", &dukovo), ("other", &other)];
+        let id = |word: &str| catalog_id(&both, &[], word);
+        // By short name or command, in either catalog; one line by its
+        // folder's word, and the ID when it names several lines.
+        assert_eq!(id("ripgrep").unwrap(), "io.github.burntsushi.ripgrep");
+        assert_eq!(id("rg").unwrap(), "io.github.burntsushi.ripgrep");
+        assert_eq!(id("node@22").unwrap(), "org.nodejs.node@22");
+        assert_eq!(id("node").unwrap(), "org.nodejs.node");
+        assert_eq!(id("npm").unwrap(), "org.nodejs.node");
+        // Two IDs: both said, and none chosen.
+        assert_eq!(
+            id("notes").unwrap_err(),
+            "2 bundles in your catalogs are called notes: com.example.notes (catalog other), \
+             org.example.notes (catalog dukovo); install one by its ID"
+        );
+        let unread = Unread { catalog: "far".into(), why: "it did not answer".into() };
+        let none = catalog_id(&both, &[unread], "zzz").unwrap_err();
+        assert!(none.starts_with("no bundle in your catalogs is called zzz; "), "{none}");
+        assert!(none.ends_with(" (APP-101)"), "{none}");
+    }
+
+    #[test]
+    fn a_word_names_an_installed_bundle_by_its_folder_or_a_binding() {
+        let key = crate::bundles::minisign::SecretKey::generate(&[7; 40]).unwrap().public();
+        let mut registry = Registry::default();
+        // Installed in this order, which names them so.
+        let mut install = |place, id: &str, when| {
+            let installed = Installed {
+                place,
+                id: id.into(),
+                version: "1.0.0".into(),
+                key,
+                list: "ab".repeat(32),
+                when,
+            };
+            registry.record(installed, None);
+        };
+        install(Place::User(1000), "org.example.notes", 1);
+        install(Place::Everyone, "com.example.notes", 2);
+        install(Place::User(1001), "net.example.notes", 3);
+        install(Place::Everyone, "org.nodejs.node@24", 4);
+        install(Place::User(1000), "org.example.jot", 5);
+        assert!(registry.name_all(6).is_empty());
+        registry.forget(Place::User(1000), "org.example.notes");
+        let id = |word: &str| installed_id(&registry, 1000, word);
+        // A full ID is itself, installed or not.
+        assert_eq!(id("org.example.other").unwrap(), "org.example.other");
+        // Everyone's by its folder, a line's with its line.
+        assert_eq!(id("notes-2").unwrap(), "com.example.notes");
+        assert_eq!(id("node@24").unwrap(), "org.nodejs.node@24");
+        assert_eq!(id("jot").unwrap(), "org.example.jot");
+        // Removed, still bound here: by the folder it had.
+        assert_eq!(id("notes").unwrap(), "org.example.notes");
+        // Another person's is not in reach.
+        assert_eq!(
+            id("notes-3").unwrap_err(),
+            "notes-3: no bundle of yours or everyone's has that ID, folder or command"
+        );
+        // run takes a folder's bundle by its ID, and any other word as a
+        // command.
+        assert_eq!(to_run(&registry, 1000, "notes-2".into()), Find::Id("com.example.notes".into()));
+        assert_eq!(to_run(&registry, 1000, "rg".into()), Find::Command("rg".into()));
+        assert_eq!(
+            to_run(&registry, 1000, "org.example.jot".into()),
+            Find::Id("org.example.jot".into())
+        );
+        // Each word of a request is turned into its ID.
+        let request = Request::Update {
+            ids: vec!["notes-2".into(), "jot".into()],
+            everyone: false,
+            check: true,
+            yes: false,
+        };
+        assert_eq!(
+            by_full_id(&registry, 1000, request).unwrap(),
+            Request::Update {
+                ids: vec!["com.example.notes".into(), "org.example.jot".into()],
+                everyone: false,
+                check: true,
+                yes: false,
+            }
+        );
+        let info = Request::Info { id: "notes-3".into(), json: false };
+        assert!(by_full_id(&registry, 1000, info).is_err());
+        let ask = Request::Watch { id: "org.example.jot".into() };
+        assert_eq!(by_full_id(&registry, 1000, ask.clone()).unwrap(), ask);
     }
 
     fn version_in(path: &Path, folder: &str) -> Option<String> {
