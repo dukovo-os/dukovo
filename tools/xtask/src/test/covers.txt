@@ -17,7 +17,7 @@
 # programs and their test programs, the commands it types, the drivers
 # and filesystems it uses. Each path must exist (a unit test checks).
 accounts userspace/defaults/group userspace/defaults/passwd userspace/posix/accounttest.c
-accounts userspace/posix/authd.h userspace/programs/accounts/
+accounts ports/common-passwords/ userspace/posix/authd.h userspace/programs/accounts/
 accounts userspace/programs/systools/src/account.rs userspace/programs/systools/src/authd.rs
 accounts userspace/programs/systools/src/authd/ userspace/programs/systools/src/account/
 accounts userspace/programs/systools/src/group.rs userspace/programs/systools/src/account_errors.rs
@@ -1240,6 +1240,7 @@ services userspace/programs/systools/src/servicefiles.rs
 signin ports/tmux/ userspace/defaults/group userspace/defaults/passwd userspace/posix/authd.h
 signin userspace/posix/signintest.c userspace/programs/accounts/ userspace/programs/consoled/
 signin userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
+signin userspace/programs/systools/src/account.rs userspace/programs/systools/src/account/
 signin userspace/programs/systools/src/dmesg.rs userspace/programs/systools/src/elevate.rs
 signin userspace/programs/systools/src/last.rs userspace/programs/systools/src/logger.rs
 signin userspace/programs/systools/src/login.rs userspace/programs/systools/src/prompt.rs
@@ -1273,6 +1274,8 @@ ssh-keyring userspace/programs/systools/src/ssh_askpass.rs
 ssh-keyring userspace/programs/systools/src/sshkeys.rs
 sshd kernel/net/ ports/openssh/ userspace/defaults/ssh/ userspace/posix/sshdtest.c
 sshd userspace/posix/sshtest.c userspace/programs/accounts/ userspace/programs/sshd/
+sshd userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
+sshd userspace/programs/systools/src/account.rs userspace/programs/systools/src/account/
 sshd userspace/programs/systools/src/dig.rs userspace/programs/systools/src/last.rs
 sshd userspace/programs/systools/src/netd.rs userspace/programs/systools/src/signals.rs
 stack-overflow kernel/arch/

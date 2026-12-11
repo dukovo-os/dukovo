@@ -10,7 +10,9 @@
 // bob's file holds the first key too, but others may write it, so it
 // signs no one in. As alice, she cannot turn sshd on, nor ask authd about
 // keys. `service sshd enable` starts sshd(8), which makes its host key;
-// the guest's own OpenSSH client signs in as alice, and root is refused.
+// the guest's own OpenSSH client signs in as alice, and root is refused;
+// marked to change her password, alice is refused a command, which has no
+// terminal to ask on (ADR 1115).
 // Then the host's client signs in through a port QEMU forwards, and
 // copies files with sftp and scp; when the host's last file is in
 // alice's home, the test finds her session in last(1) and the files the
@@ -335,13 +337,25 @@ static void on(void) {
 	write_text(KNOWN_HOSTS, known, 0, 0644);
 }
 
-// The guest's own client signs in as alice, and root is refused.
+// The guest's own client signs in as alice, and root is refused; alice
+// marked to change her password is refused too.
 static void guest(void) {
 	OUTPUT("", "alice\n", "/bin/sh", "-c", SSH "alice@127.0.0.1 id -un");
 	OUTPUT("", "127.0.0.1 127.0.0.1 22\n", "/bin/sh", "-c",
 			SSH "alice@127.0.0.1 'echo $SSH_CONNECTION' | cut -d' ' -f1,3,4");
 	OUTPUT("", "/users/alice\n", "/bin/sh", "-c", SSH "alice@127.0.0.1 pwd");
 	STATUS(255, "/bin/sh", "-c", SSH "root@127.0.0.1 true 2>/dev/null");
+	// An account marked to change its password is refused a command, which
+	// has no terminal to ask on, and sshd's log says why (ADR 1115).
+	SAYS(0, "", "alice is changed: asks for a new password at its next sign-in.\n", "", USER,
+			"set", "--change-password", "alice");
+	STATUS(0, "/bin/sh", "-c", SSH "alice@127.0.0.1 true 2>/dev/null; test $? -ne 0");
+	CHECK(log_says("with a terminal, at the machine or with ssh -t, which asks for a new one "
+		       "(ACC-115)",
+			30));
+	SAYS(0, "", "alice is changed: does not ask for a new password.\n", "", USER, "set",
+			"--no-change-password", "alice");
+	OUTPUT("", "alice\n", "/bin/sh", "-c", SSH "alice@127.0.0.1 id -un");
 }
 
 // What the host's client did, which it ends by writing host-done as

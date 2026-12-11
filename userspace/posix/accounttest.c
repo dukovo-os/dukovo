@@ -23,7 +23,14 @@
 // renaming waits until nothing runs for it, and moves its home, and his
 // name in the group; removing him takes him out of it, and retires his
 // number, as removing the group retires its own, which no account gets;
-// his home is kept, archived or deleted as asked.
+// his home is kept, archived or deleted as asked. Accounts end (ADR 1115):
+// a last day that is past ends what runs for bob, and his right password
+// is refused with the words of ACC-114 until `--expires never`; the last
+// administrator who lasts is given no end; a new account's end date and
+// mark to change its password are read by root and by the account itself,
+// and by no other. The password policy (ADR 1116) turns away a short, a
+// common and a name-holding password, in the command and in authd, takes a
+// good one, and is root's to change.
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -52,8 +59,12 @@
 #define ALICE 1000
 #define BOB 1001
 #define ADMINS 10
+// The number of erin, the last account made: the first none has had.
+#define ERIN 1006
 // The number of the first group people make: the lowest no account has.
 #define FAMILY 1002
+// Where the password policy is kept when it is on.
+#define POLICY_FILE "/system/settings/password-policy"
 // The words of the refusal that only an administrator changes groups.
 #define NOT_ADMINISTRATOR "group: only an administrator, inside elevate, changes groups"
 // What authd answers a wrong password, and a name there is not.
@@ -116,6 +127,23 @@ static void asks(const char *file, int line, const char *request, size_t len, co
 
 #define ASKS(request, expected, at_least) \
 	asks(__FILE__, __LINE__, REQUEST(request), expected, at_least)
+
+// Checks that authd answers `request` with `expected` and then the number
+// of seconds, as the answer of `lifecycle` ends.
+static void asks_seconds(const char *file, int line, const char *request, size_t len,
+		const char *expected) {
+	char answer[256];
+	read_answer(send_request(request, len), answer, sizeof(answer));
+	size_t head = strlen(expected);
+	size_t digits = strspn(answer + head, "0123456789");
+	if(strncmp(answer, expected, head) || digits == 0 || strcmp(answer + head + digits, "\n")) {
+		char what[512];
+		snprintf(what, sizeof(what), "authd answered \"%.200s\"", answer);
+		check_failed(file, line, what, 0);
+	}
+}
+
+#define ASKS_SECONDS(request, expected) asks_seconds(__FILE__, __LINE__, REQUEST(request), expected)
 
 // Whether the file `path` holds `text`.
 static int holds(const char *path, const char *text) {
@@ -434,9 +462,27 @@ static int alice(void) {
 	ACCOUNT(1, "", "", NOT_ADMINISTRATOR, GROUP_COMMAND, "remove", "household");
 	ACCOUNT(1, "", "", NOT_ADMINISTRATOR, GROUP_COMMAND, "rename", "household", "mine");
 	CHECK(holds(GROUP_FILE, "\nhousehold:x:1002:bob\n") && !holds(GROUP_FILE, "\nx:"));
+	// She reads the password policy, and cannot turn it on.
+	ACCOUNT(0, "", "The password policy is off: a new password gets a warning if it is empty, "
+			"short or common, and its person decides.\n", "", USER, "policy");
+	ACCOUNT(1, "", "", "only an administrator, inside elevate, changes the password policy",
+			USER, "policy", "on");
+	CHECK_ERROR(access(POLICY_FILE, F_OK), ENOENT);
 	// Her home is hers, and bob's is closed to her.
 	CHECK(access("/users/alice/documents", W_OK) == 0);
 	CHECK_ERROR(open("/users/bob", O_RDONLY | O_DIRECTORY | O_CLOEXEC), EACCES);
+	return check_end();
+}
+
+// As erin: she reads her own end date and mark, and no one else's.
+static int erin(void) {
+	check_start("accounttest (erin)");
+	CHECK(getuid() == ERIN);
+	ASKS_SECONDS("lifecycle\0erin\0", "ok expires=2099-12-31 change-password=yes password-changed=");
+	const char *only = "no only an administrator, inside elevate, or the account itself reads its "
+			   "end date\n";
+	ASKS("lifecycle\0alice\0", only, 0);
+	ASKS("lifecycle\0nobody\0", only, 0);
 	return check_end();
 }
 
@@ -471,6 +517,102 @@ static int carol_archive(char *path, size_t size) {
 	return found;
 }
 
+// Starts what bob runs, a process and a child, once he says he is ready.
+static pid_t start_bob(void) {
+	unlink(BOB_READY);
+	char *const bob_args[] = {"accounttest", "bob", NULL};
+	pid_t pid = start_as(PROGRAM, BOB, BOB, NULL, 0, bob_args);
+	for(int i = 0; i < 1000 && access(BOB_READY, F_OK) != 0; i++)
+		check_sleep_ms(10);
+	CHECK(access(BOB_READY, F_OK) == 0);
+	return pid;
+}
+
+// A last day that is past ends what runs for bob at once, as disabling
+// him does, and his right password is refused until he has no end date
+// (ADR 1115).
+static void ending(void) {
+	pid_t pid = start_bob();
+	// A day that is past ends the account at once, which a script must say.
+	ACCOUNT(2, "", "",
+			"bob's account would end at once, as its last day, 2020-01-01, is past: say --yes "
+			"to end it",
+			USER, "set", "--expires", "2020-01-01", "bob");
+	int status = 0;
+	CHECK(waitpid(pid, &status, WNOHANG) == 0);
+	OUTPUT("", "bob is changed: ended after 2020-01-01, 2 of its processes ended.\n", USER,
+			"set", "--expires", "2020-01-01", "--yes", "bob");
+	CHECK(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+	ASKS("check\0bob\0\0",
+			"no the account bob has ended: its last day was 2020-01-01; an administrator gives "
+			"it a new end date with elevate user set --expires DATE bob, or none with "
+			"--expires never (ACC-114)\n",
+			0);
+	char line[256];
+	snprintf(line, sizeof(line), "%-16s %6d  %-13s  %-8s  %-20s %s\n", "bob", BOB, "user",
+			"ended", "/users/bob", "Bob Smith");
+	CONTAINS(line, USER, "list");
+	OUTPUT("", "bob is changed: never ends.\n", USER, "set", "--expires", "never", "bob");
+	ASKS("check\0bob\0\0", "ok\n", 0);
+	// The last administrator who lasts is given no end date.
+	ACCOUNT(1, "", "",
+			"that would leave no administrator: alice is the only one whose account is enabled "
+			"and has no end date, and Rescue and recovery need one; make another account an "
+			"administrator first (ACC-102)",
+			USER, "set", "--expires", "2099-12-31", "alice");
+	CHECK(!holds("/system/state/authd/lifecycle", " expires "));
+}
+
+// With the password policy on, a short, a common and a name-holding
+// password are refused, by passwd(1) before it asks authd and by authd
+// itself, and a good one is taken (ADR 1116).
+static void refusing(void) {
+	ACCOUNT(0, "", "The password policy is off: a new password gets a warning if it is empty, "
+			"short or common, and its person decides.\n", "", USER, "policy");
+	OUTPUT("",
+			"The password policy is on: a new password has 8 characters at least, and is "
+			"refused if it is one of the passwords people use most or holds the account's "
+			"name.\n",
+			USER, "policy", "on", "--least", "8");
+	CHECK(holds(POLICY_FILE, "\nleast 8\n"));
+	const char *short_words =
+			"the password policy refuses it: it has 5 characters, and the policy asks for 8 at "
+			"least (ACC-116)";
+	const char *common_words =
+			"the password policy refuses it: it is one of the passwords people use most, which "
+			"are tried first (ACC-116)";
+	const char *name_words = "the password policy refuses it: it holds the account's name (ACC-116)";
+	ACCOUNT(1, "short\n", "", short_words, PASSWD, "bob");
+	ACCOUNT(1, "password1\n", "", common_words, PASSWD, "bob");
+	ACCOUNT(1, "xbobx-wagon-7\n", "", name_words, PASSWD, "bob");
+	// The command looks first, so authd is asked what it does of the same.
+	ASKS("passwd\0bob\0\0short\0",
+			"no the password policy refuses it: it has 5 characters, and the policy asks for 8 "
+			"at least (ACC-116)\n",
+			0);
+	ASKS("passwd\0bob\0\0password1\0",
+			"no the password policy refuses it: it is one of the passwords people use most, "
+			"which are tried first (ACC-116)\n",
+			0);
+	ASKS("passwd\0bob\0\0xbobx-wagon-7\0",
+			"no the password policy refuses it: it holds the account's name (ACC-116)\n", 0);
+	ASKS("check\0bob\0\0", "ok\n", 0);
+	// A good one is taken.
+	ACCOUNT(0, "violet-otter-42\n", "", "The password of bob is changed.", PASSWD, "bob");
+	ASKS("check\0bob\0violet-otter-42\0", "ok\n", 0);
+	CONTAINS("\"on\":true,\"least\":8", USER, "policy", "--json");
+	OUTPUT("", "The password policy is off: a new password gets a warning, and its person decides.\n",
+			USER, "policy", "off");
+	CHECK_ERROR(access(POLICY_FILE, F_OK), ENOENT);
+	// Off, a common password gets a warning, and is taken.
+	ACCOUNT(0, "password1\n", "",
+			"This is one of the passwords people use most, which are tried first.", PASSWD,
+			"bob");
+	ASKS("check\0bob\0password1\0", "ok\n", 0);
+	ACCOUNT(0, "\n", "", "The password of bob is changed.", PASSWD, "bob");
+	ASKS("check\0bob\0\0", "ok\n", 0);
+}
+
 // Accounts changed, disabled, renamed and removed (ADR 0220).
 static void lifecycle(void) {
 	// Settings: the full name, and being an administrator, but not
@@ -491,11 +633,7 @@ static void lifecycle(void) {
 
 	// While bob runs something, his account is not renamed; disabled, it
 	// all ends at once, and nothing signs in to it until it is enabled.
-	char *const bob_args[] = {"accounttest", "bob", NULL};
-	pid_t pid = start_as(PROGRAM, BOB, BOB, NULL, 0, bob_args);
-	for(int i = 0; i < 1000 && access(BOB_READY, F_OK) != 0; i++)
-		check_sleep_ms(10);
-	CHECK(access(BOB_READY, F_OK) == 0);
+	pid_t pid = start_bob();
 	ACCOUNT(1, "", "", "user: bob is running 2 processes: rename the account once bob has", USER,
 			"rename", "bob", "robert");
 	OUTPUT("", "bob is disabled: 2 of its processes ended. user enable bob enables it again.\n",
@@ -514,6 +652,8 @@ static void lifecycle(void) {
 	OUTPUT("", "bob is enabled again.\n", USER, "enable", "bob");
 	OUTPUT("", "bob was not disabled.\n", USER, "enable", "bob");
 	ASKS("check\0bob\0\0", "ok\n", 0);
+	ending();
+	refusing();
 
 	// Renamed, with his group and his home.
 	OUTPUT("", "Renamed bob to robert, home /users/robert.\n", USER, "rename", "bob", "robert");
@@ -568,9 +708,26 @@ static void lifecycle(void) {
 			"", USER, "add", "dave");
 }
 
+// An account made with an end date and the mark to change its password
+// (ADR 1115): root reads them, as the account itself does, and no other
+// account.
+static void marked(void) {
+	ACCOUNT(0, "\n", "Made erin, number 1006, home /users/erin\n", "", USER, "add", "--expires",
+			"2099-12-31", "--change-password", "erin");
+	ASKS_SECONDS("lifecycle\0erin\0", "ok expires=2099-12-31 change-password=yes password-changed=");
+	ASKS_SECONDS("lifecycle\0alice\0", "ok expires=- change-password=no password-changed=");
+	CONTAINS("\"expires\":\"2099-12-31\",\"change_password\":true", USER, "show", "--json",
+			"erin");
+	char *const erin_args[] = {"accounttest", "erin", NULL};
+	pid_t pid = start_as(PROGRAM, ERIN, ERIN, NULL, 0, erin_args);
+	CHECK_CHILD(pid);
+}
+
 int main(int argc, char **argv) {
 	if(argc == 2 && !strcmp(argv[1], "alice"))
 		return alice();
+	if(argc == 2 && !strcmp(argv[1], "erin"))
+		return erin();
 	if(argc == 2 && !strcmp(argv[1], "bob")) {
 		check_start("accounttest (bob)");
 		return bob();
@@ -594,5 +751,6 @@ int main(int argc, char **argv) {
 	// What she set opens her account.
 	ASKS("check\0alice\0queen of hearts\0", "ok\n", 0);
 	RUN(lifecycle);
+	RUN(marked);
 	return check_end();
 }

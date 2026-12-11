@@ -2654,7 +2654,7 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "accounts",
-        about: "authd keeps the accounts: user add makes an administrator and an account with an empty password, with their groups, homes and Argon2id hashes in files of the right modes, which getpwnam, getgrnam, id and user list read; a right password opens an account, a wrong one or a name there is not is answered alike after a wait, and tries at once wait their turn; root changes a password with passwd; group makes a group of alice and bob, changes its members and its name, refuses a group that is not a custom one, a member that cannot be one and a line of the group file that the C library would read in two, and removes it, whose number is never given again; alice changes her password given hers, but not bob's, reads the groups and changes none, makes no account, checks no one else's password and reads no hash; root changes bob's settings, disables him, which ends what he runs, enables, renames him in the group too, removes him from it and from the accounts, whose number is never given again, and archives and keeps homes",
+        about: "authd keeps the accounts: user add makes an administrator and an account with an empty password, with their groups, homes and Argon2id hashes in files of the right modes, which getpwnam, getgrnam, id and user list read; a right password opens an account, a wrong one or a name there is not is answered alike after a wait, and tries at once wait their turn; root changes a password with passwd; group makes a group of alice and bob, changes its members and its name, refuses a group that is not a custom one, a member that cannot be one and a line of the group file that the C library would read in two, and removes it, whose number is never given again; alice changes her password given hers, but not bob's, reads the groups and changes none, makes no account, checks no one else's password and reads no hash; root changes bob's settings, disables him, which ends what he runs, enables, renames him in the group too, removes him from it and from the accounts, whose number is never given again, and archives and keeps homes; a last day that is past ends what bob runs at once and his right password is refused with the words of ACC-114 until he has no end date, the last administrator who lasts is given none (ACC-102); the password policy, turned on, refuses a short, a common and a name-holding password in passwd and in authd (ACC-116), takes a good one, is only root's to change and, off, only warns; an account made with an end date and the mark to change its password is read by root and by the account itself, and by no other",
         firmware: Firmware::Bios,
         media: Media::Usb,
         cmdline: "lockdep -- --services --posix --names /system/tests/posix/accounttest",
@@ -2672,7 +2672,7 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "signin",
-        about: "sign-in on the consoles: a machine with no account asks for its owner's, an administrator's, and signs her in; a second account signs in on Alt+F2 beside her; each session acts for its user on its own terminal, who lists both, neither reads the other's home, bob mounts and unmounts nothing and has a /tmp of his own that lasts from one of his sessions to the next, a user reads only their own programs' records of the log and not the kernel log or the audit log, a wrong password waits and fails, and signing out shows the sign-in again; signing in tells of the last sign-in and the wrong passwords since, and last, lastb and lastlog show bob his own sign-ins and an administrator everyone's; alice shares a folder with bob through access lists, which setfacl sets and getfacl shows",
+        about: "sign-in on the consoles: a machine with no account asks for its owner's, an administrator's, and signs her in; a second account signs in on Alt+F2 beside her; each session acts for its user on its own terminal, who lists both, neither reads the other's home, bob mounts and unmounts nothing and has a /tmp of his own that lasts from one of his sessions to the next, a user reads only their own programs' records of the log and not the kernel log or the audit log, a wrong password waits and fails, and signing out shows the sign-in again; signing in tells of the last sign-in and the wrong passwords since, and last, lastb and lastlog show bob his own sign-ins and an administrator everyone's; alice shares a folder with bob through access lists, which setfacl sets and getfacl shows; an account marked to change its password is asked for the current one and a new one twice before its shell starts, loses the mark, and the new password signs in",
         firmware: Firmware::Uefi,
         media: Media::Usb,
         // Spark starts the services, consoled among them with sign-in, and
@@ -12139,7 +12139,7 @@ fn accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
     }
     // What authd did is in the audit log: the accounts it made, the
     // wrong passwords, the password changed, and the accounts changed,
-    // disabled, enabled, renamed and removed.
+    // disabled, enabled, renamed and removed, the end date, the policy.
     for said in [
         "authd: made the account alice (1000), an administrator's, for process ",
         "authd: made the account bob (1001), a Standard account, for process ",
@@ -12151,6 +12151,16 @@ fn accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "authd: renamed the account bob (1001) to robert, its home /users/robert, for process ",
         "authd: removed the account robert (1001), for process ",
         "authd: changed the account bob (1001): an administrator, for process ",
+        "authd: changed the account bob (1001): ended after 2020-01-01, 2 of its processes ended, \
+         for process ",
+        "): the account ended after 2020-01-01",
+        "authd: turned the password policy on: a new password has 8 characters at least, and is \
+         refused if it is one of the passwords people use most or holds the account's name, for \
+         process ",
+        "authd: turned the password policy off: a new password gets a warning, and its person \
+         decides, for process ",
+        "authd: made the account erin (1006), a Standard account, which ends after 2099-12-31, \
+         which asks for a new password at its first sign-in, for process ",
     ] {
         if !log.contains(said) {
             return Err(format!("authd did not say \"{said}\""));
@@ -12170,7 +12180,9 @@ fn accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
 /// password (ADR 0254). Bob's /tmp is his own, kept from one of his
 /// sessions to the next, and in neither alice's view nor the system's
 /// (ADR 0255). His session listens on port 8080 but not on port 80 (ADR
-/// 0257). The power button ends it.
+/// 0257). Last, alice marks bob's account to have its password changed
+/// at the next sign-in, and he changes it at the console (ADR 1115). The
+/// power button ends it.
 fn signin(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
     // tty ends its line, as GNU's does.
@@ -12342,10 +12354,58 @@ fn signin(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "/users/alice/shared/bottle: Permission denied",
         "listed bottle cake",
     ])?;
+    marked_account_signs_in(vm)?;
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
     vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}
+
+/// The last part of the `signin` test (ADR 1115): alice marks bob's
+/// account to have its password changed at its next sign-in, and he,
+/// signed out, is asked for his current password and a new one twice
+/// before his shell starts. The mark is gone then, and the new password,
+/// one that is neither short nor common so that no question comes, signs
+/// him in with nothing asked.
+fn marked_account_signs_in(vm: &mut Vm) -> Result<(), String> {
+    vm.press(&["alt-f1"])?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; echo 'queen of hearts' | elevate -S user set --change-password bob",
+    )?;
+    vm.expect_screen(&["bob is changed: asks for a new password at its next sign-in."])?;
+    vm.press(&["alt-f2"])?;
+    answer_prompt(vm, "$", "clear; exit")?;
+    answer_prompt(vm, "Name:", "bob")?;
+    answer_prompt(vm, "Password:", "white rabbit")?;
+    vm.expect_screen(&["The password of bob must be changed now, before this session starts."])?;
+    answer_prompt(vm, "Current password:", "white rabbit")?;
+    answer_prompt(vm, "New password:", "violet-otter-42")?;
+    answer_prompt(vm, "The same again:", "violet-otter-42")?;
+    vm.expect_screen(&["The password of bob is changed."])?;
+    vm.expect_anywhere(
+        "authd: the password of bob was changed, as its next sign-in asked, by process ",
+    )?;
+    answer_prompt(vm, "$", "echo \"signed in as $(whoami)\"")?;
+    vm.expect_screen(&["signed in as bob"])?;
+    // The mark is gone, as authd says.
+    vm.press(&["alt-f1"])?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; echo 'queen of hearts' | elevate -S user show --json bob | grep -o \
+         '\"change_password\":[a-z]*'",
+    )?;
+    vm.expect_screen(&["\"change_password\":false"])?;
+    // The new password opens his account, and nothing is asked first.
+    vm.press(&["alt-f2"])?;
+    answer_prompt(vm, "$", "clear; exit")?;
+    answer_prompt(vm, "Name:", "bob")?;
+    answer_prompt(vm, "Password:", "violet-otter-42")?;
+    answer_prompt(vm, "$", "echo \"signed in as $(whoami)\"")?;
+    vm.expect_screen(&["signed in as bob"])?;
+    vm.expect_screen_without("must be changed now")
 }
 
 /// The start of the `signin` and `elevate` tests: the machine boots with
