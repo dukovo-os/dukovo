@@ -83,7 +83,7 @@ fn bundle_folder_names(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "  Its data: /users/alice/app-data/notes-2",
     ])?;
     // Removed, the first keeps its name, and its data stays.
-    answer_prompt(vm, "$", "clear; bundle remove --keep-data org.example.notes | tail -1")?;
+    answer_prompt(vm, "$", "clear; bundle remove --keep-data org.example.notes | head -1")?;
     vm.expect_screen(&["removed org.example.notes 0.1.0"])?;
     answer_prompt(vm, "$", &install("net.example.notes", "Memos", "memos"))?;
     vm.expect_screen(&["installed net.example.notes 0.1.0, for you"])?;
