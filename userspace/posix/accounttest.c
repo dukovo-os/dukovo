@@ -359,7 +359,9 @@ static void grouping(void) {
 			GROUP_COMMAND, "add", "admins");
 	ACCOUNT(1, "", "", "nogroup is kept for the system's own groups", GROUP_COMMAND, "add",
 			"nogroup");
-	ACCOUNT(1, "", "", "names that end in -socket are kept for apps' socket groups (ACC-111)",
+	ACCOUNT(1, "", "",
+			"names that end in -socket are kept for apps' socket groups: choose another name "
+			"(ACC-111)",
 			GROUP_COMMAND, "add", "web-socket");
 	ACCOUNT(1, "", "", "(ACC-111)", GROUP_COMMAND, "rename", "household", "bob");
 	// Groups the command does not change (ACC-112).
