@@ -255,12 +255,19 @@ fn planned_builds(ctx: &Ctx, ids: &[String]) -> Result<Vec<NextBuild>> {
 
 /// The newest build the targets list of `version` of the bundle `id`,
 /// withdrawn builds among them, so that a withdrawn build's number is
-/// never given again; none when they list no build of it.
+/// never given again; none when they list no build of it. Its lines'
+/// builds count too, as catalog-repo counts them: a bundle's file is
+/// named by its ID without the line, so the lines' builds of one version
+/// share their file names.
 fn newest_build(targets: &Value, id: &str, version: &str) -> Option<u32> {
     targets["signed"]["targets"]
         .as_object()?
         .values()
-        .filter(|target| target["custom"]["id"] == id)
+        .filter(|target| {
+            target["custom"]["id"]
+                .as_str()
+                .is_some_and(|full| full.split_once('@').map_or(full, |(of, _)| of) == id)
+        })
         .filter_map(|target| {
             let (of, build) = manifest::bundle::split_build(target["custom"]["version"].as_str()?);
             (of == version).then_some(build)
@@ -940,6 +947,8 @@ fn check(ctx: &Ctx, url: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     fn words(text: &str) -> Vec<String> {
@@ -1017,6 +1026,92 @@ mod tests {
         assert_eq!(newest_build(&targets, "rg", "15.2.1"), Some(5));
         assert_eq!(newest_build(&targets, "rg", "15.3.0"), None);
         assert_eq!(newest_build(&targets, "bat", "15.2.0"), Some(7));
+    }
+
+    #[test]
+    fn the_newest_build_counts_the_lines_of_the_id_whose_files_share_names() {
+        let targets = serde_json::json!({"signed": {"targets": {
+            "bundles/py-3.15.2.dkv": {"custom": {"id": "py", "version": "3.15.2"}},
+            "bundles/py-3.15.2_3.dkv": {"custom": {"id": "py", "version": "3.15.2_3"}},
+            "bundles/py-3.12.16_2.dkv": {"custom": {"id": "py@3.12", "version": "3.12.16_2"}},
+            "bundles/pyx-3.15.2_9.dkv": {"custom": {"id": "pyx", "version": "3.15.2_9"}},
+        }}});
+        // The line 3.15's first build of a version the ID was listed with
+        // follows the ID's builds, whose file names it would take.
+        assert_eq!(newest_build(&targets, "py", "3.15.2"), Some(3));
+        assert_eq!(newest_build(&targets, "py", "3.12.16"), Some(2));
+        assert_eq!(newest_build(&targets, "pyx", "3.12.16"), None);
+    }
+
+    /// Runs the server's publish.sh on a server laid out in `dir`, with a
+    /// catalog-repo that succeeds when `publishes`, and gives whether the
+    /// run published and the `result` it wrote.
+    fn publish_on(dir: &Path, publishes: bool) -> (bool, String) {
+        let (home, incoming, site) = (dir.join("home"), dir.join("incoming"), dir.join("site"));
+        let program = dir.join("catalog-repo");
+        std::fs::write(incoming.join("ready"), "").unwrap();
+        let script = if publishes { "exit 0" } else { "echo refused; exit 1" };
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let publish =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/update-server/publish.sh");
+        let status = Command::new("sh")
+            .arg(publish)
+            .env("DUKOVO_CATALOG_HOME", &home)
+            .env("DUKOVO_CATALOG_INCOMING", &incoming)
+            .env("DUKOVO_CATALOG_SITE", &site)
+            .env("DUKOVO_CATALOG_PROGRAM", &program)
+            .env("DUKOVO_LOCK", dir.join("lock"))
+            .output()
+            .unwrap()
+            .status;
+        (status.success(), std::fs::read_to_string(incoming.join("result")).unwrap())
+    }
+
+    #[test]
+    fn a_publish_the_server_refuses_takes_back_the_files_it_added() {
+        let dir = std::env::temp_dir().join(format!("ob-publish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (home, incoming, site) = (dir.join("home"), dir.join("incoming"), dir.join("site"));
+        for folder in [
+            home.join("store/bundles"),
+            home.join("repo/metadata"),
+            incoming.join("catalog/metadata"),
+            incoming.join("store/bundles"),
+            site.join("catalog.served"),
+        ] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for (path, text) in [
+            (home.join("online.key"), "key"),
+            (home.join("online.json"), "{}"),
+            (home.join("store/bundles/a-1.0.0.dkv"), "published"),
+            (incoming.join("catalog/metadata/targets.json"), "{}"),
+            (incoming.join("store/bundles/a-1.0.0.dkv"), "other bytes"),
+            (incoming.join("store/bundles/b-1.0.0.dkv"), "new"),
+        ] {
+            std::fs::write(path, text).unwrap();
+        }
+        std::os::unix::fs::symlink("catalog.served", site.join("catalog")).unwrap();
+        let read = |path: &Path| std::fs::read_to_string(path).ok();
+
+        let (published, result) = publish_on(&dir, false);
+        assert!(!published, "{result}");
+        assert!(result.starts_with("failed\nrefused\n"), "{result}");
+        assert!(result.contains("out of the store again (1)"), "{result}");
+        assert_eq!(read(&home.join("store/bundles/b-1.0.0.dkv")), None);
+        // The deploy's copy goes too, or the next deploy would count the
+        // file as the server's and not send the bytes it signed.
+        assert_eq!(read(&incoming.join("store/bundles/b-1.0.0.dkv")), None);
+        assert_eq!(read(&home.join("store/bundles/a-1.0.0.dkv")).as_deref(), Some("published"));
+        assert!(!home.join("store.added").exists());
+
+        std::fs::write(incoming.join("store/bundles/b-1.0.0.dkv"), "new").unwrap();
+        let (published, result) = publish_on(&dir, true);
+        assert!(published, "{result}");
+        assert_eq!(read(&home.join("store/bundles/b-1.0.0.dkv")).as_deref(), Some("new"));
+        assert_eq!(read(&home.join("store/bundles/a-1.0.0.dkv")).as_deref(), Some("published"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

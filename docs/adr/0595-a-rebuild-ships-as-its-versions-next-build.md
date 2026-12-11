@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0595. A rebuild ships as its version's next build
 
-- Status: Accepted
+- Status: Accepted; the builds of an ID and of its lines are counted together since [0937](0937-a-line-s-builds-follow-its-id-s-and-a-publish-the-server-refuses-leaves-nothing-in-its-store.md)
 - Date: 2026-11-20
 
 ## Context

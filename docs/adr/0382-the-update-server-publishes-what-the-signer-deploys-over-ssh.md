@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0382. The update server publishes what the signer deploys over SSH
 
-- Status: Accepted; the server runs on Dukovo, with nginx and Spark's services, and a deploy sends only what the server lacks, without rsync, since [0542](0542-the-update-server-runs-on-dukovo-and-a-deploy-sends-only-what-it-lacks-without-rsync.md); the online key kept as a file by [0782](0782-the-update-server-s-online-keys-stay-files-that-only-their-jobs-read.md)
+- Status: Accepted; the server runs on Dukovo, with nginx and Spark's services, and a deploy sends only what the server lacks, without rsync, since [0542](0542-the-update-server-runs-on-dukovo-and-a-deploy-sends-only-what-it-lacks-without-rsync.md); the online key kept as a file by [0782](0782-the-update-server-s-online-keys-stay-files-that-only-their-jobs-read.md); a publish it refuses takes back the files it added since [0937](0937-a-line-s-builds-follow-its-id-s-and-a-publish-the-server-refuses-leaves-nothing-in-its-store.md)
 - Date: 2026-11-03
 
 ## Context

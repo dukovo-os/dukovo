@@ -565,7 +565,11 @@ struct Build<'a> {
 
 /// The newest build `listed` has of `release` of the bundle whose full ID
 /// is `id`, withdrawn builds among them, so that a withdrawn build's
-/// number is never given again; none when it lists no build of it.
+/// number is never given again; none when it lists no build of it. The
+/// builds of an ID's lines and of the ID itself, as it was listed before
+/// it had lines, all count: their files are named by the ID alone
+/// (`bundles/ID-VERSION.dkv`), so a line's first build of a release the
+/// ID was listed with would take a file name the catalog published.
 fn newest_build<'a>(
     listed: &'a std::collections::HashMap<String, TargetFile>,
     id: &str,
@@ -577,14 +581,15 @@ fn newest_build<'a>(
             let custom = target.custom.as_ref()?;
             let version = custom.get("version")?.as_str()?;
             let (of, build) = manifest::bundle::split_build(version);
-            (custom.get("id")?.as_str()? == id && of == release).then_some(Build {
-                path,
-                version,
-                build,
-                target,
-            })
+            let same = base_id(custom.get("id")?.as_str()?) == base_id(id);
+            (same && of == release).then_some(Build { path, version, build, target })
         })
         .max_by_key(|build| build.build)
+}
+
+/// The ID of the full ID `full`, without its line.
+fn base_id(full: &str) -> &str {
+    full.split_once('@').map_or(full, |(id, _)| id)
 }
 
 /// How the files of `packed` compare with those of the build at `path`,
@@ -900,8 +905,10 @@ impl Repo {
     /// The targets as they would be listed with `changes`: those of `old`
     /// less the paths taken out, with the paths added. Each one that lists
     /// no commands is given those of its bundle in `store`, when there is
-    /// one that has it ([`fill_commands`]). Each word of the catalog names
-    /// one bundle ([`check_words`]).
+    /// one that has it ([`fill_commands`]). No path added is one `old`
+    /// lists, as a published file never changes and the server keeps the
+    /// bytes it was published as, and each word of the catalog names one
+    /// bundle ([`check_words`]).
     fn next_listed(
         old: Option<&Loaded<Targets>>,
         changes: &Changes,
@@ -915,6 +922,12 @@ impl Repo {
             }
             None => BTreeMap::new(),
         };
+        if let Some(path) = changes.added.keys().find(|path| listed.contains_key(*path)) {
+            return Err(format!(
+                "{path} is listed already, and a published file never changes: a version \
+                 packed again is published as its next build"
+            ));
+        }
         for path in &changes.removed {
             listed.remove(path);
         }
@@ -926,16 +939,18 @@ impl Repo {
         Ok(listed)
     }
 
-    /// Checks that signing `changes` would keep each word of the catalog,
-    /// a short name or a command, to one bundle, so that a clash shows
-    /// before the key is asked for. As [`Repo::sign_targets`] does, it
-    /// reads the commands of the targets that list none from `store`.
+    /// Checks the targets signing `changes` would list, so that a clash
+    /// shows before the key is asked for: no path added is listed already,
+    /// and each word of the catalog, a short name or a command, names one
+    /// bundle. As [`Repo::sign_targets`] does, it reads the commands of the
+    /// targets that list none from `store`.
     ///
     /// # Errors
     ///
-    /// If the targets cannot be read, the store's bytes are not those they
-    /// list, or one word belongs to two bundles.
-    pub fn check_words(&self, changes: &Changes, store: Option<&Path>) -> Result<(), String> {
+    /// If the targets cannot be read, a path added is listed, the store's
+    /// bytes are not those the targets list, or one word belongs to two
+    /// bundles.
+    pub fn check_listing(&self, changes: &Changes, store: Option<&Path>) -> Result<(), String> {
         Repo::next_listed(self.targets()?.as_ref(), changes, store).map(drop)
     }
 
@@ -953,12 +968,12 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// If there is no root yet, nothing can sign for targets, a word of the
-    /// catalog would name two bundles ([`Repo::check_words`]), a file of
-    /// the store is not the bytes the targets list, the `python`
-    /// role would not follow from the new targets and is not signed again
-    /// (which is found before the key is asked for), or a file cannot be
-    /// written.
+    /// If there is no root yet, nothing can sign for targets, a path added
+    /// is listed already or a word of the catalog would name two bundles
+    /// ([`Repo::check_listing`]), a file of the store is not the bytes the
+    /// targets list, the `python` role would not follow from the new
+    /// targets and is not signed again (which is found before the key is
+    /// asked for), or a file cannot be written.
     pub fn sign_targets(
         &self,
         changes: &Changes,
@@ -2028,7 +2043,7 @@ mod tests {
         let jot = bundle_commanding(&dir, "com.example.jot", &["notes"], b"b");
         let changes = repo.changes(std::slice::from_ref(&jot), &[], &[], Some(&store)).unwrap();
         let said = "`notes` is a command of com.example.jot and org.example.notes's short name";
-        let shown = repo.check_words(&changes, Some(&store)).unwrap_err();
+        let shown = repo.check_listing(&changes, Some(&store)).unwrap_err();
         assert!(shown.starts_with(said), "{shown}");
         let err = repo
             .sign_targets(&changes, std::slice::from_ref(&jot), &store, &both, 182)
@@ -2988,6 +3003,60 @@ mod tests {
         let again = packed(&dir, "again", "15.2.0", &[("bin/rg", b"rg")], "", "tuesday");
         let err = repo.changes(&[again], &[], &[], Some(&store)).unwrap_err();
         assert!(err.contains("not the bytes the targets list for bundles/"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_lines_first_build_of_a_version_its_id_was_listed_with_follows_the_ids_builds() {
+        let dir = scratch("builds-line");
+        let rg: &[(&str, &[u8])] = &[("bin/rg", b"rg")];
+        let relinked: &[(&str, &[u8])] = &[("bin/rg", b"rg, linked again")];
+        let line = r#", "line": "15.2""#;
+        let signed = packed(&dir, "signed", "15.2.0", rg, "", "monday");
+        let (repo, store, ..) = catalog_of(&dir, std::slice::from_ref(&signed));
+        let changes = |file: &PathBuf| {
+            repo.changes(std::slice::from_ref(file), &[], &[], Some(&store)).unwrap()
+        };
+
+        // The line's 15.2.0 is named as the ID's was, so it is held to it.
+        let first = packed(&dir, "first", "15.2.0", relinked, line, "tuesday");
+        let kept = changes(&first);
+        assert!(kept.added.is_empty());
+        assert_eq!(kept.rebuilt[0].id, "org.dukovo.ripgrep@15.2");
+        assert_eq!(kept.rebuilt[0].next, "15.2.0_2");
+
+        // Its next build follows the ID's build.
+        let next = packed(&dir, "next", "15.2.0_2", relinked, line, "tuesday");
+        std::fs::write(dir.join("next.reason"), "Published as a line\n").unwrap();
+        let added = changes(&next);
+        let path = "bundles/org.dukovo.ripgrep-15.2.0_2.dkv";
+        assert_eq!(added.added[path]["custom"]["id"], "org.dukovo.ripgrep@15.2");
+        assert_eq!(added.rebuilds[path].replaces, "15.2.0");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_path_the_targets_list_is_never_added_again() {
+        let dir = scratch("listed-path");
+        let signed = packed(&dir, "signed", "15.2.0", &[("bin/rg", b"rg")], "", "monday");
+        let (repo, store, both, _) = catalog_of(&dir, std::slice::from_ref(&signed));
+        // A plan read from a file may add anything.
+        let other = packed(&dir, "other", "15.2.0", &[("bin/rg", b"other")], "", "tuesday");
+        let (path, info) = bundle_target(&std::fs::read(&other).unwrap(), false).unwrap();
+        let mut changes = Changes::default();
+        changes.added.insert(path.clone(), info);
+        let err = repo.check_listing(&changes, Some(&store)).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{path} is listed already, and a published file never changes: a version \
+                 packed again is published as its next build"
+            )
+        );
+        let signing = repo.sign_targets(&changes, std::slice::from_ref(&other), &store, &both, 182);
+        assert_eq!(signing, Err(err));
+        // The store keeps the bytes that were published.
+        assert_eq!(std::fs::read(store.join(&path)).unwrap(), std::fs::read(&signed).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
