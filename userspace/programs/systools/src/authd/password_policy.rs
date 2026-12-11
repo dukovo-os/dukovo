@@ -110,13 +110,32 @@ pub(super) fn set(policy: Option<Policy>, peer: Peer) -> Answer {
                 Err(format!("cannot remove {POLICY}: {}", util::strip_os_error(&err))),
                 String::new(),
             ),
-            _ => (Ok(()), "off: a new password gets a warning, and its person decides".into()),
+            _ => (
+                Ok(()),
+                "off: a new password gets a warning if it is empty, short or common, and its \
+                 person decides"
+                    .into(),
+            ),
         },
     };
+    // The log keeps a line's first 200 bytes: the audit line names the
+    // rules as the file does.
+    let state = policy.map_or_else(
+        || "off".to_string(),
+        |policy| {
+            let word = |yes: bool| if yes { "refused" } else { "allowed" };
+            format!(
+                "on: least {}, common passwords {}, the account's name {}",
+                policy.least,
+                word(policy.common),
+                word(policy.name)
+            )
+        },
+    );
     match done {
         Ok(()) => {
             audit!(
-                "turned the password policy {said}, for process {} (user {})",
+                "turned the password policy {state}, for process {} (user {})",
                 peer.process,
                 peer.user
             );

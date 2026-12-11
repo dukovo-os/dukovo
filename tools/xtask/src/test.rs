@@ -12154,11 +12154,9 @@ fn accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "authd: changed the account bob (1001): ended after 2020-01-01, 2 of its processes ended, \
          for process ",
         "): the account ended after 2020-01-01",
-        "authd: turned the password policy on: a new password has 8 characters at least, and is \
-         refused if it is one of the passwords people use most or holds the account's name, for \
-         process ",
-        "authd: turned the password policy off: a new password gets a warning, and its person \
-         decides, for process ",
+        "authd: turned the password policy on: least 8, common passwords refused, the account's \
+         name refused, for process ",
+        "authd: turned the password policy off, for process ",
         "authd: made the account erin (1006), a Standard account, which ends after 2099-12-31, \
          which asks for a new password at its first sign-in, for process ",
     ] {

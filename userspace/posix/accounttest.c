@@ -534,7 +534,7 @@ static pid_t start_bob(void) {
 static void ending(void) {
 	pid_t pid = start_bob();
 	// A day that is past ends the account at once, which a script must say.
-	ACCOUNT(2, "", "",
+	ACCOUNT(1, "", "",
 			"bob's account would end at once, as its last day, 2020-01-01, is past: say --yes "
 			"to end it",
 			USER, "set", "--expires", "2020-01-01", "bob");
@@ -601,7 +601,9 @@ static void refusing(void) {
 	ACCOUNT(0, "violet-otter-42\n", "", "The password of bob is changed.", PASSWD, "bob");
 	ASKS("check\0bob\0violet-otter-42\0", "ok\n", 0);
 	CONTAINS("\"on\":true,\"least\":8", USER, "policy", "--json");
-	OUTPUT("", "The password policy is off: a new password gets a warning, and its person decides.\n",
+	OUTPUT("",
+			"The password policy is off: a new password gets a warning if it is empty, short or "
+			"common, and its person decides.\n",
 			USER, "policy", "off");
 	CHECK_ERROR(access(POLICY_FILE, F_OK), ENOENT);
 	// Off, a common password gets a warning, and is taken.

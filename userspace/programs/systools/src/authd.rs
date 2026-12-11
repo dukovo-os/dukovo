@@ -3118,7 +3118,6 @@ fn started_for(sessions: &HashMap<i32, Session>, name: &str, leader: u64) -> boo
         .is_some_and(|session| session.name == name && !session.elevated)
 }
 
-/// Enables `name`'s account again, with the password it had.
 /// An SSH session's request, as sshd sent it (ADR 0347).
 struct SshAsked<'a> {
     connection: &'a str,
@@ -3218,6 +3217,7 @@ fn ssh_key(files: &Files, name: &str, key: &[u8], peer: Peer) -> Answer {
     }
 }
 
+/// Enables `name`'s account again, with the password it had.
 fn enable(files: &Files, name: &str, peer: Peer) -> Answer {
     if let Err(why) = person(files, name, peer, "enables accounts") {
         return Answer::Refused(why);
