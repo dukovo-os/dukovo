@@ -81,7 +81,7 @@ use accounts::request::{
 };
 use accounts::rescue;
 use accounts::signins::{self, Event, Latest, Place, Record, Seat};
-use accounts::{DISABLED, Group, Password, Table, User};
+use accounts::{DISABLED, Group, Password, Table, User, shown};
 use radix_abi::names;
 use sysapi::poll::{PollFd, poll};
 use sysapi::signal::{self, Caught};
@@ -364,6 +364,7 @@ macro_rules! audit {
 mod asks;
 pub(crate) mod blocking;
 pub(crate) mod console;
+mod groups;
 mod help;
 mod jobs;
 mod keyring;
@@ -372,9 +373,6 @@ pub(crate) mod managing;
 mod people;
 pub(crate) mod proofs;
 mod rescue_mode;
-
-/// The longest name a line of authd's shows.
-const SHOWN_MAX: usize = 64;
 
 /// Whether the first sign-in since authd started was noted.
 static SIGNED_IN: AtomicBool = AtomicBool::new(false);
@@ -389,13 +387,6 @@ fn note_first_sign_in() {
     if let Err(err) = crate::sysupdate::starts::note_sign_in(ms) {
         eprintln!("authd: cannot note the time of the first sign-in: {err}");
     }
-}
-
-/// `name`, from a request, as a line shows it: it may hold anything, and
-/// a newline in it would start a line of its own, which Spark would take
-/// for another event. A control character shows as `?`.
-fn shown(name: &str) -> String {
-    name.chars().take(SHOWN_MAX).map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
 /// The text of the account file at `path`, or none if there is none.
@@ -773,6 +764,14 @@ impl Authd {
                     (add_socket_group(files, name, whose, peer), now)
                 }
                 Request::Rename { name, new } => (self.rename(files, name, new, peer), now),
+                Request::GroupAdd { name, members } => {
+                    (groups::add(files, name, members, peer), now)
+                }
+                Request::GroupRemove { name } => (groups::remove(files, name, peer), now),
+                Request::GroupRename { name, new } => (groups::rename(files, name, new, peer), now),
+                Request::GroupMembers { name, change } => {
+                    (groups::members(files, name, change, peer), now)
+                }
                 Request::Set {
                     name,
                     full_name,
@@ -3978,14 +3977,6 @@ mod tests {
     fn the_decoy_costs_what_a_password_does() {
         let made = hash::hash(b"\0no account", &[0x5a; hash::SALT], Cost::DEFAULT);
         assert_eq!(made.as_deref(), Ok(DECOY));
-    }
-
-    #[test]
-    fn names_show_on_one_line() {
-        assert_eq!(shown("alice"), "alice");
-        assert_eq!(shown("x\n<86>spark: forged"), "x?<86>spark: forged");
-        assert_eq!(shown("\u{1b}[2J\r\t"), "?[2J??");
-        assert_eq!(shown(&"é".repeat(100)).chars().count(), SHOWN_MAX);
     }
 
     #[test]
