@@ -612,16 +612,17 @@ impl Action for ClientRemove {
     }
 
     fn examples() -> Examples<ClientOf> {
-        // The client is the boot test's to make: in admin-mcp alice, the
-        // administrator of the test image, lets in `lab-read`, and removes
-        // it with the command this shows. No lab machine has it, so the lab
-        // runs neither this example's task nor its call.
+        // No lab machine has the client `lab-read` of lab-reader, so the lab
+        // runs neither this example's task nor its call; the boot test
+        // admin-mcp lets in a client of its own and removes it with the
+        // command the console shows. The owner is no account of the test
+        // authd, since the public description shows the first example.
         Examples {
-            good: vec![ClientOf { owner: "alice".into(), name: "lab-read".into() }],
+            good: vec![ClientOf { owner: "lab-reader".into(), name: "lab-read".into() }],
             bad: vec![
-                json!({ "owner": "alice", "name": "" }),
-                json!({ "owner": "alice", "name": "Lab Client" }),
-                json!({ "owner": "alice", "name": "list" }),
+                json!({ "owner": "lab-reader", "name": "" }),
+                json!({ "owner": "lab-reader", "name": "Lab Client" }),
+                json!({ "owner": "lab-reader", "name": "list" }),
                 json!({ "owner": "a b", "name": "lab-read" }),
                 json!({ "name": "lab-read" }),
                 json!({ "owner": "alice" }),
@@ -1186,9 +1187,11 @@ mod tests {
     }
 
     #[test]
-    fn the_example_removes_the_client_the_boot_test_has_its_administrator_let_in() {
+    fn the_example_names_no_account_of_the_test_authd() {
         let (good, bad, undo) = action("console.client-remove").example_values();
-        assert_eq!(good, [json!({ "owner": "alice", "name": "lab-read" })]);
+        // The public description shows this example to anyone, so it names
+        // no account of the test authd, which no answer to a stranger may.
+        assert_eq!(good, [json!({ "owner": "lab-reader", "name": "lab-read" })]);
         // Nothing puts a client back: its owner makes it again, with the
         // password, which no action takes.
         assert_eq!(undo, None);

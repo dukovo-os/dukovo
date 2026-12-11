@@ -192,8 +192,8 @@ ACCOUNTS = {
 # there; Your account's changes would change the name, password and keys of the account the test signs
 # in with; security.unblock needs a blocked address and private.add and private.remove the device
 # lab-phone; the Updates' and Apps' changes need a release on an update server or an app of the test
-# catalog; and console.client-remove names the AI client lab-read of alice, which only the boot test
-# admin-mcp lets in. Their examples end refused, and so does the undo after them, which the round must not.
+# catalog; and console.client-remove names the AI client lab-read of lab-reader, which no lab machine
+# has. Their examples end refused, and so does the undo after them, which the round must not.
 OTHERS_SET_UP = {
     "certificate.get", "certificate.add", "certificate.revoke", "certificate.remove", "certificate.forget",
     "machine.rename",
