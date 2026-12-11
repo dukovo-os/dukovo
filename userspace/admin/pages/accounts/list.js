@@ -3,7 +3,8 @@
 
 // The list of accounts (design 7.4): the groups, the console's sign-in rules,
 // the table of each person's account with what it can do and when it was last
-// active, and Add an account…. The page reads the accounts when it opens,
+// active, and Add an account…, and the groups that administrators make of
+// people's accounts below the asks (ADR 1114). The page reads the accounts when it opens,
 // every 30 seconds while the tab is shown, and when a change says that
 // something moved or the console is unlocked or locked; what is drawn changes
 // only when what it says does, so that a link in hand stays in hand. An
@@ -18,6 +19,7 @@ import { askToUnlock, isUnlocked } from '../../unlock.js';
 import { atMostEvery } from '../overview/refresh.js';
 import { answerAsk, asksSection } from './asks.js';
 import { avatar, bars } from './avatar.js';
+import { groupsSection } from './groups.js';
 import {
   accountHref, groupChips, keyCount, listRows, ruleWords, standingOf,
 } from './model.js';
@@ -74,6 +76,8 @@ export async function showList(view, { add }) {
   let latest = 0;
   let failed = false;
   let drawn = null;
+  /** The custom groups, as the last read gave them; null while the server does not answer. */
+  let groups = null;
   const content = h('div', { class: 'acc-list' }, h('div', { class: 'card acc-loading', 'aria-hidden': 'true' }, bars()));
   view.main.append(content);
 
@@ -111,7 +115,7 @@ export async function showList(view, { add }) {
     const asked = standing === 'open' && asks !== null && (asks.length > 0 || accounts.some(isManaged))
       ? askRows(asks, view.time)
       : null;
-    const key = JSON.stringify([rows, rules, standing, asked]);
+    const key = JSON.stringify([rows, rules, standing, asked, groups]);
     if (key === drawn) return;
     drawn = key;
     const withLast = rows.length > 0 && rows[0].last !== null;
@@ -129,7 +133,24 @@ export async function showList(view, { add }) {
           h('tbody', {}, rows.map(rowOf))),
         h('p', { class: 'small muted acc-note' }, 'Service accounts made by apps (postgres, nginx and others) are on each app\'s page.')),
       asked !== null && asksSection({ rows: asked, answer }),
+      groups !== null && groupsSection({ groups, change: admin ? groupChanges() : null, session: view.session }),
       rows.length === 1 && h('p', { class: 'muted' }, 'Add the people who use this server, so that each signs in as themselves.'));
+  }
+
+  /** What an administrator does to the groups: each opens its dialog, which reads the groups again when it changed something. */
+  function groupChanges() {
+    const opened = (name, options) => async (group) => {
+      const { [name]: open } = await import('./groups-dialogs.js');
+      if (await open(view, options(group))) read();
+    };
+    const namesInUse = (leaving = null) => [...groups.map((group) => group.name), ...accounts.map((account) => account.name)]
+      .filter((name) => name !== leaving);
+    return {
+      add: opened('openAddGroup', () => ({ accounts, groups })),
+      rename: opened('openRenameGroup', (group) => ({ group, taken: namesInUse(group.name) })),
+      members: opened('openGroupMembers', (group) => ({ group, accounts })),
+      remove: opened('openRemoveGroup', (group) => ({ group })),
+    };
   }
 
   /** Says yes or no to an ask, and reads the accounts again when it was answered. */
@@ -142,7 +163,9 @@ export async function showList(view, { add }) {
     latest += 1;
     const mine = latest;
     try {
-      const [found, settings] = await Promise.all([view.api.get('/api/1/accounts'), soft(view.api.get('/api/1/security/sign-in'))]);
+      const [found, settings, grouped] = await Promise.all([
+        view.api.get('/api/1/accounts'), soft(view.api.get('/api/1/security/sign-in')), soft(view.api.get('/api/1/groups')),
+      ]);
       const more = admin && isUnlocked() && Array.isArray(found)
         ? await readAsAdministrator(view)
         : {
@@ -150,6 +173,7 @@ export async function showList(view, { add }) {
         };
       if (mine !== latest) return;
       accounts = more.all ?? (Array.isArray(found) ? found : []);
+      groups = Array.isArray(grouped?.groups) ? grouped.groups : null;
       if (failed) {
         failed = false;
         view.slot.replaceChildren();

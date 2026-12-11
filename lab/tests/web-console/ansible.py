@@ -82,7 +82,11 @@ tests make, take a password, which a task reads from a variable of the
 playbook that this test does not give, or change the keys, the name and
 the password of the account this test signs in with. Their tasks are the
 commands the console shows, which the boot test admin-accounts runs, and
-the browser test web-console/accounts uses.
+the browser test web-console/accounts uses. The groups' changes are left out
+the same way (SET_UP): their examples make, rename, fill and remove the group
+lab-group, which a task that runs twice cannot do (the second `group add` is
+ACC-111), and name the account lab-made, which only the boot test makes.
+accounts.groups reads what any machine has and is run.
 
 Nor are ssh.on and ssh.off, since Ansible's tasks run over SSH: ssh.off,
 and the undo of ssh.on, stop sshd under them. Nor are the Security page's
@@ -283,7 +287,8 @@ SET_UP = {
     "accounts.show", "accounts.add", "accounts.set", "accounts.password", "accounts.disable", "accounts.enable",
     "accounts.remove", "accounts.key-add", "accounts.key-remove", "accounts.token-revoke", "accounts.steps-reset",
     "accounts.end", "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules-set",
-    "accounts.answer", "account.name", "account.password", "account.key-add", "account.key-remove",
+    "accounts.answer", "accounts.group-add", "accounts.group-remove", "accounts.group-rename", "accounts.group-members",
+    "account.name", "account.password", "account.key-add", "account.key-remove",
     "security.unblock", "private.add", "private.remove",
     "updates.apply", "updates.unstage", "updates.undo", "updates.hold", "updates.unhold", "updates.later",
     "apps.show", "apps.update", "apps.update-all", "apps.rollback", "apps.hold", "apps.unhold", "apps.remove",

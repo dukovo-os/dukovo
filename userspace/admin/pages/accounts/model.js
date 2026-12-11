@@ -250,3 +250,44 @@ export const rulesCall = ({ name, places, ...change }) => ({
 
 /** The call that answers the ask `id` yes or no. */
 export const answerCall = ({ id, yes }) => ({ action: 'accounts.answer', args: { id, answer: yes ? 'yes' : 'no' } });
+
+// ---- groups (ADR 1114) ---------------------------------------------------------------
+
+/** The least and the greatest number of a person's account (`accounts::FIRST_USER` to `accounts::LAST_USER`): the accounts a group can have as members. */
+const PERSON_NUMBERS = Object.freeze({ first: 1000, last: 59_999 });
+
+/**
+ * The names a group's members are chosen from, in order: every person's
+ * account, and nothing is said of what kind it is (ADR 1110). `members` are
+ * those the group has now, which are offered even when no account of the list
+ * is called so, so that setting the members never drops one unseen.
+ */
+export function memberChoices(accounts, members = []) {
+  const people = accounts
+    .filter((account) => account.uid >= PERSON_NUMBERS.first && account.uid <= PERSON_NUMBERS.last)
+    .map((account) => account.name);
+  return [...new Set([...people, ...members])].sort();
+}
+
+/** The members `names` as the `members` argument takes them: with commas between, and empty for none. */
+export const membersArg = (names) => names.join(',');
+
+/** A group's members in a line: the names with commas between; null for none, which the table says in its own words. */
+export const membersLine = (group) => (group.members.length > 0 ? group.members.join(', ') : null);
+
+/** The call that makes the group `name` with `members` (names); the members are left out when there are none. */
+export const groupAddCall = ({ name, members = [] }) => ({
+  action: 'accounts.group-add',
+  args: { name, ...(members.length === 0 ? {} : { members: membersArg(members) }) },
+});
+
+/** The call that removes the group `name`. */
+export const groupRemoveCall = ({ name }) => ({ action: 'accounts.group-remove', args: { name } });
+
+/** The call that renames the group `name` to `to`. */
+export const groupRenameCall = ({ name, to }) => ({ action: 'accounts.group-rename', args: { name, new: to } });
+
+/** The call that sets the members of the group `name` to `members` (names), none included. */
+export const groupMembersCall = ({ name, members }) => ({
+  action: 'accounts.group-members', args: { name, members: membersArg(members) },
+});

@@ -48,6 +48,13 @@ export const peopleWithKid = () => [...people(), kid()];
 /** The same accounts as a person who is not root lists them: whether each is disabled and has a password is root's to read. */
 export const peopleAsAPerson = () => people().map((one) => ({ ...one, disabled: null, password: null }));
 
+/** `group list --json`: the groups that administrators made, with the managed account kid in one, as any person's account may be. */
+export const groupsShown = (groups = [
+  { name: 'photos', number: 1006, members: ['sam'] },
+  { name: 'family', number: 1007, members: ['alice', 'kid'] },
+  { name: 'club', number: 1008, members: [] },
+]) => ({ groups });
+
 /** The rules of kid, as `user rules --json` gives them: the balanced rules, signed in and allowed until 8 PM. */
 export const rulesShown = (more = {}) => ({
   format: 1,
