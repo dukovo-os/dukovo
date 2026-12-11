@@ -10,7 +10,9 @@
 // every 10 seconds, so that the rest of the page, and any dialog opened from
 // it, is not drawn again each time. After an End the whole account is read
 // again: its sessions at the machine come from `user show`, and ending a
-// console terminal ends its shells there too.
+// console terminal ends its shells there too. An account that is managed
+// (ADRs 1110 to 1113) shows its managers and its Rules board to an unlocked
+// administrator, who reads the rules on their own route.
 
 import { fill, h, icon } from '../../dom.js';
 import { accountLine, canWords, isDisabled, signedIn } from '../../lib/account-model.js';
@@ -20,6 +22,7 @@ import { accountRows } from './change.js';
 import { avatar, bars } from './avatar.js';
 import { dangerSection } from './danger.js';
 import { keysSection } from './keys.js';
+import { managedSection } from './managed.js';
 import { keyCount, standingOf, viewOf } from './model.js';
 import { ownCards } from './own.js';
 import { accountPath, noSuchAccount, soft } from './read.js';
@@ -98,10 +101,10 @@ export async function showAccount(view, { name, route }) {
   /** The card of an account that the person sees whole. */
   function wholeCard() {
     const {
-      kind, account, keys, steps, tokens,
+      kind, account, keys, steps, tokens, rules,
     } = model;
     const ctx = {
-      view, kind, own, name, account, steps, keys, tokens, sshPasswords: ssh, admin: account.admin === true, reload,
+      view, kind, own, name, account, steps, keys, tokens, rules, sshPasswords: ssh, admin: account.admin === true, reload,
     };
     const rows = accountRows(ctx);
     const second = stepsRows(ctx);
@@ -109,6 +112,7 @@ export async function showAccount(view, { name, route }) {
       top(account, accountLine(account, view.time.zone)),
       isDisabled(account) && h('div', { class: 'banner warn', role: 'status' }, icon('lock'), h('div', {}, h('p', {}, `${name} is disabled: nothing signs in to the account.`))),
       h('dl', { class: 'rows' }, ...rows.name, ...rows.groups, ...rows.admin, ...rows.console, ...rows.password, ...second, ...rows.shell),
+      kind === 'full' && managedSection(ctx),
       keysSection(ctx),
       tokensSection(ctx),
       (kind === 'full' || account.admin) && dangerSection(ctx));
@@ -159,12 +163,19 @@ export async function showAccount(view, { name, route }) {
         const found = await Promise.all([
           loneKey(shown) ? soft(view.api.get('/api/1/ssh')) : null,
           soft(view.api.get(accountPath(name, '/sessions'))),
+          kind === 'full' && shown.account.managed === true ? soft(view.api.get(accountPath(name, '/rules'))) : null,
         ]);
         if (mine !== latest) return;
         ssh = found[0]?.passwords ?? null;
         sessions = found[1] && Array.isArray(found[1].sessions) ? found[1] : null;
         next = {
-          kind, account: shown.account, keys: shown.keys ?? [], steps: shown.steps ?? null, tokens: shown.tokens ?? [], machine: shown.sessions ?? [],
+          kind,
+          account: shown.account,
+          keys: shown.keys ?? [],
+          steps: shown.steps ?? null,
+          tokens: shown.tokens ?? [],
+          machine: shown.sessions ?? [],
+          rules: found[2] ?? null,
         };
       } else {
         const list = await view.api.get('/api/1/accounts');

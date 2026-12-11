@@ -450,7 +450,6 @@ These come from finished work; the releases themselves are in the
 | The Precision Touchpad's reports (fingers, scrolling, gestures), touchpad sleep and wake (ADR 0235) | The desktop reads them | Phase 22 |
 | The lid lock, brightness keys and sleep; the sleep button; wake events (ADRs 0142, 0201) | Power management with the desktop | Phase 22 |
 | Mouse selection in the consoles, and fonts beyond Spleen's (ADR 0100) | Console polish | Phase 20 or a need |
-| Managed accounts in the web console: making one, its rules, and answering its asks (ADRs 1110, 1111) | The `user` command does all of it first | The next managed-accounts step |
 | A managed person's screen shield while their programs are paused, and the desktop's asks and answers (ADR 1112) | Need the desktop's own windows and notifications | Phase 25 |
 | Programs a managed person copies into their home and runs: only installs are checked (ADR 1113) | Needs a rule of the kernel's on which programs a person runs | A decision by the maintainers |
 | The reserved rules of managed accounts (ADR 1110): `ai-actions`, read by actionsd; `permission`, read by the permission service; `app-time`, kept by windowd's shields; `web`, kept by the web filter; `reports` | Each is a step of its own, on the managed file and the asks | Phase 23b (`ai-actions`), Phase 25a (`permission`), Phase 25 (`app-time`), the web filter's service (`web`) |

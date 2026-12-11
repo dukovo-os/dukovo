@@ -12,6 +12,7 @@
 import {
   canWords, isDisabled, lastWords,
 } from '../../lib/account-model.js';
+import { managersArg } from '../../lib/managed-model.js';
 import { counted } from '../../lib/size-words.js';
 
 /** The sentence that goes with what the console never does to the account in use (ADM-136, design 7.6): the words, and the command in the code style. */
@@ -225,3 +226,27 @@ export const enableCall = ({ name }) => ({ action: 'accounts.enable', args: { na
 
 /** The call that removes the account `name` and does `home` with its home folder. */
 export const removeCall = ({ name, home }) => ({ action: 'accounts.remove', args: { name, home } });
+
+// ---- managed accounts ------------------------------------------------------------------
+
+/** The call that makes the account `name` managed by `managers` (names), with the rules of `preset` when it is not managed yet. */
+export const manageCall = ({ name, managers, preset = null }) => ({
+  action: 'accounts.manage',
+  args: { name, managers: managersArg(managers), ...(preset === null ? {} : { preset }) },
+});
+
+/** The call that makes the managed account `name` a Standard account again. */
+export const unmanageCall = ({ name }) => ({ action: 'accounts.unmanage', args: { name } });
+
+/**
+ * The call that changes the rules of the managed account `name`: each of
+ * `installs`, `places` (names), `hours` (the windows' text, empty for any
+ * time), `more` (minutes) and `preset` that is given.
+ */
+export const rulesCall = ({ name, places, ...change }) => ({
+  action: 'accounts.rules-set',
+  args: { name, ...(places === undefined ? {} : { places: places.join(',') }), ...change },
+});
+
+/** The call that answers the ask `id` yes or no. */
+export const answerCall = ({ id, yes }) => ({ action: 'accounts.answer', args: { id, answer: yes ? 'yes' : 'no' } });

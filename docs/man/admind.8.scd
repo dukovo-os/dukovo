@@ -601,6 +601,46 @@ command reads it from its standard input, and it is one line of at most
 	between, as *4123-1763110000*. ACC-104 when the account has no such
 	session.
 
+*POST /api/1/accounts/add-managed* (*accounts.add-managed*, area *accounts*)
+	*user add --managed*: *name*, *managers* (one to eight names of
+	accounts that are not managed, with commas between them), optional
+	*preset* (*strict*, *balanced* or *light*), *full\_name* and
+	*password*, which is a secret read from the command's standard input
+	as for *accounts.add*. ACC-105 when the name is taken, ACC-107 for a
+	manager that cannot manage. It names and compares the same files as
+	*accounts.add*.
+
+*POST /api/1/accounts/{name}/manage* (*accounts.manage*, area *accounts*)
+	*user set --managers NAMES [--preset PRESET] --yes NAME*: makes a
+	Standard account managed, or changes who manages it. ACC-107. It names
+	no file, as *authd*(8) keeps the rules, so *changed* is always true.
+
+*POST /api/1/accounts/{name}/unmanage* (*accounts.unmanage*, area *accounts*)
+	*user set --not-managed --yes NAME*: makes a managed account a
+	Standard one again. ACC-106 when it is not managed.
+
+*GET /api/1/accounts/{name}/rules* (*accounts.rules*, area *accounts*)
+	*user rules --json NAME*: the managers, the preset, the rules of
+	installs, places and hours, and when the person may stay or sign in.
+	ACC-101, and ACC-106 when the account is not managed.
+
+*POST /api/1/accounts/{name}/rules/set* (*accounts.rules-set*, area *accounts*)
+	*user rules* with a change: say at least one of *preset*, *installs*
+	(*allowed*, *ask* or *never*), *places* (*screen*, *ssh* and *shares*,
+	with commas between them, at least one), *hours* (windows as *mon-fri
+	07:00-20:00*, with semicolons between them, up to fourteen; empty
+	means any time) and *more* (1 to 240 minutes of more time). ACC-106.
+	*changed* is always true.
+
+*GET /api/1/asks* (*accounts.asks*, area *accounts*)
+	*user asks --json*: the asks for more time and for installs that the
+	caller may see, with the state of each.
+
+*POST /api/1/asks/{id}/answer* (*accounts.answer*, area *accounts*)
+	*user answer ID yes|no*: *id* is as *accounts.asks* gives it, *answer*
+	is *yes* or *no*. ACC-109 when the ask is answered already, or is not
+	the caller's to answer.
+
 Your account adds five, in the area *account*. Each runs as the person,
 with the person's own rights, and none takes the name of an account: the
 commands take the caller's own when none is given. The two passwords of a

@@ -4,8 +4,9 @@
 // What is typed in the Accounts pages' dialogs (design 7.4, 7.5 and 7.6),
 // checked before the command makes the same checks again: a name, a full name
 // and a key line as authd reads it, and the arguments of Add an account. A
-// secret is put in the arguments in `addArgs` and in `passwordCall` of
-// model.js and nowhere else. Read when the first dialog is opened.
+// secret is put in the arguments in `addArgs`, `addManagedArgs` and in
+// `passwordCall` of model.js and nowhere else. Read when the first dialog is
+// opened.
 
 // ---- keys ------------------------------------------------------------------------
 
@@ -93,6 +94,26 @@ export function addArgs({
  */
 export function showAddArgs({ hasPassword, ...rest }) {
   const args = addArgs(rest);
+  return hasPassword ? { ...args, password: '' } : args;
+}
+
+/**
+ * The arguments of `accounts.add-managed`: the name, the managers (names),
+ * the preset, and the full name and password when they are given. This is
+ * the other place a typed password is put in a call's arguments.
+ */
+export function addManagedArgs({
+  name, fullName = '', managers, preset, password = '',
+}) {
+  const args = { name, managers: managers.join(','), preset };
+  if (fullName !== '') args.full_name = fullName;
+  if (password !== '') args.password = password;
+  return args;
+}
+
+/** The arguments of `POST /api/1/show` for the call that `addManagedArgs` builds, with the password as an empty text when one is typed. */
+export function showAddManagedArgs({ hasPassword, ...rest }) {
+  const args = addManagedArgs(rest);
   return hasPassword ? { ...args, password: '' } : args;
 }
 

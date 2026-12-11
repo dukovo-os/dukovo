@@ -12,9 +12,9 @@ export async function show(view) {
   if (name === null) {
     const { showList } = await import('./list.js');
     await showList(view, {
-      add: async (taken) => {
+      add: async (people) => {
         const { openAdd } = await import('./add.js');
-        const made = await openAdd(view, { taken });
+        const made = await openAdd(view, { people });
         if (made !== null) view.go(`/accounts/${encodeURIComponent(made)}`);
       },
     });

@@ -733,8 +733,14 @@ fn list(args: &mut Args) -> Result<i32, Fail> {
         "NAME", "NUMBER", "KIND", "STATE", "HOME"
     )?;
     for user in accounts.users.entries().filter(|u| u.is_person()) {
-        let kind =
-            if accounts::is_admin(user, &accounts.groups) { "administrator" } else { "user" };
+        // Only where authd tells the caller that it is managed.
+        let kind = if matches!(read::managing(&user.name), read::Managing::Managed(_)) {
+            "managed"
+        } else if accounts::is_admin(user, &accounts.groups) {
+            "administrator"
+        } else {
+            "user"
+        };
         // Whether it is disabled is root's to read.
         let state = match &accounts.disabled {
             None => "-",

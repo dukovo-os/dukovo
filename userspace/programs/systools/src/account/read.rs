@@ -12,7 +12,10 @@
 //! cannot be read safely; the sessions where `/processes` cannot be read;
 //! and when the password last changed, which the account files do not
 //! keep, is always null. A session's address is null where the sign-in was
-//! at the machine itself, or no record of it is kept.
+//! at the machine itself, or no record of it is kept. Whether an account is
+//! managed, and by whom, is what authd tells the caller of its rules: null
+//! where it tells nothing, as for a person who neither is the account nor
+//! manages it.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -27,6 +30,7 @@ use super::session::{self, Found};
 use super::steps_json::{self, Steps, Token};
 use super::{Accounts, ask, own_name};
 use crate::args::{Arg, Args};
+use crate::authd::managing::RulesShown;
 use crate::sshkeys;
 use crate::util::{self, Fail, fail};
 use crate::{last, proc, sessions};
@@ -49,11 +53,53 @@ struct Row {
     /// `none`): in the password file, which only root reads.
     disabled: Option<bool>,
     password: Option<&'static str>,
+    /// Whether it is managed, and by whom: null for both where authd does
+    /// not tell the caller.
+    managed: Option<bool>,
+    managers: Option<Vec<String>>,
+}
+
+/// What authd tells the caller of whether an account is managed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Managing {
+    /// It is, by these people.
+    Managed(Vec<String>),
+    /// It is a Standard or an administrator's account.
+    Standard,
+    /// authd does not tell the caller: only root, the account and its
+    /// managers read its rules.
+    Unknown,
+}
+
+/// What authd says of whether `name` is managed. Its refusal for an account
+/// that is not managed (ACC-106) comes before the check of who asks, so
+/// anyone learns that much; any other answer is not the caller's to know.
+pub(super) fn managing(name: &str) -> Managing {
+    let request = Request::Rules { name: name.into(), change: None, password: None, ask: false };
+    managing_in(ask(&request).ok())
+}
+
+/// What authd's `answer` to a request for the rules says; none when authd
+/// did not answer.
+fn managing_in(answer: Option<Answer>) -> Managing {
+    match answer {
+        Some(Answer::Done(text)) => match serde_json::from_str::<RulesShown>(&text) {
+            Ok(rules) => Managing::Managed(rules.managers),
+            Err(_) => Managing::Unknown,
+        },
+        Some(Answer::Refused(why)) if why.contains("(ACC-106)") => Managing::Standard,
+        Some(Answer::Refused(_)) | None => Managing::Unknown,
+    }
 }
 
 /// `user`'s row. `passwords` is the password file, if the caller may read
-/// it.
-fn row(user: &User, accounts: &Accounts, passwords: Option<&Table<Password>>) -> Row {
+/// it; `managing` is what authd says of whether it is managed.
+fn row(
+    user: &User,
+    accounts: &Accounts,
+    passwords: Option<&Table<Password>>,
+    managing: Managing,
+) -> Row {
     let mut groups: Vec<String> = accounts
         .groups
         .entries()
@@ -79,6 +125,16 @@ fn row(user: &User, accounts: &Accounts, passwords: Option<&Table<Password>>) ->
             Some(p) if !p.own_hash().is_empty() => "set",
             _ => "none",
         }),
+        managed: match managing {
+            Managing::Managed(_) => Some(true),
+            Managing::Standard => Some(false),
+            Managing::Unknown => None,
+        },
+        managers: match managing {
+            Managing::Managed(managers) => Some(managers),
+            Managing::Standard => Some(Vec::new()),
+            Managing::Unknown => None,
+        },
     }
 }
 
@@ -95,7 +151,7 @@ pub(super) fn list(accounts: &Accounts) -> Result<(), Fail> {
         .users
         .entries()
         .filter(|u| u.is_person())
-        .map(|u| row(u, accounts, passwords.as_ref()))
+        .map(|u| row(u, accounts, passwords.as_ref(), managing(&u.name)))
         .collect();
     println!("{}", serde_json::to_string(&rows).map_err(|e| fail(e.to_string()))?);
     Ok(())
@@ -269,7 +325,7 @@ pub(super) fn show(args: &mut Args) -> Result<i32, Fail> {
     let show = Show {
         format: 1,
         account: Detail {
-            row: row(&user, &accounts, passwords().as_ref()),
+            row: row(&user, &accounts, passwords().as_ref(), managing(&user.name)),
             since_ms: since_ms(&user),
             password_changed_ms: None,
         },
@@ -286,6 +342,17 @@ pub(super) fn show(args: &mut Args) -> Result<i32, Fail> {
     Ok(0)
 }
 
+/// What kind of account `row` is, as `user list` and `user show` say it.
+fn kind(row: &Row) -> &'static str {
+    if row.managed == Some(true) {
+        "managed"
+    } else if row.admin {
+        "administrator"
+    } else {
+        "user"
+    }
+}
+
 /// `show` as a person reads it. `when` writes a time, in seconds since the
 /// epoch, by a strftime(3) format.
 fn words(show: &Show, when: &dyn Fn(i64, &str) -> String) -> String {
@@ -297,7 +364,10 @@ fn words(show: &Show, when: &dyn Fn(i64, &str) -> String) -> String {
         let _ = writeln!(out, "  {name:<12}{text}");
     };
     line("Full name", &row.full_name);
-    line("Kind", if row.admin { "administrator" } else { "user" });
+    line("Kind", kind(row));
+    if let Some(managers) = row.managers.as_ref().filter(|managers| !managers.is_empty()) {
+        line("Managed by", &managers.join(", "));
+    }
     line("Console", yes(row.console));
     line("Groups", &row.groups.join(", "));
     line("Home", &row.home);
@@ -402,13 +472,18 @@ mod tests {
         Accounts { users: accounts::users(PASSWD), groups: accounts::groups(GROUP), disabled: None }
     }
 
+    /// `helper` is managed by `owner`, and `owner` is not managed.
+    fn managing_of(name: &str) -> Managing {
+        if name == "helper" { Managing::Managed(vec!["owner".into()]) } else { Managing::Standard }
+    }
+
     fn rows(passwords: Option<&Table<Password>>) -> Vec<Row> {
         let accounts = accounts();
         accounts
             .users
             .entries()
             .filter(|u| u.is_person())
-            .map(|u| row(u, &accounts, passwords))
+            .map(|u| row(u, &accounts, passwords, managing_of(&u.name)))
             .collect()
     }
 
@@ -422,11 +497,11 @@ mod tests {
                 {"name": "owner", "uid": 1000, "full_name": "Ann Owner",
                  "home": "/users/owner", "shell": "/system/commands/nukesh", "admin": true,
                  "console": true, "groups": ["admins", "owner", "photos"],
-                 "disabled": false, "password": "set"},
+                 "disabled": false, "password": "set", "managed": false, "managers": []},
                 {"name": "helper", "uid": 1001, "full_name": "", "home": "/users/helper",
                  "shell": "/system/commands/nukesh", "admin": false, "console": true,
                  "groups": ["console", "helper", "photos"], "disabled": true,
-                 "password": "set"},
+                 "password": "set", "managed": true, "managers": ["owner"]},
             ])
         );
     }
@@ -447,6 +522,49 @@ mod tests {
     }
 
     #[test]
+    fn what_authd_does_not_tell_of_managers_is_null() {
+        let shown = serde_json::to_value(rows(None)).unwrap();
+        assert_eq!(
+            (shown[0]["managed"].clone(), shown[0]["managers"].clone()),
+            (json!(false), json!([]))
+        );
+        let accounts = accounts();
+        let helper = accounts.users.entries().find(|u| u.name == "helper").unwrap();
+        let unknown =
+            serde_json::to_value(row(helper, &accounts, None, Managing::Unknown)).unwrap();
+        assert_eq!(unknown["managed"], Value::Null);
+        assert_eq!(unknown["managers"], Value::Null);
+    }
+
+    #[test]
+    fn authd_s_answer_says_whether_an_account_is_managed() {
+        let rules = r#"{"format":1,"account":"bob","managers":["alice","carol"],"preset":"light",
+            "installs":"allowed","places":["screen"],"hours":[],"more_until_ms":null,
+            "allowed_until_ms":null,"next_start_ms":null,"frozen":false,"approved":[]}"#;
+        let done = Some(Answer::Done(rules.into()));
+        assert_eq!(managing_in(done), Managing::Managed(vec!["alice".into(), "carol".into()]));
+        let not_managed = "bob is not managed: user set bob --managers NAME makes it managed \
+                           (ACC-106)";
+        assert_eq!(managing_in(Some(Answer::Refused(not_managed.into()))), Managing::Standard);
+        let not_yours = "only bob, its managers and root read its rules";
+        assert_eq!(managing_in(Some(Answer::Refused(not_yours.into()))), Managing::Unknown);
+        assert_eq!(managing_in(Some(Answer::Done("not json".into()))), Managing::Unknown);
+        assert_eq!(managing_in(None), Managing::Unknown);
+    }
+
+    #[test]
+    fn a_managed_account_says_who_manages_it() {
+        let accounts = accounts();
+        let helper = accounts.users.entries().find(|u| u.name == "helper").unwrap();
+        let row = row(helper, &accounts, None, managing_of("helper"));
+        assert_eq!(kind(&row), "managed");
+        let show = Show { account: Detail { row, ..shown().account }, ..shown() };
+        let utc = |seconds: i64, format: &str| util::time_text(seconds, format, true);
+        let text = words(&show, &utc);
+        assert!(text.contains("  Kind        managed\n  Managed by  owner\n"), "{text}");
+    }
+
+    #[test]
     fn an_account_with_no_console_right_says_so() {
         let accounts = Accounts {
             users: accounts::users(PASSWD),
@@ -454,7 +572,7 @@ mod tests {
             disabled: None,
         };
         let helper = accounts.users.entries().find(|u| u.name == "helper").unwrap();
-        let row = row(helper, &accounts, None);
+        let row = row(helper, &accounts, None, Managing::Unknown);
         assert!(!row.console && !row.admin);
         assert_eq!(row.groups, ["helper"]);
     }
@@ -487,7 +605,7 @@ mod tests {
         Show {
             format: 1,
             account: Detail {
-                row: row(owner, &accounts, Some(&passwords)),
+                row: row(owner, &accounts, Some(&passwords), Managing::Standard),
                 since_ms: Some(1_760_900_000_000),
                 password_changed_ms: None,
             },

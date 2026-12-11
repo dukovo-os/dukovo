@@ -8,12 +8,15 @@
 // something moved or the console is unlocked or locked; what is drawn changes
 // only when what it says does, so that a link in hand stays in hand. An
 // administrator who has not unlocked sees the list without Last active, and a
-// reader sees Account and Can only.
+// reader sees Account and Can only. An administrator who has unlocked also
+// sees the asks of managed people, those that wait first, each with Yes and No.
 
 import { fill, h, icon } from '../../dom.js';
+import { askRows, isManaged } from '../../lib/managed-model.js';
 import { PAGES } from '../../pages.js';
 import { askToUnlock, isUnlocked } from '../../unlock.js';
 import { atMostEvery } from '../overview/refresh.js';
+import { answerAsk, asksSection } from './asks.js';
 import { avatar, bars } from './avatar.js';
 import {
   accountHref, groupChips, keyCount, listRows, ruleWords, standingOf,
@@ -34,26 +37,36 @@ const hasPage = (id) => PAGES.some((entry) => entry.id === id && entry.load !== 
  * which says which accounts are disabled and which have no password; when
  * each account was last active; and the keys of each account that has no
  * password (the list does not say whether it can sign in with a key).
- * Gives `{all, last, keys}`; `all` and `last` are null when the server does
- * not answer, and the page then shows the person's list.
+ * And the asks of the managed people. Gives `{all, last, keys, asks}`;
+ * `all`, `last` and `asks` are null when the server does not answer, and the
+ * page then shows the person's list and no asks.
  */
 async function readAsAdministrator(view) {
-  const [all, last] = await Promise.all([soft(view.api.get('/api/1/accounts/list/all')), soft(view.api.get('/api/1/sign-ins/last'))]);
+  const [all, last, asked] = await Promise.all([
+    soft(view.api.get('/api/1/accounts/list/all')),
+    soft(view.api.get('/api/1/sign-ins/last')),
+    soft(view.api.get('/api/1/asks')),
+  ]);
   const whole = Array.isArray(all) ? all : null;
   const shown = await Promise.all((whole ?? []).filter((account) => account.password === 'none')
     .map(async (account) => [account.name, keyCount(await soft(view.api.get(accountPath(account.name))))]));
-  return { all: whole, last: Array.isArray(last) ? new Map(last.map((one) => [one.name, one])) : null, keys: new Map(shown) };
+  return {
+    all: whole,
+    last: Array.isArray(last) ? new Map(last.map((one) => [one.name, one])) : null,
+    keys: new Map(shown),
+    asks: Array.isArray(asked?.asks) ? asked.asks : null,
+  };
 }
 
 /**
- * Shows the list. `add(names)` opens Add an account… for an administrator
- * who has unlocked; `names` are the accounts that there are.
+ * Shows the list. `add(accounts)` opens Add an account… for an administrator
+ * who has unlocked; `accounts` are the accounts that there are.
  */
 export async function showList(view, { add }) {
   const admin = view.session.admin;
   const addButton = h('button', { class: 'btn', type: 'button', 'data-action': 'add' }, icon('plus'), 'Add an account…');
   addButton.addEventListener('click', async () => {
-    if (isUnlocked() || await askToUnlock(view.session, 'add an account')) add(accounts.map((account) => account.name));
+    if (isUnlocked() || await askToUnlock(view.session, 'add an account')) add(accounts);
   });
   view.head({ title: 'Accounts', commands: true, buttons: admin ? [addButton] : [] });
 
@@ -87,12 +100,18 @@ export async function showList(view, { add }) {
     last !== null && h('td', { 'data-label': 'Last active' }, last));
 
   /** Draws what was read, unless it says what is drawn. */
-  function draw({ last, keys, rules }) {
+  function draw({
+    last, keys, rules, asks,
+  }) {
     const standing = standingOf(view.session, isUnlocked());
     const rows = listRows({
       accounts, last: standing === 'open' ? last : null, keys, self: view.session.name, zone: view.time.zone,
     });
-    const key = JSON.stringify([rows, rules, standing]);
+    // The asks are shown where an administrator reads them, and where there is a managed account or an ask.
+    const asked = standing === 'open' && asks !== null && (asks.length > 0 || accounts.some(isManaged))
+      ? askRows(asks, view.time)
+      : null;
+    const key = JSON.stringify([rows, rules, standing, asked]);
     if (key === drawn) return;
     drawn = key;
     const withLast = rows.length > 0 && rows[0].last !== null;
@@ -109,7 +128,13 @@ export async function showList(view, { add }) {
           h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Account'), h('th', { scope: 'col' }, 'Can'), withLast && h('th', { scope: 'col' }, 'Last active'))),
           h('tbody', {}, rows.map(rowOf))),
         h('p', { class: 'small muted acc-note' }, 'Service accounts made by apps (postgres, nginx and others) are on each app\'s page.')),
+      asked !== null && asksSection({ rows: asked, answer }),
       rows.length === 1 && h('p', { class: 'muted' }, 'Add the people who use this server, so that each signs in as themselves.'));
+  }
+
+  /** Says yes or no to an ask, and reads the accounts again when it was answered. */
+  async function answer(row, yes, button) {
+    if (await answerAsk(view, row, yes, button)) read();
   }
 
   /** Reads the accounts and what an administrator adds to them. Only the last read counts. */
@@ -120,7 +145,9 @@ export async function showList(view, { add }) {
       const [found, settings] = await Promise.all([view.api.get('/api/1/accounts'), soft(view.api.get('/api/1/security/sign-in'))]);
       const more = admin && isUnlocked() && Array.isArray(found)
         ? await readAsAdministrator(view)
-        : { all: null, last: null, keys: new Map() };
+        : {
+          all: null, last: null, keys: new Map(), asks: null,
+        };
       if (mine !== latest) return;
       accounts = more.all ?? (Array.isArray(found) ? found : []);
       if (failed) {
@@ -128,7 +155,9 @@ export async function showList(view, { add }) {
         view.slot.replaceChildren();
       }
       content.hidden = false;
-      draw({ last: more.last, keys: more.keys, rules: ruleWords(settings) });
+      draw({
+        last: more.last, keys: more.keys, rules: ruleWords(settings), asks: more.asks,
+      });
     } catch (error) {
       if (mine !== latest || error?.name === 'AbortError') return;
       // What is drawn stays while the server does not answer; a first read that fails leaves nothing to show.

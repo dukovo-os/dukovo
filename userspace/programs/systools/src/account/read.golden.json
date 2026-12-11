@@ -11,6 +11,8 @@
     "groups": ["admins", "owner", "photos"],
     "disabled": false,
     "password": "set",
+    "managed": false,
+    "managers": [],
     "since_ms": 1760900000000,
     "password_changed_ms": null
   },
