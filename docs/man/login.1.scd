@@ -11,7 +11,7 @@ login - sign in at a console
 
 *login*
 
-*login --session* [*--command* _command_]
+*login --session* [*--change-password*] [*--command* _command_]
 
 # DESCRIPTION
 
@@ -176,10 +176,27 @@ asked for none; then there is no controlling terminal to take. With
 *-c*, the shell named without the *-*, so that it reads no login files,
 as Linux's sshd runs one.
 
+A session whose account is marked to change its password (ADR 1115,
+*user set --change-password*), and that has a terminal, starts with
+the option *--change-password*: before the shell or the command, login prints *The
+password of* _name_ *must be changed now, before this session starts.*,
+asks for the password the account has and a new one twice, unseen, and
+has *authd*(8) change it as the person's own change, which takes the
+mark away. A password the policy refuses (*ACC-116*), or the same one
+again, is said and asked for again, up to three times; then the session
+ends with nothing run, and the mark stays. A session with no terminal,
+such as *ssh* without *-t*, SFTP or the web console, is refused before
+it starts (*ACC-115*); a person signs in with a terminal to change it.
+
 # OPTIONS
 
 *--session*
 	Run as a session's first process, as above. authd passes it.
+
+*--change-password*
+	In a session with a terminal, ask for a new password before
+	anything runs, as above. authd passes it for an account marked
+	to change it.
 
 *--command* _command_
 	In a session, run _command_ with *SHELL -c* instead of a login
@@ -189,7 +206,8 @@ as Linux's sshd runs one.
 # EXIT STATUS
 
 0 when a session started and ended; 1 when the input ended first, or
-authd could not be reached in 30 seconds, saying so.
+authd could not be reached in 30 seconds, or a password that must change
+was not changed, saying so.
 
 # SEE ALSO
 

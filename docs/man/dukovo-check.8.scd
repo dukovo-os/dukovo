@@ -104,10 +104,10 @@ its result in the same way.
 :  Blocking of addresses that guess passwords is turned off, *on = false* in _/system/settings/blocking.toml_ (*SEC-112*). The file is read as *authd*(8) reads it, so that the line says the settings authd holds; a file authd cannot read skips the check, and says why
 |  accounts
 :  empty passwords
-:  A person's account that is not disabled has an empty password (*SEC-120*)
+:  A person's account that is not disabled and has not ended has an empty password (*SEC-120*)
 |  accounts
 :  administrators
-:  No person's account that is not disabled is in _admins_, so that nothing can be elevated, and Rescue asks for nobody (*SEC-121*)
+:  No person's account that is not disabled and has not ended is in _admins_, so that nothing can be elevated, and Rescue asks for nobody (*SEC-121*)
 |  updates
 :  waiting
 :  The last look at the update server found a newer release that this system takes now, and it is not installed or put off (*SEC-130*)
@@ -318,8 +318,10 @@ _/system/settings/blocking.toml_, _/system/settings/snap.toml_
 	*blocking.toml*(5), *snap.toml*(5)).
 
 _/system/settings/passwd_, _/system/settings/group_,
-_/system/state/authd/passwords_
-	The accounts, which *authd*(8) keeps. The passwords are root's alone.
+_/system/state/authd/passwords_, _/system/state/authd/lifecycle_
+	The accounts, which *authd*(8) keeps, and their end dates (ADR 1115),
+	which make an account that has ended like a disabled one. The
+	passwords and end dates are root's alone.
 
 _/system/state/timed/last_, _/system/state/sysupdate/checked_,
 _/system/state/hardware/last.json_
