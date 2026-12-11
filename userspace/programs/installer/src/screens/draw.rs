@@ -367,6 +367,10 @@ fn draw_rows(frame: &mut Frame<'_>, app: &App, area: Rect) {
     }
 }
 
+/// How far a box under a choice ([`Kind::Under`]) is indented: under the
+/// choice's label, past its mark.
+const UNDER: usize = 4;
+
 /// A field's lines, `width` cells wide at most: the field with its note
 /// beside it, or under it, indented as its value, when the two do not fit
 /// on one line.
@@ -389,6 +393,7 @@ fn field_lines(
     let indent = match field.kind {
         Kind::Input { .. } | Kind::Cycle(_) => LABEL,
         Kind::Choice(_) | Kind::Toggle(_) | Kind::Action => 4,
+        Kind::Under(_) => 4 + UNDER,
     };
     let under = wrap(&field.note, width.saturating_sub(indent).max(1));
     let mut lines = vec![line];
@@ -405,14 +410,15 @@ fn field_line(field: &Field, has_focus: bool, choice_width: usize) -> Line<'stat
     let plain = if field.enabled { Style::new() } else { Style::new().fg(GREY) };
     let label_style = if has_focus { look::focus() } else { plain };
     match &field.kind {
-        Kind::Choice(on) | Kind::Toggle(on) => {
+        Kind::Choice(on) | Kind::Toggle(on) | Kind::Under(on) => {
             let mark = match (&field.kind, on) {
                 (Kind::Choice(_), true) => "(•)",
                 (Kind::Choice(_), false) => "( )",
                 (_, true) => "[x]",
                 (_, false) => "[ ]",
             };
-            let text = format!("{mark} {}", field.label);
+            let under = if matches!(field.kind, Kind::Under(_)) { UNDER } else { 0 };
+            let text = format!("{}{mark} {}", " ".repeat(under), field.label);
             let pad = choice_width.saturating_sub(text.chars().count());
             let style = if *on && field.enabled && !has_focus {
                 Style::new().fg(WHITE).add_modifier(Modifier::BOLD)

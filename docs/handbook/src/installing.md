@@ -32,11 +32,14 @@ choose.
 ## Installing with the screens
 
 1. Start the computer from the install stick
-   ([Creating USB install media](usb-media.md)). Its first menu entry,
-   *Install Dukovo*, starts in a few seconds and shows the installer.
+   ([Creating USB install media](usb-media.md)) and choose *Install
+   Dukovo Desktop* or, for a server, *Install Dukovo Server* in its
+   menu. The first entry, *Try Dukovo*, which starts in a few seconds if
+   nothing is chosen, starts the live system without installing.
 2. Answer the six steps: the keyboard layout, the network and the
-   computer's name, the disk, what the machine is for (a profile, and
-   features such as File sharing to tick), your account, and the
+   computer's name, the disk, what the machine is for (Desktop or
+   Server, with Cloud setup under Server, and features such as File
+   sharing to tick), your account, and the
    review. Tab moves,
    Space chooses, Enter goes on, Esc goes back, and F1 explains the page.
    On the time zone, type the start of its name, such as `america/den`.
@@ -185,7 +188,7 @@ BMC's serial-over-LAN, which most boards show as COM2:
    speed as it does on a screen, and on the port the firmware sends its
    own console to, at the firmware's speed, so a BMC at 57600 baud needs
    no setting.
-2. Choose *Install Dukovo (serial console)*, the fourth entry. Every
+2. Choose *Install Dukovo (serial console)*, the fifth entry. Every
    serial port shows *Press Enter to install Dukovo on this port
    (ttyS1).* Press Enter on the port you are using. The installer's
    screens show there, the size of the terminal's window, and take the
@@ -251,7 +254,7 @@ hash the answers gave.
 
 ## What the Server profile sets
 
-The Server profile, and Cloud and VM, which is Server set up from the
+The Server edition, and Server with Cloud setup, set up from the
 cloud's data, write four settings besides the web console and the
 features you tick, for a machine nobody sits at. The answers file's
 `"profile": "server"` writes them too, and a Cloud image has them from

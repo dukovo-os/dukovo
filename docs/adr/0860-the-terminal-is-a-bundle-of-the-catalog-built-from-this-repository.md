@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0860. The terminal is a bundle of the catalog, built from this repository
 
-- Status: Accepted
+- Status: Accepted; the terminal is a program of the system since [1063](1063-two-editions-desktop-and-server-and-the-terminal-is-the-system-s.md), and the tree source is the games'
 - Date: 2026-11-29
 
 ## Context

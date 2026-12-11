@@ -519,8 +519,10 @@ pub fn rescue(version: Option<&str>) -> String {
 /// `version` the stick's release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StickEntry {
-    /// Install.
-    Install,
+    /// Install the Desktop edition (ADR 1063).
+    InstallDesktop,
+    /// Install the Server edition.
+    InstallServer,
     /// Install with the screen reader speaking.
     InstallWithSpeech,
     /// Put the boot manager back on an installed Dukovo.
@@ -531,7 +533,7 @@ pub enum StickEntry {
     InstallSerial,
 }
 
-/// The install stick's title for `entry`: "Install Dukovo 1.2.1".
+/// The install stick's title for `entry`: "Install Dukovo Desktop 1.2.1".
 #[must_use]
 pub fn stick_title(entry: StickEntry, version: Option<&str>) -> String {
     let release = match version {
@@ -539,7 +541,8 @@ pub fn stick_title(entry: StickEntry, version: Option<&str>) -> String {
         _ => String::new(),
     };
     match entry {
-        StickEntry::Install => format!("Install Dukovo{release}"),
+        StickEntry::InstallDesktop => format!("Install Dukovo Desktop{release}"),
+        StickEntry::InstallServer => format!("Install Dukovo Server{release}"),
         StickEntry::InstallWithSpeech => format!("Install Dukovo{release} with speech"),
         StickEntry::RepairStartup => String::from("Repair startup of an installed Dukovo"),
         StickEntry::Try => format!("Try Dukovo{release} (live console)"),
@@ -643,7 +646,8 @@ pub fn all() -> Vec<String> {
         ]);
     }
     let stick = [
-        StickEntry::Install,
+        StickEntry::InstallDesktop,
+        StickEntry::InstallServer,
         StickEntry::InstallWithSpeech,
         StickEntry::RepairStartup,
         StickEntry::Try,

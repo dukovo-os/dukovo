@@ -7,12 +7,18 @@
 # change the consoles at once. The installed system starts with all
 # three from the settings the install wrote. The install-speech boot test
 # hears the same through readerd's log, from the stick's speech entry.
-about = "The install stick's Welcome page starts the screen reader, makes the text larger and turns sticky keys on at once; the installed system, a Minimal one, starts with all three and without the web console"
+about = "The install stick's Welcome page starts the screen reader, makes the text larger and turns sticky keys on at once; the installed system, a Desktop one, starts with all three and without the web console"
 time = "30m"
 boot = "stick"
 disk = "8G"
 
-# The stick's menu starts the installer by itself, without speech.
+# The stick's menu, which starts Try by itself, starts the installer
+# for the Desktop edition with its entry (ADR 1063), without speech.
+[[step]]
+serial = "Install Dukovo Desktop"
+early = true
+[[step]]
+keys = ["down", "ret"]
 [[step]]
 serial = "consoled: install: the installer's screens on tty1"
 [[step]]
@@ -57,7 +63,7 @@ screen = ["Step 2 of 6", "Network cards found:"]
 [[step]]
 keys = ["ret"]
 
-# Disk: the blank disk; Software: Minimal, the first profile.
+# Disk: the blank disk; Software: Desktop, the stick's first entry.
 [[step]]
 screen = ["Step 3 of 6", "Erase the disk"]
 [[step]]
@@ -126,7 +132,7 @@ serial = "authd: ada signed in on pts/"
 type = "echo \"set\"\": $(grep -c -e 'text-size = \"larger\"' -e 'sticky-keys = true' /system/settings/console/accessibility.toml) $(grep -c 'on = true' /system/state/reader/reader.toml)\"\n"
 [[step]]
 screen = "set: 2 1"
-# Minimal leaves the web console off: admind does not start.
+# Desktop leaves the web console off: admind does not start.
 [[step]]
 type = "service admind status | grep Active\n"
 [[step]]

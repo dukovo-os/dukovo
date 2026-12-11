@@ -155,8 +155,10 @@ pub enum Id {
     /// Disk: turn Secure Boot on with Dukovo's certificate, when the
     /// firmware is in setup mode.
     SecureBoot,
-    /// Software: a profile, by its place in [`Profile::ALL`].
+    /// Software: an edition, by its place in [`Profile::EDITIONS`].
     Profile(usize),
+    /// Software: Server's *Cloud setup*, the Cloud profile.
+    CloudSetup,
     /// Software: a feature, by its place in the release's list.
     Feature(usize),
     /// Software: turn the web console on.
@@ -236,6 +238,9 @@ pub enum Kind {
     Choice(bool),
     /// On or off: `[x]`.
     Toggle(bool),
+    /// On or off, and part of the choice above it, under which it is
+    /// indented: `    [x]`, as Server's Cloud setup.
+    Under(bool),
     /// Text typed in.
     Input {
         /// What was typed.
@@ -534,6 +539,9 @@ impl App {
         let swap = machine.memory.div_ceil(1 << 30).clamp(1, SWAP_SUGGESTED_MAX);
         // With speech, the screen reader speaks from the first screen.
         let speech = machine.speech;
+        // The edition of the stick's menu entry, or Server's, as before
+        // the menus named one.
+        let profile = machine.edition.unwrap_or(Profile::Server);
         App {
             machine,
             version: version.to_string(),
@@ -565,10 +573,10 @@ impl App {
             layout: Layout::Guided,
             mirror: None,
             rdisk: None,
-            profile: Profile::Server,
+            profile,
             features: Vec::new(),
             picked: Vec::new(),
-            web_console: Profile::Server.web_console(),
+            web_console: profile.web_console(),
             secure_boot: false,
             name: String::new(),
             user: String::new(),
@@ -1166,15 +1174,24 @@ impl App {
 
     fn software_rows(&self) -> Vec<Row> {
         let mut rows = vec![Row::Text(messages::text("software-intro"), Look::Bold)];
-        for (i, profile) in Profile::ALL.into_iter().enumerate() {
-            let id = format!("software-{}", profile.id());
+        for (i, edition) in Profile::EDITIONS.into_iter().enumerate() {
+            let id = format!("software-{}", edition.id());
             rows.push(field(
                 Id::Profile(i),
-                Kind::Choice(self.profile == profile),
+                Kind::Choice(self.profile.edition() == Some(edition)),
                 &id,
                 &messages::text(&format!("{id}-note")),
             ));
         }
+        // Cloud setup is Server's: ticked on Desktop, it picks Server. It is
+        // always there, so that the keys to each box are the same whichever
+        // edition is picked.
+        rows.push(field(
+            Id::CloudSetup,
+            Kind::Under(self.profile == Profile::Cloud),
+            "software-cloud",
+            &messages::text("software-cloud-note"),
+        ));
         rows.extend([
             Row::Text(messages::text("software-base"), Look::Dim),
             Row::Blank,
@@ -1338,8 +1355,13 @@ impl App {
 
     /// The review's line of what the machine is for: its profile, each
     /// feature added, by name, and the web console.
-    fn review_software(&self, answers: &Answers) -> String {
-        let mut parts = vec![messages::text(&format!("software-{}", answers.profile.id()))];
+    pub(super) fn review_software(&self, answers: &Answers) -> String {
+        let mut parts = match answers.profile {
+            Profile::Cloud => {
+                vec![messages::text("software-server"), messages::text("software-cloud")]
+            }
+            profile => vec![messages::text(&format!("software-{}", profile.id()))],
+        };
         parts.extend(answers.chosen_features().into_iter().map(|id| {
             self.features
                 .iter()
@@ -1872,11 +1894,11 @@ impl App {
                 }
                 Outcome::Stay
             }
-            Some(Kind::Choice(_) | Kind::Toggle(_)) if space => {
+            Some(Kind::Choice(_) | Kind::Toggle(_) | Kind::Under(_)) if space => {
                 self.choose(id);
                 Outcome::Stay
             }
-            Some(Kind::Choice(_) | Kind::Toggle(_)) if enter => {
+            Some(Kind::Choice(_) | Kind::Toggle(_) | Kind::Under(_)) if enter => {
                 self.choose(id);
                 self.press(Id::Next)
             }
@@ -2046,10 +2068,17 @@ impl App {
             Id::StickyKeys => self.access.sticky_keys = !self.access.sticky_keys,
             Id::SlowKeys => self.access.slow_keys = !self.access.slow_keys,
             Id::Profile(i) => {
-                if let Some(profile) = Profile::ALL.get(i) {
-                    self.profile = *profile;
-                    self.web_console = profile.web_console();
+                if let Some(edition) = Profile::EDITIONS.get(i)
+                    && self.profile.edition() != Some(*edition)
+                {
+                    self.profile = *edition;
+                    self.web_console = edition.web_console();
                 }
+            }
+            Id::CloudSetup => {
+                self.profile =
+                    if self.profile == Profile::Cloud { Profile::Server } else { Profile::Cloud };
+                self.web_console = self.profile.web_console();
             }
             Id::Feature(i) => {
                 if let Some(offered) = self.features.get(i) {

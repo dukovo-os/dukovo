@@ -9,8 +9,8 @@
 //! *boot-manager-speech*.
 //!
 //! Ctrl+Alt+S turns speech on, and the serial port names the codec the
-//! menu plays through. Home chooses the first entry, *Install Dukovo*, and
-//! Enter starts it. The kernel's flags are *reader-log*, which logs what
+//! menu plays through. Home and Down choose the second entry, *Install
+//! Dukovo Desktop* (ADR 1063), and Enter starts it. The kernel's flags are *reader-log*, which logs what
 //! the screen reader says, and what the entry and the boot manager add:
 //! *install* is the entry's, and *speech* is what the boot manager adds
 //! to a stick's live system once speech is on, as *Install Dukovo with
@@ -47,16 +47,16 @@ pub const CASE: Case = Case {
 
 /// The `boot-manager-speech-stick` test.
 fn boot_manager_speech_stick(vm: &mut Vm, _case: &Case) -> Result<(), String> {
-    // The stick's menu, on the serial port: its entries, and the one the
-    // menu would start by itself.
-    vm.expect("Install Dukovo")?;
+    // The stick's menu, on the serial port: its entries, the first of
+    // them Try, the one the menu would start by itself.
     vm.expect("Try Dukovo")?;
+    vm.expect("Install Dukovo Desktop")?;
     vm.expect("Boot from first disk")?;
     vm.press(&["ctrl-alt-s"])?;
     vm.expect("speech: playing through")?;
 
-    // Install, the first entry, in place of Try.
-    vm.press(&["home"])?;
+    // Install Dukovo Desktop, the second entry, in place of Try.
+    vm.press(&["home", "down"])?;
     vm.press(&["ret"])?;
     vm.expect_anywhere("consoled: the screen reader is listening")?;
     vm.expect_anywhere("consoled: started /system/commands/dukovo-install on tty1 as process ")?;

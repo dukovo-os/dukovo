@@ -453,25 +453,15 @@ windowd(1) lists the protocols a program can use. A program that breaks
 a rule of the protocol loses its connection and its windows, and the
 desktop and the other programs go on.
 
-<!-- guide: org.dukovo.terminal -->
-
 ## The terminal
 
 `terminal` is the desktop's terminal: your shell in a window, with a
-tab for each shell. It is a bundle of the catalog, not a part of the
-system, so it is installed once and then kept up to date like any
-other bundle ([Bundles and permissions](bundles.md)):
+tab for each shell. It is part of the system, in every Dukovo, and is
+updated with it, so there is nothing to install:
 
 ```
-$ bundle install terminal
 $ desktop terminal
 ```
-
-Its command runs with your access, as a shell has to, so its first run
-asks you once, with a warning, whether it may. At a console the
-question is in the pane you typed in. In the desktop a notice says
-that an answer is asked for; press Ctrl+Alt+Delete and give it at the
-system's own prompt.
 
 The tabs lie in the window's title bar, beside its buttons. Each is
 named by what runs in it, or by its folder at a prompt.
