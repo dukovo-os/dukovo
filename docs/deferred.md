@@ -451,9 +451,9 @@ These come from finished work; the releases themselves are in the
 | The lid lock, brightness keys and sleep; the sleep button; wake events (ADRs 0142, 0201) | Power management with the desktop | Phase 22 |
 | Mouse selection in the consoles, and fonts beyond Spleen's (ADR 0100) | Console polish | Phase 20 or a need |
 | Managed accounts in the web console: making one, its rules, and answering its asks (ADRs 1110, 1111) | The `user` command does all of it first | The next managed-accounts step |
-| A managed person's screen shield while their programs are paused, and the desktop's asks and answers (ADR 1112) | Need the desktop's own windows and notifications | Phase 23 |
+| A managed person's screen shield while their programs are paused, and the desktop's asks and answers (ADR 1112) | Need the desktop's own windows and notifications | Phase 25 |
 | Programs a managed person copies into their home and runs: only installs are checked (ADR 1113) | Needs a rule of the kernel's on which programs a person runs | A decision by the maintainers |
-| The reserved rules of managed accounts: an app's permission, time per app, the web filter, reports and assistant actions (ADR 1110) | Each is a step of its own, on the managed file and the asks | Phases 23 and later |
+| The reserved rules of managed accounts (ADR 1110): `ai-actions`, read by actionsd; `permission`, read by the permission service; `app-time`, kept by windowd's shields; `web`, kept by the web filter; `reports` | Each is a step of its own, on the managed file and the asks | Phase 23b (`ai-actions`), Phase 25a (`permission`), Phase 25 (`app-time`), the web filter's service (`web`) |
 | A managed person's own notifications, seen by them alone: notifications are the machine's (ADR 1112) | notifyd has no notion of a person yet | Phase 22 |
 | A monitor's name, size and modes on the firmware's framebuffer, so its size in millimetres is unknown there (ADR 0705) | The boot loader passes none of the monitor's data | Phase 29 |
 | Drivers for the other virtual video cards: a VGA card whose mode can be changed, VMware's, VirtualBox's and Hyper-V's (ADR 0705) | Each keeps the firmware's picture in Phase 20, and is a small driver on the display layer when its turn comes | A need |

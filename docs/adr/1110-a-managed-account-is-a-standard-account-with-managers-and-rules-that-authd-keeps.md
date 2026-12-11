@@ -36,6 +36,11 @@ sets its rules, and where they are kept.
   release's rules survive an older authd. There is no group and nothing
   in `/system/settings`: a sandboxed app sees neither, and so never
   learns that its person is managed.
+- authd answers an account's rules to root, to the account and to its
+  managers. An app in a sandbox reaches no more of authd than its own
+  keyring, so no app learns them. A program the person runs outside a
+  sandbox acts with all their rights, and could run `user rules` itself:
+  authd does not try to tell such programs apart.
 - Root, an administrator inside elevate, makes an account managed or
   Standard and names its managers. A manager who is not root changes the
   rules of the accounts they manage, after their own password, which

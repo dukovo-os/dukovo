@@ -43,4 +43,8 @@ the `user` command now, the web console and the desktop later.
 
 - An account made Standard again has no ask waiting: its asks lapse. A
   removed account's asks go.
-- A later kind of ask is one more `kind`, with its own fields.
+- A later kind of ask is one more `kind`, with its own fields. These are
+  reserved: `permission` (an app's permission, from the system's
+  permission card), `app-time` (more time on one app, from its shield),
+  `site` (a page the web filter blocks) and `ai-actions` (an action an
+  app asks to take for the person, where the rule is to ask).
