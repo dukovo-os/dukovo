@@ -29,7 +29,12 @@
 # The page makes a group of two of these accounts, sets other members, renames
 # it and removes it (ADR 1114), reading what `group list --json` says after
 # each; the step after the second browser step removes a group of the page that
-# a failed run left. The last steps remove every account. The script runs each
+# a failed run left. The page also turns the password policy on with a rule
+# left off and off again (ADR 1116), and gives the account it adds a last day
+# that it then changes and clears, with the mark that asks for a new password
+# set and cleared (ADR 1115); the step after the second browser step turns the
+# policy off in case a failed run left it on. The last steps remove every
+# account. The script runs each
 # engine one after the other, so that an engine the lab PC lacks is skipped
 # within it and the steps after it still run.
 #
@@ -41,9 +46,9 @@
 # accounts.manage, accounts.unmanage, accounts.rules, accounts.rules-set,
 # accounts.asks, accounts.answer, accounts.groups, accounts.group-add,
 # accounts.group-members, accounts.group-rename, accounts.group-remove,
-# account.show, account.name, account.password, account.key-add,
-# account.key-remove.
-about = "The web console's Accounts page and Your account in each engine: the list against user list and lastlog, Add an account and its first sign-in, Can sign in to Dukovo Admin off, a new password, Disable and Enable, SSH keys and the only way in, Revoke, Remove second steps, the guards of the account in use, the sessions and terminals of an account ended by the person and by an administrator, a reader, the groups made, given members, renamed and removed, and the phone"
+# accounts.password-policy, accounts.password-policy-set, account.show,
+# account.name, account.password, account.key-add, account.key-remove.
+about = "The web console's Accounts page and Your account in each engine: the list against user list and lastlog, Add an account and its first sign-in, Can sign in to Dukovo Admin off, a new password, Disable and Enable, SSH keys and the only way in, Revoke, Remove second steps, the guards of the account in use, the sessions and terminals of an account ended by the person and by an administrator, a reader, the groups made, given members, renamed and removed, an account's last day and the mark for a new password, the password policy turned on and off, and the phone"
 time = "30m"
 host_needs = ["curl"]
 
@@ -110,6 +115,13 @@ port = 9090
 run = '''sh -c 'for g in $(group list --json | grep -o "wc-grp-[a-z0-9-]*"); do group remove --yes $g || exit 1; done; echo "left $(group list --json | grep -c wc-grp- || true)"' '''
 root = true
 expect = ["left 0"]
+
+# The password policy is off, as the page leaves it, and a run that failed
+# while it was on leaves it off.
+[[step]]
+run = "sh -c 'user policy off > /dev/null; user policy'"
+root = true
+expect = ["The password policy is off"]
 
 # The machine as it was: the accounts, and the home folder that the page kept.
 [[step]]

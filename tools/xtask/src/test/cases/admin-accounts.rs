@@ -82,6 +82,27 @@
 //! accounts.group-remove takes the line away and retires the number: the
 //! next group made gets another, and a second removal is ACC-110.
 //!
+//! An end date and the mark (ADR 1115). accounts.add makes lab-ends with an
+//! end date far ahead and the mark to choose a new password, a bad day is
+//! ADM-125 and the reader may not set either (ADM-122). accounts.show says
+//! the day, the mark and when the password was set. Its sign-in through POST
+//! /api/1/sign-in answers a ticket to choose a new password, and POST
+//! /api/1/sign-in/new-password with one answers done and sets the cookie:
+//! the old password is refused, the new one signs in, and the mark is gone.
+//! accounts.set takes the day away, sets another and sets and clears the
+//! mark, and a day that is past refuses the sign-in with ADM-104 until the
+//! day is taken away.
+//!
+//! The password policy (ADR 1116). accounts.password-policy is what user
+//! policy --json prints, the same for the reader as for alice, and off to
+//! begin with. accounts.password-policy-set turns it on with a least length
+//! and the common passwords allowed, which /system/settings/password-policy
+//! and the read say; the same again changes nothing, a policy that is off
+//! with a length is ADM-125, and a short password and one that holds the
+//! account's name are ACC-116 from accounts.password and accounts.add, which
+//! change nothing. Turning it off takes the file away. The reader is ADM-122
+//! and alice locked ADM-106.
+//!
 //! The own account. alice disabling, removing, demoting or ending a session
 //! of her own account is ADM-136 from her session and from an API token of
 //! hers, and nothing runs. At the serial console the plain elevate user
@@ -115,6 +136,12 @@ const SECOND: &str = "lab-pass-2";
 /// The key that ssh-keygen makes in the guest, from the top of its tree.
 const KEY: &str = "/tmp/lab-key";
 
+/// The account alice makes with an end date and the mark to choose a new
+/// password, its password when it is made and the one it chooses.
+const ENDS: &str = "lab-ends";
+const ENDS_FIRST: &str = "lab-ends-first-1";
+const ENDS_CHOSEN: &str = "lab-ends-chosen-2";
+
 /// The group alice makes and takes apart, and the name it is given.
 const GROUP: &str = "lab-group";
 const RENAMED: &str = "lab-household";
@@ -125,7 +152,7 @@ const SIZE: (u32, u32) = (80, 24);
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-accounts",
-    about: "The web console's Accounts: accounts.list is user list --json for alice and for lab-reader, and accounts.list-all, accounts.last and accounts.show are user list, lastlog and user show as root, ADM-122 for him and ADM-106 for alice locked; accounts.add with its password on the input makes lab-made, whose sign-in is ADM-104 until accounts.set lets it use the console, and a name in use is ACC-105; accounts.password says it changed something, makes the old password ADM-101 and the new one sign in, with neither in admind's log, authd's audit, logd, the journal or the tasks; accounts.disable ends its session (ADM-107), is in accounts.list-all, and refuses its sign-in until accounts.enable; accounts.key-add puts a key's line in authorized_keys, owned by lab-made with modes 600 and 700, listed by user show with ssh-keygen's fingerprint, and accounts.key-remove takes it away, a second removal being ACC-104; accounts.token-revoke makes a token's next call ADM-115; an authenticator app made lab-made's sign-in ask for a step until accounts.steps-reset; an ssh session of lab-made from inside the machine is listed by accounts.show, recorded as a sign-in over SSH, and ended by accounts.end; its console session and terminal are listed by the sessions route and ended by alice, whose stream is told by-administrator and whose next call is ADM-107, with ADM-139 for a second end and the audit saying who ended what; accounts.manage makes lab-made managed by lab-reader with the strict rules, which accounts.rules and accounts.list-all say and a person's list does not, the command shown for accounts.rules-set and accounts.rules-set change them, accounts.asks is user asks --json, accounts.unmanage makes it Standard again and accounts.add-managed makes lab-managed; accounts.groups is group list --json for alice and the reader, accounts.group-add makes lab-group of alice and the reader, which /system/settings/group lists, a name that an account or a group has is ACC-111, a member that is no account ACC-101 and root ACC-113, accounts.group-members sets the members (and the command the console shows does the same), accounts.group-rename keeps the number, and accounts.group-remove takes the group away and retires its number, a second removal being ACC-110; alice's own account is ADM-136 to disable, remove, demote or end by her session and by her token, the serial console's elevate user disable is refused by user itself and, with no SUDO_USER, by authd as ACC-102; accounts.remove takes lab-made and its home away (ADR 0515, ADR 0561, ADR 0562)",
+    about: "The web console's Accounts: accounts.list is user list --json for alice and for lab-reader, and accounts.list-all, accounts.last and accounts.show are user list, lastlog and user show as root, ADM-122 for him and ADM-106 for alice locked; accounts.add with its password on the input makes lab-made, whose sign-in is ADM-104 until accounts.set lets it use the console, and a name in use is ACC-105; accounts.password says it changed something, makes the old password ADM-101 and the new one sign in, with neither in admind's log, authd's audit, logd, the journal or the tasks; accounts.disable ends its session (ADM-107), is in accounts.list-all, and refuses its sign-in until accounts.enable; accounts.key-add puts a key's line in authorized_keys, owned by lab-made with modes 600 and 700, listed by user show with ssh-keygen's fingerprint, and accounts.key-remove takes it away, a second removal being ACC-104; accounts.token-revoke makes a token's next call ADM-115; an authenticator app made lab-made's sign-in ask for a step until accounts.steps-reset; an ssh session of lab-made from inside the machine is listed by accounts.show, recorded as a sign-in over SSH, and ended by accounts.end; its console session and terminal are listed by the sessions route and ended by alice, whose stream is told by-administrator and whose next call is ADM-107, with ADM-139 for a second end and the audit saying who ended what; accounts.manage makes lab-made managed by lab-reader with the strict rules, which accounts.rules and accounts.list-all say and a person's list does not, the command shown for accounts.rules-set and accounts.rules-set change them, accounts.asks is user asks --json, accounts.unmanage makes it Standard again and accounts.add-managed makes lab-managed; accounts.groups is group list --json for alice and the reader, accounts.group-add makes lab-group of alice and the reader, which /system/settings/group lists, a name that an account or a group has is ACC-111, a member that is no account ACC-101 and root ACC-113, accounts.group-members sets the members (and the command the console shows does the same), accounts.group-rename keeps the number, and accounts.group-remove takes the group away and retires its number, a second removal being ACC-110; accounts.add with an end date and the mark makes lab-ends, which accounts.show reads, whose sign-in answers a ticket to choose a new password that POST /api/1/sign-in/new-password takes (the old password is then refused and the mark gone), accounts.set takes its end date away, sets another and sets and clears the mark, and a day that is past refuses its sign-in as ADM-104 until it is taken away; accounts.password-policy is user policy --json for alice and the reader, accounts.password-policy-set turns it on and off, writing /system/settings/password-policy, a short password and one that holds the account's name are ACC-116 from accounts.password and accounts.add, and the reader is ADM-122; alice's own account is ADM-136 to disable, remove, demote or end by her session and by her token, the serial console's elevate user disable is refused by user itself and, with no SUDO_USER, by authd as ACC-102; accounts.remove takes lab-made and its home away (ADR 0515, ADR 0561, ADR 0562)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, admind and authd among
@@ -180,6 +207,8 @@ fn admin_accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
     a_console_session_of_another(vm, &mut test, &mut made)?;
     a_managed_account(vm, &mut test)?;
     a_group(vm, &mut test)?;
+    an_account_that_ends(vm, &mut test)?;
+    a_password_policy(vm, &mut test)?;
     the_own_account(vm, &mut test)?;
 
     vm.press_power_button()?;
@@ -979,7 +1008,218 @@ fn a_group(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     Ok(())
 }
 
-/// Step 12: alice's own account is ADM-136 to disable, remove, demote or end
+/// What accounts.show says of `name`'s end date, the mark and when its
+/// password was set: `(expires, change_password, password_changed_ms)`.
+fn lifecycle_of(test: &mut Test, name: &str) -> Result<(Value, Value, i64), String> {
+    let account = shown(test, name)?["account"].clone();
+    let changed = account["password_changed_ms"]
+        .as_i64()
+        .filter(|ms| *ms > 0)
+        .ok_or_else(|| format!("accounts.show of {name} says no time for its password: {account}"))?;
+    Ok((account["expires"].clone(), account["change_password"].clone(), changed))
+}
+
+/// Step 12: an end date and the mark to choose a new password (ADR 1115).
+/// lab-ends is made with a day far ahead and the mark, and accounts.show
+/// says both. Its sign-in answers a ticket for a new password, and the new
+/// password makes the session: the old one is refused and the mark is gone.
+/// accounts.set takes the day away and sets another, sets and clears the
+/// mark, and a day that is past refuses the sign-in until it is taken away.
+fn an_account_that_ends(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
+    let path = format!("/api/1/accounts/{ENDS}");
+    let add = json!({
+        "name": ENDS, "password": ENDS_FIRST, "expires": "2099-12-31", "change_password": true
+    });
+    test.post(Who::Reader, "/api/1/accounts/add", &add)?.refused(
+        "the reader's accounts.add with an end date",
+        403,
+        "ADM-122",
+    )?;
+    // A day that is no day is refused before the command is asked.
+    let wrong = json!({"name": "lab-other", "expires": "2027-02-30"});
+    test.unlocked()?;
+    test.post(Who::Alice, "/api/1/accounts/add", &wrong)?.refused(
+        "a day that is no day",
+        400,
+        "ADM-125",
+    )?;
+    test.ends_with(vm, "test -d /users/lab-other", 1)?;
+
+    let answer = test.change("/api/1/accounts/add", &add)?;
+    if answer["changed"] != json!(true) {
+        return Err(format!("accounts.add with an end date says it changed nothing: {answer}"));
+    }
+    test.change(&format!("{path}/set"), &json!({"console": true}))?;
+    let (expires, mark, first_set) = lifecycle_of(test, ENDS)?;
+    if expires != json!("2099-12-31") || mark != json!(true) {
+        return Err(format!("{ENDS} ends on {expires} with the mark {mark}, not 2099-12-31 and true"));
+    }
+
+    // The password alone does not start a session: it is asked for a new one.
+    let mut browser = Browser::default();
+    let asked = test.console.sign_in(&mut browser, ENDS, ENDS_FIRST)?.json()?;
+    let ticket = asked["new_password"]["ticket"].as_str().filter(|ticket| !ticket.is_empty());
+    let only = asked.as_object().is_some_and(|keys| keys.len() == 1);
+    let Some(ticket) = ticket.filter(|_| only && browser.cookie.is_none()) else {
+        return Err(format!("the sign-in of {ENDS} with the mark is {asked}, not a new password"));
+    };
+    let choose = json!({"ticket": ticket, "password": ENDS_CHOSEN});
+    let done = test.console.post(&mut browser, "/api/1/sign-in/new-password", &choose)?;
+    let done = done.must("the new password of the sign-in", 200)?;
+    if done.body != r#"{"done":true}"# || browser.cookie.is_none() {
+        return Err(format!("the new password is answered {} with no cookie", done.body));
+    }
+    test.console.read_session(&mut browser)?;
+    let mut old = Browser::default();
+    let refused = json!({"name": ENDS, "password": ENDS_FIRST});
+    test.console.post(&mut old, "/api/1/sign-in", &refused)?.refused(
+        "the password before the new one",
+        401,
+        "ADM-101",
+    )?;
+    let (_, mark, chosen_set) = lifecycle_of(test, ENDS)?;
+    if mark != json!(false) || chosen_set < first_set {
+        return Err(format!("{ENDS} has the mark {mark} after choosing, set at {chosen_set}"));
+    }
+    let mut again = Browser::default();
+    let signed = test.console.sign_in(&mut again, ENDS, ENDS_CHOSEN)?;
+    if signed.body != r#"{"done":true}"# {
+        return Err(format!("the sign-in with the chosen password is {}", signed.body));
+    }
+
+    // The day is taken away, another is set, and the mark is set and cleared.
+    let set = format!("{path}/set");
+    for (body, expires, mark) in [
+        (json!({"expires": "never"}), json!(null), json!(false)),
+        (json!({"expires": "2098-06-30"}), json!("2098-06-30"), json!(false)),
+        (json!({"change_password": true}), json!("2098-06-30"), json!(true)),
+        (json!({"change_password": false}), json!("2098-06-30"), json!(false)),
+    ] {
+        let answer = test.change(&set, &body)?;
+        if answer["changed"] != json!(true) {
+            return Err(format!("accounts.set {body} says it changed nothing: {answer}"));
+        }
+        let (read_expires, read_mark, _) = lifecycle_of(test, ENDS)?;
+        if (read_expires.clone(), read_mark.clone()) != (expires.clone(), mark.clone()) {
+            return Err(format!(
+                "after {body} accounts.show says {read_expires} and {read_mark}, not {expires} and {mark}"
+            ));
+        }
+    }
+    test.post(Who::Reader, &set, &json!({"expires": "never"}))?.refused(
+        "the reader's accounts.set of an end date",
+        403,
+        "ADM-122",
+    )?;
+    test.post(Who::Alice, &set, &json!({"expires": "2027-02-30"}))?.refused(
+        "a day that is no day",
+        400,
+        "ADM-125",
+    )?;
+    test.post(Who::Alice, &set, &json!({}))?.refused("nothing to change", 400, "ADM-125")?;
+
+    // A day that is past ends the account: its right password is refused.
+    test.change(&set, &json!({"expires": "2020-01-01"}))?;
+    let ended = test.console.post(&mut old, "/api/1/sign-in", &json!({"name": ENDS, "password": ENDS_CHOSEN}))?;
+    let ended = ended.refused("the sign-in of an account that has ended", 403, "ADM-104")?;
+    if !ended.detail().contains("has ended") {
+        return Err(format!("{ENDS} was refused for {:?}", ended.detail()));
+    }
+    test.change(&set, &json!({"expires": "never"}))?;
+    let mut back = Browser::default();
+    test.console.sign_in(&mut back, ENDS, ENDS_CHOSEN)?;
+
+    test.change(&format!("{path}/remove"), &json!({"home": "delete"}))?;
+    test.ends_with(vm, &format!("test -d /users/{ENDS}"), 1)
+}
+
+/// Step 13: the password policy (ADR 1116). It is off to begin with, and
+/// the read is what user policy --json prints, the same for the reader. The
+/// reader and alice locked may not change it. It is turned on with a least
+/// length and the common passwords allowed, which the file and the read say;
+/// the same again changes nothing. A short password and one that holds the
+/// account's name are ACC-116 from accounts.password and accounts.add, and
+/// nothing changes. Turning it off takes the file away.
+fn a_password_policy(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
+    let path = "/api/1/password-policy";
+    let off = json!({"format": 1, "on": false});
+    let hers = test.read(Who::Alice, path)?;
+    let his = test.read(Who::Reader, path)?;
+    let printed = test.printed(vm, "user policy --json")?;
+    if hers != off || his != off || printed != off {
+        return Err(format!("the policy is {hers} for alice, {his} for the reader and {printed}"));
+    }
+
+    let on = json!({"on": true, "least": 12, "common": false});
+    test.post(Who::Reader, path, &on)?.refused("the reader's accounts.password-policy-set", 403, "ADM-122")?;
+    test.locked()?;
+    test.post(Who::Alice, path, &on)?.refused("alice locked, accounts.password-policy-set", 403, "ADM-106")?;
+    test.ends_with(vm, "test -e /system/settings/password-policy", 1)?;
+
+    // A policy that is off has no length, and a length is from 8 to 64.
+    test.unlocked()?;
+    for (what, body) in [
+        ("a policy that is off with a length", json!({"on": false, "least": 12})),
+        ("a length of 7", json!({"on": true, "least": 7})),
+        ("a length of 65", json!({"on": true, "least": 65})),
+    ] {
+        test.post(Who::Alice, path, &body)?.refused(what, 400, "ADM-125")?;
+    }
+    test.ends_with(vm, "test -e /system/settings/password-policy", 1)?;
+
+    let answer = test.change(path, &on)?;
+    if answer["changed"] != json!(true) {
+        return Err(format!("accounts.password-policy-set says it changed nothing: {answer}"));
+    }
+    let wanted = json!({"format": 1, "on": true, "least": 12, "common": false, "name": true});
+    let hers = test.read(Who::Alice, path)?;
+    let printed = test.printed(vm, "user policy --json")?;
+    if hers != wanted || printed != wanted {
+        return Err(format!("the policy is {hers} for alice and {printed}, wanted {wanted}"));
+    }
+    test.ends_with(vm, "test -e /system/settings/password-policy", 0)?;
+    let again = test.change(path, &on)?;
+    if again["changed"] != json!(false) {
+        return Err(format!("the same policy again was said to change something: {again}"));
+    }
+
+    // A password that the policy refuses changes nothing: the one lab-made has
+    // still signs in. A name, as the policy reads it, is in a password of any
+    // letters' case.
+    let password = format!("/api/1/accounts/{MADE}/password");
+    for (what, word) in [
+        ("a short password", "short"),
+        ("a password that holds the account's name", "xx-LAB-made-xx-yy"),
+    ] {
+        test.post(Who::Alice, &password, &json!({"password": word}))?.refused(what, 422, "ACC-116")?;
+    }
+    let mut browser = Browser::default();
+    test.console.sign_in(&mut browser, MADE, SECOND)?;
+    let weak = json!({"name": "lab-weak", "password": "short"});
+    test.post(Who::Alice, "/api/1/accounts/add", &weak)?.refused(
+        "a short password for a new account",
+        422,
+        "ACC-116",
+    )?;
+    test.ends_with(vm, "test -d /users/lab-weak", 1)?;
+
+    let answer = test.change(path, &json!({"on": false}))?;
+    if answer["changed"] != json!(true) {
+        return Err(format!("turning the policy off says it changed nothing: {answer}"));
+    }
+    let printed = test.printed(vm, "user policy --json")?;
+    if test.read(Who::Alice, path)? != off || printed != off {
+        return Err(format!("the policy is not off after turning it off: {printed}"));
+    }
+    test.ends_with(vm, "test -e /system/settings/password-policy", 1)?;
+    let again = test.change(path, &json!({"on": false}))?;
+    if again["changed"] != json!(false) {
+        return Err(format!("turning an off policy off was said to change something: {again}"));
+    }
+    Ok(())
+}
+
+/// Step 14: alice's own account is ADM-136 to disable, remove, demote or end
 /// a session of, from her session and from a token of hers, and nothing
 /// ran. At the serial console user itself refuses the plain command, and
 /// authd, which has no one to name, refuses it as ACC-102. Last, accounts.

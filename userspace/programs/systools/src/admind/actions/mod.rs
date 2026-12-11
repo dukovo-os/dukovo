@@ -66,6 +66,7 @@ mod machine;
 mod metrics;
 mod moving;
 mod network;
+mod password_policy;
 mod power;
 mod private;
 mod reliability;
@@ -1231,6 +1232,8 @@ registry![
     groups::Remove,
     groups::Rename,
     groups::Members,
+    password_policy::Show,
+    password_policy::Set,
     account::Show,
     account::Name,
     account::Password,

@@ -1243,7 +1243,7 @@ method = "POST"
 path = "/api/1/accounts/{name}/set"
 runs = "as-administrator"
 long = false
-compares = true
+compares = false
 tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
 
 [[action]]
@@ -1497,6 +1497,30 @@ runs = "as-administrator"
 long = false
 compares = true
 tests = { checks = "admind::actions::groups::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.password-policy"
+title = "Show the password policy"
+area = "accounts"
+changes = false
+method = "GET"
+path = "/api/1/password-policy"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::password_policy::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.password-policy-set"
+title = "Set the password policy"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/password-policy"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::password_policy::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
 
 [[action]]
 id = "account.show"

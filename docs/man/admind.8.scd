@@ -544,26 +544,32 @@ command reads it from its standard input, and it is one line of at most
 	ACC-101.
 
 *POST /api/1/accounts/add* (*accounts.add*, area *accounts*)
-	*user add [--admin] [--full-name TEXT] NAME*: *admin* and *full\_name*
-	are optional, and so is *password*: an account made without one has
-	none until one is set. A name that an account has is ACC-105.
-	*compares* is true: it reads *user list --json* before and after, for
-	the account's row, and names _/system/settings/passwd_ and
-	_/system/settings/group_ as its files.
+	*user add [--admin] [--full-name TEXT] [--expires DAY] [--change-password]
+	NAME*: *admin* and *full\_name* are optional, and so is *password*:
+	an account made without one has none until one is set. *expires* is the last day the account is usable, as *2027-06-30*,
+	and *change\_password* has its person choose a new password at the
+	first sign-in (ADR 1115); a day that is no day of the calendar is
+	ADM-125. A name that an account has is ACC-105, and a password that
+	the password policy refuses is ACC-116. *compares* is true: it reads
+	*user list --json* before and after, for the account's row, and names
+	_/system/settings/passwd_ and _/system/settings/group_ as its files.
 
 *POST /api/1/accounts/{name}/set* (*accounts.set*, area *accounts*)
 	*user set --yes NAME* with *--full-name TEXT* for *full\_name*,
-	*--admin* or *--no-admin* for *admin*, and *--console* or
-	*--no-console* for *console*: each is optional, and at least one is
-	given. *compares* is true, as for
-	*accounts.add*. ACC-101, and ACC-102 when it would leave no
-	administrator.
+	*--admin* or *--no-admin* for *admin*, *--console* or *--no-console*
+	for *console*, *--expires DAY* for *expires*, a day as *2027-06-30*
+	or *never*, and *--change-password* or *--no-change-password* for
+	*change\_password*: each is optional, and at least one is given. A day
+	that is past ends what runs for the account at once. It names no file
+	and has no probe, so *changed* is always true: an end date and the
+	mark are in authd's state, which admind does not see. ACC-101, and
+	ACC-102 when it would leave no administrator.
 
 *POST /api/1/accounts/{name}/password* (*accounts.password*, area *accounts*)
 	*passwd NAME*, as an administrator, who needs no old password:
 	*password* is the new one. It names no file and has no probe, so
 	*changed* is always true: authd's file of passwords is not in admind's
-	view. ACC-101.
+	view. ACC-101, and ACC-116 when the password policy refuses it.
 
 *POST /api/1/accounts/{name}/disable* (*accounts.disable*, area *accounts*)
 	*user disable --yes NAME*: nothing signs in to the account, and what
@@ -676,6 +682,23 @@ counts from each person's next sign-in.
 	*group members --set NAMES NAME*: *members* are the members the group
 	has after the change, empty for none. ACC-101, ACC-110, ACC-112,
 	ACC-113.
+
+The password policy (ADR 1116) is two more in the area *accounts*, which any
+person may read and an administrator changes. A change names
+_/system/settings/password-policy_ and compares *user policy --json* before
+and after, so *changed* says whether the policy was moved.
+
+*GET /api/1/password-policy* (*accounts.password-policy*, area *accounts*)
+	*user policy --json*, as the person: *on*, and for a policy that is on
+	its *least* length and whether *common* passwords and passwords that
+	hold the account's *name* are refused.
+
+*POST /api/1/password-policy* (*accounts.password-policy-set*, area *accounts*)
+	*user policy on [--least N] [--allow-common] [--allow-name]*, or *user
+	policy off*: *on* says which. *least* is from 8 to 64 and 15 when left
+	out, and *common* and *name* are true when left out; *false* is
+	*--allow-common* and *--allow-name*. A policy that is off takes none of
+	the three, which is ADM-125.
 
 Your account adds five, in the area *account*. Each runs as the person,
 with the person's own rights, and none takes the name of an account: the
