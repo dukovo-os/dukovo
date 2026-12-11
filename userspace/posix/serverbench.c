@@ -427,9 +427,21 @@ static char *format(const char *text, ...) {
 	return result;
 }
 
-// The path of a program of a bundle.
+// The path of a program of the bundle whose ID is `bundle`: in its folder
+// by its ID where that is there, as on Linux and on a Dukovo that has not
+// moved apps' folders to their names, else in its folder by its name, the
+// ID's last part (ADR 0930).
 static char *program(const char *bundle, const char *name) {
-	return format("%s/%s/bin/%s", applications, bundle, name);
+	char *by_id = format("%s/%s", applications, bundle);
+	struct stat status;
+	if(stat(by_id, &status) == 0 && S_ISDIR(status.st_mode)) {
+		char *path = format("%s/bin/%s", by_id, name);
+		free(by_id);
+		return path;
+	}
+	free(by_id);
+	const char *dot = strrchr(bundle, '.');
+	return format("%s/%s/bin/%s", applications, dot ? dot + 1 : bundle, name);
 }
 
 static int remove_entry(const char *path, const struct stat *status, int type, struct FTW *position) {

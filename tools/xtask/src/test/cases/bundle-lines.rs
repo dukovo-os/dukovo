@@ -98,7 +98,7 @@ fn lines(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.type_text("a")?;
     vm.expect_anywhere("bundled: alice allowed org.example.tide@1 runs-with-your-access")?;
     vm.expect_screen(&[
-        "added wave to /users/alice/applications/add-ons/org.example.tide@1",
+        "added wave to /users/alice/applications/add-ons/tide@1",
         "wave: wave, on tide 1.0.0",
         "plain: tide 2.0.0",
         "ls: not linked",
@@ -162,7 +162,7 @@ fn lines(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     vm.expect_screen(&[
         "removed org.example.tide@1 1.1.0",
-        " and its add-ons in /users/alice/applications/add-ons/org.example.tide@1",
+        " and its add-ons in /users/alice/applications/add-ons/tide@1",
         "wave: none",
         "add-ons: .",
     ])?;

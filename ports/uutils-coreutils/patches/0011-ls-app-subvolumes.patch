@@ -8,8 +8,10 @@ changes what GNU's ls prints into a pipe unless it is asked for:
 - `--app`: in the long listing, a column with the app each file belongs
   to and how: sealed inside an installed bundle, not sealed inside one
   that is not, data in its app-data folder, temp in its /tmp folder, or
-  `-`. The app's name comes only from a sealed bundle's manifest, made
-  safe to show; otherwise it is the bundle's ID.
+  `-`. The app's folder is named by its short name (ADR 0930) or, where
+  it was not moved, by its ID; a link of root's that bundled left at an
+  ID is followed to the folder. The app's name comes only from a sealed
+  bundle's manifest, made safe to show; otherwise it is the folder's.
 - `--subvolumes[=WHEN]`: `[subvolume]` or `[subvolume, read-only]` after
   each folder of the long listing that is the top of a Btrfs subvolume,
   on a terminal unless WHEN says otherwise.
@@ -52,7 +54,7 @@ diff --git a/src/uu/ls/src/apps.rs b/src/uu/ls/src/apps.rs
 new file mode 100644
 --- /dev/null
 +++ b/src/uu/ls/src/apps.rs
-@@ -0,0 +1,534 @@
+@@ -0,0 +1,662 @@
 +// This file is part of the uutils coreutils package.
 +//
 +// For the full copyright and license information, please view the LICENSE
@@ -63,21 +65,27 @@ new file mode 100644
 +//! `--app` (ADR 0442): a column of the long listing with the app a file
 +//! belongs to on Dukovo, and how:
 +//!
-+//! - **sealed**: inside an installed bundle, `/applications/ID` or `ID` in
-+//!   a person's `applications` folder, root's and read-only, as bundled
-+//!   seals it (ADR 0223);
++//! - **sealed**: inside an installed bundle, `/applications/FOLDER` or
++//!   `FOLDER` in a person's `applications` folder, root's and read-only,
++//!   as bundled seals it (ADR 0223);
 +//! - **not sealed**: inside such a folder but writable or not root's, as
 +//!   one unpacked by hand or changed since; the bundle runtime will not
 +//!   start it (ADR 0225);
-+//! - **data**: in an app's data folder, `app-data/ID` in a person's home,
-+//!   which only that app changes;
-+//! - **temp**: in an app's own `/tmp/.app-ID`.
++//! - **data**: in an app's data folder, `app-data/FOLDER` in a person's
++//!   home, which only that app changes;
++//! - **temp**: in an app's own `/tmp/.app-FOLDER`.
++//!
++//! FOLDER is the app's folder name: its short name, the last part of its
++//! ID, such as `notes` or `node@24` for a line (ADR 0930), or its ID on a
++//! system that has not moved its folders to their names. Where a folder
++//! was moved, bundled left a link of root's at the ID, to the name, in
++//! the same folder: [`Apps::bundle_in`] follows only such a link.
 +//!
 +//! The name is the one the bundle's manifest gives (ADR 0221), read only
 +//! from a sealed bundle, since anyone may write a manifest in a folder of
-+//! their own; otherwise, or with no bundle installed, it is the ID. A
-+//! name is cut to [`NAME_WIDTH`] columns, and a control character in it
-+//! is shown as `?`, so that a manifest cannot write to the terminal.
++//! their own; otherwise, or with no bundle installed, it is the folder's
++//! name. A name is cut to [`NAME_WIDTH`] columns, and a control character
++//! in it is shown as `?`, so that a manifest cannot write to the terminal.
 +//!
 +//! The places are told by path: `applications` and `app-data` count in
 +//! `/` and in a person's home, which is a folder whose owner's home it
@@ -164,20 +172,22 @@ new file mode 100644
 +
 +        // An app's own /tmp, and the keyring folder beside it.
 +        if let ["tmp", folder, ..] = parts.as_slice() {
-+            if let Some(id) = temp_id(folder) {
++            if let Some(app) = temp_folder(folder) {
 +                let home = self.home_of_owner(&Path::new("/tmp").join(folder));
-+                return Some(App::new(self.name_of(id, home.as_deref()), Kind::Temp));
++                return Some(App::new(self.name_of(app, home.as_deref()), Kind::Temp));
 +            }
 +        }
 +
 +        for (i, part) in parts.iter().enumerate() {
-+            let Some(id) = parts.get(i + 1).copied().filter(|id| is_id(id)) else {
++            let Some(folder) = parts.get(i + 1).copied().filter(|f| is_app_folder(f)) else {
 +                continue;
 +            };
 +            let above = place_above(&parts[..i]);
 +            match *part {
 +                "applications" if above == Path::new("/") || self.is_home(&above) => {
-+                    let bundle = above.join("applications").join(id);
++                    // A link bundled left at an ID is sealed as the folder
++                    // it leads to is.
++                    let bundle = Self::bundle_in(&above.join("applications"), folder);
 +                    let metadata = item.metadata()?;
 +                    // Only a sealed folder's own manifest names it.
 +                    let kind = if is_sealed(metadata) && is_sealed_bundle(&bundle) {
@@ -186,18 +196,34 @@ new file mode 100644
 +                        Kind::Unsealed
 +                    };
 +                    let name = match kind {
-+                        Kind::Sealed => self.name_in(&bundle).unwrap_or_else(|| id.to_string()),
-+                        _ => id.to_string(),
++                        Kind::Sealed => self.name_in(&bundle).unwrap_or_else(|| folder.to_string()),
++                        _ => folder.to_string(),
 +                    };
 +                    return Some(App::new(name, kind));
 +                }
 +                "app-data" if self.is_home(&above) => {
-+                    return Some(App::new(self.name_of(id, Some(&above)), Kind::Data));
++                    return Some(App::new(self.name_of(folder, Some(&above)), Kind::Data));
 +                }
 +                _ => {}
 +            }
 +        }
 +        None
++    }
++
++    /// The bundle `folder` in `place`, an `applications` folder: the
++    /// folder of that name, or the one a link of root's there leads to
++    /// in `place` itself, which is what bundled leaves at an ID whose
++    /// folder it moved to its name (ADR 0930). No other link is followed.
++    fn bundle_in(place: &Path, folder: &str) -> PathBuf {
++        let at = place.join(folder);
++        let target = fs::symlink_metadata(&at)
++            .ok()
++            .filter(|metadata| metadata.is_symlink() && metadata.uid() == 0)
++            .and_then(|_| fs::read_link(&at).ok());
++        match target.as_ref().and_then(|target| target.to_str()) {
++            Some(name) if is_app_folder(name) => place.join(name),
++            _ => at,
++        }
 +    }
 +
 +    /// Where `item` really is: its folder's real path and its own name,
@@ -246,22 +272,23 @@ new file mode 100644
 +        self.is_home(&home).then_some(home)
 +    }
 +
-+    /// App `id`'s name: from its sealed bundle in `home`, then from the
-+    /// one for everyone, as `bundle run` finds it; or the ID.
-+    fn name_of(&mut self, id: &str, home: Option<&Path>) -> String {
++    /// The name of the app whose folders are named `folder`: from its
++    /// sealed bundle in `home`, then from the one for everyone, as `bundle
++    /// run` finds it; or the folder's name.
++    fn name_of(&mut self, folder: &str, home: Option<&Path>) -> String {
 +        let places = home
 +            .map(|home| home.join("applications"))
 +            .into_iter()
 +            .chain([PathBuf::from("/applications")]);
 +        for place in places {
-+            let bundle = place.join(id);
++            let bundle = Self::bundle_in(&place, folder);
 +            if is_sealed_bundle(&bundle) {
 +                if let Some(name) = self.name_in(&bundle) {
 +                    return name;
 +                }
 +            }
 +        }
-+        id.to_string()
++        folder.to_string()
 +    }
 +
 +    /// The name in `bundle`'s manifest, if it is sealed and gives one, made
@@ -287,15 +314,16 @@ new file mode 100644
 +    }
 +}
 +
-+/// The app whose temporary folder in /tmp `folder` is: `.app-ID`, or
-+/// `.app-ID.keyring-N`, the keyring `bundle run` serves it for one run.
-+fn temp_id(folder: &str) -> Option<&str> {
-+    let id = folder.strip_prefix(".app-")?;
-+    let id = match id.rsplit_once(".keyring-") {
-+        Some((id, run)) if !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()) => id,
-+        _ => id,
++/// The folder name of the app whose temporary folder in /tmp `folder` is:
++/// `.app-FOLDER`, or `.app-FOLDER.keyring-N`, the keyring `bundle run`
++/// serves it for one run.
++fn temp_folder(folder: &str) -> Option<&str> {
++    let app = folder.strip_prefix(".app-")?;
++    let app = match app.rsplit_once(".keyring-") {
++        Some((app, run)) if !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()) => app,
++        _ => app,
 +    };
-+    is_id(id).then_some(id)
++    is_app_folder(app).then_some(app)
 +}
 +
 +/// The folder `parts` names, from `/`.
@@ -318,21 +346,57 @@ new file mode 100644
 +    metadata.uid() == 0 && (metadata.is_symlink() || metadata.mode() & 0o222 == 0)
 +}
 +
++/// The names bundled keeps for its own folders, which are no app's:
++/// `applications/add-ons`, `applications/commands` and `app-data/linux`.
++const RESERVED: [&str; 3] = ["add-ons", "commands", "linux"];
++
++/// Whether `folder` names an app's folder: its ID or its short name,
++/// either with `@` and a line for a line of it (ADR 0930).
++fn is_app_folder(folder: &str) -> bool {
++    let (app, line) = match folder.split_once('@') {
++        Some((app, line)) => (app, Some(line)),
++        None => (folder, None),
++    };
++    line.is_none_or(is_line) && (is_id(app) || is_name(app))
++}
++
 +/// Whether `id` is a bundle's ID: two or more parts of lowercase letters,
 +/// digits and `-`, joined by dots (manifest.json(5)).
 +fn is_id(id: &str) -> bool {
 +    let mut parts = 0;
 +    for part in id.split('.') {
-+        if part.is_empty()
-+            || !part
-+                .bytes()
-+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-+        {
++        if part.is_empty() || !is_plain(part) {
 +            return false;
 +        }
 +        parts += 1;
 +    }
 +    parts >= 2
++}
++
++/// Whether `name` is an app's short name: lowercase letters, digits and
++/// `-`, neither first nor last a `-`, and none of bundled's own names.
++fn is_name(name: &str) -> bool {
++    !name.is_empty()
++        && is_plain(name)
++        && !name.starts_with('-')
++        && !name.ends_with('-')
++        && !RESERVED.contains(&name)
++}
++
++/// Whether `text` is all lowercase letters, digits and `-`.
++fn is_plain(text: &str) -> bool {
++    text.bytes()
++        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
++}
++
++/// Whether `line` is a line of versions: one to three numbers between
++/// dots, such as `24` or `3.13`.
++fn is_line(line: &str) -> bool {
++    let parts: Vec<&str> = line.split('.').collect();
++    parts.len() <= 3
++        && parts
++            .iter()
++            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 +}
 +
 +/// `name` as it may go on a terminal: each control character as `?`, and
@@ -577,14 +641,80 @@ new file mode 100644
 +    }
 +
 +    #[test]
++    fn an_apps_folder_is_named_by_its_id_or_its_short_name_with_its_line() {
++        for folder in [
++            "org.example.notes",
++            "notes",
++            "notes-2",
++            "2048",
++            "node@24",
++            "python@3.13",
++            "org.nodejs.node@24",
++        ] {
++            assert!(is_app_folder(folder), "{folder}");
++        }
++        for folder in [
++            "linux",
++            "commands",
++            "add-ons",
++            "-notes",
++            "notes-",
++            "Notes",
++            ".previous-notes",
++            ".snapshots",
++            "node@",
++            "node@x",
++            "node@1.2.3.4",
++            "node@24@2",
++            "",
++        ] {
++            assert!(!is_app_folder(folder), "{folder}");
++        }
++    }
++
++    #[test]
 +    fn an_apps_temp_folders_are_its_own() {
-+        assert_eq!(temp_id(".app-org.example.notes"), Some("org.example.notes"));
++        assert_eq!(temp_folder(".app-notes"), Some("notes"));
++        assert_eq!(temp_folder(".app-notes.keyring-412"), Some("notes"));
++        assert_eq!(temp_folder(".app-node@24"), Some("node@24"));
 +        assert_eq!(
-+            temp_id(".app-org.example.notes.keyring-412"),
++            temp_folder(".app-org.example.notes"),
 +            Some("org.example.notes")
 +        );
-+        assert_eq!(temp_id(".app-notes"), None);
-+        assert_eq!(temp_id("org.example.notes"), None);
++        assert_eq!(
++            temp_folder(".app-org.example.notes.keyring-412"),
++            Some("org.example.notes")
++        );
++        assert_eq!(temp_folder(".app-"), None);
++        assert_eq!(temp_folder(".app-linux"), None);
++        assert_eq!(temp_folder("notes"), None);
++    }
++
++    #[test]
++    fn a_link_bundled_left_at_an_id_leads_to_the_folder_by_its_name() {
++        let place = std::env::temp_dir().join(format!("ls-apps-{}", std::process::id()));
++        let _ = fs::remove_dir_all(&place);
++        fs::create_dir_all(place.join("notes")).unwrap();
++        std::os::unix::fs::symlink("notes", place.join("org.example.notes")).unwrap();
++        std::os::unix::fs::symlink("../elsewhere", place.join("org.example.far")).unwrap();
++        let owned_by_root = fs::symlink_metadata(place.join("org.example.notes"))
++            .unwrap()
++            .uid()
++            == 0;
++        // Only root's link is followed: one a person made leads nowhere.
++        let followed = if owned_by_root {
++            place.join("notes")
++        } else {
++            place.join("org.example.notes")
++        };
++        assert_eq!(Apps::bundle_in(&place, "org.example.notes"), followed);
++        assert_eq!(Apps::bundle_in(&place, "notes"), place.join("notes"));
++        // A link out of the folder is never followed.
++        assert_eq!(
++            Apps::bundle_in(&place, "org.example.far"),
++            place.join("org.example.far")
++        );
++        fs::remove_dir_all(&place).unwrap();
 +    }
 +}
 diff --git a/src/uu/ls/src/config.rs b/src/uu/ls/src/config.rs

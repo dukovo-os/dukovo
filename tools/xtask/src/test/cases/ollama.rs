@@ -170,7 +170,7 @@ model)
 	check first generate /tmp/first.json
 	check second generate /tmp/second.json
 	check same same_answer
-	check backend logged 'load_backend: loaded CPU backend from /applications/com.ollama.ollama/lib/ollama/libggml-cpu-'
+	check backend logged 'load_backend: loaded CPU backend from /applications/ollama/lib/ollama/libggml-cpu-'
 	check read engine_reads
 	check on_cpu sh -c 'ollama ps | grep "^tiny:latest" | grep -q "100% CPU"'
 	;;

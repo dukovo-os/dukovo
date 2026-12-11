@@ -104,7 +104,7 @@ SIGTERM; the scores are saved first.
 # SCORES AND CHOICES
 
 meander keeps what it remembers in
-_~/app-data/org.dukovo.meander/scores.json_: a best score for each of
+_~/app-data/meander/scores.json_: a best score for each of
 the 18 combinations of speed, edges and board in Classic, a best score
 for each speed in Mazes, the furthest maze reached, and the choices the
 menu last had, which are the choices it opens on.
@@ -127,14 +127,14 @@ scores. If the scores seem to have vanished, look for that file.
 
 *HOME*
 	The folder the scores are kept in: the bundle's own folder,
-	_~/app-data/org.dukovo.meander_.
+	_~/app-data/meander_.
 
 # FILES
 
-_~/app-data/org.dukovo.meander/scores.json_
+_~/app-data/meander/scores.json_
 	The scores and the last choices.
 
-_~/app-data/org.dukovo.meander/scores.json.bad_
+_~/app-data/meander/scores.json.bad_
 	A scores file that could not be read.
 
 _/system/resources/fonts/_

@@ -29,14 +29,14 @@ run = "sh -c 'bundle remove --for-everyone --purge net.php.php > /dev/null 2>&1;
 root = true
 expect = "installed net.php.php"
 [[step]]
-run = "/applications/net.php.php/bin/php -v"
+run = "/applications/php/bin/php -v"
 expect = "PHP 8.5.12 (cli)"
 # The copy of the suite, and the list of its tests without the ones the
 # skip list names: a line is a file's path from the top of the suite, or
 # a folder's, which ends in a slash, and grep reads each, put after the
 # copy's own path and without the list's comments, as a fixed string.
 [[step]]
-run = '''sh -c 'rm -rf /tmp/php-tests && cp -R /applications/net.php.php/tests /tmp/php-tests && chmod -R u+w /tmp/php-tests && grep -v -e "^#" -e "^$" /users/lab/php-skips.txt | sed "s|^|/tmp/php-tests/|" > /tmp/php-skips && find /tmp/php-tests -name "*.phpt" | sort | grep -v -F -f /tmp/php-skips > /tmp/php-list && test $(wc -l < /tmp/php-list) -gt 15000 && echo listed' '''
+run = '''sh -c 'rm -rf /tmp/php-tests && cp -R /applications/php/tests /tmp/php-tests && chmod -R u+w /tmp/php-tests && grep -v -e "^#" -e "^$" /users/lab/php-skips.txt | sed "s|^|/tmp/php-tests/|" > /tmp/php-skips && find /tmp/php-tests -name "*.phpt" | sort | grep -v -F -f /tmp/php-skips > /tmp/php-list && test $(wc -l < /tmp/php-list) -gt 15000 && echo listed' '''
 expect = "listed"
 # The suite (php-suite.sh), which says how far it has got every few
 # minutes, and when it stops moving names the tests in flight and what

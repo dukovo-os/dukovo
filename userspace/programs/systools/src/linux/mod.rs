@@ -339,6 +339,8 @@ pub(crate) struct BundleRun<'a> {
     pub your_access: bool,
     /// Its data folder, made.
     pub data: String,
+    /// The data folders of the other apps it reads (`files.app-data`).
+    pub others: Vec<String>,
     /// Its line's add-ons folder, which it may change, and the variables
     /// that name it.
     pub add_ons: Option<(String, Vec<String>)>,
@@ -365,13 +367,7 @@ pub(crate) fn run_bundle(run: BundleRun<'_>) -> Result<i32, Fail> {
             let path = format!("{home}/{folder}");
             if *write { allow_write.push(path) } else { allow.push(path) }
         }
-        let own = run.sealed.manifest.full_id();
-        for app in given.app_data.iter().filter(|app| **app != own) {
-            let path = format!("{home}/{}/{app}", bundled::APP_DATA);
-            if fs::symlink_metadata(&path).is_ok() {
-                allow.push(path);
-            }
-        }
+        allow.extend(run.others);
     }
     if given.volumes && fs::symlink_metadata(run::VOLUMES).is_ok() {
         allow_write.push(run::VOLUMES.into());

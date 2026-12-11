@@ -53,19 +53,19 @@ run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.suits > /dev/null 
 root = true
 expect = "installed org.dukovo.suits"
 [[step]]
-run = "/applications/org.dukovo.meander/bin/meander --version"
+run = "/applications/meander/bin/meander --version"
 expect = "meander 1.0.0"
 [[step]]
-run = "/applications/org.dukovo.rubble/bin/rubble --version"
+run = "/applications/rubble/bin/rubble --version"
 expect = "rubble 1.0.0"
 [[step]]
-run = "/applications/org.dukovo.zappers/bin/zappers --version"
+run = "/applications/zappers/bin/zappers --version"
 expect = "zappers 1.0.0"
 [[step]]
-run = "/applications/org.dukovo.mosaic/bin/mosaic --version"
+run = "/applications/mosaic/bin/mosaic --version"
 expect = "mosaic 1.0.0"
 [[step]]
-run = "/applications/org.dukovo.suits/bin/suits --version"
+run = "/applications/suits/bin/suits --version"
 expect = "suits 1.0.0"
 
 [[step]]
@@ -83,7 +83,7 @@ serial = "authd: lab signed in on pts/"
 # line does not hold what the screen is read for, and the screen is
 # cleared so that the first game's words are not read for the second's.
 [[step]]
-type = "clear; desktop /applications/org.dukovo.meander/bin/meander; echo \"desktop ended\"\": $?\"\n"
+type = "clear; desktop /applications/meander/bin/meander; echo \"desktop ended\"\": $?\"\n"
 [[step]]
 serial = "consoled: the screens are lent to another program"
 # The window shows and has the keyboard a moment after the desktop has
@@ -103,7 +103,7 @@ screen = "desktop ended: 0"
 
 # Rubble Rebound, in the same way: Enter in the menu starts level 1.
 [[step]]
-type = "clear; desktop /applications/org.dukovo.rubble/bin/rubble; echo \"desktop ended\"\": $?\"\n"
+type = "clear; desktop /applications/rubble/bin/rubble; echo \"desktop ended\"\": $?\"\n"
 [[step]]
 serial = "consoled: the screens are lent to another program"
 [[step]]
@@ -119,7 +119,7 @@ screen = "desktop ended: 0"
 
 # Zenith Zappers: Enter in the menu starts stage 1.
 [[step]]
-type = "clear; desktop /applications/org.dukovo.zappers/bin/zappers; echo \"desktop ended\"\": $?\"\n"
+type = "clear; desktop /applications/zappers/bin/zappers; echo \"desktop ended\"\": $?\"\n"
 [[step]]
 serial = "consoled: the screens are lent to another program"
 [[step]]
@@ -136,7 +136,7 @@ screen = "desktop ended: 0"
 # Mine Mosaic opens on a board: Enter uncovers the tile in its middle,
 # which opens a region.
 [[step]]
-type = "clear; desktop /applications/org.dukovo.mosaic/bin/mosaic; echo \"desktop ended\"\": $?\"\n"
+type = "clear; desktop /applications/mosaic/bin/mosaic; echo \"desktop ended\"\": $?\"\n"
 [[step]]
 serial = "consoled: the screens are lent to another program"
 [[step]]
@@ -157,7 +157,7 @@ screen = "desktop ended: 0"
 # test the_lab_tests_keys_deal_klondike_then_tripeaks_then_pyramid
 # presses the same keys.
 [[step]]
-type = "clear; desktop /applications/org.dukovo.suits/bin/suits; echo \"desktop ended\"\": $?\"\n"
+type = "clear; desktop /applications/suits/bin/suits; echo \"desktop ended\"\": $?\"\n"
 [[step]]
 serial = "consoled: the screens are lent to another program"
 [[step]]

@@ -88,7 +88,7 @@ fn bundle_grants(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; sh -c 'notes wait & until [ -e app-data/org.example.notes/started ]; do sleep 1; \
+        "clear; sh -c 'notes wait & until [ -e app-data/notes/started ]; do sleep 1; \
          done; bundle revoke org.example.notes files.folder; wait $!; echo \"status $?\"'",
     )?;
     vm.expect_screen(&[

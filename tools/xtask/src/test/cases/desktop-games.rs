@@ -264,7 +264,8 @@ pub(super) fn alice_installs_games(
 /// records file, which it does as a game starts (`Play::start`), and
 /// starts the window server again. A program of hers because no shell is
 /// in reach while the desktop has the screens and the keys.
-const RESTART: &str = "until [ -e app-data/org.dukovo.meander/scores.json ]; do sleep 1; done; pkill -USR2 -x desktop";
+const RESTART: &str =
+    "until [ -e app-data/meander/scores.json ]; do sleep 1; done; pkill -USR2 -x desktop";
 
 /// Meander, from its menu to its end.
 fn meander(vm: &mut Vm) -> Result<(), String> {
@@ -325,7 +326,7 @@ fn meander(vm: &mut Vm) -> Result<(), String> {
         vm,
         "$",
         "clear; grep -e '\"mode\"' -e '\"speed\"' -e '\"edges\"' -e '\"board\"' \
-         app-data/org.dukovo.meander/scores.json; echo \"scores $?\"",
+         app-data/meander/scores.json; echo \"scores $?\"",
     )?;
     vm.expect_screen(&[
         "\"mode\": \"classic\"",
@@ -382,7 +383,7 @@ fn rubble(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; grep -e '\"speed\"' -e '\"shards\"' app-data/org.dukovo.rubble/scores.json; \
+        "clear; grep -e '\"speed\"' -e '\"shards\"' app-data/rubble/scores.json; \
          echo \"scores $?\"",
     )?;
     vm.expect_screen(&["\"speed\": \"normal\"", "\"shards\": true", "scores 0"])

@@ -58,6 +58,15 @@ Apps live outside `/system`: yours in `~/applications`, everyone's in
 `/applications`. Updating an app never touches the system, and updating
 the system never touches an app.
 
+An app's folders are named by the last part of its ID: `org.example.notes`
+is in `/applications/notes` and keeps its data in `~/app-data/notes`; a
+line adds its number, `node@24`. When another app has the name already,
+the next gets `-2`, `-3` and on, so `org.example.linux` is `linux-2`
+(`add-ons`, `commands` and `linux` are never a name). An app keeps its name
+for good, whoever installs it and wherever. A folder made before names
+keeps its ID as its name until the machine moves it, and a link from the
+old name leads to the new. The `bundle` commands still take the ID.
+
 ## Installing from a catalog
 
 Dukovo comes with its own catalog, `dukovo`. Search it by any words of
@@ -141,8 +150,8 @@ Notes 2.0.0, for yourself
 ```
 
 On a yes, the old app is removed, and what it kept is moved, not
-deleted: your `app-data/ID` and its copies go to
-`app-data/.set-aside/ID-DAY/`, as `data` and `snapshots`, where you can
+deleted: your `app-data/NAME` and its copies go to
+`app-data/.set-aside/NAME-DAY/`, as `data` and `snapshots`, where you can
 read them or move them back. An app installed for everyone is replaced
 only by an administrator, with `--for-everyone`, and the data of each
 person's home and of its services (`/shared/services/ID`) is set aside
@@ -188,7 +197,7 @@ installed: someone changed it after it was signed.
 ## Permissions
 
 An app runs in a sandbox of its own: it sees the system's programs and
-libraries, read-only, its own folder of data, `~/app-data/ID`, and only
+libraries, read-only, its own folder of data, `~/app-data/NAME`, and only
 what you give it. It cannot see your files, other apps' data, or the
 network unless it asks and you agree.
 

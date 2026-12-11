@@ -74,7 +74,7 @@ fn bundle_run(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["installed org.example.offline 0.1.0, for you"])?;
     answer_prompt(vm, "$", "clear; bundle run org.example.offline; echo \"status $?\"")?;
     vm.expect_screen(&[
-        "home /users/alice/app-data/org.example.offline",
+        "home /users/alice/app-data/offline",
         "app-data  applications",
         "secret 1",
         "data 0",
@@ -87,7 +87,7 @@ fn bundle_run(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; ls app-data/org.example.offline; command -v offline; readlink \
+        "clear; ls app-data/offline; command -v offline; readlink \
          applications/commands/offline",
     )?;
     vm.expect_screen(&[
@@ -99,9 +99,9 @@ fn bundle_run(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; sudo chmod 755 applications/org.example.offline; offline; echo \"status $?\"",
+        "clear; sudo chmod 755 applications/offline; offline; echo \"status $?\"",
     )?;
-    answer_prompt(vm, "chmod 755 applications/org.example.offline:", "queen of hearts")?;
+    answer_prompt(vm, "chmod 755 applications/offline:", "queen of hearts")?;
     vm.expect_screen(&["is not sealed", "status 1"])?;
     // Removing it removes its command.
     answer_prompt(

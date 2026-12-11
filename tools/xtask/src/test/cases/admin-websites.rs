@@ -126,9 +126,9 @@ const SCRIPT: &str = "/volumes/vdb/websites.sh";
 /// The bundles the test installs: the start of each file's name, and the
 /// folder it makes in /applications.
 const BUNDLES: [(&str, &str); 3] = [
-    ("org.nginx.nginx-", "org.nginx.nginx"),
-    ("net.php.php-", "net.php.php"),
-    ("org.postgresql.postgresql-", "org.postgresql.postgresql"),
+    ("org.nginx.nginx-", "nginx"),
+    ("net.php.php-", "php"),
+    ("org.postgresql.postgresql-", "postgresql"),
 ];
 
 /// The first site, a static one named as the machine is, which the

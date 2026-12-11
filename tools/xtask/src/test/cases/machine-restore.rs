@@ -173,7 +173,7 @@ fn before_the_restore(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["jot 0"])?;
     elevated(vm, "change.sh", CHANGE, false)?;
     vm.expect_screen(&["removed 0"])?;
-    answer_prompt(vm, "$", "clear; hostname; ls /applications | grep -c example; ls work; true")?;
+    answer_prompt(vm, "$", "clear; hostname; ls /applications | grep -c hello; ls work; true")?;
     vm.expect_screen(&["other", "0", "No such file or directory"])?;
 
     // Another key, which does not open the record, or a changed tag, is

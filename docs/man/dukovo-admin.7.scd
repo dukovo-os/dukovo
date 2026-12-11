@@ -461,10 +461,12 @@ action with its arguments, and run nothing:
 - The API call, a *curl* line for the action's route, with the token in
   *DUKOVO\_TOKEN*, against the address the console was asked at.
 - The Ansible task, as the YAML of one task for a playbook. For the
-  services' changes it is a task of *dukovo.system.service*, the module
-  of the collection *dukovo.system* (install it from its release at
+  services' changes it is a task of *dukovo.system.service*, and for
+  *apps.install* one of *dukovo.system.bundle* (with *id*,
+  *for_everyone: true* and *state: present*), modules of the collection
+  *dukovo.system* (install it from its release at
   github.com/dukovo-os/ansible, with ansible-core 2.22 or later), which
-  reports a change only when it changed something. For every other
+  report a change only when they changed something. For every other
   action it runs the command with *ansible.builtin.command*, which cannot
   tell whether a change changed anything, so such a change task reports
   a change each time.

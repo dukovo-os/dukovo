@@ -120,7 +120,7 @@ nginx - nginx web server
     Needs: after netd, resolved
   Started: by boot
     Holds: its own view, acting for org.nginx.nginx
-           reads /applications/org.nginx.nginx, /shared/www
+           reads /applications/nginx, /shared/www
            changes /system/state/org.nginx.nginx
            secrets tls-key
            listens on 80 (open), 443 (open); connects out
@@ -132,7 +132,7 @@ nginx - nginx web server
 Processes: 3 (57 nginx, 58 nginx, 59 nginx), 12.3M of memory, 1.2 s of CPU
   Restart: on-failure, 0 restarts so far
 
-Nov 13 10:42:03 spark: started nginx (/applications/org.nginx.nginx/bin/nginx-service) as process 57
+Nov 13 10:42:03 spark: started nginx (/applications/nginx/bin/nginx-service) as process 57
 Nov 13 10:42:13 spark: nginx is ready (listening) 10.4 s after its start
 ```
 
@@ -262,7 +262,7 @@ request reaches as they come (ADR 0471):
 
 ```
 $ service lab-web start
-started nginx (/applications/org.nginx.nginx/bin/nginx-service) as process 57
+started nginx (/applications/nginx/bin/nginx-service) as process 57
 nginx is ready (listening) 10.4 s after its start
 started lab-web (/system/commands/lab-web) as process 61
 ```

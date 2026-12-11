@@ -251,6 +251,10 @@ fn hers(path: &str) -> Way {
 
 const BUNDLE: &str = "/users/alice/applications/org.example.notes";
 
+/// Her home, as on a machine from before names (ADR 0930): each app's
+/// folders by its full ID.
+const ALICE: Home<'static> = Home { path: "/users/alice", names: &[] };
+
 #[test]
 fn an_app_reaches_the_folders_she_allowed() {
     let alice = who(1000, 1000, &[]);
@@ -258,23 +262,23 @@ fn an_app_reaches_the_folders_she_allowed() {
     let m = manifest(asks, "");
     let doc = hers("/users/alice/documents/taxes.pdf");
     // Not yet allowed: asked on first use, so nothing yet.
-    assert_eq!(app_reach(&doc, &m, BUNDLE, &[], "/users/alice", &alice), None);
+    assert_eq!(app_reach(&doc, &m, BUNDLE, &[], &ALICE, &alice), None);
     // Allowed, with less than it asked for: documents to read.
     let asked = ["documents=read-write", "music=read"];
     let said = [asked_and_given("files.folder", Said::Allow, &asked, &["documents=read"])];
-    let (can, why, since) = app_reach(&doc, &m, BUNDLE, &said, "/users/alice", &alice).unwrap();
+    let (can, why, since) = app_reach(&doc, &m, BUNDLE, &said, &ALICE, &alice).unwrap();
     assert_eq!(
         (can, why.as_str(), since),
         (Can { read: true, write: false }, "your documents folder", Some(1_762_646_400))
     );
     // Not her music, which it was not given, nor another folder.
     let song = hers("/users/alice/music/song.flac");
-    assert_eq!(app_reach(&song, &m, BUNDLE, &said, "/users/alice", &alice), None);
+    assert_eq!(app_reach(&song, &m, BUNDLE, &said, &ALICE, &alice), None);
     let other = hers("/users/alice/pictures/cat.png");
-    assert_eq!(app_reach(&other, &m, BUNDLE, &said, "/users/alice", &alice), None);
+    assert_eq!(app_reach(&other, &m, BUNDLE, &said, &ALICE, &alice), None);
     // Not allowed at all: nothing.
     let never = [grant("files.folder", Said::Never, &["documents=read-write", "music=read"])];
-    assert_eq!(app_reach(&doc, &m, BUNDLE, &never, "/users/alice", &alice), None);
+    assert_eq!(app_reach(&doc, &m, BUNDLE, &never, &ALICE, &alice), None);
 }
 
 #[test]
@@ -283,16 +287,16 @@ fn an_app_reaches_its_own_and_no_more_than_she_does() {
     let m = manifest("{}", "");
     // Its own data and /tmp, to change; its own files, to read.
     let data = hers("/users/alice/app-data/org.example.notes/notes.db");
-    let (can, why, _) = app_reach(&data, &m, BUNDLE, &[], "/users/alice", &alice).unwrap();
+    let (can, why, _) = app_reach(&data, &m, BUNDLE, &[], &ALICE, &alice).unwrap();
     assert_eq!((can, why.as_str()), (Can { read: true, write: true }, "its own data"));
     let other = hers("/users/alice/app-data/org.example.mail/inbox");
-    assert_eq!(app_reach(&other, &m, BUNDLE, &[], "/users/alice", &alice), None);
+    assert_eq!(app_reach(&other, &m, BUNDLE, &[], &ALICE, &alice), None);
     let tmp = way(
         "/tmp/.app-org.example.notes/x",
         &[node(1000, 1000, 0o700, true)],
         node(1000, 1000, 0o600, false),
     );
-    assert_eq!(app_reach(&tmp, &m, BUNDLE, &[], "/users/alice", &alice).unwrap().1, "its /tmp");
+    assert_eq!(app_reach(&tmp, &m, BUNDLE, &[], &ALICE, &alice).unwrap().1, "its /tmp");
     // Her file it may change, which she may only read: read.
     let read_only = way(
         "/users/alice/app-data/org.example.notes/kept",
@@ -303,8 +307,24 @@ fn an_app_reaches_its_own_and_no_more_than_she_does() {
         ],
         node(1000, 1000, 0o400, false),
     );
-    let (can, _, _) = app_reach(&read_only, &m, BUNDLE, &[], "/users/alice", &alice).unwrap();
+    let (can, _, _) = app_reach(&read_only, &m, BUNDLE, &[], &ALICE, &alice).unwrap();
     assert_eq!(can, Can { read: true, write: false });
+}
+
+#[test]
+fn an_apps_own_folders_are_found_by_their_names() {
+    let alice = who(1000, 1000, &[]);
+    let m = manifest("{}", "");
+    let named = [("org.example.notes".to_string(), "notes".to_string())];
+    let home = Home { path: "/users/alice", names: &named };
+    let data = hers("/users/alice/app-data/notes/notes.db");
+    let (can, why, _) = app_reach(&data, &m, BUNDLE, &[], &home, &alice).unwrap();
+    assert_eq!((can, why.as_str()), (Can { read: true, write: true }, "its own data"));
+    let by_id = hers("/users/alice/app-data/org.example.notes/notes.db");
+    assert_eq!(app_reach(&by_id, &m, BUNDLE, &[], &home, &alice), None);
+    let tmp =
+        way("/tmp/.app-notes/x", &[node(1000, 1000, 0o700, true)], node(1000, 1000, 0o600, false));
+    assert_eq!(app_reach(&tmp, &m, BUNDLE, &[], &home, &alice).unwrap().1, "its /tmp");
 }
 
 #[test]
@@ -312,17 +332,17 @@ fn all_of_your_files_and_your_access_reach_everything_of_yours() {
     let alice = who(1000, 1000, &[]);
     let doc = hers("/users/alice/documents/taxes.pdf");
     let home = manifest(r#"{"files.home": {"need": "required"}}"#, "");
-    assert_eq!(app_reach(&doc, &home, BUNDLE, &[], "/users/alice", &alice), None);
+    assert_eq!(app_reach(&doc, &home, BUNDLE, &[], &ALICE, &alice), None);
     let said = [grant("files.home", Said::Allow, &[])];
-    let (can, why, _) = app_reach(&doc, &home, BUNDLE, &said, "/users/alice", &alice).unwrap();
+    let (can, why, _) = app_reach(&doc, &home, BUNDLE, &said, &ALICE, &alice).unwrap();
     assert_eq!((can, why.as_str()), (Can { read: true, write: true }, "all of your files"));
 
     // A command that runs with her access, once she allowed it.
     let commands = r#"[{"name": "notes", "program": "notes", "runs_with": "your-access"}]"#;
     let yours = manifest("{}", commands);
-    assert_eq!(app_reach(&doc, &yours, BUNDLE, &[], "/users/alice", &alice), None);
+    assert_eq!(app_reach(&doc, &yours, BUNDLE, &[], &ALICE, &alice), None);
     let said = [grant(YOUR_ACCESS, Said::Allow, &[])];
-    let (can, why, _) = app_reach(&doc, &yours, BUNDLE, &said, "/users/alice", &alice).unwrap();
+    let (can, why, _) = app_reach(&doc, &yours, BUNDLE, &said, &ALICE, &alice).unwrap();
     assert_eq!((can, why.as_str()), (Can { read: true, write: true }, "runs with your access"));
 }
 

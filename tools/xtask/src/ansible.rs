@@ -55,11 +55,10 @@ const LOCK: &str = include_str!("test/ansible.lock");
 pub const PLAYBOOKS: &str = "tools/xtask/src/test/ansible";
 
 /// Where the interpreter of the machine is: the 3.15 line of the
-/// `org.python.python` bundle, which is kept by its full ID,
-/// `org.python.python@3.15`, installed for everyone, run by its path, which
-/// asks no question as the command `python3` does the first time at a
-/// console.
-pub const PYTHON: &str = "/applications/org.python.python@3.15/bin/python3";
+/// `org.python.python` bundle, installed for everyone in its folder by its
+/// name, `python@3.15` (ADR 0930), run by its path, which asks no question
+/// as the command `python3` does the first time at a console.
+pub const PYTHON: &str = "/applications/python@3.15/bin/python3";
 
 /// The host's name in the playbooks.
 pub const HOST: &str = "dukovo";
@@ -590,7 +589,7 @@ mod tests {
             "      ansible_ssh_private_key_file: '/work/keys/alice'\n",
             "UserKnownHostsFile=/work/keys/known_hosts",
             "StrictHostKeyChecking=yes",
-            "      ansible_python_interpreter: '/applications/org.python.python@3.15/bin/python3'\n",
+            "      ansible_python_interpreter: '/applications/python@3.15/bin/python3'\n",
             "      ansible_become_password: 'queen of ''hearts'''\n",
         ] {
             assert!(text.contains(line), "the inventory lacks {line:?}:\n{text}");

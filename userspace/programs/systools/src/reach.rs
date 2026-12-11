@@ -52,7 +52,7 @@ use crate::bundles::grants::{self, Grant, Step, YOUR_ACCESS};
 use crate::bundles::protocol::{Answer, Find, Found, Request};
 use crate::bundles::registry::Place;
 use crate::bundles::run::{self, Given};
-use crate::bundles::{self, sheet};
+use crate::bundles::{self, names, sheet};
 use crate::signin;
 use crate::util::{self, Fail};
 
@@ -379,13 +379,36 @@ struct Attached {
     permission: Option<&'static str>,
 }
 
+/// A person's home, as their apps' views hold it: its path, and the name
+/// bundled gives each app's folders (ADR 0930), each by full ID.
+struct Home<'a> {
+    path: &'a str,
+    names: &'a [(String, String)],
+}
+
+impl Home<'_> {
+    /// The name of the folders of the app `id`: bundled's, else its full
+    /// ID, from before names.
+    fn name_of<'a>(&'a self, id: &'a str) -> &'a str {
+        self.names.iter().find(|(named, _)| named == id).map_or(id, |(_, name)| name.as_str())
+    }
+
+    /// The data folder of the app `id`: by its full ID where a folder has
+    /// it, else by its name, as the runner finds it.
+    fn data_of(&self, id: &str) -> String {
+        let app_data = format!("{}/{APP_DATA}", self.path);
+        let entry = names::entry_at(&app_data, id, self.name_of(id));
+        format!("{app_data}/{entry}")
+    }
+}
+
 /// What a sandboxed program given `given` has attached for the person
 /// whose home is `home`, besides what every app has ([`run::ALWAYS`]):
 /// as the runner's `build_and_start` attaches it, which this follows
 /// place for place. Its keyring's folder and its way to the desktop are
 /// left out: each holds a socket of the runner's, and none of the
 /// person's files.
-fn attached(given: &Given, home: &str, id: &str, bundle: &str) -> Vec<Attached> {
+fn attached(given: &Given, home: &Home<'_>, id: &str, bundle: &str) -> Vec<Attached> {
     let at = |path: String, write: bool, why: String, permission: Option<&'static str>| Attached {
         path,
         write,
@@ -402,17 +425,17 @@ fn attached(given: &Given, home: &str, id: &str, bundle: &str) -> Vec<Attached> 
         all.push(at(run::DISCOVERY.into(), false, "as it finds what is nearby".into(), None));
     }
     if given.home {
-        all.push(at(home.into(), true, "all of your files".into(), Some("files.home")));
+        all.push(at(home.path.into(), true, "all of your files".into(), Some("files.home")));
     } else {
         for (folder, write) in &given.folders {
             let why = format!("your {folder} folder");
-            all.push(at(format!("{home}/{folder}"), *write, why, Some("files.folder")));
+            all.push(at(format!("{}/{folder}", home.path), *write, why, Some("files.folder")));
         }
         for app in given.app_data.iter().filter(|app| *app != id) {
             let why = format!("{app}'s data");
-            all.push(at(format!("{home}/{APP_DATA}/{app}"), false, why, Some("files.app-data")));
+            all.push(at(home.data_of(app), false, why, Some("files.app-data")));
         }
-        all.push(at(format!("{home}/{APP_DATA}/{id}"), true, "its own data".into(), None));
+        all.push(at(home.data_of(id), true, "its own data".into(), None));
     }
     if given.volumes {
         all.push(at(run::VOLUMES.into(), true, "drives you plug in".into(), Some("files.volumes")));
@@ -433,7 +456,7 @@ fn attached(given: &Given, home: &str, id: &str, bundle: &str) -> Vec<Attached> 
         }
     }
     all.push(at(bundle.into(), false, "its own files".into(), None));
-    all.push(at(format!("/tmp/.app-{id}"), true, "its /tmp".into(), None));
+    all.push(at(format!("/tmp/.app-{}", home.name_of(id)), true, "its /tmp".into(), None));
     all
 }
 
@@ -456,7 +479,7 @@ fn app_reach(
     manifest: &Manifest,
     bundle: &str,
     said: &[Grant],
-    home: &str,
+    home: &Home<'_>,
     who: &Who,
 ) -> Option<(Can, String, Option<u64>)> {
     let id = manifest.full_id();
@@ -539,14 +562,17 @@ fn apps_reaching(way: &Way, person: &User, who: &Who) -> Result<Vec<Line>, Strin
     ids.sort_by_key(|(place, id)| (id.clone(), *place == Place::Everyone));
     ids.dedup_by(|b, a| a.1 == b.1);
 
-    let home = person.home.trim_end_matches('/');
+    // The names of their folders, asked once for all (ADR 0930).
+    let all: Vec<String> = ids.iter().map(|(_, id)| id.clone()).collect();
+    let named = run::folder_names(&all)?;
+    let home = Home { path: person.home.trim_end_matches('/'), names: &named };
     let mut lines = Vec::new();
     for (_, id) in ids {
         let Some((found, said)) = find(&id)? else { continue };
         // One that is not sealed does not run.
         let Ok(sealed) = run::open_sealed(&found) else { continue };
         let manifest = &sealed.manifest;
-        if let Some((can, why, since)) = app_reach(way, manifest, &sealed.path, &said, home, who) {
+        if let Some((can, why, since)) = app_reach(way, manifest, &sealed.path, &said, &home, who) {
             let how = match since {
                 Some(when) => {
                     let day = util::time_text(i64::try_from(when).unwrap_or(0), "%Y-%m-%d", true);

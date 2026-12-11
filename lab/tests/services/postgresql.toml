@@ -55,7 +55,7 @@ run = "sh -c 'bundle remove --for-everyone --purge net.php.php > /dev/null 2>&1;
 root = true
 expect = "installed net.php.php"
 [[step]]
-run = "/applications/org.postgresql.postgresql/bin/postgres --version"
+run = "/applications/postgresql/bin/postgres --version"
 expect = "postgres (PostgreSQL) 19"
 
 # The suites run as the lab account, from the programs' paths, as a script
@@ -97,7 +97,7 @@ run = "sh /users/lab/postgresql-service.sh ready"
 root = true
 expect = "ready 3 of 3"
 [[step]]
-run = "/applications/org.postgresql.postgresql/bin/psql -d postgres -X -A -t -c 'SELECT current_user'"
+run = "/applications/postgresql/bin/psql -d postgres -X -A -t -c 'SELECT current_user'"
 expect = "lab"
 [[step]]
 run = "sh /users/lab/postgresql-service.sh prepare"
@@ -118,13 +118,13 @@ expect = "hook 1 of 1"
 # names; the tests share the database, as they do on PHP's own continuous
 # integration, with 4 workers.
 [[step]]
-run = '''sh -c 'rm -rf /tmp/php-tests && cp -R /applications/net.php.php/tests /tmp/php-tests && chmod -R u+w /tmp/php-tests && grep -v -e "^#" -e "^$" /users/lab/php-skips.txt | sed "s|^|/tmp/php-tests/|" > /tmp/php-skips && find /tmp/php-tests/ext/pgsql/tests /tmp/php-tests/ext/pdo_pgsql/tests -name "*.phpt" | sort | grep -v -F -f /tmp/php-skips > /tmp/php-list && test $(wc -l < /tmp/php-list) -gt 100 && echo listed' '''
+run = '''sh -c 'rm -rf /tmp/php-tests && cp -R /applications/php/tests /tmp/php-tests && chmod -R u+w /tmp/php-tests && grep -v -e "^#" -e "^$" /users/lab/php-skips.txt | sed "s|^|/tmp/php-tests/|" > /tmp/php-skips && find /tmp/php-tests/ext/pgsql/tests /tmp/php-tests/ext/pdo_pgsql/tests -name "*.phpt" | sort | grep -v -F -f /tmp/php-skips > /tmp/php-list && test $(wc -l < /tmp/php-list) -gt 100 && echo listed' '''
 expect = "listed"
 # The count of failures last, after the names of any tests that failed and
 # the start of the difference each one's output has from what it expects,
 # as services/php prints them.
 [[step]]
-run = '''sh -c 'cd /tmp/php-tests && PGSQL_TEST_CONNSTR="host=127.0.0.1 dbname=test user=phptest password=phptest-pw" PDO_PGSQL_TEST_DSN="pgsql:host=127.0.0.1 dbname=test user=phptest password=phptest-pw" TEST_PHP_EXECUTABLE=/applications/net.php.php/bin/php /applications/net.php.php/bin/php run-tests.php -j4 -q -r /tmp/php-list > /tmp/php-pgsql.log 2>&1; sed -n "/^FAILED TEST SUMMARY/,/^=====/p" /tmp/php-pgsql.log; sed -n "/^FAILED TEST SUMMARY/,/^=====/s/.*\[\(.*\)\.phpt\].*/\1/p" /tmp/php-pgsql.log | while read -r test; do echo "--- $test.diff"; head -n 30 "$test.diff"; done; grep "^Tests failed" /tmp/php-pgsql.log' '''
+run = '''sh -c 'cd /tmp/php-tests && PGSQL_TEST_CONNSTR="host=127.0.0.1 dbname=test user=phptest password=phptest-pw" PDO_PGSQL_TEST_DSN="pgsql:host=127.0.0.1 dbname=test user=phptest password=phptest-pw" TEST_PHP_EXECUTABLE=/applications/php/bin/php /applications/php/bin/php run-tests.php -j4 -q -r /tmp/php-list > /tmp/php-pgsql.log 2>&1; sed -n "/^FAILED TEST SUMMARY/,/^=====/p" /tmp/php-pgsql.log; sed -n "/^FAILED TEST SUMMARY/,/^=====/s/.*\[\(.*\)\.phpt\].*/\1/p" /tmp/php-pgsql.log | while read -r test; do echo "--- $test.diff"; head -n 30 "$test.diff"; done; grep "^Tests failed" /tmp/php-pgsql.log' '''
 expect = "Tests failed    :     0 ("
 
 # pgbench as the role bench, over the network as an application connects:
@@ -132,10 +132,10 @@ expect = "Tests failed    :     0 ("
 # prints how many transactions failed and its rate, which stays in the
 # results.
 [[step]]
-run = '''sh -c 'PGPASSWORD=bench-pw /applications/org.postgresql.postgresql/bin/pgbench -h 127.0.0.1 -U bench -i -s 20 bench 2>&1 | tail -n 1' '''
+run = '''sh -c 'PGPASSWORD=bench-pw /applications/postgresql/bin/pgbench -h 127.0.0.1 -U bench -i -s 20 bench 2>&1 | tail -n 1' '''
 expect = "done in"
 [[step]]
-run = '''sh -c 'PGPASSWORD=bench-pw /applications/org.postgresql.postgresql/bin/pgbench -h 127.0.0.1 -U bench -c 8 -j 4 -T 60 -P 10 bench > /tmp/pgbench.log 2>&1; grep -e "number of failed transactions" -e "^tps" /tmp/pgbench.log' '''
+run = '''sh -c 'PGPASSWORD=bench-pw /applications/postgresql/bin/pgbench -h 127.0.0.1 -U bench -c 8 -j 4 -T 60 -P 10 bench > /tmp/pgbench.log 2>&1; grep -e "number of failed transactions" -e "^tps" /tmp/pgbench.log' '''
 expect = "number of failed transactions: 0 (0.000%)"
 
 # TLS with the machine's own certificate, which certd keeps, last, as the

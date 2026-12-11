@@ -90,8 +90,8 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; mkdir -p $HOME/app-data/io.github.burntsushi.ripgrep; echo kept > \
-         $HOME/app-data/io.github.burntsushi.ripgrep/notes; echo \"made $?\"",
+        "clear; mkdir -p $HOME/app-data/ripgrep; echo kept > \
+         $HOME/app-data/ripgrep/notes; echo \"made $?\"",
     )?;
     vm.expect_screen(&["made 0"])?;
     // The catalog, added by an administrator with its root.
@@ -171,12 +171,12 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "(from catalog test, which vouches for its publisher and took it from key ",
     )?;
     // Her note is in `.set-aside` of her data folder, in the folder named
-    // for the ID and the day, and no longer where the app keeps its data.
+    // for the app and the day, and no longer where the app keeps its data.
     answer_prompt(
         vm,
         "$",
-        "clear; cat $HOME/app-data/.set-aside/io.github.burntsushi.ripgrep-*/data/notes; test ! \
-         -e $HOME/app-data/io.github.burntsushi.ripgrep/notes; echo \"moved $?\"",
+        "clear; cat $HOME/app-data/.set-aside/ripgrep-*/data/notes; test ! \
+         -e $HOME/app-data/ripgrep/notes; echo \"moved $?\"",
     )?;
     vm.expect_screen(&["kept", "moved 0"])?;
     answer_prompt(vm, "$", "clear; rg --version | head -1")?;
@@ -187,7 +187,7 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(vm, "$", "clear; bundle list")?;
     vm.expect_screen(&[
         "FOR        FLAWS    NAME",
-        "io.github.burntsushi.ripgrep  15.2.0   you        2, high  ripgrep",
+        "io.github.burntsushi.ripgrep  ripgrep  15.2.0   you        2, high  ripgrep",
     ])?;
     // The daily check, which turning updates by themselves on starts at
     // once, writes the flaws in the history, and the log.

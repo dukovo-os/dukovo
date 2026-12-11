@@ -582,7 +582,7 @@ fn linux_node(vm: &mut Vm, case: &Case) -> Result<(), String> {
     run_within(
         vm,
         &format!(
-            "clear; ls ~/applications/add-ons/org.nodejs.node@26/bin; echo \"bumped: $({name} \
+            "clear; ls ~/applications/add-ons/node@26/bin; echo \"bumped: $({name} \
              1.2.3 -i minor)\""
         ),
         QUICK_SECONDS,

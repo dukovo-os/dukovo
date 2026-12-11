@@ -39,7 +39,7 @@ tree=$(cd "$here/../../.." && pwd)
 lock="$tree/tools/xtask/src/test/ansible.lock"
 playbooks="$tree/tools/xtask/src/test/ansible"
 core="ansible-core==2.22.0"
-python="/applications/org.python.python@3.15/bin/python3"
+python="/applications/python@3.15/bin/python3"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/dukovo-lab/ansible"
 lab_key="${XDG_CONFIG_HOME:-$HOME/.config}/dukovo-lab/lab_ed25519"
 work=$(pwd)

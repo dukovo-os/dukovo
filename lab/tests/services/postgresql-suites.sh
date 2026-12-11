@@ -26,7 +26,7 @@
 # module, `contrib/pgrowlocks/isolation`, and the test's name. pg_regress
 # has no list of tests to leave out, so the schedule it is given is made
 # without them.
-bundle=/applications/org.postgresql.postgresql
+bundle=/applications/postgresql
 bin=$bundle/bin
 tests=$bundle/tests
 cluster=/users/lab/pg

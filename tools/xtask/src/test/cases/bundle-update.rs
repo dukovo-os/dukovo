@@ -95,7 +95,7 @@ fn bundle_update(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // 1.1.0's first run keeps a copy of what 1.0.0 left, and goes on.
     answer_prompt(vm, "$", "clear; diary")?;
     vm.expect_screen(&[
-        "org.example.diary: kept a copy of the data 1.0.0 left, for 30 days",
+        "diary: kept a copy of the data 1.0.0 left, for 30 days",
         "diary 1.0.0 ran",
         "diary 1.1.0 ran",
     ])?;
@@ -120,7 +120,7 @@ fn bundle_update(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "it is held there until `bundle unhold org.example.diary`",
     ])?;
     answer_prompt(vm, "$", "clear; diary")?;
-    vm.expect_screen(&["org.example.diary: brought back the data 1.0.0 left", "diary 1.0.0 ran"])?;
+    vm.expect_screen(&["diary: brought back the data 1.0.0 left", "diary 1.0.0 ran"])?;
     vm.expect_screen_without("1.1.0 ran")?;
     // Held: updates leave it.
     answer_prompt(vm, "$", "clear; bundle update; bundle hold org.example.diary")?;

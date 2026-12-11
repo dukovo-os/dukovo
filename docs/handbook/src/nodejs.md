@@ -76,7 +76,7 @@ script's `sh -c`, and a script's `#!/usr/bin/env node` line, find the
 view's shell and commands, which are Dukovo's own (ADR 0626).
 
 `npm install -g` puts a package in the line's add-ons folder,
-`~/applications/add-ons/org.nodejs.node@26` for line 26, as the line's
+`~/applications/add-ons/node@26` for line 26, as the line's
 own folder is sealed, and its commands in that folder's `bin`, which is
 in your `PATH`:
 

@@ -27,10 +27,10 @@ expect = "installed org.sqlite.sqlite"
 [[step]]
 run = "sh -c 'rm -rf /users/lab/sqlite-check && mkdir -p /users/lab/sqlite-check/rust'"
 [[step]]
-run = "/applications/org.sqlite.sqlite/bin/sqlite3 --version"
+run = "/applications/sqlite/bin/sqlite3 --version"
 expect = "3.54.1 20"
 [[step]]
-run = '''/applications/org.sqlite.sqlite/bin/sqlite3 :memory: "SELECT group_concat(compile_options, ' ') FROM pragma_compile_options"'''
+run = '''/applications/sqlite/bin/sqlite3 :memory: "SELECT group_concat(compile_options, ' ') FROM pragma_compile_options"'''
 expect = ["ENABLE_FTS5", "OMIT_LOAD_EXTENSION", "THREADSAFE=1"]
 expect_not = "ENABLE_DBPAGE_VTAB"
 # The shell has no .recover, which SQLite compiles only with
@@ -38,13 +38,13 @@ expect_not = "ENABLE_DBPAGE_VTAB"
 # CVE-2026-119586, a flaw of .recover, does not affect Dukovo. The shell
 # ends with status 1 after an unknown command, so the step prints it.
 [[step]]
-run = """sh -c '/applications/org.sqlite.sqlite/bin/sqlite3 :memory: .recover 2>&1; echo "sqlite3 $?"'"""
+run = """sh -c '/applications/sqlite/bin/sqlite3 :memory: .recover 2>&1; echo "sqlite3 $?"'"""
 expect = ['unknown command or invalid arguments:  "recover"', "sqlite3 1"]
 # WAL in exclusive locking mode, 10000 rows from a recursive query, and
 # what the database says of them: the sum is 3 * (10000 * 10001 / 2). Then
 # a backup to a second file.
 [[step]]
-run = "sh -c 'cd /users/lab/sqlite-check && /applications/org.sqlite.sqlite/bin/sqlite3 main.db'"
+run = "sh -c 'cd /users/lab/sqlite-check && /applications/sqlite/bin/sqlite3 main.db'"
 input = '''
 PRAGMA locking_mode=EXCLUSIVE;
 PRAGMA journal_mode=WAL;
@@ -63,7 +63,7 @@ expect = ["wal", "rows=10000 sum=150015000", "integrity=ok", "json=7", "fts=1"]
 # The backup is a copy of the pages, with the WAL flag in the header, so it
 # opens in exclusive locking mode too.
 [[step]]
-run = '''/applications/org.sqlite.sqlite/bin/sqlite3 -cmd 'PRAGMA locking_mode=EXCLUSIVE' /users/lab/sqlite-check/backup.db "SELECT 'backup=' || count(*) FROM t"'''
+run = '''/applications/sqlite/bin/sqlite3 -cmd 'PRAGMA locking_mode=EXCLUSIVE' /users/lab/sqlite-check/backup.db "SELECT 'backup=' || count(*) FROM t"'''
 expect = "backup=10000"
 # Two sqlite3 processes on a database with the rollback journal. The first
 # writes a row and holds the transaction open for eight seconds; its journal
@@ -75,7 +75,7 @@ expect = "backup=10000"
 run = "sh"
 input = '''
 cd /users/lab/sqlite-check || exit 1
-sq=/applications/org.sqlite.sqlite/bin/sqlite3
+sq=/applications/sqlite/bin/sqlite3
 $sq lock.db "CREATE TABLE t(v); INSERT INTO t VALUES (1), (2), (3)"
 ( printf 'BEGIN IMMEDIATE;\nINSERT INTO t VALUES (4);\n'; sleep 8; printf 'COMMIT;\n' ) | $sq lock.db &
 n=0

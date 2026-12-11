@@ -65,7 +65,7 @@ as they do on Linux.
 Ansible manages a Dukovo machine over SSH with this Python, from
 ansible-core 2.22 on, the first release whose modules run under Python
 3.15. Give it the path of the line,
-`ansible_python_interpreter=/applications/org.python.python@3.15/bin/python3`,
+`ansible_python_interpreter=/applications/python@3.15/bin/python3`,
 in its inventory, for Python installed for everyone. Run by its path,
 `python3` asks nothing; by its name, its first run asks at a console
 whether it may run with your access, and Ansible's SSH session has no
@@ -81,6 +81,10 @@ environment, which has pip of its own and installs into itself:
 $ python3 -m venv ~/projects/site/.venv
 $ ~/projects/site/.venv/bin/pip install flask
 ```
+
+A virtual environment made before the app's folders had short names
+records the old path of the interpreter, which still leads there, since
+bundled leaves a link at it when it moves the folder.
 
 Packages written in Python alone install and work. A package with code
 in C or Rust installs from a wheel built for Dukovo, whose platform tag

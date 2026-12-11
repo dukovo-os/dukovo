@@ -159,10 +159,10 @@ fn python(vm: &mut Vm, case: &Case) -> Result<(), String> {
     for (name, file) in [("newest", FILE), ("older", FILE_312)] {
         succeeds(vm, name, &format!("cd {VOLUME}; bundle install --yes {file}"), INSTALL_SECONDS)?;
     }
-    answer_prompt(vm, "$", "clear; cd; ls -d ~/applications/org.python.python*")?;
+    answer_prompt(vm, "$", "clear; cd; ls -d ~/applications/python*")?;
     vm.expect_screen(&[
-        "/users/alice/applications/org.python.python@3.12",
-        "/users/alice/applications/org.python.python@3.15",
+        "/users/alice/applications/python@3.12",
+        "/users/alice/applications/python@3.15",
     ])?;
     // python3 runs with the access of whoever runs it, and runs the newest
     // line: its first run asks, with a warning.
@@ -246,10 +246,10 @@ fn python(vm: &mut Vm, case: &Case) -> Result<(), String> {
         vm,
         "$",
         "clear; printf '\\043\\041%s\\nimport sys; print(\"exe\", sys.executable)\\n' \
-         ~/applications/org.python.python@3.15/bin/python3 > s",
+         ~/applications/python@3.15/bin/python3 > s",
     )?;
     answer_prompt(vm, "$", "clear; chmod +x s; ./s")?;
-    vm.expect_screen(&["exe /users/alice/applications/org.python.python@3.15/bin/python3"])?;
+    vm.expect_screen(&["exe /users/alice/applications/python@3.15/bin/python3"])?;
     // Each line by its own name, the older asking on its first run as the
     // newest did; and a folder whose .python-version says 3.12 runs it as
     // python3, where python3 elsewhere is the newest.

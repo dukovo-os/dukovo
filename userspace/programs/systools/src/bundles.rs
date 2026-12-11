@@ -49,6 +49,7 @@ pub(crate) mod grants;
 pub(crate) mod health;
 pub(crate) mod history;
 pub(crate) mod keyring;
+pub(crate) mod names;
 pub(crate) mod protocol;
 pub(crate) mod python_index;
 pub(crate) mod registry;
@@ -1393,11 +1394,12 @@ fn list(json: bool) -> Result<i32, Fail> {
     }
     rows.sort_by(|a, b| a.id.cmp(&b.id).then(a.place.cmp(&b.place)));
     let width = rows.iter().map(|r| r.id.len()).max().unwrap_or(2).max(2);
+    let folder_width = rows.iter().map(|r| r.folder.len()).max().unwrap_or(6).max(6);
     let version_width = rows.iter().map(|r| r.version.len()).max().unwrap_or(7).max(7);
     let flaws_width = rows.iter().map(|r| r.flags.shown().len()).max().unwrap_or(5).max(5);
     println!(
-        "{:width$}  {:version_width$}  {:9}  {:flaws_width$}  NAME",
-        "ID", "VERSION", "FOR", "FLAWS"
+        "{:width$}  {:folder_width$}  {:version_width$}  {:9}  {:flaws_width$}  NAME",
+        "ID", "FOLDER", "VERSION", "FOR", "FLAWS"
     );
     for row in rows {
         let whose = match row.place {
@@ -1410,8 +1412,10 @@ fn list(json: bool) -> Result<i32, Fail> {
         let tonight = if row.tonight.is_some() { ", installs tonight" } else { "" };
         let withdrawn = row.withdrawn.as_ref().map_or_default(|w| format!(", {}", w.line(&row.id)));
         println!(
-            "{:width$}  {:version_width$}  {whose:9}  {:flaws_width$}  {}{}{tonight}{withdrawn}",
+            "{:width$}  {:folder_width$}  {:version_width$}  {whose:9}  {:flaws_width$}  \
+             {}{}{tonight}{withdrawn}",
             row.id,
+            row.folder,
             row.version,
             row.flags.shown(),
             row.name,

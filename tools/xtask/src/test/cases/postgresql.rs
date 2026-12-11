@@ -314,7 +314,7 @@ fn postgresql(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt_within(
         vm,
         "$",
-        "clear; echo \"installed $(ls -d /applications/org.postgresql.postgresql* | wc -l)\"",
+        "clear; echo \"installed $(ls -d /applications/postgresql* | wc -l)\"",
         1800,
     )?;
     vm.expect_screen(&["installed 1"])?;
@@ -325,7 +325,7 @@ fn postgresql(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // the kernel gave it (patch 0001), as the command was found by its name
     // in /system/commands, which links to the bundle.
     answer_prompt(vm, "$", "clear; pg_config --bindir")?;
-    vm.expect_screen(&["/applications/org.postgresql.postgresql/bin"])?;
+    vm.expect_screen(&["/applications/postgresql/bin"])?;
     // initdb makes the cluster, and pg_ctl finds postgres beside itself.
     run_step(vm, SCRIPT, "init", 2, 600)?;
     run_step(vm, SCRIPT, "start", 3, 300)?;

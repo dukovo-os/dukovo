@@ -77,7 +77,7 @@ use crate::bundles::registry::{
 use crate::bundles::services::{self, Record};
 use crate::bundles::sheet::{self, Facts};
 use crate::bundles::{
-    MANIFEST, confine, documents, rollover, signed, sizes, snapshots, sums, tonight,
+    MANIFEST, confine, documents, names, rollover, signed, sizes, snapshots, sums, tonight,
 };
 use crate::util::{self, Fail};
 use crate::{proc, signin, sys};
@@ -183,6 +183,8 @@ struct Shared {
     tonight: Mutex<()>,
     /// The download of the sheet read last.
     sheet: Kept,
+    /// Whether apps' new folders are made by their names (ADR 0930).
+    in_force: bool,
 }
 
 /// The one download bundled keeps beyond the install it was fetched for:
@@ -846,14 +848,15 @@ fn install_in(
     }
     // The sockets of other bundles it uses (ADR 0477): one it requires
     // and cannot have stops the install, saying why.
-    let wanted = socket_uses(shared, &checked.manifest, &checked.key);
+    let wanted = socket_uses(&shared.lock(), &checked.manifest, &checked.key);
     if let Some(why) = services::refusal(&wanted) {
         stop(&how, &mut refused, format!("not installed: {why}"))?;
     }
     // What it asks for that the version it replaces did not (ADR 0384).
     // One whose manifest cannot be read is taken to have asked for
     // nothing, so that the sheet is shown.
-    let old = before.as_ref().and_then(|_| installed_manifest(place, replaced).ok());
+    let old =
+        before.as_ref().and_then(|_| installed_manifest(&shared.lock(), place, replaced).ok());
     let mut more = match &before {
         Some(_) => asks_more(old.as_ref(), &checked.manifest),
         None => Vec::new(),
@@ -970,12 +973,21 @@ fn install_in(
     if let Some(why) = withdrawn_refusal(&registry, place, &id, &version, &sha256) {
         return Err(why);
     }
-    switch_in(places, path, working, &id)?;
-    match places.stat_at(&id) {
-        Ok(Some(st)) if same(&st, &made) => {}
-        _ => return Err(format!("{path}/{id} changed as it was installed")),
-    }
     let when = util::now_ns() / 1_000_000_000;
+    // Its folders' name, its for good from its first install (ADR 0930).
+    registry.name(base_id(&id), when)?;
+    let folder = new_name(shared, &registry, &id);
+    let at = switch_in(places, path, working, (&id, &folder))?;
+    match places.stat_at(&at) {
+        Ok(Some(st)) if same(&st, &made) => {}
+        _ => return Err(format!("{path}/{at} changed as it was installed")),
+    }
+    if place == Place::Everyone {
+        // What the system finds by its ID's path is found there too.
+        if let Err(e) = names::link_by_id(places, &id, &at) {
+            eprintln!("bundled: no link at {path}/{id} to {at}: {e}");
+        }
+    }
     let previous = registry.installed(place, replaced).map(|i| i.version.clone());
     // trust said each binding to another key moves to this one. What the
     // old publisher's feed withdrew is not said of the new one's versions.
@@ -1053,7 +1065,7 @@ fn install_in(
     let linked = link_commands(&shared.lock(), place)
         .err()
         .map_or_default(|why| format!("; its commands are not linked: {why}"));
-    let ran = run_services(&checked.manifest, old.as_ref(), &services::reaches(&wanted));
+    let ran = run_services((&checked.manifest, &at), old.as_ref(), &services::reaches(&wanted));
     let aside = if aside.is_empty() {
         String::new()
     } else {
@@ -1149,14 +1161,13 @@ fn send_sheet(
 /// What each socket of another bundle that `manifest` uses comes to
 /// (ADR 0477): the bundles it names, as installed for everyone, and
 /// their keys.
-fn socket_uses(shared: &Shared, manifest: &Manifest, key: &PublicKey) -> Vec<services::Wanted> {
+fn socket_uses(registry: &Registry, manifest: &Manifest, key: &PublicKey) -> Vec<services::Wanted> {
     if manifest.services.is_empty() {
         return Vec::new();
     }
-    let registry = shared.lock();
     services::wanted(manifest, key, |provider| {
         let installed = registry.installed(Place::Everyone, provider)?;
-        let other = installed_manifest(Place::Everyone, provider).ok()?;
+        let other = installed_manifest(registry, Place::Everyone, provider).ok()?;
         Some((other, installed.key))
     })
 }
@@ -1386,16 +1397,21 @@ fn stop_services(names: &[String], time: Duration) -> Option<String> {
     }
 }
 
-/// Writes the files of `manifest`'s services, installed for everyone, in
-/// place of those of `old`, the version it replaced, if any (ADR 0385,
-/// 0386): takes away the services `old` ran that it does not; stops the
-/// others `old` ran, so that the copy of their data is whole; keeps a
-/// copy of each account's data as `old` left it, or, going back to a
-/// version whose copy is kept, brings that back; writes each file, but
-/// beside one an administrator changed, as `NAME.toml.default`; and
-/// starts each that is enabled. What went wrong is said after the
-/// install's message: the bundle is installed whatever it is.
-fn run_services(manifest: &Manifest, old: Option<&Manifest>, reach: &[services::Reach]) -> Ran {
+/// Writes the files of `manifest`'s services, installed for everyone in
+/// its folder `at`, in place of those of `old`, the version it replaced,
+/// if any (ADR 0385, 0386): takes away the services `old` ran that it
+/// does not; stops the others `old` ran, so that the copy of their data
+/// is whole; keeps a copy of each account's data as `old` left it, or,
+/// going back to a version whose copy is kept, brings that back; writes
+/// each file, but beside one an administrator changed, as
+/// `NAME.toml.default`; and starts each that is enabled. What went wrong
+/// is said after the install's message: the bundle is installed whatever
+/// it is.
+fn run_services(
+    (manifest, at): (&Manifest, &str),
+    old: Option<&Manifest>,
+    reach: &[services::Reach],
+) -> Ran {
     let id = &manifest.id.0;
     let mut said = String::new();
     let mut started = Vec::new();
@@ -1436,7 +1452,7 @@ fn run_services(manifest: &Manifest, old: Option<&Manifest>, reach: &[services::
             }
         }
     }
-    let folder = format!("{EVERYONE}/{id}");
+    let folder = format!("{EVERYONE}/{at}");
     for service in &manifest.services {
         let name = &service.name.0;
         let path = services::file_path(name);
@@ -1639,20 +1655,38 @@ fn remove_services(id: &str, purge: bool) -> Result<String, String> {
     Ok(said)
 }
 
-/// The name the version a bundle replaced is kept by, beside it.
-fn previous_name(id: &str) -> String {
-    format!(".previous-{id}")
+/// The name the version a bundle replaced is kept by, beside its folder,
+/// `folder`.
+fn previous_name(folder: &str) -> String {
+    format!(".previous-{folder}")
 }
 
 /// Puts the sealed folder `working` in `places` in place of the bundle
 /// `id`, whose folder, if it is there, is kept as the version it replaced
-/// (ADR 0384), in place of the one kept before. Each step is a rename in
-/// the one folder, done under the registry's lock, so a run finds the old
-/// version or the new, recorded as it is.
-fn switch_in(places: &Dir, path: &str, working: &str, id: &str) -> Result<(), String> {
-    let kept = previous_name(id);
+/// (ADR 0384), in place of the one kept before. Its folder is the one its
+/// ID names where a folder has it, else `folder`, its folder name (ADR
+/// 0930), which nothing may have that is not bundled's, as `working` is.
+/// Each step is a rename in the one folder, done under the registry's
+/// lock, so a run finds the old version or the new, recorded as it is.
+/// The name of its folder.
+fn switch_in(
+    places: &Dir,
+    path: &str,
+    working: &str,
+    (id, folder): (&str, &str),
+) -> Result<String, String> {
+    let at = names::entry(places, id, folder).map_err(|e| format!("{path}/{id}: {e}"))?;
+    let kept = previous_name(&at);
     let mut gone = None;
-    if places.stat_at(id).map_err(|e| format!("{path}/{id}: {e}"))?.is_some() {
+    let bundleds = places.stat_at(working).map_err(|e| format!("{path}/{working}: {e}"))?;
+    let bundleds = bundleds.ok_or_else(|| format!("{path}/{working} is gone"))?.st_uid;
+    if let Some(st) = places.stat_at(&at).map_err(|e| format!("{path}/{at}: {e}"))? {
+        if st.st_uid != bundleds {
+            return Err(format!(
+                "{path}/{at} is in the way: it is not bundled's, so move it elsewhere and install \
+                 again"
+            ));
+        }
         match places.stat_at(&kept).map_err(|e| format!("{path}/{kept}: {e}"))? {
             Some(st) if st.st_uid == 0 => {
                 let old = working_name("removing")?;
@@ -1664,16 +1698,16 @@ fn switch_in(places: &Dir, path: &str, working: &str, id: &str) -> Result<(), St
             }
             None => {}
         }
-        places.rename(id, &kept).map_err(|e| format!("{path}/{id}: {e}"))?;
+        places.rename(&at, &kept).map_err(|e| format!("{path}/{at}: {e}"))?;
     }
-    if let Err(e) = places.rename(working, id) {
-        let _ = places.rename(&kept, id);
-        return Err(format!("{path}/{id}: {e}"));
+    if let Err(e) = places.rename(working, &at) {
+        let _ = places.rename(&kept, &at);
+        return Err(format!("{path}/{at}: {e}"));
     }
     if let Some(old) = gone {
         let _ = places.remove_tree(&old, 0);
     }
-    Ok(())
+    Ok(at)
 }
 
 /// The permissions `new` asks for that `old` did not, or asks for more
@@ -1730,7 +1764,7 @@ fn commands_in_reach(registry: &Registry, place: Place, id: &str) -> Vec<(String
         if !reach || installed.id == id || line_of_it {
             continue;
         }
-        if let Ok(manifest) = installed_manifest(installed.place, &installed.id) {
+        if let Ok(manifest) = installed_manifest(registry, installed.place, &installed.id) {
             for command in &manifest.commands {
                 commands.push((command.name.to_string(), installed.id.clone()));
             }
@@ -1747,7 +1781,7 @@ fn commands_of(registry: &Registry, place: Place) -> Vec<String> {
         .installed
         .iter()
         .filter(|i| i.place == place)
-        .filter_map(|i| installed_manifest(i.place, &i.id).ok())
+        .filter_map(|i| installed_manifest(registry, i.place, &i.id).ok())
         .flat_map(|m| {
             let line = m.line.map(|l| l.0);
             m.commands.into_iter().flat_map(move |c| {
@@ -1836,7 +1870,7 @@ fn add_on_lines(registry: &Registry, place: Place) -> Vec<AddOnLine> {
             {
                 continue;
             }
-            if let Ok(manifest) = installed_manifest(installed.place, &installed.id)
+            if let Ok(manifest) = installed_manifest(registry, installed.place, &installed.id)
                 && let Some(add_ons) = manifest.add_ons
             {
                 lines.push(AddOnLine {
@@ -1852,13 +1886,20 @@ fn add_on_lines(registry: &Registry, place: Place) -> Vec<AddOnLine> {
 }
 
 /// Opens the folder `inner` of the add-ons of line `id` in `place`, each
-/// part its owner's and not a link: it, and its path.
-fn add_ons_folder(place: Place, id: &str, inner: &str) -> Result<(Dir, String), String> {
+/// part its owner's and not a link: it, and its path. The line's own
+/// folder is by its ID where a folder has it, else by its folder name
+/// `folder` (ADR 0930).
+fn add_ons_folder(
+    place: Place,
+    (id, folder): (&str, &str),
+    inner: &str,
+) -> Result<(Dir, String), String> {
     let (places, path) = open_place(place)?;
     let owner = place_folder(place)?.1;
     let mut path = format!("{path}/{ADD_ONS}");
     let mut dir = places.dir_at(ADD_ONS).map_err(|e| format!("{path}: {e}"))?;
-    for part in std::iter::once(id).chain(inner.split('/')) {
+    let line = names::entry(&dir, id, folder).map_err(|e| format!("{path}: {e}"))?;
+    for part in std::iter::once(line.as_str()).chain(inner.split('/')) {
         if dir.stat().map_err(|e| format!("{path}: {e}"))?.st_uid != owner {
             return Err(format!("{path} is not its owner's"));
         }
@@ -1878,7 +1919,10 @@ fn add_ons_folder(place: Place, id: &str, inner: &str) -> Result<(Dir, String), 
 fn add_on_commands(registry: &Registry, place: Place) -> Vec<AddOnCommand> {
     let mut commands: Vec<AddOnCommand> = Vec::new();
     for line in add_on_lines(registry, place) {
-        let Ok((dir, path)) = add_ons_folder(place, &line.id, &line.commands) else { continue };
+        let folder = registry.folder_of(&line.id);
+        let Ok((dir, path)) = add_ons_folder(place, (&line.id, &folder), &line.commands) else {
+            continue;
+        };
         for name in dir.names().unwrap_or_default() {
             let free = !commands.iter().any(|c| c.name == name);
             if free && manifest::bundle::check_command_name(&name).is_ok() {
@@ -1916,9 +1960,10 @@ fn add_on(registry: &Registry, asker: u32, name: &str) -> Option<AddOn> {
     })
 }
 
-/// Removes the add-ons of line `id` in `place`: where they were, if they
-/// were.
-fn remove_add_ons(place: Place, id: &str) -> Result<Option<String>, String> {
+/// Removes the add-ons of line `id` in `place`, by its ID or its folder
+/// name `named` (ADR 0930), with the link its ID names where they moved
+/// to its name: where they were, if they were.
+fn remove_add_ons(place: Place, (id, named): (&str, &str)) -> Result<Option<String>, String> {
     let (places, path) = open_place(place)?;
     let owner = place_folder(place)?.1;
     let folder = format!("{path}/{ADD_ONS}");
@@ -1926,11 +1971,15 @@ fn remove_add_ons(place: Place, id: &str) -> Result<Option<String>, String> {
     if add_ons.stat().map_err(|e| format!("{folder}: {e}"))?.st_uid != owner {
         return Err(format!("{folder} is not its owner's"));
     }
-    if add_ons.stat_at(id).map_err(|e| format!("{folder}/{id}: {e}"))?.is_none() {
+    let at = names::entry(&add_ons, id, named).map_err(|e| format!("{folder}: {e}"))?;
+    if add_ons.read_link(id).is_ok_and(|link| link.is_some()) {
+        add_ons.unlink(id).map_err(|e| format!("{folder}/{id}: {e}"))?;
+    }
+    if add_ons.stat_at(&at).map_err(|e| format!("{folder}/{at}: {e}"))?.is_none() {
         return Ok(None);
     }
-    add_ons.remove_tree(id, 0).map_err(|e| format!("{folder}/{id}: {e}"))?;
-    Ok(Some(format!("{folder}/{id}")))
+    add_ons.remove_tree(&at, 0).map_err(|e| format!("{folder}/{at}: {e}"))?;
+    Ok(Some(format!("{folder}/{at}")))
 }
 
 /// The lines of the ID that `name` names, installed for `asker` or for
@@ -1944,7 +1993,8 @@ fn lines_of(registry: &Registry, asker: u32, name: &str) -> Option<Lines> {
         || registry.installed.iter().filter(|i| places.contains(&i.place) && i.id.contains('@'));
     let adds = |m: &manifest::bundle::Manifest| m.commands.iter().any(|c| c.name == *name);
     let named = |i: &Installed| {
-        base_id(&i.id) == name || installed_manifest(i.place, &i.id).is_ok_and(|m| adds(&m))
+        base_id(&i.id) == name
+            || installed_manifest(registry, i.place, &i.id).is_ok_and(|m| adds(&m))
     };
     let first = places
         .iter()
@@ -1954,7 +2004,9 @@ fn lines_of(registry: &Registry, asker: u32, name: &str) -> Option<Lines> {
     let mut lines: Vec<String> = Vec::new();
     let mut files: Vec<String> = Vec::new();
     for installed in in_reach().filter(|i| base_id(&i.id) == id) {
-        let Ok(manifest) = installed_manifest(installed.place, &installed.id) else { continue };
+        let Ok(manifest) = installed_manifest(registry, installed.place, &installed.id) else {
+            continue;
+        };
         if by_command && !adds(&manifest) {
             continue;
         }
@@ -2040,7 +2092,7 @@ fn find(
             })
         };
         let adds = |i: &Installed, name: &str| {
-            installed_manifest(i.place, &i.id)
+            installed_manifest(&registry, i.place, &i.id)
                 .is_ok_and(|m| m.commands.iter().any(|c| c.name == *name))
         };
         let exact = match find {
@@ -2090,18 +2142,51 @@ fn find(
             }
         });
     };
-    if let Some(why) = stopped_refusal(&shared.lock(), &installed) {
-        return Err(why);
-    }
+    let (folder, name) = {
+        let registry = shared.lock();
+        if let Some(why) = stopped_refusal(&registry, &installed) {
+            return Err(why);
+        }
+        let (_, folder) = bundle_folder(&registry, installed.place, &installed.id)?;
+        (folder, new_name(shared, &registry, &installed.id))
+    };
     let answer = Answer::Found(Found {
         place: installed.place,
         id: installed.id.clone(),
         key: installed.key,
         list: installed.list.clone(),
+        folder,
+        name,
     });
     connection.send(&answer).map_err(|e| format!("{e}"))?;
     send_grants(shared, connection, asker, &installed.id, &installed.key)?;
     Ok(format!("{} {}", installed.id, installed.version))
+}
+
+/// Answers the folder names of the apps `ids` that are installed for
+/// `asker` or for everyone, or were, and have names (ADR 0930): what a run
+/// given other apps' data, or reach(1), finds their folders by. It says
+/// nothing of another person's apps.
+fn folders(
+    shared: &Shared,
+    connection: &mut Connection,
+    asker: u32,
+    ids: &[String],
+) -> Result<String, String> {
+    let registry = shared.lock();
+    let places = [Place::User(asker), Place::Everyone];
+    let mut named = 0;
+    for id in ids {
+        let known = places.iter().any(|place| registry.bound(*place, id).is_some());
+        if known && registry.name_of(base_id(id)).is_some() {
+            let name = new_name(shared, &registry, id);
+            connection
+                .send(&Answer::Folder { id: id.clone(), name })
+                .map_err(|e| format!("{e}"))?;
+            named += 1;
+        }
+    }
+    Ok(format!("{named} folders"))
 }
 
 /// Sends what `asker` said of app `id`'s permissions, signed by `key`.
@@ -2119,11 +2204,31 @@ fn send_grants(
     Ok(())
 }
 
-/// The manifest of the bundle `id` installed in `place`.
-fn installed_manifest(place: Place, id: &str) -> Result<manifest::bundle::Manifest, String> {
+/// The name the new folders of the full ID `id` take, its data's and its
+/// add-ons': its folder name where names are in force, else the ID (ADR
+/// 0930).
+fn new_name(shared: &Shared, registry: &Registry, id: &str) -> String {
+    if shared.in_force { registry.folder_of(id) } else { id.into() }
+}
+
+/// The folder of the bundle `id` installed in `place`: the path of the
+/// place's folder, and the bundle's name in it, which is its ID where a
+/// folder has it, else its folder name (ADR 0930).
+fn bundle_folder(registry: &Registry, place: Place, id: &str) -> Result<(String, String), String> {
     let (path, _) = place_folder(place)?;
-    let bytes =
-        fs::read(format!("{path}/{id}/{MANIFEST}")).map_err(|e| format!("{path}/{id}: {e}"))?;
+    let entry = names::entry_at(&path, id, &registry.folder_of(id));
+    Ok((path, entry))
+}
+
+/// The manifest of the bundle `id` installed in `place`.
+fn installed_manifest(
+    registry: &Registry,
+    place: Place,
+    id: &str,
+) -> Result<manifest::bundle::Manifest, String> {
+    let (path, entry) = bundle_folder(registry, place, id)?;
+    let bytes = fs::read(format!("{path}/{entry}/{MANIFEST}"))
+        .map_err(|e| format!("{path}/{entry}: {e}"))?;
     signed::parse_manifest(&bytes)
 }
 
@@ -2141,12 +2246,15 @@ fn list(shared: &Shared, connection: &mut Connection, asker: u32) -> Result<Stri
     let events = history::read(&self::state(history::HISTORY));
     let (wanted, window, at) = (read_wanted(), window_now(), now());
     for i in &installed {
-        let name = installed_manifest(i.place, &i.id).map_or_else(|_| "?".into(), |m| m.name.0);
-        let (bound, held, withdrawn) = {
+        let (name, folder, bound, held, withdrawn) = {
             let registry = shared.lock();
+            let name = installed_manifest(&registry, i.place, &i.id)
+                .map_or_else(|_| "?".into(), |m| m.name.0);
+            let folder = bundle_folder(&registry, i.place, &i.id)
+                .map_or_else(|_| registry.folder_of(&i.id), |(_, entry)| entry);
             let bound = registry.catalog_bound(i.place, &i.id).map(|b| b.catalog.clone());
             let withdrawn = withdrawn_by(&registry, i.place, &i.id, &i.version);
-            (bound, registry.held(i.place, &i.id).map(|h| h.since), withdrawn)
+            (name, folder, bound, registry.held(i.place, &i.id).map(|h| h.since), withdrawn)
         };
         let (held_by, held_reason) =
             if held.is_some() { hold_facts(&events, i.place, &i.id) } else { (None, None) };
@@ -2169,6 +2277,7 @@ fn list(shared: &Shared, connection: &mut Connection, asker: u32) -> Result<Stri
         let listed = Listed {
             place: i.place,
             id: i.id.clone(),
+            folder,
             version: i.version.clone(),
             key: i.key,
             when: i.when,
@@ -2250,9 +2359,12 @@ fn info(
         };
         (found, trust)
     };
-    let (path, _) = place_folder(installed.place)?;
-    let folder = format!("{path}/{id}");
-    let manifest = installed_manifest(installed.place, id)?;
+    let (folder, manifest, name) = {
+        let registry = shared.lock();
+        let (path, entry) = bundle_folder(&registry, installed.place, id)?;
+        let manifest = installed_manifest(&registry, installed.place, id)?;
+        (format!("{path}/{entry}"), manifest, new_name(shared, &registry, id))
+    };
     let list =
         fs::read_to_string(format!("{folder}/{}", sums::LIST)).map_err(|e| format!("{e}"))?;
     let listed = sums::read(&list)?;
@@ -2274,9 +2386,14 @@ fn info(
         all_flaws: true,
     };
     let data = match installed.place {
-        Place::Everyone => format!("each person's {APP_DATA}/{id}"),
-        Place::User(_) => account(asker)
-            .map_or_else(|_| format!("{APP_DATA}/{id}"), |u| format!("{}/{APP_DATA}/{id}", u.home)),
+        Place::Everyone => format!("each person's {APP_DATA}/{name}"),
+        Place::User(_) => account(asker).map_or_else(
+            |_| format!("{APP_DATA}/{name}"),
+            |u| {
+                let app_data = format!("{}/{APP_DATA}", u.home.trim_end_matches('/'));
+                format!("{app_data}/{}", names::entry_at(&app_data, id, &name))
+            },
+        ),
     };
     let (kept, held, withdrawn) = {
         let registry = shared.lock();
@@ -2356,27 +2473,31 @@ fn used_by(shared: &Shared, manifest: &Manifest, place: Place) -> Vec<sheet::Dep
     if manifest.provides.is_empty() {
         return Vec::new();
     }
-    let ids: Vec<String> = shared
-        .lock()
+    let registry = shared.lock();
+    let others: Vec<Manifest> = registry
         .installed
         .iter()
         .filter(|installed| installed.place == place)
-        .map(|installed| installed.id.clone())
+        .filter_map(|installed| installed_manifest(&registry, place, &installed.id).ok())
         .collect();
-    let others: Vec<Manifest> =
-        ids.iter().filter_map(|id| installed_manifest(place, id).ok()).collect();
     sheet::dependents(manifest, &others)
 }
 
 /// Removes the folder of the bundle `id` from `places`, the folder at
-/// `path`, and the version it replaced, which is kept beside it.
-fn remove_folders(places: &Dir, path: &str, id: &str) -> Result<(), String> {
-    if places.stat_at(id).map_err(|e| format!("{path}/{id}: {e}"))?.is_some() {
+/// `path`, which is by its ID or its folder name `folder` (ADR 0930), with
+/// the version it replaced, which is kept beside it, and the link its ID
+/// names where its folder moved to its name.
+fn remove_folders(places: &Dir, path: &str, (id, folder): (&str, &str)) -> Result<(), String> {
+    let at = names::entry(places, id, folder).map_err(|e| format!("{path}/{id}: {e}"))?;
+    if places.stat_at(&at).map_err(|e| format!("{path}/{at}: {e}"))?.is_some() {
         let old = working_name("removing")?;
-        places.rename(id, &old).map_err(|e| format!("{path}/{id}: {e}"))?;
+        places.rename(&at, &old).map_err(|e| format!("{path}/{at}: {e}"))?;
         places.remove_tree(&old, 0).map_err(|e| format!("{path}/{old}: {e}"))?;
     }
-    let kept = previous_name(id);
+    if places.read_link(id).is_ok_and(|link| link.is_some()) {
+        places.unlink(id).map_err(|e| format!("{path}/{id}: {e}"))?;
+    }
+    let kept = previous_name(&at);
     if let Ok(Some(st)) = places.stat_at(&kept)
         && st.st_uid == 0
     {
@@ -2415,7 +2536,8 @@ fn remove(
     // Its services stop before their program goes (ADR 0385).
     let services =
         if place == Place::Everyone { remove_services(id, purge)? } else { String::new() };
-    remove_folders(&places, &path, id)?;
+    let named = registry.folder_of(id);
+    remove_folders(&places, &path, (id, &named))?;
     registry.forget(place, id);
     save(&registry)?;
     let _ = link_commands(&registry, place);
@@ -2427,14 +2549,16 @@ fn remove(
         let folder = format!("{}/{APP_DATA}", user.home.trim_end_matches('/'));
         let dir = Dir::open(&folder).map_err(|e| format!("{folder}: {e}"))?;
         if dir.stat().is_ok_and(|st| st.st_uid == uid) {
-            dir.remove_tree(id, 0).map_err(|e| format!("{folder}/{id}: {e}"))?;
+            let at = names::entry(&dir, id, &named).map_err(|e| format!("{folder}: {e}"))?;
+            dir.remove_tree(&at, 0).map_err(|e| format!("{folder}/{at}: {e}"))?;
             // And the copies of its data each version left.
             if let Ok(copies) = dir.dir_at(crate::bundles::snapshots::SNAPSHOTS)
                 && copies.stat().is_ok_and(|st| st.st_uid == uid)
+                && let Ok(at) = names::entry(&copies, id, &named)
             {
-                let _ = copies.remove_tree(id, 0);
+                let _ = copies.remove_tree(&at, 0);
             }
-            data = format!(", and its data in {folder}/{id}");
+            data = format!(", and its data in {folder}/{at}");
             purged = true;
         }
         // What they said of it goes with its data.
@@ -2463,7 +2587,7 @@ fn remove(
     // 0388).
     let mut add_ons = String::new();
     if purge && id.contains('@') {
-        match remove_add_ons(place, id) {
+        match remove_add_ons(place, (id, &named)) {
             Ok(Some(folder)) => add_ons = format!(", and its add-ons in {folder}"),
             Ok(None) => {}
             Err(why) => add_ons = format!("; its add-ons stay: {why}"),
@@ -2508,13 +2632,14 @@ fn numbered(base: &str, number: u32) -> String {
 }
 
 /// Moves the data and the version copies of `id` in `app_data`, which is
-/// `owner`'s, to a new folder `base`, or `base-2`, … in its `.set-aside`:
-/// the data as `data`, the copies as `snapshots`. The folder's name, or
-/// none if the person has nothing of `id`.
+/// `owner`'s, each by its ID or its folder name `folder` (ADR 0930), to a
+/// new folder `base`, or `base-2`, … in its `.set-aside`: the data as
+/// `data`, the copies as `snapshots`. The folder's name, or none if the
+/// person has nothing of `id`.
 fn set_aside_app_data(
     app_data: &Dir,
     owner: u32,
-    id: &str,
+    (id, folder): (&str, &str),
     base: &str,
 ) -> io::Result<Option<String>> {
     // Copies in a folder that is not the person's are not theirs to keep.
@@ -2522,17 +2647,22 @@ fn set_aside_app_data(
         .dir_at(crate::bundles::snapshots::SNAPSHOTS)
         .ok()
         .filter(|copies| copies.stat().is_ok_and(|st| st.st_uid == owner));
-    let has_data = app_data.stat_at(id)?.is_some();
-    let has_copies = match &copies {
-        Some(copies) => copies.stat_at(id)?.is_some(),
-        None => false,
+    let data_at = names::entry(app_data, id, folder)?;
+    let has_data = app_data.stat_at(&data_at)?.is_some();
+    let copies_at = match &copies {
+        Some(copies) => Some(names::entry(copies, id, folder)?),
+        None => None,
+    };
+    let has_copies = match (&copies, &copies_at) {
+        (Some(copies), Some(at)) => copies.stat_at(at)?.is_some(),
+        _ => false,
     };
     if !has_data && !has_copies {
         return Ok(None);
     }
     let aside = private_folder(app_data, SET_ASIDE)?;
     let mut number = 1;
-    let (name, folder) = loop {
+    let (name, aside_folder) = loop {
         let name = numbered(base, number);
         match make_private(&aside, &name) {
             Ok(folder) => break (name, folder),
@@ -2543,24 +2673,25 @@ fn set_aside_app_data(
         }
     };
     if has_data {
-        app_data.move_to(id, &folder, "data")?;
+        app_data.move_to(&data_at, &aside_folder, "data")?;
     }
-    if let Some(copies) = copies.filter(|_| has_copies) {
-        copies.move_to(id, &folder, "snapshots")?;
+    if let (Some(copies), Some(at)) = (copies.filter(|_| has_copies), copies_at) {
+        copies.move_to(&at, &aside_folder, "snapshots")?;
     }
     Ok(Some(name))
 }
 
-/// Sets `id`'s data aside in the home of `user`: the folder it went to,
-/// as a path, if it had any there.
+/// Sets `id`'s data aside in the home of `user`, by its ID or its folder
+/// name, as [`set_aside_app_data`] does: the folder it went to, as a path,
+/// if it had any there.
 fn set_aside_in_home(
     user: &accounts::User,
-    id: &str,
+    named: (&str, &str),
     base: &str,
 ) -> Result<Option<String>, String> {
     let Some((app_data, folder)) = open_app_data(user)? else { return Ok(None) };
-    let name = set_aside_app_data(&app_data, user.uid, id, base)
-        .map_err(|e| format!("{folder}/{id}: {e}"))?;
+    let name = set_aside_app_data(&app_data, user.uid, named, base)
+        .map_err(|e| format!("{folder}/{}: {e}", named.1))?;
     Ok(name.map(|name| format!("{folder}/{SET_ASIDE}/{name}")))
 }
 
@@ -2602,9 +2733,10 @@ fn set_aside_service_data(data: &Dir, id: &str, base: &str) -> io::Result<Option
 }
 
 /// Sets aside what the old publisher's app `id` left in `place`, when a
-/// catalog takes its ID (ADR 0592): for a person, their `app-data/ID` and
-/// its copies, moved to `app-data/.set-aside/ID-DAY/` as `data` and
-/// `snapshots`; for everyone, the same in each home, and the services'
+/// catalog takes its ID (ADR 0592): for a person, their `app-data/FOLDER`
+/// and its copies, each by its ID or its folder name `folder` (ADR 0930),
+/// moved to `app-data/.set-aside/FOLDER-DAY/` as `data` and `snapshots`;
+/// for everyone, the same in each home, and the services'
 /// `/shared/services/ID`, moved to `/shared/services/.set-aside/ID-DAY`.
 /// `DAY` is the date of `when`, and a name already there gets `-2`, `-3`.
 /// Everything is renamed beneath descriptors of its folders, never through
@@ -2614,17 +2746,19 @@ fn set_aside_service_data(data: &Dir, id: &str, base: &str) -> io::Result<Option
 ///
 /// A folder it cannot open or a rename that fails stops it; what it moved
 /// before stays where it went.
-fn set_aside(place: Place, id: &str, when: u64) -> Result<Vec<String>, String> {
+fn set_aside(place: Place, (id, folder): (&str, &str), when: u64) -> Result<Vec<String>, String> {
     let day = util::time_text(i64::try_from(when).unwrap_or(i64::MAX), "%Y-%m-%d", true);
-    let base = format!("{id}-{day}");
+    let base = format!("{folder}-{day}");
     let mut moved = Vec::new();
     match place {
-        Place::User(uid) => moved.extend(set_aside_in_home(&account(uid)?, id, &base)?),
+        Place::User(uid) => {
+            moved.extend(set_aside_in_home(&account(uid)?, (id, folder), &base)?);
+        }
         Place::Everyone => {
             let text = fs::read_to_string(accounts::PASSWD)
                 .map_err(|e| format!("{}: {e}", accounts::PASSWD))?;
             for user in accounts::users(&text).entries() {
-                moved.extend(set_aside_in_home(user, id, &base)?);
+                moved.extend(set_aside_in_home(user, (id, folder), &base)?);
             }
             let data = match Dir::open(services::DATA) {
                 Ok(dir) => Some(dir),
@@ -2632,7 +2766,7 @@ fn set_aside(place: Place, id: &str, when: u64) -> Result<Vec<String>, String> {
                 Err(e) => return Err(format!("{}: {e}", services::DATA)),
             };
             if let Some(data) = data
-                && let Some(name) = set_aside_service_data(&data, id, &base)
+                && let Some(name) = set_aside_service_data(&data, id, &format!("{id}-{day}"))
                     .map_err(|e| format!("{}/{id}: {e}", services::DATA))?
             {
                 moved.push(format!("{}/{SET_ASIDE}/{name}", services::DATA));
@@ -2677,7 +2811,8 @@ fn take_over(
     let when = now();
     let mut aside = Vec::new();
     for old in &ids {
-        aside.extend(set_aside(place, old, when)?);
+        let folder = shared.lock().folder_of(old);
+        aside.extend(set_aside(place, (old, &folder), when)?);
     }
     Ok(aside)
 }
@@ -2708,16 +2843,20 @@ fn carry_over(
     place: Place,
     (old, new): (&str, &str),
 ) -> String {
-    let kept: Vec<Place> =
-        shared.lock().installed.iter().filter(|i| i.id == old).map(|i| i.place).collect();
+    let (kept, old_folder, new_folder) = {
+        let registry = shared.lock();
+        let kept: Vec<Place> =
+            registry.installed.iter().filter(|i| i.id == old).map(|i| i.place).collect();
+        (kept, registry.folder_of(old), new_name(shared, &registry, new))
+    };
     let mut said = String::new();
-    if let Err(why) = remove_folders(places, path, old) {
+    if let Err(why) = remove_folders(places, path, (old, &old_folder)) {
         let _ = write!(said, "; its old folder is not removed: {why}");
     }
     if let Err(why) = move_grants(shared, place, &kept, (old, new)) {
         let _ = write!(said, "; its grants are not moved to {new}: {why}");
     }
-    match move_data(place, &kept, (old, new)) {
+    match move_data(place, &kept, ((old, &old_folder), (new, &new_folder))) {
         Ok(stays) if stays.is_empty() => {}
         Ok(stays) => {
             let _ = write!(
@@ -2755,14 +2894,14 @@ fn move_grants(
 }
 
 /// Moves the data and the version copies of the app `old` to those of its
-/// line `new`, which an app's data is named by: the person's own for a
-/// person's place, everyone's for everyone's, but not those of the people
-/// `kept` says still have `old`. The paths of the data that stays where it
-/// is, because `new` has data there already.
+/// line `new`, each a full ID and its folder name (ADR 0930): the
+/// person's own for a person's place, everyone's for everyone's, but not
+/// those of the people `kept` says still have `old`. The paths of the
+/// data that stays where it is, because `new` has data there already.
 fn move_data(
     place: Place,
     kept: &[Place],
-    (old, new): (&str, &str),
+    (old, new): ((&str, &str), (&str, &str)),
 ) -> Result<Vec<String>, String> {
     let people = match place {
         Place::User(uid) => vec![account(uid)?],
@@ -2776,34 +2915,41 @@ fn move_data(
     for user in people.iter().filter(|user| !still_has(kept, user.uid)) {
         let Some((app_data, folder)) = open_app_data(user)? else { continue };
         let left = rename_app_data(&app_data, user.uid, (old, new))
-            .map_err(|e| format!("{folder}/{old}: {e}"))?;
-        if left {
-            stays.push(format!("{folder}/{old}"));
+            .map_err(|e| format!("{folder}/{}: {e}", old.1))?;
+        if let Some(left) = left {
+            stays.push(format!("{folder}/{left}"));
         }
     }
     Ok(stays)
 }
 
 /// Renames the data and the version copies of the app `old` in `app_data`,
-/// a folder of `owner`'s, to the names of `new`, the full ID of its line.
-/// A name `new` has in a folder already is not written over: what `old`
-/// has there stays, and the answer is true.
-fn rename_app_data(app_data: &Dir, owner: u32, (old, new): (&str, &str)) -> io::Result<bool> {
+/// a folder of `owner`'s, to those of `new`, the full ID of its line: each
+/// is found by its full ID, else its folder name, and `new`'s take the
+/// folder name given (ADR 0930). What `new` has in a folder already is
+/// not written over: what `old` has there stays, and the answer is the
+/// name of the data that stays, if it does.
+fn rename_app_data(
+    app_data: &Dir,
+    owner: u32,
+    ((old, old_folder), (new, new_folder)): ((&str, &str), (&str, &str)),
+) -> io::Result<Option<String>> {
     // Copies in a folder that is not the person's are not theirs to move.
     let copies = app_data
         .dir_at(crate::bundles::snapshots::SNAPSHOTS)
         .ok()
         .filter(|copies| copies.stat().is_ok_and(|st| st.st_uid == owner));
-    let mut stays = false;
+    let mut stays = None;
     for folder in std::iter::once(app_data).chain(copies.as_ref()) {
-        if folder.stat_at(old)?.is_none() {
+        let from = names::entry(folder, old, old_folder)?;
+        if folder.stat_at(&from)?.is_none() {
             continue;
         }
-        if folder.stat_at(new)?.is_some() {
-            stays = true;
+        if folder.stat_at(&names::entry(folder, new, new_folder)?)?.is_some() {
+            stays.get_or_insert(from);
             continue;
         }
-        folder.rename(old, new)?;
+        folder.rename(&from, new_folder)?;
     }
     Ok(stays)
 }
@@ -2902,7 +3048,7 @@ fn ask(
     if installed.list != list {
         return Err(format!("{id} changed as it started: run it again"));
     }
-    let manifest = installed_manifest(installed.place, id)?;
+    let manifest = installed_manifest(&shared.lock(), installed.place, id)?;
     let found = permissions::find(permission).ok_or("no such permission")?;
     let request = asked_of(&manifest, permission)
         .ok_or_else(|| format!("{id} does not ask for {permission}"))?;
@@ -2960,7 +3106,7 @@ fn grant(
     words: Vec<String>,
 ) -> Result<String, String> {
     let installed = installed_for(shared, asker, id)?;
-    let manifest = installed_manifest(installed.place, id)?;
+    let manifest = installed_manifest(&shared.lock(), installed.place, id)?;
     let found = permissions::find(permission).ok_or("no such permission")?;
     grants::givable(found).map_err(|why| format!("{permission}, {why}"))?;
     let request = asked_of(&manifest, permission)
@@ -3008,7 +3154,7 @@ fn grant(
 /// no prompt.
 fn revoke(shared: &Shared, asker: u32, id: &str, permission: &str) -> Result<String, String> {
     let installed = installed_for(shared, asker, id)?;
-    let manifest = installed_manifest(installed.place, id)?;
+    let manifest = installed_manifest(&shared.lock(), installed.place, id)?;
     let found = permissions::find(permission).ok_or("no such permission")?;
     let request = asked_of(&manifest, permission)
         .ok_or_else(|| format!("{id} does not ask for {permission}"))?;
@@ -3820,14 +3966,16 @@ fn stop_withdrawn(
         return Ok(false);
     }
     let (places, path) = open_place(place)?;
-    let folder = places.dir_at(id).map_err(|e| format!("{path}/{id}: {e}"))?;
-    let st = folder.stat().map_err(|e| format!("{path}/{id}: {e}"))?;
+    let at = names::entry(&places, id, &registry.folder_of(id))
+        .map_err(|e| format!("{path}/{id}: {e}"))?;
+    let folder = places.dir_at(&at).map_err(|e| format!("{path}/{at}: {e}"))?;
+    let st = folder.stat().map_err(|e| format!("{path}/{at}: {e}"))?;
     if st.st_uid != 0 {
-        return Err(format!("{path}/{id} is not bundled's"));
+        return Err(format!("{path}/{at} is not bundled's"));
     }
     let mut changed = false;
     if st.st_mode & 0o7777 != 0o500 {
-        set_root(&folder, 0o500).map_err(|e| format!("{path}/{id}: {e}"))?;
+        set_root(&folder, 0o500).map_err(|e| format!("{path}/{at}: {e}"))?;
         changed = true;
     }
     let mut said = String::new();
@@ -3940,8 +4088,8 @@ fn tell_of_withdrawals(shared: &Shared) {
 /// Whether the bundle `id` installed in `place` with no line may move to a
 /// line: one that runs services stays as it is, since a bundle with a line
 /// runs none yet (ADR 0917), and so does one whose manifest cannot be read.
-fn may_move(place: Place, id: &str) -> bool {
-    installed_manifest(place, id).is_ok_and(|manifest| manifest.services.is_empty())
+fn may_move(registry: &Registry, place: Place, id: &str) -> bool {
+    installed_manifest(registry, place, id).is_ok_and(|manifest| manifest.services.is_empty())
 }
 
 /// The bundles of `place`, or those of `ids`, whose catalogs list a newer
@@ -4005,7 +4153,7 @@ fn find_updates(
         let Some((_, read)) = open.iter_mut().find(|(c, _)| c.name == catalog) else { continue };
         let (entry, moves_to) = match read.index.offer(&installed.id, &installed.version) {
             Some(Offer::Newer(entry)) => (entry, None),
-            Some(Offer::Line(entry)) if may_move(place, &installed.id) => {
+            Some(Offer::Line(entry)) if may_move(&shared.lock(), place, &installed.id) => {
                 let line = entry.id.clone();
                 (entry, Some(line))
             }
@@ -4064,7 +4212,7 @@ enum Feeding {
 /// ID (ADR 0593). The caller holds the catalogs.
 fn read_feed(shared: &Shared, installed: &Installed) -> Result<Option<catalogs::Open>, String> {
     let (place, id) = (installed.place, &installed.id);
-    let manifest = installed_manifest(place, id)?;
+    let manifest = installed_manifest(&shared.lock(), place, id)?;
     let Some(update) = &manifest.update else { return Ok(None) };
     let state = Path::new(feeds::STATE);
     let open = feeds::open(state, place, id, &update.feed.0, &update.key.0)
@@ -4350,8 +4498,8 @@ fn update_place(shared: &Shared, place: Place, ids: &[String]) {
 /// The data folders of each app installed for everyone that runs
 /// services, and the IDs of all the apps installed for everyone.
 fn data_requests(shared: &Shared) -> (Vec<sizes::Request>, Vec<String>) {
-    let ids: Vec<String> = shared
-        .lock()
+    let registry = shared.lock();
+    let ids: Vec<String> = registry
         .installed
         .iter()
         .filter(|i| i.place == Place::Everyone)
@@ -4360,7 +4508,7 @@ fn data_requests(shared: &Shared) -> (Vec<sizes::Request>, Vec<String>) {
     let requests = ids
         .iter()
         .filter_map(|id| {
-            let manifest = installed_manifest(Place::Everyone, id).ok()?;
+            let manifest = installed_manifest(&registry, Place::Everyone, id).ok()?;
             let folders: Vec<String> = services::accounts(&manifest)
                 .iter()
                 .map(|account| services::data_folder(&manifest.id.0, account))
@@ -4868,10 +5016,11 @@ fn forget(shared: &Shared, asker: u32, id: &str, everyone: bool) -> Result<Strin
     else {
         return Ok(format!("{id} is bound to no key for {}", whose_word(place)));
     };
+    let folder = registry.folder_of(id);
     drop(registry);
     let when = now();
     // Set aside before the binding goes, so that a failure leaves both.
-    let aside = set_aside(place, id, when)?;
+    let aside = set_aside(place, (id, &folder), when)?;
     let mut registry = shared.lock();
     registry.unbind(place, id);
     save(&registry)?;
@@ -4951,7 +5100,9 @@ fn go_back(shared: &Shared, place: Place, id: &str, back: &Back<'_>) -> Result<S
         ));
     }
     let (places, path) = open_place(place)?;
-    let kept = previous_name(id);
+    let at = names::entry(&places, id, &registry.folder_of(id))
+        .map_err(|e| format!("{path}/{id}: {e}"))?;
+    let kept = previous_name(&at);
     let folder = format!("{path}/{kept}");
     // The kept folder: bundled's, sealed, and the very one recorded.
     match places.stat_at(&kept).map_err(|e| format!("{folder}: {e}"))? {
@@ -4975,11 +5126,11 @@ fn go_back(shared: &Shared, place: Place, id: &str, back: &Back<'_>) -> Result<S
         }
     }
     // The version it goes back from, whose services it replaces.
-    let from = installed_manifest(place, id).ok();
+    let from = installed_manifest(&registry, place, id).ok();
     let swapping = working_name("swapping")?;
-    places.rename(id, &swapping).map_err(|e| format!("{path}/{id}: {e}"))?;
-    if let Err(e) = places.rename(&kept, id) {
-        let _ = places.rename(&swapping, id);
+    places.rename(&at, &swapping).map_err(|e| format!("{path}/{at}: {e}"))?;
+    if let Err(e) = places.rename(&kept, &at) {
+        let _ = places.rename(&swapping, &at);
         return Err(format!("{folder}: {e}"));
     }
     places.rename(&swapping, &kept).map_err(|e| format!("{path}/{swapping}: {e}"))?;
@@ -5016,8 +5167,9 @@ fn go_back(shared: &Shared, place: Place, id: &str, back: &Back<'_>) -> Result<S
     let held =
         if held { format!("; it is held there until `bundle unhold {id}`") } else { String::new() };
     let (data, ran) = if place == Place::Everyone && !checked.manifest.services.is_empty() {
-        let wanted = socket_uses(shared, &checked.manifest, &checked.key);
-        ("", run_services(&checked.manifest, from.as_ref(), &services::reaches(&wanted)).said)
+        let wanted = socket_uses(&shared.lock(), &checked.manifest, &checked.key);
+        let reach = services::reaches(&wanted);
+        ("", run_services((&checked.manifest, &at), from.as_ref(), &reach).said)
     } else {
         ("; its data comes back at its next run", String::new())
     };
@@ -5302,6 +5454,7 @@ fn serve(shared: &Shared, stream: UnixStream) {
         Ok(Request::Run { find: what }) => find(shared, &mut connection, asker, &what),
         Ok(Request::AddOns) => link_commands(&shared.lock(), add_on_place(asker))
             .map(|()| format!("linked the commands of {}'s add-ons", whom(add_on_place(asker)))),
+        Ok(Request::Folders { ids }) => folders(shared, &mut connection, asker, &ids),
         Ok(Request::Ask { id, permission, list }) => {
             ask(shared, &connection, asker, &id, &permission, &list)
         }
@@ -5335,14 +5488,129 @@ fn serve(shared: &Shared, stream: UnixStream) {
     let _ = connection.send(&answer);
 }
 
+/// Moves the folders named by full IDs to their names (ADR 0930), as
+/// bundled starts where names are in force, before it answers anything:
+/// in each place, the bundles installed there, each with a link by its ID
+/// and the version kept beside it, and the add-ons of the lines, with
+/// links; then each person's apps' data and its copies, without, as an
+/// app's view holds its data at its own path and sees nothing else of
+/// `app-data`. Each move is in the audit log. A folder whose name
+/// something else has stays where it is, which the log says, and the next
+/// start tries again.
+fn move_to_names(registry: &Registry) {
+    let mut places: Vec<Place> = registry.installed.iter().map(|i| i.place).collect();
+    places.push(Place::Everyone);
+    places.sort();
+    places.dedup();
+    for place in places {
+        if let Err(why) = move_place_to_names(registry, place) {
+            eprintln!("bundled: the folders of {} stay as they are: {why}", whom(place));
+        }
+    }
+    let text = match fs::read_to_string(accounts::PASSWD) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("bundled: people's apps' data stays as it is: {}: {e}", accounts::PASSWD);
+            return;
+        }
+    };
+    for user in accounts::users(&text).entries() {
+        if let Err(why) = move_home_to_names(registry, user) {
+            eprintln!("bundled: the apps' data of {} stays as it is: {why}", user.name);
+        }
+    }
+}
+
+/// Says what a move in the folder at `path` did ([`move_to_names`]).
+fn tell_moved(path: &str, moved: &[names::Moved]) {
+    for one in moved {
+        match one {
+            names::Moved::To { from, to } => audit!("moved {path}/{from} to {path}/{to}"),
+            names::Moved::Left { from, to } => {
+                eprintln!("bundled: left {path}/{from} as it is: {path}/{to} is there");
+            }
+        }
+    }
+}
+
+/// Moves the bundles of `place` and the add-ons of their lines to their
+/// names ([`move_to_names`]). A bundle with services is moved as an update
+/// moves it: its services stop first, and are written again with its new
+/// folder, and started.
+fn move_place_to_names(registry: &Registry, place: Place) -> Result<(), String> {
+    let (places, path) = open_place(place)?;
+    for installed in registry.installed.iter().filter(|i| i.place == place) {
+        let (id, folder) = (installed.id.clone(), registry.folder_of(&installed.id));
+        let moves = names::entry(&places, &id, &folder).is_ok_and(|at| at == id && at != folder)
+            && places.stat_at(&folder).is_ok_and(|st| st.is_none());
+        let services = installed_manifest(registry, place, &id)
+            .ok()
+            .filter(|m| place == Place::Everyone && moves && !m.services.is_empty());
+        if let Some(manifest) = &services {
+            let running: Vec<String> = manifest
+                .services
+                .iter()
+                .map(|s| s.name.0.clone())
+                .filter(|name| read_record(name).is_some_and(|r| r.id == id))
+                .collect();
+            let time = stop_time(manifest.services.iter().map(|s| s.stop.as_ref()?.timeout));
+            if let Some(why) = stop_services(&running, time) {
+                eprintln!("bundled: left {path}/{id} as it is: {why}");
+                continue;
+            }
+        }
+        let moved = names::move_place(&places, &[(id.clone(), folder.clone())])
+            .map_err(|e| format!("{path}/{id}: {e}"));
+        if let Some(manifest) = &services {
+            // Started again whatever came of the move, from where it is.
+            let at = names::entry(&places, &id, &folder).unwrap_or(id);
+            let reach = services::reaches(&socket_uses(registry, manifest, &installed.key));
+            let ran = run_services((manifest, &at), None, &reach);
+            eprintln!("bundled: the services of {path}/{at}{}", ran.said);
+        }
+        tell_moved(&path, &moved?);
+    }
+    let owner = place_folder(place)?.1;
+    let Ok(add_ons) = places.dir_at(ADD_ONS) else { return Ok(()) };
+    if add_ons.stat().map_err(|e| format!("{path}/{ADD_ONS}: {e}"))?.st_uid != owner {
+        return Err(format!("{path}/{ADD_ONS} is not its owner's"));
+    }
+    let folder_of = |id: &str| registry.name_of(base_id(id)).map(|name| names::folder(name, id));
+    let moved = names::move_entries(&add_ons, folder_of, true)
+        .map_err(|e| format!("{path}/{ADD_ONS}: {e}"))?;
+    tell_moved(&format!("{path}/{ADD_ONS}"), &moved);
+    Ok(())
+}
+
+/// Moves the apps' data of `user`, and its copies, to their names
+/// ([`move_to_names`]): in their own `app-data`, never through a link.
+fn move_home_to_names(registry: &Registry, user: &accounts::User) -> Result<(), String> {
+    let Some((app_data, path)) = open_app_data(user)? else { return Ok(()) };
+    let folder_of = |id: &str| registry.name_of(base_id(id)).map(|name| names::folder(name, id));
+    let moved =
+        names::move_entries(&app_data, folder_of, false).map_err(|e| format!("{path}: {e}"))?;
+    tell_moved(&path, &moved);
+    let copies = app_data
+        .dir_at(snapshots::SNAPSHOTS)
+        .ok()
+        .filter(|copies| copies.stat().is_ok_and(|st| st.st_uid == user.uid));
+    if let Some(copies) = copies {
+        let path = format!("{path}/{}", snapshots::SNAPSHOTS);
+        let moved =
+            names::move_entries(&copies, folder_of, false).map_err(|e| format!("{path}: {e}"))?;
+        tell_moved(&path, &moved);
+    }
+    Ok(())
+}
+
 /// Forgets the bundles whose folders went while bundled was not running.
 fn notice(registry: &mut Registry) -> bool {
     let gone: Vec<(Place, String)> = registry
         .installed
         .iter()
         .filter(|i| {
-            place_folder(i.place).is_ok_and(|(path, _)| {
-                fs::symlink_metadata(format!("{path}/{}", i.id))
+            bundle_folder(registry, i.place, &i.id).is_ok_and(|(path, at)| {
+                fs::symlink_metadata(format!("{path}/{at}"))
                     .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
             })
         })
@@ -5359,8 +5627,8 @@ fn notice(registry: &mut Registry) -> bool {
         .previous
         .iter()
         .filter(|p| {
-            place_folder(p.place).is_ok_and(|(path, _)| {
-                fs::symlink_metadata(format!("{path}/{}", previous_name(&p.id)))
+            bundle_folder(registry, p.place, &p.id).is_ok_and(|(path, at)| {
+                fs::symlink_metadata(format!("{path}/{}", previous_name(&at)))
                     .map_or(true, |m| std::os::unix::fs::MetadataExt::uid(&m) != 0)
             })
         })
@@ -5394,13 +5662,23 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         .mode(0o700)
         .create(registry::STATE)
         .map_err(|e| util::failed(&registry::STATE, e))?;
-    let mut texts: [String; 9] = Default::default();
+    let mut texts: [String; 10] = Default::default();
     for (text, name) in texts.iter_mut().zip(registry::FILES) {
         *text = read_state(name).map_err(|e| util::failed(&state(name), e))?;
     }
     let mut registry = Registry::read(&texts).map_err(util::fail)?;
-    if notice(&mut registry) {
+    let noticed = notice(&mut registry);
+    // What a release before names installed has none yet (ADR 0930).
+    let named = registry.names.len();
+    for why in registry.name_all(now()) {
+        eprintln!("bundled: an ID has no name for its folders: {why}");
+    }
+    if noticed || registry.names.len() != named {
         save(&registry).map_err(util::fail)?;
+    }
+    let in_force = names::in_force();
+    if in_force {
+        move_to_names(&registry);
     }
     let grants = read_grants()?;
     if let Ok(dir) = Dir::open(EVERYONE) {
@@ -5459,6 +5737,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         wake: (Mutex::new(Wake { withdrawals: true, ..Wake::default() }), Condvar::new()),
         tonight: Mutex::new(()),
         sheet: Kept::default(),
+        in_force,
     });
     let updating = Arc::clone(&shared);
     if std::thread::Builder::new().name("updater".into()).spawn(move || updater(&updating)).is_err()
@@ -5666,13 +5945,18 @@ mod tests {
         (path, dir)
     }
 
+    /// A bundle, by its ID and its folder name.
+    const NOTES: (&str, &str) = ("org.example.notes", "notes");
+
     #[test]
     fn a_persons_data_and_copies_are_set_aside_in_a_private_folder_not_deleted() {
-        let id = "org.example.notes";
+        // By its folder name; by its ID is as before names (the tests
+        // below).
+        let id = NOTES.1;
         let (path, dir) = app_data_with("aside", id);
         let owner = dir.stat().unwrap().st_uid;
         let base = format!("{id}-2026-11-20");
-        let name = set_aside_app_data(&dir, owner, id, &base).unwrap();
+        let name = set_aside_app_data(&dir, owner, NOTES, &base).unwrap();
         assert_eq!(name.as_deref(), Some(base.as_str()));
         let folder = path.join(SET_ASIDE).join(&base);
         assert_eq!(fs::read_to_string(folder.join("data/notes")).unwrap(), "mine");
@@ -5685,7 +5969,7 @@ mod tests {
             assert_eq!(st.uid(), owner);
         }
         // Nothing of the ID is left to set aside, so nothing is made.
-        assert_eq!(set_aside_app_data(&dir, owner, id, &base).unwrap(), None);
+        assert_eq!(set_aside_app_data(&dir, owner, NOTES, &base).unwrap(), None);
         assert!(!path.join(SET_ASIDE).join(format!("{base}-2")).exists());
         let _ = fs::remove_dir_all(path);
     }
@@ -5696,11 +5980,11 @@ mod tests {
         let (path, dir) = app_data_with("aside-twice", id);
         let owner = dir.stat().unwrap().st_uid;
         let base = format!("{id}-2026-11-20");
-        set_aside_app_data(&dir, owner, id, &base).unwrap();
+        set_aside_app_data(&dir, owner, NOTES, &base).unwrap();
         for (number, kept) in [(2, "second"), (3, "third")] {
             fs::create_dir_all(path.join(id)).unwrap();
             fs::write(path.join(id).join("notes"), kept).unwrap();
-            let name = set_aside_app_data(&dir, owner, id, &base).unwrap();
+            let name = set_aside_app_data(&dir, owner, NOTES, &base).unwrap();
             assert_eq!(name, Some(format!("{base}-{number}")));
             let folder = path.join(SET_ASIDE).join(format!("{base}-{number}"));
             assert_eq!(fs::read_to_string(folder.join("data/notes")).unwrap(), kept);
@@ -5721,7 +6005,7 @@ mod tests {
         let elsewhere = path.join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, path.join(SET_ASIDE)).unwrap();
-        assert!(set_aside_app_data(&dir, owner, id, "org.example.notes-2026-11-20").is_err());
+        assert!(set_aside_app_data(&dir, owner, NOTES, "org.example.notes-2026-11-20").is_err());
         assert!(path.join(id).join("notes").exists());
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
         let _ = fs::remove_dir_all(path);
@@ -5807,15 +6091,31 @@ mod tests {
         let shown = path.to_str().unwrap();
         // The folder to switch in is not there: the old stays where it was
         // and nothing of it is kept beside it.
-        assert!(switch_in(&dir, shown, ".installing-none", id).is_err());
+        assert!(switch_in(&dir, shown, ".installing-none", (id, "notes")).is_err());
         assert_eq!(version_in(&path, id).as_deref(), Some("1.0.0"));
         assert_eq!(version_in(&path, &previous_name(id)), None);
         assert!(path.join(".installing-1").exists());
-        // The new one in place, and the old kept as the version it replaced.
-        switch_in(&dir, shown, ".installing-1", id).unwrap();
+        // The new one in place, and the old kept as the version it replaced:
+        // by its ID, where a folder has it from before names (ADR 0930).
+        let at = switch_in(&dir, shown, ".installing-1", (id, "notes")).unwrap();
+        assert_eq!(at, id);
         assert_eq!(version_in(&path, id).as_deref(), Some("1.1.0"));
         assert_eq!(version_in(&path, &previous_name(id)).as_deref(), Some("1.0.0"));
         assert!(!path.join(".installing-1").exists());
+        let _ = fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn a_new_bundle_takes_its_folder_name() {
+        let (path, dir) = places("switch-named", &[(".installing-1", "1.0.0")]);
+        let shown = path.to_str().unwrap();
+        assert_eq!(switch_in(&dir, shown, ".installing-1", NOTES).unwrap(), "notes");
+        assert_eq!(version_in(&path, "notes").as_deref(), Some("1.0.0"));
+        fs::create_dir_all(path.join(".installing-2")).unwrap();
+        fs::write(path.join(".installing-2/version"), "1.1.0").unwrap();
+        assert_eq!(switch_in(&dir, shown, ".installing-2", NOTES).unwrap(), "notes");
+        assert_eq!(version_in(&path, "notes").as_deref(), Some("1.1.0"));
+        assert_eq!(version_in(&path, ".previous-notes").as_deref(), Some("1.0.0"));
         let _ = fs::remove_dir_all(path);
     }
 
@@ -5837,48 +6137,59 @@ mod tests {
         assert!(!still_has(&[], 1000));
     }
 
+    /// The bundle with no line of Python, and its line 3.15, each by its
+    /// full ID and its folder name.
+    const PYTHON: (&str, &str) = ("org.python.python", "python");
+    const PYTHON_LINE: (&str, &str) = ("org.python.python@3.15", "python@3.15");
+
     #[test]
     fn the_data_and_its_copies_of_the_bundle_with_no_line_are_the_lines_after_a_move() {
-        let (old, new) = ("org.python.python", "org.python.python@3.15");
-        let (path, dir) = app_data_with("move-data", old);
-        let owner = dir.stat().unwrap().st_uid;
-        assert!(!rename_app_data(&dir, owner, (old, new)).unwrap());
-        assert_eq!(fs::read_to_string(path.join(new).join("notes")).unwrap(), "mine");
-        let copy = path.join(".snapshots").join(new).join("1.0.0").join("notes");
-        assert_eq!(fs::read_to_string(copy).unwrap(), "older");
-        assert!(!path.join(old).exists());
-        assert!(!path.join(".snapshots").join(old).exists());
-        // Nothing of the old name is left to move.
-        assert!(!rename_app_data(&dir, owner, (old, new)).unwrap());
-        let _ = fs::remove_dir_all(path);
+        // By its ID, from before names, or by its name.
+        for (test, at) in [("move-data", PYTHON.0), ("move-data-named", PYTHON.1)] {
+            let (path, dir) = app_data_with(test, at);
+            let owner = dir.stat().unwrap().st_uid;
+            assert_eq!(rename_app_data(&dir, owner, (PYTHON, PYTHON_LINE)).unwrap(), None);
+            let new = PYTHON_LINE.1;
+            assert_eq!(fs::read_to_string(path.join(new).join("notes")).unwrap(), "mine");
+            let copy = path.join(".snapshots").join(new).join("1.0.0").join("notes");
+            assert_eq!(fs::read_to_string(copy).unwrap(), "older");
+            assert!(!path.join(at).exists());
+            assert!(!path.join(".snapshots").join(at).exists());
+            // Nothing of the old one is left to move.
+            assert_eq!(rename_app_data(&dir, owner, (PYTHON, PYTHON_LINE)).unwrap(), None);
+            let _ = fs::remove_dir_all(path);
+        }
     }
 
     #[test]
     fn data_the_line_has_already_is_not_written_over_and_the_old_stays() {
-        let (old, new) = ("org.python.python", "org.python.python@3.15");
+        let (old, new) = (PYTHON.0, PYTHON_LINE.0);
         let (path, dir) = app_data_with("move-data-taken", old);
         let owner = dir.stat().unwrap().st_uid;
+        // The line's, by its full ID, from before names.
         fs::create_dir_all(path.join(new)).unwrap();
         fs::write(path.join(new).join("notes"), "the line's").unwrap();
         // The copies are free, so they move; the data stays, and it is said.
-        assert!(rename_app_data(&dir, owner, (old, new)).unwrap());
+        let stays = rename_app_data(&dir, owner, (PYTHON, PYTHON_LINE)).unwrap();
+        assert_eq!(stays.as_deref(), Some(old));
         assert_eq!(fs::read_to_string(path.join(new).join("notes")).unwrap(), "the line's");
         assert_eq!(fs::read_to_string(path.join(old).join("notes")).unwrap(), "mine");
-        assert!(path.join(".snapshots").join(new).join("1.0.0").exists());
+        assert!(path.join(".snapshots").join(PYTHON_LINE.1).join("1.0.0").exists());
         assert!(!path.join(".snapshots").join(old).exists());
         let _ = fs::remove_dir_all(path);
     }
 
     #[test]
     fn copies_in_a_folder_that_is_not_the_persons_are_left_where_they_are() {
-        let (old, new) = ("org.python.python", "org.python.python@3.15");
+        let old = PYTHON.0;
         let (path, dir) = app_data_with("move-data-other", old);
         let owner = dir.stat().unwrap().st_uid;
         // Another owner's: not theirs to move.
-        assert!(!rename_app_data(&dir, owner.wrapping_add(1), (old, new)).unwrap());
-        assert!(path.join(new).exists());
+        let other = owner.wrapping_add(1);
+        assert_eq!(rename_app_data(&dir, other, (PYTHON, PYTHON_LINE)).unwrap(), None);
+        assert!(path.join(PYTHON_LINE.1).exists());
         assert!(path.join(".snapshots").join(old).exists());
-        assert!(!path.join(".snapshots").join(new).exists());
+        assert!(!path.join(".snapshots").join(PYTHON_LINE.1).exists());
         let _ = fs::remove_dir_all(path);
     }
 
@@ -5888,11 +6199,25 @@ mod tests {
         let (path, dir) =
             places("remove", &[(old, "3.15.2"), ("org.python.python@3.15", "3.15.2")]);
         let shown = path.to_str().unwrap();
-        remove_folders(&dir, shown, old).unwrap();
+        remove_folders(&dir, shown, PYTHON).unwrap();
         assert!(!path.join(old).exists());
         assert_eq!(version_in(&path, "org.python.python@3.15").as_deref(), Some("3.15.2"));
         // One that is not there is as removed.
-        remove_folders(&dir, shown, old).unwrap();
+        remove_folders(&dir, shown, PYTHON).unwrap();
+        let _ = fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn removing_a_bundle_moved_to_its_name_removes_its_link_too() {
+        let (path, dir) = places("remove-named", &[("notes", "1.1.0"), (".previous-notes", "1.0")]);
+        std::os::unix::fs::symlink("notes", path.join(NOTES.0)).unwrap();
+        remove_folders(&dir, path.to_str().unwrap(), NOTES).unwrap();
+        assert!(fs::symlink_metadata(path.join(NOTES.0)).is_err());
+        assert!(!path.join("notes").exists());
+        // The copy before it goes only when it is root's, as an installed
+        // one is: a test that does not run as root sees it stay.
+        let not_roots = dir.stat().unwrap().st_uid != 0;
+        assert_eq!(path.join(".previous-notes").exists(), not_roots);
         let _ = fs::remove_dir_all(path);
     }
 
@@ -5907,6 +6232,7 @@ mod tests {
             wake: (Mutex::new(Wake::default()), Condvar::new()),
             tonight: Mutex::new(()),
             sheet: Kept::default(),
+            in_force: true,
         };
         // The runner's ends, kept open: a run whose end closed has ended.
         let mut runners = Vec::new();

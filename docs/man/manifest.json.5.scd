@@ -66,7 +66,9 @@ permission *display*, below), and *plugins* (1.10).
 	The bundle's ID: a domain its publisher holds, reversed, and the
 	bundle's own name, lowercase, such as *"org.nginx.nginx"*. At
 	least two parts of letters, digits and *-*. Installing ties it to
-	the key that signs the bundle. Required.
+	the key that signs the bundle. Its last part, without the line,
+	names the bundle's folders (*bundled*(8), FOLDER NAMES): _notes_
+	for _org.example.notes_. Required.
 
 *name* = _"text"_
 	What people call it: one line, at most 200 characters. Required.
@@ -112,7 +114,7 @@ permission *display*, below), and *plugins* (1.10).
 *add_ons* = { *variables* = [ _"NAME"_, ... ], *commands* = _"folder"_ }
 	Where the line's package manager installs what each person adds,
 	as *npm install -g* does (*bundle*(1), ADD-ONS): a folder of
-	theirs for the line, _~/applications/add-ons/id@line_, which each
+	theirs for the line, _~/applications/add-ons/NAME@LINE_, which each
 	command of the line that runs with your access finds in the
 	environment variables *variables* names, such as
 	*["NPM_CONFIG_PREFIX"]*: 1 to 4 names of capitals, digits and

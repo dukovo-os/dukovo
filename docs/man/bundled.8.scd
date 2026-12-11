@@ -35,13 +35,63 @@ to speak it.
 
 # PLACES
 
-A bundle is installed for everyone, in _/applications/ID_, or for one
-person, in _ID_ in the _applications_ folder of their home. Installing or
+A bundle is installed for everyone, in _/applications/NAME_, or for one
+person, in _NAME_ in the _applications_ folder of their home. Installing or
 removing for everyone is an administrator's, through *elevate*(8); a
 person installs and removes their own. bundled installs only in a place's
 folder that is its owner's (root's for _/applications_), opens every name
 there one part at a time and never through a link, so nothing a person
 puts in their folder leads it elsewhere.
+
+# FOLDER NAMES
+
+A bundle's folders are named by the last dot-separated part of its ID, its
+short name: _notes_ for _org.example.notes_, _ripgrep_ for
+_io.github.burntsushi.ripgrep_. A line is kept as _NAME@LINE_, so
+_org.python.python@3.15_ is _python@3.15_ (ADR 0930). When another ID has
+the name, the ID gets _NAME-2_, then _NAME-3_ and on to _NAME-999_; _add-ons_,
+_commands_ and _linux_ are bundled's own and never a name, so
+_org.example.linux_ is _linux-2_. Names are one for the machine, not for
+a place: a person's data of an app is one folder whether they run their
+own copy or everyone's. An ID is given its name at its first install in
+any place and keeps it for good, in _/system/state/bundled/names_, as
+the key an ID is bound to stays after a purge.
+
+The name is in these folders: _/applications/NAME_ and
+_~/applications/NAME_, _.previous-NAME_ beside each,
+_applications/add-ons/NAME@LINE_, the app's data _~/app-data/NAME_, which
+is its *HOME* when it runs, its copies _~/app-data/.snapshots/NAME_, what a
+person's *--purge* sets aside, _~/app-data/.set-aside/NAME-YYYY-MM-DD_, and
+the app's temporary folder _/tmp/.app-NAME_. The ID is still the name of
+everything else: the records in _/system/state/bundled_, the grants, the
+history, the holds, the keyring, the catalogs, a service bundle's data
+_/shared/services/ID/ACCOUNT_ (which the service files bundled writes name),
+what is set aside of a service's data, and the argument of every
+*bundle*(1) subcommand.
+
+Whatever finds an app's folder takes the entry named by its ID when that
+is a folder and not a link, and the entry named by its name otherwise, so a
+folder from before names stays found where it is.
+
+bundled makes new folders by name only once the machine cannot start a
+release that would not find them. That is so when the system has no slots
+(the live system), or the slot that is not running holds no system, or holds
+_/system/resources/bundled/folder-names_, a mark every release from this one
+ships. A machine updated from 1.0.0-alpha.1 keeps its folders by ID until
+its next update replaces alpha.1 in the other slot. Then, at each start and
+before it answers anything, bundled renames what is still by ID: in each
+place the bundles, the versions kept and the add-ons, each leaving a link
+from the old name to the new (so a path written down elsewhere, such as a
+Python environment, a script's *#!* line or an Ansible inventory, still
+leads there); then each person's data and its copies, with no links. A
+bundle's services are stopped for the move, their service files written
+again with the new folder, and those enabled started. A folder whose name
+another has stays by its ID, where it is still found, and the next start
+tries again. The audit log has a line for each move, "moved
+PATH/FROM to PATH/TO".
+
+Container services run _/applications/io.podman.podman/bin/podman_ (ADR
+0641), so bundled keeps a link of that name to Podman's folder.
 
 # INSTALLING
 
@@ -68,7 +118,7 @@ for in the system's own words and how each is given, and the commands,
 saying plainly which run with your access, outside the sandbox. bundle
 asks, unless *--yes* answered. Then bundled seals the folder (each file
 root's, mode 0444, or 0555 for a program; each folder root's, 0555),
-renames it to its ID in place of the same ID from the same key, records
+renames it to its name in place of the same ID from the same key, records
 it, binds the ID to its key, and to its catalog if it came from one, at
 its first install there, links its commands, and writes a security event to the audit log. Anything that
 fails removes the folder it made, and nothing is recorded.
@@ -96,7 +146,8 @@ answers with the asker's own bundle before everyone's: its place, ID and
 key, and the SHA-256 of the signed list it recorded at install. *bundle
 run* checks the folder against them before it runs anything.
 
-A bundle with a line is kept by its full ID, _ID@LINE_ (ADR 0387), and
+A bundle with a line is kept by its full ID, _ID@LINE_ (ADR 0387), in a
+folder _NAME@LINE_, and
 the key and catalog its ID is bound to bind all its lines. Lines of one
 ID may add the same commands, which no other two bundles may; each
 line's commands are linked a second time as _NAME-LINE_. When the ID or
@@ -114,9 +165,9 @@ bundle's grants and data folder, renamed, never written over. A held
 bundle, one that runs services and a move to an older version stay as
 they are. A move is not undone by a rollback.
 
-A line's add-ons (ADR 0388) are in _~/applications/add-ons/ID@LINE_,
+A line's add-ons (ADR 0388) are in _~/applications/add-ons/NAME@LINE_,
 each person's own, and an administrator's in
-_/applications/add-ons/ID@LINE_. Asked by *bundle*(1) after a run that
+_/applications/add-ons/NAME@LINE_. Asked by *bundle*(1) after a run that
 changed them, and whenever it links a place's commands, bundled links
 each command in the folder the manifest's *add_ons* names beside the
 commands of the place, except one named as a system command, reading
@@ -283,11 +334,11 @@ fetches the newest version the feed lists of the bundle's ID and line,
 by *https* or *http*, and installs it as any file is: its key must be
 the one its ID is bound to. Its history says *from its feed*.
 
-An update keeps the version it replaces as _.previous-ID_ beside it,
+An update keeps the version it replaces as _.previous-NAME_ beside it,
 sealed, in place of the one kept before, and moves its record to
 _previous_. The switch is renames in the place's folder, made while
 bundled holds the registry's lock. Asked to go back, bundled checks
-that _.previous-ID_ is its own, sealed, and the very version recorded,
+that _.previous-NAME_ is its own, sealed, and the very version recorded,
 by its key, list and version, then makes the two change places and
 holds the bundle there.
 
@@ -505,8 +556,8 @@ account.
 # REMOVING
 
 bundled removes the sealed folder, the version kept to go back to, and
-the record, and with *--purge* the asker's _app-data/ID_, its copies in
-_app-data/.snapshots/ID_ and what they said of its permissions too, and
+the record, and with *--purge* the asker's _app-data/NAME_, its copies in
+_app-data/.snapshots/NAME_ and what they said of its permissions too, and
 unlinks its commands. The ID stays bound
 to its key, so a later version from the same publisher picks kept data
 up and one from anyone else is refused. At its start it forgets a
@@ -531,6 +582,10 @@ _/system/state/bundled/installed_
 _/system/state/bundled/bound_
 	Each ID's key, for everyone and for each person, since its first
 	install there.
+
+_/system/state/bundled/names_
+	Each ID's folder name: a line of ID, name and since when, separated by
+	tabs. It is kept after a purge, as _bound_ is.
 
 _/system/state/bundled/catalog-bound_
 	Each ID installed from a catalog, and which, for everyone and for
@@ -616,8 +671,12 @@ _/system/live/bundled/socket_
 	Where it answers.
 
 _/applications_, _~/applications_
-	The bundles for everyone and each person's own, the versions kept
-	to go back to, _.previous-ID_, and their _commands_ folders.
+	The bundles for everyone and each person's own, in folders by their
+	names, the versions kept to go back to, _.previous-NAME_, and their
+	_commands_ folders.
+
+_~/app-data/NAME_, _~/app-data/.snapshots/NAME_
+	An app's data, its home when it runs, and its copies.
 
 # SEE ALSO
 

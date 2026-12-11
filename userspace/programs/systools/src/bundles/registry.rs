@@ -7,9 +7,12 @@
 //! bound to (ADR 0383), and the version each new one replaced, the IDs
 //! held at their version, and the places that update by themselves (ADR
 //! 0384), the line of each ID that runs unless a project asks for
-//! another (ADR 0387), and the versions catalogs and feeds withdrew (ADR
-//! 0593). Each is a file of lines, tab-separated, read strictly: a line
-//! that does not read is an error, never skipped.
+//! another (ADR 0387), the versions catalogs and feeds withdrew (ADR
+//! 0593), and the name each ID's folders have (ADR 0930). Each is a file
+//! of lines, tab-separated, read strictly: a line that does not read is
+//! an error, never skipped. A file that is not there reads as empty, so
+//! the release before, which knows one file fewer, reads the others as
+//! it wrote them (ADR 0454).
 //!
 //! A bundle with a line is kept by its full ID, `ID@LINE`; the key and
 //! catalog an ID is bound to bind all its lines, so bindings are kept by
@@ -19,6 +22,7 @@ use std::fmt;
 
 use super::catalogs::Kind;
 use super::minisign::PublicKey;
+use super::names;
 use super::rollover::{self, Link};
 
 /// Where bundled keeps them.
@@ -41,8 +45,10 @@ pub const AUTOMATIC: &str = "automatic";
 pub const DEFAULTS: &str = "defaults";
 /// The versions catalogs and feeds withdrew, kept for good.
 pub const WITHDRAWN: &str = "withdrawn";
+/// The name of each ID's folders, on the whole machine, kept for good.
+pub const NAMES: &str = "names";
 /// The files, in the order [`Registry::read`] takes them.
-pub const FILES: [&str; 9] = [
+pub const FILES: [&str; 10] = [
     INSTALLED,
     BOUND,
     DEVELOPER_KEYS,
@@ -52,6 +58,7 @@ pub const FILES: [&str; 9] = [
     AUTOMATIC,
     DEFAULTS,
     WITHDRAWN,
+    NAMES,
 ];
 /// The most lines [`WITHDRAWN`] keeps, unless more are of versions
 /// installed or kept.
@@ -159,6 +166,16 @@ pub struct LineDefault {
     pub line: String,
 }
 
+/// The name an ID's folders have on the machine, from its first install
+/// in any place (ADR 0930).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub id: String,
+    pub name: String,
+    /// Since when, in seconds since 1970.
+    pub since: u64,
+}
+
 /// Who withdrew a version.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
@@ -255,6 +272,7 @@ pub struct Registry {
     pub automatic: Vec<(Place, u64)>,
     pub defaults: Vec<LineDefault>,
     pub withdrawn: Vec<Withdrawn>,
+    pub names: Vec<Named>,
 }
 
 /// Splits `line` into exactly `N` tab-separated fields.
@@ -337,7 +355,7 @@ fn installed_text(all: &[Installed]) -> String {
 
 impl Registry {
     /// Reads the files' texts, in the order of [`FILES`].
-    pub fn read(texts: &[String; 9]) -> Result<Registry, String> {
+    pub fn read(texts: &[String; 10]) -> Result<Registry, String> {
         let [
             installed,
             bound,
@@ -348,6 +366,7 @@ impl Registry {
             automatic,
             defaults,
             withdrawn,
+            names,
         ] = texts;
         let installed = lines(INSTALLED, installed, read_installed)?;
         let previous = lines(PREVIOUS, previous, read_installed)?;
@@ -403,6 +422,11 @@ impl Registry {
                 reason: reason.into(),
             })
         })?;
+        let names = lines(NAMES, names, |line| {
+            let [id, name, since] = fields(line)?;
+            names::check_name(name)?;
+            Ok(Named { id: checked_id(id)?, name: name.into(), since: number(since)? })
+        })?;
         let registry = Registry {
             installed,
             bound,
@@ -413,13 +437,15 @@ impl Registry {
             automatic,
             defaults,
             withdrawn,
+            names,
         };
         registry.check()?;
         Ok(registry)
     }
 
     /// Each kind at most once: a bundle per place and ID, a binding per
-    /// place and ID, a developer key per person.
+    /// place and ID, a developer key per person, a name per ID and an ID
+    /// per name.
     fn check(&self) -> Result<(), String> {
         let mut seen = std::collections::BTreeSet::new();
         for i in &self.installed {
@@ -467,11 +493,23 @@ impl Registry {
                 return Err(format!("{WITHDRAWN}: {} {} is there twice", w.id, w.version));
             }
         }
+        for (n, named) in self.names.iter().enumerate() {
+            let before = &self.names[..n];
+            if before.iter().any(|b| b.id == named.id) {
+                return Err(format!("{NAMES}: {} is there twice", named.id));
+            }
+            if let Some(b) = before.iter().find(|b| b.name == named.name) {
+                return Err(format!(
+                    "{NAMES}: {} and {} have one name, {}",
+                    b.id, named.id, b.name
+                ));
+            }
+        }
         Ok(())
     }
 
     /// The files' texts, in the order of [`FILES`], sorted.
-    pub fn texts(&self) -> [String; 9] {
+    pub fn texts(&self) -> [String; 10] {
         let mut bound: Vec<String> = self
             .bound
             .iter()
@@ -516,6 +554,9 @@ impl Registry {
             })
             .collect();
         withdrawn.sort();
+        let mut names: Vec<String> =
+            self.names.iter().map(|n| format!("{}\t{}\t{}\n", n.id, n.name, n.since)).collect();
+        names.sort();
         [
             installed_text(&self.installed),
             bound.concat(),
@@ -526,6 +567,7 @@ impl Registry {
             automatic.concat(),
             defaults.concat(),
             withdrawn.concat(),
+            names.concat(),
         ]
     }
 
@@ -799,6 +841,72 @@ impl Registry {
         let before = self.withdrawn.len();
         self.withdrawn.retain(|w| w.source != Source::Feed(place) || base_id(&w.id) != base_id(id));
         before - self.withdrawn.len()
+    }
+
+    /// The name of the folders of the ID `base_id`, if it has one.
+    pub fn name_of(&self, base_id: &str) -> Option<&str> {
+        self.names.iter().find(|n| n.id == base_id).map(|n| n.name.as_str())
+    }
+
+    /// The name of the folders of the ID `base_id`: the one it has, else
+    /// the first of its candidates that no other ID has, which is its own
+    /// from `now` for good, whatever is installed after (ADR 0930).
+    ///
+    /// # Errors
+    ///
+    /// When other IDs have every candidate.
+    pub fn name(&mut self, base_id: &str, now: u64) -> Result<String, String> {
+        if let Some(name) = self.name_of(base_id) {
+            return Ok(name.into());
+        }
+        let free = names::candidates(base_id).find(|candidate| {
+            names::check_name(candidate).is_ok() && self.names.iter().all(|n| n.name != *candidate)
+        });
+        let Some(name) = free else {
+            let short = names::short(base_id);
+            return Err(format!(
+                "every name from {short} to {short}-{} is taken",
+                names::LAST_SUFFIX
+            ));
+        };
+        self.names.push(Named { id: base_id.into(), name: name.clone(), since: now });
+        Ok(name)
+    }
+
+    /// Names each ID it knows of that has no name, from a release before
+    /// names were: each ID installed or kept, or bound to a key or a
+    /// catalog, the first to come first, so that the oldest install keeps
+    /// the short name. What could not be named, and why.
+    pub fn name_all(&mut self, now: u64) -> Vec<String> {
+        let mut first: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
+        let came = self
+            .installed
+            .iter()
+            .chain(&self.previous)
+            .map(|i| (base_id(&i.id), i.when))
+            .chain(self.bound.iter().map(|b| (b.id.as_str(), b.since)))
+            .chain(self.catalog_bound.iter().map(|b| (b.id.as_str(), b.since)));
+        for (id, when) in came {
+            let earliest = first.entry(id).or_insert(when);
+            *earliest = (*earliest).min(when);
+        }
+        let mut unnamed: Vec<(u64, String)> = first
+            .into_iter()
+            .filter(|(id, _)| self.name_of(id).is_none())
+            .map(|(id, when)| (when, id.to_string()))
+            .collect();
+        unnamed.sort();
+        unnamed
+            .into_iter()
+            .filter_map(|(_, id)| self.name(&id, now).err().map(|why| format!("{id}: {why}")))
+            .collect()
+    }
+
+    /// The folder name of the full ID `full_id`: the name of its ID, with
+    /// its line; the full ID while its ID has no name.
+    pub fn folder_of(&self, full_id: &str) -> String {
+        self.name_of(base_id(full_id))
+            .map_or_else(|| full_id.into(), |name| names::folder(name, full_id))
     }
 }
 
@@ -1530,5 +1638,86 @@ mod tests {
         assert!(registry.withdrawn.iter().any(|w| w.version == "1.0.0"));
         assert!(!registry.withdrawn.iter().any(|w| w.version == "0.1.0"));
         assert!(registry.withdrawn.iter().any(|w| w.version == "0.2.0"));
+    }
+
+    #[test]
+    fn a_name_is_given_once_first_come_first_served_and_kept_for_good() {
+        let mut registry = Registry::default();
+        assert_eq!(registry.name("org.example.notes", 10), Ok("notes".into()));
+        assert_eq!(registry.name("com.example.notes", 20), Ok("notes-2".into()));
+        assert_eq!(registry.name("org.example.notes", 30), Ok("notes".into()));
+        // Bundled's own names are no app's.
+        assert_eq!(registry.name("org.kernel.linux", 40), Ok("linux-2".into()));
+        assert_eq!(registry.folder_of("org.example.notes"), "notes");
+        assert_eq!(registry.folder_of("com.example.notes@2"), "notes-2@2");
+        assert_eq!(registry.folder_of("org.example.unnamed@3"), "org.example.unnamed@3");
+        // Removed, an ID keeps its name, which no other ID inherits.
+        registry.record(installed(Place::User(1000), "org.example.notes", 1), None);
+        registry.forget(Place::User(1000), "org.example.notes");
+        assert_eq!(registry.name_of("org.example.notes"), Some("notes"));
+        let again = Registry::read(&registry.texts()).unwrap();
+        assert_eq!(again.texts(), registry.texts());
+        assert_eq!(
+            again.texts()[9],
+            "com.example.notes\tnotes-2\t20\norg.example.notes\tnotes\t10\n\
+             org.kernel.linux\tlinux-2\t40\n"
+        );
+    }
+
+    #[test]
+    fn when_every_name_is_taken_an_id_has_none() {
+        let mut registry = Registry::default();
+        for n in 1..=names::LAST_SUFFIX {
+            registry.name(&format!("org.example{n}.notes"), 1).unwrap();
+        }
+        assert_eq!(registry.name_of("org.example999.notes"), Some("notes-999"));
+        assert_eq!(
+            registry.name("org.example.notes", 2),
+            Err("every name from notes to notes-999 is taken".into())
+        );
+        assert_eq!(registry.name_of("org.example.notes"), None);
+    }
+
+    #[test]
+    fn ids_from_before_names_are_named_the_oldest_first() {
+        let mut registry = Registry::default();
+        let mut newer = installed(Place::User(1000), "org.example.notes", 1);
+        newer.when += 60;
+        registry.record(newer, None);
+        registry.record(installed(Place::Everyone, "com.example.notes@2", 2), None);
+        // Bound and gone, with its data kept.
+        registry.record(installed(Place::User(1001), "net.example.notes", 3), None);
+        registry.bound[2].since -= 60;
+        registry.forget(Place::User(1001), "net.example.notes");
+        assert_eq!(registry.name_all(5), Vec::<String>::new());
+        assert_eq!(registry.name_of("net.example.notes"), Some("notes"));
+        assert_eq!(registry.name_of("com.example.notes"), Some("notes-2"));
+        assert_eq!(registry.name_of("org.example.notes"), Some("notes-3"));
+        assert!(registry.names.iter().all(|n| n.since == 5));
+        assert_eq!(registry.name_all(6), Vec::<String>::new());
+        assert_eq!(registry.names.len(), 3);
+    }
+
+    #[test]
+    fn a_wrong_name_or_one_given_twice_is_refused() {
+        let good = Registry::default().texts();
+        for (text, why) in [
+            ("org.example.notes\tNotes\t1\n", "names:1: \"Notes\" is not an app's name"),
+            ("org.example.notes\tlinux\t1\n", "names:1: linux is a name bundled keeps for itself"),
+            (
+                "org.example.notes\tnotes\t1\norg.example.notes\tnotes-2\t1\n",
+                "names: org.example.notes is there twice",
+            ),
+            (
+                "com.example.notes\tnotes\t1\norg.example.notes\tnotes\t1\n",
+                "names: com.example.notes and org.example.notes have one name, notes",
+            ),
+            ("org.example.notes@2\tnotes\t1\n", "names:1: id is a reverse DNS name"),
+        ] {
+            let mut texts = good.clone();
+            texts[9] = text.into();
+            let refused = Registry::read(&texts).unwrap_err();
+            assert!(refused.starts_with(why), "{refused}");
+        }
     }
 }

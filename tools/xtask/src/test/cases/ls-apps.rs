@@ -7,10 +7,10 @@
 //! each of its files Notes and sealed, its data folder Notes and data, its
 //! /tmp folder Notes and temp, and her own file a dash, under the title
 //! App with *--header*. Unsealed by an administrator, its files say not
-//! sealed, by its ID. *--subvolumes=always* marks */users* a subvolume
-//! and */system* a read-only one, and not her home; at the console *ls -l*
-//! marks them unasked, and into a pipe it does not. Without the flags,
-//! the listing is GNU's. The power button ends it.
+//! sealed, by its folder's name. *--subvolumes=always* marks */users* a
+//! subvolume and */system* a read-only one, and not her home; at the
+//! console *ls -l* marks them unasked, and into a pipe it does not.
+//! Without the flags, the listing is GNU's. The power button ends it.
 
 use super::super::*;
 
@@ -58,11 +58,7 @@ fn ls_apps(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // Each of its files is the sealed app's, by its manifest's name. `tr`
     // squeezes the columns' spaces, so the lines read the same whatever
     // the sizes and times.
-    answer_prompt(
-        vm,
-        "$",
-        "clear; ls -l --app --header applications/org.example.notes | tr -s ' '",
-    )?;
+    answer_prompt(vm, "$", "clear; ls -l --app --header applications/notes | tr -s ' '")?;
     vm.expect_screen(&[
         "Permissions Links Owner Group Size Modified App Name",
         "Notes sealed bin",
@@ -72,27 +68,23 @@ fn ls_apps(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; echo mine > mine.txt; ls -ld --app mine.txt app-data/org.example.notes \
-         /tmp/.app-org.example.notes | tr -s ' '",
+        "clear; echo mine > mine.txt; ls -ld --app mine.txt app-data/notes \
+         /tmp/.app-notes | tr -s ' '",
     )?;
-    vm.expect_screen(&[
-        " - mine.txt",
-        "Notes data app-data/org.example.notes",
-        "Notes temp /tmp/.app-org.example.notes",
-    ])?;
+    vm.expect_screen(&[" - mine.txt", "Notes data app-data/notes", "Notes temp /tmp/.app-notes"])?;
     // A listing with nothing of an app has no column.
     answer_prompt(vm, "$", "clear; ls -l --app --header . | head -2 | tail -1 | tr -s ' '")?;
     vm.expect_screen(&["Permissions Links Owner Group Size Modified Name"])?;
 
-    // Unsealed by an administrator, it is named by its ID.
+    // Unsealed by an administrator, it is named by its folder.
     answer_prompt(
         vm,
         "$",
-        "clear; sudo chmod 755 applications/org.example.notes; ls -l --app \
-         applications/org.example.notes | tr -s ' '",
+        "clear; sudo chmod 755 applications/notes; ls -l --app \
+         applications/notes | tr -s ' '",
     )?;
-    answer_prompt(vm, "chmod 755 applications/org.example.notes:", "queen of hearts")?;
-    vm.expect_screen(&["org.example.notes not sealed manifest.json"])?;
+    answer_prompt(vm, "chmod 755 applications/notes:", "queen of hearts")?;
+    vm.expect_screen(&["notes not sealed manifest.json"])?;
 
     // The subvolumes, asked for; her home is a folder of /users'.
     answer_prompt(
@@ -115,11 +107,7 @@ fn ls_apps(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     vm.expect_screen(&["/users [subvolume]", "piped marks: 0"])?;
     // Without the flags, no column.
-    answer_prompt(
-        vm,
-        "$",
-        "clear; echo \"plain: $(ls -l applications/org.example.notes | grep -c sealed)\"",
-    )?;
+    answer_prompt(vm, "$", "clear; echo \"plain: $(ls -l applications/notes | grep -c sealed)\"")?;
     vm.expect_screen(&["plain: 0"])?;
 
     vm.press_power_button()?;

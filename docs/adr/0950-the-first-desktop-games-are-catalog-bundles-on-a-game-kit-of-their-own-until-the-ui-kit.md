@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0950. The first desktop games are catalog bundles on a game kit of their own, until the UI kit
 
-- Status: Accepted
+- Status: Accepted; its folders are named by the app's name since [0930](0930-an-app-s-folders-are-named-by-the-last-part-of-its-id-bound-to-it-for-good-on-the-machine.md)
 - Date: 2026-12-02
 
 ## Context

@@ -1,0 +1,119 @@
+SPDX-FileCopyrightText: Igor Sysoev and Nginx, Inc.
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: BSD-2-Clause
+
+The prefix from the program's folder
+
+nginx takes the paths its settings give without a leading slash, such as
+"root html;", from its prefix, which is built in. A Dukovo bundle is not
+always in the folder it was built for: its folder is named by the app's
+short name, and a person may install it in their own applications folder
+(ADR 0930). On Radix, with no -p, the prefix is the folder above the bin/
+the program is in. The kernel gives the path the program was run as in
+the auxiliary vector (AT_EXECFN), as Linux does, and its real path is
+taken, as a command's link leads into the bundle's folder. With no such
+path, or one not in a bin/ folder, the prefix stays the built-in one.
+
+diff --git a/src/core/nginx.c b/src/core/nginx.c
+index 0deb27b..3247705 100644
+--- a/src/core/nginx.c
++++ b/src/core/nginx.c
+@@ -9,6 +9,10 @@
+ #include <ngx_core.h>
+ #include <nginx.h>
+ 
++#ifdef __radix__
++#include <sys/auxv.h>
++#endif
++
+ 
+ static void ngx_show_version_info(void);
+ static ngx_int_t ngx_add_inherited_sockets(ngx_cycle_t *cycle);
+@@ -16,6 +20,9 @@ static void ngx_cleanup_environment(void *data);
+ static void ngx_cleanup_environment_variable(void *data);
+ static ngx_int_t ngx_get_options(int argc, char *const *argv);
+ static ngx_int_t ngx_process_options(ngx_cycle_t *cycle);
++#ifdef __radix__
++static ngx_int_t ngx_radix_prefix(ngx_cycle_t *cycle);
++#endif
+ static ngx_int_t ngx_save_argv(ngx_cycle_t *cycle, int argc, char *const *argv);
+ static void *ngx_core_module_create_conf(ngx_cycle_t *cycle);
+ static char *ngx_core_module_init_conf(ngx_cycle_t *cycle, void *conf);
+@@ -1043,6 +1050,12 @@ ngx_process_options(ngx_cycle_t *cycle)
+ #endif
+         ngx_str_set(&cycle->prefix, NGX_PREFIX);
+ 
++#ifdef __radix__
++        if (ngx_radix_prefix(cycle) == NGX_ERROR) {
++            return NGX_ERROR;
++        }
++#endif
++
+ #endif
+     }
+ 
+@@ -1090,6 +1103,64 @@ ngx_process_options(ngx_cycle_t *cycle)
+ }
+ 
+ 
++#ifdef __radix__
++
++/*
++ * The prefix of nginx as a Dukovo bundle: the folder above the bin/ its
++ * program is in, wherever the bundle is installed, as nginx is not always
++ * where it was built for. The kernel gives the path the program was run
++ * as in the auxiliary vector (AT_EXECFN), as Linux does; its real path is
++ * taken, as a command's link leads to the bundle's folder. With no such
++ * path, or one not in a bin/ folder, the prefix stays the one nginx was
++ * built with. "-p" still sets it.
++ */
++
++static ngx_int_t
++ngx_radix_prefix(ngx_cycle_t *cycle)
++{
++    u_char      *p;
++    size_t       len;
++    const char  *path;
++    char         real[NGX_MAX_PATH];
++
++    path = (const char *) getauxval(AT_EXECFN);
++
++    if (path == NULL || path[0] != '/' || realpath(path, real) == NULL) {
++        return NGX_DECLINED;
++    }
++
++    len = ngx_strlen(real);
++
++    while (len && real[len - 1] != '/') {
++        len--;
++    }
++
++    if (len < 5 || ngx_strncmp(&real[len - 5], "/bin/", 5) != 0) {
++        return NGX_DECLINED;
++    }
++
++    len -= 4;
++
++    p = ngx_pnalloc(cycle->pool, len);
++    if (p == NULL) {
++        return NGX_ERROR;
++    }
++
++    ngx_memcpy(p, real, len);
++
++    cycle->prefix.len = len;
++    cycle->prefix.data = p;
++
++#ifndef NGX_CONF_PREFIX
++    cycle->conf_prefix = cycle->prefix;
++#endif
++
++    return NGX_OK;
++}
++
++#endif
++
++
+ static void *
+ ngx_core_module_create_conf(ngx_cycle_t *cycle)
+ {

@@ -36,10 +36,6 @@ pub const PHP_BUNDLE: &str = "net.php.php";
 /// The service PHP-FPM is.
 pub const PHP_FPM: &str = "php-fpm";
 
-/// Where the bundle's own copy of nginx's settings is, which nginx's
-/// first start copies into its data folder.
-pub const BUNDLE_CONF: &str = "/applications/org.nginx.nginx/conf/nginx.conf";
-
 /// Where `website` keeps its lock.
 pub const STATE: &str = "/system/state/websites";
 
@@ -117,6 +113,14 @@ pub trait Host {
     /// Whether the bundle `bundle` is installed for everyone with its
     /// service `service`.
     fn installed(&self, bundle: &str, service: &str) -> bool;
+
+    /// Where the bundle `bundle`, installed for everyone, is: its folder
+    /// in `/applications` (ADR 0930).
+    ///
+    /// # Errors
+    ///
+    /// When bundled could not say.
+    fn bundle_folder(&self, bundle: &str) -> Result<String, String>;
 
     /// What Spark says of `service`; none when it knows none of that name.
     ///
@@ -297,6 +301,10 @@ impl Host for System {
     fn installed(&self, bundle: &str, service: &str) -> bool {
         bundled::read_record(service).is_some_and(|record| record.id == bundle)
             && Path::new(&servicefiles::path(service)).exists()
+    }
+
+    fn bundle_folder(&self, bundle: &str) -> Result<String, String> {
+        as_service::everyone_folder(bundle)
     }
 
     fn state(&self, service: &str) -> Result<Option<Svc>, String> {

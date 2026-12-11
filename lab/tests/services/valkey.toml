@@ -43,23 +43,23 @@ root = true
 host = "python3 {here}/valkey-load.py check {machine} {machine-port:6379} lab-valkey-pass"
 expect = "read 40000, missing 0"
 [[step]]
-run = "/applications/io.valkey.valkey/bin/valkey-cli -a lab-valkey-pass --no-auth-warning dbsize"
+run = "/applications/valkey/bin/valkey-cli -a lab-valkey-pass --no-auth-warning dbsize"
 expect = "40000"
 [[step]]
-run = "/applications/io.valkey.valkey/bin/valkey-benchmark -a lab-valkey-pass -q -n 2000 -t set,get"
+run = "/applications/valkey/bin/valkey-benchmark -a lab-valkey-pass -q -n 2000 -t set,get"
 expect = "requests per second"
 # The snapshot the restart saved. valkey-server checks files when it is
 # run by a checker's name, as bundle(1) runs it by an alias's name.
 [[step]]
-run = '''sh -c 'ln -sf /applications/io.valkey.valkey/bin/valkey-server /tmp/valkey-check-rdb && /tmp/valkey-check-rdb /shared/services/io.valkey.valkey/valkey/data/dump.rdb; rm -f /tmp/valkey-check-rdb' '''
+run = '''sh -c 'ln -sf /applications/valkey/bin/valkey-server /tmp/valkey-check-rdb && /tmp/valkey-check-rdb /shared/services/io.valkey.valkey/valkey/data/dump.rdb; rm -f /tmp/valkey-check-rdb' '''
 root = true
 expect = "RDB looks OK"
 # The append-only file, which turning it on writes from the keys there.
 [[step]]
-run = '''sh -c 'c="/applications/io.valkey.valkey/bin/valkey-cli -a lab-valkey-pass --no-auth-warning"; $c config set appendonly yes > /dev/null; for i in $(seq 1 30); do p=$($c info persistence); case $p in *aof_enabled:1*aof_rewrite_in_progress:0*aof_rewrite_scheduled:0*aof_last_bgrewrite_status:ok*) echo aof-written; break;; esac; sleep 1; done' '''
+run = '''sh -c 'c="/applications/valkey/bin/valkey-cli -a lab-valkey-pass --no-auth-warning"; $c config set appendonly yes > /dev/null; for i in $(seq 1 30); do p=$($c info persistence); case $p in *aof_enabled:1*aof_rewrite_in_progress:0*aof_rewrite_scheduled:0*aof_last_bgrewrite_status:ok*) echo aof-written; break;; esac; sleep 1; done' '''
 expect = "aof-written"
 [[step]]
-run = '''sh -c 'ln -sf /applications/io.valkey.valkey/bin/valkey-server /tmp/valkey-check-aof && /tmp/valkey-check-aof /shared/services/io.valkey.valkey/valkey/data/appendonly/appendonly.aof.manifest; rm -f /tmp/valkey-check-aof' '''
+run = '''sh -c 'ln -sf /applications/valkey/bin/valkey-server /tmp/valkey-check-aof && /tmp/valkey-check-aof /shared/services/io.valkey.valkey/valkey/data/appendonly/appendonly.aof.manifest; rm -f /tmp/valkey-check-aof' '''
 root = true
 expect = "valid"
 # Its log is the system's.

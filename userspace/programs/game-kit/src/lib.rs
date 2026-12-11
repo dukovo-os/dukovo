@@ -13,7 +13,7 @@
 //! names the evdev key codes the window server sends. [`window`] opens the game's window on the
 //! desktop and tells the game what happens to it. When a record goes
 //! missing, look for the `.bad` file beside it in
-//! `~/app-data/<bundle id>`.
+//! `~/app-data/<the game's name>`, such as `~/app-data/meander`.
 
 #![forbid(unsafe_code)]
 

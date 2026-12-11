@@ -41,7 +41,7 @@ serial = "authd: lab signed in on pts/"
 # The words after the command are written so that the typed line does not
 # hold what the screen is read for.
 [[step]]
-type = "desktop /applications/org.dukovo.terminal/bin/terminal; echo \"desktop ended\"\": $?\"\n"
+type = "desktop /applications/terminal/bin/terminal; echo \"desktop ended\"\": $?\"\n"
 [[step]]
 serial = "consoled: the screens are lent to another program"
 # The terminal's window shows and has the keyboard a moment after the

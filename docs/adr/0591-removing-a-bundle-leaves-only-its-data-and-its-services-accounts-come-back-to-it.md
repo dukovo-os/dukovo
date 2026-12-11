@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0591. Removing a bundle leaves only its data, and its services' accounts come back to it
 
-- Status: Accepted
+- Status: Accepted; its folders are named by the app's name since [0930](0930-an-app-s-folders-are-named-by-the-last-part-of-its-id-bound-to-it-for-good-on-the-machine.md)
 - Date: 2026-11-20
 
 ## Context

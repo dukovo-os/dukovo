@@ -17,10 +17,12 @@
 //! runs in the bundle's sandbox: a process of its own whose root is a
 //! view (ADR 0215) of the system's commands, libraries, resources and
 //! settings, read-only, the devices every program has, the bundle's
-//! folder, read-only, its data folder, `~/app-data/ID`, which it may
-//! change, and a `/tmp` of its own, each at its real path; with the
-//! network only as its manifest asks, a clean environment, and the
-//! terminal as descriptors 0 to 2. One that was given `display` also
+//! folder, read-only, its data folder, `~/app-data/NAME`, which it may
+//! change, and a `/tmp` of its own, `/tmp/.app-NAME`, each at its real
+//! path. NAME is the app's folder name, which bundled gives it (ADR
+//! 0930); a data folder by its ID, from before names, is taken first. It
+//! runs with the network only as its manifest asks, a clean environment,
+//! and the terminal as descriptors 0 to 2. One that was given `display` also
 //! finds the desktop it was started in, through a socket of its own
 //! (`bundles::desktop`, ADR 0841).
 //!
@@ -54,7 +56,8 @@ use manifest::service::Ports;
 use super::desktop;
 use super::folder::{Dir, fd_stat};
 use super::grants::{self, Grant, Step, YOUR_ACCESS};
-use super::protocol::{AddOn, Answer, Find, Found, Lines, Request};
+use super::names;
+use super::protocol::{AddOn, Answer, FOLDERS_MAX, Find, Found, Lines, Request};
 use super::registry::Place;
 use super::signed::{self, LIST_MAX, MANIFEST_MAX, SIGNATURE_MAX};
 use super::sums::{self, Entry, LIST, SIGNATURE};
@@ -347,7 +350,7 @@ fn with_add_ons(
 ) -> Result<i32, Fail> {
     use std::os::unix::process::ExitStatusExt;
     let uid = sysapi::process::uid();
-    let folder = add_ons_folder(&found.id, uid).map_err(fail)?;
+    let folder = add_ons_folder(found, uid).map_err(fail)?;
     for variable in &add_ons.variables {
         command.env(&variable.0, &folder);
     }
@@ -380,10 +383,11 @@ fn as_system<T>(wait: impl FnOnce() -> T) -> T {
     result
 }
 
-/// The add-ons folder of line `id` for `uid`, made theirs if it is not
-/// there: `~/applications/add-ons/ID`, or for an administrator,
-/// everyone's in `/applications` (ADR 0388).
-fn add_ons_folder(id: &str, uid: u32) -> Result<String, String> {
+/// The add-ons folder of the line `found` names for `uid`, made theirs if
+/// it is not there: `~/applications/add-ons/NAME@LINE`, or for an
+/// administrator, everyone's in `/applications` (ADR 0388); by its full
+/// ID where a folder has it, from before names (ADR 0930).
+fn add_ons_folder(found: &Found, uid: u32) -> Result<String, String> {
     let applications = if uid == 0 {
         bundled::EVERYONE.to_string()
     } else {
@@ -391,11 +395,67 @@ fn add_ons_folder(id: &str, uid: u32) -> Result<String, String> {
         format!("{}/{}", user.home.trim_end_matches('/'), bundled::APPLICATIONS)
     };
     let add_ons = format!("{applications}/{}", bundled::ADD_ONS);
-    let folder = format!("{add_ons}/{id}");
-    for path in [&applications, &add_ons, &folder] {
+    for path in [&applications, &add_ons] {
         folder_of(path, uid, 0o755)?;
     }
+    let folder = format!("{add_ons}/{}", names::entry_at(&add_ons, &found.id, &found.name));
+    folder_of(&folder, uid, 0o755)?;
     Ok(folder)
+}
+
+/// The data folder of the app `found` names in `app_data`, the person's
+/// apps' data folder, both made theirs if they are not there: by its full
+/// ID where a folder has it, from before names, else by the name its new
+/// folders take (ADR 0930). Its name there.
+fn data_folder(app_data: &str, found: &Found, uid: u32) -> Result<String, String> {
+    own_folder(app_data, uid)?;
+    let entry = names::entry_at(app_data, &found.id, &found.name);
+    own_folder(&format!("{app_data}/{entry}"), uid)?;
+    Ok(entry)
+}
+
+/// The folder names bundled gives the apps `ids` that are installed for
+/// the asker or for everyone, or were (ADR 0930): each one's full ID and
+/// name.
+///
+/// # Errors
+///
+/// When bundled cannot be asked, or refuses.
+pub(crate) fn folder_names(ids: &[String]) -> Result<Vec<(String, String)>, String> {
+    let mut named = Vec::new();
+    for some in ids.chunks(FOLDERS_MAX) {
+        let (_stream, mut input) = ask(&Request::Folders { ids: some.to_vec() }, None)?;
+        loop {
+            match answer(&mut input).map_err(|f| f.message)? {
+                Answer::Folder { id, name } => named.push((id, name)),
+                Answer::Ok(_) => break,
+                Answer::Error(why) => return Err(why),
+                _ => return Err("bundled answered out of turn".into()),
+            }
+        }
+    }
+    Ok(named)
+}
+
+/// The data folders of the apps `apps` other than `own`, which a program
+/// given `files.app-data` reads, as paths in `app_data`, the person's
+/// apps' data folder: each by its full ID where a folder has it, from
+/// before names, else by the name bundled gives it (ADR 0930). An app
+/// bundled names no folder of, or with no data, is left out.
+fn other_apps_data(app_data: &str, apps: &[String], own: &str) -> Vec<String> {
+    let others: Vec<String> = apps.iter().filter(|app| *app != own).cloned().collect();
+    if others.is_empty() {
+        return Vec::new();
+    }
+    let named = folder_names(&others).unwrap_or_else(|why| {
+        eprintln!("bundle: {own}: the data of other apps is left out: {why}");
+        Vec::new()
+    });
+    named
+        .iter()
+        .map(|(id, name)| format!("{app_data}/{}", names::entry_at(app_data, id, name)))
+        .filter(|path| std::fs::symlink_metadata(path).is_ok())
+        .collect()
 }
 
 /// When the folder at `path` last changed, and which it is; none if
@@ -495,8 +555,8 @@ pub fn open_sealed(found: &Found) -> Result<Sealed, String> {
     if dir.stat().map_err(|e| format!("{places}: {e}"))?.st_uid != owner {
         return Err(format!("{places} is not its owner's"));
     }
-    let path = format!("{places}/{}", found.id);
-    let folder = dir.dir_at(&found.id).map_err(|e| format!("{path}: {e}"))?;
+    let path = format!("{places}/{}", found.folder);
+    let folder = dir.dir_at(&found.folder).map_err(|e| format!("{path}: {e}"))?;
     let st = folder.stat().map_err(|e| format!("{path}: {e}"))?;
     if st.st_uid != 0 || st.st_mode & 0o7777 != 0o555 {
         return Err(format!("{path} is not sealed: bundled did not install it so"));
@@ -895,19 +955,23 @@ fn start(
     }
     let serial = if given.serial { serial_ports() } else { Vec::new() };
     let app_data = format!("{home}/{}", bundled::APP_DATA);
-    own_folder(&app_data, uid).map_err(fail)?;
-    let data = format!("{app_data}/{}", found.id);
-    own_folder(&data, uid).map_err(fail)?;
+    let entry = data_folder(&app_data, found, uid).map_err(fail)?;
+    let data = format!("{app_data}/{entry}");
     // Another version than last ran: its data as that one left it is
     // kept first, or brought back (ADR 0384). As the person, so only what
     // they may read is copied.
     let version = &sealed.manifest.version.0;
-    match super::snapshots::carry(Path::new(&app_data), &found.id, version, SystemTime::now()) {
+    match super::snapshots::carry(Path::new(&app_data), &entry, version, SystemTime::now()) {
         Ok(Some(said)) => eprintln!("bundle: {said}"),
         Ok(None) => {}
         Err(why) => eprintln!("bundle: {}: its data as it was is not kept: {why}", found.id),
     }
-    let tmp = format!("/tmp/.app-{}", found.id);
+    let others = if given.home {
+        Vec::new()
+    } else {
+        other_apps_data(&app_data, &given.app_data, &found.id)
+    };
+    let tmp = format!("/tmp/.app-{}", found.name);
     own_folder(&tmp, uid).map_err(fail)?;
     // Its keyring, served for this run at authd's path in its view (ADR
     // 0396), from a folder of the person's alone. Without it, the program
@@ -939,6 +1003,7 @@ fn start(
         given: &given,
         home,
         data: &data,
+        others: &others,
         tmp: &tmp,
         serial: &serial,
         keyring: served.as_ref(),
@@ -993,17 +1058,12 @@ impl Linux<'_> {
             }
         }
         let app_data = format!("{home}/{}", bundled::APP_DATA);
-        own_folder(&app_data, uid).map_err(fail)?;
-        let data = format!("{app_data}/{}", found.id);
-        own_folder(&data, uid).map_err(fail)?;
+        let entry = data_folder(&app_data, found, uid).map_err(fail)?;
+        let data = format!("{app_data}/{entry}");
         if !self.your_access {
             let version = &manifest.version.0;
-            match super::snapshots::carry(
-                Path::new(&app_data),
-                &found.id,
-                version,
-                SystemTime::now(),
-            ) {
+            match super::snapshots::carry(Path::new(&app_data), &entry, version, SystemTime::now())
+            {
                 Ok(Some(said)) => eprintln!("bundle: {said}"),
                 Ok(None) => {}
                 Err(why) => {
@@ -1011,9 +1071,14 @@ impl Linux<'_> {
                 }
             }
         }
+        let others = if self.your_access || given.home {
+            Vec::new()
+        } else {
+            other_apps_data(&app_data, &given.app_data, &found.id)
+        };
         let add_ons = match &manifest.add_ons {
             Some(add_ons) => {
-                let folder = add_ons_folder(&found.id, uid).map_err(fail)?;
+                let folder = add_ons_folder(found, uid).map_err(fail)?;
                 let variables = add_ons.variables.iter().map(|v| v.0.clone()).collect();
                 Some((folder, variables, format!("{}", add_ons.commands)))
             }
@@ -1037,6 +1102,7 @@ impl Linux<'_> {
             given,
             your_access: self.your_access,
             data,
+            others,
             add_ons: add_ons.map(|(folder, variables, _)| (folder, variables)),
             follow,
         })?;
@@ -1080,6 +1146,8 @@ pub struct Plan<'a> {
     pub home: &'a str,
     /// Its data folder and its `/tmp`, which it may change.
     pub data: &'a str,
+    /// The data folders of the other apps it reads (`files.app-data`).
+    pub others: &'a [String],
     pub tmp: &'a str,
     /// The serial ports' terminals it is given.
     pub serial: &'a [String],
@@ -1119,7 +1187,6 @@ pub(crate) mod sandbox {
     use radix_abi::{Status, jit, network, process, startup};
 
     use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, SHARED, VOLUMES, stopped_line};
-    use crate::bundled::APP_DATA;
     use crate::bundles::protocol::Answer;
     use crate::bundles::{desktop, keyring};
     use crate::signin::{self, Spares};
@@ -1361,12 +1428,8 @@ pub(crate) mod sandbox {
                 attach(&format!("{}/{folder}", plan.home), *write)?;
             }
             // Its own is its data folder, attached as it may change it.
-            let own = &plan.sealed.manifest.full_id();
-            for app in plan.given.app_data.iter().filter(|app| *app != own) {
-                let path = format!("{}/{APP_DATA}/{app}", plan.home);
-                if std::fs::symlink_metadata(&path).is_ok() {
-                    attach(&path, false)?;
-                }
+            for path in plan.others {
+                attach(path, false)?;
             }
         }
         if plan.given.volumes && std::fs::symlink_metadata(VOLUMES).is_ok() {
@@ -1808,11 +1871,11 @@ mod tests {
         .iter()
         .map(|(k, v)| ((*k).into(), (*v).into()))
         .collect();
-        let env = environment(&user, "/users/alice/app-data/org.example.notes", &caller);
+        let env = environment(&user, "/users/alice/app-data/notes", &caller);
         assert_eq!(
             env,
             [
-                "HOME=/users/alice/app-data/org.example.notes",
+                "HOME=/users/alice/app-data/notes",
                 "USER=alice",
                 "LOGNAME=alice",
                 "PATH=/system/commands",

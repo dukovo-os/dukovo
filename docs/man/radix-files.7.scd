@@ -387,10 +387,12 @@ on it at every boot. Each folder is named for what it holds:
 :< a tmpfs: the state of running services, such as Spark's control
    socket
 |  _/applications_
-:< the bundles installed for everyone, each in a folder by its ID, and
+:< the bundles installed for everyone, each in a folder by its short
+   name (the last part of its ID: _notes_ for _org.example.notes_; a
+   folder from before keeps the ID until the machine moves it), and
    _commands_, a link by each of their commands, which every session's
    *PATH* names; each person's own are in _applications_ in their home,
-   and each bundle's data in _app-data/ID_ there (*bundled*(8))
+   and each bundle's data in _app-data/NAME_ there (*bundled*(8))
 |  _/users_
 :< the users' homes
 |  _/shared_

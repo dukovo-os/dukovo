@@ -390,15 +390,16 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	the files a project chooses with.
 
 *list* [*--json*]
-	Lists the bundles you can run, yours and everyone's: ID, version,
-	whose, its known flaws (FLAWS), and name; a bundle whose version a
-	catalog or its feed withdrew says so, with the reason, and says if
-	it is stopped. *--json* prints them as one line of JSON (JSON).
+	Lists the bundles you can run, yours and everyone's: ID, its
+	folder's name (FOLDER, see FOLDERS), version, whose, its known flaws
+	(FLAWS), and name; a bundle whose version a catalog or its feed
+	withdrew says so, with the reason, and says if it is stopped. *--json* prints them as one line of JSON (JSON).
 
 *info* _id_ [*--json*]
 	Shows an installed bundle's sheet, with every known flaw of its
 	version, what you said of its permissions
-	and since when, when it was installed, where, and where its data is,
+	and since when, when it was installed, where, and where its data is
+	(_in /applications/notes; its data: each person's app-data/notes_),
 	and what the data takes when *bundled* has measured it (for a bundle
 	installed for everyone that keeps data of its services),
 	which version it can go back to, whether it is held, and whether
@@ -408,7 +409,7 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 *remove* _id_ [*--for-everyone*] [*--keep-data* | *--purge*]
 	Removes your bundle, or with *--for-everyone* one installed for
 	everyone, through *elevate*(8). It asks whether to delete its
-	settings and data, _~/app-data/id_, and the copies of it kept for
+	settings and data, _~/app-data/NAME_, and the copies of it kept for
 	going back, too; *--keep-data* and *--purge* answer for scripts. The
 	version kept to go back to goes with it. Its services stop and go,
 	with their accounts and the folders they made in
@@ -481,9 +482,9 @@ sandbox (ADR 0225), a process whose root is a view of:
   the pixels of a window are shared (ADR 0851); it has no
   _/devices/shm_, where programs share memory by name;
 - the bundle's own folder, read-only, at its path;
-- its data folder, _~/app-data/id_, which it may change, made if it
+- its data folder, _~/app-data/NAME_, which it may change, made if it
   is not there, mode 0700, and its home;
-- a _/tmp_ of its own, which is _/tmp/.app-id_ of yours;
+- a _/tmp_ of its own, which is _/tmp/.app-NAME_ of yours;
 - the links of _/_ and _/system_, so _/bin/sh_ is there;
 - what you allowed it (PERMISSIONS).
 
@@ -496,6 +497,17 @@ network at all, so it cannot make a socket. Its environment is clean:
 *LANG*, *LC\_\** and *TZ*, and for a program with a desktop
 *WAYLAND_DISPLAY* and *XDG_RUNTIME_DIR* (PERMISSIONS). Its descriptors
 0 to 2 are yours; bundle waits for it and exits with its status.
+
+# FOLDERS
+
+A bundle's folders are named by the last dot-separated part of its ID:
+_org.example.notes_ is in _/applications/notes_ or _~/applications/notes_,
+with its data in _~/app-data/notes_, and a line adds _@LINE_ (_node@24_).
+An ID whose name another ID has first on the computer gets _-2_, _-3_ and on
+to _-999_ after it; _add-ons_, _commands_ and _linux_ are never a name
+(*bundled*(8), FOLDER NAMES). Every command still takes the ID. A folder
+made before names keeps the ID as its name until *bundled* moves it, and
+*list* shows that name in its FOLDER column.
 
 # LINES
 
@@ -553,14 +565,14 @@ add-on runs (ADD-ONS).
 
 A line whose manifest has *add_ons*, such as Node.js 22, keeps what its
 package manager installs for each person in a folder of theirs,
-_~/applications/add-ons/id@line_ (ADR 0388): its commands that run with
+_~/applications/add-ons/NAME@LINE_ (ADR 0388): its commands that run with
 your access find the folder in the variables the manifest names, such as
 *NPM_CONFIG_PREFIX*, so *npm install -g* installs there with no
 *elevate*. When the folder of the add-ons' commands changed, as a run
 of such a command ends, *bundled*(8) links each of them beside your
 commands, where they are on your *PATH* until they go. Through
 *elevate*, an administrator's add-ons are everyone's, in
-_/applications/add-ons/id@line_.
+_/applications/add-ons/NAME@LINE_.
 
 An add-on's command runs with your access, as a program of yours, on
 the line it was added with: what it runs of the line's commands is of
@@ -731,8 +743,8 @@ another key, installing it from that catalog replaces the app: the sheet
 says *Warning*, names the old key and the day it was bound, and says the
 app of that key is removed and its data set aside, not deleted. The old
 bundle is removed, with its services' accounts, and its previous version
-is not kept; its data, in _~/app-data/ID_ and its copies, moves to
-_~/app-data/.set-aside/ID-YYYY-MM-DD/_ as *data* and *snapshots*, and
+is not kept; its data, in _~/app-data/NAME_ and its copies, moves to
+_~/app-data/.set-aside/NAME-YYYY-MM-DD/_ as *data* and *snapshots*, and
 for an install for everyone the same in each person's home, and
 _/shared/services/ID_ to _/shared/services/.set-aside/ID-YYYY-MM-DD_;
 a name already there gets *-2*, *-3*. What people allowed the old key's
@@ -828,7 +840,7 @@ unhold* lets it update again.
 
 The first time another version of an app runs for you, bundle keeps a
 copy of the app's data as the version that ran before left it, in
-_~/app-data/.snapshots/id/version_, and says so; the new version goes on
+_~/app-data/.snapshots/NAME/version_, and says so; the new version goes on
 with the data. When you go back to that version, its copy comes back in
 place of the data, and what the newer version left is kept in turn. A
 copy is kept for 30 days.
@@ -989,6 +1001,9 @@ bundle you can run, by ID and then yours before everyone's:
 
 *id*
 	The bundle's ID, with its line when it has one (*org.nodejs.node@22*).
+
+*folder*
+	The name of its folder (FOLDERS).
 
 *name*
 	Its name, as it says it.
@@ -1200,24 +1215,24 @@ _$XDG_DATA_HOME/bundle/developer.key_, _developer.pub_
 	unless set.
 
 _/applications_, _~/applications_
-	The bundles for everyone and your own, sealed, and their
-	_commands_ folders.
+	The bundles for everyone and your own, sealed, each in a folder by
+	its name (FOLDERS), and their _commands_ folders.
 
-_~/app-data/id_
+_~/app-data/NAME_
 	A bundle's settings and data, its home when it runs.
 
-_~/app-data/.snapshots/id_
+_~/app-data/.snapshots/NAME_
 	The copies of a bundle's data that each version left, for 30 days,
 	and _.ran_, the version that last ran.
 
-_/applications/.previous-id_, _~/applications/.previous-id_
+_/applications/.previous-NAME_, _~/applications/.previous-NAME_
 	The version of a bundle that its last update replaced, sealed.
 
 _.nvmrc_, _.node-version_, ...
 	A project's file that says which line runs a command, as a bundle's
 	*line_files* name them (LINES).
 
-_~/applications/add-ons/id@line_, _/applications/add-ons/id@line_
+_~/applications/add-ons/NAME@LINE_, _/applications/add-ons/NAME@LINE_
 	What a line's package manager installed for you, or for everyone
 	(ADD-ONS).
 

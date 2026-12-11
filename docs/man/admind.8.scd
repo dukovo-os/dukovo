@@ -261,7 +261,12 @@ areas'. Besides the routes of the actions there are these:
 	sets *state* to *stopped* and *enabled* to *false*. Install the
 	collection from its release at github.com/dukovo-os/ansible with
 	*ansible-galaxy collection install*, which needs ansible-core 2.22 or
-	later. The task of every other action is *ansible.builtin.command*
+	later. The task of *apps.install* is one of the module
+	*dukovo.system.bundle*, with *id*, *for_everyone* set to *true* and
+	*state* set to *present*, and *become: true*; it installs the app
+	for everyone when no one has it and otherwise changes nothing,
+	whatever its folder's name, and takes the newest version the
+	catalogs list. The task of every other action is *ansible.builtin.command*
 	with the command's words as *argv*, with *become: true* for what runs
 	as an administrator and *changed_when: false* for a read.
 

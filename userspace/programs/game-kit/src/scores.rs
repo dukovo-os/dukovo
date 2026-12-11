@@ -45,7 +45,7 @@ pub struct Store {
 
 impl Store {
     /// The file `file_name` in `$HOME`, the sandbox's own folder
-    /// (`~/app-data/<bundle id>`).
+    /// (`~/app-data/<the game's name>`).
     ///
     /// # Errors
     ///

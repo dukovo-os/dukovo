@@ -163,7 +163,7 @@ best; it is not told of every brick.
 # SCORES AND CHOICES
 
 rubble keeps what it remembers in
-_~/app-data/org.dukovo.rubble/scores.json_: for each speed the best
+_~/app-data/rubble/scores.json_: for each speed the best
 score and the furthest level reached, and the choices the menu last
 had, which are the choices it opens on.
 
@@ -186,14 +186,14 @@ fails is also said once, and the game goes on.
 
 *HOME*
 	The folder the scores are kept in: the bundle's own folder,
-	_~/app-data/org.dukovo.rubble_.
+	_~/app-data/rubble_.
 
 # FILES
 
-_~/app-data/org.dukovo.rubble/scores.json_
+_~/app-data/rubble/scores.json_
 	The scores and the last choices.
 
-_~/app-data/org.dukovo.rubble/scores.json.bad_
+_~/app-data/rubble/scores.json.bad_
 	A scores file that could not be read.
 
 _/system/resources/fonts/_

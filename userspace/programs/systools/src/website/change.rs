@@ -30,7 +30,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use super::answer::{self, Probe};
 use super::conf::{self, Facts, Kind};
 use super::folder::{self, CheckFiles, Made, Make, Owner};
-use super::host::{BUNDLE_CONF, Host, NGINX, NGINX_BUNDLE, PHP_BUNDLE, PHP_FPM, Paths, Svc};
+use super::host::{Host, NGINX, NGINX_BUNDLE, PHP_BUNDLE, PHP_FPM, Paths, Svc};
 use super::plan::{
     self, DEFAULT_FILE, Main, SETTINGS, Spec, Wanted, default_text, named_certificates, site_text,
 };
@@ -427,9 +427,12 @@ pub fn conf_checks(
                 state.nginx = Some(Svc { enabled: true, running: true });
             }
             None => {
-                let bundled = read_text(&ctx.paths.real(BUNDLE_CONF)).map_err(Refusal::plain)?;
+                // The bundle's own copy, which nginx's first start copies
+                // into its data folder.
+                let folder = ctx.host.bundle_folder(NGINX_BUNDLE).map_err(Refusal::plain)?;
+                path = format!("{folder}/conf/nginx.conf");
+                let bundled = read_text(&ctx.paths.real(&path)).map_err(Refusal::plain)?;
                 state.conf = bundled.map(conf_of);
-                path = BUNDLE_CONF.to_string();
                 live = false;
                 checks.warn(
                     "nginx has not started yet, so its settings are checked once it has: it \

@@ -32,7 +32,7 @@ set -u
 
 bundles="org.nginx.nginx net.php.php org.postgresql.postgresql io.valkey.valkey"
 services="nginx php-fpm postgresql valkey"
-psql=/applications/org.postgresql.postgresql/bin/psql
+psql=/applications/postgresql/bin/psql
 state=/system/state/server-week
 shelf=/system/state/server-week-shelf
 backup_name=server-week
