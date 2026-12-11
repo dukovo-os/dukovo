@@ -424,6 +424,7 @@ fn fill_root(
     };
     settings::write(answers, &target)?;
     features::turn_on(answers, &target, log)?;
+    features::set_web_console(answers, &target, log)?;
     let console = answers.serial_console(machine::on_serial_console());
     install_startup(parts, root, console, speech, log)?;
     install_rescue(&parts.boot, source, log)?;

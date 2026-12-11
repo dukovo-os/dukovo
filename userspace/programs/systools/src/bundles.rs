@@ -507,24 +507,14 @@ fn check(what: &str) -> Result<i32, Fail> {
 }
 
 /// What of the files `manifest` names `folder` lacks: each program, as
-/// an executable file, and the icon. A Linux bundle's programs must be
-/// Linux programs, or scripts: a Dukovo program in one would run in a
-/// Linux view that has none of what it needs.
+/// an executable file, and the icon; and each program that would run as
+/// another system's than the bundle's runtime ([`foreign_programs`]).
 fn missing_files(manifest: &Manifest, folder: &Path) -> Vec<String> {
     let mut missing = Vec::new();
-    let linux = manifest.runtime == bundle::Runtime::Linux;
     for (name, program) in manifest.programs.iter() {
         for (arch, path) in program.path.iter() {
             match fs::metadata(folder.join(&path.0)) {
-                Ok(meta) if meta.is_file() && meta.permissions().mode() & 0o111 != 0 => {
-                    if linux && dukovo_program(&folder.join(&path.0)) {
-                        missing.push(format!(
-                            "a Linux bundle holds Linux programs: {}, program {name}, is a Dukovo \
-                             program",
-                            path.0
-                        ));
-                    }
-                }
+                Ok(meta) if meta.is_file() && meta.permissions().mode() & 0o111 != 0 => {}
                 // A WebAssembly module is not run as a program is.
                 Ok(meta) if meta.is_file() && *arch == bundle::Arch::Wasm => {}
                 Ok(meta) if meta.is_file() => missing.push(format!(
@@ -540,13 +530,42 @@ fn missing_files(manifest: &Manifest, folder: &Path) -> Vec<String> {
     {
         missing.push(format!("the icon is not at {}", icon.0));
     }
+    missing.extend(foreign_programs(manifest, folder));
     missing
 }
 
-/// Whether the file at `path` is a program `exec` runs as Dukovo's.
-fn dukovo_program(path: &Path) -> bool {
-    let abi = fs::File::open(path).and_then(|file| crate::linux::elf::abi_of(&file));
-    matches!(abi, Ok(Some(radix_elf::Abi::Dukovo)))
+/// Each program of `manifest`'s in `folder` that `exec` would run as
+/// another system's than the bundle's runtime says, which fails at its
+/// first call (ADR 0610), as a line saying why. A Linux bundle's programs
+/// must be Linux programs, or scripts: a Dukovo program in one would run
+/// in a Linux view that has none of what it needs. A native bundle's must
+/// carry Dukovo's note or name its dynamic linker: one without, as every
+/// program built before the note was, runs as a Linux program, and
+/// Dukovo's C library stops it at its first call with SIGILL. A script,
+/// a WebAssembly module or a file that is not there is not looked at.
+pub(crate) fn foreign_programs(manifest: &Manifest, folder: &Path) -> Vec<String> {
+    let linux = manifest.runtime == bundle::Runtime::Linux;
+    let mut foreign = Vec::new();
+    for (name, program) in manifest.programs.iter() {
+        for (_, path) in program.path.iter() {
+            let abi = fs::File::open(folder.join(&path.0))
+                .and_then(|file| crate::linux::elf::abi_of(&file));
+            match abi {
+                Ok(Some(radix_elf::Abi::Dukovo)) if linux => foreign.push(format!(
+                    "a Linux bundle holds Linux programs: {}, program {name}, is a Dukovo program",
+                    path.0
+                )),
+                Ok(Some(radix_elf::Abi::Linux)) if !linux => foreign.push(format!(
+                    "{}, program {name}, would run as a Linux program: it was built for an \
+                     earlier Dukovo, without the note that marks Dukovo's programs; install a \
+                     newer build of it",
+                    path.0
+                )),
+                _ => {}
+            }
+        }
+    }
+    foreign
 }
 
 /// `bundle upgrade-manifest [FOLDER | FILE]`: brings a manifest of an
@@ -1962,7 +1981,7 @@ mod tests {
     }
 
     #[test]
-    fn a_linux_bundle_holding_a_dukovo_program_is_refused() {
+    fn a_bundle_holding_another_systems_program_is_refused() {
         let folder =
             std::env::temp_dir().join(format!("bundle-linux-check-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
@@ -1991,6 +2010,17 @@ mod tests {
             ["a Linux bundle holds Linux programs: bin/tool, program tool, is a Dukovo program"]
         );
         let native = bundle::from_json(&text("native")).unwrap();
+        assert_eq!(missing_files(&native, &folder), Vec::<String>::new());
+        // A native program without Dukovo's note, as one built before it.
+        fs::write(&program, crate::linux::elf::executable(None)).unwrap();
+        assert_eq!(
+            foreign_programs(&native, &folder),
+            ["bin/tool, program tool, would run as a Linux program: it was built for an \
+                 earlier Dukovo, without the note that marks Dukovo's programs; install a newer \
+                 build of it"]
+        );
+        assert_eq!(missing_files(&native, &folder), foreign_programs(&native, &folder));
+        fs::write(&program, "#!/bin/sh\n").unwrap();
         assert_eq!(missing_files(&native, &folder), Vec::<String>::new());
         let _ = fs::remove_dir_all(&folder);
     }

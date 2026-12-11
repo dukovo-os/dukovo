@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-about = "The install stick's installer erases a blank disk and installs Dukovo, every screen answered by keys and File sharing ticked; with the stick pulled the disk boots, and the account made in the screens signs in"
+about = "The install stick's installer erases a blank disk and installs Dukovo, every screen answered by keys and File sharing ticked; with the stick pulled the disk boots, and the account made in the screens signs in, with the web console running"
 time = "30m"
 boot = "stick"
 disk = "8G"
@@ -78,7 +78,7 @@ keys = ["ret"]
 
 # Review: everything the install does, and the disk's name to confirm it.
 [[step]]
-screen = ["Step 6 of 6", "ada (Ada Lovelace), administrator", "America/Denver", "lab-installed", "web console on (from release 0.16)", "Type sda to confirm"]
+screen = ["Step 6 of 6", "ada (Ada Lovelace), administrator", "America/Denver", "lab-installed", "web console on", "Type sda to confirm"]
 [[step]]
 type = "sda\n"
 [[step]]
@@ -127,3 +127,8 @@ screen = "admins: admins:x:10:ada"
 type = "feature list | tail -1\n"
 [[step]]
 screen = "file-sharing  added      File sharing"
+# Server turns the web console on: admind runs from the first boot.
+[[step]]
+type = "service admind status | grep Active\n"
+[[step]]
+screen = "Active: active (running)"
