@@ -111,7 +111,7 @@ export async function showAccount(view, { name, route }) {
     return h('section', { class: 'card acc-card', 'aria-labelledby': 'acc-name' },
       top(account, accountLine(account, view.time.zone)),
       isDisabled(account) && h('div', { class: 'banner warn', role: 'status' }, icon('lock'), h('div', {}, h('p', {}, `${name} is disabled: nothing signs in to the account.`))),
-      h('dl', { class: 'rows' }, ...rows.name, ...rows.groups, ...rows.admin, ...rows.console, ...rows.password, ...second, ...rows.shell),
+      h('dl', { class: 'rows' }, ...rows.name, ...rows.groups, ...rows.admin, ...rows.console, ...rows.password, ...rows.changed, ...rows.ends, ...rows.mark, ...second, ...rows.shell),
       kind === 'full' && managedSection(ctx),
       keysSection(ctx),
       tokensSection(ctx),

@@ -83,11 +83,11 @@ test('the headline says the right to administer, the number and since when', () 
   assert.equal(accountLine(owner, PRAGUE, NOW).includes('null'), false);
 });
 
-test('the password row says set or none with the day it changed, and nothing for a person who is not told', () => {
-  assert.equal(passwordWords(account('a', { password: 'set', password_changed_ms: at(2026, 10, 19, 12) }), DENVER, NOW), 'Set, changed Oct 19');
-  assert.equal(passwordWords(account('a', { password: 'set' }), DENVER, NOW), 'Set');
-  assert.equal(passwordWords(account('a', { password: 'none' }), DENVER, NOW), 'None');
-  assert.equal(passwordWords(account('a'), DENVER, NOW), null);
+test('the password row says set or none, and nothing for a person who is not told', () => {
+  assert.equal(passwordWords(account('a', { password: 'set', password_changed_ms: at(2026, 10, 19, 12) })), 'Set');
+  assert.equal(passwordWords(account('a', { password: 'set' })), 'Set');
+  assert.equal(passwordWords(account('a', { password: 'none' })), 'None');
+  assert.equal(passwordWords(account('a')), null);
 });
 
 // ---- the second step, keys and tokens --------------------------------------------

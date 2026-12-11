@@ -3,7 +3,9 @@
 
 // The rows of one account that are changed in place (design 7.5 and 7.6): the
 // full name, the groups, the right to administer and to sign in to the
-// console, the password and the shell. On the person's own account the
+// console, the password and the shell, and for another account the last day
+// and the mark that has its person choose a new password at the next
+// sign-in (ADR 1115). On the person's own account the
 // administrator right and the console are told and not switched: the
 // console never takes away what the person is using (ADM-136), and says where
 // it is done instead.
@@ -11,7 +13,7 @@
 import { h } from '../../dom.js';
 import { passwordWords } from '../../lib/account-model.js';
 import {
-  nameCall, passwordCall, rightsCall, SELF, showPasswordArgs,
+  changedWords, endsWords, expiresCall, markCall, nameCall, passwordCall, rightsCall, SELF, showPasswordArgs, todayIn,
 } from './model.js';
 import { openForm } from './open.js';
 import { rowSwitch } from './switch.js';
@@ -90,6 +92,76 @@ function changePassword({ view, own, name, reload }) {
   };
 }
 
+/** What the dialog of the last day says when the day typed is past, which ends the account at once. */
+export const ENDS_AT_ONCE = 'That day is past: the account ends at once, and what it runs stops now.';
+
+/** The last day's dialog: a day, or nothing for an account that does not end. */
+function changeEnds({ view, name, endsDay, reload }) {
+  return async () => {
+    const [{ textField }, { dayProblem }] = await Promise.all([import('./fields.js'), import('./typed-model.js')]);
+    const field = textField({
+      label: 'Last day',
+      mono: true,
+      value: endsDay ?? '',
+      placeholder: '2027-06-30',
+      hint: 'The last day the account can be used, written as 2027-06-30. Leave it empty for no end.',
+    });
+    const warning = h('div', { class: 'banner warn', role: 'status' }, h('div', {}, h('p', {}, ENDS_AT_ONCE)));
+    warning.hidden = true;
+    /** Whether the day typed is a real day that is past. */
+    const past = () => {
+      const typed = field.input.value.trim();
+      return typed !== '' && dayProblem(typed) === '' && typed < todayIn(view.time.zone);
+    };
+    field.input.addEventListener('input', () => { warning.hidden = !past(); });
+    const callOf = () => {
+      const typed = field.input.value.trim();
+      return typed === '' || dayProblem(typed) === '' ? expiresCall({ name, expires: typed }) : null;
+    };
+    const done = await openForm(view, {
+      title: `Change when ${name} ends`,
+      icon: 'accounts',
+      lead: [`After its last day ${name}'s account is like a disabled one: nothing signs in to it. It does not end before then.`],
+      fields: [field.element, warning],
+      label: 'Save',
+      command: callOf,
+      async submit(confirm, errors) {
+        const typed = field.input.value.trim();
+        const problem = typed === '' ? '' : dayProblem(typed);
+        if (problem !== '') {
+          field.fault(problem);
+          return false;
+        }
+        const call = callOf();
+        return (await view.api.run(call.action, call.args, {
+          button: confirm,
+          words: {
+            unlock: `change when ${name} ends`, running: 'Saving', done: typed === '' ? `${name} does not end.` : 'The last day is saved.',
+          },
+          where: { slot: errors, fields: { expires: field.input } },
+        })).ok;
+      },
+    });
+    if (done) reload();
+  };
+}
+
+/** The switch that asks for a new password at the next sign-in, which an administrator sets for another account. */
+function markSwitch({ view, name, account, reload }) {
+  return rowSwitch({
+    label: 'Ask for a new password at next sign-in',
+    on: account.change_password === true,
+    action: 'change-password',
+    async toggle(switchButton) {
+      const call = markCall({ name, on: account.change_password !== true });
+      const done = await view.api.run(call.action, call.args, {
+        button: switchButton, words: { unlock: `change whether ${name} is asked for a new password`, busy: 'Saving…', done: 'Saved.' },
+      });
+      if (done.ok) reload();
+    },
+  });
+}
+
 /** The question before the administrator right is given or taken away. */
 function askAdmin({ view, name, reload }, on) {
   return async (switchButton) => {
@@ -146,7 +218,10 @@ export function accountRows(ctx) {
   const full = kind === 'full';
   // A managed account is never an administrator's and never signs in to the console: authd refuses both.
   const managed = account.managed === true;
-  const password = passwordWords(account, view.time.zone);
+  const password = passwordWords(account);
+  const changed = changedWords(account, view.time.zone);
+  // authd tells an administrator, and the account itself, when it ends; the rows are not there when it does not.
+  const ends = full ? endsWords(account, view.time.zone) : null;
   const groups = account.groups ?? [];
   return {
     name: row('Full name', account.full_name ? account.full_name : h('span', { class: 'muted' }, 'None'), ' ',
@@ -163,7 +238,14 @@ export function accountRows(ctx) {
     password: row('Password',
       password && [password, ' '],
       button('Change…', changePassword(ctx), own ? 'Change your password' : `Change the password of ${name}`, 'password'),
-      h('div', { class: 'small muted' }, 'Never expires. Dukovo never forces a change.')),
+      h('div', { class: 'small muted' }, 'It does not expire on a schedule: it is changed when its person chooses to, or when an administrator asks for it.')),
+    changed: changed === null ? [] : row('Password last changed', changed),
+    ends: ends === null ? [] : row('Ends',
+      ends.ended ? [h('span', { class: 'pill warn' }, 'Ended'), ' ', ends.words] : ends.words, ' ',
+      button('Change…', changeEnds({ ...ctx, endsDay: account.expires ?? null }), `Change when ${name} ends`, 'ends'),
+      ends.ended && h('div', { class: 'small muted' }, 'Nothing signs in to the account.')),
+    mark: ends === null ? [] : row('New password', markSwitch(ctx),
+      h('div', { class: 'small muted' }, 'It is asked for before anything else, and the mark is taken off once the person has chosen one.')),
     shell: row('Shell', h('span', { class: 'mono' }, account.shell || 'None')),
   };
 }

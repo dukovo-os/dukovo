@@ -14,6 +14,7 @@ import {
 } from '../../lib/account-model.js';
 import { managersArg } from '../../lib/managed-model.js';
 import { counted } from '../../lib/size-words.js';
+import { makeTime } from '../../lib/time.js';
 
 /** The sentence that goes with what the console never does to the account in use (ADM-136, design 7.6): the words, and the command in the code style. */
 export const SELF = Object.freeze({
@@ -290,4 +291,82 @@ export const groupRenameCall = ({ name, to }) => ({ action: 'accounts.group-rena
 /** The call that sets the members of the group `name` to `members` (names), none included. */
 export const groupMembersCall = ({ name, members }) => ({
   action: 'accounts.group-members', args: { name, members: membersArg(members) },
+});
+
+// ---- end dates and the new password at the next sign-in (ADR 1115) -----------------------
+
+/** The day `now` is in `zone`, as `YYYY-MM-DD`: an account ends at the midnight after its last day in the machine's zone. */
+export function todayIn(zone, now = Date.now()) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: makeTime(zone).zone, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now);
+  const of = (type) => parts.find((part) => part.type === type).value;
+  return `${of('year')}-${of('month')}-${of('day')}`;
+}
+
+/**
+ * What an account's "Ends" row says: `{words, ended}`. `words` is its last
+ * day, or "Never"; `ended` is whether that day is past, so that nothing
+ * signs in to the account. Null when authd does not say (`change_password`
+ * is null with it), as for an account the person may not read.
+ */
+export function endsWords(account, zone, now = Date.now()) {
+  if (typeof account.change_password !== 'boolean') return null;
+  if (typeof account.expires !== 'string') return { words: 'Never', ended: false };
+  return { words: account.expires, ended: account.expires < todayIn(zone, now) };
+}
+
+/** The call that sets the last day of the account `name` to `expires` (`YYYY-MM-DD`), or takes it away with an empty text. */
+export const expiresCall = ({ name, expires }) => ({
+  action: 'accounts.set', args: { name, expires: expires === '' ? 'never' : expires },
+});
+
+/** The call that sets whether the account `name` is asked for a new password at its next sign-in. */
+export const markCall = ({ name, on }) => ({ action: 'accounts.set', args: { name, change_password: on } });
+
+/** "Password last changed": when the password was last set, from `password_changed_ms`, or null when the machine does not say. */
+export function changedWords(account, zone, now = Date.now()) {
+  if (!Number.isFinite(account.password_changed_ms)) return null;
+  return makeTime(zone, () => now).when(account.password_changed_ms / 1000);
+}
+
+// ---- the password policy (ADR 1116) ---------------------------------------------------------
+
+/** The least length a policy may ask for, from 8 to 64 characters, and the one it has when none is given (`accounts::policy`). */
+export const LEAST = Object.freeze({ min: 8, max: 64, usual: 15 });
+
+/**
+ * The policy in words, from `user policy --json`: "On: at least 15
+ * characters, common passwords refused, passwords that hold the account's
+ * name refused." or the off words, which say what a new password gets instead.
+ */
+export function policyWords(policy) {
+  if (policy.on !== true) return 'Off: a new password gets a warning if it is empty, short or common, and its person decides.';
+  const rules = [
+    `at least ${counted(policy.least, 'character')}`,
+    policy.common === false ? 'common passwords allowed' : 'common passwords refused',
+    policy.name === false ? 'passwords that hold the account\'s name allowed' : 'passwords that hold the account\'s name refused',
+  ];
+  return `On: ${rules.join(', ')}.`;
+}
+
+/** Why the text `text` is no least length, in words, or an empty text when it is a whole number from 8 to 64. */
+export function leastProblem(text) {
+  const typed = text.trim();
+  const least = /^\d+$/.test(typed) ? Number(typed) : NaN;
+  return least >= LEAST.min && least <= LEAST.max ? '' : `Write a whole number from ${LEAST.min} to ${LEAST.max}.`;
+}
+
+/**
+ * The call that turns the password policy on as `rules` say (`{least,
+ * common, name}`: how long, and whether common passwords and passwords that
+ * hold the account's name are refused), or off with none.
+ */
+export const policyCall = (rules) => ({
+  action: 'accounts.password-policy-set',
+  args: rules === null
+    ? { on: false }
+    : {
+      on: true, least: rules.least, common: rules.common, name: rules.name,
+    },
 });

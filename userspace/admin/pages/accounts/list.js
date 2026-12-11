@@ -3,8 +3,9 @@
 
 // The list of accounts (design 7.4): the groups, the console's sign-in rules,
 // the table of each person's account with what it can do and when it was last
-// active, and Add an account…, and the groups that administrators make of
-// people's accounts below the asks (ADR 1114). The page reads the accounts when it opens,
+// active, and Add an account…, the groups that administrators make of
+// people's accounts below the asks (ADR 1114) and, for an administrator, the
+// password policy below them (ADR 1116). The page reads the accounts when it opens,
 // every 30 seconds while the tab is shown, and when a change says that
 // something moved or the console is unlocked or locked; what is drawn changes
 // only when what it says does, so that a link in hand stays in hand. An
@@ -23,6 +24,7 @@ import { groupsSection } from './groups.js';
 import {
   accountHref, groupChips, keyCount, listRows, ruleWords, standingOf,
 } from './model.js';
+import { policySection } from './policy.js';
 import { accountPath, soft } from './read.js';
 
 /** How often the accounts are read again while the tab is shown. */
@@ -78,6 +80,8 @@ export async function showList(view, { add }) {
   let drawn = null;
   /** The custom groups, as the last read gave them; null while the server does not answer. */
   let groups = null;
+  /** The password policy, as `user policy --json` says it; null while the server does not answer, and for a person who is not an administrator, who is not shown it. */
+  let policy = null;
   const content = h('div', { class: 'acc-list' }, h('div', { class: 'card acc-loading', 'aria-hidden': 'true' }, bars()));
   view.main.append(content);
 
@@ -115,7 +119,7 @@ export async function showList(view, { add }) {
     const asked = standing === 'open' && asks !== null && (asks.length > 0 || accounts.some(isManaged))
       ? askRows(asks, view.time)
       : null;
-    const key = JSON.stringify([rows, rules, standing, asked, groups]);
+    const key = JSON.stringify([rows, rules, standing, asked, groups, policy]);
     if (key === drawn) return;
     drawn = key;
     const withLast = rows.length > 0 && rows[0].last !== null;
@@ -134,6 +138,7 @@ export async function showList(view, { add }) {
         h('p', { class: 'small muted acc-note' }, 'Service accounts made by apps (postgres, nginx and others) are on each app\'s page.')),
       asked !== null && asksSection({ rows: asked, answer }),
       groups !== null && groupsSection({ groups, change: admin ? groupChanges() : null, session: view.session }),
+      admin && policy !== null && policySection({ policy, change: policyChange, session: view.session }),
       rows.length === 1 && h('p', { class: 'muted' }, 'Add the people who use this server, so that each signs in as themselves.'));
   }
 
@@ -153,6 +158,12 @@ export async function showList(view, { add }) {
     };
   }
 
+  /** What an administrator does to the password policy: its dialog, which reads the page again when it changed something. */
+  const policyChange = async () => {
+    const { openPolicy } = await import('./policy-dialog.js');
+    if (await openPolicy(view, { policy })) read();
+  };
+
   /** Says yes or no to an ask, and reads the accounts again when it was answered. */
   async function answer(row, yes, button) {
     if (await answerAsk(view, row, yes, button)) read();
@@ -163,8 +174,11 @@ export async function showList(view, { add }) {
     latest += 1;
     const mine = latest;
     try {
-      const [found, settings, grouped] = await Promise.all([
-        view.api.get('/api/1/accounts'), soft(view.api.get('/api/1/security/sign-in')), soft(view.api.get('/api/1/groups')),
+      const [found, settings, grouped, policed] = await Promise.all([
+        view.api.get('/api/1/accounts'),
+        soft(view.api.get('/api/1/security/sign-in')),
+        soft(view.api.get('/api/1/groups')),
+        admin ? soft(view.api.get('/api/1/password-policy')) : null,
       ]);
       const more = admin && isUnlocked() && Array.isArray(found)
         ? await readAsAdministrator(view)
@@ -174,6 +188,7 @@ export async function showList(view, { add }) {
       if (mine !== latest) return;
       accounts = more.all ?? (Array.isArray(found) ? found : []);
       groups = Array.isArray(grouped?.groups) ? grouped.groups : null;
+      policy = typeof policed?.on === 'boolean' ? policed : null;
       if (failed) {
         failed = false;
         view.slot.replaceChildren();

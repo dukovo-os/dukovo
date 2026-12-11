@@ -4,7 +4,10 @@
 // Add an account… (design 7.4): a name, a full name, the kind of account
 // (an administrator's, a Standard one or a managed one), whether a person who
 // is not an administrator can sign in to the console, and a password typed
-// twice that may be left for later. A managed account has managers, chosen
+// twice that may be left for later. An account that is not managed may have a
+// last day and the mark that has its person choose a new password at the
+// first sign-in (ADR 1115); a day that is past is refused here as the command
+// refuses it. A managed account has managers, chosen
 // from the people whose accounts are not managed, and a preset of rules
 // (ADRs 1110 to 1113); it never signs in to the console. The name and the
 // full name are checked as the command checks them before it is asked. The
@@ -21,9 +24,9 @@ import { checkChoices, radioChoices } from './choices.js';
 import { openForm } from './dialog.js';
 import { formSwitch, textField } from './fields.js';
 import { openAddKey } from './keys.js';
-import { rightsCall } from './model.js';
+import { rightsCall, todayIn } from './model.js';
 import {
-  addArgs, addManagedArgs, fullNameProblem, nameProblem, showAddArgs, showAddManagedArgs,
+  addArgs, addManagedArgs, dayProblem, fullNameProblem, nameProblem, showAddArgs, showAddManagedArgs,
 } from './typed-model.js';
 
 /**
@@ -56,6 +59,17 @@ export async function openAdd(view, { people }) {
     empty: 'Every account is managed or disabled: make a Standard account first, to manage this one.',
   });
   const preset = radioChoices({ legend: 'Rules to start from', choices: PRESETS, value: PRESET_DEFAULT });
+  const ends = textField({
+    label: 'Last day',
+    mono: true,
+    placeholder: '2027-06-30',
+    hint: 'Optional. The last day the account can be used, written as 2027-06-30. Left empty, it does not end.',
+  });
+  const change = formSwitch({
+    label: 'Ask for a new password at first sign-in',
+    hint: 'The person types a new password of their own before anything else. Use it when you give them a password to start with.',
+    on: false,
+  });
   const password = makeSecretField({
     label: 'Password',
     kind: 'password',
@@ -74,6 +88,9 @@ export async function openAdd(view, { people }) {
     signIn.element.hidden = chosen === 'managed';
     managers.element.hidden = chosen !== 'managed';
     preset.element.hidden = chosen !== 'managed';
+    // A managed account's managers set its rules; an end date and the mark are for the other kinds.
+    ends.element.hidden = chosen === 'managed';
+    change.element.hidden = chosen === 'managed';
   }
   showKind();
 
@@ -96,7 +113,12 @@ export async function openAdd(view, { people }) {
     return {
       action: 'accounts.add',
       args: showAddArgs({
-        name: typed, fullName, admin: kind.value() === 'administrator', hasPassword,
+        name: typed,
+        fullName,
+        admin: kind.value() === 'administrator',
+        hasPassword,
+        expires: dayProblem(ends.input.value.trim()) === '' ? ends.input.value.trim() : '',
+        changePassword: change.input.checked,
       }),
     };
   };
@@ -104,7 +126,9 @@ export async function openAdd(view, { people }) {
   /** Makes the account the fields describe and gives how it went: `ok`. */
   async function make(confirm, errors, typed, secret) {
     const fullName = full.input.value.trim();
-    const where = { slot: errors, fields: { name: name.input, full_name: full.input } };
+    const where = {
+      slot: errors, fields: { name: name.input, full_name: full.input, expires: ends.input },
+    };
     if (kind.value() === 'managed') {
       const args = addManagedArgs({
         name: typed, fullName, managers: managers.values(), preset: preset.value(), password: secret,
@@ -116,7 +140,12 @@ export async function openAdd(view, { people }) {
       });
     }
     const wanted = {
-      name: typed, fullName, admin: kind.value() === 'administrator', password: secret,
+      name: typed,
+      fullName,
+      admin: kind.value() === 'administrator',
+      password: secret,
+      expires: ends.input.value.trim(),
+      changePassword: change.input.checked,
     };
     return view.api.run('accounts.add', addArgs(wanted), {
       button: confirm,
@@ -130,7 +159,7 @@ export async function openAdd(view, { people }) {
     title: 'Add an account',
     icon: 'accounts',
     lead: ['Each person who uses this server signs in as themselves, so that what they do is theirs.'],
-    fields: [name.element, full.element, kind.element, signIn.element, managers.element, preset.element, password.element],
+    fields: [name.element, full.element, kind.element, signIn.element, managers.element, preset.element, password.element, ends.element, change.element],
     label: 'Add',
     command: shownCall,
     async submit(confirm, errors) {
@@ -143,6 +172,12 @@ export async function openAdd(view, { people }) {
       const fullFault = fullNameProblem(full.input.value.trim());
       if (fullFault !== '') {
         full.fault(fullFault);
+        return false;
+      }
+      const typedDay = ends.input.value.trim();
+      const dayFault = kind.value() !== 'managed' && typedDay !== '' ? dayProblem(typedDay, todayIn(view.time.zone)) : '';
+      if (dayFault !== '') {
+        ends.fault(dayFault);
         return false;
       }
       const managerFault = kind.value() === 'managed' ? managersProblem(managers.values()) : '';

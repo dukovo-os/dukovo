@@ -61,7 +61,7 @@ test('an unlocked administrator sees another account whole, under the Accounts c
   assert.ok(!app.calls.includes('/api/1/account/show'));
   assert.ok(app.view.main.textContent.includes('Account 1002 · since Oct 19'));
   assert.deepEqual(app.view.main.querySelectorAll('dt').map((one) => one.textContent), [
-    'Full name', 'Groups', 'Administrator', 'Console', 'Password', 'Second step', 'Shell',
+    'Full name', 'Groups', 'Administrator', 'Console', 'Password', 'Password last changed', 'Ends', 'New password', 'Second step', 'Shell',
   ]);
   for (const id of ['keys', 'tokens', 'signed-in', 'danger']) assert.ok(app.view.main.querySelector(`#${id}`), id);
 });
@@ -118,8 +118,9 @@ test('the rows say the full name, the groups, the password, the second step and 
   const app = await openAccounts(context, { rest: 'sam', unlocked: true });
   assert.ok(rowOf(app, 'Full name').textContent.startsWith('Sam'));
   assert.deepEqual(rowOf(app, 'Groups').querySelectorAll('.acc-chip').map((one) => one.textContent), ['sam', 'console', 'photos']);
-  assert.ok(rowOf(app, 'Password').textContent.startsWith('Set, changed Oct 19'));
-  assert.ok(rowOf(app, 'Password').textContent.includes('Never expires. Dukovo never forces a change.'));
+  assert.ok(rowOf(app, 'Password').textContent.startsWith('Set'));
+  assert.ok(rowOf(app, 'Password').textContent.includes('It does not expire on a schedule'));
+  assert.equal(rowOf(app, 'Password last changed').textContent, 'Oct 19, 2025');
   const steps = rowOf(app, 'Second step').textContent;
   assert.ok(steps.startsWith('Authenticator app and 1 passkey'));
   assert.ok(steps.includes('8 of 10 recovery codes left · 2 trusted browsers'));
