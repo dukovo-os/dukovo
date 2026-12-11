@@ -1183,9 +1183,11 @@ fn a_password_policy(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
         return Err(format!("the same policy again was said to change something: {again}"));
     }
 
-    // A password that the policy refuses changes nothing: the one lab-made has
-    // still signs in. A name, as the policy reads it, is in a password of any
-    // letters' case.
+    // A password that the policy refuses changes nothing: authd says the
+    // same time for the one lab-made has. (lab-made, managed and Standard
+    // again, no longer signs in to the console.) A name, as the policy reads
+    // it, is in a password of any letters' case.
+    let (_, _, before) = lifecycle_of(test, MADE)?;
     let password = format!("/api/1/accounts/{MADE}/password");
     for (what, word) in [
         ("a short password", "short"),
@@ -1193,8 +1195,10 @@ fn a_password_policy(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     ] {
         test.post(Who::Alice, &password, &json!({"password": word}))?.refused(what, 422, "ACC-116")?;
     }
-    let mut browser = Browser::default();
-    test.console.sign_in(&mut browser, MADE, SECOND)?;
+    let (_, _, after) = lifecycle_of(test, MADE)?;
+    if after != before {
+        return Err(format!("a refused password moved {MADE}'s password time from {before} to {after}"));
+    }
     let weak = json!({"name": "lab-weak", "password": "short"});
     test.post(Who::Alice, "/api/1/accounts/add", &weak)?.refused(
         "a short password for a new account",

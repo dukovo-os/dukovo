@@ -238,7 +238,7 @@ What happens next depends on the account:
   before signing in.** Type the new password twice and press **Change
   password and sign in**. It becomes the password at the machine's own console
   and over SSH too, and the password policy, if one is on, rules it as it rules
-  any other (see "Password policy"). The ask goes with the change. A passkey
+  any other (see "Password policy"). Choosing it takes the mark away. A passkey
   alone does not sign in an account that is asked: sign in with the password.
 
 A wrong name or password always gets **The name or the password is wrong**
@@ -2898,7 +2898,7 @@ account says **NAME is disabled: nothing signs in to the account.**
 | **Console** | **Can sign in to Dukovo Admin**, a switch, on and fixed for an administrator, who always can |
 | **Password** | **Set** or **None**, and **It does not expire on a schedule: it is changed when its person chooses to, or when an administrator asks for it.** **Change…** takes a new password twice: **NAME is not told the new password: give it to them yourself.** The old password stops working, and the console shows neither |
 | **Password last changed** | When the password was set, **3:06 AM**, **Yesterday 7:40 PM**, **Nov 8 9:05 PM** or, in another year, **Oct 19, 2025**. The person sees it on their own account too, which has no other row of these; it is not there where the machine did not record it |
-| **Ends** | For an administrator looking at another account: **Never**, or the account's last day, **2027-06-30**, with **Ended** in warm colours and **Nothing signs in to the account.** once the day is past. **Change…** opens **Change when NAME ends**: type a day as `2027-06-30`, or leave it empty for no end. A day that is past says **That day is past: the account ends at once, and what it runs stops now.** and does that when it is saved, as `user set --expires` does after the question. After its last day an account is like a disabled one: nothing signs in to it. It ends at the midnight after that day, in the machine's time zone |
+| **Ends** | For an administrator looking at another account: **Never**, or the account's last day, **2027-06-30**, with **Ended** in warm colors and **Nothing signs in to the account.** once the day is past. **Change…** opens **Change when NAME ends**: type a day as `2027-06-30`, or leave it empty for no end. A day that is past says **That day is past: the account ends at once, and what it runs stops now.** and does that when it is saved, as `user set --expires` does after the question. After its last day an account is like a disabled one: nothing signs in to it. It ends at the midnight after that day, in the machine's time zone |
 | **New password** | A switch, **Ask for a new password at next sign-in**, for another account. On, the person is asked for a new password at their next sign-in (see "Signing in"), and the mark is taken off once they have chosen one. It is `user set --change-password` and `--no-change-password` |
 | **Second step** | **Authenticator app and 1 passkey**, with **8 of 10 recovery codes left** and **2 trusted browsers**, or **None**; **Remove second steps…** (see "When someone loses their phone") |
 | **Shell** | The program their login runs |
