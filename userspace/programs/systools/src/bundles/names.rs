@@ -120,13 +120,19 @@ pub fn in_force_at(slots: Option<(&Path, &Path)>) -> bool {
     }
 }
 
-/// Whether names are in force on this system ([`in_force_at`]).
+/// Whether names are in force on this system ([`in_force_at`]): with no
+/// record of the root Spark started from, as on the live system, they
+/// are; with one that cannot be read, they are not.
 #[must_use]
 pub fn in_force() -> bool {
-    match crate::sysupdate::place::root() {
-        Ok(root) => in_force_at(Some((&root.slot(root.running), &root.slot(root.running.other())))),
-        Err(_) => in_force_at(None),
+    match std::fs::symlink_metadata(spark_api::root::PATH) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return in_force_at(None),
+        Err(_) => return false,
+        Ok(_) => {}
     }
+    crate::sysupdate::place::root().is_ok_and(|root| {
+        in_force_at(Some((&root.slot(root.running), &root.slot(root.running.other()))))
+    })
 }
 
 /// Whether `st` is a folder's own, not a link's.

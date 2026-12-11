@@ -297,6 +297,13 @@ bundle-feed userspace/programs/systools/src/bundled.rs userspace/programs/systoo
 bundle-feed userspace/programs/systools/src/bundles/ userspace/programs/systools/src/netd.rs
 bundle-feed userspace/programs/tuf/
 bundle-feed catalog/
+bundle-folder-move kernel/fs/btrfs/ userspace/programs/dkv/ userspace/programs/manifest/
+bundle-folder-move userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
+bundle-folder-move userspace/programs/systools/src/bundles/ userspace/programs/systools/src/subvolume.rs
+bundle-folder-move userspace/programs/systools/src/sysupdate/ userspace/bundled/
+bundle-folder-names ports/uutils-coreutils/ userspace/programs/dkv/ userspace/programs/manifest/
+bundle-folder-names userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
+bundle-folder-names userspace/programs/systools/src/bundles/
 bundle-grants tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/
 bundle-grants userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
 bundle-grants userspace/programs/systools/src/bundles/
