@@ -2302,7 +2302,9 @@ _target/userspace/_).
 	part of an ID) or a command, may belong to two IDs (ADR 0931): a
 	clash is refused before anything is asked, naming the word and both
 	IDs. A target signed before lists its commands once its bundle is
-	in _out/catalog/store/_.
+	in _out/catalog/store/_. A batch never adds a path the targets list,
+	as a published file never changes: that is refused too ("PATH is
+	listed already, and a published file never changes").
 
 	A pack of a listed version is compared with the newest build the
 	targets list of it, file by file, by the signed _files.sha256_
@@ -2332,7 +2334,9 @@ _target/userspace/_).
 		*ob ports* packs everything, ob packs the version of each
 		named _id_ again as one past the newest build the targets
 		list of it, a withdrawn build counted so that no number is
-		given twice, as _out/bundles/ID-VERSION_N.dkv_, with the
+		given twice, and the builds of the ID and of its lines
+		counted together, as their files share names (ADR 0937),
+		as _out/bundles/ID-VERSION_N.dkv_, with the
 		reason in _ID-VERSION_N.reason_ beside it. The build is
 		_VERSION_N_, with N from 2 to 9999 (*manifest.json*(5)).
 		Packing a bundle removes the other versions' _.dkv_ and
@@ -2473,7 +2477,9 @@ _target/userspace/_).
 	yet, which it is asked for by name, as others; the server serves each
 	Python package by its name too, under _python/_, where pip's links
 	point, and publishes them with its
-	online key, or keeps what it served and says why; then *deploy*
+	online key, or keeps what it served and says why, and takes the
+	files that deploy added back out of its store, for the next deploy
+	to send again (ADR 0937); then *deploy*
 	checks what the server serves. The server signs the timestamp again
 	every six hours, and the snapshot when it has two days left. Each day
 	it also fetches OSV's advisories and signs the list of the bundles'
