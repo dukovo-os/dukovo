@@ -183,6 +183,7 @@ WEBSITES = {
 ACCOUNTS = {
     "accounts.set", "accounts.password", "accounts.disable", "accounts.enable", "accounts.remove",
     "accounts.key-add", "accounts.key-remove", "accounts.token-revoke", "accounts.steps-reset", "accounts.end",
+    "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules-set", "accounts.answer",
 }
 # The other changes that web-console/ansible.py leaves out at its SET_UP, for the reasons it gives there:
 # certificate.get asks Let's Encrypt for names that are not this machine's, and the certificate shop the
@@ -191,8 +192,8 @@ ACCOUNTS = {
 # there; Your account's changes would change the name, password and keys of the account the test signs
 # in with; security.unblock needs a blocked address and private.add and private.remove the device
 # lab-phone; the Updates' and Apps' changes need a release on an update server or an app of the test
-# catalog; and console.client-remove names the AI client lab-read of alice, which only the boot test
-# admin-mcp lets in. Their examples end refused, and so does the undo after them, which the round must not.
+# catalog; and console.client-remove names the AI client lab-read of lab-reader, which no lab machine
+# has. Their examples end refused, and so does the undo after them, which the round must not.
 OTHERS_SET_UP = {
     "certificate.get", "certificate.add", "certificate.revoke", "certificate.remove", "certificate.forget",
     "machine.rename",

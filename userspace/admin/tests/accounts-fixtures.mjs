@@ -23,6 +23,8 @@ export const account = (name, more = {}) => ({
   groups: [name],
   disabled: false,
   password: 'set',
+  managed: false,
+  managers: [],
   ...more,
 });
 
@@ -35,8 +37,50 @@ export const people = () => [
   account('old', { uid: 1004, groups: ['old'], disabled: true }),
 ];
 
+/** A managed account, kid, with two managers: the accounts of a small server and kid, whose managers authd tells only to root, so that a person's list says null. */
+export const kid = (more = {}) => account('kid', {
+  uid: 1005, full_name: 'Kid', groups: ['kid'], managed: true, managers: ['alice', 'chase'], ...more,
+});
+
+/** The accounts of a small server that has a managed account. */
+export const peopleWithKid = () => [...people(), kid()];
+
 /** The same accounts as a person who is not root lists them: whether each is disabled and has a password is root's to read. */
 export const peopleAsAPerson = () => people().map((one) => ({ ...one, disabled: null, password: null }));
+
+/** The rules of kid, as `user rules --json` gives them: the balanced rules, signed in and allowed until 8 PM. */
+export const rulesShown = (more = {}) => ({
+  format: 1,
+  account: 'kid',
+  managers: ['alice', 'chase'],
+  preset: 'balanced',
+  installs: 'ask',
+  places: ['screen'],
+  hours: [],
+  more_until_ms: null,
+  allowed_until_ms: null,
+  next_start_ms: null,
+  frozen: false,
+  approved: [],
+  ...more,
+});
+
+/** An ask of kid, as `user asks --json` gives it: for 30 more minutes, waiting. */
+export const ask = (id, more = {}) => ({
+  id,
+  account: 'kid',
+  kind: 'time',
+  state: 'waiting',
+  asked_ms: at(2026, 11, 14, 9, 30),
+  answered_ms: null,
+  by: null,
+  install: null,
+  minutes: 30,
+  ...more,
+});
+
+/** `user asks --json`. */
+export const asksShown = (asks) => ({ format: 1, asks });
 
 /** What `lastlog --json` gives for those accounts. */
 export const lastlog = () => [
@@ -68,7 +112,7 @@ export function keyLine(type = 'ssh-ed25519', comment = 'laptop') {
 
 /** `user show --json`: the account, its keys, second steps, tokens and sessions at the machine. */
 export const shown = (name, more = {}) => {
-  const found = people().find((one) => one.name === name);
+  const found = peopleWithKid().find((one) => one.name === name);
   return {
     account: { ...found, since_ms: at(2025, 10, 19, 8), password_changed_ms: at(2025, 10, 19, 8, 5) },
     keys: [key('laptop', 'pR8x'), key('phone', 'Lm3d')],

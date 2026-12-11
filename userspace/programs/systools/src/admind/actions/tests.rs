@@ -602,6 +602,7 @@ fn the_list_says_which_changes_compare_a_probe_and_which_always_changed() {
             "accounts.add",
             "accounts.set",
             "accounts.remove",
+            "accounts.add-managed",
             "account.name",
             "account.key-add",
             "account.key-remove",
@@ -1427,10 +1428,19 @@ const CODE_DECIDES: &[(&str, &str)] = &[
     // with finds one in it; a session is two numbers that fit their types.
     ("accounts.add", "full_name"),
     ("accounts.add", "password"),
+    ("accounts.add-managed", "full_name"),
+    ("accounts.add-managed", "password"),
     ("accounts.set", "full_name"),
     ("accounts.password", "password"),
     ("accounts.key-add", "line"),
     ("accounts.end", "session"),
+    // Managers are names as `check_name` takes them, which `help` is not;
+    // places and sign-in windows are read as the rules' parser reads them,
+    // and a window ends after it starts, which a pattern cannot say.
+    ("accounts.add-managed", "managers"),
+    ("accounts.manage", "managers"),
+    ("accounts.rules-set", "places"),
+    ("accounts.rules-set", "hours"),
     ("account.name", "full_name"),
     ("account.password", "current"),
     ("account.password", "new"),
@@ -1496,6 +1506,10 @@ const CODE_DECIDES: &[(&str, &str)] = &[
 /// compile, and a value that the clock, a parser or the other fields rule
 /// out.
 const BEYOND_THE_SCHEMA: &[(&str, &str)] = &[
+    ("accounts.rules-set", r#"{"name":"lab-made"}"#),
+    ("accounts.rules-set", r#"{"hours":"mon-fri 20:00-07:00","installs":"ask","name":"lab-made"}"#),
+    ("accounts.rules-set", r#"{"hours":";","installs":"ask","name":"lab-made"}"#),
+    ("accounts.rules-set", r#"{"installs":"ask","name":"lab-made","places":"kitchen"}"#),
     ("hardware.bmc-address", r#"{"check":true,"mode":"static","prefix":24}"#),
     ("hardware.bmc-address", r#"{"address":"10.0.30.41","check":false,"mode":"dhcp"}"#),
     (

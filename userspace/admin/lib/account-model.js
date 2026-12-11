@@ -41,7 +41,8 @@ export function shadeOf(account) {
  * is how many SSH keys it has, from `user show`, or null when that is not
  * known; it matters only to an account with no password, which can sign in
  * with a key alone or not at all. An administrator can do all there is, so
- * it is told by that one word.
+ * it is told by that one word, and a managed account, which its managers
+ * set the rules of, by another.
  */
 export function canWords(account, keys = null) {
   if (isDisabled(account)) return 'Disabled';
@@ -50,6 +51,7 @@ export function canWords(account, keys = null) {
     return keys > 0 ? 'SSH key only' : 'Cannot sign in';
   }
   if (account.admin) return 'Administrator';
+  if (account.managed === true) return 'Managed';
   const shell = typeof account.shell === 'string' && account.shell !== '';
   if (account.console && shell) return 'Console and shell';
   if (account.console) return 'Console';
@@ -59,8 +61,9 @@ export function canWords(account, keys = null) {
 /** The headline of one account: "Administrator · account 1001 · since Oct 19"; `since_ms` is left out when the machine does not keep it. */
 export function accountLine(account, zone, now = Date.now()) {
   const since = Number.isFinite(account.since_ms) ? `since ${dayWords(account.since_ms, zone, now)}` : null;
-  const number = `${account.admin ? 'account' : 'Account'} ${account.uid}`;
-  return [account.admin ? 'Administrator' : null, number, since].filter(Boolean).join(' · ');
+  const number = `${account.admin || account.managed === true ? 'account' : 'Account'} ${account.uid}`;
+  const kind = account.admin ? 'Administrator' : account.managed === true && 'Managed';
+  return [kind || null, number, since].filter(Boolean).join(' · ');
 }
 
 /**

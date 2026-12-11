@@ -2918,6 +2918,22 @@ terminal these are `elevate user set`, `passwd NAME`, `user key add NAME LINE`,
 disable NAME`, `user enable NAME` and `user remove NAME` with `--keep-home`,
 `--archive-home` or `--delete-home`.
 
+### Managed accounts
+
+In **Add an account**, **Managed** makes a Standard account with one to eight
+managers, who are people whose accounts are not managed, and a preset of rules:
+**Strict** asks before installs, allows this machine only and the hours 07:00 to
+20:00 each day; **Balanced** asks before installs, this machine only, any time;
+**Light** installs freely, and allows this machine and SSH, any time. On the
+page of a managed account, **Managed by** names its managers, and the rules
+board shows what it may install, where it may sign in, its hours, and **May stay
+until** or **May sign in from**. Each rule has a control to change it, and **More
+time** gives the person a few minutes more. **Make Standard again** takes the
+rules away; **Make managed** does the reverse for a Standard account. On
+**Accounts**, **Asks** lists what the managed people asked for, those that wait
+first, with **Yes** and **No** on each. The same is `user rules`, `user asks`
+and `user answer`; see *user*(8).
+
 ### When someone loses their phone
 
 A person who has lost the phone or the key that gives their second step, and

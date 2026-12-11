@@ -52,7 +52,14 @@ and goes on, with nothing lost, once the domain is thawed.
 
 - A later step of the desktop covers a paused person's screen with a
   shield that says why; the other people of the machine sign in as
-  before.
+  before. In that step authd tells the person's session about a second
+  before it pauses their programs, and again when they go on, so that
+  each app is told it sleeps and wakes. An app that looks can still tell
+  a pause from a suspend: its monotonic clock runs on through a pause,
+  where a suspend stops it, and its connections stay open, as they do on
+  a machine whose suspend keeps the network up. A monotonic clock that
+  stops for a paused domain is a kernel step of its own
+  (`docs/deferred.md`).
 - A person who stays signed in past their hours keeps everything they
   had open, and finds it where they left it.
 - The clock of the machine is the one the hours are kept by: whoever can

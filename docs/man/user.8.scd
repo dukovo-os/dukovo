@@ -82,8 +82,10 @@ accounts, in the order of the account file, with *name*, *uid*,
 *full\_name*, *home*, *shell*, *admin* (whether it is in *admins*),
 *console* (whether it may sign in to the web console), *groups* (every
 group it is in, its own too), and *disabled* (true or false) and
-*password* (*set* or *none*). The last two are root's to read, as above,
-and are null to anyone else.
+*password* (*set* or *none*), *managed* (true or false) and *managers*
+(the names of its managers, empty when it is not managed). *disabled*,
+*password*, *managed* and *managers* are root's to read, as above, and
+null to anyone else, so that the list is the same for every person.
 
 *user show* shows one account whole. Root shows any; anyone else shows
 their own, with no _name_. With *--json* it writes one JSON object:
@@ -94,6 +96,7 @@ their own, with no _name_. With *--json* it writes one JSON object:
              "home": "/users/alice", "shell": "/system/commands/nukesh",
              "admin": true, "console": true, "groups": ["admins", "alice"],
              "disabled": null, "password": null,
+             "managed": false, "managers": [],
              "since_ms": 1760900000000, "password_changed_ms": null},
  "keys": [{"type": "ssh-ed25519", "comment": "laptop",
            "fingerprint": "SHA256:...", "line": 3, "options": false}],

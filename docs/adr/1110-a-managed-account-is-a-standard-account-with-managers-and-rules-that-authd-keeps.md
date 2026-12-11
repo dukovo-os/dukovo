@@ -37,8 +37,12 @@ sets its rules, and where they are kept.
   in `/system/settings`: a sandboxed app sees neither, and so never
   learns that its person is managed.
 - authd answers an account's rules to root, to the account and to its
-  managers. An app in a sandbox reaches no more of authd than its own
-  keyring, so no app learns them. A program the person runs outside a
+  managers, and anyone else has one refusal whether the account is
+  managed or not. An app in a sandbox, and every program it starts
+  there, reaches no more of authd than its own keyring: every other
+  request, for the rules, the asks or more time, has one refusal on every
+  account, and `user list` and `user show` say null for `managed` and
+  `managers`. No app learns whether its person is managed. A program the person runs outside a
   sandbox acts with all their rights, and could run `user rules` itself:
   authd does not try to tell such programs apart.
 - Root, an administrator inside elevate, makes an account managed or

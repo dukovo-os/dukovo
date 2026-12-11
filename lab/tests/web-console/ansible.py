@@ -144,7 +144,7 @@ has and are run, and so is alerts.test, which a machine with no channel
 answers with an empty list of deliveries.
 
 Nor is console.client-remove (SET_UP): its example removes the AI client
-lab-read of alice, which only the boot test admin-mcp lets in, and nothing
+lab-read of lab-reader, which no lab machine has, and nothing
 puts a client back, since adding one takes its owner's password. Its task
 is the command the console shows, which that boot test runs, and the
 browser test web-console/clients uses it on a client it lets in itself.
@@ -274,15 +274,16 @@ UNDER = {"ssh.on", "ssh.off"}
 # only reports.draft's answer holds, reports.send and reports.retry send a
 # person's report to a reports server, and reports.delete takes one off it,
 # which none can take back.
-# console.client-remove names the AI client lab-read of alice, which only the
-# boot test admin-mcp lets in, and a client that is removed is not put back.
+# console.client-remove names the AI client lab-read of lab-reader, which no
+# lab machine has, and a client that is removed is not put back.
 SET_UP = {
     "snapshots.browse", "snapshots.browse-all", "snapshots.take", "snapshots.restore", "snapshots.restore-all",
     "backups.show", "backups.key", "backups.run", "backups.verify", "backups.add", "backups.remove", "backups.restore",
     "move.plan", "move.stage", "move.cancel",
     "accounts.show", "accounts.add", "accounts.set", "accounts.password", "accounts.disable", "accounts.enable",
     "accounts.remove", "accounts.key-add", "accounts.key-remove", "accounts.token-revoke", "accounts.steps-reset",
-    "accounts.end", "account.name", "account.password", "account.key-add", "account.key-remove",
+    "accounts.end", "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules-set",
+    "accounts.answer", "account.name", "account.password", "account.key-add", "account.key-remove",
     "security.unblock", "private.add", "private.remove",
     "updates.apply", "updates.unstage", "updates.undo", "updates.hold", "updates.unhold", "updates.later",
     "apps.show", "apps.update", "apps.update-all", "apps.rollback", "apps.hold", "apps.unhold", "apps.remove",

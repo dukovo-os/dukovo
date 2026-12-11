@@ -9,7 +9,7 @@
 import { ApiError } from '../api.js';
 import { setUnlockSeconds } from '../unlock.js';
 import {
-  account, lastlog, NOW, people, peopleAsAPerson, rules, sessionsAnswer, shown, time,
+  account, asksShown, lastlog, NOW, people, peopleAsAPerson, rules, rulesShown, sessionsAnswer, shown, time,
 } from './accounts-fixtures.mjs';
 import { usePage } from './fake-dom.mjs';
 
@@ -40,6 +40,8 @@ const reads = (self) => ({
   '/api/1/security/sign-in': rules(),
   '/api/1/account/show': shown(self),
   '/api/1/ssh': { passwords: true },
+  '/api/1/asks': asksShown([]),
+  '/api/1/accounts/kid/rules': rulesShown(),
   ...Object.fromEntries(people().map((one) => [`/api/1/accounts/${one.name}`, shown(one.name)])),
   ...Object.fromEntries(people().map((one) => [`/api/1/accounts/${one.name}/sessions`, sessionsAnswer()])),
 });

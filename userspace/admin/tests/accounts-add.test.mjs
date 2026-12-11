@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { keyLine } from './accounts-fixtures.mjs';
+import { keyLine, kid, peopleWithKid } from './accounts-fixtures.mjs';
 import {
   buttonOf, holdings, openAccounts, refusal, settle,
 } from './accounts-view.mjs';
@@ -25,10 +25,21 @@ async function openDialog(context, more = {}) {
   app.view.headed.buttons[0].click();
   await settle();
   const inputs = app.dialog().querySelectorAll('input');
-  const [name, full, admin, signIn, password, again] = inputs;
+  const of = (type) => inputs.filter((one) => one.getAttribute('type') === type);
+  const [name, full] = of('text');
+  const [administrator, standard, managed, strict, balanced, light] = of('radio');
+  // The first of the boxes is the console's switch; the rest are the managers.
+  const [signIn, ...managers] = of('checkbox');
+  const [password, again] = of('password');
   return {
-    app, name, full, admin, signIn, password, again,
+    app, name, full, administrator, standard, managed, strict, balanced, light, signIn, managers, password, again,
   };
+}
+
+/** Chooses the kind of account whose radio is `radio`. */
+function choose(radio) {
+  radio.checked = true;
+  radio.fire('change');
 }
 
 /** Types `text` in `input` as the browser would. */
@@ -37,10 +48,16 @@ function type(input, text) {
   input.fire('input');
 }
 
-test('Add an account asks for a name, a full name, two switches and a password typed twice, with the console on', async (context) => {
-  const { app, signIn, password } = await openDialog(context);
+test('Add an account asks for a name, a full name, the kind of account, a switch and a password typed twice, with a Standard account and the console on', async (context) => {
+  const { app, standard, signIn, password } = await openDialog(context);
   const labels = app.dialog().querySelectorAll('label').map((one) => one.textContent);
-  assert.deepEqual(labels.slice(0, 5), ['Name', 'Full name', 'Administrator', 'Can sign in to this console', 'Password']);
+  assert.deepEqual(labels.slice(0, 2), ['Name', 'Full name']);
+  assert.deepEqual(app.dialog().querySelectorAll('legend').slice(0, 1).map((one) => one.textContent), ['Kind of account']);
+  const kinds = app.dialog().querySelectorAll('.radio-card').slice(0, 3).map((one) => one.querySelector('b').textContent);
+  assert.deepEqual(kinds, ['Administrator', 'Standard', 'Managed']);
+  assert.equal(standard.checked, true, 'a Standard account to begin with');
+  assert.ok(labels.includes('Can sign in to this console'));
+  assert.ok(labels.includes('Password'));
   assert.ok(labels.includes('Password, again'));
   assert.equal(signIn.getAttribute('role'), 'switch');
   assert.equal(signIn.hasAttribute('checked'), true, 'the console is on to begin with');
@@ -110,17 +127,15 @@ test('the key that the dialog offers is added for the new account, checked as au
 });
 
 test('an administrator is not given a console switch to turn off: it stays on and is not asked for', async (context) => {
-  const { app, name, admin, signIn } = await openDialog(context);
+  const { app, name, administrator, standard, signIn } = await openDialog(context);
   type(name, 'root2');
-  admin.checked = true;
-  admin.fire('change');
+  choose(administrator);
   assert.equal(signIn.checked, true);
   assert.equal(signIn.disabled, true);
   await app.submit();
   assert.deepEqual(app.ran('accounts.add'), [{ name: 'root2', admin: true }]);
   assert.equal(app.ran('accounts.set').length, 0, 'an administrator always can sign in to the console');
-  admin.checked = false;
-  admin.fire('change');
+  choose(standard);
   assert.equal(signIn.disabled, false);
 });
 
@@ -178,11 +193,11 @@ test('the password is in the arguments of the call that makes the account, and n
 
 test('the command panel follows the typing once the person pauses, and is empty until the name is one', async (context) => {
   context.mock.timers.enable({ apis: ['setTimeout'] });
-  const { app, name, full, admin } = await openDialog(context, { prefs: { commands: 'shown' } });
+  const { app, name, full, administrator } = await openDialog(context, { prefs: { commands: 'shown' } });
   assert.equal(app.panels.length, 0, 'no name, no command');
   type(name, 'sam2');
   type(full, 'Sam Two');
-  admin.checked = true;
+  choose(administrator);
   app.dialog().querySelector('form').fire('input');
   assert.equal(app.panels.length, 0, 'the server is not asked at each key');
   context.mock.timers.tick(400);
@@ -211,4 +226,106 @@ test('leaving the page closes a dialog that is open', async (context) => {
   app.leave();
   await settle();
   assert.equal(app.dialog(), null);
+});
+
+// ---- a managed account ------------------------------------------------------------------
+
+/** The reads of a server that has a managed account, kid, so that it is not offered as a manager. */
+const withKid = { reads: { '/api/1/accounts/list/all': peopleWithKid(), '/api/1/accounts': peopleWithKid().map((one) => ({ ...one, disabled: null, password: null })) } };
+
+test('Managed is the third kind, and shows its managers and its presets in place of the console switch', async (context) => {
+  const { app, managed, standard, signIn } = await openDialog(context, { world: withKid });
+  const dialog = app.dialog();
+  const shownLegends = () => dialog.querySelectorAll('fieldset').filter((one) => !one.hasAttribute('hidden')).map((one) => one.querySelector('legend').textContent);
+  assert.deepEqual(shownLegends(), ['Kind of account']);
+  assert.equal(signIn.closest('.field').hidden, false);
+  choose(managed);
+  assert.deepEqual(shownLegends(), ['Kind of account', 'Managers', 'Rules to start from']);
+  assert.equal(signIn.closest('.field').hidden, true, 'a managed account never signs in to the console');
+  const words = dialog.textContent;
+  assert.ok(words.includes('Asks before installs, this machine only, 07:00-20:00 daily.'));
+  assert.ok(words.includes('Asks before installs, this machine only, any time.'));
+  assert.ok(words.includes('Installs freely, this machine and SSH, any time.'));
+  choose(standard);
+  assert.deepEqual(shownLegends(), ['Kind of account']);
+});
+
+test('the managers to choose from are the people who are not managed or disabled', async (context) => {
+  const { app, managers } = await openDialog(context, { world: withKid });
+  assert.deepEqual(managers.map((one) => one.closest('label').querySelector('b').textContent), ['alice', 'backup', 'chase', 'sam']);
+});
+
+test('a managed account is made with its managers and preset and its password, and is not given the console or a key', async (context) => {
+  const {
+    app, name, full, managed, managers, strict, password, again,
+  } = await openDialog(context, { world: withKid });
+  type(name, 'tess');
+  type(full, 'Tess');
+  choose(managed);
+  managers[0].checked = true;
+  managers[0].fire('change');
+  managers[2].checked = true;
+  managers[2].fire('change');
+  choose(strict);
+  type(password, SECRET);
+  type(again, SECRET);
+  await app.submit();
+  assert.deepEqual(app.ran('accounts.add-managed'), [{
+    name: 'tess', full_name: 'Tess', managers: 'alice,chase', preset: 'strict', password: SECRET,
+  }]);
+  assert.equal(app.ran('accounts.add').length, 0);
+  assert.equal(app.ran('accounts.set').length, 0, 'no console right: authd refuses one for a managed account');
+  assert.equal(app.dialog(), null, 'no key is offered: its managers set where it signs in');
+  assert.deepEqual(app.went, ['/accounts/tess']);
+});
+
+test('the balanced preset is the one that begins chosen, and a password may be left for later', async (context) => {
+  const { app, name, managed, managers } = await openDialog(context, { world: withKid });
+  type(name, 'tess');
+  choose(managed);
+  managers[1].checked = true;
+  managers[1].fire('change');
+  await app.submit();
+  assert.deepEqual(app.ran('accounts.add-managed'), [{ name: 'tess', managers: 'backup', preset: 'balanced' }]);
+});
+
+test('a managed account with no manager chosen asks nothing, and says so under the managers', async (context) => {
+  const { app, name, managed } = await openDialog(context, { world: withKid });
+  type(name, 'tess');
+  choose(managed);
+  await app.submit();
+  assert.equal(app.ran('accounts.add-managed').length, 0);
+  assert.ok(app.dialog().textContent.includes('Choose one manager at least'));
+});
+
+test('the password of a managed account is in the one call that makes it, and not in the command shown', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const {
+    app, name, managed, managers, password, again,
+  } = await openDialog(context, { prefs: { commands: 'shown' }, world: withKid });
+  type(name, 'tess');
+  choose(managed);
+  assert.equal(app.panels.length, 0, 'no manager, no command');
+  managers[0].checked = true;
+  managers[0].fire('change');
+  type(password, SECRET);
+  type(again, SECRET);
+  app.dialog().querySelector('form').fire('input');
+  context.mock.timers.tick(400);
+  assert.deepEqual(app.panels.at(-1), ['accounts.add-managed', {
+    name: 'tess', managers: 'alice', preset: 'balanced', password: '',
+  }]);
+  assert.equal(holdings(app.document.body).filter((one) => one.includes(SECRET)).length, 0);
+  await app.submit();
+  assert.equal(JSON.stringify(app.ran('accounts.add-managed')).split(SECRET).length - 1, 1);
+  assert.equal(JSON.stringify([app.panels, app.calls, app.posts, app.notices, app.went]).includes(SECRET), false);
+});
+
+test('a name already taken by kid, a managed account, is refused as any other', async (context) => {
+  const { app, name, managed } = await openDialog(context, { world: withKid });
+  choose(managed);
+  type(name, kid().name);
+  await app.submit();
+  assert.ok(app.dialog().textContent.includes('An account is already called kid.'));
+  assert.equal(app.ran('accounts.add-managed').length, 0);
 });
