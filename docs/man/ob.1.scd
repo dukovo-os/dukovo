@@ -2488,7 +2488,9 @@ _target/userspace/_).
 	*status* lists the roles' versions and expiry, the keys and the
 	bundles that *sign* would add; with *--json* it prints the same as
 	JSON, and the bundles in _out/bundles/_ not yet signed, as *unsigned*
-	with *added*, *removed*, *verified* (publishers newly marked) and
+	with *added* (each next build among them with *change* _rebuild_, the
+	build it *replaces*, its *files* and its *reason*, as a plan has it),
+	*removed*, *verified* (publishers newly marked) and
 	*rebuilt* (versions packed again as other bytes, each with *files*,
 	which is _[]_ when the files are the same, the files that differ, or
 	null when they were not compared, and *next*, the build
