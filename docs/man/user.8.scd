@@ -83,9 +83,9 @@ accounts, in the order of the account file, with *name*, *uid*,
 *console* (whether it may sign in to the web console), *groups* (every
 group it is in, its own too), and *disabled* (true or false) and
 *password* (*set* or *none*), *managed* (true or false) and *managers*
-(the names of its managers, empty when it is not managed). *disabled* and
-*password* are root's to read, as above, and null to anyone else.
-*managed* and *managers* are null when *authd*(8) does not say.
+(the names of its managers, empty when it is not managed). *disabled*,
+*password*, *managed* and *managers* are root's to read, as above, and
+null to anyone else, so that the list is the same for every person.
 
 *user show* shows one account whole. Root shows any; anyone else shows
 their own, with no _name_. With *--json* it writes one JSON object:

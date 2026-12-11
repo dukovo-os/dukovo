@@ -57,6 +57,19 @@
 //! is ADM-122 and alice locked ADM-106; alice's own session in use is
 //! ADM-136, which Sign out is for. admind's audit says who ended what.
 //!
+//! A managed account (ADRs 1110 to 1113). The reader may not make one
+//! (ADM-122), and the rules of a Standard account are ACC-106.
+//! accounts.manage makes lab-made managed by the reader with the strict
+//! preset: accounts.rules says so, and accounts.list-all says it is
+//! managed and out of the console group, while the list a person reads,
+//! alice's and the reader's alike, says nothing of it. The command the
+//! console shows for accounts.rules-set, run in the pane, sets other hours
+//! and no installs; accounts.rules-set gives 30 minutes more and takes them
+//! away. accounts.asks is what user asks --json prints as root, and an
+//! answer to no ask is ADM-123. accounts.unmanage makes lab-made Standard
+//! again, and accounts.add-managed makes lab-managed, which accounts.remove
+//! takes away.
+//!
 //! The own account. alice disabling, removing, demoting or ending a session
 //! of her own account is ADM-136 from her session and from an API token of
 //! hers, and nothing runs. At the serial console the plain elevate user
@@ -96,7 +109,7 @@ const SIZE: (u32, u32) = (80, 24);
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-accounts",
-    about: "The web console's Accounts: accounts.list is user list --json for alice and for lab-reader, and accounts.list-all, accounts.last and accounts.show are user list, lastlog and user show as root, ADM-122 for him and ADM-106 for alice locked; accounts.add with its password on the input makes lab-made, whose sign-in is ADM-104 until accounts.set lets it use the console, and a name in use is ACC-105; accounts.password says it changed something, makes the old password ADM-101 and the new one sign in, with neither in admind's log, authd's audit, logd, the journal or the tasks; accounts.disable ends its session (ADM-107), is in accounts.list-all, and refuses its sign-in until accounts.enable; accounts.key-add puts a key's line in authorized_keys, owned by lab-made with modes 600 and 700, listed by user show with ssh-keygen's fingerprint, and accounts.key-remove takes it away, a second removal being ACC-104; accounts.token-revoke makes a token's next call ADM-115; an authenticator app made lab-made's sign-in ask for a step until accounts.steps-reset; an ssh session of lab-made from inside the machine is listed by accounts.show, recorded as a sign-in over SSH, and ended by accounts.end; its console session and terminal are listed by the sessions route and ended by alice, whose stream is told by-administrator and whose next call is ADM-107, with ADM-139 for a second end and the audit saying who ended what; alice's own account is ADM-136 to disable, remove, demote or end by her session and by her token, the serial console's elevate user disable is refused by user itself and, with no SUDO_USER, by authd as ACC-102; accounts.remove takes lab-made and its home away (ADR 0515, ADR 0561, ADR 0562)",
+    about: "The web console's Accounts: accounts.list is user list --json for alice and for lab-reader, and accounts.list-all, accounts.last and accounts.show are user list, lastlog and user show as root, ADM-122 for him and ADM-106 for alice locked; accounts.add with its password on the input makes lab-made, whose sign-in is ADM-104 until accounts.set lets it use the console, and a name in use is ACC-105; accounts.password says it changed something, makes the old password ADM-101 and the new one sign in, with neither in admind's log, authd's audit, logd, the journal or the tasks; accounts.disable ends its session (ADM-107), is in accounts.list-all, and refuses its sign-in until accounts.enable; accounts.key-add puts a key's line in authorized_keys, owned by lab-made with modes 600 and 700, listed by user show with ssh-keygen's fingerprint, and accounts.key-remove takes it away, a second removal being ACC-104; accounts.token-revoke makes a token's next call ADM-115; an authenticator app made lab-made's sign-in ask for a step until accounts.steps-reset; an ssh session of lab-made from inside the machine is listed by accounts.show, recorded as a sign-in over SSH, and ended by accounts.end; its console session and terminal are listed by the sessions route and ended by alice, whose stream is told by-administrator and whose next call is ADM-107, with ADM-139 for a second end and the audit saying who ended what; accounts.manage makes lab-made managed by lab-reader with the strict rules, which accounts.rules and accounts.list-all say and a person's list does not, the command shown for accounts.rules-set and accounts.rules-set change them, accounts.asks is user asks --json, accounts.unmanage makes it Standard again and accounts.add-managed makes lab-managed; alice's own account is ADM-136 to disable, remove, demote or end by her session and by her token, the serial console's elevate user disable is refused by user itself and, with no SUDO_USER, by authd as ACC-102; accounts.remove takes lab-made and its home away (ADR 0515, ADR 0561, ADR 0562)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, admind and authd among
@@ -149,6 +162,7 @@ fn admin_accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
     a_second_step_reset(&mut test, &mut made)?;
     a_session_at_the_machine(vm, &mut test)?;
     a_console_session_of_another(vm, &mut test, &mut made)?;
+    a_managed_account(vm, &mut test)?;
     the_own_account(vm, &mut test)?;
 
     vm.press_power_button()?;
@@ -697,7 +711,97 @@ fn audit_has(vm: &mut Vm, test: &Test, words: &[&str]) -> Result<(), String> {
     }
 }
 
-/// Step 10: alice's own account is ADM-136 to disable, remove, demote or end
+/// Step 10: a managed account (ADRs 1110 to 1113). alice makes lab-made
+/// managed by the reader and changes its rules through the routes and the
+/// command the console shows; root reads that it is managed, and a person's
+/// list says nothing of it. Then it is Standard again, and
+/// accounts.add-managed makes an account managed from the start.
+fn a_managed_account(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
+    let at = format!("/api/1/accounts/{MADE}");
+    let rules_at = format!("{at}/rules");
+    let manage = json!({"managers": READER, "preset": "strict"});
+    test.post(Who::Reader, &format!("{at}/manage"), &manage)?.refused(
+        "the reader's accounts.manage",
+        403,
+        "ADM-122",
+    )?;
+    test.unlocked()?;
+    test.get(Who::Alice, &rules_at)?.refused("the rules of a Standard account", 422, "ACC-106")?;
+    test.change(&format!("{at}/manage"), &manage)?;
+    let rules = test.read(Who::Alice, &rules_at)?;
+    let strict = rules["managers"] == json!([READER])
+        && rules["preset"] == json!("strict")
+        && rules["installs"] == json!("ask")
+        && rules["places"] == json!(["screen"])
+        && rules["hours"] == json!(["daily 07:00-20:00"]);
+    if !strict {
+        return Err(format!("{MADE}'s rules are {rules}, not the strict ones, by {READER}"));
+    }
+
+    // Root reads that it is managed, and out of the console group; the list
+    // a person reads says nothing of it, the same for alice and the reader.
+    let all = test.read(Who::Alice, "/api/1/accounts/list/all")?;
+    let row = account_in(&all, MADE)?;
+    if row["managed"] != json!(true) || row["managers"] != json!([READER]) || row["console"] != json!(false) {
+        return Err(format!("accounts.list-all has {row} for {MADE}: managed by {READER}, no console"));
+    }
+    let hers = test.read(Who::Alice, "/api/1/accounts")?;
+    let his = test.read(Who::Reader, "/api/1/accounts")?;
+    let told = account_in(&hers, MADE)?;
+    if his != hers || told["managed"] != Value::Null || told["managers"] != Value::Null {
+        return Err(format!("a person's list tells of {MADE}'s managers: {his} and {hers}"));
+    }
+
+    // The command the console shows for a change of the rules does it.
+    let change = json!({"name": MADE, "installs": "never", "hours": "sat,sun 08:00-12:00"});
+    let of = json!({"action": "accounts.rules-set", "args": change});
+    let shown = test.post(Who::Alice, "/api/1/show", &of)?.must("/api/1/show", 200)?.json()?;
+    let command = shown["command"].as_str().ok_or_else(|| format!("no command in {shown}"))?;
+    elevated(vm)?;
+    test.ends_with(vm, command, 0)?;
+    let rules = test.read(Who::Alice, &rules_at)?;
+    let changed = rules["installs"] == json!("never")
+        && rules["hours"] == json!(["sat,sun 08:00-12:00"])
+        && rules["preset"] == json!("custom");
+    if !changed {
+        return Err(format!("after `{command}`, {MADE}'s rules are {rules}"));
+    }
+    test.change(&format!("{rules_at}/set"), &json!({"more": 30}))?;
+    if !test.read(Who::Alice, &rules_at)?["more_until_ms"].is_i64() {
+        return Err(format!("30 more minutes for {MADE} are not in its rules"));
+    }
+    test.change(&format!("{rules_at}/set"), &json!({"more": 0}))?;
+    let rules = test.read(Who::Alice, &rules_at)?;
+    if rules["more_until_ms"] != Value::Null {
+        return Err(format!("the more time of {MADE} was taken away, and its rules are {rules}"));
+    }
+
+    // The asks, as root reads them, and an answer to none.
+    let asks = test.read(Who::Alice, "/api/1/asks")?;
+    let printed = test.printed(vm, "elevate user asks --json")?;
+    if asks != printed {
+        return Err(format!("accounts.asks is {asks}, and user asks --json printed {printed}"));
+    }
+    test.unlocked()?;
+    let no = json!({"answer": "no"});
+    test.post(Who::Alice, "/api/1/asks/1/answer", &no)?.refused("an answer to no ask", 422, "ADM-123")?;
+
+    // Standard again; then an account managed from the start, and gone.
+    test.change(&format!("{at}/unmanage"), &json!({}))?;
+    test.unlocked()?;
+    test.get(Who::Alice, &rules_at)?.refused("the rules of a Standard account", 422, "ACC-106")?;
+    let added = json!({"name": "lab-managed", "managers": READER, "preset": "light"});
+    test.change("/api/1/accounts/add-managed", &added)?;
+    let all = test.read(Who::Alice, "/api/1/accounts/list/all")?;
+    if account_in(&all, "lab-managed")?["managed"] != json!(true) {
+        return Err(format!("accounts.add-managed made lab-managed, which is not managed: {all}"));
+    }
+    test.change("/api/1/accounts/lab-managed/remove", &json!({"home": "delete"}))?;
+    Ok(())
+}
+
+
+/// Step 11: alice's own account is ADM-136 to disable, remove, demote or end
 /// a session of, from her session and from a token of hers, and nothing
 /// ran. At the serial console user itself refuses the plain command, and
 /// authd, which has no one to name, refuses it as ACC-102. Last, accounts.

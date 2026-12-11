@@ -13,9 +13,10 @@
 //! and when the password last changed, which the account files do not
 //! keep, is always null. A session's address is null where the sign-in was
 //! at the machine itself, or no record of it is kept. Whether an account is
-//! managed, and by whom, is what authd tells the caller of its rules: null
-//! where it tells nothing, as for a person who neither is the account nor
-//! manages it.
+//! managed, and by whom, is root's to read in the list, as whether it is
+//! disabled is, so that the list is the same for every person; one account
+//! shown says what authd tells the caller of its rules, null where it tells
+//! nothing.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -71,9 +72,9 @@ pub(super) enum Managing {
     Unknown,
 }
 
-/// What authd says of whether `name` is managed. Its refusal for an account
-/// that is not managed (ACC-106) comes before the check of who asks, so
-/// anyone learns that much; any other answer is not the caller's to know.
+/// What authd says of whether `name` is managed: to root, the account and
+/// its managers, it is managed or refused as not managed (ACC-106); anyone
+/// else has one refusal for both, and learns nothing.
 pub(super) fn managing(name: &str) -> Managing {
     let request = Request::Rules { name: name.into(), change: None, password: None, ask: false };
     managing_in(ask(&request).ok())
@@ -147,11 +148,14 @@ fn passwords() -> Option<Table<Password>> {
 /// file.
 pub(super) fn list(accounts: &Accounts) -> Result<(), Fail> {
     let passwords = passwords();
+    // Root's to read, as the password file is.
+    let managing_of =
+        |name: &str| if passwords.is_some() { managing(name) } else { Managing::Unknown };
     let rows: Vec<Row> = accounts
         .users
         .entries()
         .filter(|u| u.is_person())
-        .map(|u| row(u, accounts, passwords.as_ref(), managing(&u.name)))
+        .map(|u| row(u, accounts, passwords.as_ref(), managing_of(&u.name)))
         .collect();
     println!("{}", serde_json::to_string(&rows).map_err(|e| fail(e.to_string()))?);
     Ok(())
