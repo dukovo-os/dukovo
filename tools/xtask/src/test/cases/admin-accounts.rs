@@ -70,6 +70,18 @@
 //! again, and accounts.add-managed makes lab-managed, which accounts.remove
 //! takes away.
 //!
+//! A group (ADR 1114). The reader may not make one (ADM-122), alice locked
+//! may not (ADM-106). accounts.group-add makes lab-group with alice and the
+//! reader, and /system/settings/group has its line; accounts.groups is what
+//! group list --json prints, the same for the reader as for alice. A name an
+//! account or a group has is ACC-111, a member that is no account ACC-101 and
+//! root ACC-113, and none of them changes the file. accounts.group-members
+//! sets the reader alone, and the same members again change nothing; the
+//! command the console shows for it, run in the pane, sets both again.
+//! accounts.group-rename keeps the number and the members, and
+//! accounts.group-remove takes the line away and retires the number: the
+//! next group made gets another, and a second removal is ACC-110.
+//!
 //! The own account. alice disabling, removing, demoting or ending a session
 //! of her own account is ADM-136 from her session and from an API token of
 //! hers, and nothing runs. At the serial console the plain elevate user
@@ -103,13 +115,17 @@ const SECOND: &str = "lab-pass-2";
 /// The key that ssh-keygen makes in the guest, from the top of its tree.
 const KEY: &str = "/tmp/lab-key";
 
+/// The group alice makes and takes apart, and the name it is given.
+const GROUP: &str = "lab-group";
+const RENAMED: &str = "lab-household";
+
 /// The size of a terminal as a page opens one, in columns and rows.
 const SIZE: (u32, u32) = (80, 24);
 
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-accounts",
-    about: "The web console's Accounts: accounts.list is user list --json for alice and for lab-reader, and accounts.list-all, accounts.last and accounts.show are user list, lastlog and user show as root, ADM-122 for him and ADM-106 for alice locked; accounts.add with its password on the input makes lab-made, whose sign-in is ADM-104 until accounts.set lets it use the console, and a name in use is ACC-105; accounts.password says it changed something, makes the old password ADM-101 and the new one sign in, with neither in admind's log, authd's audit, logd, the journal or the tasks; accounts.disable ends its session (ADM-107), is in accounts.list-all, and refuses its sign-in until accounts.enable; accounts.key-add puts a key's line in authorized_keys, owned by lab-made with modes 600 and 700, listed by user show with ssh-keygen's fingerprint, and accounts.key-remove takes it away, a second removal being ACC-104; accounts.token-revoke makes a token's next call ADM-115; an authenticator app made lab-made's sign-in ask for a step until accounts.steps-reset; an ssh session of lab-made from inside the machine is listed by accounts.show, recorded as a sign-in over SSH, and ended by accounts.end; its console session and terminal are listed by the sessions route and ended by alice, whose stream is told by-administrator and whose next call is ADM-107, with ADM-139 for a second end and the audit saying who ended what; accounts.manage makes lab-made managed by lab-reader with the strict rules, which accounts.rules and accounts.list-all say and a person's list does not, the command shown for accounts.rules-set and accounts.rules-set change them, accounts.asks is user asks --json, accounts.unmanage makes it Standard again and accounts.add-managed makes lab-managed; alice's own account is ADM-136 to disable, remove, demote or end by her session and by her token, the serial console's elevate user disable is refused by user itself and, with no SUDO_USER, by authd as ACC-102; accounts.remove takes lab-made and its home away (ADR 0515, ADR 0561, ADR 0562)",
+    about: "The web console's Accounts: accounts.list is user list --json for alice and for lab-reader, and accounts.list-all, accounts.last and accounts.show are user list, lastlog and user show as root, ADM-122 for him and ADM-106 for alice locked; accounts.add with its password on the input makes lab-made, whose sign-in is ADM-104 until accounts.set lets it use the console, and a name in use is ACC-105; accounts.password says it changed something, makes the old password ADM-101 and the new one sign in, with neither in admind's log, authd's audit, logd, the journal or the tasks; accounts.disable ends its session (ADM-107), is in accounts.list-all, and refuses its sign-in until accounts.enable; accounts.key-add puts a key's line in authorized_keys, owned by lab-made with modes 600 and 700, listed by user show with ssh-keygen's fingerprint, and accounts.key-remove takes it away, a second removal being ACC-104; accounts.token-revoke makes a token's next call ADM-115; an authenticator app made lab-made's sign-in ask for a step until accounts.steps-reset; an ssh session of lab-made from inside the machine is listed by accounts.show, recorded as a sign-in over SSH, and ended by accounts.end; its console session and terminal are listed by the sessions route and ended by alice, whose stream is told by-administrator and whose next call is ADM-107, with ADM-139 for a second end and the audit saying who ended what; accounts.manage makes lab-made managed by lab-reader with the strict rules, which accounts.rules and accounts.list-all say and a person's list does not, the command shown for accounts.rules-set and accounts.rules-set change them, accounts.asks is user asks --json, accounts.unmanage makes it Standard again and accounts.add-managed makes lab-managed; accounts.groups is group list --json for alice and the reader, accounts.group-add makes lab-group of alice and the reader, which /system/settings/group lists, a name that an account or a group has is ACC-111, a member that is no account ACC-101 and root ACC-113, accounts.group-members sets the members (and the command the console shows does the same), accounts.group-rename keeps the number, and accounts.group-remove takes the group away and retires its number, a second removal being ACC-110; alice's own account is ADM-136 to disable, remove, demote or end by her session and by her token, the serial console's elevate user disable is refused by user itself and, with no SUDO_USER, by authd as ACC-102; accounts.remove takes lab-made and its home away (ADR 0515, ADR 0561, ADR 0562)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, admind and authd among
@@ -163,6 +179,7 @@ fn admin_accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
     a_session_at_the_machine(vm, &mut test)?;
     a_console_session_of_another(vm, &mut test, &mut made)?;
     a_managed_account(vm, &mut test)?;
+    a_group(vm, &mut test)?;
     the_own_account(vm, &mut test)?;
 
     vm.press_power_button()?;
@@ -185,6 +202,16 @@ fn session_of_kind(shown: &Value, kind: &str) -> Option<String> {
     let sessions = shown["sessions"].as_array()?;
     let found = sessions.iter().find(|session| session["kind"] == kind)?;
     found["id"].as_str().map(String::from)
+}
+
+/// The number and the members of the group `name` in `file`, the text of
+/// /system/settings/group, whose lines read `name:x:number:a,b`.
+fn group_in(file: &str, name: &str) -> Option<(u32, Vec<String>)> {
+    let line = file.lines().find(|line| line.split(':').next() == Some(name))?;
+    let mut fields = line.split(':').skip(2);
+    let number = fields.next()?.parse().ok()?;
+    let members = fields.next().unwrap_or("");
+    Some((number, members.split(',').filter(|one| !one.is_empty()).map(String::from).collect()))
 }
 
 /// The fingerprint in a line of `ssh-keygen -l`, which reads `256
@@ -801,7 +828,158 @@ fn a_managed_account(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
 }
 
 
-/// Step 11: alice's own account is ADM-136 to disable, remove, demote or end
+/// What /system/settings/group has for the group `name`, read in the pane:
+/// None when there is no such line.
+fn group_file(vm: &mut Vm, test: &Test, name: &str) -> Result<Option<(u32, Vec<String>)>, String> {
+    let file = test.pane.output(vm, "cat /system/settings/group")?;
+    Ok(group_in(&file, name))
+}
+
+/// The number of the group `name`, whose members in /system/settings/group
+/// must be `wanted`, in order; 0 when `wanted` is None and the file has no
+/// such line.
+fn group_is(
+    vm: &mut Vm,
+    test: &Test,
+    name: &str,
+    wanted: Option<&[&str]>,
+) -> Result<u32, String> {
+    let found = group_file(vm, test, name)?;
+    match (&found, wanted) {
+        (None, None) => Ok(0),
+        (Some((number, members)), Some(names))
+            if members.iter().map(String::as_str).eq(names.iter().copied()) =>
+        {
+            Ok(*number)
+        }
+        _ => Err(format!("/system/settings/group has {found:?} for {name}, wanted {wanted:?}")),
+    }
+}
+
+/// Step 11: a group (ADR 1114). The reader and alice locked may not make
+/// one. alice makes lab-group of herself and the reader, and the group file
+/// has its line; what is refused changes nothing; the members are set, the
+/// same members again change nothing, and the command the console shows
+/// sets them as the route does. A rename keeps the number, and a removal
+/// takes the line away and retires the number.
+fn a_group(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
+    let made = json!({"name": GROUP, "members": format!("alice,{READER}")});
+    test.post(Who::Reader, "/api/1/groups", &made)?.refused(
+        "the reader's accounts.group-add",
+        403,
+        "ADM-122",
+    )?;
+    test.locked()?;
+    test.post(Who::Alice, "/api/1/groups", &made)?.refused(
+        "alice locked, accounts.group-add",
+        403,
+        "ADM-106",
+    )?;
+    group_is(vm, test, GROUP, None)?;
+
+    let answer = test.change("/api/1/groups", &made)?;
+    if answer["changed"] != json!(true) {
+        return Err(format!("accounts.group-add says it changed nothing: {answer}"));
+    }
+    let number = group_is(vm, test, GROUP, Some(&["alice", READER]))?;
+    if number < 1000 {
+        return Err(format!("{GROUP} has the number {number}, which is not a person's"));
+    }
+
+    // accounts.groups is what group list prints, the same for the reader.
+    let hers = test.read(Who::Alice, "/api/1/groups")?;
+    let printed = test.printed(vm, "group list --json")?;
+    if hers != printed {
+        return Err(format!("accounts.groups is {hers}, and group list --json printed {printed}"));
+    }
+    let his = test.read(Who::Reader, "/api/1/groups")?;
+    let row = hers["groups"].as_array().and_then(|rows| rows.iter().find(|row| row["name"] == GROUP));
+    let said = json!({"name": GROUP, "number": number, "members": ["alice", READER]});
+    if his != hers || row != Some(&said) {
+        return Err(format!("accounts.groups is {hers} for alice and {his} for the reader, wanted {said}"));
+    }
+
+    // What is refused changes nothing: a name that a group or an account has,
+    // a member that is no account, and root.
+    test.unlocked()?;
+    for (what, body, id) in [
+        ("a name that a group has", json!({"name": GROUP}), "ACC-111"),
+        ("a name that an account has", json!({"name": MADE}), "ACC-111"),
+        ("a name that the system keeps", json!({"name": "admins"}), "ACC-111"),
+        ("a member that is no account", json!({"name": "lab-other", "members": "lab-nobody"}), "ACC-101"),
+        ("root as a member", json!({"name": "lab-other", "members": "root"}), "ACC-113"),
+    ] {
+        test.post(Who::Alice, "/api/1/groups", &body)?.refused(what, 422, id)?;
+    }
+    group_is(vm, test, "lab-other", None)?;
+    group_is(vm, test, GROUP, Some(&["alice", READER]))?;
+
+    // The members are set; the same again changes nothing.
+    let at = format!("/api/1/groups/{GROUP}");
+    let set = json!({"members": READER});
+    let answer = test.change(&format!("{at}/members"), &set)?;
+    if answer["changed"] != json!(true) {
+        return Err(format!("accounts.group-members says it changed nothing: {answer}"));
+    }
+    group_is(vm, test, GROUP, Some(&[READER]))?;
+    let answer = test.change(&format!("{at}/members"), &set)?;
+    if answer["changed"] != json!(false) {
+        return Err(format!("the same members again were said to change something: {answer}"));
+    }
+    test.post(Who::Alice, &format!("{at}/members"), &json!({"members": "lab-nobody"}))?.refused(
+        "a member that is no account",
+        422,
+        "ACC-101",
+    )?;
+    group_is(vm, test, GROUP, Some(&[READER]))?;
+
+    // The command the console shows does what the route does.
+    let both = json!({"name": GROUP, "members": format!("alice,{READER}")});
+    let of = json!({"action": "accounts.group-members", "args": both});
+    let shown = test.post(Who::Alice, "/api/1/show", &of)?.must("/api/1/show", 200)?.json()?;
+    let command = shown["command"].as_str().ok_or_else(|| format!("no command in {shown}"))?;
+    elevated(vm)?;
+    test.ends_with(vm, command, 0)?;
+    group_is(vm, test, GROUP, Some(&["alice", READER]))?;
+
+    // A rename keeps the number and the members.
+    test.change(&format!("{at}/rename"), &json!({"new": RENAMED}))?;
+    group_is(vm, test, GROUP, None)?;
+    let renamed = group_is(vm, test, RENAMED, Some(&["alice", READER]))?;
+    if renamed != number {
+        return Err(format!("{RENAMED} has the number {renamed}, and {GROUP} had {number}"));
+    }
+    test.post(Who::Alice, &format!("{at}/rename"), &json!({"new": "alice"}))?.refused(
+        "renaming a group that is gone",
+        422,
+        "ACC-110",
+    )?;
+
+    // A removal takes the line away and retires the number: the next group
+    // made gets another, and a second removal is ACC-110.
+    let gone = format!("/api/1/groups/{RENAMED}");
+    test.change(&format!("{gone}/remove"), &json!({}))?;
+    group_is(vm, test, RENAMED, None)?;
+    let retired = test.pane.output(vm, "elevate cat /system/state/authd/retired")?;
+    if !retired.lines().any(|line| line.starts_with(&format!("{number}:{RENAMED}:"))) {
+        return Err(format!("the retired numbers have no {number}:{RENAMED}: {retired:?}"));
+    }
+    test.post(Who::Alice, &format!("{gone}/remove"), &json!({}))?.refused(
+        "a second removal",
+        422,
+        "ACC-110",
+    )?;
+    test.change("/api/1/groups", &json!({"name": "lab-next"}))?;
+    let next = group_is(vm, test, "lab-next", Some(&[]))?;
+    if next == number {
+        return Err(format!("lab-next was given {next}, which {RENAMED} had"));
+    }
+    test.change("/api/1/groups/lab-next/remove", &json!({}))?;
+    group_is(vm, test, "lab-next", None)?;
+    Ok(())
+}
+
+/// Step 12: alice's own account is ADM-136 to disable, remove, demote or end
 /// a session of, from her session and from a token of hers, and nothing
 /// ran. At the serial console user itself refuses the plain command, and
 /// authd, which has no one to name, refuses it as ACC-102. Last, accounts.
@@ -868,6 +1046,18 @@ mod tests {
         assert_eq!(account_in(&list, "lab-made").map(|row| &row["admin"]), Ok(&json!(false)));
         assert!(account_in(&list, "bob").is_err());
         assert!(account_in(&json!({}), "alice").is_err());
+    }
+
+    #[test]
+    fn a_group_is_found_by_its_name_in_the_group_file() {
+        let file = "root:x:0:\nlab-group:x:1003:alice,lab-reader\nclub:x:1004:\n";
+        assert_eq!(
+            group_in(file, "lab-group"),
+            Some((1003, vec!["alice".to_string(), "lab-reader".to_string()]))
+        );
+        assert_eq!(group_in(file, "club"), Some((1004, Vec::new())));
+        assert_eq!(group_in(file, "lab"), None);
+        assert_eq!(group_in("lab-group:x:nine:\n", "lab-group"), None);
     }
 
     #[test]
