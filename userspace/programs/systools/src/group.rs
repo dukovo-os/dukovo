@@ -128,7 +128,8 @@ fn read(args: &mut Args, takes: &[&str]) -> Result<Given, Fail> {
                 "members" => given.members.extend(names_in(&args.text()?)),
                 "add" => given.add.get_or_insert_default().extend(names_in(&args.text()?)),
                 "remove" => given.remove.get_or_insert_default().extend(names_in(&args.text()?)),
-                _ => given.set.get_or_insert_default().extend(names_in(&args.text()?)),
+                "set" => given.set.get_or_insert_default().extend(names_in(&args.text()?)),
+                _ => return Err(args.unknown(&arg)),
             },
             Arg::Short('y') if takes.contains(&"yes") => {}
             other => return Err(args.unknown(&other)),
