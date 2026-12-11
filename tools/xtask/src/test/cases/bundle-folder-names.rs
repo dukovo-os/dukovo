@@ -55,7 +55,7 @@ fn install(id: &str, name: &str, command: &str) -> String {
 /// What alice types to see the folders in `folder` of her home, on one
 /// line.
 fn folders(folder: &str) -> String {
-    format!("clear; echo \"{folder}: $(ls {folder} | tr '\\n' ' ')\"")
+    format!("clear; echo \"{folder}: [$(ls {folder} | tr '\\n' ' ' | sed 's/ $//')]\"")
 }
 
 fn bundle_folder_names(vm: &mut Vm, case: &Case) -> Result<(), String> {
@@ -67,7 +67,7 @@ fn bundle_folder_names(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(vm, "$", "clear; notes")?;
     vm.expect_screen(&["home /users/alice/app-data/notes", "nothing kept"])?;
     answer_prompt(vm, "$", &folders("applications"))?;
-    vm.expect_screen(&["applications: commands notes "])?;
+    vm.expect_screen(&["applications: [commands notes]"])?;
     // The second, with the same last part, the first number free.
     answer_prompt(vm, "$", &install("com.example.notes", "Jottings", "jottings"))?;
     vm.expect_screen(&["installed com.example.notes 0.1.0, for you"])?;
@@ -100,7 +100,7 @@ fn bundle_folder_names(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(vm, "$", "clear; penguin")?;
     vm.expect_screen(&["home /users/alice/app-data/linux-2", "nothing kept"])?;
     answer_prompt(vm, "$", &folders("applications"))?;
-    vm.expect_screen(&["applications: commands linux-2 notes notes-2 notes-3 "])?;
+    vm.expect_screen(&["applications: [commands linux-2 notes notes-2 notes-3]"])?;
     // ls names the app each data folder is of, by its manifest's name.
     answer_prompt(
         vm,

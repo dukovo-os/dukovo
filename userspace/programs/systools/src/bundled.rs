@@ -6127,7 +6127,12 @@ mod tests {
         let (path, dir) = places("remove-named", &[("notes", "1.1.0"), (".previous-notes", "1.0")]);
         std::os::unix::fs::symlink("notes", path.join(NOTES.0)).unwrap();
         remove_folders(&dir, path.to_str().unwrap(), NOTES).unwrap();
-        assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+        assert!(fs::symlink_metadata(path.join(NOTES.0)).is_err());
+        assert!(!path.join("notes").exists());
+        // The copy before it goes only when it is root's, as an installed
+        // one is: a test that does not run as root sees it stay.
+        let not_roots = dir.stat().unwrap().st_uid != 0;
+        assert_eq!(path.join(".previous-notes").exists(), not_roots);
         let _ = fs::remove_dir_all(path);
     }
 

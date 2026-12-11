@@ -57,9 +57,11 @@ const INSTALL: &str = "clear; cd; bundle new org.example.notes > /dev/null; prin
 
 /// What alice types to see her apps' folders and their data's, and where
 /// `bundle info` says they are.
-const FOLDERS: &str = "clear; echo \"applications: $(ls applications | tr '\\n' ' ')\"; echo \
-                       \"app-data: $(ls app-data | tr '\\n' ' ')\"; bundle info org.example.notes \
-                       | grep -e '  In ' -e '  Its data'";
+const FOLDERS: &str = concat!(
+    "clear; echo \"applications: [$(ls applications | tr '\\n' ' ' | sed 's/ $//')]\"; ",
+    "echo \"app-data: [$(ls app-data | tr '\\n' ' ' | sed 's/ $//')]\"; ",
+    "bundle info org.example.notes | grep -e '  In ' -e '  Its data'",
+);
 
 fn bundle_folder_move(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     owner_made(vm)?;
@@ -84,8 +86,8 @@ fn bundle_folder_move(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_screen(&["home /users/alice/app-data/org.example.notes", "nothing kept"])?;
     answer_prompt(vm, "$", FOLDERS)?;
     vm.expect_screen(&[
-        "applications: commands org.example.notes ",
-        "app-data: org.example.notes ",
+        "applications: [commands org.example.notes]",
+        "app-data: [org.example.notes]",
         "  In /users/alice/applications/org.example.notes",
         "  Its data: /users/alice/app-data/org.example.notes",
     ])?;
@@ -113,8 +115,8 @@ fn bundle_folder_move(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     )?;
     answer_prompt(vm, "$", FOLDERS)?;
     vm.expect_screen(&[
-        "applications: commands notes org.example.notes ",
-        "app-data: notes ",
+        "applications: [commands notes org.example.notes]",
+        "app-data: [notes]",
         "  In /users/alice/applications/notes",
         "  Its data: /users/alice/app-data/notes",
     ])?;

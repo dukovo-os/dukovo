@@ -796,7 +796,11 @@ jobs:
       # Python applications' ports and bundles, which no other job builds
       # (ADR 0936): their tests install the bundles packed there. The paths
       # are the wheels job's: a cache is found only by the key and the paths
-      # it was saved with.
+      # it was saved with. A pull request that changes a port the wheels are
+      # not built on names the ports' cache anew, and its wheels job does
+      # not run: it falls back as the wheels job does, on wheels whose
+      # stamps the test checks, so that they count only when still what
+      # their recipes and ports make.
       - name: Restore the wheels
         uses: actions/cache/restore@v4
         with:
@@ -807,6 +811,9 @@ jobs:
             out/ports/open-webui.files
             out/ports/open-webui
             out/bundles/*webui*.dkv
+          restore-keys: |
+            wheels-${{ needs.ports.outputs.key }}-
+            wheels-
           key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**', 'tools/xtask/src/repro.rs', 'tools/xtask/src/rustc_wrapper.rs', 'ports/open-webui/**', 'tools/xtask/src/python_packages.rs', 'tools/xtask/src/python_packages/**', 'tools/xtask/src/ports.rs', 'tools/xtask/src/npm.rs', 'tools/xtask/src/bundles.rs', 'tools/xtask/src/bundles/**', 'tools/xtask/src/licenses.rs', 'userspace/programs/dkv/**', 'userspace/programs/manifest/**') }}
 
       # A pull request's shard starts from main's newest build of the

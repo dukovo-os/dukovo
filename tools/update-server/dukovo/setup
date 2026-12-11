@@ -267,6 +267,13 @@ if [ ! -d "$nginx_data" ]; then
 	echo "setup: nginx's data folder $nginx_data is not there" >&2
 	exit 1
 fi
+# nginx's own folder, which its service reads: /applications/nginx, or the
+# folder of its ID on a machine that still names folders so (ADR 0930).
+nginx_folder=$(bundle info org.nginx.nginx | sed -n 's/^  In //p' | tail -n 1)
+if [ ! -d "$nginx_folder" ]; then
+	echo "setup: bundle info org.nginx.nginx names no folder of nginx's" >&2
+	exit 1
+fi
 mkdir -p "$services/settings.d"
 if [ ! -d "$nginx_data/conf" ]; then
 	mkdir -p "$nginx_data/conf"
@@ -293,7 +300,7 @@ write_if_changed() {
 # nginx-service made.
 not_ours() {
 	[ -e "$1" ] && ! grep -q 'dukovo-update-server setup writes' "$1" &&
-		! cmp -s "$1" "/applications/org.nginx.nginx/conf/${1##*/}"
+		! cmp -s "$1" "$nginx_folder/conf/${1##*/}"
 }
 
 # Writes nginx's settings and its service file's override for $1: plain,
@@ -324,7 +331,7 @@ nginx_settings() {
 $certificates
 
 [permissions]
-files.read = ["/applications/org.nginx.nginx", "/system/live/certd", "/system/state/lib/dukovo-catalog-site", "/system/state/lib/dukovo-system-site", "/system/live/dukovo-canary-receive/receive.sock"]
+files.read = ["$nginx_folder", "/system/live/certd", "/system/state/lib/dukovo-catalog-site", "/system/state/lib/dukovo-system-site", "/system/live/dukovo-canary-receive/receive.sock"]
 OVERRIDE
 	override="$services/settings.d/nginx.toml"
 	if [ -e "$override" ] && ! grep -q 'dukovo-update-server setup writes' "$override"; then
