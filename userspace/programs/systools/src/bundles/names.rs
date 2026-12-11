@@ -100,20 +100,31 @@ pub fn folder(name: &str, full_id: &str) -> String {
     }
 }
 
-/// Whether names are in force when the slot that is not running is at
-/// `other_slot`: when the system has no slots (none), as the live system
-/// has not, or the slot holds no system, or holds a release that reads
-/// apps' folders by their names.
+/// Whether names are in force when the system's slots are at `slots`,
+/// the running one's and the other's, or it has none, as the live system
+/// has not: when the other holds no system, or holds a release that reads
+/// apps' folders by their names. What cannot be read keeps the IDs: a
+/// slot that cannot be searched, and a running slot whose own system is
+/// not seen there, which says the slots are not where they are looked
+/// for.
 #[must_use]
-pub fn in_force_at(other_slot: Option<&Path>) -> bool {
-    other_slot.is_none_or(|slot| !slot.join(SYSTEM).exists() || slot.join(MARK).exists())
+pub fn in_force_at(slots: Option<(&Path, &Path)>) -> bool {
+    let Some((running, other)) = slots else { return true };
+    if !running.join(SYSTEM).try_exists().unwrap_or(false) {
+        return false;
+    }
+    match other.join(SYSTEM).try_exists() {
+        Ok(false) => true,
+        Ok(true) => other.join(MARK).try_exists().unwrap_or(false),
+        Err(_) => false,
+    }
 }
 
 /// Whether names are in force on this system ([`in_force_at`]).
 #[must_use]
 pub fn in_force() -> bool {
     match crate::sysupdate::place::root() {
-        Ok(root) => in_force_at(Some(&root.slot(root.running.other()))),
+        Ok(root) => in_force_at(Some((&root.slot(root.running), &root.slot(root.running.other())))),
         Err(_) => in_force_at(None),
     }
 }
@@ -309,16 +320,28 @@ mod tests {
 
     #[test]
     fn names_are_in_force_unless_the_other_slot_holds_an_older_release() {
-        let (slot, _) = scratch("slot");
+        let (top, _) = scratch("slots");
+        let (running, other) = (top.join("@system.a"), top.join("@system.b"));
+        let system = |slot: &Path| {
+            std::fs::create_dir_all(slot.join("startup")).unwrap();
+            std::fs::write(slot.join(SYSTEM), b"").unwrap();
+        };
+        // The live system has no slots.
         assert!(in_force_at(None));
-        assert!(in_force_at(Some(&slot.join("missing"))));
-        assert!(in_force_at(Some(&slot)));
-        std::fs::create_dir_all(slot.join("startup")).unwrap();
-        std::fs::write(slot.join(SYSTEM), b"").unwrap();
-        assert!(!in_force_at(Some(&slot)));
-        std::fs::create_dir_all(slot.join("resources/bundled")).unwrap();
-        std::fs::write(slot.join(MARK), b"").unwrap();
-        assert!(in_force_at(Some(&slot)));
+        // A running slot not seen where it is looked for tells nothing.
+        assert!(!in_force_at(Some((&running, &other))));
+        system(&running);
+        // No other slot, or one without a system.
+        assert!(in_force_at(Some((&running, &other))));
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(in_force_at(Some((&running, &other))));
+        // An older release, then one that ships the mark.
+        system(&other);
+        assert!(!in_force_at(Some((&running, &other))));
+        std::fs::create_dir_all(other.join("resources/bundled")).unwrap();
+        std::fs::write(other.join(MARK), b"").unwrap();
+        assert!(in_force_at(Some((&running, &other))));
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]

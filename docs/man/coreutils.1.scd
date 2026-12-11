@@ -99,11 +99,12 @@ unless it is given or, for *--subvolumes*, on a terminal (ADRs 0440 to
 	*not sealed* inside one that is not, which *bundle*(1) will not
 	start; *data* in an app's _app-data_ folder; *temp* in its
 	_/tmp/.app-_ folder; *-* for a file of no app. A listing with no
-	file of an app has no column. The app is named as its sealed
-	manifest names it, otherwise by its ID. A folder is an app's by
-	the app's short name (_applications/notes_, _app-data/notes_,
+	file of an app has no column. A folder is an app's by the app's
+	short name (_applications/notes_, _app-data/notes_,
 	_/tmp/.app-notes_) or, for one from before names, by its ID, and a
-	link of root's that *bundled*(8) left at an ID is followed.
+	link of root's that *bundled*(8) left at an ID is followed. The app
+	is named as its sealed manifest names it, otherwise by its folder's
+	name.
 
 *--subvolumes*[=_when_]
 	With *-l*, *[subvolume]* after each folder that is the top of a

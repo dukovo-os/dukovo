@@ -379,11 +379,10 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	the files a project chooses with.
 
 *list* [*--json*]
-	Lists the bundles you can run, yours and everyone's: ID, FOLDER (the
-	name of its folder, FOLDERS), version, whose, its known flaws (FLAWS),
-	and name; a bundle whose version a
-	catalog or its feed withdrew says so, with the reason, and says if
-	it is stopped. *--json* prints them as one line of JSON (JSON).
+	Lists the bundles you can run, yours and everyone's: ID, its
+	folder's name (FOLDER, see FOLDERS), version, whose, its known flaws
+	(FLAWS), and name; a bundle whose version a catalog or its feed
+	withdrew says so, with the reason, and says if it is stopped. *--json* prints them as one line of JSON (JSON).
 
 *info* _id_ [*--json*]
 	Shows an installed bundle's sheet, with every known flaw of its
