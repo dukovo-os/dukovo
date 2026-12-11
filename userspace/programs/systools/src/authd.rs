@@ -2949,18 +2949,18 @@ impl Authd {
             return Answer::Refused(why);
         }
         let (mut new_end, mut facts) = (false, false);
+        // A last day that is past ends the account at once, as disabling
+        // it does; one to come ends it then (ADR 1115).
+        let mut ended_now = None;
         if let Some(expires) = ends.expires {
             new_end = lifecycle.set_expires(user.uid, expires.day());
             facts |= new_end;
+            let now = lifecycle::wall_now();
+            ended_now = lifecycle::ended(expires.day(), now, &lifecycle::zone());
             changed.push(match expires {
                 Expiry::Never => "never ends".to_string(),
-                Expiry::After(day) => {
-                    let now = lifecycle::wall_now();
-                    match lifecycle::ended(Some(day), now, &lifecycle::zone()) {
-                        Some(_) => format!("ended after {day}, so what runs for it ends now"),
-                        None => format!("ends after {day}"),
-                    }
-                }
+                Expiry::After(day) if ended_now.is_some() => format!("ended after {day}"),
+                Expiry::After(day) => format!("ends after {day}"),
             });
         }
         if let Some(change) = ends.change_password {
@@ -2979,6 +2979,13 @@ impl Authd {
         }
         if new_end {
             self.ends.look_again();
+        }
+        if let Some(day) = ended_now {
+            self.end_console_sessions(name, &format!("the account ended: its last day was {day}"));
+            match self.end(&user) {
+                Ok(ended) => changed.push(format!("{ended} of its processes ended")),
+                Err(why) => return Answer::Refused(format!("{name} has ended, but {why}")),
+            }
         }
         if let Some(allowed) = jobs_signed_out {
             let mut kept = jobs::Jobs::read();
