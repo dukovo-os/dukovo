@@ -627,9 +627,10 @@ _/system/state/bundled/history_
 
 _/system/state/bundled/catalogs/NAME_
 	Each catalog's client: _tuf_, the metadata it trusts,
-	_first-root.json_, the root it started from, _index_, _flaws.json_,
-	its list of known flaws, and _downloads_, the files being
-	installed, and the one whose sheet was read last.
+	_first-root.json_, the root it started from, _index_, _commands_,
+	the commands of the bundles the index lists (ADR 0931),
+	_flaws.json_, its list of known flaws, and _downloads_, the files
+	being installed, and the one whose sheet was read last.
 
 _/system/state/catalogs/NAME/python/simple_
 	The index of the catalog's Python packages that pip reads, which
@@ -641,7 +642,8 @@ _/system/settings/catalogs/NAME_
 _/system/state/bundled/feeds/PLACE/ID_
 	The client of each bundle's own feed, for everyone or a user
 	number: _tuf_, the metadata it trusts, _key_ and _url_, what it
-	started from, _index_, and _downloads_, the files being installed.
+	started from, _index_, _commands_, and _downloads_, the files being
+	installed.
 
 _/system/state/bundled/developer-keys_
 	Each person's developer key, which *bundle new* and *bundle key*

@@ -396,6 +396,7 @@ fn sign(
     let mut changes =
         repo.changes(&bundles, &remove, &options.verified, options.store.as_deref())?;
     changes.rebuilds_say_why()?;
+    repo.check_words(&changes, options.store.as_deref())?;
     let wheels = options.wheels.as_deref().filter(|_| !options.renew && named.is_empty());
     let sources = options.sources.as_deref();
     let days = options.days.unwrap_or(expires_days("targets"));
