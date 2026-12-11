@@ -1,0 +1,1226 @@
+{
+  "signatures": [
+    {
+      "keyid": "c81a7cbb15da4652dc994461531edbef9ea48c2e21d97df7c8d6fd9fa1b0803e",
+      "sig": "3046022100eff6805310de582245dd432ae623a33952e9cd610134c30c8ef7628c7da1dc230221008cd8a88fe76d2771829f2e96ce88f53ffde86f0a57cda319c55eb6d82d5dc21e"
+    }
+  ],
+  "signed": {
+    "_type": "targets",
+    "expires": "2027-12-10T15:20:26Z",
+    "spec_version": "1.0.31",
+    "targets": {
+      "python/aiohappyeyeballs-2.7.1-py3-none-any.whl": {
+        "custom": {
+          "project": "aiohappyeyeballs",
+          "requires_python": ">=3.10",
+          "tags": [
+            "py3-none-any"
+          ],
+          "version": "2.7.1"
+        },
+        "hashes": {
+          "sha256": "9340e408ce340a65136c52d1361866eee630b8b6f685365b193d524e32861e69"
+        },
+        "length": 41436
+      },
+      "python/aiohttp-3.14.5-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "aiohttp",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "3.14.5"
+        },
+        "hashes": {
+          "sha256": "c92cab60eebe896dabbc2cf28352c9105ea659eabdca8677d4eb0be09e33110a"
+        },
+        "length": 2261959
+      },
+      "python/aiohttp-3.14.5-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "aiohttp",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "3.14.5"
+        },
+        "hashes": {
+          "sha256": "41dc2eb956f0e48319d64f972270eab60fb1a5729d0d4718c79d60a39d0b5089"
+        },
+        "length": 2250703
+      },
+      "python/aiosignal-1.4.0-py3-none-any.whl": {
+        "custom": {
+          "project": "aiosignal",
+          "requires_python": ">=3.9",
+          "tags": [
+            "py3-none-any"
+          ],
+          "version": "1.4.0"
+        },
+        "hashes": {
+          "sha256": "70d52040b45768e2ad1575706a2678c2188631415fab15de43d76169b22f2a9b"
+        },
+        "length": 18176
+      },
+      "python/anyio-4.16.0-py3-none-any.whl": {
+        "custom": {
+          "project": "anyio",
+          "requires_python": ">=3.10",
+          "tags": [
+            "py3-none-any"
+          ],
+          "version": "4.16.0"
+        },
+        "hashes": {
+          "sha256": "916fd33d3c30c09363786168e17a299272b3cd38106aacaef481e1c7371321ee"
+        },
+        "length": 559661
+      },
+      "python/argon2_cffi_bindings-26.1.0-cp312-abi3-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "argon2-cffi-bindings",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-abi3-dukovo_1_0_x86_64"
+          ],
+          "version": "26.1.0"
+        },
+        "hashes": {
+          "sha256": "a97d8d65c6b0420aff90e43f7f357415c1c4c441c06e142f6455b5cbbd193c12"
+        },
+        "length": 62463
+      },
+      "python/attrs-26.1.0-py3-none-any.whl": {
+        "custom": {
+          "project": "attrs",
+          "requires_python": ">=3.9",
+          "tags": [
+            "py3-none-any"
+          ],
+          "version": "26.1.0"
+        },
+        "hashes": {
+          "sha256": "54c63de5e25775c8b84ef2069f7181e3aaf5efe617ea03963001070e40a9c11e"
+        },
+        "length": 237671
+      },
+      "python/bcrypt-5.0.0-cp312-abi3-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "bcrypt",
+          "requires_python": ">=3.8",
+          "tags": [
+            "cp312-abi3-dukovo_1_0_x86_64"
+          ],
+          "version": "5.0.0"
+        },
+        "hashes": {
+          "sha256": "7afdc9bad3536c3b48ca9d982a7cdc9024ff0115caafcfc5ab04a377a35004ac"
+        },
+        "length": 574337
+      },
+      "python/brotli-1.2.1-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "brotli",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "1.2.1"
+        },
+        "hashes": {
+          "sha256": "07be96bbed4dff86e1d546b973c038d1c3600db800263c15fb06fef06cff5260"
+        },
+        "length": 1522526
+      },
+      "python/brotli-1.2.1-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "brotli",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "1.2.1"
+        },
+        "hashes": {
+          "sha256": "b560d422d0e9ef1ae7b2819f0a770cb5525844afe35df3df94cddd48099c012b"
+        },
+        "length": 1522446
+      },
+      "python/brotlicffi-1.2.1.0-cp312-abi3-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "brotlicffi",
+          "requires_python": ">=3.8",
+          "tags": [
+            "cp312-abi3-dukovo_1_0_x86_64"
+          ],
+          "version": "1.2.1.0"
+        },
+        "hashes": {
+          "sha256": "bd7ce396541218f35e8c43910bd1e7be22c940a4df628110757e9faff5cf3275"
+        },
+        "length": 1558032
+      },
+      "python/cffi-2.1.1-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "cffi",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "2.1.1"
+        },
+        "hashes": {
+          "sha256": "52f0a38eaa881dfd017536814356c3236e5747e04558e3492a9d3b5926f986a4"
+        },
+        "length": 668818
+      },
+      "python/cffi-2.1.1-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "cffi",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "2.1.1"
+        },
+        "hashes": {
+          "sha256": "65eedf2f749432a5e31da69540c0542cb522f42d431287f31c3570d33c6f194c"
+        },
+        "length": 664858
+      },
+      "python/cryptography-48.0.1-cp312-abi3-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "cryptography",
+          "requires_python": ">=3.9, !=3.9.0, !=3.9.1",
+          "tags": [
+            "cp312-abi3-dukovo_1_0_x86_64"
+          ],
+          "version": "48.0.1"
+        },
+        "hashes": {
+          "sha256": "7d232b5fbd119603db9420faa1ce7860f39eeaf87bd5f588b346848a7aab5209"
+        },
+        "length": 10816177
+      },
+      "python/frozenlist-1.8.0-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "frozenlist",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "1.8.0"
+        },
+        "hashes": {
+          "sha256": "b6593071b311a8b6a9ad2ca81fc837bfff8bb28d8748fdad2055e064a10d1075"
+        },
+        "length": 181191
+      },
+      "python/frozenlist-1.8.0-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "frozenlist",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "1.8.0"
+        },
+        "hashes": {
+          "sha256": "117cfd82c02d8653f345c3c437c6b9e7e33b4f1b80eb9bc437ab56d26e37d98d"
+        },
+        "length": 178799
+      },
+      "python/google_re2-1.1.20251105-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "google-re2",
+          "requires_python": "~=3.9",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "1.1.20251105"
+        },
+        "hashes": {
+          "sha256": "330cfbf3e08eabdc96017150fcedef37b32266fabf4a61b622b9d245c9f03a45"
+        },
+        "length": 1337592
+      },
+      "python/google_re2-1.1.20251105-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "google-re2",
+          "requires_python": "~=3.9",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "1.1.20251105"
+        },
+        "hashes": {
+          "sha256": "9d137cba23f2f60487275e1059163acf9cdb4b5c0086558ce20d4435565b07a8"
+        },
+        "length": 1337768
+      },
+      "python/greenlet-3.5.6-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "greenlet",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "3.5.6"
+        },
+        "hashes": {
+          "sha256": "2e257f7d1dea03197acaae020d11c2e826e3fc2f46edb25ad3daf08b19b4f444"
+        },
+        "length": 828341
+      },
+      "python/greenlet-3.5.6-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "greenlet",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "3.5.6"
+        },
+        "hashes": {
+          "sha256": "5505289c517ded6304026b6b702f4836f9e5dfdeac42084439c950e489a585d7"
+        },
+        "length": 830213
+      },
+      "python/grpcio-1.85.1-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "grpcio",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "1.85.1"
+        },
+        "hashes": {
+          "sha256": "097bc7ddd34e0c8ab39018cbce7dfb21637b43b69f84018e631eaab4138abd0b"
+        },
+        "length": 26892539
+      },
+      "python/grpcio-1.85.1-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "grpcio",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "1.85.1"
+        },
+        "hashes": {
+          "sha256": "926ac33fe2387dd6a4b7d928c80873296f6c4cbe435b23047dc59029d64263c2"
+        },
+        "length": 26869211
+      },
+      "python/hiredis-3.4.2-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "hiredis",
+          "requires_python": ">=3.8",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "3.4.2"
+        },
+        "hashes": {
+          "sha256": "1b7cc1d74d012896f4dca2fe4f2d56ff5db336ea61e27f35b51afe51a98a8001"
+        },
+        "length": 243379
+      },
+      "python/hiredis-3.4.2-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "hiredis",
+          "requires_python": ">=3.8",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "3.4.2"
+        },
+        "hashes": {
+          "sha256": "3dff3e749d86748914785eab487410d599dc1ede0c6ab46e11b203154b4ff34a"
+        },
+        "length": 243379
+      },
+      "python/httptools-0.9.0-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "httptools",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "0.9.0"
+        },
+        "hashes": {
+          "sha256": "9b1f01480d7670d69748637dd3256cb787961fd12a824a7fed19aee44c3eb55e"
+        },
+        "length": 291037
+      },
+      "python/httptools-0.9.0-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "httptools",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "0.9.0"
+        },
+        "hashes": {
+          "sha256": "d7d6d42bda0726704b92274055082ed8560e06c10898e2eb08d743a13839ca36"
+        },
+        "length": 288877
+      },
+      "python/idna-3.20-py3-none-any.whl": {
+        "custom": {
+          "project": "idna",
+          "requires_python": ">=3.9",
+          "tags": [
+            "py3-none-any"
+          ],
+          "version": "3.20"
+        },
+        "hashes": {
+          "sha256": "72a6001a4853e228086443d78f5b6f00fcf1e0746bf34bd9b47688a959d4eeb3"
+        },
+        "length": 343951
+      },
+      "python/jiter-0.19.0-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "jiter",
+          "requires_python": ">=3.11",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "0.19.0"
+        },
+        "hashes": {
+          "sha256": "7f0a2188149c54692b47e78a10387e2c68f3ab7ac8c3e487aa2ea4bab4d47d9a"
+        },
+        "length": 651162
+      },
+      "python/jiter-0.19.0-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "jiter",
+          "requires_python": ">=3.11",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "0.19.0"
+        },
+        "hashes": {
+          "sha256": "4df76f12283e099357da12a962b5e7dab24ad06d87d24ec34b5b6b93cb898ace"
+        },
+        "length": 655466
+      },
+      "python/lxml-6.1.1-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "lxml",
+          "requires_python": ">=3.8",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "6.1.1"
+        },
+        "hashes": {
+          "sha256": "87f51fc07e2262bfc8458bcef24da58defb70a2333f705e8c10d6f03a7b4a5b3"
+        },
+        "length": 8508368
+      },
+      "python/lxml-6.1.1-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "lxml",
+          "requires_python": ">=3.8",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "6.1.1"
+        },
+        "hashes": {
+          "sha256": "7e0597a803f92596e083d13fb27be58f3926bdc6beefb8cec3740ba19f6644f9"
+        },
+        "length": 8448800
+      },
+      "python/markupsafe-3.0.4-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "markupsafe",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "3.0.4"
+        },
+        "hashes": {
+          "sha256": "13debc1d18468765e2538b55799b7c89149306c1e0587d48612999af87e5a463"
+        },
+        "length": 34093
+      },
+      "python/markupsafe-3.0.4-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "markupsafe",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "3.0.4"
+        },
+        "hashes": {
+          "sha256": "d4db0e91fc9d3ba04b130de282e2f783aa8bdb79371af3e147ff888b49870bc0"
+        },
+        "length": 34109
+      },
+      "python/multidict-7.2.1-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "multidict",
+          "requires_python": ">=3.11",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "7.2.1"
+        },
+        "hashes": {
+          "sha256": "53c9a5622690e9403533393f7c60d0eedb6151248f9611bd9e04293b6eb51a25"
+        },
+        "length": 366753
+      },
+      "python/multidict-7.2.1-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "multidict",
+          "requires_python": ">=3.11",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "7.2.1"
+        },
+        "hashes": {
+          "sha256": "39f52c854c4af83e810a37d5648d5b0e351a733be0cc1f2952a822d3d94a852a"
+        },
+        "length": 368097
+      },
+      "python/numpy-2.4.6-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "numpy",
+          "requires_python": ">=3.11",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "2.4.6"
+        },
+        "hashes": {
+          "sha256": "89986395fd6883487eff7417151c229fcdd93b8ee6d877d3aa77f87906b2fa51"
+        },
+        "length": 24989052
+      },
+      "python/numpy-2.5.5-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "numpy",
+          "requires_python": ">=3.12",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "2.5.5"
+        },
+        "hashes": {
+          "sha256": "f1f35f3a46212c2c2d5ec12bd267c885050344ef398539bfe478fca2f11afd24"
+        },
+        "length": 25915177
+      },
+      "python/numpy-2.5.5-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "numpy",
+          "requires_python": ">=3.12",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "2.5.5"
+        },
+        "hashes": {
+          "sha256": "7d0cc550f4c6bb0f983ff21bba01858c128e7900ba228c5f3c316b35cbc16d1e"
+        },
+        "length": 25925873
+      },
+      "python/orjson-3.11.9-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "orjson",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "3.11.9"
+        },
+        "hashes": {
+          "sha256": "773824619de90dc8e45337e230a21d315907da9702b9948f43e9c3229f19e26d"
+        },
+        "length": 855105
+      },
+      "python/orjson-3.11.9-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "orjson",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "3.11.9"
+        },
+        "hashes": {
+          "sha256": "312b57651c19f3b2b7eb2332d42947d39639d43b618848305a264ac2bae0e58e"
+        },
+        "length": 855329
+      },
+      "python/pillow-13.0.0-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "pillow",
+          "requires_python": ">=3.11",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "13.0.0"
+        },
+        "hashes": {
+          "sha256": "51328ab91823096f7cc155d1e33fd98e718c807bc5eb85bd2356bfa099be3e53"
+        },
+        "length": 4011286
+      },
+      "python/pillow-13.0.0-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "pillow",
+          "requires_python": ">=3.11",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "13.0.0"
+        },
+        "hashes": {
+          "sha256": "845cac6092af9a512c5c20d671f2b385ca84087b4b2277afb320defb44e03020"
+        },
+        "length": 4010110
+      },
+      "python/propcache-0.5.4-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "propcache",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "0.5.4"
+        },
+        "hashes": {
+          "sha256": "4615c617d0b3e95f315c62ab84119f89fd1e1b8240b6f95c96acf580d502c7f2"
+        },
+        "length": 182757
+      },
+      "python/propcache-0.5.4-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "propcache",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "0.5.4"
+        },
+        "hashes": {
+          "sha256": "bc63b5e991fa88ca1661b7ea9fe5022d63b318784986eba50e7c8857e708acc4"
+        },
+        "length": 179773
+      },
+      "python/psutil-7.2.2-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "psutil",
+          "requires_python": ">=3.6",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "7.2.2"
+        },
+        "hashes": {
+          "sha256": "cbdd0e578c9c1c33c523e70b9b68d1b34ce63c4f031defa36bd828f651d51425"
+        },
+        "length": 420864
+      },
+      "python/psutil-7.2.2-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "psutil",
+          "requires_python": ">=3.6",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "7.2.2"
+        },
+        "hashes": {
+          "sha256": "0b911014766f40206a6ffef1200f4b62f8fb0113c657f7b947633c89eb0f09c9"
+        },
+        "length": 420688
+      },
+      "python/psycopg-3.3.4-py3-none-any.whl": {
+        "custom": {
+          "project": "psycopg",
+          "requires_python": ">=3.10",
+          "tags": [
+            "py3-none-any"
+          ],
+          "version": "3.3.4"
+        },
+        "hashes": {
+          "sha256": "0c8ee77a040607b887a7a777392fd06874caf6f2edc57cbb91aa558d76e05268"
+        },
+        "length": 742988
+      },
+      "python/psycopg2_binary-2.9.12-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "psycopg2-binary",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "2.9.12"
+        },
+        "hashes": {
+          "sha256": "3e380653b9ec1c3b046a88c8916aee3d92d0612863a4e085b559dcb87b76ad0a"
+        },
+        "length": 6245479
+      },
+      "python/psycopg2_binary-2.9.12-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "psycopg2-binary",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "2.9.12"
+        },
+        "hashes": {
+          "sha256": "02438ee57045105af1a471b24c44401ec6bd7b8b2083957c9456e65f86513cb9"
+        },
+        "length": 6246903
+      },
+      "python/psycopg_c-3.3.4-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "psycopg-c",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "3.3.4"
+        },
+        "hashes": {
+          "sha256": "74da99055b199c2473424685939c34fe21b42de60106536f71ca0d356fd45a32"
+        },
+        "length": 19684805
+      },
+      "python/psycopg_c-3.3.4-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "psycopg-c",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "3.3.4"
+        },
+        "hashes": {
+          "sha256": "d12589ce61d8684bddacef9ae118fec27592d61b4256376f3755a70e2533e3e3"
+        },
+        "length": 19671573
+      },
+      "python/pycares-4.11.0-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "pycares",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "4.11.0"
+        },
+        "hashes": {
+          "sha256": "e60977a0b3789f608c041b4457884ee40bd6dec84fe473f97d6e94e5a08b9072"
+        },
+        "length": 437670
+      },
+      "python/pycares-4.11.0-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "pycares",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "4.11.0"
+        },
+        "hashes": {
+          "sha256": "97e874788b2acc204af6e7c9e4e0164c0a2d06c6648aba15b4f05b29446e62f1"
+        },
+        "length": 437677
+      },
+      "python/pycparser-3.12-py3-none-any.whl": {
+        "custom": {
+          "project": "pycparser",
+          "requires_python": ">=3.11",
+          "tags": [
+            "py3-none-any"
+          ],
+          "version": "3.12"
+        },
+        "hashes": {
+          "sha256": "936563e0f0f8e391cf2f25891d8da3e4de00a5684c18829400c56a1a869fe773"
+        },
+        "length": 263810
+      },
+      "python/pycrdt-0.14.8-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "pycrdt",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "0.14.8"
+        },
+        "hashes": {
+          "sha256": "78d6202c1cb8c83b68486d3c6ab62b88695186582505ca3e61c46de3e8dcdbbb"
+        },
+        "length": 2353222
+      },
+      "python/pycrdt-0.14.8-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "pycrdt",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "0.14.8"
+        },
+        "hashes": {
+          "sha256": "4b5d5cef4351cbce58d502c18be20e0878625f9c332e4a4cc85ba55f016d3395"
+        },
+        "length": 2360118
+      },
+      "python/pydantic_core-2.46.4-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "pydantic-core",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "2.46.4"
+        },
+        "hashes": {
+          "sha256": "854fd62db86cffb18e4c4fd81f2cbd23810bdf4b10d822552479b824661d89e5"
+        },
+        "length": 5378144
+      },
+      "python/pydantic_core-2.46.4-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "pydantic-core",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "2.46.4"
+        },
+        "hashes": {
+          "sha256": "e9585e80272b0d7d3b0ea854cf668859fdecafaa6af9c5a90cd9e63820449572"
+        },
+        "length": 5391400
+      },
+      "python/pydantic_core-2.50.5-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "pydantic-core",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "2.50.5"
+        },
+        "hashes": {
+          "sha256": "147c56fc68c6472a306fe8a5d331cecf71ea97c35a73964c74ab53b08995ff9a"
+        },
+        "length": 5812277
+      },
+      "python/pydantic_core-2.50.5-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "pydantic-core",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "2.50.5"
+        },
+        "hashes": {
+          "sha256": "aa56fdb2e628153cfd76c553c5af95759a6dd3f4351e62265844dde18e72deb8"
+        },
+        "length": 5861349
+      },
+      "python/pyyaml-6.0.3-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "pyyaml",
+          "requires_python": ">=3.8",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "6.0.3"
+        },
+        "hashes": {
+          "sha256": "b29a7d94f1851fa42426ff9bfda029fbed09d0a637a03574083642d6c7edbc05"
+        },
+        "length": 702093
+      },
+      "python/pyyaml-6.0.3-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "pyyaml",
+          "requires_python": ">=3.8",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "6.0.3"
+        },
+        "hashes": {
+          "sha256": "49e991fa6ead2d2561ea30b08ba8734b9504f78f4c59ffb6c10e629c8518b228"
+        },
+        "length": 696541
+      },
+      "python/regex-2026.5.9-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "regex",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "2026.5.9"
+        },
+        "hashes": {
+          "sha256": "6fb2c8f99158a16f02496e6ec2e8beca4741031b8107247b2589b5c4567374ff"
+        },
+        "length": 1346209
+      },
+      "python/regex-2026.5.9-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "regex",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "2026.5.9"
+        },
+        "hashes": {
+          "sha256": "8e6816f8a113108626f5c5caa7267dd2e3ec116965fc362ab9de8cf1cba73938"
+        },
+        "length": 1345201
+      },
+      "python/rpds_py-2026.9.1-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "rpds-py",
+          "requires_python": ">=3.11",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "2026.9.1"
+        },
+        "hashes": {
+          "sha256": "891e0a472af69dbf9a5d8ea14ae9169915ebdaf8789858e7df0c15642d265efc"
+        },
+        "length": 829308
+      },
+      "python/rpds_py-2026.9.1-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "rpds-py",
+          "requires_python": ">=3.11",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "2026.9.1"
+        },
+        "hashes": {
+          "sha256": "1c82af09d8949ed4a4596691080a41020e7dd00cafae357caafcd3c7053a7274"
+        },
+        "length": 832412
+      },
+      "python/sources/psycopg-3.3.4.tar.gz": {
+        "custom": {
+          "project": "psycopg",
+          "version": "3.3.4"
+        },
+        "hashes": {
+          "sha256": "e21207764952cff81b6b8bdacad9a3939f2793367fdac2987b3aac36a651b5bc"
+        },
+        "length": 165799
+      },
+      "python/sources/psycopg2_binary-2.9.12.dukovo-patches.tar": {
+        "custom": {
+          "project": "psycopg2-binary",
+          "version": "2.9.12"
+        },
+        "hashes": {
+          "sha256": "59f0814f072aabd4359f36db23c70e191ed0b5f45dfb35f9bfc3cc143ac8b4f1"
+        },
+        "length": 3072
+      },
+      "python/sources/psycopg2_binary-2.9.12.tar.gz": {
+        "custom": {
+          "project": "psycopg2-binary",
+          "version": "2.9.12"
+        },
+        "hashes": {
+          "sha256": "5ac9444edc768c02a6b6a591f070b8aae28ff3a99be57560ac996001580f294c"
+        },
+        "length": 379686
+      },
+      "python/sources/psycopg_c-3.3.4.dukovo-patches.tar": {
+        "custom": {
+          "project": "psycopg-c",
+          "version": "3.3.4"
+        },
+        "hashes": {
+          "sha256": "b92bd7ea298b234e108542ebffeeb4ef337fb5961eb0cb915cd239d91437fb26"
+        },
+        "length": 5120
+      },
+      "python/sources/psycopg_c-3.3.4.tar.gz": {
+        "custom": {
+          "project": "psycopg-c",
+          "version": "3.3.4"
+        },
+        "hashes": {
+          "sha256": "ed8106128b2d04359c185fc9641b4409abfce4d0b6fb1d1ff6800646e27f1a22"
+        },
+        "length": 647111
+      },
+      "python/sqlalchemy-2.0.50-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "sqlalchemy",
+          "requires_python": ">=3.7",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "2.0.50"
+        },
+        "hashes": {
+          "sha256": "c44d63aa050b407e7892b7b02452a08c60b4d135bcd917b1abbf01455a8fee74"
+        },
+        "length": 9057619
+      },
+      "python/sqlalchemy-2.0.50-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "sqlalchemy",
+          "requires_python": ">=3.7",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "2.0.50"
+        },
+        "hashes": {
+          "sha256": "8ac873725dee640d77c2b1197c36267e9112fc99b251a36611009f011b8304cf"
+        },
+        "length": 9043179
+      },
+      "python/tiktoken-0.13.0-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "tiktoken",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "0.13.0"
+        },
+        "hashes": {
+          "sha256": "a33219dd3cc25be21a52e714b92e2199040413386c7fb10e3d77a676ec4e9ee0"
+        },
+        "length": 2788581
+      },
+      "python/tiktoken-0.13.0-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "tiktoken",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "0.13.0"
+        },
+        "hashes": {
+          "sha256": "e0e07672e1dba4495c620e56dca5729676130696b080edf6427f5cbd10de560f"
+        },
+        "length": 2788541
+      },
+      "python/typing_extensions-4.16.0-py3-none-any.whl": {
+        "custom": {
+          "project": "typing-extensions",
+          "requires_python": ">=3.9",
+          "tags": [
+            "py3-none-any"
+          ],
+          "version": "4.16.0"
+        },
+        "hashes": {
+          "sha256": "bcde80a00e8173973731b3c9284f656fa3e0725236fab3e660dc99376afbd17c"
+        },
+        "length": 183589
+      },
+      "python/uuid_utils-0.19.0-cp312-abi3-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "uuid-utils",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-abi3-dukovo_1_0_x86_64"
+          ],
+          "version": "0.19.0"
+        },
+        "hashes": {
+          "sha256": "9b3e4ed0a768504da1451fe793464c137c8dbdbc6805b62469e927a1b872928a"
+        },
+        "length": 707136
+      },
+      "python/watchfiles-1.3.0-cp312-abi3-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "watchfiles",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-abi3-dukovo_1_0_x86_64"
+          ],
+          "version": "1.3.0"
+        },
+        "hashes": {
+          "sha256": "921ba4457dc15c6fb7bf1e6c5e0b78b198003fc58bce95ae62c84aa2643839a2"
+        },
+        "length": 829170
+      },
+      "python/websockets-17.4-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "websockets",
+          "requires_python": ">=3.11",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "17.4"
+        },
+        "hashes": {
+          "sha256": "365515bd5896f0c9037f3f6a548a6ea55d48e42bc9b6f49eb93de349753236bc"
+        },
+        "length": 813882
+      },
+      "python/websockets-17.4-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "websockets",
+          "requires_python": ">=3.11",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "17.4"
+        },
+        "hashes": {
+          "sha256": "f2907a86333012b4f6d0aefe4c1d3af5ea2ee79c877c0d02c4fe670e4009a5dd"
+        },
+        "length": 813738
+      },
+      "python/wrapt-2.5.2-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "wrapt",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "2.5.2"
+        },
+        "hashes": {
+          "sha256": "11d03102c303d2f9232abe4e3818736a0cbbe54632316b069dc362c2fd79a445"
+        },
+        "length": 492115
+      },
+      "python/wrapt-2.5.2-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "wrapt",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "2.5.2"
+        },
+        "hashes": {
+          "sha256": "e0d554b021984d3a43ffc833895ca11db03094ea9f5caf0a2f1b44d0001d0e49"
+        },
+        "length": 489403
+      },
+      "python/xxhash-4.0.2-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "xxhash",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "4.0.2"
+        },
+        "hashes": {
+          "sha256": "5c8a7a1f6b4349c68f80c00a2fe41dc358923245fdae3ee071d492f10e3db1ac"
+        },
+        "length": 102039
+      },
+      "python/xxhash-4.0.2-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "xxhash",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "4.0.2"
+        },
+        "hashes": {
+          "sha256": "867fffd207070d77b03f757e4e6de638296ef0157f075fd3fecdbabfa78199bd"
+        },
+        "length": 99415
+      },
+      "python/yarl-1.25.1-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "yarl",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "1.25.1"
+        },
+        "hashes": {
+          "sha256": "95f848a5410baaf1fb0272ed1ddd4e4bb32eeddd69cfaeba16a07c1275ccd42b"
+        },
+        "length": 337831
+      },
+      "python/yarl-1.25.1-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "yarl",
+          "requires_python": ">=3.10",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "1.25.1"
+        },
+        "hashes": {
+          "sha256": "d4317447922817c0393140ed4dda55c17a819e5fa40ff635648a6b9ca36416cb"
+        },
+        "length": 337271
+      },
+      "python/zstandard-0.25.0-cp312-cp312-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "zstandard",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp312-cp312-dukovo_1_0_x86_64"
+          ],
+          "version": "0.25.0"
+        },
+        "hashes": {
+          "sha256": "078af9880d1fe29a72878d5d0a5f6a6d44b007705aeecd4a6b8858e7c0b7177b"
+        },
+        "length": 5013248
+      },
+      "python/zstandard-0.25.0-cp315-cp315-dukovo_1_0_x86_64.whl": {
+        "custom": {
+          "project": "zstandard",
+          "requires_python": ">=3.9",
+          "tags": [
+            "cp315-cp315-dukovo_1_0_x86_64"
+          ],
+          "version": "0.25.0"
+        },
+        "hashes": {
+          "sha256": "1cc82b6aad4b7ea6e388f022e02b045cd291ea6e2ca3586edb6476f811627653"
+        },
+        "length": 5012776
+      }
+    },
+    "version": 1
+  }
+}

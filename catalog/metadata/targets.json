@@ -2,7 +2,7 @@
   "signatures": [
     {
       "keyid": "c81a7cbb15da4652dc994461531edbef9ea48c2e21d97df7c8d6fd9fa1b0803e",
-      "sig": "304402200f40e4334bf2d8928d1153696a3f3a8692adffc5d30ba963fa05a1c09420edc8022015a936ed189c083fa005036e501086d0ab7ae9c5a7b9cd410ab29b81f3e32d3b"
+      "sig": "304502210099a6529e4fb0e358e725f438d27b2107682cf7361068c3465b4f722d784094c8022028d44542962974db17a820809db7bfbd3eef1b2bcb8e1feb792f974c1f85f4ff"
     }
   ],
   "signed": {
@@ -15,6 +15,20 @@
             "public": "4a1dc114b2b6689c82e846d13104d4b4049df3de2abf329b4289a300ab565770"
           },
           "scheme": "ed25519"
+        },
+        "c81a7cbb15da4652dc994461531edbef9ea48c2e21d97df7c8d6fd9fa1b0803e": {
+          "keytype": "ecdsa",
+          "keyval": {
+            "public": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEI6uFWYItDjLBllqD6WPUmMyIavD\nzPKRqYya64y3tKphhAsEoHJ0NjV/LKHH/ci2dhN224VJz1JheMq1AW90jA==\n-----END PUBLIC KEY-----\n"
+          },
+          "scheme": "ecdsa-sha2-nistp256"
+        },
+        "ef9bdbcb986d887e26947bda7baadd827d5f059b0eaefe2ffeea5b7c7d0168c2": {
+          "keytype": "ecdsa",
+          "keyval": {
+            "public": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEhMZOXPqCT5WQgvHnSPh9/0PWtA5G\nLPv02zWsGYoBLbSaROlNi1VXer1gYRPnsrbyV7rx/Z9ZkYBEZn4frydTGg==\n-----END PUBLIC KEY-----\n"
+          },
+          "scheme": "ecdsa-sha2-nistp256"
         }
       },
       "roles": [
@@ -39,10 +53,23 @@
           ],
           "terminating": true,
           "threshold": 1
+        },
+        {
+          "keyids": [
+            "c81a7cbb15da4652dc994461531edbef9ea48c2e21d97df7c8d6fd9fa1b0803e",
+            "ef9bdbcb986d887e26947bda7baadd827d5f059b0eaefe2ffeea5b7c7d0168c2"
+          ],
+          "name": "python",
+          "paths": [
+            "python/*",
+            "python/sources/*"
+          ],
+          "terminating": true,
+          "threshold": 1
         }
       ]
     },
-    "expires": "2027-05-31T01:43:07Z",
+    "expires": "2027-06-11T15:20:26Z",
     "spec_version": "1.0.31",
     "targets": {
       "bundles/com.caddyserver.caddy-2.11.9.dkv": {
@@ -57,6 +84,69 @@
         },
         "length": 21091446
       },
+      "bundles/com.caddyserver.caddy-2.11.9_2.dkv": {
+        "custom": {
+          "commands": [
+            "caddy"
+          ],
+          "id": "com.caddyserver.caddy",
+          "name": "Caddy",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "2.11.9_2"
+        },
+        "hashes": {
+          "sha256": "bc13906c2327aa74d44197df0421130239cb2408bf47865648fe2b2f707ef176"
+        },
+        "length": 21091451
+      },
+      "bundles/com.docker.compose-5.8.1.dkv": {
+        "custom": {
+          "commands": [
+            "docker-compose"
+          ],
+          "id": "com.docker.compose",
+          "name": "Docker Compose",
+          "owner": "verified",
+          "version": "5.8.1"
+        },
+        "hashes": {
+          "sha256": "9edb7f7f114c2e97c32891a7cff01314112295f263961e092cfa2b0b12e21bb5"
+        },
+        "length": 12015355
+      },
+      "bundles/com.ollama.ollama-0.40.19.dkv": {
+        "custom": {
+          "commands": [
+            "ollama"
+          ],
+          "id": "com.ollama.ollama",
+          "name": "Ollama",
+          "owner": "verified",
+          "version": "0.40.19"
+        },
+        "hashes": {
+          "sha256": "7167542a754696d63326f7a71ab13037dd125b39a5430019d086d9ae44118643"
+        },
+        "length": 31134193
+      },
+      "bundles/com.openwebui.open-webui-0.13.5.dkv": {
+        "custom": {
+          "commands": [
+            "open-webui-server"
+          ],
+          "id": "com.openwebui.open-webui",
+          "name": "Open WebUI",
+          "owner": "verified",
+          "version": "0.13.5"
+        },
+        "hashes": {
+          "sha256": "0948b79461fde84b4288b321c4af4dabbf0130d3f9cc0f759e3c70d51818de1e"
+        },
+        "length": 226496349
+      },
       "bundles/dev.go.go-1.27.4.dkv": {
         "custom": {
           "id": "dev.go.go",
@@ -68,6 +158,25 @@
           "sha256": "4391664609a9e724c1191bc30ffc3c5dce7d1d0d803232326cd3962057900c4f"
         },
         "length": 75291929
+      },
+      "bundles/dev.go.go-1.27.4_2.dkv": {
+        "custom": {
+          "commands": [
+            "go",
+            "gofmt"
+          ],
+          "id": "dev.go.go",
+          "name": "Go",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "1.27.4_2"
+        },
+        "hashes": {
+          "sha256": "f0404039d1ecc5e5dfb20a94a78fc0d23c24517ce697d032754db54fe5260911"
+        },
+        "length": 75291940
       },
       "bundles/io.github.burntsushi.ripgrep-15.2.0.dkv": {
         "custom": {
@@ -111,6 +220,39 @@
         },
         "length": 2170710
       },
+      "bundles/io.github.burntsushi.ripgrep-15.2.0_4.dkv": {
+        "custom": {
+          "commands": [
+            "rg"
+          ],
+          "id": "io.github.burntsushi.ripgrep",
+          "name": "ripgrep",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "15.2.0_4"
+        },
+        "hashes": {
+          "sha256": "d3e23eef53f77a378dba46784059b1447a5510459df1d590c673a64bf514f263"
+        },
+        "length": 2172374
+      },
+      "bundles/io.github.fmaclen.hollama-0.39.0.dkv": {
+        "custom": {
+          "commands": [
+            "hollama-server"
+          ],
+          "id": "io.github.fmaclen.hollama",
+          "name": "Hollama",
+          "owner": "verified",
+          "version": "0.39.0"
+        },
+        "hashes": {
+          "sha256": "0242513fc3f50eec8bc11e22cef2be0b3e35881f3ace809661f1d73e3d37bd34"
+        },
+        "length": 7933334
+      },
       "bundles/io.github.jesseduffield.lazygit-0.66.3.dkv": {
         "custom": {
           "id": "io.github.jesseduffield.lazygit",
@@ -122,6 +264,24 @@
           "sha256": "f9faaeb23da6e83112ab84491ee732b5b3f2779476aab8b7042818901e046698"
         },
         "length": 7906898
+      },
+      "bundles/io.github.jesseduffield.lazygit-0.66.3_2.dkv": {
+        "custom": {
+          "commands": [
+            "lazygit"
+          ],
+          "id": "io.github.jesseduffield.lazygit",
+          "name": "lazygit",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "0.66.3_2"
+        },
+        "hashes": {
+          "sha256": "badfcd5aa68577c81489f81e7c2d70f1c9762540798c8f9ca1f26e51b46fcb21"
+        },
+        "length": 7907070
       },
       "bundles/io.github.junegunn.fzf-0.75.0.dkv": {
         "custom": {
@@ -135,6 +295,24 @@
         },
         "length": 2350805
       },
+      "bundles/io.github.junegunn.fzf-0.75.0_2.dkv": {
+        "custom": {
+          "commands": [
+            "fzf"
+          ],
+          "id": "io.github.junegunn.fzf",
+          "name": "fzf",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "0.75.0_2"
+        },
+        "hashes": {
+          "sha256": "f0e4315d5e7daefc78f8008a550b822ead9a86fdbb64cd8b3bc3af7d4bfbbf09"
+        },
+        "length": 2350812
+      },
       "bundles/io.github.muesli.duf-0.9.1.dkv": {
         "custom": {
           "id": "io.github.muesli.duf",
@@ -146,6 +324,24 @@
           "sha256": "218fd0452c5539e339a2e9d7f69ed195f12e9dc7146538d1b15b3b2b8cde958a"
         },
         "length": 1749430
+      },
+      "bundles/io.github.muesli.duf-0.9.1_2.dkv": {
+        "custom": {
+          "commands": [
+            "duf"
+          ],
+          "id": "io.github.muesli.duf",
+          "name": "duf",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "0.9.1_2"
+        },
+        "hashes": {
+          "sha256": "badfa099bf2b12a76cd85eef851447f4c0b2afe27c7f3170ad6c2881501bd9eb"
+        },
+        "length": 1749451
       },
       "bundles/io.github.sharkdp.bat-0.26.1.dkv": {
         "custom": {
@@ -189,6 +385,24 @@
         },
         "length": 3582201
       },
+      "bundles/io.github.sharkdp.bat-0.26.1_4.dkv": {
+        "custom": {
+          "commands": [
+            "bat"
+          ],
+          "id": "io.github.sharkdp.bat",
+          "name": "bat",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "0.26.1_4"
+        },
+        "hashes": {
+          "sha256": "9e3f3e2ec30661375f6c3801a2082fb4913909ba73faac1ef427a1317b1529b4"
+        },
+        "length": 3584373
+      },
       "bundles/io.github.zyedidia.micro-2.0.15.dkv": {
         "custom": {
           "id": "io.github.zyedidia.micro",
@@ -200,6 +414,40 @@
           "sha256": "a5510aeddca81288a7f70b0252864c074664590f519e0e10a3c1546620ec5cc1"
         },
         "length": 5913006
+      },
+      "bundles/io.github.zyedidia.micro-2.0.15_2.dkv": {
+        "custom": {
+          "commands": [
+            "micro"
+          ],
+          "id": "io.github.zyedidia.micro",
+          "name": "micro",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "2.0.15_2"
+        },
+        "hashes": {
+          "sha256": "066d6dce438ae9bd2a4f337bf4d8d76912c5a0ea6a2bb79b29af6ad7140f201d"
+        },
+        "length": 5912652
+      },
+      "bundles/io.podman.podman-6.2.1.dkv": {
+        "custom": {
+          "commands": [
+            "docker",
+            "podman"
+          ],
+          "id": "io.podman.podman",
+          "name": "Podman",
+          "owner": "verified",
+          "version": "6.2.1"
+        },
+        "hashes": {
+          "sha256": "3129f86d05120ffca80117349b7edc6dd64758313b5dd27516e82b4f9474621c"
+        },
+        "length": 18743098
       },
       "bundles/io.valkey.valkey-9.1.3.dkv": {
         "custom": {
@@ -243,6 +491,27 @@
         },
         "length": 7972037
       },
+      "bundles/io.valkey.valkey-9.1.3_4.dkv": {
+        "custom": {
+          "commands": [
+            "valkey-benchmark",
+            "valkey-check-aof",
+            "valkey-check-rdb",
+            "valkey-cli"
+          ],
+          "id": "io.valkey.valkey",
+          "name": "Valkey",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "9.1.3_4"
+        },
+        "hashes": {
+          "sha256": "0d44312d23e5a4a6857171032b6267021c24d41b1af44a0ae8c14aceeebb02e0"
+        },
+        "length": 7981817
+      },
       "bundles/net.php.php-8.5.12.dkv": {
         "custom": {
           "id": "net.php.php",
@@ -284,6 +553,126 @@
           "sha256": "d7ac2610be94af28906028df43ab62607612bb84fffeaf0b56ed42e85ea5e727"
         },
         "length": 39118859
+      },
+      "bundles/net.php.php-8.5.12_4.dkv": {
+        "custom": {
+          "commands": [
+            "php",
+            "php-fpm"
+          ],
+          "id": "net.php.php",
+          "name": "PHP",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "8.5.12_4"
+        },
+        "hashes": {
+          "sha256": "0bec2ebd553a46816ca7d806fa017a23be0bfb7e3826c4481b080958ae973e92"
+        },
+        "length": 39134546
+      },
+      "bundles/org.dukovo.linux-base-25.8.0.dkv": {
+        "custom": {
+          "id": "org.dukovo.linux-base",
+          "name": "Linux base libraries",
+          "owner": "verified",
+          "version": "25.8.0"
+        },
+        "hashes": {
+          "sha256": "a1e7d1090b67a4e639934391c9237b8e623604f42912e0ccab968f8beba7dd9b"
+        },
+        "length": 4001274
+      },
+      "bundles/org.dukovo.meander-1.0.0.dkv": {
+        "custom": {
+          "commands": [
+            "meander"
+          ],
+          "id": "org.dukovo.meander",
+          "name": "Meander",
+          "owner": "verified",
+          "version": "1.0.0"
+        },
+        "hashes": {
+          "sha256": "4b2abbde373f1fb2146492a8d836f4679d1cd43160a36d04f4ad03fed6f02213"
+        },
+        "length": 2072909
+      },
+      "bundles/org.dukovo.mosaic-1.0.0.dkv": {
+        "custom": {
+          "commands": [
+            "mosaic"
+          ],
+          "id": "org.dukovo.mosaic",
+          "name": "Mine Mosaic",
+          "owner": "verified",
+          "version": "1.0.0"
+        },
+        "hashes": {
+          "sha256": "8f257c4cc00e9f5878c14ee16463cc5731ad09f5b75a56dbb3c6713b5f99bcf4"
+        },
+        "length": 2103319
+      },
+      "bundles/org.dukovo.rubble-1.0.0.dkv": {
+        "custom": {
+          "commands": [
+            "rubble"
+          ],
+          "id": "org.dukovo.rubble",
+          "name": "Rubble Rebound",
+          "owner": "verified",
+          "version": "1.0.0"
+        },
+        "hashes": {
+          "sha256": "9e0e621ac863de68c575ad9ec0cdb9f6744699dc20b45c9ff56ba560ba16f055"
+        },
+        "length": 2076813
+      },
+      "bundles/org.dukovo.suits-1.0.0.dkv": {
+        "custom": {
+          "commands": [
+            "suits"
+          ],
+          "id": "org.dukovo.suits",
+          "name": "Suit Yourself",
+          "owner": "verified",
+          "version": "1.0.0"
+        },
+        "hashes": {
+          "sha256": "abf81a0a3af15c74821cf29155d3870fad1a549d92aac0676b2e3ee7bb91d7d0"
+        },
+        "length": 2302199
+      },
+      "bundles/org.dukovo.terminal-1.1.0.dkv": {
+        "custom": {
+          "commands": [
+            "terminal"
+          ],
+          "id": "org.dukovo.terminal",
+          "name": "Terminal",
+          "version": "1.1.0"
+        },
+        "hashes": {
+          "sha256": "7e2e588017897e657b79f0fdc68b7ae2a43190193b7d54979a8aefbdbe9c3caf"
+        },
+        "length": 2273049
+      },
+      "bundles/org.dukovo.zappers-1.0.0.dkv": {
+        "custom": {
+          "commands": [
+            "zappers"
+          ],
+          "id": "org.dukovo.zappers",
+          "name": "Zenith Zappers",
+          "owner": "verified",
+          "version": "1.0.0"
+        },
+        "hashes": {
+          "sha256": "39e1ccee9220c90f9e2887e597468622157f94e434f0c78a3ee0ce7736ef0754"
+        },
+        "length": 2122580
       },
       "bundles/org.nginx.nginx-1.30.6.dkv": {
         "custom": {
@@ -327,6 +716,58 @@
         },
         "length": 3562969
       },
+      "bundles/org.nginx.nginx-1.30.6_4.dkv": {
+        "custom": {
+          "commands": [
+            "nginx"
+          ],
+          "id": "org.nginx.nginx",
+          "name": "nginx",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "1.30.6_4"
+        },
+        "hashes": {
+          "sha256": "f48ae377eeb5668f2815de7c156d635272c195411330bacbbd24c0aa60e6fa31"
+        },
+        "length": 3571205
+      },
+      "bundles/org.nodejs.node-24.22.3.dkv": {
+        "custom": {
+          "commands": [
+            "node",
+            "npm",
+            "npx"
+          ],
+          "id": "org.nodejs.node@24",
+          "name": "Node.js 24",
+          "owner": "verified",
+          "version": "24.22.3"
+        },
+        "hashes": {
+          "sha256": "9776675953746aa6af92b15a136d341c287a8c9c47b23d2bfafdacc2794e9c7f"
+        },
+        "length": 61498220
+      },
+      "bundles/org.nodejs.node-26.13.1.dkv": {
+        "custom": {
+          "commands": [
+            "node",
+            "npm",
+            "npx"
+          ],
+          "id": "org.nodejs.node@26",
+          "name": "Node.js 26",
+          "owner": "verified",
+          "version": "26.13.1"
+        },
+        "hashes": {
+          "sha256": "63875adcea2e92315308fc1a5d24d97896a02ab0aeb4db09ebeb4f8bef1089f3"
+        },
+        "length": 66140426
+      },
       "bundles/org.postgresql.postgresql-19.0-rc.2.dkv": {
         "custom": {
           "id": "org.postgresql.postgresql",
@@ -350,6 +791,79 @@
           "sha256": "63044bf8e86a04bdaf295885dee62bee0fae11acc9c30ec02ec16b53f4d4e6ee"
         },
         "length": 28914556
+      },
+      "bundles/org.postgresql.postgresql-19.0_2.dkv": {
+        "custom": {
+          "commands": [
+            "clusterdb",
+            "createdb",
+            "createuser",
+            "dropdb",
+            "dropuser",
+            "initdb",
+            "oid2name",
+            "pg_amcheck",
+            "pg_archivecleanup",
+            "pg_basebackup",
+            "pg_checksums",
+            "pg_combinebackup",
+            "pg_config",
+            "pg_controldata",
+            "pg_createsubscriber",
+            "pg_ctl",
+            "pg_dump",
+            "pg_dumpall",
+            "pg_isready",
+            "pg_receivewal",
+            "pg_recvlogical",
+            "pg_resetwal",
+            "pg_restore",
+            "pg_rewind",
+            "pg_test_fsync",
+            "pg_test_timing",
+            "pg_upgrade",
+            "pg_verifybackup",
+            "pg_waldump",
+            "pg_walsummary",
+            "pgbench",
+            "postgres",
+            "psql",
+            "reindexdb",
+            "vacuumdb",
+            "vacuumlo"
+          ],
+          "id": "org.postgresql.postgresql",
+          "name": "PostgreSQL",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "19.0_2"
+        },
+        "hashes": {
+          "sha256": "e1fd196a8d370ba69cdc25fc7653838ff5f71c267e9e3b5b7839bf8065279616"
+        },
+        "length": 28917640
+      },
+      "bundles/org.python.python-3.12.16.dkv": {
+        "custom": {
+          "commands": [
+            "pip",
+            "pip3",
+            "pip3.12",
+            "python",
+            "python3",
+            "python3.12"
+          ],
+          "id": "org.python.python@3.12",
+          "name": "Python 3.12",
+          "owner": "verified",
+          "version": "3.12.16"
+        },
+        "hashes": {
+          "sha256": "fc1e7ec82e905c90b8102880f88a19ac81a95ae78b207abb73d91105deabdf2b"
+        },
+        "length": 28031848
       },
       "bundles/org.python.python-3.15.2.dkv": {
         "custom": {
@@ -393,6 +907,26 @@
         },
         "length": 30217562
       },
+      "bundles/org.python.python-3.15.2_4.dkv": {
+        "custom": {
+          "commands": [
+            "pip",
+            "pip3",
+            "pip3.15",
+            "python",
+            "python3",
+            "python3.15"
+          ],
+          "id": "org.python.python@3.15",
+          "name": "Python 3.15",
+          "owner": "verified",
+          "version": "3.15.2_4"
+        },
+        "hashes": {
+          "sha256": "abc9bc06e9414a2e974f969396edb17c3f10f32e014d9efc8529cca9b931493a"
+        },
+        "length": 31159173
+      },
       "bundles/org.sqlite.sqlite-3.54.1.dkv": {
         "custom": {
           "id": "org.sqlite.sqlite",
@@ -434,8 +968,26 @@
           "sha256": "e91135b029ececc4032ba6303a87ff74d52d78d0f27a0c03f9da536e27841962"
         },
         "length": 1312269
+      },
+      "bundles/org.sqlite.sqlite-3.54.1_4.dkv": {
+        "custom": {
+          "commands": [
+            "sqlite3"
+          ],
+          "id": "org.sqlite.sqlite",
+          "name": "SQLite",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Rebuilt with Dukovo's program note (ADR 1062) and short app folders (ADR 0930)"
+          },
+          "version": "3.54.1_4"
+        },
+        "hashes": {
+          "sha256": "0b60852ef2e910989ec12060cefbf6da749b8c39f8556e8f02c10357401d0dd2"
+        },
+        "length": 1314442
       }
     },
-    "version": 7
+    "version": 8
   }
 }
