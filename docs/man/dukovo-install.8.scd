@@ -34,8 +34,10 @@ how the boot tests install one.
 
 # SCREENS
 
-The stick's boot menu starts the screens on tty1 with its first entry,
-*Install Dukovo*, and *Live console* on their first page leaves them
+The stick's boot menu starts the screens on tty1 with its first two
+entries, *Install Dukovo Desktop* and *Install Dukovo Server*, whose
+*edition=* flag picks the edition the Software page starts on (ADR
+1063), and *Live console* on their first page leaves them
 for a shell, where *dukovo-install* starts them again. They first show
 a startup screen, whose bar fills as the release on the stick is found
 and its signatures checked, the computer's disks and network cards are
@@ -74,12 +76,15 @@ edge to edge and the keys' hints on a steel bar along the bottom (ADR
   the system starts with Secure Boot off, and the last page says why.
   With Secure Boot on already the page offers nothing, and the installed
   system's files are the same signed ones.
-. *Software*: what the machine is for, a profile: Minimal, Server or
-  Cloud and VM; the release's features as boxes to tick, each with the
-  services it turns on, and those that install bundles dimmed, to add
-  after the first boot with *feature add*; and whether to turn on the
-  web console, which the profile chooses until it is changed (ADRs
-  0317, 1061). Server and Cloud also write the server
+. *Software*: what the machine is for, an edition: Desktop or Server,
+  the one the stick's menu entry named picked first, and under them
+  *Cloud setup*, which makes it Server set up at first boot from the
+  cloud's data with the web console off, the Cloud profile; the
+  release's features as boxes to tick, each with the services it turns
+  on, and those that install bundles dimmed, to add after the first
+  boot with *feature add*; and whether to turn on the web console, which
+  the edition chooses until it is changed (ADRs 0317, 1061, 1063).
+  Server and Cloud setup also write the server
   preset into the new system's settings: jobs that run while their owner
   is signed out, the *throughput* performance profile (*vm-guest* under
   a hypervisor), updates that stage by themselves and restart at 03:30,

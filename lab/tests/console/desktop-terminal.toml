@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# The terminal on a machine in the lab (ADR 0860): the catalog's bundle
-# org.dukovo.terminal, installed for everyone, and run by its path, as a
-# script runs it, so that no question is asked. A person signed in at
-# the console starts `desktop` with the terminal in it, on the machine's
+# The terminal on a machine in the lab, a program of the system (ADR
+# 1063), started by its name as a person starts it, with nothing to
+# install and nothing asked. A person signed in at the console starts
+# `desktop terminal`, on the machine's
 # own card, keyboard and screen. What is typed reaches the shell of its
 # first tab, which says so in the system's log with the terminal it is
 # on; Ctrl+Shift+T opens a second tab, whose shell is typed to next.
@@ -15,20 +15,17 @@
 # with it. What needs someone to look at the picture and press with the
 # mouse, the tabs' places, colours, the lines kept, copy and paste, is
 # the boot test's: desktop-terminal.
-about = "the terminal, installed from the catalog's bundle, runs in the desktop on the machine's card and keyboard: what is typed reaches the shell of a tab, Ctrl+Shift+T opens a second tab with a shell of its own, both are kept while the window server is started again as after an update, and the shells' ends close the tabs, the terminal and the desktop (ADRs 0860, 0865)"
+about = "the terminal, the system's own and started by its name, runs in the desktop on the machine's card and keyboard: what is typed reaches the shell of a tab, Ctrl+Shift+T opens a second tab with a shell of its own, both are kept while the window server is started again as after an update, and the shells' ends close the tabs, the terminal and the desktop (ADRs 0865, 1063)"
 time = "6m"
-host_needs = ["scp"]
 
+# The bundle a lab machine may still have from before the terminal was
+# the system's, taken away, so that `terminal` is the system's own.
 [[step]]
-host = "sh {here}/../services/copy-bundle.sh org.dukovo.terminal {machine} {machine-port:22}"
-expect = "copied: org.dukovo.terminal"
-# From nothing: a run before may have left it installed.
-[[step]]
-run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.terminal > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.terminal.dkv | tail -1'"
+run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.terminal > /dev/null 2>&1; command -v terminal'"
 root = true
-expect = "installed org.dukovo.terminal"
+expect = "/system/commands/terminal"
 [[step]]
-run = "/applications/terminal/bin/terminal --version"
+run = "terminal --version"
 expect = "terminal 1.1.0"
 
 [[step]]
@@ -44,7 +41,7 @@ serial = "authd: lab signed in on pts/"
 # The words after the command are written so that the typed line does not
 # hold what the screen is read for.
 [[step]]
-type = "desktop /applications/terminal/bin/terminal; echo \"desktop ended\"\": $?\"\n"
+type = "desktop terminal; echo \"desktop ended\"\": $?\"\n"
 [[step]]
 serial = "consoled: the screens are lent to another program"
 # The terminal's window shows and has the keyboard a moment after the

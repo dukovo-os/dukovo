@@ -20,7 +20,7 @@ use startup_image::about::Kind;
 use system_release::list;
 
 use super::{
-    BENCH_PROGRAM, DISK_CHECK_PROGRAM, ImageSpec, LiveStart, Menu, SLOT_ARCHIVE, SLOT_KERNEL,
+    BENCH_PROGRAM, DISK_CHECK_PROGRAM, ImageSpec, LIVE_DEFAULT, Menu, SLOT_ARCHIVE, SLOT_KERNEL,
     image_time, uuid_text,
 };
 use crate::boot::{self, Boot, Part, Release, Source};
@@ -129,7 +129,7 @@ pub(super) fn start_files(
     let date = boot::date_of(image_time(ctx));
     let release = Release { version: VERSION, date: &date };
     let (kind, flags, image_path) = match spec.menu {
-        Menu::Live(_) => (Kind::Live, "live", "boot/live.efi"),
+        Menu::Live => (Kind::Live, "live", "boot/live.efi"),
         Menu::Tests => (Kind::Tests, spec.cmdline.trim(), "boot/tests.efi"),
         Menu::Installed(_) => unreachable!("an installed system's start files are made apart"),
     };
@@ -160,23 +160,15 @@ pub(super) fn start_files(
     let timeout = spec.timeout.to_string();
     let cmdline = spec.cmdline.trim();
     let env = match spec.menu {
-        Menu::Live(start) => start_env(&[
+        Menu::Live => start_env(&[
             ("start_kind", "live"),
             ("start_cmdline", cmdline),
             ("start_timeout", &timeout),
-            ("start_default", live_default(start)),
+            ("start_default", LIVE_DEFAULT),
         ])?,
         _ => tests_env(&timeout, spec.disk_check)?,
     };
     Ok(StartFiles { image_path, image, env })
-}
-
-/// `start_default`'s word for the entry a stick starts when nobody chooses.
-fn live_default(start: LiveStart) -> &'static str {
-    match start {
-        LiveStart::Install => "install",
-        LiveStart::Try => "try",
-    }
 }
 
 /// A test image's `start.env`: its kind and timeout, and the disk check's

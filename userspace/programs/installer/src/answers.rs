@@ -100,34 +100,64 @@ pub struct Answers {
     pub later: BTreeMap<String, serde_json::Value>,
 }
 
-/// What the machine is for: a starting set of features (ADR 0317).
+/// What the machine is for: a starting set of features (ADR 0317), and
+/// the edition the Software page and the install stick's menus offer it
+/// as, Desktop or Server (ADR 1063).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Profile {
     /// The base system, Nukesh, the administration commands and updates,
-    /// with nothing listening.
+    /// with nothing listening. Answers files and cloud images still name
+    /// it; the Software page no longer offers it.
     #[default]
     Minimal,
-    /// Minimal and the web console, with every feature offered, and the
-    /// settings of a machine nobody watches ([`Profile::server_preset`]).
+    /// The Desktop edition: Minimal, for a person at the machine, with
+    /// every feature offered. Its desktop and terminal are the system's
+    /// own, in every edition (ADR 1063).
+    Desktop,
+    /// The Server edition: Minimal and the web console, with every
+    /// feature offered, and the settings of a machine nobody watches
+    /// ([`Profile::server_preset`]).
     Server,
     /// Server, set up at first boot from the cloud's data, with the web
-    /// console off.
+    /// console off: the Software page's *Cloud setup* under Server.
     Cloud,
 }
 
 impl Profile {
-    /// Every profile, in the order the installer offers them.
-    pub const ALL: [Profile; 3] = [Profile::Minimal, Profile::Server, Profile::Cloud];
+    /// The editions, in the order the Software page and the install
+    /// stick's menus offer them.
+    pub const EDITIONS: [Profile; 2] = [Profile::Desktop, Profile::Server];
 
-    /// Its name in the answers file.
+    /// Its name in the answers file, and on the kernel's command line as
+    /// the install stick's menus pass it (`edition=`).
     #[must_use]
     pub fn id(self) -> &'static str {
         match self {
             Profile::Minimal => "minimal",
+            Profile::Desktop => "desktop",
             Profile::Server => "server",
             Profile::Cloud => "cloud",
         }
+    }
+
+    /// The edition it is on the Software page: Cloud is Server's, with
+    /// *Cloud setup* ticked, and Minimal is none.
+    #[must_use]
+    pub fn edition(self) -> Option<Profile> {
+        match self {
+            Profile::Minimal => None,
+            Profile::Desktop => Some(Profile::Desktop),
+            Profile::Server | Profile::Cloud => Some(Profile::Server),
+        }
+    }
+
+    /// The edition the kernel's command line names, `edition=desktop` or
+    /// `edition=server`, as the install stick's menus start the installer;
+    /// none for any other.
+    #[must_use]
+    pub fn from_edition(word: &str) -> Option<Profile> {
+        Profile::EDITIONS.into_iter().find(|edition| edition.id() == word)
     }
 
     /// Whether it turns the web console on unless the answers say.
@@ -139,16 +169,15 @@ impl Profile {
     /// Whether it writes the server preset's settings: jobs that run
     /// signed out, a performance profile, updates by themselves, and the
     /// daily check. Cloud is Server set up from the cloud's data, so it
-    /// writes them too.
+    /// writes them too. Desktop, a machine a person sits at, does not.
     #[must_use]
     pub fn server_preset(self) -> bool {
-        self != Profile::Minimal
+        matches!(self, Profile::Server | Profile::Cloud)
     }
 
     /// The features it starts with, ticked on the Software page. Every
     /// 1.0 profile starts with none, as the plan has it: each feature is
-    /// offered, off until picked. Desktop, in release 1.1, starts with
-    /// some, which `remove` takes away.
+    /// offered, off until picked.
     #[must_use]
     pub fn features(self) -> &'static [&'static str] {
         &[]
@@ -985,7 +1014,7 @@ pub(crate) mod tests {
         assert!(problem(twice).contains("added twice"));
         let both = r#""features": { "add": ["file-sharing"], "remove": ["file-sharing"] }"#;
         assert!(problem(both).contains("both added and removed"));
-        let unknown = r#""profile": "desktop""#;
+        let unknown = r#""profile": "workstation""#;
         let text = EXAMPLE.replace("\"version\": 1,", &format!("\"version\": 1, {unknown},"));
         assert!(Answers::parse(text.as_bytes()).unwrap_err().contains("unknown variant"));
     }
@@ -993,8 +1022,26 @@ pub(crate) mod tests {
     #[test]
     fn a_server_or_a_cloud_machine_gets_the_server_preset_and_a_minimal_one_does_not() {
         assert!(!Profile::Minimal.server_preset());
+        assert!(!Profile::Desktop.server_preset());
         assert!(Profile::Server.server_preset());
         assert!(Profile::Cloud.server_preset());
+    }
+
+    #[test]
+    fn the_editions_are_desktop_and_server_with_cloud_setup_under_it() {
+        assert_eq!(Profile::from_edition("desktop"), Some(Profile::Desktop));
+        assert_eq!(Profile::from_edition("server"), Some(Profile::Server));
+        // Cloud and Minimal are no editions of the menus.
+        assert_eq!(Profile::from_edition("cloud"), None);
+        assert_eq!(Profile::from_edition("minimal"), None);
+        assert_eq!(Profile::Cloud.edition(), Some(Profile::Server));
+        assert_eq!(Profile::Minimal.edition(), None);
+        assert!(!Profile::Desktop.web_console());
+        let text = EXAMPLE.replace("\"version\": 1,", r#""version": 1, "profile": "desktop","#);
+        let desktop = Answers::parse(text.as_bytes()).unwrap();
+        desktop.check().unwrap();
+        assert_eq!(desktop.profile, Profile::Desktop);
+        assert_eq!(Answers::parse(&desktop.to_saved()).unwrap().profile, Profile::Desktop);
     }
 
     #[test]

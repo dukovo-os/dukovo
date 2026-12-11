@@ -1,13 +1,19 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-about = "The installer's Software page offers the Minimal, Server and Cloud and VM profiles, the release's features as boxes and the web console's switch: Server is chosen with the web console on, File sharing ticks and unticks, Minimal turns the web console off, and Back keeps the choices; nothing is written. The install that adds a feature is install/erase-disk's"
+about = "The installer's Software page offers the Desktop and Server editions, with Cloud setup under Server, the release's features as boxes and the web console's switch: Desktop, the stick's first entry, is chosen with the web console off, File sharing ticks and unticks, Server turns the web console on and Cloud setup turns it off again, and Back keeps the choices; nothing is written. The install that adds a feature is install/erase-disk's (ADR 1063)"
 time = "5m"
 boot = "stick"
 disk = "8G"
 
-# The stick's menu starts the installer by itself; the first pages keep
+# The stick's menu, which starts Try by itself, starts the installer
+# for the Desktop edition with its entry (ADR 1063); the first pages keep
 # their answers, and the blank disk is chosen.
+[[step]]
+serial = "Install Dukovo Desktop"
+early = true
+[[step]]
+keys = ["down", "ret"]
 [[step]]
 serial = "consoled: install: the installer's screens on tty1"
 [[step]]
@@ -23,9 +29,10 @@ screen = ["Step 3 of 6", "Erase the disk"]
 [[step]]
 keys = ["spc", "ret"]
 
-# Software: Server, with the web console, and every feature unticked.
+# Software: Desktop, as the stick's first entry picks it, with the web
+# console off, Cloud setup unticked and every feature unticked.
 [[step]]
-screen = ["Step 4 of 6", "What is this machine for?", "Server", "Cloud and VM", "[ ] File sharing", "turns on smbd and nfsd", "[x] Turn on Dukovo Admin, the web console"]
+screen = ["Step 4 of 6", "What is this machine for?", "Desktop", "Server", "[ ] Cloud setup", "[ ] File sharing", "turns on smbd and nfsd", "[ ] Turn on Dukovo Admin, the web console"]
 [[step]]
 screenshot = "software"
 [[step]]
@@ -37,11 +44,15 @@ keys = ["spc"]
 [[step]]
 screen = "[ ] File sharing"
 
-# Minimal turns the web console's box off.
+# Server turns the web console's box on, and Cloud setup off again.
 [[step]]
-keys = ["up", "up", "up", "spc"]
+keys = ["up", "up", "spc"]
 [[step]]
-screen = ["[ ] Turn on Dukovo Admin, the web console"]
+screen = ["[x] Turn on Dukovo Admin, the web console"]
+[[step]]
+keys = ["down", "spc"]
+[[step]]
+screen = ["[x] Cloud setup", "[ ] Turn on Dukovo Admin, the web console"]
 
 # Back to the Disk page, and on again: the choices are kept.
 [[step]]
@@ -51,4 +62,4 @@ screen = ["Step 3 of 6", "Erase the disk"]
 [[step]]
 keys = ["ret"]
 [[step]]
-screen = ["Step 4 of 6", "[ ] Turn on Dukovo Admin, the web console"]
+screen = ["Step 4 of 6", "[x] Cloud setup", "[ ] Turn on Dukovo Admin, the web console"]

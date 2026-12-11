@@ -128,12 +128,17 @@ it does not know is a problem, so that a mistyped one is not missed.
 	may read them.
 
 *profile*
-	What the machine is for: *minimal*, the base system with nothing
-	listening; *server*, Minimal, the web console and the settings of a
-	machine nobody watches; or *cloud*, Server set up at first boot
-	from the cloud's data, with the web console off. *minimal* if not
-	given. A profile is a starting set of features; each of this
-	release's starts with none, and offers them all. The settings of
+	What the machine is for: *desktop*, the Desktop edition, for a
+	person at the machine, with nothing listening;
+	*server*, the Server edition, the web console and the settings of a
+	machine nobody watches; *cloud*, Server set up at first boot from
+	the cloud's data, with the web console off, which the Software page
+	calls Cloud setup; or *minimal*, the base system with nothing
+	listening, which the Software page no longer offers. *minimal* if
+	not given. The install stick's menus and the Software page offer the
+	editions, *desktop* and *server* (ADR 1063). A profile is a
+	starting set of features; each of this release's starts with none,
+	and offers them all. The settings of
 	*server* and *cloud*, the server preset, are in the new system's
 	_/system/settings_: _jobs.toml_ with *keep_running = true*, so that
 	the jobs of *crontab*(1) and *at*(1) run with their owner signed
@@ -141,7 +146,8 @@ it does not know is a problem, so that a mistyped one is not missed.
 	*vm-guest* when the computer runs under a hypervisor (*tune*(8));
 	_sysupdate/updates.toml_ with *unattended = true* and *restart =
 	"03:30"* (*updates.toml*(5)); and an override that has *dukovo-check*
-	run each morning (*dukovo-check*(8)). *minimal* writes none of them.
+	run each morning (*dukovo-check*(8)). *minimal* and *desktop* write
+	none of them.
 
 *features*
 	The features added to the profile's, by their IDs in *add*, and

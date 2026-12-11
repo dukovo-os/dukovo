@@ -82,6 +82,7 @@ fn machine() -> Machine {
         boot_entries: true,
         serial_console: false,
         speech: false,
+        edition: None,
         secure_boot: false,
         setup_mode: false,
     }
@@ -1335,7 +1336,7 @@ fn a_mirror_erases_both_disks_and_reviews_each() {
 }
 
 #[test]
-fn the_software_page_picks_a_profile_and_its_features() {
+fn the_software_page_picks_an_edition_and_its_features() {
     let mut app = app();
     app.page = Page::Software;
     app.focus = 0;
@@ -1343,9 +1344,10 @@ fn the_software_page_picks_a_profile_and_its_features() {
     for needle in [
         "Step 4 of 6 · Software",
         "What is this machine for?",
+        "( ) Desktop",
         "(•) Server",
-        "( ) Minimal",
-        "Cloud and VM",
+        // Under Server, past its mark.
+        "│      [ ] Cloud setup",
         "[ ] File sharing",
         "turns on smbd and nfsd",
         "after installing: feature add mail",
@@ -1353,23 +1355,46 @@ fn the_software_page_picks_a_profile_and_its_features() {
     ] {
         assert!(shown.contains(needle), "{needle}:\n{shown}");
     }
+    assert!(!shown.contains("Minimal"), "{shown}");
     // A feature with bundles cannot be ticked: it is added after.
     assert!(app.focusable().contains(&Id::Feature(0)));
     assert!(!app.focusable().contains(&Id::Feature(1)));
     focus(&mut app, Id::Feature(0));
     press(&mut app, KeyCode::Char(' '));
     assert!(screen(&app).contains("[x] File sharing"));
-    // Minimal turns the web console off, and it can be turned on again.
+    // Cloud setup is Server's, with the web console off.
+    focus(&mut app, Id::CloudSetup);
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(app.profile, Profile::Cloud);
+    assert!(!app.web_console);
+    let shown = screen(&app);
+    assert!(shown.contains("(•) Server") && shown.contains("[x] Cloud setup"), "{shown}");
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(app.profile, Profile::Server);
+    assert!(app.web_console);
+    // Desktop turns the web console off, and it can be turned on again.
     focus(&mut app, Id::Profile(0));
     press(&mut app, KeyCode::Char(' '));
-    assert_eq!(app.profile, Profile::Minimal);
+    assert_eq!(app.profile, Profile::Desktop);
     assert!(!app.web_console);
+    // Picked again, an edition keeps the boxes as they are.
     focus(&mut app, Id::WebConsole);
     press(&mut app, KeyCode::Char(' '));
     assert!(app.web_console);
+    focus(&mut app, Id::Profile(0));
+    press(&mut app, KeyCode::Char(' '));
+    assert!(app.web_console);
+    // Cloud setup ticked on Desktop picks Server.
+    focus(&mut app, Id::CloudSetup);
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(app.profile, Profile::Cloud);
+    focus(&mut app, Id::Profile(0));
+    press(&mut app, KeyCode::Char(' '));
+    focus(&mut app, Id::WebConsole);
+    press(&mut app, KeyCode::Char(' '));
     // The answers carry them, and the review says them.
     let answers = app.answers().unwrap();
-    assert_eq!(answers.profile, Profile::Minimal);
+    assert_eq!(answers.profile, Profile::Desktop);
     assert_eq!(answers.chosen_features(), ["file-sharing"]);
     assert!(answers.web_console());
     focus(&mut app, Id::Next);
@@ -1377,12 +1402,30 @@ fn the_software_page_picks_a_profile_and_its_features() {
     assert_eq!(app.page, Page::You, "{:?}", app.problem);
     answer_you_here(&mut app);
     let shown = screen(&app);
-    assert!(shown.contains("Software  Minimal · File sharing · web console on"), "{shown}");
+    assert!(shown.contains("Software  Desktop · File sharing · web console on"), "{shown}");
     // Back from You is the Software page, as it was left.
     app.page = Page::You;
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.page, Page::Software);
     assert!(screen(&app).contains("[x] File sharing"));
+}
+
+#[test]
+fn the_stick_s_menu_entry_picks_the_edition_the_software_page_starts_on() {
+    let app =
+        App::new(Machine { edition: Some(Profile::Desktop), ..machine() }, "0.14.0", 600 << 20);
+    assert_eq!(app.profile, Profile::Desktop);
+    assert!(!app.web_console);
+    let app =
+        App::new(Machine { edition: Some(Profile::Server), ..machine() }, "0.14.0", 600 << 20);
+    assert_eq!(app.profile, Profile::Server);
+    assert!(app.web_console);
+    // A cloud machine's review names Server and its Cloud setup.
+    let mut app = app_with(machine());
+    app.profile = Profile::Cloud;
+    app.web_console = false;
+    let answers = app.answers().unwrap();
+    assert_eq!(app.review_software(&answers), "Server · Cloud setup · web console off");
 }
 
 /// Answers the You page, already shown, so that the review shows.

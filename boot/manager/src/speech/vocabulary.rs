@@ -335,6 +335,8 @@ pub const VOCABULARY: &[&str] = &[
     "colon",
     "slash",
     "space",
+    // The install stick's editions (ADR 1063).
+    "Desktop",
     // The firmware's reasons: the description of each error status.
     "Load Error",
     "Invalid Parameter",

@@ -170,9 +170,9 @@ or with *bundle run*. The programs of at most 64 runs have a way to a
 desktop at one time; a run past that goes on without windows, and
 bundle says why.
 
-The desktop's terminal is such a bundle, of the Dukovo catalog:
-*terminal*(1). Its command runs with the person's access, as the shell
-it starts has to, so it is a program of the person's own here.
+The desktop's terminal, *terminal*(1), is a program of the system,
+which runs with the person's access, as the shell it starts has to:
+here it is a program of the person's own (ADR 1063).
 
 # ELEVATED WINDOWS
 
@@ -754,10 +754,9 @@ put back:
 pkill -USR2 -x desktop
 ```
 
-The desktop with the terminal in it, once its bundle is installed:
+The desktop with the terminal in it:
 
 ```
-bundle install terminal
 desktop terminal
 ```
 

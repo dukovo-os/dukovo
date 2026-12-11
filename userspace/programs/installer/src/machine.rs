@@ -12,6 +12,7 @@ use std::path::Path;
 
 use sysapi::terminal;
 
+use crate::answers::Profile;
 use crate::disks;
 use crate::windows::{self, Windows};
 
@@ -155,6 +156,10 @@ pub struct Machine {
     /// stick's "Install Dukovo with speech" entry starts it: the kernel
     /// flag `speech` (ADR 0324).
     pub speech: bool,
+    /// The edition the install stick's menu entry started the installer
+    /// for, Desktop or Server, which the Software page starts on
+    /// ([`edition`]).
+    pub edition: Option<Profile>,
     /// Whether the firmware has Secure Boot on ([`secure_boot`]).
     pub secure_boot: bool,
     /// Whether the firmware is in setup mode, holding no platform key, so
@@ -186,6 +191,7 @@ impl Machine {
             boot_entries: boot_entries(),
             serial_console: on_serial_console(),
             speech: with_speech(),
+            edition: edition(),
             secure_boot: secure_boot(),
             setup_mode: setup_mode(),
         }
@@ -269,6 +275,26 @@ fn options_of(speed: libc::speed_t, cflag: libc::tcflag_t) -> Option<String> {
 pub fn with_speech() -> bool {
     let line = fs::read_to_string("/kernel/cmdline").unwrap_or_default();
     has_flag(&line, "speech")
+}
+
+/// The edition the kernel's command line names, as the install stick's
+/// "Install Dukovo Desktop" and "Install Dukovo Server" entries give it:
+/// `edition=desktop` or `edition=server` (ADR 1063).
+#[must_use]
+pub fn edition() -> Option<Profile> {
+    let line = fs::read_to_string("/kernel/cmdline").unwrap_or_default();
+    edition_in(&line)
+}
+
+/// The edition of the last `edition=` word among the kernel flags of
+/// command line `line`, those before a lone `--`, if it names one.
+fn edition_in(line: &str) -> Option<Profile> {
+    let word = line
+        .split_whitespace()
+        .take_while(|word| *word != "--")
+        .filter_map(|word| word.strip_prefix("edition="))
+        .last()?;
+    Profile::from_edition(word)
 }
 
 /// Whether this computer runs under a hypervisor, which CPUID's leaf 1
@@ -668,6 +694,18 @@ mod tests {
         assert_eq!(serial_port_of("/devices/ttyUSB0"), None);
         assert_eq!(serial_port_of("/devices/ttyS"), None);
         assert_eq!(serial_port_of("/devices/pts/0"), None);
+    }
+
+    #[test]
+    fn the_edition_is_the_last_kernel_flag_that_names_one() {
+        assert_eq!(edition_in("live install edition=desktop quiet"), Some(Profile::Desktop));
+        assert_eq!(
+            edition_in("live edition=desktop install edition=server"),
+            Some(Profile::Server)
+        );
+        assert_eq!(edition_in("live install"), None);
+        assert_eq!(edition_in("live install edition=cloud"), None);
+        assert_eq!(edition_in("live install -- edition=desktop"), None);
     }
 
     #[test]

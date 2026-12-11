@@ -28,7 +28,10 @@ pub(super) fn decide(inputs: &Inputs<'_>) -> Plan {
     let about = inputs.image.as_ref().map(|image| &image.about);
     let version = about.and_then(|about| about.version.as_deref());
     let (entries, default) = if inputs.kind == Kind::Live {
-        (stick_entries(version), usize::from(settings.default == LiveDefault::Try) * 3)
+        let entries = stick_entries(version);
+        let id = if settings.default == LiveDefault::Try { "try" } else { "install" };
+        let default = entries.iter().position(|entry| entry.id == id).unwrap_or(0);
+        (entries, default)
     } else {
         let name = words::system_name(about.and_then(|about| about.name.as_deref()), version);
         (tests_entries(&name, settings), 0)
@@ -50,12 +53,24 @@ pub(super) fn decide(inputs: &Inputs<'_>) -> Plan {
     }
 }
 
-/// `live.cfg.in`'s entries and hotkeys.
+/// `live.cfg.in`'s entries and hotkeys, in its order: Try first, then
+/// the installs, then the rest (ADR 1063). `install` installs the
+/// Desktop edition and `install-server` the Server one: the
+/// installer's Software page starts on the edition the kernel's
+/// `edition=` names. The other entries name none, and the page starts on
+/// Server, as it did before the editions.
 fn stick_entries(version: Option<&str>) -> Vec<Entry> {
     let title = |kind| words::stick_title(kind, version);
     let live = |words| Action::Live { words };
     vec![
-        entry("install", title(StickEntry::Install), None, live("install")),
+        entry("try", title(StickEntry::Try), None, live("")),
+        entry("install", title(StickEntry::InstallDesktop), None, live("install edition=desktop")),
+        entry(
+            "install-server",
+            title(StickEntry::InstallServer),
+            None,
+            live("install edition=server"),
+        ),
         entry(
             "install-speech",
             title(StickEntry::InstallWithSpeech),
@@ -63,17 +78,16 @@ fn stick_entries(version: Option<&str>) -> Vec<Entry> {
             live("install speech"),
         ),
         entry(
-            "repair-startup",
-            title(StickEntry::RepairStartup),
-            Some('r'),
-            live("install repair-startup"),
-        ),
-        entry("try", title(StickEntry::Try), None, live("")),
-        entry(
             "install-serial",
             title(StickEntry::InstallSerial),
             None,
             live("install serial-console=any"),
+        ),
+        entry(
+            "repair-startup",
+            title(StickEntry::RepairStartup),
+            Some('r'),
+            live("install repair-startup"),
         ),
         entry(
             "memory-test",

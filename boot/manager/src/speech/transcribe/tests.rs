@@ -78,7 +78,8 @@ fn each_fixed_sentence_and_each_spoken_one_is_one_clip() {
 #[test]
 fn the_longest_entry_wins_over_a_shorter_one_that_starts_it() {
     assert_eq!(says("Dukovo Server"), ["Dukovo Server"]);
-    assert_eq!(says("Dukovo Desktop"), ["Dukovo", "D", "E", "S", "K", "T", "O", "P"]);
+    assert_eq!(says("Dukovo Desktop"), ["Dukovo", "Desktop"]);
+    assert_eq!(says("Dukovo Deskto"), ["Dukovo", "D", "E", "S", "K", "T", "O"]);
     assert_eq!(says("previous version"), ["previous version"]);
     assert_eq!(says("the previous version"), ["the", "previous version"]);
     assert_eq!(says("Start the previous version"), ["Start the previous version"]);

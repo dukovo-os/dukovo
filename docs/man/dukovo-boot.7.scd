@@ -42,18 +42,22 @@ The boot manager starts the live system from _/boot/live.efi_, a startup
 image (*dukovo-start*(5)) that names _/boot/radix_ and the boot archive by
 SHA-256, and takes the stick's settings from _/boot/grub/start.env_. Its
 menu has the entries of GRUB's, in the same order, and starts the live
-system with *live* on the command line: *Install Dukovo*, the default,
-adds *install*, so that tty1 shows the installer's screens
-(*dukovo-install*(8), ADR 0310); *Install Dukovo with speech*, which the
-key *S* starts at once, adds *install* and *speech*, so that the screen
-reader says the installer's screens from the first (*readerd*(8), ADR
-0324); *Repair startup of an installed Dukovo*, which the key *R* starts
-at once, adds *install* and *repair-startup*; *Try Dukovo (live console)*
-gives a shell on every console; *Install Dukovo (serial console)* adds
-*install* and *serial-console=any*, so that every serial port offers the
-screens, which run on the port Enter is pressed on instead of tty1, for a
-computer with no screen (*serial-console*(8), ADRs 0318 and 0481); and
-*Test the memory (memtest86+)*, which *M* starts at once. Each entry
+system with *live* on the command line, Try first, then the installs,
+then the rest (ADR 1063): *Try Dukovo (live console)*, the default,
+gives a shell on every console; *Install Dukovo Desktop* adds *install* and
+*edition=desktop*, so that tty1 shows the installer's screens
+(*dukovo-install*(8), ADR 0310) with the Desktop edition picked;
+*Install Dukovo Server* adds *install* and *edition=server*, with the
+Server edition picked; *Install Dukovo with speech*, which the key *S*
+starts at once, adds *install* and *speech*, so that the screen reader
+says the installer's screens from the first (*readerd*(8), ADR 0324);
+*Install Dukovo (serial console)* adds *install* and
+*serial-console=any*, so that every serial port offers the screens,
+which run on the port Enter is pressed on instead of tty1, for a
+computer with no screen (*serial-console*(8), ADRs 0318 and 0481);
+*Repair startup of an installed Dukovo*, which the key *R* starts at
+once, adds *install* and *repair-startup*; and *Test the memory
+(memtest86+)*, which *M* starts at once. Each entry
 also gives *console-sign-in=off* and the flags *ob* gave the image. The
 menu shows on the serial ports too, at 115200 baud on COM1 to COM4 and
 Intel AMT's Serial-over-LAN port, which Intel boards that have it put at
@@ -320,7 +324,8 @@ and the menu speaks without a key. *boot-setup settings --speech on* or
 *off* (*boot-setup*(8)) does the same from the system, and the installer
 turns it on for a system that was installed with speech. On an install
 stick or DVD nothing is kept: speech lasts for that start, and the
-entries that start the live system, *Install Dukovo*, *Repair startup*,
+entries that start the live system, the two *Install Dukovo* entries,
+*Repair startup*,
 *Try Dukovo* and the serial console's, add the kernel word *speech*, as
 *Install Dukovo with speech* does, so that the installer and the live
 system's screen reader go on speaking.
@@ -1117,7 +1122,7 @@ them to *init*, and the kernel does not read them.
 *install*
 	Read by *consoled*(8), not the kernel: tty1 runs
 	*dukovo-install*(8)'s screens as root, with no sign-in, as the
-	install stick's *Install Dukovo* entry starts them, and root's shell
+	install stick's *Install Dukovo* entries start them, and root's shell
 	once they end, as Live console on their first page or the end of
 	the install leaves them. The install stick's entry gives
 	*console-sign-in=off* with it, so that the other consoles have

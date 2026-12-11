@@ -6,7 +6,13 @@ time = "30m"
 boot = "stick"
 disk = "8G"
 
-# The stick's menu starts the installer by itself.
+# The stick's menu, which starts Try by itself, starts the installer
+# for the Server edition with its entry (ADR 1063).
+[[step]]
+serial = "Install Dukovo Server"
+early = true
+[[step]]
+keys = ["down", "down", "ret"]
 [[step]]
 serial = "consoled: install: the installer's screens on tty1"
 [[step]]
@@ -48,10 +54,10 @@ screenshot = "disks"
 [[step]]
 keys = ["spc", "ret"]
 
-# Software: the Server profile, File sharing ticked, then Next past the
-# web console's box and Back.
+# Software: the Server edition, which its menu entry picked, File
+# sharing ticked, then Next past the web console's box and Back.
 [[step]]
-screen = ["Step 4 of 6", "What is this machine for?", "[ ] File sharing"]
+screen = ["Step 4 of 6", "What is this machine for?", "[ ] File sharing", "[x] Turn on Dukovo Admin, the web console"]
 [[step]]
 keys = ["down", "down", "down", "spc"]
 [[step]]

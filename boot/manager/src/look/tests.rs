@@ -361,13 +361,14 @@ fn rows_that_do_not_fit_the_screen_scroll_to_the_chosen_one() {
             .collect::<Vec<_>>()
     };
     let shown_first = entries(&top);
-    assert_eq!(shown_first.len(), 5, "400 pixels hold 5 of the stick's 7 entries");
-    assert!(shown_first[0].1);
+    assert_eq!(shown_first.len(), 5, "400 pixels hold 5 of the stick's 8 entries");
+    // Try first, and Desktop's install, the default, chosen under it.
+    assert!(!shown_first[0].1 && shown_first[1].1);
     let last = draw(&plan, &[Key::End], 1366, 400);
     let shown_last = entries(&last);
     assert_eq!(shown_last.len(), 5);
     assert_eq!(shown_last[4], (String::from("Boot from first disk"), true));
-    assert_eq!(shown_last[0].0, shown_first[2].0);
+    assert_eq!(shown_last[0].0, shown_first[3].0);
 }
 
 #[test]
@@ -385,12 +386,12 @@ fn the_stick_has_its_crumb_and_a_cap_for_each_key() {
             _ => None,
         })
         .collect();
-    assert_eq!(keys[1], Trailing::Key('s'));
-    assert_eq!(keys[0], Trailing::Nothing);
+    assert_eq!(keys[3], Trailing::Key('s'));
+    assert_eq!(keys[0..3], [Trailing::Nothing; 3]);
     // The cap of "with speech" is 30 wide (a 9 pixel S, 9 inside on each
     // side and the border) and ends at the entry's content: its left border
     // is a column 1.5 wide at 1015.5.
-    let entry = usize::try_from(drawn.layout.items[2].y).unwrap();
+    let entry = usize::try_from(drawn.layout.items[4].y).unwrap();
     let edge = color::blend(NAVY, CHOSEN_BORDER, CAP_BORDER_ALPHA);
     assert_eq!(drawn.at(1016, entry + 23), edge);
     assert_eq!(drawn.at(1014, entry + 23), NAVY);

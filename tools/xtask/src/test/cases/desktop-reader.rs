@@ -5,7 +5,7 @@
 //! starts with the kernel flag *speech*, so readerd speaks, and with
 //! *reader-log* logs each thing it says, which the case follows. Alice
 //! signs in at the console, where the consoles' reader reads to her,
-//! installs the terminal, and starts the desktop with it. The window
+//! and starts the desktop with the terminal. The window
 //! server finds a reader on and starts the desktop's own,
 //! desktop-reader(8); everything said from here on is said by it,
 //! through the window server and consoled, in readerd's voice:
@@ -32,7 +32,7 @@
 //! said of an error at her console.
 
 use super::super::*;
-use super::desktop_terminal::{DISKS, alice_installs_terminal};
+use super::desktop_terminal::{DISKS, alice_signs_in_to_the_terminal};
 use super::desktop_windows::{REST, point};
 
 /// The machine's graphics card with its tablet, a keyboard of the
@@ -113,7 +113,7 @@ fn hold(vm: &mut Vm, key: &str, down: bool) -> Result<(), String> {
 }
 
 fn desktop_reader(vm: &mut Vm, case: &Case) -> Result<(), String> {
-    alice_installs_terminal(vm, case)?;
+    alice_signs_in_to_the_terminal(vm, case)?;
     vm.expect_anywhere(
         "readerd: speaking with eSpeak NG's en voice at 175 words a minute, for the kernel flag speech",
     )?;

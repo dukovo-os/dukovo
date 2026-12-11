@@ -102,35 +102,13 @@ pub enum Menu {
     Tests,
     /// The install stick's and the ISO's ([`LIVE_CFG`]): the live system,
     /// from the boot archive, which takes no disk's root (ADR 0308), with
-    /// this entry started when nobody chooses one.
-    Live(LiveStart),
+    /// [`LIVE_DEFAULT`] started when nobody chooses one.
+    Live,
     /// An installed system's ([`INSTALLED_CFG`]): the kernel and the
     /// startup archive from the slot of the root with this Btrfs UUID
     /// (ADR 0307). Its EFI system partition holds GRUB and its menu, and
     /// the microcode, but no kernel or archive.
     Installed([u8; 16]),
-}
-
-/// Which of the live menu's entries starts when nobody chooses one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LiveStart {
-    /// *Install Dukovo*: the installer's screens on tty1, as a release's
-    /// stick and ISO start (ADR 0310).
-    Install,
-    /// *Try Dukovo*: a shell on every console, as the boot tests' live
-    /// image starts. A case that tests the screens adds `install` to its
-    /// own command line.
-    Try,
-}
-
-impl LiveStart {
-    /// The entry's `--id` in [`LIVE_CFG`].
-    fn id(self) -> &'static str {
-        match self {
-            Self::Install => "install",
-            Self::Try => "try",
-        }
-    }
 }
 
 /// Which image `ob image` makes.
@@ -326,9 +304,9 @@ pub fn build_release(
         }
         Kind::Stick => {
             make_live(ctx, &kernel, &programs, carried, &ctx.out.join("live-staging"), &live)?;
-            Menu::Live(LiveStart::Install)
+            Menu::Live
         }
-        Kind::Iso => Menu::Live(LiveStart::Install),
+        Kind::Iso => Menu::Live,
     };
     // The ISO's release, staged where the stick's is.
     let release = match kind {
@@ -555,9 +533,16 @@ fn installed_template(ctx: &Ctx, uuid: [u8; 16]) -> Result<String> {
     Ok(template.replace("@ROOT_UUID@", &uuid_text(uuid)).replace(CONSOLE, ""))
 }
 
-/// The live menu's template with the entry `start` as its default.
-fn live_template(template: &str, start: LiveStart) -> String {
-    template.replace("@DEFAULT@", start.id())
+/// The entry of the live menu that starts when nobody chooses one: Try,
+/// on a release's stick and ISO as in the boot tests' image, so that a
+/// stick left in a machine installs nothing by itself (ADR 1063). A
+/// boot test that tests the installer adds `install` to its own command
+/// line, and a lab test chooses an install entry with the keys.
+pub const LIVE_DEFAULT: &str = "try";
+
+/// The live menu's template with [`LIVE_DEFAULT`] as its default.
+fn live_template(template: &str) -> String {
+    template.replace("@DEFAULT@", LIVE_DEFAULT)
 }
 
 /// The installed system's menu in the system's GRUB folder, which
@@ -761,7 +746,7 @@ pub fn build(ctx: &Ctx, spec: &ImageSpec<'_>) -> Result<()> {
     };
     let template = match spec.menu {
         Menu::Installed(uuid) => installed_template(ctx, uuid)?,
-        Menu::Live(start) => live_template(&read(LIVE_CFG)?, start),
+        Menu::Live => live_template(&read(LIVE_CFG)?),
         Menu::Tests => read(TESTS_CFG)?,
     };
     let entries = match spec.disk_check {
@@ -773,7 +758,7 @@ pub fn build(ctx: &Ctx, spec: &ImageSpec<'_>) -> Result<()> {
     process::create_dir(cfg_path.parent().expect("grub.cfg has a parent"))?;
     // The live menu is drawn in Dukovo's colours, its box as tall as its
     // entries (ADR 0402).
-    if let Menu::Live(_) = spec.menu {
+    if let Menu::Live = spec.menu {
         let entries = grub_cfg.lines().filter(|l| l.trim_start().starts_with("menuentry ")).count();
         crate::grub_theme::write(
             &spec.staging.join(THEME_DIR),
@@ -2119,16 +2104,26 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../", "image/grub/live.cfg.in");
         let template = std::fs::read_to_string(path).unwrap();
         let modules = [("/boot/bootfs", userspace::BOOTFS_WORD)];
-        let live = live_template(&template, LiveStart::Install);
+        let live = live_template(&template);
         let cfg = render_grub_cfg(&live, 5, "quiet", &modules, "").unwrap();
-        // A release starts the installer unless another entry is chosen.
-        assert!(cfg.contains("set default=install\n"), "{cfg}");
-        assert!(cfg.contains(&format!("menuentry \"Install Dukovo {VERSION}\" --id install {{")));
-        let install = format!(
-            "    multiboot2 /boot/radix live install console-sign-in=off quiet\n    module2 /boot/bootfs {}\n    boot\n",
-            userspace::BOOTFS_WORD
+        // A release starts Try unless another entry is chosen (ADR 1063).
+        assert!(cfg.contains("set default=try\n"), "{cfg}");
+        // Each edition has its entry, Desktop's first (ADR 1063).
+        assert!(
+            cfg.contains(&format!(
+                "menuentry \"Install Dukovo Desktop {VERSION}\" --id install {{"
+            ))
         );
-        assert!(cfg.contains(&install), "{cfg}");
+        assert!(cfg.contains(&format!(
+            "menuentry \"Install Dukovo Server {VERSION}\" --id install-server {{"
+        )));
+        for edition in ["desktop", "server"] {
+            let install = format!(
+                "    multiboot2 /boot/radix live install edition={edition} console-sign-in=off quiet\n    module2 /boot/bootfs {}\n    boot\n",
+                userspace::BOOTFS_WORD
+            );
+            assert!(cfg.contains(&install), "{cfg}");
+        }
         // The installer on the first serial port instead, its flags first
         // too (ADR 0318).
         assert!(cfg.contains(&format!(
@@ -2220,7 +2215,7 @@ mod tests {
         assert_eq!(cfg.matches("serial_menu ").count(), 1 + 5, "{cfg}");
         assert!(!appends_the_plain_serial_terminal(&cfg), "{cfg}");
         // The boot tests' live image tries the system instead.
-        let tests = live_template(&template, LiveStart::Try);
+        let tests = live_template(&template);
         let cfg = render_grub_cfg(&tests, 0, "quiet", &modules, "").unwrap();
         assert!(cfg.contains("set default=try\n"), "{cfg}");
     }
