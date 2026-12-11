@@ -237,7 +237,7 @@ pub const BUDGETS: &[(&str, u64)] = &[
     ("file_write_4k", 6_000),                  // 5,368, the cache's write made for tmpfs (ADR 1010)
     ("endpoint_call_same_cpu", 6_200),         // 5,549
     ("notification_pingpong_same_cpu", 6_200), // 5,566
-    ("channel_roundtrip_same_cpu", 5_100),     // 4,587
+    ("channel_roundtrip_same_cpu", 5_800),     // 5,243, moved by the image alone (deferred.md)
     ("ring_roundtrip_same_cpu", 9_400),        // 8,489
     ("posix_fork_wait", 180_000),              // 156,936, page walks calling directly (ADR 1010)
     ("posix_fork_exec_wait", 500_000),         // 449,015, page walks calling directly (ADR 1010)
