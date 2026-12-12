@@ -12,6 +12,7 @@
 //! changed image is reviewed as any other change is. A failure leaves
 //! what was drawn in Cargo's temporary folder for tests, named in the
 //! message.
+#![forbid(unsafe_code)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
