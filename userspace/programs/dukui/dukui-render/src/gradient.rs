@@ -25,8 +25,7 @@ const RAMP_DEPTH: u32 = 14;
 
 /// The shape of a gradient's colors in the plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code, reason = "the painter reads the geometry when it records a display list")]
-enum Kind {
+pub(crate) enum Kind {
     Linear { from: Point, to: Point },
     Radial { center: Point, radius: f64 },
 }
@@ -46,7 +45,6 @@ enum Kind {
 /// .interpolate(ColorSpace::LinearSrgb);
 /// ```
 #[derive(Clone, Debug)]
-#[allow(dead_code, reason = "the painter reads the geometry when it records a display list")]
 pub struct Gradient {
     kind: Kind,
     stops: Vec<(f64, Color)>,
@@ -81,6 +79,11 @@ impl Gradient {
         Self { kind, stops, space: ColorSpace::default() }
     }
 
+    /// Where the gradient starts and ends, in logical pixels.
+    pub(crate) const fn kind(&self) -> Kind {
+        self.kind
+    }
+
     /// The gradient blending its stops in `space` instead of Oklab.
     #[must_use]
     pub fn interpolate(self, space: ColorSpace) -> Self {
@@ -93,7 +96,6 @@ impl Gradient {
     /// blend in the gradient's space. Each color goes through
     /// [`Color::to_standard`].
     #[must_use]
-    #[allow(dead_code, reason = "the painter reads it when it records a display list")]
     pub(crate) fn ramp(&self) -> Vec<(f32, [f32; 4])> {
         let standard = |color: Color| color.to_standard();
         let Some(&(first_offset, first)) = self.stops.first() else {

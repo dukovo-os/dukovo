@@ -18,10 +18,6 @@
 //! The tests compare the output with kurbo's own on seeded paths and scan
 //! these files for float methods that `std` implements through the C library.
 
-// The painter expands strokes through `stroke`; the crate's own tests are its
-// only callers until the painter records them.
-#![cfg_attr(not(test), allow(dead_code, reason = "the painter is the caller"))]
-
 mod arc;
 mod arclen;
 mod cusp;
@@ -86,6 +82,13 @@ impl StrokeStyle {
             dash_pattern: Vec::new(),
             dash_offset: 0.0,
         }
+    }
+
+    /// Whether the style draws anything: it has a width, and any dashes add
+    /// up to a length.
+    pub(crate) fn draws(&self) -> bool {
+        self.width > 0.0
+            && (self.dash_pattern.is_empty() || self.dash_pattern.iter().sum::<f64>() > 0.0)
     }
 
     /// Alternating lengths of dash and gap along the path, starting with a

@@ -100,7 +100,6 @@ impl Transform {
     }
 
     /// The same transform as the renderer's affine, built from the six numbers.
-    #[allow(dead_code, reason = "the renderer's painter takes it when a transform applies")]
     pub(crate) fn to_kurbo(self) -> kurbo::Affine {
         kurbo::Affine::new(self.coefficients)
     }

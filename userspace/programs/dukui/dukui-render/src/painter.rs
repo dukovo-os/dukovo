@@ -1,0 +1,359 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The painter (section 22.1 of the DukUI design): what widgets draw with.
+//!
+//! A [`Painter`] takes shapes, paints and groups in logical pixels and
+//! records them into a [`Scene`] in device pixels, at the scene's scale and
+//! under the painter's current transform. Everything that reaches the scene
+//! is already in device pixels, so the renderer applies no transform of its
+//! own. Colors and gradient stops are standard sRGB when recorded, so the
+//! pipeline never converts between color spaces (section 36.3).
+
+use std::sync::Arc;
+use std::vec::Vec;
+
+use vello_common::color::{AlphaColor, ColorSpaceTag, Srgb};
+use vello_common::kurbo::{self, BezPath, PathEl};
+use vello_common::peniko::{self, Extend, Fill as FillRule};
+
+use crate::color::Color;
+use crate::geometry::{Path, Point, Rect, Shape, Transform, Vec2};
+use crate::gradient::{Gradient, Kind};
+use crate::scene::{BlendMode, Brush, Fill, Geometry, GroupKind, Scene, Shadow as SceneShadow};
+use crate::stroke::{self, StrokeStyle};
+
+/// The widest a stroke's flattening may stray from the true outline, in
+/// device pixels.
+const STROKE_TOLERANCE: f64 = 0.25;
+
+/// What a shape is filled or stroked with.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum Paint {
+    /// One color.
+    Color(Color),
+    /// Colors that change along a line or out from a point.
+    Gradient(Gradient),
+}
+
+impl From<Color> for Paint {
+    fn from(color: Color) -> Self {
+        Self::Color(color)
+    }
+}
+
+impl From<Gradient> for Paint {
+    fn from(gradient: Gradient) -> Self {
+        Self::Gradient(gradient)
+    }
+}
+
+/// The coverage a layer is cut to: what is drawn shows only where the mask
+/// does.
+#[derive(Clone, Debug)]
+pub struct Mask {
+    source: MaskSource,
+}
+
+#[derive(Clone, Debug)]
+enum MaskSource {
+    Shape(Path),
+    Gradient(Gradient),
+}
+
+impl Mask {
+    /// The coverage of `shape`: opaque inside it, transparent outside.
+    #[must_use]
+    pub fn shape(shape: &impl Shape) -> Self {
+        Self { source: MaskSource::Shape(shape.to_path()) }
+    }
+
+    /// The opacity of `gradient`, over everything the painter shows.
+    #[must_use]
+    pub fn gradient(gradient: Gradient) -> Self {
+        Self { source: MaskSource::Gradient(gradient) }
+    }
+}
+
+/// A shadow as CSS `box-shadow` draws it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    offset: Vec2,
+    blur: f64,
+    color: Color,
+}
+
+impl Shadow {
+    /// A shadow of a shape moved by `offset`, blurred over `blur` logical
+    /// pixels (twice the Gaussian's standard deviation) and drawn in `color`.
+    #[must_use]
+    pub const fn new(offset: Vec2, blur: f64, color: Color) -> Self {
+        Self { offset, blur, color }
+    }
+}
+
+/// Records shapes, paints and groups into a scene.
+///
+/// ```
+/// use dukui_render::color::Color;
+/// use dukui_render::geometry::{Point, Rect, Size};
+/// use dukui_render::painter::Painter;
+/// use dukui_render::scene::Scene;
+///
+/// let mut scene = Scene::new(2.0);
+/// let visible = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 50.0));
+/// let mut painter = Painter::new(&mut scene, visible);
+/// painter.fill(&visible, Color::hex("#336699"));
+/// assert!(!scene.is_empty());
+/// ```
+#[derive(Debug)]
+pub struct Painter<'a> {
+    scene: &'a mut Scene,
+    visible: Rect,
+    transform: Transform,
+}
+
+impl<'a> Painter<'a> {
+    /// A painter that records into `scene`. `visible` is the part of the
+    /// scene in view, in logical pixels, which widgets skip drawing beyond.
+    #[must_use]
+    pub fn new(scene: &'a mut Scene, visible: Rect) -> Self {
+        Self { scene, visible, transform: Transform::identity() }
+    }
+
+    /// The part in view, in logical pixels of the painter's current space.
+    #[must_use]
+    pub fn visible(&self) -> Rect {
+        let Some(inverse) = self.transform.inverse() else {
+            return self.visible;
+        };
+        let corners = [
+            Point::new(self.visible.left(), self.visible.top()),
+            Point::new(self.visible.right(), self.visible.top()),
+            Point::new(self.visible.right(), self.visible.bottom()),
+            Point::new(self.visible.left(), self.visible.bottom()),
+        ]
+        .map(|corner| inverse.apply(corner));
+        let [first, rest @ ..] = corners;
+        let (low, high) = rest.iter().fold((first, first), |(low, high), p| {
+            (
+                Point::new(low.x.min(p.x), low.y.min(p.y)),
+                Point::new(high.x.max(p.x), high.y.max(p.y)),
+            )
+        });
+        Rect::from_points(low, high)
+    }
+
+    /// Device pixels to a logical pixel.
+    #[must_use]
+    pub fn scale(&self) -> f64 {
+        self.scene.scale()
+    }
+
+    /// Fills `shape` with `paint`.
+    pub fn fill(&mut self, shape: &impl Shape, paint: impl Into<Paint>) {
+        let Some(brush) = self.brush(&paint.into()) else {
+            return;
+        };
+        let geometry = geometry(&shape.to_path(), &self.device());
+        self.scene.fill(Fill { geometry, rule: FillRule::NonZero, brush });
+    }
+
+    /// Strokes the outline of `shape` with `paint` in the style `style`.
+    pub fn stroke(&mut self, shape: &impl Shape, paint: impl Into<Paint>, style: &StrokeStyle) {
+        if !style.draws() {
+            return;
+        }
+        // The Frobenius norm of the matrix bounds its largest scale from above.
+        let [a, b, c, d, ..] = self.transform.to_kurbo().as_coeffs();
+        let largest = (a * a + b * b + c * c + d * d).sqrt() * self.scene.scale();
+        if !(largest > 0.0 && largest.is_finite()) {
+            return;
+        }
+        let Some(brush) = self.brush(&paint.into()) else {
+            return;
+        };
+        let outline =
+            stroke::stroke(&shape.to_path().to_kurbo(), style, STROKE_TOLERANCE / largest);
+        let geometry = Geometry::Path(Arc::new(map_path(&outline, &self.device())));
+        self.scene.fill(Fill { geometry, rule: FillRule::NonZero, brush });
+    }
+
+    /// Calls `f` to draw what shows inside `shape` only.
+    pub fn clip(&mut self, shape: &impl Shape, f: impl FnOnce(&mut Painter<'_>)) {
+        let clip = geometry(&shape.to_path(), &self.device());
+        self.group(GroupKind::Clip(clip), f);
+    }
+
+    /// Calls `f` to draw in a space moved by `transform`: a point `f` draws
+    /// at `p` lands where the current transform takes `transform.apply(p)`.
+    pub fn transform(&mut self, transform: Transform, f: impl FnOnce(&mut Painter<'_>)) {
+        let outer = self.transform;
+        self.transform = transform.then(&outer);
+        f(self);
+        self.transform = outer;
+    }
+
+    /// Calls `f` to draw what shows at `fraction` of its opacity, from 0 to 1.
+    pub fn opacity(&mut self, fraction: f32, f: impl FnOnce(&mut Painter<'_>)) {
+        let fraction = held(fraction);
+        if fraction >= 1.0 {
+            f(self);
+        } else if fraction > 0.0 {
+            self.layer(fraction, None, f);
+        }
+    }
+
+    /// Calls `f` to draw a layer shown at `opacity` (0 to 1) and cut to `mask`.
+    pub fn layer(&mut self, opacity: f32, mask: Option<Mask>, f: impl FnOnce(&mut Painter<'_>)) {
+        let mask = mask.and_then(|mask| self.mask_fill(&mask));
+        self.group(GroupKind::Layer { opacity: held(opacity), blend: BlendMode::Normal, mask }, f);
+    }
+
+    /// Calls `f` to draw what blends with what lies beneath by `mode`.
+    pub fn blend(&mut self, mode: BlendMode, f: impl FnOnce(&mut Painter<'_>)) {
+        self.group(GroupKind::Layer { opacity: 1.0, blend: mode, mask: None }, f);
+    }
+
+    /// Calls `f` to draw what shows blurred by a Gaussian of standard
+    /// deviation `radius` logical pixels, as CSS `filter: blur()`.
+    pub fn blur(&mut self, radius: f64, f: impl FnOnce(&mut Painter<'_>)) {
+        if radius.is_nan() || radius <= 0.0 {
+            f(self);
+            return;
+        }
+        self.group(GroupKind::Blur { sigma: radius * self.length_scale() }, f);
+    }
+
+    /// Draws the shadow of `shape`.
+    pub fn shadow(&mut self, shape: &impl Shape, shadow: &Shadow) {
+        let moved = Transform::translate(shadow.offset).then(&self.device());
+        self.scene.shadow(SceneShadow {
+            geometry: geometry(&shape.to_path(), &moved),
+            color: standard(shadow.color),
+            sigma: shadow.blur.max(0.0) / 2.0 * self.length_scale(),
+        });
+    }
+
+    /// The transform from the painter's space to device pixels.
+    fn device(&self) -> Transform {
+        self.transform.then(&Transform::scale(self.scene.scale()))
+    }
+
+    /// Device pixels to a logical length, which the transform stretches by the
+    /// square root of its determinant's size.
+    fn length_scale(&self) -> f64 {
+        let [a, b, c, d, ..] = self.transform.to_kurbo().as_coeffs();
+        (a * d - b * c).abs().sqrt() * self.scene.scale()
+    }
+
+    fn group(&mut self, kind: GroupKind, f: impl FnOnce(&mut Painter<'_>)) {
+        self.scene.begin(kind);
+        f(self);
+        self.scene.end();
+    }
+
+    /// The brush for `paint`, or `None` where it paints nothing.
+    fn brush(&self, paint: &Paint) -> Option<Brush> {
+        match paint {
+            Paint::Color(color) => Some(Brush::Solid(standard(*color))),
+            Paint::Gradient(gradient) => {
+                let stops: Vec<(f32, AlphaColor<Srgb>)> = gradient
+                    .ramp()
+                    .into_iter()
+                    .map(|(offset, color)| (offset, AlphaColor::new(clamped(color))))
+                    .collect();
+                if stops.is_empty() {
+                    return None;
+                }
+                let mut peniko_gradient = match gradient.kind() {
+                    Kind::Linear { from, to } => {
+                        peniko::Gradient::new_linear((from.x, from.y), (to.x, to.y))
+                    }
+                    Kind::Radial { center, radius } => {
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "the pipeline takes f32"
+                        )]
+                        let radius = radius as f32;
+                        peniko::Gradient::new_radial((center.x, center.y), radius)
+                    }
+                };
+                // The stops are already in the pipeline's own space, so
+                // that it blends them as they are.
+                peniko_gradient.interpolation_cs = ColorSpaceTag::Srgb;
+                peniko_gradient.extend = Extend::Pad;
+                let peniko_gradient = peniko_gradient.with_stops(stops.as_slice());
+                Some(Brush::Gradient(Arc::new(peniko_gradient), self.device().to_kurbo()))
+            }
+        }
+    }
+
+    /// The fill a layer's mask records: a shape's coverage in white, or a
+    /// gradient over everything in view.
+    fn mask_fill(&self, mask: &Mask) -> Option<Fill> {
+        let white = Brush::Solid(AlphaColor::WHITE);
+        let (geometry, brush) = match &mask.source {
+            MaskSource::Shape(path) => (geometry(path, &self.device()), white),
+            MaskSource::Gradient(gradient) => {
+                let scale = self.scene.scale();
+                let visible = kurbo::Rect::new(
+                    self.visible.left() * scale,
+                    self.visible.top() * scale,
+                    self.visible.right() * scale,
+                    self.visible.bottom() * scale,
+                );
+                (Geometry::Rect(visible), self.brush(&Paint::Gradient(gradient.clone()))?)
+            }
+        };
+        Some(Fill { geometry, rule: FillRule::NonZero, brush })
+    }
+}
+
+/// `fraction` held from 0 to 1, where not a number is 0.
+fn held(fraction: f32) -> f32 {
+    if fraction > 0.0 { fraction.min(1.0) } else { 0.0 }
+}
+
+fn clamped(channels: [f32; 4]) -> [f32; 4] {
+    channels.map(|channel| channel.clamp(0.0, 1.0))
+}
+
+/// `color` as the pipeline paints it: non-premultiplied sRGB inside 0 to 1.
+fn standard(color: Color) -> AlphaColor<Srgb> {
+    AlphaColor::new(clamped(color.to_standard()))
+}
+
+/// `path` under `transform`, as the rectangle it is where the transform
+/// keeps axes straight, and as a path otherwise.
+fn geometry(path: &Path, transform: &Transform) -> Geometry {
+    let [a, b, c, d, e, f] = transform.to_kurbo().as_coeffs();
+    if let Some(rect) = path.as_rect()
+        && b == 0.0
+        && c == 0.0
+    {
+        let (x0, x1) = (a * rect.left() + e, a * rect.right() + e);
+        let (y0, y1) = (d * rect.top() + f, d * rect.bottom() + f);
+        return Geometry::Rect(kurbo::Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)));
+    }
+    Geometry::Path(Arc::new(map_path(&path.to_kurbo(), transform)))
+}
+
+/// `path` with each point taken through `transform`, by the arithmetic of
+/// [`Transform::apply`] on every processor.
+fn map_path(path: &BezPath, transform: &Transform) -> BezPath {
+    let [a, b, c, d, e, f] = transform.to_kurbo().as_coeffs();
+    let map = |p: kurbo::Point| kurbo::Point::new(a * p.x + c * p.y + e, b * p.x + d * p.y + f);
+    let elements = path.elements().iter().map(|element| match *element {
+        PathEl::MoveTo(p) => PathEl::MoveTo(map(p)),
+        PathEl::LineTo(p) => PathEl::LineTo(map(p)),
+        PathEl::QuadTo(p1, p2) => PathEl::QuadTo(map(p1), map(p2)),
+        PathEl::CurveTo(p1, p2, p3) => PathEl::CurveTo(map(p1), map(p2), map(p3)),
+        PathEl::ClosePath => PathEl::ClosePath,
+    });
+    BezPath::from_vec(elements.collect())
+}
+
+#[cfg(test)]
+mod tests;

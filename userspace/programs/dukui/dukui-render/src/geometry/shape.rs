@@ -164,8 +164,26 @@ impl Path {
         current
     }
 
+    /// The rectangle this path outlines if it is exactly what [`Rect`]'s
+    /// outline is: four straight sides along the axes, closed. The painter
+    /// draws such a path as a rectangle, which the pipeline fills faster.
+    pub(crate) fn as_rect(&self) -> Option<Rect> {
+        let [
+            PathElement::Move(a),
+            PathElement::Line(b),
+            PathElement::Line(c),
+            PathElement::Line(d),
+            PathElement::Close,
+        ] = self.elements[..]
+        else {
+            return None;
+        };
+        let along_x_first = a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x;
+        let along_y_first = a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y;
+        (along_x_first || along_y_first).then(|| Rect::from_points(a, c))
+    }
+
     /// The path as the renderer's own, for painting.
-    #[allow(dead_code, reason = "the renderer's painter takes it when a shape is drawn")]
     pub(crate) fn to_kurbo(&self) -> kurbo::BezPath {
         let point = |p: Point| kurbo::Point::new(p.x, p.y);
         let mut out = kurbo::BezPath::new();

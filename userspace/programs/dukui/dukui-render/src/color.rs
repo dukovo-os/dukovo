@@ -224,7 +224,6 @@ impl Color {
     /// channel. A saturated color whose `Y` crosses 1 changes treatment
     /// there, so a gradient across that line has a step in it.
     #[must_use]
-    #[allow(dead_code, reason = "the painter reads it when it records a display list")]
     pub(crate) fn to_standard(self) -> [f32; 4] {
         let [r, g, b] = self.channels;
         if self.space == Space::Srgb && [r, g, b].iter().all(|c| (0.0..=1.0).contains(c)) {

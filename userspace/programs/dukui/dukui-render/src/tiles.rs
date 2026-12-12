@@ -198,8 +198,17 @@ impl Renderer {
         let bands: Vec<Mutex<&mut [u8]>> =
             target.data.chunks_mut(band_bytes).map(Mutex::new).collect();
         let (width, height) = (target.width, target.height);
+        let touched = scene.bounds();
         workers.run(tiles.len(), &|piece| {
             let (x, y) = tiles[piece];
+            let rows = TILE.min(height - y);
+            let columns = TILE.min(width - x);
+            if !tile_bounds(x, y).meets(touched) {
+                let mut band =
+                    bands[usize::from(y / TILE)].lock().unwrap_or_else(PoisonError::into_inner);
+                clear_tile(&mut band, stride, x, columns, rows);
+                return;
+            }
             let mut tools = self.take();
             self.draw_tile(scene, &apart, x, y, &mut tools);
             let rows = TILE.min(height - y);
@@ -290,9 +299,10 @@ impl Renderer {
         let mut pixmap = Pixmap::new(width, height);
         render(&mut context, &mut pixmap, &mut Resources::new());
         let mut coverage: Vec<u8> = pixmap.data().iter().map(|pixel| pixel.a).collect();
-        effects::blur_coverage(&mut coverage, width, height, shadow.sigma);
+        effects::blur_coverage(&mut coverage, width, height, shadow.sigma, (region.x0, region.y0));
         effects::paint_coverage(
             &coverage,
+            width,
             shadow.color,
             (region.x0, region.y0),
             pixmap.data_as_u8_slice_mut(),
@@ -524,6 +534,16 @@ fn copy_tile(pixmap: &Pixmap, band: &mut [u8], stride: usize, x: u16, columns: u
     for row in 0..rows {
         let start = row * stride + usize::from(x) * 4;
         band[start..start + columns].copy_from_slice(&source[row * tile_row..][..columns]);
+    }
+}
+
+/// Makes `columns` by `rows` pixels of a band transparent, from column `x`
+/// of its top row: a tile the scene does not touch.
+fn clear_tile(band: &mut [u8], stride: usize, x: u16, columns: u16, rows: u16) {
+    let columns = usize::from(columns) * 4;
+    for row in 0..usize::from(rows) {
+        let start = row * stride + usize::from(x) * 4;
+        band[start..start + columns].fill(0);
     }
 }
 

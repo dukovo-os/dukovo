@@ -16,6 +16,7 @@ pub mod color;
 mod effects;
 pub mod geometry;
 pub mod gradient;
+pub mod painter;
 pub mod scene;
 pub mod stroke;
 pub mod tiles;
