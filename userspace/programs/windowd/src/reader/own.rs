@@ -3,7 +3,7 @@
 
 //! windowd's own things, as the screen reader is told of them: the
 //! window menu, the list of windows, the windows offered for a zone,
-//! and the notices (ADR 0883).
+//! the sign-out sheet, and the notices (ADR 0883).
 //!
 //! They are a tree of nodes as a program's window is
 //! (dukovo-accessibility(7)), which the reader hears as the tree of
@@ -35,6 +35,9 @@ const ROWS: u32 = 1000;
 const NOTICES: u32 = 3;
 const PROMPT: u32 = 4;
 const NOTIFICATIONS: u32 = 100;
+
+/// What the sign-out sheet is called.
+const SIGN_OUT: &str = "Sign out";
 
 /// What a line of the list says for a window without a title, as the
 /// list shows it.
@@ -111,6 +114,7 @@ impl Own {
             Showing::Offer(panel, listed, zone) => {
                 (panel, Role::List, format!("Windows for the {}", zone_name(zone)), listed)
             }
+            Showing::SignOut(panel) => (panel, Role::Dialog, SIGN_OUT.to_owned(), &[]),
         };
         let mut children = Vec::new();
         self.focus = PANEL;
@@ -132,7 +136,12 @@ impl Own {
             if listed.get(place).is_some_and(elevated) {
                 states.push(State::Elevated);
             }
-            let role = if role == Role::Menu { Role::MenuItem } else { Role::Item };
+            let role = match role {
+                Role::Menu => Role::MenuItem,
+                Role::Dialog if *off => Role::Label,
+                Role::Dialog => Role::Button,
+                _ => Role::Item,
+            };
             let name = if words.is_empty() { UNTITLED } else { words };
             self.nodes.push(Node {
                 hint: (*key).to_owned(),

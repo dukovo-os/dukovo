@@ -401,6 +401,8 @@ pub struct Scene<'a> {
     pub windows: &'a Windows,
     /// The box over them.
     pub over: Option<Over<'a>>,
+    /// The help line of a desktop with no window.
+    pub help: Option<Over<'a>>,
     /// The preview under one of them.
     pub preview: Option<Preview<'a>>,
     /// The banners, which are over everything but the reading mark.
@@ -475,7 +477,7 @@ impl Scene<'_> {
         if let Some(mark) = self.mark {
             mark.pieces(theme, onto, &mut pieces);
         }
-        for over in self.banners.overs().chain(self.over) {
+        for over in self.banners.overs().chain(self.over).chain(self.help) {
             pieces.push(onto.own(renderer, over)?);
         }
         for framed in self.windows.stacked() {
@@ -517,7 +519,11 @@ impl Scene<'_> {
     /// screen is that surface's pixels and nothing else, if they are as
     /// many as the screen's.
     pub fn alone(&self, screen: Rectangle<i32, Logical>) -> Option<WlSurface> {
-        if self.over.is_some() || self.preview.is_some() || !self.banners.is_empty() {
+        if self.over.is_some()
+            || self.help.is_some()
+            || self.preview.is_some()
+            || !self.banners.is_empty()
+        {
             return None;
         }
         for framed in self.windows.stacked() {

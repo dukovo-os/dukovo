@@ -82,7 +82,9 @@ windowd offers these Wayland globals:
    POINTER*).
 |  *dukovo_session_manager_v1*
 :  A name for a window, by which it is shown again where it was
-   (*WINDOWS' PLACES*).
+   (*WINDOWS' PLACES*). At version 2 also a session object for a
+   program to hear of locking and sign-out and to confirm the person
+   (*THE SESSION OBJECT*).
 |  *zxdg_decoration_manager_v1*
 :  Who draws a window's frame: windowd always answers that it does.
 |  *dukovo_title_bar_manager_v1*
@@ -432,6 +434,23 @@ Super+L asks for the screen to lock. Only a screen session's window
 server (*A SCREEN SESSION*) sends the request, and *sessiond* locks it; in
 a desktop that *desktop*(1) started the key does nothing.
 
+Ctrl+Alt+T starts a terminal in the desktop, in any desktop: a screen
+session's or one *desktop*(1) started. windowd starts *terminal*(1) by its
+command name, found on the *PATH*, with *WAYLAND_DISPLAY* and
+*XDG_RUNTIME_DIR* naming this desktop's socket, in a process group of its
+own and with the null device as its standard input, output and error. It
+starts none while a screen session is locked. The key reaches no program.
+windowd logs *desktop: Ctrl+Alt+T starts a terminal*, or why it could not.
+
+# THE HELP LINE
+
+While no window is open on a desktop that is not locked, windowd draws one
+line in the middle of the first screen. In a screen session it says
+*Press Ctrl+Alt+T to open a terminal. Press Ctrl+Alt+Delete to lock, sign
+out or shut down.* In a desktop that *desktop*(1) started it says *Press
+Ctrl+Alt+T to open a terminal.* It goes as soon as a window shows, and
+comes back when the last window is closed.
+
 With mouse keys the number pad's keys are the pointer's and reach no
 program (ADR 0893, *desktop*(1), *MOUSE KEYS*). The pointer goes as
 for a mouse that moved so far, after the speed's curve: a program that
@@ -714,6 +733,16 @@ screens, and it says *up* on the link, not on a pipe. It speaks to
   (*-* for one that is not set) and the text size, so that the lock
   screen looks as the desktop does. It says it again whenever the
   settings are read and the look changed.
+- It tells *sessiond* when a program asks to confirm the person (*verify*),
+  with a number of its own, and passes the answer (*verified*) on. When
+  *sessiond* has a prompt to show it asks for a picture
+  (*picture WIDTH HEIGHT*, with a memory file of its own): windowd draws
+  its first screen's last frame, scaled down to that size, into the file,
+  and says *picture*, before it gives the front back. It says nothing when
+  it has no frame of its own to draw from, as while a full-screen window
+  shows from its program's buffer. It shows a notice while *sessiond*
+  says *prompt waiting*, and takes it away on *prompt none*. It passes
+  *updated* on to the programs.
 - It asks for the screen to lock with Super+L, and for a text console
   with Ctrl+Alt+F1 to F6. *sessiond* shows the console and gives the screens
   back. Ctrl+Alt+Backspace does not end a screen session, whose person
@@ -746,9 +775,77 @@ the notifications show in the order they came.
 
 # SIGN-OUT
 
-When *sessiond* says that the session is to sign out, the window server
-answers at once that it may. A later release asks the programs whether
-they hold it back, and shows the person the windows that do.
+When *sessiond* says that the session is to sign out, windowd tells the
+programs and waits for them to close their windows, as far as the
+person may still say no.
+
+Each program that has a *dukovo_session_v1* object (*THE SESSION OBJECT*)
+is sent *signing_out* with a serial of this sign-out. Each toplevel of
+a program that has none is sent xdg-shell's *close*. A program closes
+its windows and says *unsaved* for each that holds the sign-out, then
+*done*. windowd waits until every session object has said *done* and no
+toplevel is open but those that hold the sign-out, and for at most 5
+seconds. Then, if no toplevel is open, it says *sign-out ready* to
+*sessiond*, which ends the session.
+
+Otherwise windowd shows the *sign-out sheet* over the desktop, its own
+panel as the list of windows is, and it has the keys and the pointer
+while it shows. It says *These windows have unsaved work*, then a row for
+each window that holds the sign-out and each toplevel still open, with
+the name of its program, the window's title and *Show*, then *Sign out
+anyway* and *Cancel*. Cancel has the keys first, and Esc is Cancel. A
+press beside the sheet does nothing. The screen reader reads it as it
+reads the window menu.
+
+- *Show* ends the sign-out, tells each session object *sign_out_canceled*
+  and *sessiond* *sign-out canceled*, and brings that window to the front
+  with the keyboard so that the person can save its work.
+- *Cancel* does the same without a window.
+- *Sign out anyway* says *sign-out ready*.
+
+The sheet goes with any of them, and when *sessiond* says the session is
+locked: it would show a locked person's windows to whoever stands there.
+A *sign-out* that arrives while another runs begins again with a new
+serial, and what a program says of an old serial is ignored.
+
+A sign-out that nothing may hold (*sign-out forced*, from *session end*
+or a shutdown) is told to the programs with *forced* set, and windowd
+says nothing more: the session ends a few seconds later whatever is open,
+and no sheet shows.
+
+# THE SESSION OBJECT
+
+A program that binds *dukovo_session_manager_v1* at version 2 makes a
+session object, *dukovo_session_v1*, with *get_session*, as many as it
+likes (*PROTOCOLS*, *dukovo-session-v1.xml*). Through it a program hears
+and asks:
+
+- *state* says whether the session is locked and whether this desktop is
+  in front on the screens, when the object is made and on each change.
+  Its *front* is 0 while *sessiond*'s own screens, another person's
+  session or a text console show. A desktop that *desktop*(1) started is
+  never locked, and its front is the console's.
+- *signing_out*, *unsaved*, *done* and *sign_out_canceled* are the
+  sign-out above.
+- *updated* says that a newer version of the program's app is installed.
+  It is sent to the programs of that app.
+- *verify_person* asks to confirm that the person is at the screens, by
+  their password, which the program never sees (section 4.9 of the
+  design). windowd answers *verified* with *unavailable* at once, and a
+  reason in a sentence, unless the surface is a toplevel of the program,
+  that toplevel has the keyboard, and a real key or pointer button press
+  was given to the program within the last 2 seconds. What counts is
+  windowd's own record, made where it gives a press from a keyboard or a
+  pointer to a program; nothing a program sends, and no input a program
+  makes, counts. A program whose last request the person canceled is
+  answered *canceled* at once for 10 seconds. A reason of more than 200
+  bytes is cut, and its control characters are shown as spaces; one that
+  is not UTF-8 text is the *bad_reason* error. A yes may be kept for at
+  most 300 seconds. windowd passes *sessiond* the program's name from its
+  own record, the file name of its process, never text the program chose,
+  and the bundle's ID if it is an app's. A session with no *sessiond* (a
+  desktop that *desktop*(1) started, or one whose link is gone) answers
+  *unavailable*.
 
 # THE SIGN-IN'S ACCESSIBILITY MENU
 

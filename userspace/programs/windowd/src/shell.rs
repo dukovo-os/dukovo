@@ -103,6 +103,7 @@ use crate::frame_clock;
 use crate::manager::Asked;
 use crate::places::{self, Key, Places};
 use crate::reader::{self, Reader};
+use crate::session_protocol::Sessions;
 use crate::settings::TitleBars;
 use crate::shm::Files;
 use crate::stamps::Stamps;
@@ -215,6 +216,8 @@ pub struct Shell {
     /// What the tests that drive the desktop asked for, and were told.
     #[cfg(feature = "test-input")]
     pub test_input: TestInput,
+    /// The programs' session objects, and what is asked through them.
+    pub sessions: Sessions,
     /// What changed.
     pub changed: Changed,
     /// The lock lights the keyboards are to show, when they changed.
@@ -267,6 +270,7 @@ impl Shell {
             held: None,
             places: Places::default(),
             clipboard: Clipboard::offer(display),
+            sessions: Sessions::new(display),
             display: display.clone(),
             popups: PopupManager::default(),
             grabbed: None,
@@ -282,6 +286,19 @@ impl Shell {
             changed: Changed::default(),
             lights: None,
         }
+    }
+
+    /// Every xdg toplevel that is alive, drawn or not yet.
+    pub fn toplevels(&self) -> Vec<ToplevelSurface> {
+        self.xdg.toplevel_surfaces().iter().filter(|toplevel| toplevel.alive()).cloned().collect()
+    }
+
+    /// The title of the window whose own surface is `surface`: none
+    /// while it is not drawn.
+    pub fn title_of(&self, surface: &WlSurface) -> String {
+        let framed =
+            self.windows.of_surface(surface).and_then(|window| self.windows.framed(window));
+        framed.map_or_default(|framed| framed.title().to_owned())
     }
 
     /// Whether a window there is, drawn or not yet, has `key`.

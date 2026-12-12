@@ -66,12 +66,15 @@ mod scene;
 mod screen_link;
 mod screens;
 mod session;
+mod session_protocol;
 mod settings;
 mod shell;
 mod shm;
+mod sign_out;
 mod socket;
 mod stamps;
 mod tearing;
+mod terminal;
 #[cfg(feature = "test-input")]
 mod test_input;
 mod tips;

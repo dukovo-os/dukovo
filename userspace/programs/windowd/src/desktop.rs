@@ -41,8 +41,8 @@ use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::desktop::Window;
 use smithay::input::keyboard::{FilterResult, XkbConfig};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
-use smithay::reexports::wayland_server::Display;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::{Display, Resource};
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use sysapi::time::monotonic_ns;
 use window_frame::Zoom;
@@ -67,12 +67,15 @@ use crate::places::Places;
 use crate::pointer::{Pointers, Shape, Shown};
 use crate::reader::{self, own::Own};
 use crate::scene::{Mark, MarkParts, Scene};
+use crate::screen_link::Says;
 use crate::screens::{Failed, Magnifier, Pointing, Screens, Told};
+use crate::session_protocol::{self, Step};
 use crate::settings::screens::ScreensSet;
 use crate::settings::{Choice, Colors, Keys, Magnifying, Settings};
 use crate::shell::Shell;
 #[cfg(feature = "test-input")]
 use crate::test_input;
+use crate::tips::{self, Help};
 use crate::windows::Under;
 use window_frame::filter::{self, Filter};
 
@@ -132,6 +135,11 @@ fn ms(time_ns: u64) -> u32 {
     (time_ns / 1_000_000) as u32
 }
 
+/// A row of the sign-out sheet, as the tests look at it: what it says,
+/// the word at its right, and where it lies on the desktop.
+#[cfg(test)]
+pub type SheetRow = (String, String, Option<Rectangle<i32, Logical>>);
+
 /// The desktop.
 pub struct Desktop<L: Link>
 where
@@ -173,6 +181,10 @@ where
     held: Vec<u16>,
     /// The banners over the windows.
     banners: Banners,
+    /// The help line while no window shows, and whether the session
+    /// is locked, in which it does not.
+    help: Option<Help>,
+    locked: bool,
     /// The buttons whose press was on a banner: their release reaches
     /// nothing either.
     on_banner: Vec<u16>,
@@ -309,6 +321,8 @@ where
             kept: Vec::new(),
             held: Vec::new(),
             banners: Banners::default(),
+            help: None,
+            locked: false,
             on_banner: Vec::new(),
             asked: None,
             locks: false,
@@ -418,6 +432,7 @@ where
         }
         self.banners.dress_in(&dress);
         self.shell.appearance.dressed(&dress);
+        self.help = None;
         self.shell.windows.dress_in(dress);
         // The programs that draw in a title bar hear its new tone.
         self.shell.settle_bars();
@@ -438,12 +453,83 @@ where
     /// clock of DukUI's windows is to use, [`Shell::suspend`]) and no
     /// banner shows, those that came wait until the unlock.
     pub fn lock(&mut self, locked: bool, now_ns: u64) {
+        self.shell.sessions.set_locked(locked);
+        self.locked = locked;
+        if locked {
+            self.manager.put_away_sheet(&mut self.shell);
+        }
         self.shell.suspend(locked);
         let dress = self.shell.windows.dress().clone();
         if self.banners.lock(&dress, locked, now_ns) {
             self.shell.changed.windows = true;
         }
         self.settle();
+    }
+
+    /// sessiond asked at `now_ns` for the session to sign out, `forced`
+    /// if nothing may hold it: the programs are told, and the person
+    /// is not asked while the programs close their windows
+    /// ([`session_protocol`]).
+    pub fn sign_out(&mut self, now_ns: u64, forced: bool) {
+        self.manager.put_away_sheet(&mut self.shell);
+        session_protocol::sign_out(&mut self.shell, now_ns, forced);
+        self.settle();
+    }
+
+    /// Looks at `now_ns` whether the programs have had their say in the
+    /// sign-out that waits for them: windowd then tells sessiond that
+    /// it may go on, or shows the sign-out sheet.
+    pub fn sign_out_step(&mut self, now_ns: u64) {
+        if self.shell.sessions.due().is_none() {
+            return;
+        }
+        let open = session_protocol::open_of(&self.shell);
+        if let Some(Step::Sheet(listed)) = self.shell.sessions.progress(now_ns, &open) {
+            let at = self.shell.pointer_at();
+            self.manager.sign_out(&mut self.shell, &listed, at);
+            self.settle();
+        }
+    }
+
+    /// When a sign-out that waits for the programs stops waiting, on
+    /// the monotonic clock.
+    pub fn sign_out_due(&self) -> Option<u64> {
+        self.shell.sessions.due()
+    }
+
+    /// What sessiond is to be told of the programs' session objects
+    /// and the sign-out, since this was last asked.
+    pub fn take_says(&mut self) -> Vec<Says> {
+        self.shell.sessions.take_says()
+    }
+
+    /// Whether a sessiond is there to confirm the person on.
+    pub fn sessiond_is_there(&mut self, linked: bool) {
+        self.shell.sessions.set_linked(linked);
+    }
+
+    /// sessiond answered the request to confirm the person that
+    /// windowd numbered `number`.
+    pub fn verified(
+        &mut self,
+        now_ns: u64,
+        number: u32,
+        verdict: display::screen_link::Verdict,
+        words: &str,
+    ) {
+        self.shell.sessions.verified(now_ns, number, verdict, words);
+    }
+
+    /// sessiond says a newer `version` of the app `app` is installed.
+    pub fn updated(&mut self, app: &str, version: &str) {
+        self.shell.sessions.updated(app, version);
+    }
+
+    /// The first screen's last frame, scaled down to `width` by
+    /// `height` pixels, for the picture under sessiond's prompt, as
+    /// [`Screens::picture`] has it.
+    pub fn picture(&mut self, width: u32, height: u32) -> Option<Vec<u8>> {
+        self.screens.picture(&mut self.renderer, (width, height))
     }
 
     /// Whether each toplevel is told that it is suspended
@@ -864,6 +950,7 @@ where
         // found gone just below.
         let _ = self.display.flush_clients();
         self.clients.let_go(&mut self.display, &mut self.shell);
+        self.shell.sessions.set_front(self.screens.front());
         self.shell.refresh();
         let unsent = self.shell.appearance.flush();
         self.said.extend(unsent);
@@ -889,6 +976,7 @@ where
         if !listens {
             self.reader_key = ReaderKey::default();
         }
+        self.settle_help();
         let changed = core::mem::take(&mut self.shell.changed);
         if changed.windows {
             self.find_under();
@@ -919,6 +1007,66 @@ where
         self.constrain();
         // What the steps above sent, as the first flush.
         let _ = self.display.flush_clients();
+    }
+
+    /// Shows the help line while no window is open on an unlocked
+    /// desktop, in the middle of the first screen, and takes it away
+    /// when a window shows or the desktop locks.
+    fn settle_help(&mut self) {
+        let empty = self.shell.windows.by_use().is_empty();
+        let screen = self.screens.first().filter(|_| empty && !self.locked);
+        let Some(screen) = screen else {
+            if self.help.take().is_some() {
+                self.shell.changed.windows = true;
+            }
+            return;
+        };
+        let on = self.shell.windows.on_at(screen.loc.to_f64());
+        let words = if self.locks { tips::HELP_SESSION } else { tips::HELP_CONSOLE };
+        if self.help.as_ref().is_some_and(|help| help.is_for(words, on)) {
+            return;
+        }
+        self.help = Some(Help::new(self.shell.windows.dress(), words, on));
+        self.shell.changed.windows = true;
+    }
+
+    /// What the help line that shows says, if one does.
+    #[cfg(test)]
+    pub fn help_words(&self) -> Option<&'static str> {
+        self.help.as_ref().map(Help::words)
+    }
+
+    /// The rows of the sign-out sheet, if it shows: what each says, the
+    /// word at its right, and where it lies on the desktop if it shows.
+    #[cfg(test)]
+    pub fn sheet_rows(&self) -> Option<Vec<SheetRow>> {
+        let Some(crate::manager::Showing::SignOut(panel)) = self.manager.showing() else {
+            return None;
+        };
+        let rows = panel.rows().filter_map(|(row, area)| match row {
+            crate::panel::Row::Line { words, key, .. } => {
+                Some((words.clone(), (*key).to_owned(), area))
+            }
+            crate::panel::Row::Gap => None,
+        });
+        Some(rows.collect())
+    }
+
+    /// The title of the window the person works in.
+    #[cfg(test)]
+    pub fn active_title(&self) -> Option<String> {
+        let window = self.shell.active()?;
+        self.shell.windows.framed(window).map(|framed| framed.title().to_owned())
+    }
+
+    /// Whether a real key or button press reached the first program's
+    /// first toplevel within the time a request to confirm the person
+    /// allows.
+    #[cfg(test)]
+    pub fn had_real_input(&self) -> bool {
+        let toplevels = self.shell.toplevels();
+        let client = toplevels.first().and_then(|toplevel| toplevel.wl_surface().client());
+        client.is_some_and(|client| self.shell.sessions.typed_lately(&client.id(), monotonic_ns()))
     }
 
     /// Settles which surface holds the pointer now, locked or confined
@@ -1280,6 +1428,9 @@ where
                     });
                 }
                 self.shell.stamps.keys(keyboard.current_focus().as_ref(), time_ns);
+                if pressed {
+                    self.pressed_for(keyboard.current_focus().as_ref());
+                }
                 let (shell, time) = (&mut self.shell, ms(time_ns));
                 keyboard.input_forward(shell, xkb, state, serial, time, modifiers_changed);
                 None
@@ -1302,6 +1453,16 @@ where
             self.manager.alt_let_go(&mut self.shell);
         }
         self.settle();
+    }
+
+    /// A key or a button of a real device went down, and is given to
+    /// the program of `surface`: the program may ask to confirm the
+    /// person for a moment. This is the one place that says so, and
+    /// nothing a program sent comes here ([`session_protocol`]).
+    fn pressed_for(&mut self, surface: Option<&WlSurface>) {
+        if let Some(client) = surface.and_then(Resource::client) {
+            self.shell.sessions.input(&client.id(), monotonic_ns());
+        }
     }
 
     /// A key of the window manager's asked `ask`, with the pointer at
@@ -1364,6 +1525,9 @@ where
         let serial = SERIAL_COUNTER.next_serial();
         let event = ButtonEvent { serial, time: ms(time_ns), button: u32::from(code), state };
         self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
+        if pressed {
+            self.pressed_for(pointer.current_focus().as_ref());
+        }
         pointer.button(&mut self.shell, &event);
         pointer.frame(&mut self.shell);
         self.shell.changed.windows = true;
@@ -1631,6 +1795,7 @@ where
         let scene = Scene {
             windows: &self.shell.windows,
             over: self.manager.over(),
+            help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
             mark: marked.map(|area| Mark { area, parts: &self.mark }),

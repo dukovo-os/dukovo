@@ -623,6 +623,7 @@ where
         let scene = Scene {
             windows: &shell.windows,
             over: None,
+            help: None,
             preview: None,
             banners: &banners,
             mark: None,
@@ -956,6 +957,27 @@ where
         let nearest =
             self.shown.iter().map(nearest).min_by(|one, other| far(one).total_cmp(&far(other)));
         nearest.unwrap_or_default()
+    }
+
+    /// The first screen's last frame windowd composed, scaled down to
+    /// `size` (width, height) as XRGB8888 rows with nothing between
+    /// them, for the picture under a prompt. None while the screen has
+    /// composed none, or shows a program's own buffer straight, which
+    /// windowd has no copy of.
+    pub fn picture(&mut self, renderer: &mut PixmanRenderer, size: (u32, u32)) -> Option<Vec<u8>> {
+        let screen = self.shown.first_mut()?;
+        if screen.direct.shows() || screen.pictures.drawn == 0 {
+            return None;
+        }
+        let from = (screen.on.mode.width, screen.on.mode.height);
+        let pictures = &mut screen.pictures;
+        let last = (pictures.next + pictures.made.len() - 1) % pictures.made.len();
+        let mut scaled = None;
+        let scale = &mut |bytes: &[Cell<u8>], row_bytes: usize| {
+            scaled = Some(scale_down(bytes, row_bytes, from, size));
+        };
+        L::change(&mut pictures.made[last].1, renderer, scale).ok()?;
+        scaled
     }
 
     /// The first screen's area of the desktop, which a device that
@@ -1449,4 +1471,98 @@ fn few(rects: Vec<Rectangle<i32, Physical>>) -> Vec<Rectangle<i32, Physical>> {
     }
     let around = rects.iter().copied().reduce(Rectangle::merge);
     around.into_iter().collect()
+}
+
+/// The `bytes` of a frame `from` (width, height) pixels large, with
+/// `row_bytes` from one row to the next, as XRGB8888 scaled down to
+/// `to`: each pixel of the result is the average of the block of the
+/// frame that it stands for, byte by byte, so that the byte order is
+/// the frame's. A side of `to` that is more than the frame's repeats the
+/// frame's pixels, so that the result always has `to`'s size.
+fn scale_down(bytes: &[Cell<u8>], row_bytes: usize, from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    let to = (to.0.max(1) as usize, to.1.max(1) as usize);
+    let from = (from.0 as usize, from.1 as usize);
+    let mut scaled = Vec::with_capacity(to.0 * to.1 * 4);
+    for row in 0..to.1 {
+        // The frame's rows and columns from `row` and `column` on, at
+        // least one of each.
+        let (top, bottom) =
+            (row * from.1 / to.1, ((row + 1) * from.1 / to.1).max(row * from.1 / to.1 + 1));
+        for column in 0..to.0 {
+            let left = column * from.0 / to.0;
+            let right = ((column + 1) * from.0 / to.0).max(left + 1);
+            let mut sums = [0usize; 4];
+            for y in top..bottom.min(from.1) {
+                for x in left..right.min(from.0) {
+                    let at = y * row_bytes + x * 4;
+                    for (sum, byte) in sums.iter_mut().zip(&bytes[at..at + 4]) {
+                        *sum += usize::from(byte.get());
+                    }
+                }
+            }
+            let count = (bottom.min(from.1) - top) * (right.min(from.0) - left);
+            scaled.extend(sums.map(|sum| (sum / count) as u8));
+        }
+    }
+    scaled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame of `width` by `height` pixels whose pixel (x, y) has the
+    /// bytes `pixel(x, y)`, with `extra` bytes after each row.
+    fn frame(
+        (width, height): (usize, usize),
+        extra: usize,
+        pixel: impl Fn(usize, usize) -> [u8; 4],
+    ) -> (Vec<Cell<u8>>, usize) {
+        let row_bytes = width * 4 + extra;
+        let bytes = vec![Cell::new(0xee); row_bytes * height];
+        for y in 0..height {
+            for x in 0..width {
+                for (at, byte) in pixel(x, y).into_iter().enumerate() {
+                    bytes[y * row_bytes + x * 4 + at].set(byte);
+                }
+            }
+        }
+        (bytes, row_bytes)
+    }
+
+    #[test]
+    fn a_frame_is_scaled_down_by_the_average_of_the_block_each_pixel_stands_for() {
+        // 8 by 4, with the corner of each 2 by 2 block one blue, green
+        // and red apart, and bytes after each row that are left out.
+        let (bytes, row_bytes) = frame((8, 4), 8, |x, y| {
+            let (block_x, block_y) = (x / 2, y / 2);
+            let base = (block_y * 4 + block_x) as u8 * 10;
+            let own = if (x % 2, y % 2) == (1, 1) { 4 } else { 0 };
+            [base + own, base + 1 + own, base + 2 + own, 0]
+        });
+        let scaled = scale_down(&bytes, row_bytes, (8, 4), (4, 2));
+        assert_eq!(scaled.len(), 4 * 2 * 4);
+        // Each block's average has one more than its base: the one
+        // pixel of the four that is 4 more adds 1.
+        for block in 0..8u8 {
+            let base = block * 10 + 1;
+            let at = usize::from(block) * 4;
+            assert_eq!(scaled[at..at + 4], [base, base + 1, base + 2, 0], "block {block}");
+        }
+    }
+
+    #[test]
+    fn a_smaller_frame_repeats_its_pixels_and_uneven_blocks_are_whole() {
+        let (bytes, row_bytes) = frame((3, 3), 0, |x, y| [(x + 3 * y) as u8; 4]);
+        let larger = scale_down(&bytes, row_bytes, (3, 3), (6, 6));
+        assert_eq!(
+            (larger.len(), larger[..4].to_vec(), larger[20..24].to_vec()),
+            (144, vec![0; 4], vec![2; 4])
+        );
+        assert_eq!(larger[140..], [8; 4]);
+        // 3 by 3 down to 2 by 1: the first column is one pixel wide,
+        // the second two, and the one row has all three.
+        let scaled = scale_down(&bytes, row_bytes, (3, 3), (2, 1));
+        assert_eq!(scaled, [3; 4].into_iter().chain([4; 4]).collect::<Vec<u8>>());
+    }
 }

@@ -28,6 +28,7 @@ mod reader;
 mod rig;
 mod screens;
 mod seeing;
+mod session;
 mod shared;
 mod snap;
 mod suspended;
@@ -489,7 +490,9 @@ fn look(active: bool) -> Look<'static> {
 fn a_program_s_window_shows_in_the_middle_of_the_screen_pixel_for_pixel() {
     let mut world = World::one_screen();
     assert_eq!(world.colour(0, 0), BACKGROUND);
-    assert_eq!(world.colour(512, 384), BACKGROUND);
+    // The middle of an empty desktop has its help line, which a window
+    // takes away.
+    assert_eq!(world.colour(512, 200), BACKGROUND);
     let program = world.program();
     world.show(&program, (320, 200), 7);
     let (left, top) = middle((320, 200));

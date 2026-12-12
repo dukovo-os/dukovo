@@ -11,7 +11,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     at your option.
   </copyright>
 
-  <description summary="windows that are known again, where they were">
+  <description summary="windows that are known again, and the person's session">
     Dukovo's window server keeps where a window was: on which screen,
     where on it and how large, and whether it was maximized or snapped
     to a zone. A window that shows again shows there. To know a window
@@ -21,11 +21,22 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     With this protocol a program gives a window such a name. A program
     that names none of its windows has them placed as new windows are.
+
+    The protocol also tells a program about the person's session, which
+    is the window server's to know: whether the session is locked and
+    whether it shows on the screens, that it is signing out so that
+    the program can save its work, that a newer version of the program
+    is installed, and, at the program's request, whether the person
+    is at the screens (dukovo_session_v1). A program that asks for
+    none of it hears none of it.
+
+    Version 1 names windows. Version 2 adds dukovo_session_v1.
   </description>
 
-  <interface name="dukovo_session_manager_v1" version="1">
-    <description summary="names windows for the window server to know again">
-      The global a program binds to name its windows.
+  <interface name="dukovo_session_manager_v1" version="2">
+    <description summary="names windows, and gives a program its session">
+      The global a program binds to name its windows and to get the
+      session object it hears of the person's session by.
     </description>
 
     <enum name="error">
@@ -69,5 +80,164 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="toplevel" type="object" interface="xdg_toplevel"/>
       <arg name="name" type="string"/>
     </request>
+
+    <request name="get_session" since="2">
+      <description summary="get the session object">
+        Makes a session object, which is sent the session's state at
+        once. A program gets one for each call, and may make as many as
+        it has use for: each hears every event of the session, and each
+        answers for itself.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_session_v1"/>
+    </request>
+  </interface>
+
+  <interface name="dukovo_session_v1" version="2">
+    <description summary="the person's session, as a program hears of it">
+      What a program may know of the person's session and ask of it.
+
+      A program that has a session object hears the session's events
+      from the moment it is made. The window server sends a program
+      with no session object the xdg-shell close event for each of its
+      toplevels when the session signs out; a program that has one is
+      sent signing_out instead, and closes its windows itself.
+    </description>
+
+    <enum name="error">
+      <entry name="bad_reason" value="0"
+             summary="the reason is not UTF-8 text"/>
+    </enum>
+
+    <enum name="result">
+      <entry name="yes" value="0" summary="the person confirmed they are there"/>
+      <entry name="canceled" value="1" summary="the person canceled"/>
+      <entry name="unavailable" value="2" summary="no confirmation could be asked for"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the session object">
+        The program hears no more through this object. What it asked
+        for and was not answered is dropped.
+      </description>
+    </request>
+
+    <event name="state">
+      <description summary="the session's state">
+        Sent when the object is made and each time something changes.
+        locked is 1 while the session is locked: its windows are
+        suspended and the person cannot see them. front is 1 while this
+        desktop is in front on the screens, and 0 while the sign-in or
+        lock screen, another person's session or a text console shows.
+        A desktop that is a text console's has no lock, so locked is
+        always 0 there.
+      </description>
+      <arg name="locked" type="uint"/>
+      <arg name="front" type="uint"/>
+    </event>
+
+    <event name="signing_out">
+      <description summary="the session is signing out">
+        The session ends. A program saves what it can and closes its
+        windows, then says done. With forced 0 the person may still
+        cancel, and a window that holds unsaved work says so with
+        unsaved before done. With forced 1 nothing can hold the
+        sign-out: the session ends a few seconds after this event
+        whatever is open, so a program saves at once, with its drafts,
+        and does not ask the person anything. serial names this
+        sign-out; a second one that comes while the first runs has a
+        new serial.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="forced" type="uint"/>
+    </event>
+
+    <request name="unsaved">
+      <description summary="a window holds the sign-out back">
+        Says that the window of surface has unsaved work that the
+        person should decide about. The window server then shows the
+        person the windows that hold the sign-out, and lets them go
+        back to one or sign out all the same. It is ignored for a
+        forced sign-out, for a serial that is not the present one and
+        for a surface that is not a toplevel of this program.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <request name="done">
+      <description summary="the program has said all it will">
+        Says that the program has closed what it will for the sign-out
+        of serial and has said unsaved for each window that holds it.
+        The window server waits for the done of every session object
+        for at most 5 seconds. It is ignored for a serial that is not
+        the present one.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="sign_out_canceled">
+      <description summary="the sign-out was canceled">
+        The person canceled the sign-out of serial. A program that
+        closed windows for it does not open them again; one that kept
+        itself running goes on as before.
+      </description>
+      <arg name="serial" type="uint"/>
+    </event>
+
+    <event name="updated">
+      <description summary="a newer version of the program is installed">
+        Sent to the session objects of the programs that are an app
+        whose newer version is installed, as the app's runner said when
+        it started the program. The window server knows which app a
+        program is by the runner and never by what the program says.
+        version is the new version.
+      </description>
+      <arg name="version" type="string"/>
+    </event>
+
+    <request name="verify_person">
+      <description summary="ask the person to confirm they are at the screens">
+        Asks the session to confirm that the person is at the screens,
+        by their password, before the program does something that
+        deserves it. The program never sees the password.
+
+        The window server answers with verified, at once and with
+        unavailable if any of these is not so: surface is a toplevel
+        of this program, that toplevel has the keyboard focus, and a
+        key or a pointer button that a person pressed reached the
+        program within the last 2 seconds. A program cannot make that
+        so: no request of a program and no input made by a program
+        counts.
+
+        A program whose last request the person canceled is answered
+        canceled at once for 10 seconds, so that no program can keep
+        pulling the person to the prompt.
+
+        id is the program's own number for the request and comes back
+        in verified. reason says why, in plain text: it is shown in
+        quotes and never as markup. A reason that is not UTF-8 text is
+        the bad_reason error; one longer than 200 bytes is cut to 200,
+        and each control character in it is shown as a space.
+        within_ms is how long a yes may be kept for this program, which
+        is at most 300000: a person who said yes to the same app
+        within that time is not asked again. A program that is not an
+        app has no yes kept.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="reason" type="string"/>
+      <arg name="within_ms" type="uint"/>
+    </request>
+
+    <event name="verified">
+      <description summary="the answer to verify_person">
+        The answer to the request id. For unavailable, reason says why
+        in a sentence for the person to read; for the others it is
+        empty.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="result" type="uint" enum="result"/>
+      <arg name="reason" type="string"/>
+    </event>
   </interface>
 </protocol>
