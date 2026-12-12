@@ -188,7 +188,7 @@ pub fn live_medium() -> Result<Medium, String> {
 /// DUKOVO_LIVE as `ob image --iso` makes it: the install DVD in an
 /// optical drive (ADR 0433), or the ISO written whole to a disk, as to
 /// a USB stick, which the firmware starts as it starts the DVD (ADR
-/// 1117). A partition never holds it.
+/// 1140). A partition never holds it.
 fn is_live_iso(name: &str) -> bool {
     if attribute(name, "partition").is_some() {
         return false;

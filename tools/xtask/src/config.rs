@@ -207,7 +207,7 @@ pub enum Media {
     /// A SATA hard disk.
     Disk,
     /// The ISO written whole to a USB stick, as people write a Linux
-    /// ISO, which the firmware starts as it starts the DVD (ADR 1117).
+    /// ISO, which the firmware starts as it starts the DVD (ADR 1140).
     #[serde(rename = "usb-iso")]
     UsbIso,
 }

@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
-# 1118. `ob ports` builds the wheels before the Python applications' ports
+# 1141. `ob ports` builds the wheels before the Python applications' ports
 
 - Status: Accepted
 - Date: 2026-12-12

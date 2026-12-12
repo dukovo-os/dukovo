@@ -169,7 +169,7 @@ _target/userspace/_).
 	application, built on the wheels of *wheels*, which are built on
 	the other ports (see *PYTHON PACKAGES*, ADR 0936): *ports* builds
 	the other ports, then the wheels, each only when what it is built
-	from changed, then these (ADR 1118). *ports* and *catalog sign* are
+	from changed, then these (ADR 1141). *ports* and *catalog sign* are
 	the only commands that build these ports: *build*, *test*, *image*,
 	*lab* and the others that build the ports on their way leave them
 	out, and a boot test that installs one takes the bundle *ports*
@@ -3693,7 +3693,7 @@ A port whose recipe has *[python]* (see *PORTS*) is the bundle of a Python
 application, and *ob* installs the packages it runs on into the bundle's
 _lib/python<line>/site-packages_ before the port's _build.sh_ runs (ADR
 0934). The wheels it uses are those of *ob wheels*, which *ports* builds
-after the other ports and before this one (ADRs 0936 and 1118). *ob*
+after the other ports and before this one (ADRs 0936 and 1141). *ob*
 
 - reads the lock and keeps the lines whose environment markers hold on
   Radix: *sys_platform* is _radix_, *os_name* _posix_, *platform_machine*
