@@ -44,7 +44,8 @@ use radix_vfs::{In, NodeRef};
 
 use super::anon::{FrameOut, Lack, SharedPages, SharedRef, private_access, unpin, unshare};
 use super::{
-    Anon, Backing, Fault, Placement, Region, SpaceObject, first_after, kmalloc, rights_of,
+    Anon, Backing, Fault, Placement, Region, SpaceObject, below_vdso, first_after, kmalloc,
+    rights_of,
 };
 use crate::Arch;
 use crate::domains::{Domain, DomainRef};
@@ -383,7 +384,7 @@ impl SpaceObject {
                 match backing {
                     Backing::Frame(_) if vdso != 0 && region.start == vdso => RegionKind::Vdso,
                     // The clock page, and the offsets page below it.
-                    Backing::Frame(_) if vdso != 0 && region.end() == vdso => RegionKind::Clock,
+                    Backing::Frame(_) if below_vdso(region, vdso) => RegionKind::Clock,
                     _ => RegionKind::Other,
                 }
             }

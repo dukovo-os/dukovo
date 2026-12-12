@@ -382,6 +382,9 @@ pub fn restore_thread(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Resul
     {
         return Err(Kernel::NotSupported.status(1));
     }
+    // A vDSO the keeper mapped after the process joined its number space
+    // reads that space's clocks from here on (ADR 0956).
+    crate::user::vdso::set_offsets(&space, target.numbers().as_ref())?;
     let name = core::str::from_utf8(record.name).map_err(|_| error(Kernel::InvalidArgument))?;
     let limits = *target.posix.lock().limits;
     let scheduling = match &record.scheduling {

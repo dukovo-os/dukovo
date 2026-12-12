@@ -585,6 +585,7 @@ fn set_posix(
         None
     };
     let wall = <Arch as radix_hal::Timer>::wall_clock_ns().unwrap_or(0);
+    let offsets = process.clock_offsets();
     let (old, look_by) = {
         let mut posix = process.posix.lock();
         let timer = posix_timer(&mut posix, number)?;
@@ -594,7 +595,9 @@ fn set_posix(
             (false, _) => now.saturating_add(value_ns),
             // The wall clock's time, on the kernel's clock as it reads now.
             (true, ClockKind::Realtime) => now.saturating_add(value_ns.saturating_sub(wall)),
-            (true, _) => value_ns,
+            // A time on the number space's clock (ADR 0956); CPU time is
+            // the process's own.
+            (true, clock) => offsets.from_process(clock, value_ns),
         };
         timer.timer = if value_ns == 0 {
             Timer::OFF

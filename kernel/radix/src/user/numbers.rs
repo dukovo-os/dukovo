@@ -27,33 +27,44 @@
 //! go with the process tree locked), so that `getpgid` and `kill(-pgid)`
 //! go on naming the group.
 //!
+//! A space may have clocks of its own (ADR 0956): CLOCK_MONOTONIC and
+//! CLOCK_BOOTTIME a fixed distance from the machine's, as Linux's time
+//! namespaces have them, set before its first process joins
+//! ([`NumberSpace::set_clock_offsets`]) and copied into a space made below
+//! it. The kernel's readings and deadlines for its processes go through
+//! `radix_posix::clocks`, and the vDSO reads the offsets from a page of
+//! the space's own (`super::vdso::offsets_page`).
+//!
 //! Locking: a space's map is locked alone, after the process tree's lock
 //! or a process's state lock if one is held, and nothing is locked or
-//! allocated under it. The room a number takes is found first, with no
+//! allocated under it but its clock offsets page's lock, which is taken
+//! alone otherwise. The room a number takes is found first, with no
 //! lock held ([`NumberSpace::set_aside`]), so that a number is given under
 //! any lock: a process keeps its space with its threads, under its state's
 //! lock, which `join` holds as it gives the process its numbers.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use radix_abi::errors::{File, Kernel};
 use radix_abi::number_space::{
-    self as abi, InfoResults, ListArgs, ListResults, LocalArgs, LocalResults, MachineArgs,
-    MachineResults, NumberPair,
+    self as abi, ClockOffsetsResults, InfoResults, ListArgs, ListResults, LocalArgs, LocalResults,
+    MachineArgs, MachineResults, NumberPair, SetClockOffsetsArgs,
 };
 use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
 use radix_klog::info;
 use radix_mm::{Flags, HEAP, Kmalloc};
+use radix_posix::clocks::ClockOffsets;
 use radix_posix::numbers::{self as rules, LEVEL_MAX, Numbers, NumbersError};
 use radix_sync::SpinLock;
 
+use super::memory::FrameRef;
 use super::methods::{Answer, answer};
 use super::objects::{self, Object};
 use super::process::ProcessObject;
-use super::{Result, UserRef, error};
+use super::{Result, UserRef, error, vdso};
 use crate::Arch;
 
 /// A number space, shared. Its allocator is a reference, so that a
@@ -80,13 +91,23 @@ pub struct NumberSpace {
     count: AtomicU32,
     /// Its id, which a Linux program's `/proc/<n>/ns/pid` shows.
     id: u64,
+    /// How far its CLOCK_MONOTONIC and CLOCK_BOOTTIME are from the
+    /// machine's. Set only with its map locked and empty: a process that
+    /// takes a number here after reads them with no lock.
+    monotonic_ns: AtomicI64,
+    boottime_ns: AtomicI64,
+    /// The clock offsets page its processes' spaces map, `None` while it
+    /// has no offsets.
+    clock_page: SpinLock<Option<FrameRef>>,
 }
 
 fn kmalloc() -> Kmalloc {
     HEAP.with(Flags::MAY_SLEEP)
 }
 
-/// Makes a space below `parent`, or below the machine's for `None`.
+/// Makes a space below `parent`, or below the machine's for `None`, with
+/// `parent`'s clock offsets, as Linux copies a time namespace's offsets
+/// into one made below it.
 ///
 /// # Errors
 ///
@@ -94,6 +115,7 @@ fn kmalloc() -> Kmalloc {
 pub fn make(parent: Option<&NumbersRef>) -> Result<NumbersRef> {
     let level = rules::level_below(parent.map_or(0, |parent| parent.level))
         .ok_or(error(Kernel::InvalidArgument))?;
+    let offsets = parent.map_or(ClockOffsets::NONE, |parent| parent.clock_offsets());
     let space = NumberSpace {
         level,
         parent: parent.cloned(),
@@ -102,6 +124,9 @@ pub fn make(parent: Option<&NumbersRef>) -> Result<NumbersRef> {
         ended: AtomicBool::new(false),
         count: AtomicU32::new(0),
         id: super::memberships::next_id(),
+        monotonic_ns: AtomicI64::new(offsets.monotonic_ns),
+        boottime_ns: AtomicI64::new(offsets.boottime_ns),
+        clock_page: SpinLock::new(parent.and_then(|parent| parent.clock_page())),
     };
     Arc::try_new_in(space, &SPACES).map_err(|_| error(Kernel::NoMemory))
 }
@@ -120,6 +145,44 @@ impl NumberSpace {
     /// Whether its process 1 has ended.
     pub fn has_ended(&self) -> bool {
         self.ended.load(Ordering::Acquire)
+    }
+
+    /// How far its clocks are from the machine's.
+    pub fn clock_offsets(&self) -> ClockOffsets {
+        ClockOffsets {
+            monotonic_ns: self.monotonic_ns.load(Ordering::Relaxed),
+            boottime_ns: self.boottime_ns.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The clock offsets page of its own, `None` while it has no offsets.
+    pub fn clock_page(&self) -> Option<FrameRef> {
+        self.clock_page.lock().clone()
+    }
+
+    /// Sets how far its clocks are from the machine's (radix-number-space(2)'s
+    /// `set_clock_offsets`), with a clock offsets page of its own for them.
+    ///
+    /// # Errors
+    ///
+    /// busy once a process has had a number here, as Linux refuses a time
+    /// namespace's offsets once a process has entered it; no_memory if
+    /// there is no memory for the page.
+    pub fn set_clock_offsets(&self, offsets: ClockOffsets) -> Result<()> {
+        let page = vdso::offsets_page(offsets)?;
+        let old = {
+            let ids = self.ids.lock();
+            if !ids.is_empty() || self.first() != 0 {
+                return Err(error(Kernel::Busy));
+            }
+            self.monotonic_ns.store(offsets.monotonic_ns, Ordering::Relaxed);
+            self.boottime_ns.store(offsets.boottime_ns, Ordering::Relaxed);
+            core::mem::replace(&mut *self.clock_page.lock(), page)
+        };
+        // An old page goes with the locks let go: no space maps it, as no
+        // process was here to map it.
+        drop(old);
+        Ok(())
     }
 
     /// Sets room aside for one number, finding memory for it with no lock
@@ -581,7 +644,12 @@ fn write_pairs(address: u64, len: u64, space: &NumberSpace) -> Result<u32> {
 /// The number_space interface, on the capability in `user`'s slot `slot`.
 #[inline(never)]
 pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<Answer> {
-    let space = space_at(user, slot, Rights::READ)?;
+    let needs = match label {
+        abi::SET_CLOCK_OFFSETS => Rights::WRITE,
+        abi::CLOCK_OFFSETS => Rights::NONE,
+        _ => Rights::READ,
+    };
+    let space = space_at(user, slot, needs)?;
     match label {
         abi::INFO => {
             abi::InfoArgs::decode(args)?;
@@ -608,6 +676,26 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             let a = ListArgs::decode(args)?;
             let count = write_pairs(a.buffer.address, a.buffer.len, &space)?;
             answer(label, ListResults::WORDS, ListResults { count }.encode())
+        }
+        abi::SET_CLOCK_OFFSETS => {
+            let a = SetClockOffsetsArgs::decode(args)?;
+            let offsets = ClockOffsets { monotonic_ns: a.monotonic_ns, boottime_ns: a.boottime_ns };
+            space.set_clock_offsets(offsets)?;
+            info!(
+                "Numbers: number space {} reads CLOCK_MONOTONIC {} ns and CLOCK_BOOTTIME {} ns \
+                 from the machine's",
+                space.id, offsets.monotonic_ns, offsets.boottime_ns
+            );
+            answer(label, 0, [0; 8])
+        }
+        abi::CLOCK_OFFSETS => {
+            abi::ClockOffsetsArgs::decode(args)?;
+            let offsets = space.clock_offsets();
+            let results = ClockOffsetsResults {
+                monotonic_ns: offsets.monotonic_ns,
+                boottime_ns: offsets.boottime_ns,
+            };
+            answer(label, ClockOffsetsResults::WORDS, results.encode())
         }
         _ => Err(error(Kernel::NoSuchMethod)),
     }

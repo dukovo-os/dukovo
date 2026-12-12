@@ -69,7 +69,7 @@ interface number_space = 0x0037 version 2 {
     /// deadline it gives on them, are moved by these. CLOCK_REALTIME is
     /// the machine's. A space made below this one starts with its offsets.
     /// Only before the first process joins the space: busy after. Needs
-    /// the control right. (Since version 2, ADR 0956.)
+    /// the write right. (Since version 2, ADR 0956.)
     method set_clock_offsets = 5 (monotonic_ns: i64, boottime_ns: i64) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, busy, no_memory];
     /// The offsets `set_clock_offsets` gave, or 0 and 0. (Since version 2,

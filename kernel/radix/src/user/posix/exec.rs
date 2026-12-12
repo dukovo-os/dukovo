@@ -521,8 +521,9 @@ pub fn exec_from(
         0
     };
 
-    // Every program reads the clocks through the vDSO (ADR 0616).
-    let vdso = crate::user::vdso::map(&space)?;
+    // Every program reads the clocks through the vDSO (ADR 0616), as its
+    // number space has them (ADR 0956).
+    let vdso = crate::user::vdso::map(&space, target.numbers().as_ref())?;
 
     // The room RLIMIT_STACK gives it, made as it is touched.
     let stack_bytes = super::limits::stack_bytes(&user.process.posix.lock().limits, PAGE_SIZE);

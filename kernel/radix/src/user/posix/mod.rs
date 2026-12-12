@@ -1374,7 +1374,8 @@ fn kill(me: &ProcessRef, pid: i64, sig: u32, info: Info) -> Result<()> {
     Ok(())
 }
 
-/// `clock`: reads `clock`, for `user`'s thread.
+/// `clock`: reads `clock`, for `user`'s thread, as its number space has
+/// the monotonic and boot time clocks (ADR 0956).
 fn clock(user: &UserRef, clock: ClockKind) -> Result<u64> {
     Ok(match clock {
         ClockKind::Realtime | ClockKind::RealtimeCoarse => {
@@ -1383,7 +1384,7 @@ fn clock(user: &UserRef, clock: ClockKind) -> Result<u64> {
         ClockKind::Monotonic
         | ClockKind::MonotonicRaw
         | ClockKind::MonotonicCoarse
-        | ClockKind::Boottime => sched::now_ns(),
+        | ClockKind::Boottime => user.process.clock_offsets().to_process(clock, sched::now_ns()),
         ClockKind::Process => cpu_ns(&user.process),
         ClockKind::Thread => sched::current().map_or(0, |me| me.runtime_ns()),
     })

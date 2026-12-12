@@ -34,6 +34,7 @@ fn machine() -> Fake {
     Fake::new()
         .with("/kernel/cpus", "2\n")
         .with("/processes/stat", "running: 1\nboot_time_ns: 1700000000123456789\n")
+        .with("/processes/uptime", "uptime_ns: 5000000000\n")
         .with("/processes/loadavg", "load_1: 0.05\nload_5: 0.10\nload_15: 1.25\n")
         .with("/processes/meminfo", "total: 4194304 KiB\nfree: 2097152 KiB\n")
         .with("/processes/80001/status", INIT)
@@ -169,6 +170,23 @@ fn a_loadavg_and_stat_count_only_the_containers_processes() {
     assert!(stat.contains("\nprocesses 2\n"), "{stat}");
     let load = text(&tree, Node::Fixed(Fixed::ProcLoadavg));
     assert!(load.ends_with(" 1/3 2\n"), "{load}");
+}
+
+#[test]
+fn a_containers_boot_time_clock_moves_its_uptime_and_start_times() {
+    let mut moved = space();
+    // A day ahead of the machine's, as a container restored there reads.
+    moved.boottime_ns = 86_400_000_000_000;
+    let ahead = tree_of(moved);
+    assert_eq!(text(&ahead, Node::Fixed(Fixed::ProcUptime)), "86405.00 0.00\n");
+    let stat = text(&ahead, Node::Fixed(Fixed::ProcStat));
+    assert!(stat.contains("\nbtime 1699913600\n"), "{stat}");
+    // Field 22, the start time in ticks: init started as the machine did.
+    let fields: Vec<String> =
+        text(&ahead, process(1, Entry::Stat)).split(' ').map(str::to_string).collect();
+    assert_eq!(fields[21], "8640000");
+    // Without an offset, the machine's.
+    assert_eq!(text(&tree(), Node::Fixed(Fixed::ProcUptime)), "5.00 0.00\n");
 }
 
 #[test]

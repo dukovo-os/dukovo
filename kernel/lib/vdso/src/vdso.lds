@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  *
  * The vDSO's layout (ADR 0616): one loadable segment, read and execute,
- * from the ELF header on, so that the image is mapped as it is, and the
- * clock page in the page below it. Nothing is writable: build.rs refuses
+ * from the ELF header on, so that the image is mapped as it is, the clock
+ * page in the page below it, and the clock offsets page (ADR 0956) below
+ * that. Nothing is writable: build.rs refuses
  * an image with a writable segment or a relocation.
  *
  * The entry table (ADR 0955) is at offset 0x800 of every build, radix_vdso's
@@ -16,6 +17,7 @@
 SECTIONS
 {
 	PROVIDE_HIDDEN(dukovo_clock_page = . - 4096);
+	PROVIDE_HIDDEN(dukovo_clock_offsets = . - 8192);
 	. = SIZEOF_HEADERS;
 
 	.hash : { *(.hash) } :image

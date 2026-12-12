@@ -100,8 +100,10 @@ static int write_faults(volatile char *address) {
 	return WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV;
 }
 
-// The vDSO and its clock page, the page below it: there, readable, never
-// writable, and the clocks it reads agree with a sleep the kernel times.
+// The vDSO, its clock page, the page below it, and the clock offsets page
+// below that: there, readable, never writable, and the clocks it reads
+// agree with a sleep the kernel times. Outside a number space with clocks
+// of its own, the offsets are 0 (ADR 0956).
 static void vdso(void) {
 	uintptr_t base = getauxval(AT_SYSINFO_EHDR);
 	CHECK(base != 0 && base % 4096 == 0);
@@ -113,6 +115,10 @@ static void vdso(void) {
 	CHECK(write_faults((volatile char *)base));
 	CHECK(mprotect((void *)(base - 4096), 4096, PROT_READ | PROT_WRITE) != 0);
 	CHECK(mprotect((void *)base, 4096, PROT_READ | PROT_WRITE | PROT_EXEC) != 0);
+	volatile const int64_t *offsets = (volatile const int64_t *)(base - 8192);
+	CHECK(offsets[0] == 0 && offsets[1] == 0);
+	CHECK(write_faults((volatile char *)(base - 8192)));
+	CHECK(mprotect((void *)(base - 8192), 4096, PROT_READ | PROT_WRITE) != 0);
 	// A sleep of 20 ms, timed by the kernel's clock, takes at least 20 ms
 	// of the one the vDSO reads.
 	long long before = check_now_ns();

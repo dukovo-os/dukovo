@@ -9,8 +9,9 @@
 //! `set_timer`, and random bytes the native random capability's `read`. A
 //! sleep, and a futex wait, wait on the kernel's clock as the native ones
 //! do, until a deadline in it: a relative time from now, a CLOCK_MONOTONIC
-//! or CLOCK_BOOTTIME time as it is, and a CLOCK_REALTIME time as far from
-//! now as it is from the wall clock's now. A signal ends either wait as the
+//! or CLOCK_BOOTTIME time as it is less the offset of the process's number
+//! space (ADR 0956), and a CLOCK_REALTIME time as far from now as it is
+//! from the wall clock's now. A signal ends either wait as the
 //! native one's ends it: the call runs again if no handler ran, and fails
 //! with EINTR if one did.
 //!
@@ -105,17 +106,18 @@ pub fn clock_getres(me: &ThreadRef, user: &UserRef, clock: u64, res: u64) -> Res
     put_time(res, Time { sec: 0, nsec: 1 })
 }
 
-/// Where a wait until `time` on Linux clock `clock` ends on the kernel's
-/// clock: CLOCK_REALTIME's time as far from now as it is from the wall
-/// clock's now; the others' as they are.
-fn deadline_of(clock: ClockKind, time: Time) -> u64 {
+/// Where a wait of `user`'s until `time` on Linux clock `clock` ends on
+/// the kernel's clock: CLOCK_REALTIME's time as far from now as it is from
+/// the wall clock's now; the others' as the process's number space reads
+/// them.
+fn deadline_of(user: &UserRef, clock: ClockKind, time: Time) -> u64 {
     let ns = time.as_ns();
     match clock {
         ClockKind::Realtime | ClockKind::RealtimeCoarse => {
             let wall = <Arch as Timer>::wall_clock_ns().unwrap_or(0);
             sched::now_ns().saturating_add(ns.saturating_sub(wall))
         }
-        _ => ns,
+        _ => user.process.clock_offsets().from_process(clock, ns),
     }
 }
 
@@ -156,7 +158,7 @@ pub fn clock_nanosleep(user: &UserRef, a: &Args) -> Result<u64> {
     let time = read_time(req)?;
     if flags & TIMER_ABSTIME != 0 {
         // The time left is not written for a time on the clock.
-        return sleep_until(user, deadline_of(kind, time), 0);
+        return sleep_until(user, deadline_of(user, kind, time), 0);
     }
     sleep_until(user, sched::now_ns().saturating_add(time.as_ns()), rem)
 }
@@ -267,8 +269,11 @@ pub fn futex(user: &UserRef, a: &Args) -> Result<u64> {
         Command::WaitBitset => {
             let bits = bitset()?;
             let clock = if op.realtime { ClockKind::Realtime } else { ClockKind::Monotonic };
-            let deadline =
-                if timeout == 0 { None } else { Some(deadline_of(clock, read_time(timeout)?)) };
+            let deadline = if timeout == 0 {
+                None
+            } else {
+                Some(deadline_of(user, clock, read_time(timeout)?))
+            };
             futex_wait(user, address, val as u32, bits, deadline)
         }
         Command::Wake => futex_wake(user, address, val, FUTEX_BITSET_MATCH_ANY),

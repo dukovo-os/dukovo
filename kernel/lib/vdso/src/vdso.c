@@ -14,6 +14,11 @@
  * offset and as much of its slew as has been applied, as the kernel works
  * it out (radix_hal::clock::Fields::at).
  *
+ * The page below that holds the offsets of the program's number space
+ * (ADR 0956), as Linux's time namespaces have them: CLOCK_MONOTONIC and
+ * CLOCK_BOOTTIME read that much from the machine's, never below 0, as the
+ * kernel's own reading for the process does (radix_posix::clocks).
+ *
  * Linux programs call the `__vdso_` functions, and the names without the
  * prefix, of version LINUX_2.6, as Linux's: each makes Linux's system call
  * for what it cannot read here (a clock it does not have, or a time of day
@@ -71,6 +76,7 @@ struct linux_timezone {
 };
 
 extern const struct dukovo_clock_page dukovo_clock_page __attribute__((visibility("hidden")));
+extern const struct dukovo_clock_offsets dukovo_clock_offsets __attribute__((visibility("hidden")));
 
 /* A field of the page, read once. */
 #define FIELD(name) __atomic_load_n(&dukovo_clock_page.name, __ATOMIC_RELAXED)
@@ -136,6 +142,17 @@ static uint64_t wall(const struct reading *r) {
 	return (uint64_t)at;
 }
 
+/* `ns`, a reading of the machine's clock, moved by `offset` as the number
+ * space's clock is, held between 0 and the last nanosecond. */
+static uint64_t moved(uint64_t ns, int64_t offset) {
+	__int128 at = (__int128)ns + offset;
+	if(at < 0)
+		return 0;
+	if(at > (__int128)UINT64_MAX)
+		return UINT64_MAX;
+	return (uint64_t)at;
+}
+
 /* Whether `clock` is one this file reads. */
 static int readable(int clock) {
 	switch(clock) {
@@ -160,8 +177,10 @@ static int clock_ns(int clock, uint64_t *ns) {
 		if(!r.wall_known)
 			return -1;
 		*ns = wall(&r);
+	} else if(clock == CLOCK_BOOTTIME) {
+		*ns = moved(r.now, dukovo_clock_offsets.boottime_ns);
 	} else {
-		*ns = r.now;
+		*ns = moved(r.now, dukovo_clock_offsets.monotonic_ns);
 	}
 	return 0;
 }

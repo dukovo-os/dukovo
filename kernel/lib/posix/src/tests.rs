@@ -12,12 +12,13 @@ use radix_abi::event_queue::{
     QueueEvent, QueueFilter, QueueFlags, USER_AND, USER_CONTROL, USER_COPY, USER_FLAGS, USER_OR,
     USER_TRIGGER,
 };
-use radix_abi::process::{EXEC_VERSION, ExecHeader, PollEvents};
+use radix_abi::process::{ClockKind, EXEC_VERSION, ExecHeader, PollEvents};
 use radix_abi::signal::{
     ActionFlags, IGNORE, SIGCHLD, SIGCONT, SIGINT, SIGKILL, SIGNALS, SIGRTMIN, SIGSEGV, SIGSTOP,
     SIGTERM, SIGTSTP, SIGUSR1,
 };
 
+use crate::clocks::ClockOffsets;
 use crate::exec::{Block, BlockError, Shebang, Stack, aux, shebang};
 use crate::ipc::{
     self, Caller, GetError, NOWAIT, OpError, Operation, Outcome, Perm, SEMVMX, Table, TableError,
@@ -829,6 +830,64 @@ proptest! {
             }
             prop_assert_eq!(tree.check(), Ok(()));
         }
+    }
+}
+
+// A number space's clocks (ADR 0956).
+
+#[test]
+fn a_spaces_monotonic_and_boottime_clocks_read_its_offsets() {
+    let offsets = ClockOffsets { monotonic_ns: 5_000, boottime_ns: -2_000 };
+    for clock in [ClockKind::Monotonic, ClockKind::MonotonicRaw, ClockKind::MonotonicCoarse] {
+        assert_eq!(offsets.to_process(clock, 10_000), 15_000, "{clock:?}");
+        assert_eq!(offsets.from_process(clock, 15_000), 10_000, "{clock:?}");
+    }
+    assert_eq!(offsets.to_process(ClockKind::Boottime, 10_000), 8_000);
+    assert_eq!(offsets.from_process(ClockKind::Boottime, 8_000), 10_000);
+    // The time of day and CPU time are the machine's.
+    for clock in
+        [ClockKind::Realtime, ClockKind::RealtimeCoarse, ClockKind::Process, ClockKind::Thread]
+    {
+        assert_eq!(offsets.to_process(clock, 10_000), 10_000, "{clock:?}");
+        assert_eq!(offsets.from_process(clock, 10_000), 10_000, "{clock:?}");
+    }
+    assert_eq!(ClockOffsets::NONE.to_process(ClockKind::Boottime, 7), 7);
+}
+
+#[test]
+fn a_clock_moved_by_its_offset_reads_from_0_to_the_last_nanosecond() {
+    let back = ClockOffsets { monotonic_ns: -1_000, boottime_ns: i64::MIN };
+    // A clock the offset takes below the machine's start reads 0.
+    assert_eq!(back.to_process(ClockKind::Monotonic, 999), 0);
+    assert_eq!(back.to_process(ClockKind::Monotonic, 1_000), 0);
+    assert_eq!(back.to_process(ClockKind::Monotonic, 1_001), 1);
+    assert_eq!(back.to_process(ClockKind::Boottime, u64::MAX), u64::MAX - (1 << 63));
+    // A deadline past the machine's last nanosecond never comes.
+    assert_eq!(back.from_process(ClockKind::Boottime, u64::MAX), u64::MAX);
+    let ahead = ClockOffsets { monotonic_ns: 1_000, boottime_ns: i64::MAX };
+    assert_eq!(ahead.to_process(ClockKind::Monotonic, u64::MAX - 10), u64::MAX);
+    assert_eq!(ahead.to_process(ClockKind::Boottime, 1 << 63), u64::MAX);
+    // A deadline before the machine started has passed.
+    assert_eq!(ahead.from_process(ClockKind::Monotonic, 999), 0);
+    assert_eq!(ahead.from_process(ClockKind::Boottime, 5), 0);
+}
+
+proptest! {
+    #[test]
+    fn a_deadline_given_on_a_spaces_clock_ends_when_that_clock_reads_it(
+        offset in any::<i64>(),
+        machine in any::<u64>(),
+    ) {
+        let offsets = ClockOffsets { monotonic_ns: offset, boottime_ns: offset };
+        let read = offsets.to_process(ClockKind::Monotonic, machine);
+        // Where the reading is not held at either end, the deadline at the
+        // reading is the machine's time it was read at.
+        if read != 0 && read != u64::MAX {
+            prop_assert_eq!(offsets.from_process(ClockKind::Monotonic, read), machine);
+        }
+        // A later machine time never reads earlier.
+        let later = offsets.to_process(ClockKind::Boottime, machine.saturating_add(1));
+        prop_assert!(later >= read);
     }
 }
 

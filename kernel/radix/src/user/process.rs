@@ -76,6 +76,7 @@ use radix_checkpoint::{Writer, tags};
 use radix_hal::UserMode;
 use radix_klog::info;
 use radix_mm::{Flags, HEAP, Kmalloc, PAGE_SIZE};
+use radix_posix::clocks::ClockOffsets;
 use radix_sched::Split;
 use radix_sync::{Mutex, SpinLock};
 
@@ -577,6 +578,13 @@ impl ProcessObject {
         self.state.lock().memberships.as_ref()?.numbers.clone()
     }
 
+    /// How far the clocks it reads are from the machine's: its number
+    /// space's offsets (ADR 0956), none in the machine's. Takes its state's
+    /// lock, as [`Self::numbers`] does.
+    pub fn clock_offsets(&self) -> ClockOffsets {
+        self.numbers().map_or(ClockOffsets::NONE, |numbers| numbers.clock_offsets())
+    }
+
     /// The number space its children are made in, when `unshare` made one
     /// (Linux's `pid_for_children`): `None` for its own.
     pub fn children_numbers(&self) -> Option<NumbersRef> {
@@ -801,7 +809,12 @@ impl ProcessObject {
         let replaced = state.memberships.replace(memberships.clone());
         drop(state);
         drop(replaced);
-        Ok(())
+        // Its vDSO reads its new number space's clocks, if it was mapped
+        // before it joined.
+        match self.space() {
+            Some(space) => super::vdso::set_offsets(&space, memberships.numbers.as_ref()),
+            None => Ok(()),
+        }
     }
 
     /// Whether the system cannot go on without it: Spark, whose end stops

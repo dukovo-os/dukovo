@@ -45,6 +45,7 @@ use radix_abi::process::{ClockKind, PipeFlags};
 use radix_hal::Timer;
 use radix_klog::error;
 use radix_mm::{Flags, HEAP, Kmalloc};
+use radix_posix::clocks::ClockOffsets;
 use radix_sync::{Mutex, MutexGuard, SpinLock};
 use radix_vfs::{Access, KArc, Node, NodeRef, Out, Stat, mem, next_id};
 
@@ -347,9 +348,10 @@ enum Taken {
 }
 
 /// Arms the timer file of `node` (radix-file(2)'s `timer_set`): to expire
-/// `value_ns` from now, or with absolute at `value_ns` on its clock, then
-/// every `interval_ns`; `value_ns` 0 disarms it. Returns what was left of
-/// the old setting and its interval.
+/// `value_ns` from now, or with absolute at `value_ns` on its clock as a
+/// process with `offsets` reads it (ADR 0956), then every `interval_ns`;
+/// `value_ns` 0 disarms it. Returns what was left of the old setting and
+/// its interval.
 ///
 /// # Errors
 ///
@@ -360,6 +362,7 @@ pub fn set(
     flags: TimerSetFlags,
     value_ns: u64,
     interval_ns: u64,
+    offsets: ClockOffsets,
 ) -> Result<(u64, u64), Status> {
     let file = timer_of(node).ok_or(Kernel::InvalidArgument.status(0))?;
     let absolute = flags.contains(TimerSetFlags::ABSOLUTE);
@@ -384,7 +387,7 @@ pub fn set(
         let now = if file.clock == ClockKind::Realtime { wall } else { mono };
         state.expires = match (value_ns, absolute) {
             (0, _) => None,
-            (_, true) => Some(value_ns),
+            (_, true) => Some(offsets.from_process(file.clock, value_ns)),
             (_, false) => Some(now.saturating_add(value_ns)),
         };
         state.interval_ns = interval_ns;

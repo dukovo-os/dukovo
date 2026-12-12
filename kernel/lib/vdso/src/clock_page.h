@@ -6,6 +6,11 @@
  * radix_hal::clock::ClockPage, which the kernel writes. Both sides check
  * the offsets: the Rust with const assertions, this file with the static
  * ones below.
+ *
+ * The clock offsets page below it (ADR 0956) is radix_vdso's
+ * offsets_page: how far the clocks of the program's number space are from
+ * the machine's, written before any program maps the page and never
+ * changed after, so it is read without a sequence count.
  */
 
 #ifndef DUKOVO_CLOCK_PAGE_H
@@ -48,6 +53,13 @@ struct dukovo_clock_page {
 	int64_t wall_slew;
 };
 
+struct dukovo_clock_offsets {
+	/* Added to CLOCK_MONOTONIC and its raw and coarse forms. */
+	int64_t monotonic_ns;
+	/* Added to CLOCK_BOOTTIME. */
+	int64_t boottime_ns;
+};
+
 _Static_assert(offsetof(struct dukovo_clock_page, sequence) == 0, "layout");
 _Static_assert(offsetof(struct dukovo_clock_page, counter_start) == 8, "layout");
 _Static_assert(offsetof(struct dukovo_clock_page, ns_per_tick) == 16, "layout");
@@ -56,5 +68,7 @@ _Static_assert(offsetof(struct dukovo_clock_page, wall_known) == 32, "layout");
 _Static_assert(offsetof(struct dukovo_clock_page, wall_offset) == 40, "layout");
 _Static_assert(offsetof(struct dukovo_clock_page, wall_slew_start) == 48, "layout");
 _Static_assert(offsetof(struct dukovo_clock_page, wall_slew) == 56, "layout");
+_Static_assert(offsetof(struct dukovo_clock_offsets, monotonic_ns) == 0, "layout");
+_Static_assert(offsetof(struct dukovo_clock_offsets, boottime_ns) == 8, "layout");
 
 #endif

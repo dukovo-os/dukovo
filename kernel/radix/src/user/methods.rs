@@ -591,7 +591,7 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
         address_space::FUTEX_WAIT_SET => {
             let a = address_space::FutexWaitSetArgs::decode(args)?;
             callers(&space, user)?;
-            let deadline = futex::deadline(a.timeout_ns, a.flags)?;
+            let deadline = futex::deadline(a.timeout_ns, a.flags, &user.process)?;
             futex::wait(&space, a.address, a.expected, a.bits, deadline, user)?;
             answer(label, 0, [0; 8])
         }

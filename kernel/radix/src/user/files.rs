@@ -3534,8 +3534,9 @@ fn kernel_file_method(
         file::TIMER_SET => {
             let a = file::TimerSetArgs::decode(args)?;
             file.timer_file().ok_or_else(wrong)?;
+            let offsets = user.process.clock_offsets();
             let (value_ns, interval_ns) =
-                fs::timer_file::set(&file.at.node, a.flags, a.value_ns, a.interval_ns)?;
+                fs::timer_file::set(&file.at.node, a.flags, a.value_ns, a.interval_ns, offsets)?;
             let results = file::TimerSetResults { value_ns, interval_ns };
             answer(label, file::TimerSetResults::WORDS, results.encode())
         }
