@@ -49,7 +49,8 @@
 //!
 //! The container rows, `ct_start`, `ct_exec`, `ct_freeze`,
 //! `sched_switch_limited`, `ct_tcp_segment`,
-//! `ct_tcp_carried`, `ct_podman_run` and `ct_nginx`, compare Dukovo with the
+//! `ct_tcp_carried`, `ct_podman_run`, `ct_nginx`, `ct_checkpoint` and
+//! `ct_restore`, compare Dukovo with the
 //! runner's own Linux, since the virtual machine's initramfs has no container
 //! runtime: [`bench_containers`] measures the runner's side, and Dukovo's is
 //! measured under KVM, in the first run alone, as nothing gates them, on a
@@ -729,6 +730,16 @@ const ROWS: &[Row] = &[
         crate::bench_containers::SWITCH_LIMITED_ROW,
         "A byte through two pipes between two CPUs, in a container whose CPU quota is four CPUs (`pingpong pipes`); the target is within 5 percent of `pipe_roundtrip_cross_cpu`",
         "the same program on the runner's Linux with no quota",
+    ),
+    container(
+        crate::bench_containers::CHECKPOINT_ROW,
+        "Container: `podman container checkpoint --leave-running` of a container that has written 64 MiB, from the command to its end",
+        "Podman with runc and CRIU on the runner's Linux as root (waits as a deferred row where CRIU is not installed), the same container",
+    ),
+    container(
+        crate::bench_containers::RESTORE_ROW,
+        "Container: `podman container restore` of that container after a checkpoint that stopped it, from the command to its end",
+        "Podman with runc and CRIU on the runner's Linux as root, the same container",
     ),
 ];
 
@@ -3294,7 +3305,9 @@ mod tests {
                 "ct_podman_run",
                 "ct_nginx",
                 "ct_freeze",
-                "sched_switch_limited"
+                "sched_switch_limited",
+                "ct_checkpoint",
+                "ct_restore"
             ]
         );
         // Not gated until CI's numbers say which ratio each is held to.

@@ -393,6 +393,12 @@ consoles userspace/defaults/keyboard/ userspace/defaults/nukesh/ userspace/defau
 consoles userspace/programs/consoled/ userspace/programs/keymap/ userspace/programs/nukesh/
 consoles userspace/programs/systools/src/keymaps.rs userspace/programs/systools/src/notifyd.rs
 consoles userspace/programs/systools/src/xxd.rs
+containers-checkpoint kernel/radix/src/user/checkpoint/ kernel/lib/checkpoint/ kernel/radix/src/user/memory/ kernel/radix/src/user/linux/
+containers-checkpoint kernel/radix/src/fs/ kernel/radix/src/net/ kernel/radix/src/domains.rs kernel/sched/
+containers-checkpoint userspace/programs/systools/src/hull/ userspace/programs/linuxd/ ports/podman/
+containers-checkpoint userspace/posix/linux/checkpoint-probe.c userspace/posix/checkpoint-guard.c
+containers-checkpoint tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
+containers-checkpoint tools/xtask/src/test/cases/containers-podman.rs tools/xtask/src/test/cases/containers-cpu.rs
 containers-compose ports/podman/ ports/docker-compose/ userspace/programs/systools/src/hull/
 containers-compose userspace/programs/systools/src/hull_dns/ userspace/programs/systools/src/hull_network/
 containers-compose tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml

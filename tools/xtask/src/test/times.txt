@@ -82,8 +82,10 @@ console-access 67
 consoles 56
 containers-compose 146
 # Estimates, not measured: the lines of containers-cpu, containers-lan,
-# containers-pause, and the raised ones of containers-network and
-# containers-podman (steps of Phase 18 step 7b added to them).
+# containers-pause, containers-checkpoint (step 7c), and the raised ones of
+# containers-network and containers-podman (steps of Phase 18 step 7b added
+# to them).
+containers-checkpoint 300
 containers-cpu 260
 containers-images 102
 containers-lan 200

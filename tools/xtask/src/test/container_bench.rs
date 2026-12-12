@@ -3,7 +3,7 @@
 
 //! The Dukovo side of `ob bench`'s container rows, `ct_start`, `ct_exec`,
 //! `ct_freeze`, `sched_switch_limited`, `ct_tcp_segment`, `ct_tcp_carried`,
-//! `ct_podman_run` and `ct_nginx` (Phase 18, ADRs 0635, 0638, 0641, 0940
+//! `ct_podman_run`, `ct_nginx`, `ct_checkpoint` and `ct_restore` (Phase 18, ADRs 0635, 0638, 0641, 0940
 //! and 0941), whose Linux side is
 //! [`crate::bench_containers`]'s: the POSIX benchmarks' own boot, where
 //! Spark runs the program alone, has no bundled to install Podman with, no

@@ -1362,6 +1362,11 @@ static void scaling(void) {
 //                    times after one that is not counted
 //   ct_nginx         `serverbench --http` against nginx in a container,
 //                    behind a published port
+//   ct_checkpoint    `podman container checkpoint --leave-running` of a
+//                    container that holds CT_HOLD_MIB MiB of written
+//                    memory, CT_CHECKPOINT_ROUNDS times
+//   ct_restore       `podman container restore` of the same container
+//                    after a checkpoint that stopped it, as often
 //
 // A program is started with posix_spawn and timed from before it starts
 // to the end of the wait. A row that cannot be measured says why on the
@@ -1411,6 +1416,9 @@ extern char **environ;
 #define CT_PODMAN "podman"
 #define CT_SERVERBENCH "/system/tests/posix/serverbench"
 #define CT_NGINX_NAME "ob-bench-nginx"
+#define CT_CHECKPOINT_NAME "ob-bench-checkpoint"
+#define CT_HOLD_MIB "64"
+#define CT_CHECKPOINT_ROUNDS 5
 
 // The disk's folder, this run's folder in alice's home, the folder of the
 // layers that hull makes, the root folder of busybox's container, and the
@@ -2065,6 +2073,63 @@ static void ct_nginx(void) {
 	ct_podman(NULL, "rm", "--force", CT_NGINX_NAME, NULL);
 }
 
+// Starts the container of the checkpoint rows, which writes CT_HOLD_MIB MiB
+// and says so, with the disk for its program. Gives the reason if it cannot.
+static const char *ct_checkpoint_start(void) {
+	char *disk = ct_format("%s:/bench:ro", ct_dir);
+	char *program = ct_format("/bench/%s", CT_PINGPONG);
+	char *held = ct_format("held %s MiB", CT_HOLD_MIB);
+	if(access(ct_format("%s/%s", ct_dir, CT_PINGPONG), F_OK) != 0)
+		return "the disk has no pingpong, which ob bench builds with a C compiler";
+	if(ct_podman(ct_output(), "run", "--detach", "--name", CT_CHECKPOINT_NAME, "-v", disk,
+	             ct_busybox, program, "hold", CT_HOLD_MIB, NULL) != 0)
+		return "podman could not run the container that holds memory";
+	for(int tries = 0; tries < CT_WAIT_SECONDS; tries++) {
+		char *logs = ct_output();
+		if(ct_podman(logs, "logs", CT_CHECKPOINT_NAME, NULL) != 0)
+			return "podman could not read the log of the container that holds memory";
+		char *text = ct_read(logs);
+		if(text && strstr(text, held))
+			return NULL;
+		sleep(1);
+	}
+	return "the container did not hold its memory";
+}
+
+// `ct_checkpoint` and `ct_restore`: the average of a checkpoint that leaves
+// the container running, and of a restore after a checkpoint that stops it,
+// which is not counted.
+static void ct_checkpoint_rows(void) {
+	const char *why = ct_checkpoint_start();
+	uint64_t checkpointed = 0, restored = 0;
+	for(int round = 0; !why && round < CT_CHECKPOINT_ROUNDS; round++) {
+		uint64_t began = now_ns();
+		if(ct_podman(ct_output(), "container", "checkpoint", "--leave-running",
+		             CT_CHECKPOINT_NAME, NULL) != 0)
+			why = "podman could not checkpoint the container";
+		checkpointed += now_ns() - began;
+	}
+	for(int round = 0; !why && round < CT_CHECKPOINT_ROUNDS; round++) {
+		if(ct_podman(ct_output(), "container", "checkpoint", CT_CHECKPOINT_NAME, NULL) != 0) {
+			why = "podman could not checkpoint the container and stop it";
+			break;
+		}
+		uint64_t began = now_ns();
+		if(ct_podman(ct_output(), "container", "restore", CT_CHECKPOINT_NAME, NULL) != 0)
+			why = "podman could not restore the container";
+		restored += now_ns() - began;
+	}
+	if(why) {
+		ct_why("ct_checkpoint", "%s: %s", why, ct_last_line(ct_output()));
+		ct_why("ct_restore", "%s", why);
+	} else {
+		ct_row("ct_checkpoint", (double)checkpointed / CT_CHECKPOINT_ROUNDS, CT_CHECKPOINT_ROUNDS);
+		ct_row("ct_restore", (double)restored / CT_CHECKPOINT_ROUNDS, CT_CHECKPOINT_ROUNDS);
+	}
+	// A container that never started is not there to remove.
+	ct_podman(NULL, "rm", "--force", CT_CHECKPOINT_NAME, NULL);
+}
+
 // The rows of Podman, which loads the images once, untimed.
 static void ct_podman_rows(void) {
 	const char *why = NULL;
@@ -2075,10 +2140,13 @@ static void ct_podman_rows(void) {
 	if(why) {
 		ct_why("ct_podman_run", "%s", why);
 		ct_why("ct_nginx", "%s", why);
+		ct_why("ct_checkpoint", "%s", why);
+		ct_why("ct_restore", "%s", why);
 		return;
 	}
 	ct_podman_run();
 	ct_nginx();
+	ct_checkpoint_rows();
 }
 
 // Makes a folder of this run's, which may be there.

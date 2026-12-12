@@ -1353,7 +1353,18 @@ mod tests {
             .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
             .collect();
         copying.sort();
-        assert_eq!(copying, ["compose.toml", "lan.toml", "podman.toml", "service.toml"]);
+        assert_eq!(
+            copying,
+            [
+                "checkpoint.toml",
+                "compose.toml",
+                "lan.toml",
+                "migrate-export.toml",
+                "migrate-import.toml",
+                "podman.toml",
+                "service.toml"
+            ]
+        );
         let mut loads = 0;
         for name in &copying {
             let text = std::fs::read_to_string(tests.join(name)).unwrap();
@@ -1374,7 +1385,7 @@ mod tests {
                 loads += 1;
             }
         }
-        assert_eq!(loads, 5);
+        assert_eq!(loads, 8);
         // The LAN test's script loads, as `$image`, the fixture whose full
         // name it gives, and lan.toml copies that fixture's archive.
         let lan = std::fs::read_to_string(tests.join("lan.sh")).unwrap();

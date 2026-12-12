@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A container checkpointed and restored on the same machine (ADRs 0952 to
+# 0959): Podman, installed from the catalog's bundle, runs the checkpoint probe
+# in alpine, which makes 36 kinds of state (threads, memory of every kind,
+# pipes, Unix and TCP and UDP sockets, event files, timers, locks, System V
+# objects, a pseudo-terminal, a seccomp filter, clocks). Each item must say
+# PASS before the checkpoint and after the restore ten seconds later, and the
+# real clock must show the time the container was away. The machines are the
+# ones that differ in what they carry: QEMU, the first OptiPlex, the Lenovo
+# M75q and the R740. The boot case containers-checkpoint covers the options
+# and the refusals; this test is the real disks and processors.
+about = "A container that holds 36 kinds of state is checkpointed with podman container checkpoint and restored ten seconds later on the same machine, and every item of the probe passes before and after, with the real clock showing the time away (ADRs 0952 to 0959). Runs on QEMU, the first OptiPlex, the Lenovo M75q and the R740"
+time = "30m"
+host_needs = ["scp", "ssh", "cc"]
+
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
+expect = "copied: io.podman.podman"
+[[step]]
+host = "sh {here}/copy-pull-images.sh {machine} {machine-port:22} alpine"
+expect = "copied: the images alpine"
+[[step]]
+host = "sh {here}/copy-checkpoint.sh {machine} {machine-port:22}"
+expect = "copied: checkpoint-probe and checkpoint.sh"
+# The machines the test is for, and no other.
+[[step]]
+run = "sh /users/lab/podman-images/checkpoint.sh kind"
+expect = "machine ok: "
+or_skip = "needs QEMU, the first OptiPlex, the Lenovo M75q or the R740"
+# From nothing: a run before may have left Podman installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1'"
+root = true
+expect = "installed io.podman.podman"
+[[step]]
+run = "sh /users/lab/podman-images/pull-or-load.sh alpine docker.io/library/alpine:3.24.4"
+expect = "docker.io/library/alpine:3.24.4 from"
+
+[[step]]
+run = "sh /users/lab/podman-images/checkpoint.sh local"
+expect = "checkpoint: every step passed"
+expect_not = ["FAILED"]

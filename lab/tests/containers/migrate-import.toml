@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The second half of a container moved between machines (ADR 0959): the file
+# containers/migrate-export left in the lab PC's cache is copied onto this
+# machine and restored with podman container restore --import, and every item
+# of the probe passes after it, with the real clock showing the time since the
+# export. The Lenovo M75q imports the first OptiPlex's file (10.77.0.2). The
+# R740's file (10.77.0.7) holds programs that use AVX-512, and a machine
+# without it refuses the import saying the processor lacks what the image
+# names; a machine with it skips that step.
+about = "The checkpoint that the first OptiPlex exported is restored here with podman container restore --import, and every item of the probe passes with the real clock showing the time since the export; the R740's export, whose programs use AVX-512, is refused by a processor without it (ADR 0959). Runs on QEMU, the first OptiPlex and the Lenovo M75q"
+time = "30m"
+host_needs = ["scp", "ssh", "cc"]
+
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
+expect = "copied: io.podman.podman"
+[[step]]
+host = "sh {here}/copy-pull-images.sh {machine} {machine-port:22} alpine"
+expect = "copied: the images alpine"
+[[step]]
+host = "sh {here}/copy-checkpoint.sh {machine} {machine-port:22}"
+expect = "copied: checkpoint-probe and checkpoint.sh"
+[[step]]
+host = "sh {here}/put-export.sh {machine} {machine-port:22} 10.77.0.2 10.77.0.7"
+expect = "copied: export-10.77.0.2.tar"
+or_skip = "no export of the first OptiPlex: run containers/migrate-export on it first"
+
+# The machines the test is for, and no other.
+[[step]]
+run = "sh /users/lab/podman-images/checkpoint.sh kind"
+expect = "machine ok: "
+or_skip = "needs QEMU, the first OptiPlex or the Lenovo M75q"
+# From nothing: a run before may have left Podman installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1'"
+root = true
+expect = "installed io.podman.podman"
+[[step]]
+run = "sh /users/lab/podman-images/pull-or-load.sh alpine docker.io/library/alpine:3.24.4"
+expect = "docker.io/library/alpine:3.24.4 from"
+
+[[step]]
+run = "sh /users/lab/podman-images/checkpoint.sh import 10.77.0.2"
+expect = "checkpoint: every step passed"
+expect_not = ["FAILED"]
+
+# Last, as a machine with AVX-512 skips the step, which ends the test.
+[[step]]
+run = "sh /users/lab/podman-images/checkpoint.sh refuse 10.77.0.7"
+expect = "refused: the processor lacks what the image names"
+expect_not = ["FAILED"]
+or_skip = "no export of the R740, or this machine has AVX-512 too"
