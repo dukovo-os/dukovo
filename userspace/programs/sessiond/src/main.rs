@@ -397,8 +397,6 @@ impl Sessiond {
         }
     }
 
-    }
-
     /// When the loop has something to do of itself.
     fn due(&self, now: u64) -> Option<u64> {
         let clock = (self.sessions.shows_own() && !self.sessions.dark()).then(|| {
