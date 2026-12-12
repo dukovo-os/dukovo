@@ -68,7 +68,7 @@ use radix_hal::UserMode;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_posix::signal::{Action, Actions, Info, Pending};
 use radix_posix::status::Ended;
-use radix_posix::tree::{Exit, Found, Reaps, Tree, TreeError, WaitFor, Which};
+use radix_posix::tree::{Exit, Found, Member, Reaps, Tree, TreeError, WaitFor, Which};
 use radix_sync::Mutex;
 
 pub use signal::ThreadSignals;
@@ -101,6 +101,13 @@ fn with_tree<R>(f: impl FnOnce(&mut Tree<ProcessRef, Kmalloc>) -> R) -> R {
 /// after `process` was reaped (`reaped`), or left a group or session. A
 /// number space alone needs this; the machine's numbers are never given
 /// again. With the tree locked, which comes before the spaces' locks.
+///
+/// Only `process`'s space and those above it are looked at: a space keeps
+/// no list of those below it. So a leader reaped in a space below that of
+/// its group's last member keeps its number held there after that member
+/// goes, until a process of that space is reaped or leaves a group, or the
+/// space ends with its last process. The number then names nothing anyone
+/// there can reach, and is one number fewer to give.
 fn keep_names(tree: &Tree<ProcessRef, Kmalloc>, process: &ProcessObject, reaped: bool) {
     let Some(space) = process.numbers() else { return };
     if reaped && tree.names_group_or_session(process.number()) {
@@ -451,7 +458,10 @@ pub fn save_tree(
 ///
 /// # Errors
 ///
-/// As the tree refuses a child, and no_memory.
+/// invalid_argument, detail the record's numbers, for a group or session
+/// `setpgid` and `setsid` could not have put it in, beside the members
+/// restored before it ([`Tree::fits`]); as the tree refuses a child; and
+/// no_memory. The members restored before it are then as they were.
 pub fn restore_tree(
     process: &ProcessRef,
     parent: &ProcessRef,
@@ -463,7 +473,30 @@ pub fn restore_tree(
     with_tree(|tree| -> Result<()> {
         join(tree, parent)?;
         tree.reserve().map_err(tree_error)?;
-        tree.insert_child(pid, parent.number(), process.clone()).map_err(tree_error)?;
+        // The members that name the held number are checked as members of
+        // its group or session, which they are once it is in the tree.
+        let mut named: Vec<u64, Kmalloc> = Vec::new_in(kmalloc());
+        if let Some(held) = held {
+            let names = |m: &&Member<ProcessRef>| m.group == held || m.session == held;
+            named
+                .try_reserve(tree.members().filter(names).count())
+                .map_err(|_| error(Kernel::NoMemory))?;
+            for member in tree.members().filter(names) {
+                let _ = named.push_within_capacity(member.pid);
+            }
+            rename(tree, &named, held, pid);
+        }
+        let placed = if tree.fits(pid, group, session) {
+            tree.insert_child(pid, parent.number(), process.clone()).map_err(tree_error)
+        } else {
+            Err(Kernel::InvalidArgument.status(tags::process::NUMBERS))
+        };
+        if let Err(why) = placed {
+            if let Some(held) = held {
+                rename(tree, &named, pid, held);
+            }
+            return Err(why);
+        }
         tree.set_space(pid, process.space_first());
         if let Some(member) = tree.get_mut(pid) {
             let checkpoint::Tree { subreaper, parent_death, execed, stopped, continued } =
@@ -478,28 +511,26 @@ pub fn restore_tree(
                 member.life = radix_posix::tree::Life::Stopped;
             }
         }
-        let Some(held) = held else { return Ok(()) };
-        let mut named: Vec<u64, Kmalloc> = Vec::new_in(kmalloc());
-        let count = tree.members().filter(|m| m.group == held || m.session == held).count();
-        named.try_reserve(count).map_err(|_| error(Kernel::NoMemory))?;
-        for member in tree.members().filter(|m| m.group == held || m.session == held) {
-            let _ = named.push_within_capacity(member.pid);
-        }
-        for other in named {
-            if let Some(member) = tree.get_mut(other) {
-                if member.group == held {
-                    member.group = pid;
-                }
-                if member.session == held {
-                    member.session = pid;
-                }
-            }
-        }
         Ok(())
     })?;
     process.make_posix_child();
     process.posix.lock().in_tree = true;
     Ok(())
+}
+
+/// Puts each of the members numbered in `named` whose group or session is
+/// `from` in `to` instead.
+fn rename(tree: &mut Tree<ProcessRef, Kmalloc>, named: &[u64], from: u64, to: u64) {
+    for &pid in named {
+        if let Some(member) = tree.get_mut(pid) {
+            if member.group == from {
+                member.group = to;
+            }
+            if member.session == from {
+                member.session = to;
+            }
+        }
+    }
 }
 
 /// `process`'s number, process group and session, putting it in the tree

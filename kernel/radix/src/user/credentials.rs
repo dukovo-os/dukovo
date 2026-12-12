@@ -26,7 +26,7 @@ use radix_abi::errors::Kernel;
 use radix_checkpoint::Writer;
 use radix_checkpoint::tags::process as tag;
 use radix_linux::credentials::{BLOCK_SIZE, Credentials as Linux};
-use radix_linux::errno::{EINVAL, ENOMEM};
+use radix_linux::errno::{EINVAL, ENOMEM, EPERM};
 use radix_mm::{Flags, HEAP, Kmalloc};
 
 use super::names::Identity;
@@ -56,19 +56,33 @@ pub fn save(process: &ProcessObject, writer: &mut Writer<'_>) {
 
 /// Gives `process`, which has not started, the credentials `block` of
 /// its checkpoint record, as `set_credentials` sets another process's:
-/// each id in its user map, and the capability sets Linux allows.
+/// each id in its user map, and the capability sets Linux allows; and no
+/// capability outside the bounding set it has, which its keeper gave it
+/// from the container's spec before the restore, so that an image gives
+/// back none the spec dropped.
 ///
 /// # Errors
 ///
 /// invalid_argument for credentials that do not fit the map, or a
-/// process in no map; no_memory.
+/// process in no map; not_permitted for a capability outside its bounding
+/// set; no_memory.
 pub fn load(process: &ProcessObject, block: &[u8]) -> Result<()> {
     let block: &[u8; BLOCK_SIZE] = block.try_into().map_err(|_| error(Kernel::InvalidArgument))?;
     let new = Linux::read(block);
-    change_inside(process, |inside| if new.fit(&*inside.map) { Ok(((), new)) } else { Err(EINVAL) })
-        .map_err(|errno| {
-            error(if errno == ENOMEM { Kernel::NoMemory } else { Kernel::InvalidArgument })
-        })
+    change_inside(process, |inside| {
+        if !new.fit(&*inside.map) {
+            Err(EINVAL)
+        } else if !new.bounded_by(inside.credentials.bounding) {
+            Err(EPERM)
+        } else {
+            Ok(((), new))
+        }
+    })
+    .map_err(|errno| match errno {
+        ENOMEM => error(Kernel::NoMemory),
+        EPERM => Kernel::NotPermitted.status(tag::CREDENTIALS),
+        _ => Kernel::InvalidArgument.status(tag::CREDENTIALS),
+    })
 }
 
 /// The heap records are made on.

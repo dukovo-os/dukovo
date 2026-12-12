@@ -12,6 +12,14 @@
 //! is the next page, of the same kind, and for pages another space wrote
 //! first, the next page of that space too. So a save of a heap of written
 //! pages is one run, and a restore reads them back in one go.
+//!
+//! [`NotedFrames`] keeps, while a domain's spaces are saved, the frames a
+//! save wrote that other spaces map too, so that their saves name the
+//! page the first one wrote.
+
+use alloc::collections::TryReserveError;
+use alloc::vec::Vec;
+use core::alloc::Allocator;
 
 use radix_abi::checkpoint::{PageRun, PageRunKind, RegionRecord};
 
@@ -240,6 +248,134 @@ const fn kind_of(page: Page) -> PageRunKind {
         Page::Written => PageRunKind::Written,
         Page::Shared { .. } => PageRunKind::Shared,
         Page::Unchanged => PageRunKind::Unchanged,
+    }
+}
+
+/// A frame a save wrote that other spaces map too: the process whose
+/// space wrote it, and the page's address there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Noted {
+    /// The frame's physical address.
+    pub phys: u64,
+    /// The machine number of the process whose space wrote it.
+    pub process: u64,
+    /// The page's address in that space.
+    pub address: u64,
+}
+
+/// The `phys` of a free slot of [`NotedFrames`]: no frame is at an
+/// address that is not a page's.
+const FREE: u64 = u64::MAX;
+
+/// The frames the saves of one domain's spaces wrote that other spaces
+/// map too, by physical address: a table of open addressing, kept at most
+/// three quarters full, so that a frame is noted and looked up in a probe
+/// or two however many there are. A domain whose spaces share a gibibyte
+/// notes 262,144 frames, a few at a time as its saves come to them, and a
+/// list kept in order would move half of them for each.
+pub struct NotedFrames<A: Allocator + Clone> {
+    /// The slots, a power of two of them or none.
+    slots: Vec<Noted, A>,
+    /// How many slots hold a frame.
+    len: usize,
+}
+
+impl<A: Allocator + Clone> NotedFrames<A> {
+    /// No frames, kept in `alloc`'s memory once there are some.
+    #[must_use]
+    pub fn new_in(alloc: A) -> Self {
+        NotedFrames { slots: Vec::new_in(alloc), len: 0 }
+    }
+
+    /// The process and address the frame at `phys` was noted with.
+    #[must_use]
+    pub fn get(&self, phys: u64) -> Option<(u64, u64)> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut at = self.home(phys);
+        loop {
+            let slot = &self.slots[at];
+            if slot.phys == phys {
+                return Some((slot.process, slot.address));
+            }
+            if slot.phys == FREE {
+                return None;
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    /// Notes each of `frames` but those noted already, by this save or an
+    /// earlier one: the first space to write a frame is the one the
+    /// others name.
+    ///
+    /// # Errors
+    ///
+    /// Without the memory for them; then none is noted.
+    pub fn note(&mut self, frames: &[Noted]) -> Result<(), TryReserveError> {
+        self.make_room(frames.len())?;
+        for &frame in frames {
+            self.place(frame);
+        }
+        Ok(())
+    }
+
+    /// Makes the table large enough to take `more` frames more and stay
+    /// three quarters full at most.
+    fn make_room(&mut self, more: usize) -> Result<(), TryReserveError> {
+        let need = self.len.saturating_add(more);
+        if need.saturating_mul(4) <= self.slots.len().saturating_mul(3) {
+            return Ok(());
+        }
+        // Past what a usize holds, the reservation below fails.
+        let size = need
+            .saturating_mul(4)
+            .div_ceil(3)
+            .max(16)
+            .checked_next_power_of_two()
+            .unwrap_or(usize::MAX);
+        let mut slots = Vec::new_in(self.slots.allocator().clone());
+        slots.try_reserve_exact(size)?;
+        while slots.len() < size {
+            // Within the capacity reserved above.
+            let _ = slots.push_within_capacity(Noted { phys: FREE, process: 0, address: 0 });
+        }
+        let old = core::mem::replace(&mut self.slots, slots);
+        self.len = 0;
+        for &frame in old.iter().filter(|frame| frame.phys != FREE) {
+            self.place(frame);
+        }
+        Ok(())
+    }
+
+    /// Puts `frame` in its slot, in room made, unless its frame is there.
+    fn place(&mut self, frame: Noted) {
+        let mask = self.slots.len() - 1;
+        let mut at = self.home(frame.phys);
+        loop {
+            let slot = &mut self.slots[at];
+            if slot.phys == frame.phys {
+                return;
+            }
+            if slot.phys == FREE {
+                *slot = frame;
+                self.len += 1;
+                return;
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    /// The slot a probe for the frame at `phys` starts at, in a table of
+    /// 16 slots or more: Fibonacci hashing of its page number, whose top
+    /// bits spread frames that lie side by side over the whole table.
+    fn home(&self, phys: u64) -> usize {
+        let bits = self.slots.len().trailing_zeros();
+        let spread = (phys / PAGE).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        // The shift leaves `bits` bits, fewer than a usize holds.
+        (spread >> (64 - bits)) as usize
     }
 }
 

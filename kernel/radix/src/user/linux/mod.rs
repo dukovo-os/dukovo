@@ -72,6 +72,7 @@ use radix_linux::errno::{self, EAFNOSUPPORT, EINTR, ENOSYS, ENOTSOCK, ENOTTY, EP
 use radix_linux::{flags, nr};
 use radix_mm::{Flags, HEAP, Kmalloc};
 
+pub(crate) use process::VFORK;
 pub use robust::ending;
 pub use seccomp::{
     exec_filter, exec_filter_permitted, exec_filter_waiting, forget_exec_filter, take_exec_filter,

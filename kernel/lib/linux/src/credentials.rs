@@ -206,6 +206,18 @@ impl Credentials {
             && self.securebits & !(SECURE_ALL_BITS | SECURE_ALL_LOCKS) == 0
     }
 
+    /// Whether each of its capability sets is within `bounding`: what a
+    /// restore asks of the credentials a checkpoint image gives a process,
+    /// against the bounding set its keeper gave it from the container's
+    /// spec, so that no image gives back a capability the spec dropped.
+    /// Linux lets permitted run past the bounding set, which limits only
+    /// what `execve` grants; a restore takes no more than a `create` from
+    /// the same spec could have.
+    pub fn bounded_by(&self, bounding: u64) -> bool {
+        let sets = [self.permitted, self.effective, self.inheritable, self.bounding, self.ambient];
+        sets.iter().all(|&set| set & !bounding == 0)
+    }
+
     /// Whether `new` is a change it could make itself by Linux's calls,
     /// which radix-process(2)'s `set_credentials` asks of a process that
     /// sets its own: each user and group one it has, or any with
@@ -948,6 +960,31 @@ mod tests {
         assert!(!www.may_become(&root));
         assert!(www.may_become(&www));
         assert!(!www.may_become(&Credentials { group_count: 1, groups: [5; GROUPS_MAX], ..www }));
+    }
+
+    #[test]
+    fn restored_credentials_stay_in_the_bounding_set_given() {
+        let spec = Credentials::ROOT.drop_bounding(u64::from(CAP_SETUID)).unwrap().bounding;
+        let without = |set: u64| set & !(1 << CAP_SETUID);
+        let narrow = Credentials {
+            permitted: without(CAP_ALL),
+            effective: without(CAP_ALL),
+            inheritable: 0,
+            bounding: spec,
+            ambient: 0,
+            ..Credentials::ROOT
+        };
+        assert!(narrow.bounded_by(spec));
+        assert!(!Credentials::ROOT.bounded_by(spec));
+        for widened in [
+            Credentials { permitted: CAP_ALL, ..narrow },
+            Credentials { effective: CAP_ALL, permitted: CAP_ALL, ..narrow },
+            Credentials { inheritable: 1 << CAP_SETUID, ..narrow },
+            Credentials { bounding: CAP_ALL, ..narrow },
+        ] {
+            assert!(!widened.bounded_by(spec));
+        }
+        assert!(Credentials { bounding: spec, ..user(33) }.bounded_by(spec));
     }
 
     #[test]

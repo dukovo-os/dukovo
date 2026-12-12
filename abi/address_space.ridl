@@ -339,9 +339,13 @@ interface address_space = 0x0003 version 6 {
     /// on, as Linux's soft-dirty bits do, so that `save_pages` with
     /// written_only writes those alone; or stops. Each page costs one
     /// fault the first time it is written after each save. Every mark is
-    /// cleared when it starts; a fork's child notes them as its parent
-    /// does, its pages marked as they were. Needs the control right.
+    /// cleared when it starts, so it starts only as `regions` reads, on a
+    /// space of a frozen, settled domain, not the caller's, whose programs
+    /// write nothing while the marks go (invalid_argument otherwise): a
+    /// pre-dump starts it after its save, before the thaw. A fork's child
+    /// notes them as its parent does, its pages marked as they were. Needs
+    /// the control right.
     /// (Since version 6, ADR 0955.)
     method track_writes = 21 (on: bool) -> ()
-        raises [no_such_slot, empty_slot, missing_rights, no_memory];
+        raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory];
 }

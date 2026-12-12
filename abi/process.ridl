@@ -1228,29 +1228,43 @@ interface process = 0x000a version 19 {
     /// of the same domain, or the caller's own process), and has every
     /// other part of the record set as the call that sets it on a running
     /// process would check it: credentials by the number space's user map,
-    /// limits no higher than the limits the process was started with, and
-    /// each seccomp filter by the filter checker, with `base_filter`, the
-    /// container's own, the first filter of every chain (invalid_argument
-    /// otherwise). A record of an ended process makes it ended, with its
-    /// code, for its parent to wait for. busy once it has a thread. Needs
-    /// the control right. (Since version 19, ADR 0954.)
+    /// with no capability outside the bounding set the process has
+    /// (not_permitted); limits no higher than the limits the process was
+    /// started with; memory.jit only if the process has it already
+    /// (radix-jit(2)'s `allow`, not_permitted otherwise); a process group
+    /// and session `setpgid` and `setsid` could have put it in, beside the
+    /// processes restored before it; and each seccomp filter by the filter
+    /// checker, with `base_filter`, the container's own, the first filter
+    /// of every chain (invalid_argument otherwise). A record of an ended
+    /// process makes it ended, with its code, for its parent to wait for.
+    /// busy once it has a thread. Needs the control right. (Since version
+    /// 19, ADR 0954.)
     method restore = 86 (record: in bytes, numbers: slot, parent: slot, base_filter: in bytes)
         -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 occupied, busy, not_permitted, bad_address, no_memory, over_limit];
-    /// Makes a thread of this process, which `restore` made, from `record`,
-    /// at the record's number, and answers that number. The thread is held
-    /// as its domain is frozen; when it runs, it takes its pending signals,
-    /// then runs again the call a settle ended, if any, then goes on at the
-    /// record's registers. Registers and extended state are checked as a
-    /// return from a signal handler checks them, and a state component
-    /// this machine's processor lacks is not_supported. Where the process's
-    /// vDSO is another build than the one it had (radix-address-space(2)'s
+    /// Makes a thread of this process, which `restore` made and whose
+    /// threads have not run yet (invalid_argument otherwise), from
+    /// `record`, at the record's number, and answers that number. The
+    /// thread numbered as its process comes first, if the process has one:
+    /// after another thread it is invalid_argument, as that thread made it
+    /// a process whose first thread had ended. The thread is held as its
+    /// domain is frozen; when it runs, it takes its pending signals, then
+    /// runs again the call a settle ended, if any, then goes on at the
+    /// record's registers. Its seccomp chain is the one in `restore`'s
+    /// record that it was saved with (invalid_argument for another), and
+    /// under a `base_filter` it has one (invalid_argument for a thread no
+    /// filter limits); a record may give it `no_new_privs`, never take it
+    /// away. Registers and extended state are checked as a return from a
+    /// signal handler checks them, and a state component this machine's
+    /// processor lacks is not_supported. Where the process's vDSO is
+    /// another build than the one it had (radix-address-space(2)'s
     /// `map_vdso`), a thread that would go on in the vDSO outside its entry
     /// table, or that has a signal handler's frame pushed there and not yet
     /// returned from, is not_supported, detail 1. (Since version 19, ADRs
     /// 0954 and 0955.)
     method restore_thread = 87 (record: in bytes) -> (number: u64)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
-                occupied, not_supported, bad_address, no_memory, too_many_threads];
+                occupied, not_permitted, not_supported, bad_address, no_memory,
+                too_many_threads];
 }

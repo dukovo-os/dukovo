@@ -901,23 +901,27 @@ impl ProcessObject {
 
     /// Takes the parts of a process record [`Self::save`] writes, which
     /// the record checked, as the calls that set them would: a name of
-    /// UTF-8, an I/O class and level `set_io_priority` takes.
+    /// UTF-8, an I/O class and level `set_io_priority` takes, and
+    /// memory.jit only if the process has it, as only a holder of the jit
+    /// capability gives it (radix-jit(2)'s `allow`): its keeper, before
+    /// the restore.
     ///
     /// # Errors
     ///
-    /// invalid_argument for a name or an I/O priority those refuse.
+    /// invalid_argument for a name or an I/O priority those refuse;
+    /// not_permitted for memory.jit the process was not given.
     pub fn load(&self, record: &ProcessRecord<'_>) -> Result<()> {
         let name = core::str::from_utf8(record.name).map_err(|_| error(Kernel::InvalidArgument))?;
         let (class, level) = record.io_priority;
         if IoClass::from_raw(class).is_none() || level >= IO_LEVELS {
             return Err(error(Kernel::InvalidArgument));
         }
+        if record.jit && !self.jit() {
+            return Err(Kernel::NotPermitted.status(tags::process::JIT));
+        }
         self.set_name(Name::new(name));
         if let Some(args) = record.args {
             self.set_args(args);
-        }
-        if record.jit {
-            self.allow_jit();
         }
         if record.jit_refused {
             self.refuse_jit();
@@ -1497,6 +1501,9 @@ impl ProcessObject {
         // process's for the thread that leads it, or that number claimed.
         let numbers = process.numbers();
         let mut given = None;
+        // Whether this thread took the process's own number from those
+        // started after it, which a spawn that fails gives back.
+        let mut took_own = false;
         let restored = match start {
             Start::Restored(_, local) => Some(local),
             Start::Fresh(_) | Start::Registers(_) => None,
@@ -1505,18 +1512,23 @@ impl ProcessObject {
             let space = numbers.as_ref().ok_or(error(Kernel::InvalidArgument))?;
             if u64::from(local) == process.local_number() {
                 if process.numbered.swap(true, Ordering::Relaxed) {
-                    return Err(error(Kernel::Occupied));
+                    return Err(process.restored_leader_refusal());
                 }
+                took_own = true;
                 options = options.number(process.number);
             } else {
                 let machine = sched::take_number();
                 space.set_aside(None)?.claim(local, machine, false, false)?;
                 options = options.number(machine);
                 given = Some(machine);
-                process.numbered.store(true, Ordering::Relaxed);
+                // A process whose leading thread ended before the
+                // checkpoint is restored without it, and no thread started
+                // after has the process's number, as on Linux.
+                took_own = !process.numbered.swap(true, Ordering::Relaxed);
             }
             user.local.store(local, Ordering::Release);
         } else if !process.numbered.swap(true, Ordering::Relaxed) {
+            took_own = true;
             options = options.number(process.number);
             user.local.store(process.local.load(Ordering::Acquire), Ordering::Release);
         } else if let Some(space) = &numbers {
@@ -1533,6 +1545,9 @@ impl ProcessObject {
             // Never made: its numbers go now.
             if let (Some(space), Some(machine)) = (&numbers, given) {
                 space.release(machine);
+            }
+            if took_own {
+                process.numbered.store(false, Ordering::Relaxed);
             }
             match err {
                 SpawnError::Stopping => error(Kernel::Gone),
@@ -1607,6 +1622,21 @@ impl ProcessObject {
         set_ready(&user);
         sched::release(&thread);
         Ok(thread)
+    }
+
+    /// Why the thread that leads it, restored at its own number, cannot
+    /// be started now: occupied if one has its number already, and
+    /// invalid_argument, detail the record's number, if another thread was
+    /// restored first, which made the process one whose leader had ended.
+    #[cold]
+    fn restored_leader_refusal(&self) -> radix_abi::Status {
+        let mut led = false;
+        self.with_threads(&mut |threads| led = threads.iter().any(|t| t.id() == self.number));
+        if led {
+            error(Kernel::Occupied)
+        } else {
+            Kernel::InvalidArgument.status(tags::thread::NUMBER)
+        }
     }
 
     /// Ends it with exit code `code`, unless it is ending already, as

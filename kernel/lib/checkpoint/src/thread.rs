@@ -13,6 +13,7 @@ use radix_abi::signal::StackFlags;
 use radix_posix::signal::{UNBLOCKABLE, valid};
 
 use crate::check::{self, REGISTERS};
+use crate::process::INSTRUCTION;
 use crate::tags::thread as tag;
 use crate::{Field, RecordError, Signal, Writer, each_field, read};
 
@@ -61,6 +62,12 @@ pub struct Seccomp {
     /// The newest filter of its chain, by its place in its process
     /// record's list; a thread in filter mode has one, and no other does.
     pub head: Option<usize>,
+    /// Its chain's [`ChainPrint`], 0 with no chain. The list is made
+    /// again for each thread's record, and a thread that ends between its
+    /// process's record and this one leaves a list whose places name
+    /// other chains: a restore takes the chain at `head` only if its
+    /// filters give the same print.
+    pub chain: u64,
 }
 
 impl Seccomp {
@@ -69,18 +76,19 @@ impl Seccomp {
 
     /// Writes it as the [`tag::SECCOMP`] entry.
     pub fn write(&self, writer: &mut Writer<'_>) {
-        let &Seccomp { mode, no_new_privs, head } = self;
+        let &Seccomp { mode, no_new_privs, head, chain } = self;
         let head = head.map_or(0, |at| at as u64 + 1);
-        writer.words(tag::SECCOMP, &[u64::from(mode), u64::from(no_new_privs), head]);
+        writer.words(tag::SECCOMP, &[u64::from(mode), u64::from(no_new_privs), head, chain]);
     }
 
     /// The seccomp a [`tag::SECCOMP`] entry holds.
     fn read(field: &Field<'_>) -> Result<Seccomp, RecordError> {
-        let [mode, no_new_privs, head] = field.words::<3>()?;
+        let [mode, no_new_privs, head, chain] = field.words::<4>()?;
         let filtered = mode == u64::from(Seccomp::FILTER);
         if mode > u64::from(Seccomp::FILTER)
             || !check::yes_or_no(no_new_privs)
             || filtered != (head != 0)
+            || (!filtered && chain != 0)
             || u32::try_from(head).is_err()
         {
             return Err(RecordError::Invalid(field.tag));
@@ -89,7 +97,55 @@ impl Seccomp {
             mode: mode as u8,
             no_new_privs: no_new_privs == 1,
             head: head.checked_sub(1).map(|at| at as usize),
+            chain,
         })
+    }
+}
+
+/// A print of a seccomp chain's filters, which a thread record keeps with
+/// the place of its chain ([`Seccomp::chain`]): 64-bit FNV-1a over each
+/// filter, newest first, as its number of instructions, whether it logs,
+/// and its program. Not a proof against a chain made to match another:
+/// a record can name any chain of its process's list anyway, and every
+/// chain starts with the container's own filter, which the kernel checks
+/// apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainPrint(u64);
+
+impl ChainPrint {
+    /// FNV-1a's offset basis.
+    const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    /// FNV-1a's prime.
+    const PRIME: u64 = 0x0100_0000_01b3;
+
+    /// The print of no filters, to which [`ChainPrint::add`] adds them.
+    pub const EMPTY: ChainPrint = ChainPrint(ChainPrint::BASIS);
+
+    /// Adds the next filter of the chain, the one the filter added before
+    /// was added to: its `instructions` instructions of `program`, each
+    /// as its 8 bytes, and whether it logs.
+    pub fn add(
+        &mut self,
+        log: bool,
+        instructions: usize,
+        program: impl Iterator<Item = [u8; INSTRUCTION]>,
+    ) {
+        self.bytes(&(instructions as u64).to_le_bytes());
+        self.bytes(&[u8::from(log)]);
+        for instruction in program {
+            self.bytes(&instruction);
+        }
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(ChainPrint::PRIME);
+        }
+    }
+
+    /// The print of the filters added.
+    pub const fn value(self) -> u64 {
+        self.0
     }
 }
 
@@ -176,8 +232,10 @@ impl<'a> ThreadRecord<'a> {
     /// # Errors
     ///
     /// What makes the bytes no thread record, a field of the wrong size,
-    /// one twice, [`RecordError::Missing`] without its number or registers,
-    /// and [`RecordError::Invalid`] for a value a restore refuses.
+    /// one twice, [`RecordError::Missing`] without its number, registers
+    /// or seccomp, and [`RecordError::Invalid`] for a value a restore
+    /// refuses. Its seccomp is never left out: read as none, it would
+    /// free the thread of its filters.
     pub fn read(bytes: &'a [u8]) -> Result<ThreadRecord<'a>, RecordError> {
         let mut record = ThreadRecord {
             bytes,
@@ -197,7 +255,7 @@ impl<'a> ThreadRecord<'a> {
             vdso_frames: 0,
             affinity: None,
         };
-        let mut has_registers = false;
+        let (mut has_registers, mut has_seccomp) = (false, false);
         each_field(bytes, RecordKind::Thread, |field| {
             let invalid = RecordError::Invalid(field.tag);
             match field.tag {
@@ -271,7 +329,10 @@ impl<'a> ThreadRecord<'a> {
                     record.linux =
                         Linux { set_child_tid, clear_child_tid, robust_list, robust_len };
                 }
-                tag::SECCOMP => record.seccomp = Seccomp::read(&field)?,
+                tag::SECCOMP => {
+                    record.seccomp = Seccomp::read(&field)?;
+                    has_seccomp = true;
+                }
                 tag::SCHEDULING => {
                     let [policy, priority, nice] = field.words::<3>()?;
                     if !check::scheduling(policy, priority, nice as i64) {
@@ -308,6 +369,9 @@ impl<'a> ThreadRecord<'a> {
         }
         if !has_registers {
             return Err(RecordError::Missing(tag::REGISTERS));
+        }
+        if !has_seccomp {
+            return Err(RecordError::Missing(tag::SECCOMP));
         }
         if record.restart.is_some()
             && !check::restart(record.registers[check::RIP], u64::from(record.no_handler()))

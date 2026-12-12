@@ -48,9 +48,9 @@ use radix_bpf::calls::{CALLS, WORDS};
 use radix_bpf::seccomp::{AUDIT_ARCH_X86_64, Action, RET_ALLOW, RET_KILL_PROCESS, is_stricter};
 use radix_bpf::{Calls, INSTRUCTION, Instruction, MAX_INSTRUCTIONS, Program, SeccompData};
 use radix_cap::{ObjectKind, Rights};
-use radix_checkpoint::Writer;
 use radix_checkpoint::process::{Filter as CheckpointFilter, ProcessRecord};
-use radix_checkpoint::thread::Seccomp as CheckpointSeccomp;
+use radix_checkpoint::thread::{ChainPrint, Seccomp as CheckpointSeccomp};
+use radix_checkpoint::{Writer, tags};
 use radix_hal::{SyscallRegs, UserMode};
 use radix_klog::info;
 use radix_linux::errno::{EACCES, EINVAL, ENOMEM, ENOSYS, EOPNOTSUPP, ESRCH};
@@ -250,17 +250,31 @@ impl Filters {
         for filter in &self.0 {
             let parent = filter.parent.as_ref().and_then(|parent| self.place(parent));
             let instructions = filter.program.instructions();
-            let program = instructions.iter().map(|&Instruction { code, jt, jf, k }| {
-                let mut bytes = [0u8; INSTRUCTION];
-                bytes[..2].copy_from_slice(&code.to_le_bytes());
-                bytes[2] = jt;
-                bytes[3] = jf;
-                bytes[4..].copy_from_slice(&k.to_le_bytes());
-                bytes
-            });
+            let program = instructions.iter().copied().map(sock_filter);
             CheckpointFilter::write(writer, parent, filter.log, instructions.len(), program);
         }
     }
+}
+
+/// The 8 bytes of `instruction`, as a `struct sock_filter` holds it.
+fn sock_filter(Instruction { code, jt, jf, k }: Instruction) -> [u8; INSTRUCTION] {
+    let mut bytes = [0u8; INSTRUCTION];
+    bytes[..2].copy_from_slice(&code.to_le_bytes());
+    bytes[2] = jt;
+    bytes[3] = jf;
+    bytes[4..].copy_from_slice(&k.to_le_bytes());
+    bytes
+}
+
+/// The print of the chain `chain` ends, which a thread's checkpoint record
+/// keeps beside the chain's place in its process's list ([`ChainPrint`]).
+fn print_of(chain: &Chain) -> u64 {
+    let mut print = ChainPrint::EMPTY;
+    for filter in core::iter::successors(Some(chain), |filter| filter.parent.as_ref()) {
+        let instructions = filter.program.instructions();
+        print.add(filter.log, instructions.len(), instructions.iter().copied().map(sock_filter));
+    }
+    print.value()
 }
 
 /// The filters `restore` rebuilt from a process's checkpoint record, in
@@ -333,8 +347,8 @@ pub fn restore_filters(
 
 impl Seccomp {
     /// Writes a thread's seccomp as its checkpoint record's, naming its
-    /// chain's newest filter by its place in `filters`. Returns `false`
-    /// for a chain the list misses.
+    /// chain's newest filter by its place in `filters`, with the chain's
+    /// print. Returns `false` for a chain the list misses.
     pub fn save(&self, filters: &Filters, writer: &mut Writer<'_>) -> bool {
         // The calls allowed whatever their arguments follow from the
         // chain, and are worked out again from it.
@@ -351,42 +365,56 @@ impl Seccomp {
             mode: mode.load(Ordering::Acquire),
             no_new_privs: no_new_privs.load(Ordering::Relaxed),
             head,
+            chain: chain.as_ref().map_or(0, print_of),
         };
         saved.write(writer);
         true
     }
 
     /// Gives a thread that has not run yet the seccomp of its checkpoint
-    /// record, from its process's `filters`: as a thread would set it, a
-    /// filter needs `no_new_privs` but for the container's own, alone.
+    /// record, from its process's `filters`, as a create from the
+    /// container's spec could have it: under the container's own filter,
+    /// if it has one, every thread is in filter mode with a chain that
+    /// starts with it (`restore_filters` checks each chain's first), as
+    /// strict mode is never set over a filter; and a filter needs
+    /// `no_new_privs`, but for the container's own alone. A record may
+    /// give the thread `no_new_privs`, and never takes it away.
     ///
     /// # Errors
     ///
-    /// invalid_argument for a filter the list does not have; not_permitted
-    /// for filters without `no_new_privs`.
+    /// invalid_argument for a filter the list does not have, a chain whose
+    /// filters are not those the record was saved with, or a thread no
+    /// filter limits under the container's own; not_permitted for filters
+    /// without `no_new_privs`.
     pub fn load(
         &self,
         saved: &CheckpointSeccomp,
-        filters: Option<&RestoredFilters>,
+        filters: &RestoredFilters,
     ) -> core::result::Result<(), Status> {
-        let &CheckpointSeccomp { mode, no_new_privs, head } = saved;
-        self.no_new_privs.store(no_new_privs, Ordering::Relaxed);
+        let &CheckpointSeccomp { mode, no_new_privs, head, chain: print } = saved;
+        if no_new_privs {
+            self.no_new_privs.store(true, Ordering::Relaxed);
+        }
+        let invalid = Kernel::InvalidArgument.status(tags::thread::SECCOMP);
         match (mode, head) {
+            (SECCOMP_MODE_DISABLED | SECCOMP_MODE_STRICT, None) if filters.base => Err(invalid),
             (SECCOMP_MODE_DISABLED, None) => Ok(()),
             (SECCOMP_MODE_STRICT, None) => {
                 self.mode.store(SECCOMP_MODE_STRICT, Ordering::Release);
                 Ok(())
             }
             (SECCOMP_MODE_FILTER, Some(at)) => {
-                let filters = filters.ok_or(Kernel::InvalidArgument.status(0))?;
-                let chain = filters.chains.get(at).ok_or(Kernel::InvalidArgument.status(0))?;
-                if !no_new_privs && (!filters.base || chain.count != 1) {
+                let chain = filters.chains.get(at).ok_or(invalid)?;
+                if print_of(chain) != print {
+                    return Err(invalid);
+                }
+                if !self.no_new_privs() && (!filters.base || chain.count != 1) {
                     return Err(Kernel::NotPermitted.status(0));
                 }
                 self.set_chain(chain);
                 Ok(())
             }
-            _ => Err(Kernel::InvalidArgument.status(0)),
+            _ => Err(invalid),
         }
     }
 }

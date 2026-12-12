@@ -10,7 +10,10 @@ use std::vec::Vec;
 
 use radix_abi::checkpoint::{PageRun, PageRunKind, RegionKind, RegionRecord};
 
-use super::{PAGE, Page, Runs, read_region, read_run, region_size, write_region, write_run};
+use super::{
+    FREE, Noted, NotedFrames, PAGE, Page, Runs, read_region, read_run, region_size, write_region,
+    write_run,
+};
 use crate::RecordError;
 
 fn heap() -> RegionRecord {
@@ -186,4 +189,39 @@ fn joins_tells_whether_a_page_would_close_the_run() {
     assert!(!runs.joins(2 * PAGE, Page::Written));
     assert_eq!(runs.finish().map(|run| run.pages), Some(1));
     assert_eq!(runs.finish(), None);
+}
+
+/// A frame noted at `phys` by the process numbered as its page.
+fn frame(phys: u64) -> Noted {
+    Noted { phys, process: phys / PAGE, address: 0x1000_0000 + phys }
+}
+
+#[test]
+fn a_frame_is_named_by_the_first_save_that_noted_it() {
+    let mut frames = NotedFrames::new_in(std::alloc::Global);
+    assert_eq!(frames.get(0x1000), None);
+    frames.note(&[frame(0x1000), frame(0x5000)]).unwrap();
+    // A second save maps the same frame at another address.
+    frames.note(&[Noted { phys: 0x1000, process: 9, address: 0x2000 }]).unwrap();
+    assert_eq!(frames.get(0x1000), Some((1, 0x1000_1000)));
+    assert_eq!(frames.get(0x5000), Some((5, 0x1000_5000)));
+    assert_eq!(frames.get(0x3000), None);
+    assert_eq!(frames.len, 2);
+}
+
+#[test]
+fn a_gibibyte_of_shared_frames_stays_findable_as_the_table_grows() {
+    let mut frames = NotedFrames::new_in(std::alloc::Global);
+    let pages = (1u64 << 30) / PAGE;
+    // In batches as a save notes them, from frames spread over 4 GiB.
+    let all: Vec<Noted> = (0..pages).map(|page| frame((page * 4 + page % 3) * PAGE)).collect();
+    for batch in all.chunks(64) {
+        frames.note(batch).unwrap();
+    }
+    assert_eq!(frames.len as u64, pages);
+    assert!(frames.len * 4 <= frames.slots.len() * 3, "at most three quarters full");
+    assert!(frames.slots.len().is_power_of_two());
+    assert!(all.iter().all(|noted| frames.get(noted.phys) == Some((noted.process, noted.address))));
+    assert_eq!(frames.get(PAGE), None);
+    assert_eq!(frames.slots.iter().filter(|slot| slot.phys != FREE).count(), frames.len);
 }

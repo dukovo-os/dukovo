@@ -500,6 +500,11 @@ fn returning_interrupted(me: &ThreadRef) {
         // way back would find the flags set on every pass.
         if me.is_held() || me.settles() {
             hold::park(me);
+            // A restored thread parks first in its frozen domain: once it
+            // goes on, the restore of its process is over.
+            if matches!(user.start, Start::Restored(..)) {
+                checkpoint::restore_over(&user.process);
+            }
         }
         let handler = posix::signal::deliver(me, user);
         if me.should_stop() {

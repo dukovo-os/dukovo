@@ -646,6 +646,39 @@ fn a_number_is_claimed_as_it_was() {
 }
 
 #[test]
+fn a_restored_leader_takes_the_place_of_the_number_held_for_its_group() {
+    let mut space = numbers();
+    // A member restored before its group's leader holds the group's number.
+    room(&mut space);
+    assert_eq!(space.claim(5, 50, false, true), Ok(()));
+    assert_eq!(give(&mut space, 60, false), 1, "a thread");
+    room(&mut space);
+    assert_eq!(space.claim(5, 51, false, false), Err(NumbersError::InUse), "a thread may not");
+    assert_eq!(space.claim(5, 52, false, true), Err(NumbersError::InUse), "nor a second hold");
+    assert_eq!(space.claim(5, 70, true, false), Ok(()));
+    assert_eq!(space.machine(5), Some(70));
+    assert_eq!(space.number(50), None, "the held number's machine number has none");
+    assert_eq!(space.held().count(), 0);
+    assert_eq!(space.process_count(), 1);
+    assert_eq!(space.len(), 2);
+    // Its room was taken: the next claim needs more.
+    assert_eq!(space.claim(6, 71, true, false), Err(NumbersError::NotReserved));
+}
+
+#[test]
+fn only_a_process_or_a_held_number_names_a_group() {
+    let mut space = numbers();
+    assert_eq!(give(&mut space, 10, true), 1);
+    assert_eq!(give(&mut space, 11, false), 2);
+    assert_eq!(give(&mut space, 12, true), 3);
+    assert!(space.hold(12));
+    assert_eq!(space.leader(1), Some(10));
+    assert_eq!(space.leader(2), None, "a thread's number");
+    assert_eq!(space.leader(3), Some(12), "a reaped leader's, held");
+    assert_eq!(space.leader(4), None);
+}
+
+#[test]
 fn spaces_nest_eight_levels_deep() {
     let mut level = 0;
     let mut spaces = Vec::new();
@@ -669,6 +702,42 @@ fn spaces_nest_eight_levels_deep() {
     assert_eq!(spaces[0].number(501), Some(2));
     assert_eq!(spaces[0].process_count(), 2);
     assert_eq!(spaces[7].process_count(), 1);
+}
+
+#[test]
+fn a_restored_process_joins_only_a_group_of_its_own_session() {
+    let mut tree = T::new(Global);
+    // A shell, 10, leads its session; its job 11 leads a group with 12 in
+    // it; 13 is in the shell's group.
+    tree.insert_root(10, 10).unwrap();
+    for pid in [11, 12, 13] {
+        tree.insert_child(pid, 10, pid).unwrap();
+    }
+    tree.set_group(10, 11, 11).unwrap();
+    tree.set_group(10, 12, 11).unwrap();
+    // 20 leads a session of its own.
+    tree.insert_root(20, 20).unwrap();
+    assert!(tree.fits(14, 11, 10));
+    assert!(tree.fits(14, 14, 10), "a group of its own");
+    assert!(tree.fits(14, 14, 14), "a session of its own");
+    assert!(!tree.fits(14, 15, 14), "a session leader leads its own group");
+    assert!(!tree.fits(14, 11, 20), "group 11 is session 10's");
+    assert!(!tree.fits(14, 20, 10), "group 20's leader is in session 20");
+    assert!(!tree.fits(14, 12, 20), "12 made no group, but is in session 10");
+    assert!(!tree.fits(14, 11, 11), "11 leads no session");
+    assert!(tree.fits(14, 13, 10), "13 is in session 10, if not in a group 13");
+    // Members restored before it in its own group or session.
+    tree.get_mut(12).unwrap().group = 30;
+    assert!(tree.fits(30, 30, 10));
+    assert!(!tree.fits(30, 30, 20), "its group's member 12 is in session 10");
+    tree.get_mut(12).unwrap().session = 30;
+    assert!(!tree.fits(30, 30, 10), "12 is in its session, which only it leads");
+    assert!(tree.fits(30, 30, 30));
+    // Put back as it fits, the tree keeps its invariants.
+    tree.insert_child(30, 10, 30).unwrap();
+    let restored = tree.get_mut(30).unwrap();
+    (restored.group, restored.session) = (30, 30);
+    assert_eq!(tree.check(), Ok(()));
 }
 
 #[test]
