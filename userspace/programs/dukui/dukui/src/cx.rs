@@ -14,8 +14,12 @@
 use std::any::{Any, TypeId};
 use std::fmt;
 use std::hash::Hash;
+use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use futures_core::Stream;
 
 use crate::chain::Chain;
 use crate::command::{AnyCommand, Returns};
@@ -25,7 +29,8 @@ use crate::log;
 use crate::model::{Model, Shared};
 use crate::part::Part;
 use crate::rng::Rng;
-use crate::{Commands, Component, DateTime, NewId, Origin, Reason, Text};
+use crate::task::{Inbox, Progress, Sender, Spawning, TaskRecord};
+use crate::{Commands, Component, DateTime, NewId, Origin, Priority, Reason, Report, Text};
 
 /// What a `cx` holds for one `run` or `start`, and what it gathers.
 pub(crate) struct CxCore {
@@ -36,6 +41,11 @@ pub(crate) struct CxCore {
     pub(crate) returns: Option<Returns>,
     pub(crate) now: DateTime,
     pub(crate) rng: Rng,
+    /// The priority of the tasks spawned here that ask for none.
+    pub(crate) priority: Priority,
+    pub(crate) inbox: Arc<Inbox>,
+    /// The owner's life, which its senders read.
+    pub(crate) life: Arc<AtomicBool>,
 
     pub(crate) outgoing: Vec<Outgoing>,
     pub(crate) apart: Vec<Box<dyn AnyCommand>>,
@@ -45,10 +55,28 @@ pub(crate) struct CxCore {
     pub(crate) touched: Vec<ModelKey>,
     pub(crate) touched_all: bool,
     pub(crate) ui: Vec<UiCall>,
+    pub(crate) tasks: Vec<TaskRecord>,
+    pub(crate) cancels: Vec<(ElementKey, Option<Text>)>,
+    pub(crate) progress: Vec<Report>,
+}
+
+/// What a `cx` needs for the tasks it spawns: the runtime's inbox, the
+/// owner's life, and the priority its chain gives.
+pub(crate) struct TaskSeam {
+    pub(crate) priority: Priority,
+    pub(crate) inbox: Arc<Inbox>,
+    pub(crate) life: Arc<AtomicBool>,
 }
 
 impl CxCore {
-    pub(crate) fn new(me: Address, chain: Arc<Chain>, now: DateTime, rng: Rng) -> CxCore {
+    pub(crate) fn new(
+        me: Address,
+        chain: Arc<Chain>,
+        now: DateTime,
+        rng: Rng,
+        seam: TaskSeam,
+    ) -> CxCore {
+        let TaskSeam { priority, inbox, life } = seam;
         CxCore {
             me,
             chain,
@@ -56,6 +84,9 @@ impl CxCore {
             returns: None,
             now,
             rng,
+            priority,
+            inbox,
+            life,
             outgoing: Vec::new(),
             apart: Vec::new(),
             undo: Vec::new(),
@@ -64,7 +95,16 @@ impl CxCore {
             touched: Vec::new(),
             touched_all: false,
             ui: Vec::new(),
+            tasks: Vec::new(),
+            cancels: Vec::new(),
+            progress: Vec::new(),
         }
+    }
+
+    fn spawn<C: Commands>(&mut self, task: TaskRecord) -> Spawning<'_, C> {
+        let index = self.tasks.len();
+        self.tasks.push(task);
+        Spawning::new(&mut self.tasks[index])
     }
 
     /// The core for running the command `command`.
@@ -287,6 +327,144 @@ macro_rules! shared_calls {
             #[must_use]
             pub fn origin(&self) -> &Origin {
                 self.core.chain.origin()
+            }
+
+            /// Runs `future` on DukUI's async runtime, after the frame
+            /// that shows this command's change (at once in `start`), and
+            /// sends its output back here as the command `make` builds
+            /// from it, or from anything the output converts into with
+            /// `Into`, as a `Carried<T>` field takes a `T`. The future
+            /// is `Send + 'static`: what it uses moves into it.
+            pub fn spawn<F, V>(
+                &mut self,
+                future: F,
+                make: impl FnOnce(V) -> T::Command + 'static,
+            ) -> Spawning<'_, T::Command>
+            where
+                F: Future + Send + 'static,
+                F::Output: Into<V> + Send + 'static,
+            {
+                self.core.spawn(TaskRecord::future(move |_| future, make, false))
+            }
+
+            /// As [`spawn`](Self::spawn), with the future made by `work`
+            /// from the task's `Progress`, through which it reports.
+            pub fn spawn_with_progress<W, F, V>(
+                &mut self,
+                work: W,
+                make: impl FnOnce(V) -> T::Command + 'static,
+            ) -> Spawning<'_, T::Command>
+            where
+                W: FnOnce(Progress) -> F + 'static,
+                F: Future + Send + 'static,
+                F::Output: Into<V> + Send + 'static,
+            {
+                self.core.spawn(TaskRecord::future(work, make, true))
+            }
+
+            /// Runs `work`, which computes, on the app's CPU pool, and
+            /// sends its output back as [`spawn`](Self::spawn) does.
+            pub fn spawn_compute<W, O, V>(
+                &mut self,
+                work: W,
+                make: impl FnOnce(V) -> T::Command + 'static,
+            ) -> Spawning<'_, T::Command>
+            where
+                W: FnOnce() -> O + Send + 'static,
+                O: Into<V> + Send + 'static,
+            {
+                self.core.spawn(TaskRecord::closure(true, move |_| work(), make, false))
+            }
+
+            /// As [`spawn_compute`](Self::spawn_compute), with the task's
+            /// `Progress`, which also says when it was canceled.
+            pub fn spawn_compute_with_progress<W, O, V>(
+                &mut self,
+                work: W,
+                make: impl FnOnce(V) -> T::Command + 'static,
+            ) -> Spawning<'_, T::Command>
+            where
+                W: FnOnce(Progress) -> O + Send + 'static,
+                O: Into<V> + Send + 'static,
+            {
+                self.core.spawn(TaskRecord::closure(true, work, make, true))
+            }
+
+            /// Runs `work`, which waits in the kernel (a file, a service
+            /// call that blocks, a library doing its own input and
+            /// output), on the app's blocking pool, and sends its output
+            /// back as [`spawn`](Self::spawn) does.
+            pub fn spawn_blocking<W, O, V>(
+                &mut self,
+                work: W,
+                make: impl FnOnce(V) -> T::Command + 'static,
+            ) -> Spawning<'_, T::Command>
+            where
+                W: FnOnce() -> O + Send + 'static,
+                O: Into<V> + Send + 'static,
+            {
+                self.core.spawn(TaskRecord::closure(false, move |_| work(), make, false))
+            }
+
+            /// As [`spawn_blocking`](Self::spawn_blocking), with the
+            /// task's `Progress`, which also says when it was canceled.
+            pub fn spawn_blocking_with_progress<W, O, V>(
+                &mut self,
+                work: W,
+                make: impl FnOnce(V) -> T::Command + 'static,
+            ) -> Spawning<'_, T::Command>
+            where
+                W: FnOnce(Progress) -> O + Send + 'static,
+                O: Into<V> + Send + 'static,
+            {
+                self.core.spawn(TaskRecord::closure(false, work, make, true))
+            }
+
+            /// Sends each item of `stream` back here as the command `make`
+            /// builds from it, for results that come in parts.
+            pub fn stream<S, V>(
+                &mut self,
+                stream: S,
+                make: impl FnMut(V) -> T::Command + 'static,
+            ) -> Spawning<'_, T::Command>
+            where
+                S: Stream + Send + 'static,
+                S::Item: Into<V> + Send + 'static,
+            {
+                self.core.spawn(TaskRecord::stream(stream, make))
+            }
+
+            /// Cancels this owner's tasks with `key`, running or waiting.
+            /// Their `on_end` hears `TaskEnd::Canceled` with DukUI's
+            /// reason, "The app stopped this work."
+            pub fn cancel<K: Hash + Eq + Send + fmt::Debug + 'static>(&mut self, key: K) {
+                self.core.cancels.push((ElementKey::new(key), None));
+            }
+
+            /// Cancels this owner's tasks with `key`, for `reason`, which
+            /// a client waiting on them hears.
+            pub fn cancel_with<K: Hash + Eq + Send + fmt::Debug + 'static>(
+                &mut self,
+                key: K,
+                reason: impl Reason,
+            ) {
+                self.core.cancels.push((ElementKey::new(key), Some(reason.reason())));
+            }
+
+            /// Reports how far this command's own work has come, from 0
+            /// to 1, for a command whose work `run` does in steps: a
+            /// script's or a client's call waiting on it hears it.
+            pub fn progress(&mut self, fraction: f64, text: Text) {
+                self.core.progress.push(Report::new(Some(fraction), Some(text)));
+            }
+
+            /// A sender of commands to this component or model, from any
+            /// thread. Made in a client's or a page's chain, it carries
+            /// that chain; otherwise each send begins one of the app's own.
+            #[must_use]
+            pub fn sender(&self) -> Sender<T::Command> {
+                let chain = self.core.chain.is_outside().then(|| Arc::clone(&self.core.chain));
+                Sender::new(Arc::clone(&self.core.inbox), self.core.me, Arc::clone(&self.core.life), chain)
             }
 
             /// Names the item a later sending call in this chain sends: a

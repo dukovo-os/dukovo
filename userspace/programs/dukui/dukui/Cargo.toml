@@ -16,11 +16,16 @@ publish.workspace = true
 testing = []
 
 [dependencies]
+# A task's stream of results (`cx.stream`).
+futures-core = "0.3.34"
 # Parsing a URL's scheme, host and port; no type of it is in DukUI's API.
 http = "1.4.0"
 # The instant a command runs at, read and printed as RFC 3339.
 jiff = { version = "0.2.43", default-features = false, features = ["std"] }
 sysapi = { path = "../../sysapi" }
+# The async runtime `cx.spawn`'s futures run on, with every driver on, so
+# an app's tokio-based crates work in its tasks.
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "net"] }
 
 [lints]
 workspace = true

@@ -31,6 +31,17 @@ impl ModelId {
     }
 }
 
+/// An undo step's number, by which a task's result records into the step
+/// of the command that spawned it (section 9.10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct StepId(u64);
+
+impl StepId {
+    pub(crate) fn new() -> StepId {
+        StepId(next())
+    }
+}
+
 /// Where a command goes: a component or a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Address {

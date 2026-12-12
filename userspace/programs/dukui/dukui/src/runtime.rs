@@ -17,8 +17,13 @@
 //!    component whose last view read a model that changed;
 //! 4. focus, reveal and renaming, on the rebuilt views;
 //! 5. the frame (from PR 2e on);
-//! 6. the rest: `run_apart`'s commands for the next batch (and, from PR 2c
-//!    on, tasks).
+//! 6. the rest: `run_apart`'s commands for the next batch, and the tasks
+//!    the batch's commands spawned.
+//!
+//! What tasks and senders hand back waits in the inbox, and joins the
+//! next batch's input first; a task's result runs in the task's chain,
+//! and records its undo into the step of the command that spawned it
+//! (section 9.10).
 //!
 //! A window nobody can see runs its commands but describes no view; the
 //! changes its components subscribe to are held, merged for each origin,
@@ -33,9 +38,9 @@ use crate::chain::{self, Chain, ConsentRequest, Mark, Met, Refusal, add_mark};
 use crate::command::{AnyCommand, Returns, Route};
 use crate::component::AnyComponent;
 use crate::context;
-use crate::cx::{CxCore, Then, UiCall};
+use crate::cx::{CxCore, TaskSeam, Then, UiCall};
 use crate::element::{Act, Kind, Memos, ModelRoute, Node};
-use crate::ids::{Address, InstanceId, ModelId};
+use crate::ids::{Address, InstanceId, ModelId, StepId};
 use crate::key::{ElementKey, ModelKey};
 use crate::log;
 use crate::model::{AnyModel, Model, Shared};
@@ -43,7 +48,8 @@ use crate::part::{OnCommand, PartNode, Reach};
 use crate::reconcile::{Retained, reconcile};
 use crate::rng::Rng;
 use crate::subscription::{Delivery, ErasedSubscription, SubscriptionIdentity};
-use crate::{Attributes, CommandState, Component, DateTime, Origin, Text};
+use crate::task::tasks::{self, Outcome, Tasks};
+use crate::{Attributes, CommandState, Component, DateTime, Origin, Priority, Text};
 
 /// The UI thread's runtime: every component and model of a running app,
 /// and the commands on their way to them.
@@ -64,6 +70,11 @@ pub(crate) struct Runtime {
     clock: Box<dyn FnMut() -> DateTime>,
     now: DateTime,
     rng: Rng,
+    tasks: Tasks,
+    /// The undo step of the group running now, and the tasks its commands
+    /// spawned that hold it open.
+    step: StepId,
+    opening: usize,
     consent: Box<dyn FnMut(&ConsentRequest<'_>) -> bool>,
 }
 
@@ -150,6 +161,12 @@ pub(crate) struct Queued {
     /// Whether it tells a sender how its command ended, which the sender
     /// hears even when the chain failed there.
     answer: bool,
+    /// The priority it passes on to the tasks its `run` spawns: the one
+    /// of the task whose work it continues, or else its chain's.
+    priority: Option<Priority>,
+    /// The undo step it records into, a task's result's: the step of the
+    /// command that spawned the task.
+    joins: Option<StepId>,
 }
 
 /// A change held for a component in a window nobody can see.
@@ -161,10 +178,13 @@ struct Held {
     delivery: Delivery,
 }
 
-/// One undo step: the inverses its commands recorded, in order.
+/// One undo step: the inverses its commands recorded, in order, and the
+/// tasks that still hold it open for their results' inverses.
 pub(crate) struct UndoStep {
+    id: StepId,
     window: Option<InstanceId>,
     inverses: Vec<(Address, Box<dyn AnyCommand>)>,
+    open: usize,
 }
 
 /// A command a view offers, with where it goes.
@@ -222,6 +242,9 @@ impl Runtime {
             clock,
             now,
             rng,
+            tasks: Tasks::new(),
+            step: StepId::new(),
+            opening: 0,
             consent: Box::new(chain::no_consent),
         }
     }
@@ -293,13 +316,20 @@ impl Runtime {
             undo: false,
             then: None,
             answer: false,
+            priority: None,
+            joins: None,
         }]);
     }
 
     /// Undoes the last step: its inverses run in the reverse of the order
     /// recorded, as one step of the person's. The redo history is PR 3a's.
     pub(crate) fn undo(&mut self) -> bool {
-        let Some(step) = self.history.pop() else { return false };
+        // A step that holds nothing yet, waiting on its tasks, is passed
+        // over, so a slow job never holds up the history.
+        let Some(at) = self.history.iter().rposition(|step| !step.inverses.is_empty()) else {
+            return false;
+        };
+        let step = self.history.remove(at);
         let chain = Arc::new(Chain::new(Origin::Person, "undo", &Attributes::new()));
         let group = step
             .inverses
@@ -313,6 +343,8 @@ impl Runtime {
                 undo: true,
                 then: None,
                 answer: false,
+                priority: None,
+                joins: None,
             })
             .collect();
         self.input.push_back(group);
@@ -322,17 +354,31 @@ impl Runtime {
     /// Runs one batch.
     pub(crate) fn run_batch(&mut self) {
         self.now = (self.clock)();
+        let mut arrived = Outcome::default();
+        self.tasks.arrived(&mut arrived);
+        self.deliver(arrived);
         while let Some(group) = self.input.pop_front() {
             let Some(first) = group.first() else { continue };
             let (window, undo) = (first.window, first.undo);
             let lead = (first.to, first.command.clone_command());
+            // A task's result leads a group of its own, which records into
+            // the step of the command that spawned the task.
+            let joins = first.joins;
+            self.step = joins.unwrap_or_else(StepId::new);
+            self.opening = 0;
             let mut queue: VecDeque<Queued> = group.into();
             let mut step = Vec::new();
             while let Some(item) = queue.pop_front() {
                 self.process(item, &mut queue, &mut step);
             }
-            if !undo {
-                self.record(window, step, &lead);
+            match joins {
+                Some(joins) => {
+                    self.join_step(joins, step);
+                    // The result has run: its task holds the step no more.
+                    self.release_step(joins);
+                }
+                None if !undo => self.record(window, step, &lead),
+                None => {}
             }
         }
         self.views();
@@ -341,6 +387,90 @@ impl Runtime {
         // Step 5, the frame, is PR 2e's; step 6 runs here.
         for item in std::mem::take(&mut self.later) {
             self.input.push_back(vec![item]);
+        }
+        let mut started = Outcome::default();
+        self.tasks.start_spawned(&mut started);
+        self.deliver(started);
+    }
+
+    /// Queues what tasks handed back, each command a group of its own, and
+    /// lets go of the undo steps tasks no longer hold.
+    fn deliver(&mut self, outcome: Outcome) {
+        for delivery in outcome.deliveries {
+            let tasks::Delivery { owner, command, chain, priority, joins } = delivery;
+            let window = self.window_of(owner);
+            self.input.push_back(vec![Queued {
+                to: owner,
+                command,
+                chain,
+                window,
+                undo: false,
+                then: None,
+                answer: false,
+                priority,
+                joins,
+            }]);
+        }
+        for step in outcome.released {
+            self.release_step(step);
+        }
+    }
+
+    /// A task spawned in `step` holds it open until its result runs: a
+    /// step in the history, or the step of the group running now, which
+    /// is recorded when the group ends.
+    fn hold_step(&mut self, step: StepId) {
+        if let Some(found) = self.history.iter_mut().find(|found| found.id == step) {
+            found.open += 1;
+        } else if step == self.step {
+            self.opening += 1;
+        }
+    }
+
+    /// A task no longer holds `step`: a step left holding nothing is
+    /// dropped.
+    fn release_step(&mut self, step: StepId) {
+        if let Some(at) = self.history.iter().position(|found| found.id == step) {
+            let found = &mut self.history[at];
+            found.open = found.open.saturating_sub(1);
+            if found.open == 0 && found.inverses.is_empty() {
+                self.history.remove(at);
+            }
+        } else if step == self.step {
+            self.opening = self.opening.saturating_sub(1);
+        }
+    }
+
+    /// Ends every task but `.latest` ones, which then run past the pools'
+    /// caps: the app quits once none is left (section 7.6). The window
+    /// that names a write still waiting after three seconds is PR 5a's.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the launch of PR 2e quits"))]
+    pub(crate) fn quit(&mut self) {
+        let mut outcome = Outcome::default();
+        self.tasks.quit(&mut outcome);
+        self.deliver(outcome);
+    }
+
+    /// Tasks not yet ended.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the launch of PR 2e waits for them"))]
+    pub(crate) fn tasks_left(&self) -> usize {
+        self.tasks.len()
+    }
+
+    /// Runs batches until nothing is left to run and every task has ended.
+    ///
+    /// # Panics
+    ///
+    /// If a task is still running after ten seconds.
+    #[cfg(test)]
+    pub(crate) fn settle(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            self.run_until_idle();
+            if self.tasks.len() == 0 {
+                return;
+            }
+            assert!(self.tasks.inbox().wait_until(deadline), "a task is still running after 10 s");
         }
     }
 
@@ -361,15 +491,35 @@ impl Runtime {
     ) {
         // A step whose inverse is the command that recorded it changes
         // nothing, as when a client sets a value to what it was.
-        let changes_nothing =
-            matches!(step.as_slice(), [(to, inverse)] if *to == lead.0 && inverse.same(&*lead.1));
-        if !step.is_empty() && !changes_nothing {
-            self.history.push(UndoStep { window, inverses: step });
+        let opening = std::mem::take(&mut self.opening);
+        let changes_nothing = opening == 0
+            && matches!(step.as_slice(), [(to, inverse)] if *to == lead.0 && inverse.same(&*lead.1));
+        if (!step.is_empty() || opening > 0) && !changes_nothing {
+            self.history.push(UndoStep { id: self.step, window, inverses: step, open: opening });
         }
     }
 
-    fn core(&self, me: Address, chain: Arc<Chain>) -> CxCore {
-        CxCore::new(me, chain, self.now, self.rng.clone())
+    /// Records `inverses` into `step`, the step of the command that spawned
+    /// the task whose result's group recorded them.
+    fn join_step(&mut self, step: StepId, inverses: Vec<(Address, Box<dyn AnyCommand>)>) {
+        match self.history.iter_mut().find(|found| found.id == step) {
+            Some(found) => found.inverses.extend(inverses),
+            None if inverses.is_empty() => {}
+            None => log::debug(format_args!(
+                "a task's result recorded undo for a step already undone; it is dropped"
+            )),
+        }
+    }
+
+    /// The `cx` core for `me` in `chain`, whose tasks take `priority`, or
+    /// else the one the chain gives.
+    fn core(&mut self, me: Address, chain: Arc<Chain>, priority: Option<Priority>) -> CxCore {
+        let seam = TaskSeam {
+            priority: priority.unwrap_or_else(|| tasks::chain_priority(&chain)),
+            inbox: Arc::clone(self.tasks.inbox()),
+            life: self.tasks.life(me),
+        };
+        CxCore::new(me, chain, self.now, self.rng.clone(), seam)
     }
 
     fn window_of(&self, to: Address) -> Option<InstanceId> {
@@ -487,7 +637,7 @@ impl Runtime {
         queue: &mut VecDeque<Queued>,
         step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
     ) {
-        let Queued { to, command, chain, window, undo, then, .. } = item;
+        let Queued { to, command, chain, window, undo, then, priority, .. } = item;
         let on_command = match to {
             Address::Instance(instance) => {
                 self.instances.get(&instance).and_then(|found| found.on_command.clone())
@@ -495,7 +645,7 @@ impl Runtime {
             Address::Model(_) => None,
         };
         let heard = on_command.as_ref().map(|_| command.clone_command());
-        let core = self.core(to, Arc::clone(&chain)).running(&*command);
+        let core = self.core(to, Arc::clone(&chain), priority).running(&*command);
         context::start_reads();
         let core = match to {
             Address::Instance(instance) => {
@@ -515,6 +665,7 @@ impl Runtime {
         let CxCore {
             rng,
             returns,
+            priority: task_priority,
             outgoing,
             apart,
             undo: inverses,
@@ -523,6 +674,9 @@ impl Runtime {
             touched,
             touched_all,
             ui,
+            tasks,
+            cancels,
+            progress,
             ..
         } = core;
         self.rng = rng;
@@ -548,6 +702,25 @@ impl Runtime {
             Some(reason) if then.is_none() => log::info(format_args!("{id} failed: {reason:?}")),
             Some(_) => {}
         }
+        if !progress.is_empty() {
+            log::debug(format_args!(
+                "{id} reported progress, which a script's or a client's call hears (PR 23b)"
+            ));
+        }
+        // Its tasks start after the frame; while their results are coming,
+        // they hold the step this command records into (section 9.10).
+        let holds = (!undo).then_some(self.step);
+        let mut outcome = Outcome::default();
+        for task in tasks {
+            if let Some(step) = holds {
+                self.hold_step(step);
+            }
+            self.tasks.add(to, Arc::clone(&chain), task_priority, holds, task);
+        }
+        for (key, reason) in cancels {
+            self.tasks.cancel_key(to, key, reason, &mut outcome);
+        }
+        self.deliver(outcome);
         if chain.is_outside() && failed.is_none() {
             self.mark(to, &chain, id, &touched, touched_all);
         }
@@ -561,6 +734,8 @@ impl Runtime {
                 undo: false,
                 then: outgoing.then.map(|then| (to, then)),
                 answer: false,
+                priority,
+                joins: None,
             });
         }
         for command in apart {
@@ -573,6 +748,8 @@ impl Runtime {
                 undo: false,
                 then: None,
                 answer: false,
+                priority: None,
+                joins: None,
             });
         }
         if let Address::Model(model) = to {
@@ -588,6 +765,8 @@ impl Runtime {
                 undo: false,
                 then: None,
                 answer: true,
+                priority,
+                joins: None,
             });
         }
         if let (Some(hear), Some(heard), None) = (on_command, heard, &failed)
@@ -603,6 +782,8 @@ impl Runtime {
                 undo: false,
                 then: None,
                 answer: false,
+                priority,
+                joins: None,
             });
         }
 
@@ -801,6 +982,8 @@ impl Runtime {
                             undo: false,
                             then: None,
                             answer: false,
+                            priority: None,
+                            joins: None,
                         });
                     }
                 }
@@ -852,6 +1035,8 @@ impl Runtime {
             undo: false,
             then: None,
             answer: false,
+            priority: None,
+            joins: None,
         })
     }
 
@@ -935,14 +1120,14 @@ impl Runtime {
                 key_marks: HashMap::new(),
             },
         );
-        let core = self.core(Address::Model(id), Arc::new(Chain::of_app("start")));
+        let core = self.core(Address::Model(id), Arc::new(Chain::of_app("start")), None);
         let core = model.start(core);
         self.started(Address::Model(id), core);
         self.read_subscriptions(Address::Model(id));
     }
 
     fn start_instance(&mut self, id: InstanceId) {
-        let core = self.core(Address::Instance(id), Arc::new(Chain::of_app("start")));
+        let core = self.core(Address::Instance(id), Arc::new(Chain::of_app("start")), None);
         if let Some(core) =
             reach(&mut self.roots, &self.instances, id, |component| component.start(core))
         {
@@ -954,8 +1139,18 @@ impl Runtime {
     /// Takes what a `start` asked for: its commands run in a batch of their
     /// own, in its chain of the app's own.
     fn started(&mut self, me: Address, core: CxCore) {
-        let CxCore { rng, chain, outgoing, apart, undo, ui, .. } = core;
+        let CxCore { rng, chain, priority, outgoing, apart, undo, ui, tasks, cancels, .. } = core;
         self.rng = rng;
+        // `start`'s tasks start at once, beside the first frame.
+        let mut outcome = Outcome::default();
+        for task in tasks {
+            let id = self.tasks.add(me, Arc::clone(&chain), priority, None, task);
+            self.tasks.start_now(id, &mut outcome);
+        }
+        for (key, reason) in cancels {
+            self.tasks.cancel_key(me, key, reason, &mut outcome);
+        }
+        self.deliver(outcome);
         if !undo.is_empty() {
             log::debug(format_args!(
                 "{} recorded undo in start, which has no step; it is dropped",
@@ -973,6 +1168,8 @@ impl Runtime {
                 undo: false,
                 then: outgoing.then.map(|then| (me, then)),
                 answer: false,
+                priority: None,
+                joins: None,
             })
             .collect();
         if !group.is_empty() {
@@ -988,6 +1185,8 @@ impl Runtime {
                 undo: false,
                 then: None,
                 answer: false,
+                priority: None,
+                joins: None,
             });
         }
         if let Address::Instance(instance) = me {
@@ -1025,6 +1224,9 @@ impl Runtime {
             self.unsubscribe(Address::Model(model), &subscription.identity);
         }
         self.purge(Address::Model(model));
+        let mut outcome = Outcome::default();
+        self.tasks.owner_ended(Address::Model(model), &mut outcome);
+        self.deliver(outcome);
     }
 
     /// A component's end, as [`end_model`](Runtime::end_model) says.
@@ -1034,6 +1236,9 @@ impl Runtime {
             self.unsubscribe(Address::Instance(instance), &subscription.identity);
         }
         self.purge(Address::Instance(instance));
+        let mut outcome = Outcome::default();
+        self.tasks.owner_ended(Address::Instance(instance), &mut outcome);
+        self.deliver(outcome);
         for held in self.held.values_mut() {
             held.retain(|held| held.to != Address::Instance(instance));
         }
@@ -1045,7 +1250,7 @@ impl Runtime {
         for step in &mut self.history {
             step.inverses.retain(|(to, _)| *to != gone);
         }
-        self.history.retain(|step| !step.inverses.is_empty());
+        self.history.retain(|step| !step.inverses.is_empty() || step.open > 0);
     }
 
     // Step 3: views.
@@ -1261,6 +1466,8 @@ fn refuse(item: Queued, reason: Text, queue: &mut VecDeque<Queued>) {
             undo: false,
             then: None,
             answer: true,
+            priority: None,
+            joins: None,
         });
     }
 }

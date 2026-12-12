@@ -1,0 +1,431 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Tasks as the runtime runs them, on the real pools and async runtime.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, ThreadId};
+
+use crate::ids::Address;
+use crate::runtime::Runtime;
+use crate::{
+    App, Attributes, Commands, Component, Cx, Element, Model, ModelCommands, ModelCx, Origin,
+    Priority, Report, Sender, Shared, TaskEnd, Text, pool,
+};
+
+thread_local! {
+    static TRACE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn trace(line: impl Into<String>) {
+    TRACE.with_borrow_mut(|trace| trace.push(line.into()));
+}
+
+fn take_trace() -> Vec<String> {
+    TRACE.with_borrow_mut(std::mem::take)
+}
+
+/// Holds work back until the test lets it go.
+#[derive(Clone, Default)]
+struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+impl Gate {
+    fn open(&self) {
+        *self.0.0.lock().unwrap() = true;
+        self.0.1.notify_all();
+    }
+
+    fn wait(&self) {
+        let mut open = self.0.0.lock().unwrap();
+        while !*open {
+            open = self.0.1.wait(open).unwrap();
+        }
+    }
+}
+
+/// Notes the thread it is dropped on.
+struct Probe(Arc<Mutex<Vec<ThreadId>>>);
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().push(thread::current().id());
+    }
+}
+
+#[derive(Default)]
+struct Jobs {
+    gate: Gate,
+    dropped: Arc<Mutex<Vec<ThreadId>>>,
+    items: BTreeSet<u64>,
+    sender: Option<Sender<JobCommand>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum JobCommand {
+    Fetch(u64),
+    Fetched(u64),
+    Search(u64),
+    Found(u64),
+    Ended(TaskEnd),
+    Save(u64),
+    Saved(u64),
+    Import,
+    Progressed(Report),
+    Imported(u64),
+    Delete(u64),
+    Trashed(u64),
+    PutBack(u64),
+    Which(Option<Priority>),
+    Ran(Priority),
+    Panic,
+    Hold,
+    Note(u64),
+}
+
+impl Commands for JobCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            JobCommand::Fetch(_) => "jobs.fetch",
+            JobCommand::Fetched(_) => "jobs.fetched",
+            JobCommand::Search(_) => "jobs.search",
+            JobCommand::Found(_) => "jobs.found",
+            JobCommand::Ended(_) => "jobs.ended",
+            JobCommand::Save(_) => "jobs.save",
+            JobCommand::Saved(_) => "jobs.saved",
+            JobCommand::Import => "jobs.import",
+            JobCommand::Progressed(_) => "jobs.progressed",
+            JobCommand::Imported(_) => "jobs.imported",
+            JobCommand::Delete(_) => "jobs.delete",
+            JobCommand::Trashed(_) => "jobs.trashed",
+            JobCommand::PutBack(_) => "jobs.put-back",
+            JobCommand::Which(_) => "jobs.which",
+            JobCommand::Ran(_) => "jobs.ran",
+            JobCommand::Panic => "jobs.panic",
+            JobCommand::Hold => "jobs.hold",
+            JobCommand::Note(_) => "jobs.note",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl ModelCommands for JobCommand {
+    type Model = Jobs;
+}
+
+impl Model for Jobs {
+    type Command = JobCommand;
+
+    fn run(&mut self, command: JobCommand, cx: &mut ModelCx<Jobs>) {
+        match command {
+            JobCommand::Fetch(n) => {
+                cx.spawn(async move { n * 2 }, JobCommand::Fetched);
+            }
+            JobCommand::Search(n) => {
+                let probe = Probe(Arc::clone(&self.dropped));
+                cx.spawn(
+                    async move {
+                        let _probe = probe;
+                        if n == 1 {
+                            std::future::pending::<()>().await;
+                        }
+                        n
+                    },
+                    JobCommand::Found,
+                )
+                .replacing("search")
+                .on_end(JobCommand::Ended);
+            }
+            JobCommand::Save(n) => {
+                let gate = self.gate.clone();
+                cx.spawn_blocking(
+                    move || {
+                        if n == 1 {
+                            gate.wait();
+                        }
+                        n
+                    },
+                    JobCommand::Saved,
+                )
+                .latest("save")
+                .on_end(JobCommand::Ended);
+            }
+            JobCommand::Import => {
+                cx.spawn_blocking_with_progress(
+                    |progress| {
+                        progress.report(0.5, Text::message("importing"));
+                        3_u64
+                    },
+                    JobCommand::Imported,
+                )
+                .on_progress(JobCommand::Progressed);
+            }
+            JobCommand::Delete(n) => {
+                self.items.remove(&n);
+                cx.spawn_compute(move || n, JobCommand::Trashed);
+            }
+            JobCommand::Trashed(n) => cx.undo(JobCommand::PutBack(n)),
+            JobCommand::PutBack(n) => {
+                self.items.insert(n);
+            }
+            JobCommand::Which(asked) => {
+                let mut spawning = cx.spawn_compute(pool::priority, JobCommand::Ran);
+                if let Some(asked) = asked {
+                    spawning.priority(asked);
+                }
+            }
+            JobCommand::Panic => {
+                cx.spawn_compute(
+                    || -> u64 { panic!("the task failed") },
+                    JobCommand::Note,
+                );
+            }
+            JobCommand::Hold => self.sender = Some(cx.sender()),
+            JobCommand::Fetched(_)
+            | JobCommand::Found(_)
+            | JobCommand::Ended(_)
+            | JobCommand::Saved(_)
+            | JobCommand::Progressed(_)
+            | JobCommand::Imported(_)
+            | JobCommand::Ran(_)
+            | JobCommand::Note(_) => {}
+        }
+        trace(format!("{command:?} from {:?}", cx.origin()));
+    }
+}
+
+fn jobs() -> (Runtime, Shared<Jobs>) {
+    let runtime = App::new("org.dukovo.test")
+        .model(Jobs::default())
+        .start(Box::new(|| "2026-12-12T12:00:00Z".parse().unwrap()), crate::rng::Rng::seeded(1));
+    (runtime, Shared::of_app())
+}
+
+fn send(runtime: &mut Runtime, jobs: &Shared<Jobs>, command: JobCommand) {
+    runtime.send(Address::Model(jobs.id()), Box::new(command), Origin::Person);
+}
+
+#[test]
+fn a_task_s_output_comes_back_in_its_chain() {
+    let (mut runtime, jobs) = jobs();
+    runtime.send(Address::Model(jobs.id()), Box::new(JobCommand::Fetch(4)), Origin::client("Terminal"));
+    runtime.settle();
+    assert_eq!(
+        take_trace(),
+        [
+            "Fetch(4) from Client(\"Terminal\")",
+            "Fetched(8) from Client(\"Terminal\")"
+        ]
+    );
+}
+
+#[test]
+fn replacing_ends_the_earlier_task_first_and_drops_it_on_the_ui_thread() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Search(1));
+    runtime.run_until_idle();
+    send(&mut runtime, &jobs, JobCommand::Search(2));
+    runtime.settle();
+    assert_eq!(
+        take_trace(),
+        [
+            "Search(1) from Person",
+            "Search(2) from Person",
+            "Ended(Replaced) from Person",
+            "Found(2) from Person"
+        ]
+    );
+    // Search 1's future, waiting for good, comes back to be dropped here.
+    let dropped = Arc::clone(&jobs.get().dropped);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while dropped.lock().unwrap().len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "the canceled future never came back");
+        runtime.run_until_idle();
+        thread::yield_now();
+    }
+    assert!(dropped.lock().unwrap().contains(&thread::current().id()));
+}
+
+#[test]
+fn latest_runs_after_the_running_one_and_replaces_the_one_waiting() {
+    let (mut runtime, jobs) = jobs();
+    for n in 1..=3 {
+        send(&mut runtime, &jobs, JobCommand::Save(n));
+        runtime.run_until_idle();
+    }
+    jobs.get().gate.open();
+    runtime.settle();
+    assert_eq!(
+        take_trace(),
+        [
+            "Save(1) from Person",
+            "Save(2) from Person",
+            "Save(3) from Person",
+            "Ended(Replaced) from Person",
+            "Saved(1) from Person",
+            "Saved(3) from Person"
+        ]
+    );
+}
+
+#[test]
+fn progress_reaches_its_owner_before_the_result() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Import);
+    runtime.settle();
+    let trace = take_trace();
+    assert_eq!(trace[0], "Import from Person");
+    assert!(trace[1].starts_with("Progressed(Report { fraction: Some(0.5)"));
+    assert_eq!(trace[2], "Imported(3) from Person");
+}
+
+#[test]
+fn a_task_s_result_records_into_the_step_of_the_command_that_spawned_it() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::PutBack(5));
+    runtime.run_until_idle();
+    send(&mut runtime, &jobs, JobCommand::Delete(5));
+    runtime.run_until_idle();
+    // The step waits on its task, holding nothing yet: undo passes it over.
+    assert_eq!(runtime.history_len(), 1);
+    runtime.settle();
+    assert_eq!(runtime.history_len(), 1);
+    assert!(runtime.undo());
+    runtime.run_until_idle();
+    assert!(jobs.get().items.contains(&5));
+}
+
+#[test]
+fn a_task_takes_its_chain_s_priority_or_the_one_it_asks() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Which(None));
+    runtime.send(Address::Model(jobs.id()), Box::new(JobCommand::Which(None)), Origin::App);
+    send(&mut runtime, &jobs, JobCommand::Which(Some(Priority::Background)));
+    send(&mut runtime, &jobs, JobCommand::Which(Some(Priority::Interactive)));
+    runtime.settle();
+    let ran: Vec<String> =
+        take_trace().into_iter().filter(|line| line.starts_with("Ran")).collect();
+    let mut ran = ran;
+    ran.sort();
+    assert_eq!(
+        ran,
+        [
+            "Ran(Background) from Person",
+            "Ran(UserInitiated) from Person",
+            "Ran(UserInitiated) from Person",
+            "Ran(Utility) from App"
+        ]
+    );
+}
+
+#[test]
+#[should_panic(expected = "the task failed")]
+fn a_task_s_panic_ends_the_app() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Panic);
+    runtime.settle();
+}
+
+#[test]
+fn a_sender_delivers_in_order_and_refuses_once_its_owner_ended() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Hold);
+    runtime.run_until_idle();
+    take_trace();
+    let sender = jobs.get().sender.clone().unwrap();
+    thread::spawn(move || {
+        for n in 1..=3 {
+            assert!(sender.send(JobCommand::Note(n)));
+        }
+    })
+    .join()
+    .unwrap();
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["Note(1) from App", "Note(2) from App", "Note(3) from App"]);
+}
+
+// A window whose tasks end with it.
+
+struct Viewer {
+    gate: Gate,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ViewerCommand {
+    Done(u64),
+}
+
+impl Commands for ViewerCommand {
+    fn id(&self) -> &'static str {
+        "viewer.done"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl Component for Viewer {
+    type Command = ViewerCommand;
+
+    fn view(&self) -> Element<ViewerCommand> {
+        Element::empty()
+    }
+
+    fn start(&self, cx: &mut Cx<Viewer>) {
+        let (first, second) = (self.gate.clone(), self.gate.clone());
+        cx.spawn_blocking_with_progress(
+            move |progress| {
+                first.wait();
+                u64::from(progress.is_canceled())
+            },
+            ViewerCommand::Done,
+        );
+        cx.spawn_blocking(
+            move || {
+                second.wait();
+                trace("the write finished");
+                2_u64
+            },
+            ViewerCommand::Done,
+        )
+        .latest("write");
+    }
+
+    fn run(&mut self, command: ViewerCommand, _: &mut Cx<Viewer>) {
+        trace(format!("{command:?}"));
+    }
+}
+
+#[test]
+fn a_window_s_end_cancels_its_tasks_but_its_writes_finish() {
+    let mut runtime = Runtime::for_test("2026-12-12T12:00:00Z");
+    let gate = Gate::default();
+    let window = runtime.open_root(Viewer { gate: gate.clone() });
+    runtime.run_until_idle();
+    runtime.close_root(window);
+    assert_eq!(runtime.tasks_left(), 1);
+    gate.open();
+    runtime.settle();
+    // The trace is the pool thread's: the window heard nothing.
+    assert!(take_trace().is_empty());
+}
+
+#[test]
+fn quit_ends_every_task_but_the_writes_it_waits_for() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Search(1));
+    send(&mut runtime, &jobs, JobCommand::Save(1));
+    runtime.run_until_idle();
+    assert_eq!(runtime.tasks_left(), 2);
+    runtime.quit();
+    assert_eq!(runtime.tasks_left(), 1);
+    jobs.get().gate.open();
+    runtime.settle();
+    assert_eq!(runtime.tasks_left(), 0);
+    assert!(take_trace().contains(&"Saved(1) from Person".to_owned()));
+}
