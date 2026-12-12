@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
-# 1117. The ISO written to a USB stick is an install medium
+# 1140. The ISO written to a USB stick is an install medium
 
 - Status: Accepted
 - Date: 2026-12-12
