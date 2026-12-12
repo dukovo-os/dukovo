@@ -285,9 +285,10 @@ pub enum DeviceInterrupt<'a> {
 }
 
 /// The interrupt `template`, a device's `_CRS`, names for the device, as
-/// Linux's `i2c_acpi_get_irq` takes it: the first interrupt the device
-/// raises itself (`Interrupt` or `IRQ`, from no other controller), or
-/// else the first `GpioInt`. A firmware that routes a pin to the I/O
+/// Linux's `i2c_acpi_get_irq` takes it: the first global system interrupt
+/// the device raises itself (an `Interrupt` from no other controller), or
+/// else the first `GpioInt`. An `IRQ` descriptor's ISA interrupts, which
+/// reach the I/O APIC through the MADT's overrides, are not taken. A firmware that routes a pin to the I/O
 /// APIC gives the first, as Dell's laptops do for their touchpads when
 /// their setup's interrupt mode is APIC. The walk ends at a descriptor
 /// that cannot be read.
@@ -295,7 +296,11 @@ pub fn device_interrupt(template: &[u8]) -> Option<DeviceInterrupt<'_>> {
     let resources = || Resources::new(template).map_while(Result::ok);
     resources()
         .find_map(|resource| match resource {
-            Resource::Interrupts(found) if found.consumer && found.source.is_none() => {
+            Resource::Interrupts(found)
+                if found.consumer
+                    && found.source.is_none()
+                    && matches!(found.numbers, Numbers::List(_)) =>
+            {
                 found.numbers().next().map(|gsi| DeviceInterrupt::Own(gsi, found.signal))
             }
             _ => None,
@@ -677,10 +682,10 @@ mod tests {
         assert_eq!(device_interrupt(DELL_TOUCHPAD), Some(DeviceInterrupt::Own(0x33, own)));
         let Some(DeviceInterrupt::Pin(pin)) = device_interrupt(TOUCHPAD) else { panic!() };
         assert_eq!(pin.pins().collect::<Vec<_>>(), [0x35]);
-        // The first of its own, `IRQNoFlags () {1}`; its GpioIo is no
-        // interrupt.
+        // Its `Interrupt`, not its `IRQ`s' ISA interrupts; its GpioIo is
+        // no interrupt.
         let edge = Signal { edge: true, polarity: Polarity::High, shared: false, wake: false };
-        assert_eq!(device_interrupt(MIXED), Some(DeviceInterrupt::Own(1, edge)));
+        assert_eq!(device_interrupt(MIXED), Some(DeviceInterrupt::Own(0x33, edge)));
         // An I2C connection alone names none.
         assert_eq!(device_interrupt(&DELL_TOUCHPAD[..33]), None);
         let both = [&DELL_TOUCHPAD[..33], &TOUCHPAD[33..TOUCHPAD.len() - 2], &DELL_TOUCHPAD[33..]];

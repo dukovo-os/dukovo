@@ -634,6 +634,12 @@ pub fn set_gsi_masked(gsi: u32, masked: bool) {
         let register = 0x10 + 2 * (gsi - io.gsi_base);
         let low = io.read(register);
         io.write(register, if masked { low | MASKED } else { low & !MASKED });
+        // The write is posted: read back, so that the mask is in place
+        // before the handler's end of interrupt arrives, as Linux's
+        // `io_apic_sync` has it.
+        if masked {
+            let _ = io.read(register);
+        }
     }
 }
 

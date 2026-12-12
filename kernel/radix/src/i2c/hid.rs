@@ -162,6 +162,7 @@ enum Why {
     NoInterrupt,
     Interrupt(gpio::Failed),
     Gsi(u32),
+    Shared(u32),
     Power(Error),
     Report(Failed),
     Layout(radix_hid::Error),
@@ -189,6 +190,7 @@ impl core::fmt::Display for Why {
             Why::NoInterrupt => f.write_str("its resources name no interrupt"),
             Why::Interrupt(failed) => write!(f, "its interrupt cannot be had: {failed}"),
             Why::Gsi(gsi) => write!(f, "its interrupt {gsi} cannot be routed"),
+            Why::Shared(gsi) => write!(f, "its interrupt {gsi} is shared, which it cannot be"),
             Why::Power(error) => write!(f, "it could not be woken and reset ({error})"),
             Why::Layout(error) => write!(f, "{error}"),
             Why::NoMemory => f.write_str("there was no memory for it"),
@@ -286,8 +288,13 @@ fn interrupt(node: radix_uacpi::Node, index: usize) -> Result<(Irq, bool), Why> 
 }
 
 /// Routes global system interrupt `gsi`, which signals as `signal` says,
-/// to device `index`: a level-triggered one is masked as it comes.
+/// to device `index`: a level-triggered one is masked as it comes. One
+/// that other devices share is refused: another's level would have the
+/// thread read this device for as long as it lasts.
 fn route(index: usize, gsi: u32, signal: Signal) -> Result<(Irq, bool), Why> {
+    if signal.shared {
+        return Err(Why::Shared(gsi));
+    }
     let level = !signal.edge;
     let low = signal.polarity == Polarity::Low;
     let handler: fn(usize) = if level {
