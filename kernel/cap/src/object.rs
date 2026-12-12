@@ -232,8 +232,11 @@ impl ObjectKind {
             // Control gives a process memory.jit.
             ObjectKind::Jit => Rights::CONTROL,
             // Read gives a space's numbers; write puts a process in it
-            // (radix-process(2)'s `join`).
-            ObjectKind::NumberSpace => Rights::READ.union(Rights::WRITE),
+            // (radix-process(2)'s `join`); control restores processes and
+            // files into it at the numbers their records name. Only the
+            // capability `make_number_space` gives its maker holds
+            // control: `namespace_of` gives read and write alone.
+            ObjectKind::NumberSpace => Rights::READ.union(Rights::WRITE).union(Rights::CONTROL),
             // Reading asks its ranges; writing gives it to a directory or
             // a process.
             ObjectKind::UserMap => Rights::READ.union(Rights::WRITE),

@@ -640,6 +640,20 @@ pub(super) fn acting<'a>(me: &'a Caller, bypass: bool, object: &'a FileObject) -
     })
 }
 
+/// Checks that the caller, holding `file`, an end of a named pipe, with
+/// `rights`, may open the pipe's `node` to write, as `open` checks: a
+/// restore that puts bytes in the pipe writes them in its place.
+///
+/// # Errors
+///
+/// denied, as `open` fails.
+pub(crate) fn may_write_named(rights: Rights, file: &FileObject, node: &NodeRef) -> Result<()> {
+    let me = Caller::new();
+    let mut at = file.at.clone();
+    at.node = node.clone();
+    check_access(&who(&me, rights, file)?, &at, want::WRITE)
+}
+
 /// The file `found` designates, if its capability has the rights `needs`,
 /// as [`directory_of`].
 fn file_of(found: &Found, needs: Rights) -> Result<&FileRef> {
@@ -847,6 +861,7 @@ pub(super) fn send_file_of(
         }
     };
     if offset == file::CURRENT {
+        source.touch();
         *source.offset.lock() = at;
     }
     match stopped {
@@ -2224,6 +2239,7 @@ fn ipc_checkpoint_method(
             let a = directory::IpcRestoreArgs::decode(args)?;
             let needs = Rights::WRITE.union(Rights::BYPASS);
             let (ipc, _) = ipc_of(&me, found, needs, a.path, Paths::Caller)?;
+            let space = super::numbers::space_at(user, a.numbers, Rights::CONTROL)?;
             let bytes = copy_in(a.record, radix_checkpoint::MAX as u64)?;
             let record =
                 IpcRecord::read(&bytes).map_err(|why| Kernel::InvalidArgument.status(why.tag()))?;
@@ -2243,7 +2259,12 @@ fn ipc_checkpoint_method(
                         )
                     })?;
                 }
-                IpcKind::Set => ipc.restore_set(&record, objects::process_by_number)?,
+                // An undo entry is kept by a process of the container,
+                // whose end applies it: one outside the container's
+                // numbers is no keeper a restore may give one to.
+                IpcKind::Set => ipc.restore_set(&record, |machine| {
+                    space.local(machine).and_then(|_| objects::process_by_number(machine))
+                })?,
             }
             answer(label, 0, [0; 8])
         }
@@ -3143,6 +3164,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
         file::CONTROL => {
             let a = file::ControlArgs::decode(args)?;
             let file = file_of(found, Rights::NONE)?;
+            file.touch();
             let result = match target(file) {
                 Target::Tty(handle) => {
                     handle.control(user, a.request, a.argument, a.buffer, a.size)?
@@ -3568,7 +3590,8 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
             kernel_file_method(user, found, label, args)
         }
         file::RESTORE => {
-            super::checkpoint::restore_file(user, file_of(found, Rights::NONE)?, label, args)
+            let file = file_of(found, Rights::NONE)?;
+            super::checkpoint::restore_file(user, &found.cap, file, label, args)
         }
         _ => Err(error(Kernel::NoSuchMethod)),
     }
@@ -3648,6 +3671,7 @@ fn kernel_file_method(
         file::TIMER_SET => {
             let a = file::TimerSetArgs::decode(args)?;
             file.timer_file().ok_or_else(wrong)?;
+            file.touch();
             let offsets = user.process.clock_offsets();
             let (value_ns, interval_ns) =
                 fs::timer_file::set(&file.at.node, a.flags, a.value_ns, a.interval_ns, offsets)?;
@@ -3656,7 +3680,9 @@ fn kernel_file_method(
         }
         file::TIMER_GET => {
             file::TimerGetArgs::decode(args)?;
-            let (value_ns, interval_ns) = file.timer_file().ok_or_else(wrong)?.get();
+            let timer = file.timer_file().ok_or_else(wrong)?;
+            file.touch();
+            let (value_ns, interval_ns) = timer.get();
             let results = file::TimerGetResults { value_ns, interval_ns };
             answer(label, file::TimerGetResults::WORDS, results.encode())
         }
@@ -4489,6 +4515,11 @@ fn read_into(
     out: &mut dyn Out,
     never_wait: bool,
 ) -> Result<u64> {
+    // A positioned read of a plain file changes nothing of its
+    // description; any other read does.
+    if file.is_special() || offset == file::CURRENT {
+        file.touch();
+    }
     if file.is_special() {
         let read = read_special(user, file, out, never_wait)?;
         user.process.note_read(read);
@@ -4592,6 +4623,11 @@ fn write_from(
     never_wait: bool,
     appends: bool,
 ) -> Result<u64> {
+    // As in `read_into`: a positioned write of a plain file changes its
+    // contents, not its description.
+    if file.is_special() || offset == file::CURRENT {
+        file.touch();
+    }
     if file.is_special() {
         let written = write_special(user, file, data, never_wait)?;
         user.process.note_written(written);
@@ -4728,6 +4764,7 @@ fn write_special(
 
 /// `seek`: moves `file`'s offset `offset` bytes from where `whence` says.
 fn seek(file: &FileObject, offset: i64, whence: Whence) -> Result<u64> {
+    file.touch();
     match target(file) {
         Target::Node => {}
         Target::Kmsg => return fs::kmsg::seek(file, offset, whence),

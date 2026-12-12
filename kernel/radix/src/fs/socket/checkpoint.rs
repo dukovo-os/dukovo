@@ -39,7 +39,6 @@ use super::{Name, Peer, Phase, Socket, flight};
 use crate::fs::FileRef;
 use crate::fs::pipe::{Files, Pipe, Riding};
 use crate::user::checkpoint::token::{self, Named};
-use crate::user::logins::Login;
 
 /// A file in flight in one of a socket's queues.
 pub struct Flown {
@@ -53,6 +52,11 @@ pub struct Flown {
     pub file: FileRef,
     pub rights: Rights,
 }
+
+/// What a restore makes of a peer's record ([`restore`]): the peer, with
+/// the machine number of its process, or the refusal of a peer the caller
+/// may not name.
+pub type PeerOf<'a> = dyn Fn(PeerRecord) -> Result<Peer, Status> + 'a;
 
 /// What a socket's description writes into, beside its record.
 pub struct Describing<'a, 'b> {
@@ -320,17 +324,18 @@ fn riding_in(
 /// Gives `socket`, which nothing has read or written, what its record
 /// says: its options, names and peers, and what its queues held, from
 /// `data`, with the files in flight in them, by queue and place, from
-/// `files`; `machine` gives the machine number of a process of the
-/// container's number space. wrong_kind for a socket of another type or
-/// in another place in its life than its record's, busy for one that
-/// holds something already. A datagram from a process outside the
-/// container's numbers was refused as the socket was described.
+/// `files`; `peer_of` makes each peer of the record one of the
+/// container's, or refuses it. wrong_kind for a socket of another type or
+/// in another place in its life than its record's, busy for one that has
+/// sent, received or accepted, or whose queue has been written, or holds
+/// something already. A datagram from a process outside the container's
+/// numbers was refused as the socket was described.
 pub fn restore(
     socket: &Socket,
     record: &FileRecord<'_>,
     mut data: &[u8],
     files: &mut Vec<(u64, u64, Files), Kmalloc>,
-    machine: &dyn Fn(u32) -> u64,
+    peer_of: &PeerOf<'_>,
 ) -> Result<(), Status> {
     let wrong = Kernel::WrongKind.status(0);
     let invalid = Kernel::InvalidArgument.status(0);
@@ -338,12 +343,9 @@ pub fn restore(
     if state.kind != socket.kind().raw() {
         return Err(wrong);
     }
-    let peer_of = |peer: PeerRecord| Peer {
-        process: if peer.number == 0 { 0 } else { machine(peer.number) },
-        user: peer.user,
-        group: peer.group,
-        login: Login::NONE,
-    };
+    if socket.touched() {
+        return Err(Kernel::Busy.status(0));
+    }
     let name_of = |bytes: &[u8]| Name::of(bytes).ok_or(invalid);
     socket.pass_credentials.store(state.pass_credentials, Ordering::Release);
     if !record.name.is_empty() {
@@ -363,7 +365,7 @@ pub fn restore(
             let bytes = take(&mut data, message.length)?;
             let sent = riding.next_if(|(at, _)| *at == place as u64).map(|(_, files)| files);
             let from = name_of(message.from)?;
-            inbox.put_restored(bytes, sent, from, peer_of(message.sender))?;
+            inbox.put_restored(bytes, sent, from, peer_of(message.sender)?)?;
         }
         if riding.next().is_some() {
             return Err(invalid);
@@ -375,11 +377,11 @@ pub fn restore(
         RecordPhase::Connected => {
             let end = socket.end.get().ok_or(wrong)?;
             let stream = record.stream.ok_or(Kernel::InvalidArgument.status(tag::STREAM))?;
-            if end.rx.len() != 0 || end.rx.riding() != 0 {
+            if end.rx.touched() || end.rx.len() != 0 || end.rx.riding() != 0 {
                 return Err(Kernel::Busy.status(0));
             }
             let peer_name = name_of(record.peer_name)?;
-            let peer = record.peer.map_or(Peer::NONE, peer_of);
+            let peer = record.peer.map_or(Ok(Peer::NONE), peer_of)?;
             *end.peer.lock() = (peer_name, peer);
             end.rx.resize(stream.rx_size)?;
             let bytes = take(&mut data, stream.bytes)?;
@@ -403,26 +405,32 @@ pub fn restore(
         }
         RecordPhase::Listening => {
             let listener = socket.listener.get().ok_or(wrong)?;
-            if let Some(peer) = record.peer {
-                *listener.process.lock() = peer_of(peer);
-            }
+            let process = record.peer.map(peer_of).transpose()?;
             let count = record.waiting().count();
+            let mut peers = room(count)?;
+            for waiting in record.waiting() {
+                // Room was made for each.
+                let _ = peers.push_within_capacity(peer_of(waiting.peer)?);
+            }
+            if let Some(process) = process {
+                *listener.process.lock() = process;
+            }
             let mut pipes = room(count)?;
             {
                 let queue = listener.queue.lock();
                 if queue.len() != count {
                     return Err(invalid);
                 }
-                for (end, waiting) in queue.iter().zip(record.waiting()) {
+                for ((end, waiting), peer) in queue.iter().zip(record.waiting()).zip(&peers) {
                     let name = Name::of(waiting.name).unwrap_or(Name::NONE);
-                    *end.peer.lock() = (name, peer_of(waiting.peer));
+                    *end.peer.lock() = (name, *peer);
                     // Room was made for each.
                     let _ = pipes.push_within_capacity(end.rx.clone());
                 }
             }
             for (at, (rx, waiting)) in pipes.iter().zip(record.waiting()).enumerate() {
                 let bytes = take(&mut data, waiting.bytes)?;
-                if rx.len() != 0 {
+                if rx.touched() || rx.len() != 0 {
                     return Err(Kernel::Busy.status(0));
                 }
                 flight::fill(rx, bytes, None, &mut riding_in(files, at as u64 + 1)?.into_iter())?;

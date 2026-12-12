@@ -103,6 +103,12 @@ const OPENED_FOR_WRITING: u32 = 1 << 30;
 /// that its last close is told to them too.
 const OPEN_TOLD: u32 = 1 << 29;
 
+/// The bit that says a description has been read, written, moved or
+/// asked a request (`FileObject::touch`): radix-file(2)'s `restore` gives
+/// a checkpoint's state only to one that has not, so that no restore
+/// changes what a program has already seen of a file.
+const TOUCHED: u32 = 1 << 28;
+
 /// An open file description's status flags (radix-file(2)'s
 /// DescriptionFlags).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -559,7 +565,7 @@ impl FileObject {
     /// Changes its status flags. The bits of the word that are not one of a
     /// [`Description`]'s stay.
     pub fn set_description(&self, description: Description) {
-        let kept = OPENED_FOR_WRITING | OPEN_TOLD;
+        let kept = OPENED_FOR_WRITING | OPEN_TOLD | TOUCHED;
         let _ = self.flags.try_update(Ordering::Release, Ordering::Acquire, |old| {
             Some(description.bits() | (old & kept))
         });
@@ -604,6 +610,22 @@ impl FileObject {
     /// Its address, which owns its locks.
     pub fn address(&self) -> usize {
         core::ptr::from_ref(self).addr()
+    }
+
+    /// Notes that it has been read, written, moved or asked a request, if
+    /// it was not already: a load first, so that a description in use
+    /// writes the shared word once.
+    #[inline(always)]
+    pub fn touch(&self) {
+        if self.flags.load(Ordering::Relaxed) & TOUCHED == 0 {
+            self.flags.fetch_or(TOUCHED, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether it has been read, written, moved or asked a request
+    /// ([`FileObject::touch`]).
+    pub fn touched(&self) -> bool {
+        self.flags.load(Ordering::Relaxed) & TOUCHED != 0
     }
 
     /// Notes that it has taken a lock, which goes when it does.

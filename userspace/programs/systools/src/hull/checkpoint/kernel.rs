@@ -721,7 +721,8 @@ impl Calls for Keeping<'_> {
         data: BorrowedFd<'_>,
         offset: u64,
     ) -> Result<(), Failed> {
-        directory::ipc_restore(&SYS, self.view_slot(), SHM, record, slot_of(data), offset)
+        let numbers = startup::SLOT_NUMBERS;
+        directory::ipc_restore(&SYS, self.view_slot(), SHM, record, slot_of(data), offset, numbers)
             .map_err(failed("restoring it"))
     }
 

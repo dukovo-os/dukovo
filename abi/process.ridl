@@ -1186,12 +1186,14 @@ interface process = 0x000a version 19 {
     /// answers its size either way: its number, registers and extended
     /// state, the call it runs again if a settle ended one, its signal mask
     /// and pending signals, its alternate stack, robust list and seccomp
-    /// chain. out_of_range past the last thread. As `save`, on a process
-    /// of a frozen, settled domain. (Since version 19, ADR 0954.)
+    /// chain. out_of_range past the last thread; busy if its seccomp chain
+    /// changed while it was read; not_supported for registers a thread
+    /// record cannot hold on this machine. As `save`, on a process of a
+    /// frozen, settled domain. (Since version 19, ADR 0954.)
     method save_thread = 83 (index: u32, record: out bytes)
         -> (size: u64, refused: CheckpointRefusal)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
-                out_of_range, bad_address, no_memory];
+                out_of_range, busy, not_supported, bad_address, no_memory];
     /// Writes the record of the open file in this process's slot `slot` in
     /// `record` if it fits, and answers its size either way, with its bulk
     /// contents (the bytes a pipe or socket holds, a small deleted file's
@@ -1226,7 +1228,7 @@ interface process = 0x000a version 19 {
     method describe = 84 (slot: u32, record: out bytes, data: slot, offset: u64)
         -> (size: u64, data_size: u64, refused: CheckpointRefusal)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, busy,
-                bad_address, no_memory, no_room];
+                bad_address, no_memory, no_room, no_space];
     /// Copies the capability in this process's slot `from` to the caller's
     /// slot `to`, so that a keeper reads a memory file or a deleted file
     /// the process holds; a `from` with its top bit set names a file in
@@ -1235,7 +1237,7 @@ interface process = 0x000a version 19 {
     /// 19, ADR 0957.)
     method copy_out = 85 (from: u32, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
-                occupied];
+                occupied, no_memory];
     /// Makes this process, which the caller made in a frozen domain with
     /// radix-resource-domain(2)'s `create_process` and which has no thread
     /// yet, the process `record` describes: it joins the number space in
@@ -1253,12 +1255,14 @@ interface process = 0x000a version 19 {
     /// checker, with `base_filter`, the container's own, the first filter
     /// of every chain (invalid_argument otherwise). A record of an ended
     /// process makes it ended, with its code, for its parent to wait for.
-    /// busy once it has a thread. Needs the control right. (Since version
-    /// 19, ADR 0954.)
+    /// busy once it has a thread. Needs the control right on this process,
+    /// on `parent`, and on `numbers`, which only the number space's maker
+    /// holds, so that a process is restored only into a container its
+    /// caller keeps. (Since version 19, ADR 0954.)
     method restore = 86 (record: in bytes, numbers: slot, parent: slot, base_filter: in bytes)
         -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
-                occupied, busy, not_permitted, bad_address, no_memory, over_limit];
+                occupied, busy, not_permitted, gone, bad_address, no_memory, over_limit];
     /// Makes a thread of this process, which `restore` made and whose
     /// threads have not run yet (invalid_argument otherwise), from
     /// `record`, at the record's number, and answers that number. The
@@ -1277,10 +1281,11 @@ interface process = 0x000a version 19 {
     /// another build than the one it had (radix-address-space(2)'s
     /// `map_vdso`), a thread that would go on in the vDSO outside its entry
     /// table, or that has a signal handler's frame pushed there and not yet
-    /// returned from, is not_supported, detail 1. (Since version 19, ADRs
-    /// 0954 and 0955.)
+    /// returned from, is not_supported, detail 1. gone once the process
+    /// has ended. Needs the control right. (Since version 19, ADRs 0954
+    /// and 0955.)
     method restore_thread = 87 (record: in bytes) -> (number: u64)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
-                occupied, not_permitted, not_supported, bad_address, no_memory,
+                occupied, not_permitted, not_supported, gone, bad_address, no_memory,
                 too_many_threads];
 }

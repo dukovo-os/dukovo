@@ -32,10 +32,10 @@ use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::file::{self, DescriptionFlags, OwnerKind};
 use radix_abi::process::{self, IN_FLIGHT};
 use radix_abi::startup::SLOT_FD_BASE;
-use radix_cap::{Derivation, ObjectKind, Rights, SlotRef};
+use radix_cap::{CapError, Capability, Derivation, ObjectKind, Rights, SlotRef};
 use radix_checkpoint::file::{
     Counter, FileKind, FileRecord, Flight, LINES_MAX, Line, Lock, Memory, NodeState, Owner,
-    PipeEnd, ProcessTarget, QueueWatch, Status, Terminal, Timer, Watch, Way,
+    Peer as PeerRecord, PipeEnd, ProcessTarget, QueueWatch, Status, Terminal, Timer, Watch, Way,
 };
 use radix_checkpoint::tags::file as tag;
 use radix_checkpoint::{MAX, Writer};
@@ -47,7 +47,8 @@ use super::token::{self, Named};
 use super::{buffer, check_settled, copied_in, invalid, refusal};
 use crate::fs::socket::checkpoint::{self as socket_checkpoint, Describing, Flown};
 use crate::fs::watch_file::WatchFile;
-use crate::fs::{self, FileObject, FileRef, locks, pipe, tty};
+use crate::fs::{self, FileObject, FileRef, locks, pipe, socket, tty};
+use crate::user::logins::Login;
 use crate::user::methods::{Answer, answer};
 use crate::user::numbers::{self, NumbersRef};
 use crate::user::objects::{self, Object};
@@ -666,20 +667,75 @@ pub fn copy_out(
 }
 
 /// RESTORE: gives `file`, which the caller made with the ordinary calls
-/// and nothing has read or written, what its record says beyond them.
-pub fn restore(user: &UserRef, file: &FileRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
+/// and holds in the slot its capability `cap` is in, what its record says
+/// beyond them.
+pub fn restore(
+    user: &UserRef,
+    cap: &Capability,
+    file: &FileRef,
+    label: u32,
+    args: &[u64; 8],
+) -> Result<Answer> {
     let a = file::RestoreArgs::decode(args)?;
     let bytes = copied_in(a.record.address, a.record.len, MAX as u64)?;
     let space = numbers::space_at(user, a.numbers, Rights::CONTROL)?;
-    restore_record(user, file, &bytes, &space, &a)?;
+    check_restorable(cap, file)?;
+    restore_record(user, cap.rights(), file, &bytes, &space, &a)?;
     answer(label, 0, [0; 8])
 }
 
+/// Checks that `file`, which capability `cap` designates, may take a
+/// checkpoint's state: the caller holds it with the right to read or to
+/// write it (missing_rights otherwise), that capability is the only one
+/// to the description, and nothing has read, written, moved or asked a
+/// request of it (busy otherwise). A restore sets what no ordinary call
+/// sets, so it changes only what nobody but the caller has had a share
+/// of: what it gives the file is seen by the programs the caller gives
+/// the file to, as what they would have seen of the checkpoint's.
+fn check_restorable(cap: &Capability, file: &FileObject) -> Result<()> {
+    let either = Rights::READ.union(Rights::WRITE);
+    if cap.rights().intersection(either).is_empty() {
+        return Err(cap_error(CapError::MissingRights(either)));
+    }
+    let id = cap.id().ok_or(error(Kernel::Gone))?;
+    let store = crate::caps::store().map_err(cap_error)?;
+    let holders = store.object(id).map_or(0, |object| object.caps);
+    if holders != 1 || file.touched() {
+        return Err(error(Kernel::Busy));
+    }
+    Ok(())
+}
+
+/// The peer a restored socket names, from its record: a process of the
+/// container's number space, acting for the user and group `own` of the
+/// caller, which every process of a container it made acts for (each id
+/// of a user map stands for the map's maker, radix-user-map(2)). Any
+/// other user or group is not_permitted: a restore must not make a socket
+/// say that another user is at its other end, which a program trusts to
+/// tell who it talks to (SO_PEERCRED).
+fn peer_in(
+    space: &NumbersRef,
+    own: (u32, u32),
+    peer: PeerRecord,
+) -> core::result::Result<socket::Peer, radix_abi::Status> {
+    if (peer.user, peer.group) != own {
+        return Err(Kernel::NotPermitted.status(tag::PEER));
+    }
+    Ok(socket::Peer {
+        process: machine_number(space, peer.number),
+        user: peer.user,
+        group: peer.group,
+        login: Login::NONE,
+    })
+}
+
 /// [`restore`] from the record's `bytes`, with `space` the container's
-/// number space. Out of line, as a record read whole is large.
+/// number space, on `file` held with `rights`. Out of line, as a record
+/// read whole is large.
 #[inline(never)]
 fn restore_record(
     user: &UserRef,
+    rights: Rights,
     file: &FileObject,
     bytes: &[u8],
     space: &NumbersRef,
@@ -691,8 +747,11 @@ fn restore_record(
     }
     let (data, mut passed) = queued(user, &record, a)?;
     let machine = |local: u32| machine_number(space, local);
-    let restored = restore_kind(file, &record, &data, &mut passed, &machine)
-        .and_then(|()| restore_locks(file, &record, &machine))
+    let identity = user.process.identity();
+    let own = (identity.user, identity.group);
+    let peer = |record: PeerRecord| peer_in(space, own, record);
+    let restored = restore_kind(rights, file, &record, &data, &mut passed, &machine, &peer)
+        .and_then(|()| restore_locks(rights, file, &record, &machine))
         .and_then(|()| restore_description(file, &record, &machine));
     // A Unix socket among the files in flight that a failure left here
     // goes now (`pipe::Passed`).
@@ -750,18 +809,20 @@ fn passed_files(user: &UserRef, record: &FileRecord<'_>, passed: UserBuffer) -> 
 /// the machine number of a process of the container.
 #[inline(never)]
 fn restore_kind(
+    rights: Rights,
     file: &FileObject,
     record: &FileRecord<'_>,
     data: &[u8],
     passed: &mut Passed,
     machine: &dyn Fn(u32) -> u64,
+    peer: &socket_checkpoint::PeerOf<'_>,
 ) -> Result<()> {
     let wrong = error(Kernel::WrongKind);
     match record.kind {
-        FileKind::Pipe | FileKind::Fifo => restore_pipe(file, record, data)?,
+        FileKind::Pipe | FileKind::Fifo => restore_pipe(rights, file, record, data)?,
         FileKind::UnixSocket => {
             let socket = file.socket().ok_or(wrong)?;
-            socket_checkpoint::restore(socket, record, data, passed, machine)?;
+            socket_checkpoint::restore(socket, record, data, passed, peer)?;
         }
         FileKind::Terminal => restore_terminal(file, record, data, machine)?,
         FileKind::Counter => {
@@ -811,20 +872,36 @@ fn restore_kind(
     Ok(())
 }
 
-/// A pipe's end: the pipe's size, and, from an end that reads, its bytes.
-/// Two descriptions of one pipe's reading end both carry them: the second
-/// finds them there.
-fn restore_pipe(file: &FileObject, record: &FileRecord<'_>, data: &[u8]) -> Result<()> {
+/// A pipe's end, held with `rights`: the pipe's size, and, from an end
+/// that reads, its bytes. Two descriptions of one pipe's reading end both
+/// carry them: the second finds them there, and changes nothing. A pipe
+/// is changed only while nothing has been read from it or written to it
+/// (busy otherwise), and a named pipe takes bytes only from a caller who
+/// may open it to write, as the restore writes them.
+fn restore_pipe(
+    rights: Rights,
+    file: &FileObject,
+    record: &FileRecord<'_>,
+    data: &[u8],
+) -> Result<()> {
     let end = file.pipe_end().ok_or(error(Kernel::WrongKind))?;
     let state = record.pipe.ok_or(Kernel::InvalidArgument.status(tag::PIPE))?;
     if way_of(end) != state.way {
         return Err(error(Kernel::WrongKind));
     }
     let pipe = end.pipe();
-    if state.size != pipe.size() as u64 {
+    // The record's data is the pipe's bytes alone.
+    let fills = !data.is_empty() && pipe.len() == 0;
+    let resizes = state.size != pipe.size() as u64;
+    if (fills || resizes) && pipe.touched() {
+        return Err(error(Kernel::Busy));
+    }
+    if fills && let Some(node) = pipe.named_node() {
+        crate::user::files::may_write_named(rights, file, node)?;
+    }
+    if resizes {
         pipe.resize(state.size)?;
     }
-    // The record's data is the pipe's bytes alone.
     if data.is_empty() {
         return Ok(());
     }
@@ -852,6 +929,9 @@ fn restore_terminal(
     }
     let tty = handle.tty();
     if state.master {
+        if !tty.untouched() {
+            return Err(error(Kernel::Busy));
+        }
         tty::Tty::take_number(tty, state.number)?;
     }
     let (Some(line), Some(termios)) = (record.line, record.termios) else { return Ok(()) };
@@ -881,18 +961,30 @@ fn restore_terminal(
             line_count: count,
         },
     };
-    tty::Tty::restore(tty, &saved, input, output)
+    tty::Tty::restore(tty, state.master, &saved, input, output)
 }
 
 /// Takes the locks the record lists again: its description's, and those
-/// of the container's processes it names.
+/// of the container's processes it names. A record lock needs the right
+/// `lock` asks for it, from the `rights` the file is held with: to read
+/// it for a shared one, to write it for an exclusive one (missing_rights
+/// otherwise).
 #[inline(never)]
 fn restore_locks(
+    rights: Rights,
     file: &FileObject,
     record: &FileRecord<'_>,
     machine: &dyn Fn(u32) -> u64,
 ) -> Result<()> {
     for lock in record.locks() {
+        let needs = match (lock.whole, lock.exclusive) {
+            (true, _) => Rights::NONE,
+            (false, false) => Rights::READ,
+            (false, true) => Rights::WRITE,
+        };
+        if !rights.contains(needs) {
+            return Err(cap_error(CapError::MissingRights(needs.difference(rights))));
+        }
         let (owner, me) = if lock.process == 0 {
             file.note_locked();
             (locks::Owner::Description(file.address()), 0)

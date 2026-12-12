@@ -851,9 +851,26 @@ interface file = 0x000c version 16 {
     /// counter's value; a terminal's settings, queues, number and session;
     /// a watch file's numbers; its locks; the offset of a file read by
     /// position. The record's process numbers are those of the number
-    /// space in slot `numbers` (radix-number-space(2), with the control
-    /// right), the container's. The file must be of the record's kind:
-    /// wrong_kind otherwise, and busy once it has been read or written.
+    /// space in slot `numbers` (radix-number-space(2)), the container's,
+    /// which needs the control right: only its maker restores into it.
+    ///
+    /// The file needs the read or the write right, and each lock the
+    /// record lists the right `lock` needs for it: none for a whole-file
+    /// lock, read for a shared range, write for an exclusive one
+    /// (missing_rights). It must be of the record's kind (wrong_kind), and
+    /// the caller's capability the only one to it, so that the state goes
+    /// only to the programs the caller then gives the file to: busy while
+    /// another capability holds it, and once anything has read it, written
+    /// it, moved its offset or asked a request of it, its pipe or socket
+    /// included. A terminal takes its state through its master, before its
+    /// other side is opened (busy after), with its number in its folder:
+    /// occupied if another terminal there has it, gone if the folder is.
+    /// Its other side's `restore` sets none of it. A named pipe takes bytes only from a caller who may open it to write
+    /// (denied). A Unix socket's peers must act for the caller's user and
+    /// group, as every process of a container acts for its maker
+    /// (not_permitted): a restore never has a socket say that another
+    /// user is at its other end. A pipe size past the most a pipe holds is
+    /// not_permitted, as `pipe_size` refuses it.
     ///
     /// A TCP or UDP socket is made whole, connection and queues included,
     /// by radix-network-space(2)'s `restore_socket` from the socket record
@@ -865,6 +882,6 @@ interface file = 0x000c version 16 {
     /// version 16, ADRs 0957 and 0958.)
     method restore = 47 (record: in bytes, data: slot, offset: u64, passed: in bytes,
                          numbers: slot) -> ()
-        raises [no_such_slot, empty_slot, wrong_kind, invalid_argument, busy, occupied,
-                bad_address, no_memory, too_many];
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, busy,
+                occupied, gone, not_permitted, denied, bad_address, no_memory, too_many];
 }

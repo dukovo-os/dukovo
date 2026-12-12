@@ -646,8 +646,10 @@ impl Ipc {
                 state.undos.clear();
                 drop(state);
                 table.remove(id);
-                drop(table);
+                // Counted out in the hold that takes it out, as `get_set`
+                // counts and puts a set in.
                 self.semaphores.fetch_sub(set.count as u64, Ordering::Relaxed);
+                drop(table);
                 set.changed();
             }
         }
@@ -1096,18 +1098,17 @@ impl Ipc {
 
     /// Makes again the set `record` describes, at its number and with its
     /// key, values and undo entries: `process` finds the process each
-    /// entry names, which must be there, and notes that it keeps them.
+    /// entry names, which must be there, and notes that it keeps them. As
+    /// `get_set` does, it counts the set's semaphores against
+    /// SEMAPHORES_MAX in the hold of the table's lock that puts it in.
     pub fn restore_set(
         &self,
         record: &IpcRecord<'_>,
         process: impl Fn(u64) -> Option<crate::user::process::ProcessRef>,
     ) -> Result<()> {
         let head = &record.head;
+        // At most SEMMSL, as the record was read.
         let len = head.size as usize;
-        let total = self.semaphores.load(Ordering::Relaxed);
-        if total + head.size > SEMAPHORES_MAX {
-            return Err(FileError::NoSpace.status(0));
-        }
         let (Some(mut values), Some(mut pids), Some(waiting), Some(zero_waiting)) =
             (filled(len, 0u16), filled(len, 0u64), filled(len, 0u32), filled(len, 0u32))
         else {
@@ -1164,13 +1165,19 @@ impl Ipc {
         for keeper in &keepers {
             keeper.note_sem_undo();
         }
-        let put = self.sets.lock().insert_at(head.id, head.perm.key, set);
-        match put {
+        let mut table = self.sets.lock();
+        if self.semaphores.load(Ordering::Relaxed) + head.size > SEMAPHORES_MAX {
+            drop(table);
+            return Err(FileError::NoSpace.status(0));
+        }
+        match table.insert_at(head.id, head.perm.key, set) {
             Ok(()) => {
                 self.semaphores.fetch_add(head.size, Ordering::Relaxed);
                 Ok(())
             }
             Err((err, set)) => {
+                // What was not put in goes with no lock held.
+                drop(table);
                 drop(set);
                 Err(table_error(err))
             }

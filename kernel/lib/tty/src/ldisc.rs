@@ -227,6 +227,12 @@ pub struct Ldisc<B> {
     pub output_stopped: bool,
 }
 
+/// The furthest column a restored line discipline takes, as Linux keeps
+/// the column in an unsigned int. Output and erasing add to the column a
+/// few at a time, so from any column up to this no count overflows; a
+/// line of text longer than 65535 columns is real, and is kept.
+pub const COLUMN_MAX: usize = u32::MAX as usize;
+
 /// What a checkpoint keeps of a line discipline besides its settings and
 /// its input's bytes ([`Ldisc::saved`], [`Ldisc::restore`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,15 +326,18 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> Ldisc<B> {
     /// Makes it hold `input`, typed and not read, as `saved` says it was
     /// edited, keeping its settings: what a restore gives a new terminal.
     /// `false`, and nothing changed, if they do not fit together: more
-    /// input than it holds, or complete lines that are not the input's
-    /// first bytes, or, in canonical mode, whose lengths do not add up to
-    /// them.
+    /// input than it holds, complete lines that are not the input's first
+    /// bytes, or, in canonical mode, whose lengths do not add up to them,
+    /// or a column past [`COLUMN_MAX`]. The column may be left of where the
+    /// line being edited started: a program's `\r` moves it there.
     pub fn restore(&mut self, saved: &Saved, input: &[u8]) -> bool {
         let lines = saved.lines.get(..saved.line_count).unwrap_or_default();
         let sum: usize = lines.iter().map(|&len| usize::from(len)).sum();
         let fits = input.len() <= self.input.capacity()
             && saved.complete <= input.len()
             && saved.line_count <= LINES
+            && saved.column <= COLUMN_MAX
+            && saved.edit_column <= COLUMN_MAX
             && if self.settings.canonical() { sum == saved.complete } else { lines.is_empty() };
         if !fits {
             return false;

@@ -18,7 +18,12 @@
 //! radix-process(2)'s `make_number_space` makes a space below the
 //! caller's own, at most LEVEL_MAX deep. A capability to one gives its
 //! numbers: `info`, `local`, `machine` and `list` need the read right;
-//! putting a process in it needs the write right.
+//! putting a process in it needs the write right. The control right
+//! restores a checkpoint's processes and files into it, at the numbers
+//! their records name (radix-process(2)'s and radix-file(2)'s
+//! `restore`): only the capability `make_number_space` gives the space's
+//! maker has it, as radix-process(2)'s `namespace_of` gives read and
+//! write alone. (Control since version 2, ADR 0954.)
 
 module number_space;
 

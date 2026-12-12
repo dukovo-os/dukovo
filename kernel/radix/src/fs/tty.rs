@@ -86,8 +86,13 @@ const OUTPUT: usize = 16384;
 /// `poll`: Linux's WAKEUP_CHARS.
 const WRITE_ROOM: usize = 256;
 
-/// The most pseudo-terminals at once.
+/// The most pseudo-terminals of one folder at once: its numbers are below
+/// this. The machine's in all folders together are bounded too
+/// ([`numbers::may_make`]).
 const MAX_PTYS: usize = 256;
+
+/// How many pseudo-terminals the machine has, in all its folders.
+static PTYS: AtomicUsize = AtomicUsize::new(0);
 
 /// A pseudo-terminal.
 pub struct Tty {
@@ -163,6 +168,9 @@ pub struct Instance {
     dir: Weak<FixedDir, Kmalloc>,
     /// Its terminals, by number.
     ptys: Mutex<Vec<Weak<Tty, Kmalloc>, Kmalloc>>,
+    /// Whether it is the machine's own `/devices/pts`, which may take the
+    /// terminals no container's folder can ([`numbers::RESERVE`]).
+    reserved: bool,
 }
 
 /// A folder of pseudo-terminals, shared.
@@ -877,6 +885,15 @@ impl Handle {
     }
 }
 
+impl Drop for Tty {
+    /// A pseudo-terminal is counted out of the machine's ([`PTYS`]).
+    fn drop(&mut self) {
+        if self.instance.is_some() {
+            PTYS.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
 impl Drop for Handle {
     fn drop(&mut self) {
         if self.master {
@@ -1083,6 +1100,12 @@ fn make(instance: &InstanceRef) -> radix_vfs::Result<TtyRef> {
     let place =
         numbers::lowest_free(list.len(), MAX_PTYS, taken).ok_or(radix_vfs::Error::NoSpace)?;
     let number = place.number();
+    // Counted before it is made: its drop counts it out, whether it is
+    // made or not.
+    PTYS.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+        numbers::may_make(count, instance.reserved).then_some(count + 1)
+    })
+    .map_err(|_| radix_vfs::Error::NoSpace)?;
     let tty = mem::arc(Tty {
         number: AtomicU32::new(number as u32),
         instance: Some(instance.clone()),
@@ -1177,14 +1200,29 @@ impl Tty {
         })
     }
 
+    /// Whether it is a pseudo-terminal as its master's open made it: no
+    /// other master, its terminal side never opened, and no restore given.
+    /// Only such a one takes a checkpoint's state ([`Tty::restore`]), as
+    /// nobody else has seen it or can type into it.
+    pub fn untouched(&self) -> bool {
+        self.masters.load(Ordering::Acquire) == 1
+            && !self.opened.load(Ordering::Acquire)
+            && !self.restored.load(Ordering::Acquire)
+    }
+
     /// Gives it, new, what a checkpoint kept of a terminal: its settings,
     /// window, lock, input and output and line state, and the session it
     /// controls, whose processes have it as theirs again. Both sides'
-    /// records carry it, and the first restored gives it: nothing for the
-    /// other. invalid_argument if the queues do not fit what the state
-    /// says.
+    /// records carry it, and only the master's restore gives it, on a
+    /// terminal still [`Tty::untouched`] (busy otherwise): the terminal
+    /// side's restore, on a terminal whose master's restore gave it its
+    /// state already, changes nothing (invalid_argument before that). A
+    /// terminal side is opened by anyone its folder lets in, and its
+    /// restore must not type into a terminal another program reads.
+    /// invalid_argument if the queues do not fit what the state says.
     pub fn restore(
         this: &TtyRef,
+        master: bool,
         saved: &Saved,
         input: &[u8],
         output: &[u8],
@@ -1193,14 +1231,14 @@ impl Tty {
         if this.line.is_some() || output.len() > OUTPUT {
             return Err(invalid);
         }
+        if !master {
+            return if this.restored.load(Ordering::Acquire) { Ok(()) } else { Err(invalid) };
+        }
         let members =
             if saved.session != 0 { Some(posix::session_members(saved.session)?) } else { None };
         {
             let mut state = this.state.lock();
-            if this.restored.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            if !state.ldisc.input().is_empty() || !state.output.is_empty() {
+            if !this.untouched() || !state.ldisc.input().is_empty() || !state.output.is_empty() {
                 return Err(Kernel::Busy.status(0));
             }
             let settings = Settings::from_bytes(&saved.termios);
@@ -1229,6 +1267,12 @@ impl Tty {
     /// its folder's `ptmx`, the number `number` it had when it was
     /// checkpointed: occupied if another terminal of the folder has it, or
     /// it is past the most; invalid_argument for a serial line.
+    ///
+    /// The folder's entries change with the list of numbers locked, the
+    /// entry for `number` first: a terminal `ptmx` makes meanwhile takes
+    /// the number it leaves, and adds its entry, only once that number's
+    /// entry is gone, and a failure leaves the terminal the number and
+    /// entry it had.
     pub fn take_number(this: &TtyRef, number: u32) -> Result<(), Status> {
         let instance = this.instance.as_ref().ok_or(Kernel::InvalidArgument.status(0))?;
         let pts = instance.dir.upgrade().ok_or(Kernel::Gone.status(0))?;
@@ -1243,13 +1287,16 @@ impl Tty {
         let place = numbers::exactly(list.len(), MAX_PTYS, number as usize, taken)
             .ok_or(Kernel::Occupied.status(0))?;
         put_at(&mut list, place, this).map_err(super::status)?;
+        if let Err(err) = pts.add(entry_name(number).as_str(), entry) {
+            list[place.number()] = Weak::new_in(heap());
+            return Err(super::status(err));
+        }
         if let Some(was) = list.get_mut(old as usize) {
             *was = Weak::new_in(heap());
         }
         this.number.store(number, Ordering::Release);
-        drop(list);
         pts.remove_entry(entry_name(old).as_str());
-        pts.add(entry_name(number).as_str(), entry).map_err(super::status)
+        Ok(())
     }
 }
 
@@ -1488,11 +1535,12 @@ fn remove_entry(tty: &Tty) {
     }
 }
 
-/// A folder of pseudo-terminals and its `ptmx`, for `instance` to be.
-fn folder() -> radix_vfs::Result<(KArc<FixedDir>, InstanceRef)> {
+/// A folder of pseudo-terminals and its `ptmx`, for `instance` to be: the
+/// machine's own if `reserved`.
+fn folder(reserved: bool) -> radix_vfs::Result<(KArc<FixedDir>, InstanceRef)> {
     let pts = FixedDir::new(next_id())?;
-    let instance =
-        mem::arc(Instance { dir: KArc::downgrade(&pts), ptys: Mutex::new(Vec::new_in(heap())) })?;
+    let ptys = Mutex::new(Vec::new_in(heap()));
+    let instance = mem::arc(Instance { dir: KArc::downgrade(&pts), ptys, reserved })?;
     let ptmx: NodeRef = mem::arc(Ptmx { id: next_id(), instance: instance.clone() })?;
     pts.add("ptmx", ptmx)?;
     Ok((pts, instance))
@@ -1502,7 +1550,7 @@ fn folder() -> radix_vfs::Result<(KArc<FixedDir>, InstanceRef)> {
 /// mount is on Linux (`newinstance`): its root, on a mount in no tree, for
 /// a view to attach at the container's `/dev/pts`.
 pub fn instance() -> radix_vfs::Result<(NodeRef, radix_vfs::mount::MountRef)> {
-    let (pts, _) = folder()?;
+    let (pts, _) = folder(false)?;
     let root: NodeRef = pts;
     let fs = radix_vfs::synthetic::SyntheticFs::make(radix_vfs::FsKind::Dev, root.clone())?;
     let mount = radix_vfs::mount::Mount::apart(fs, "devpts")?;
@@ -1513,7 +1561,7 @@ pub fn instance() -> radix_vfs::Result<(NodeRef, radix_vfs::mount::MountRef)> {
 /// also `/devices/pts/ptmx`, as Linux's devpts has it and a container's
 /// `/dev/ptmx` leads to, and `/devices/tty`.
 pub fn init(root: &FixedDir) -> radix_vfs::Result<()> {
-    let (pts, instance) = folder()?;
+    let (pts, instance) = folder(true)?;
     let dir: NodeRef = pts.clone();
     root.add("pts", dir)?;
     // The folder holds its `ptmx`, which holds the instance.

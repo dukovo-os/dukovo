@@ -7,7 +7,9 @@
 //! had, which must be free.
 //!
 //! The kernel keeps a list of places, each holding a terminal or free;
-//! these functions say which place to use and leave the list to it.
+//! these functions say which place to use and leave the list to it. It
+//! also counts the machine's pseudo-terminals in all folders together,
+//! which [`may_make`] bounds.
 
 /// Where a terminal goes among a folder's places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,4 +57,26 @@ pub fn exactly(
         return Some(Place::Past(number));
     }
     (!taken(number)).then_some(Place::Free(number))
+}
+
+/// The most pseudo-terminals the machine has in all its folders together,
+/// as Linux's `kernel.pty.max` bounds them: a folder of a container's own
+/// costs nothing to make, and each terminal holds 20 KiB of the kernel's
+/// memory that no domain is charged for.
+pub const MACHINE_MAX: usize = 1024;
+
+/// How many of [`MACHINE_MAX`] only the machine's own folder may take, as
+/// Linux's `kernel.pty.reserve` keeps them for its first devpts: however
+/// many terminals containers make, the machine's own `/devices/pts` can
+/// still make all of its 256.
+pub const RESERVE: usize = 256;
+
+/// Whether a folder may make one more pseudo-terminal while the machine
+/// has `count`: the machine's own (`reserved`) up to [`MACHINE_MAX`], any
+/// other up to [`MACHINE_MAX`] less [`RESERVE`], as Linux's
+/// `devpts_new_index` decides.
+#[must_use]
+pub fn may_make(count: usize, reserved: bool) -> bool {
+    let limit = if reserved { MACHINE_MAX } else { MACHINE_MAX - RESERVE };
+    count < limit
 }

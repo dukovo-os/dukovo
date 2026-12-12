@@ -5,9 +5,11 @@
 
 use proptest::prelude::*;
 use radix_abi::signal::{SIGINT, SIGTSTP};
-use radix_abi::terminal::{ECHO, ICANON, ISIG, VLNEXT, VMIN, VTIME};
+use radix_abi::terminal::{ECHO, ICANON, ISIG, VEOF, VERASE, VLNEXT, VMIN, VTIME};
 
-use crate::{LINUX_TERMIOS_SIZE, Ldisc, Received, Ring, Settings, TERMIOS_SIZE, termios_size};
+use crate::{
+    COLUMN_MAX, LINUX_TERMIOS_SIZE, Ldisc, Received, Ring, Settings, TERMIOS_SIZE, termios_size,
+};
 
 /// Types `bytes`, collecting the echo and the signals.
 fn typed(ldisc: &mut Ldisc<[u8; 64]>, bytes: &[u8]) -> (Vec<u8>, Vec<u32>) {
@@ -514,6 +516,46 @@ fn a_saved_line_discipline_that_does_not_fit_is_refused() {
 }
 
 #[test]
+fn a_saved_column_past_the_most_is_refused() {
+    let mut ldisc = Ldisc::new(vec![0u8; 16]);
+    let mut saved = ldisc.saved();
+    // A record could name a column that the next byte of output would
+    // carry past usize::MAX.
+    saved.column = usize::MAX;
+    assert!(!ldisc.restore(&saved, b""));
+    saved.column = 0;
+    saved.edit_column = COLUMN_MAX + 1;
+    assert!(!ldisc.restore(&saved, b""));
+    // A line longer than 65535 columns is a real one.
+    saved.column = COLUMN_MAX;
+    saved.edit_column = 70_000;
+    assert!(ldisc.restore(&saved, b"ab"));
+    // Output and erasing go on from there without overflowing: a tab
+    // moves to the next multiple of 8, then a letter one more.
+    ldisc.output(b"\tx", usize::MAX, &mut |_| {});
+    assert_eq!(ldisc.saved().column, COLUMN_MAX + 2);
+    ldisc.receive(ldisc.settings.cc[VERASE as usize], &mut |_| {});
+    assert_eq!(ldisc.input().len(), 1);
+}
+
+#[test]
+fn a_program_s_carriage_return_leaves_the_column_left_of_the_line_being_edited() {
+    let mut ldisc = Ldisc::new(vec![0u8; 64]);
+    ldisc.output(b"$ ", usize::MAX, &mut |_| {});
+    // An end of file ends the line where its cursor is: no newline is
+    // echoed, so the next line is edited from column 3.
+    ldisc.receive(b'a', &mut |_| {});
+    ldisc.receive(ldisc.settings.cc[VEOF as usize], &mut |_| {});
+    ldisc.output(b"\r", usize::MAX, &mut |_| {});
+    let saved = ldisc.saved();
+    assert_eq!((saved.column, saved.edit_column), (0, 3));
+    // Such a state is one a checkpoint finds, and a restore takes it.
+    let mut again = Ldisc::new(vec![0u8; 64]);
+    assert!(again.restore(&saved, b"a"));
+    assert_eq!(again.saved(), saved);
+}
+
+#[test]
 fn pseudo_terminals_take_the_lowest_free_number() {
     use crate::numbers::{Place, exactly, lowest_free};
     let taken = [true, false, true];
@@ -528,4 +570,17 @@ fn pseudo_terminals_take_the_lowest_free_number() {
     assert_eq!(exactly(3, 8, 6, at), Some(Place::Past(6)));
     assert_eq!(exactly(3, 8, 8, at), None);
     assert_eq!(Place::Past(6).number(), 6);
+}
+
+#[test]
+fn a_container_s_terminals_leave_the_reserve_to_the_machine() {
+    use crate::numbers::{MACHINE_MAX, RESERVE, may_make};
+    let shared = MACHINE_MAX - RESERVE;
+    assert!(may_make(0, false));
+    assert!(may_make(shared - 1, false));
+    assert!(!may_make(shared, false));
+    // The machine's own folder goes on into the reserve, and no further.
+    assert!(may_make(shared, true));
+    assert!(may_make(MACHINE_MAX - 1, true));
+    assert!(!may_make(MACHINE_MAX, true));
 }

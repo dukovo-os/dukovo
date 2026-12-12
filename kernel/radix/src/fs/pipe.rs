@@ -40,7 +40,7 @@
 use alloc::sync::Weak;
 use alloc::vec::Vec;
 use core::any::Any;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use radix_abi::Status;
 use radix_abi::errors::{File as FileError, Kernel};
@@ -301,6 +301,10 @@ pub struct Pipe {
     /// Whether it keeps the bounds of the records written to it: one of a
     /// sequenced packet socket's pair (ADR 0633).
     keeps_records: bool,
+    /// Whether anything has been read from it or written to it, a
+    /// restore's own bytes included: radix-file(2)'s `restore` changes
+    /// only a pipe that is still as it was made.
+    touched: AtomicBool,
 }
 
 /// A file riding on a pipe's bytes, as a checkpoint finds it (ADR 0957).
@@ -371,6 +375,7 @@ impl Pipe {
             named,
             own,
             keeps_records,
+            touched: AtomicBool::new(false),
         })
         .map_err(|_| Kernel::NoMemory.status(0))
     }
@@ -431,6 +436,19 @@ impl Pipe {
         } else {
             sched::maybe_handing_on(|| self.changed());
         }
+    }
+
+    /// Notes a read or a write: a load first, so that a pipe in use writes
+    /// the shared word once.
+    fn touch(&self) {
+        if !self.touched.load(Ordering::Relaxed) {
+            self.touched.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether anything has been read from it or written to it.
+    pub fn touched(&self) -> bool {
+        self.touched.load(Ordering::Relaxed)
     }
 
     /// What its pollers count themselves in.
@@ -562,6 +580,12 @@ impl Pipe {
         self.named.is_some()
     }
 
+    /// The node of the filesystem a named pipe is, which says who may open
+    /// it to write.
+    pub fn named_node(&self) -> Option<&NodeRef> {
+        self.named.as_ref()
+    }
+
     /// How many files ride on its bytes.
     pub fn riding(&self) -> usize {
         self.files.load(Ordering::Acquire)
@@ -689,6 +713,7 @@ impl Pipe {
         non_blocking: bool,
         peek: bool,
     ) -> Result<(usize, Option<Files>), Status> {
+        self.touch();
         let want = out.len();
         if want == 0 {
             return Ok((0, None));
@@ -769,6 +794,7 @@ impl Pipe {
         non_blocking: bool,
         peek: bool,
     ) -> Result<(usize, usize, Option<Files>), Status> {
+        self.touch();
         loop {
             {
                 let mut buffer = self.buffer.lock();
@@ -916,6 +942,7 @@ impl Pipe {
         signal: bool,
         admit: &mut dyn FnMut(&Files) -> Result<(), Status>,
     ) -> Result<usize, Status> {
+        self.touch();
         let total = data.len();
         if total == 0 {
             return Ok(0);
@@ -1030,6 +1057,7 @@ impl Pipe {
         non_blocking: bool,
         admit: &mut dyn FnMut(&Files) -> Result<(), Status>,
     ) -> Result<usize, Status> {
+        self.touch();
         let size = data.len();
         loop {
             {

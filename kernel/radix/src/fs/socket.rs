@@ -566,6 +566,9 @@ pub struct Socket {
     /// connects or listens, and look at its connection or listener from
     /// then on.
     polled: Polled,
+    /// Whether it has sent, received or accepted: radix-file(2)'s
+    /// `restore` changes only a socket that has done none of these.
+    touched: AtomicBool,
 }
 
 impl Socket {
@@ -582,7 +585,21 @@ impl Socket {
             records,
             pass_credentials: AtomicBool::new(false),
             polled: Polled::new(),
+            touched: AtomicBool::new(false),
         }
+    }
+
+    /// Notes a send, a receive or an accept: a load first, so that a
+    /// socket in use writes the shared word once.
+    fn touch(&self) {
+        if !self.touched.load(Ordering::Relaxed) {
+            self.touched.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether it has sent, received or accepted.
+    pub fn touched(&self) -> bool {
+        self.touched.load(Ordering::Relaxed)
     }
 
     /// A connected stream socket, with `end`, of the type its pipes say.
@@ -627,6 +644,7 @@ impl Socket {
         non_blocking: bool,
         peek: bool,
     ) -> Result<Received, Status> {
+        self.touch();
         if let Some(datagram) = &self.datagram {
             return datagram.receive(out, non_blocking, peek);
         }
@@ -649,6 +667,7 @@ impl Socket {
         non_blocking: bool,
         signal: bool,
     ) -> Result<usize, Status> {
+        self.touch();
         if let Some(datagram) = &self.datagram {
             let from = self.state.lock().name;
             return datagram.send_to_peer(data, files, from, sender, non_blocking);
@@ -1181,6 +1200,7 @@ pub fn accept(
         return Err(Kernel::NotSupported.status(0));
     }
     let listener = socket.listener.get().ok_or(Kernel::InvalidArgument.status(0))?;
+    socket.touch();
     let end = listener.accept(non_blocking)?;
     // The new socket can be sent nowhere until it is in the slot and has
     // the end, which can go back until then.
@@ -1225,6 +1245,7 @@ pub fn send_datagram(
         let connected = socket.end.get().is_some();
         return Err(if connected { Kernel::Connected } else { Kernel::NotSupported }.status(0));
     };
+    socket.touch();
     datagram.may_send(data.len())?;
     let from = socket.state.lock().name;
     let mut target = || inbox_named(&find()?).map(|(inbox, _)| inbox);
