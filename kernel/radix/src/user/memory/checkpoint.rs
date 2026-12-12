@@ -34,7 +34,7 @@ use core::sync::atomic::Ordering;
 use radix_abi::address_space::PAGE_SIZE;
 use radix_abi::checkpoint::{PageRun, RegionKind, RegionRecord};
 use radix_abi::errors::{File, Kernel};
-use radix_checkpoint::memory::{Page, Runs, write_region, write_run};
+use radix_checkpoint::memory::{Noted, NotedFrames, Page, Runs, write_region, write_run};
 use radix_hal::{Holding, PageEdit, UserAccess, UserMode};
 use radix_ipc::range::user_pages;
 use radix_mm::{FRAMES, Kmalloc};
@@ -67,20 +67,10 @@ struct Found {
     written: bool,
 }
 
-/// A frame a save wrote that other spaces map too: the process whose
-/// space wrote it and the address there.
-#[derive(Clone, Copy)]
-struct Noted {
-    phys: u64,
-    process: u64,
-    address: u64,
-}
-
-/// The frames saved of the spaces of one frozen domain since it settled,
-/// in order of frame.
+/// The frames saved of the spaces of one frozen domain since it settled.
 struct Saves {
     domain: Weak<Domain, Kmalloc>,
-    frames: Vec<Noted, Kmalloc>,
+    frames: NotedFrames<Kmalloc>,
 }
 
 impl Saves {
@@ -112,12 +102,10 @@ fn frozen_root(domain: &DomainRef) -> Option<&DomainRef> {
         .last()
 }
 
-/// Where the space at `domain` noted `phys`, if a save of one of its
-/// domain's spaces did.
+/// The process and address `phys` was saved at, if a save of one of the
+/// spaces of `root`'s domains wrote it.
 fn noted(all: &[Saves], root: &DomainRef, phys: u64) -> Option<(u64, u64)> {
-    let saves = all.iter().find(|saves| saves.of(root))?;
-    let at = saves.frames.binary_search_by_key(&phys, |noted| noted.phys).ok()?;
-    Some((saves.frames[at].process, saves.frames[at].address))
+    all.iter().find(|saves| saves.of(root))?.frames.get(phys)
 }
 
 /// Notes `frames`, written by a save of a space of `root`'s.
@@ -132,23 +120,17 @@ fn note(root: &DomainRef, frames: &[Noted]) -> Result<()> {
         Some(at) => at,
         None => {
             all.try_reserve(1).map_err(no_memory)?;
-            let saves =
-                Saves { domain: alloc::sync::Arc::downgrade(root), frames: Vec::new_in(kmalloc()) };
+            let saves = Saves {
+                domain: alloc::sync::Arc::downgrade(root),
+                frames: NotedFrames::new_in(kmalloc()),
+            };
             // Room was reserved above.
             let _ = all.push_within_capacity(saves);
             all.len() - 1
         }
     };
-    let saved = &mut all[at].frames;
-    saved.try_reserve(frames.len()).map_err(no_memory)?;
-    for &frame in frames {
-        if let Err(at) = saved.binary_search_by_key(&frame.phys, |noted| noted.phys) {
-            // Room was reserved above; the frames stay in order.
-            let _ = saved.push_within_capacity(frame);
-            saved[at..].rotate_right(1);
-        }
-    }
-    Ok(())
+    // SAVED is a mutex, not a spin lock: the table may grow under it.
+    all[at].frames.note(frames).map_err(no_memory)
 }
 
 /// The token of `pages` in a region record, which file records give the
@@ -849,6 +831,10 @@ impl SpaceObject {
     /// Starts noting which pages of its private memory are written, with
     /// `on`, from now on: every mark is cleared, and each such page loses
     /// write access until it is written again, which marks it. Or stops.
+    /// The caller checked, for `on`, that no thread runs in the space
+    /// ([`SpaceObject::check_frozen`]): a write through a CPU's entry for
+    /// a page, cached before the clearing and shot down after it, would
+    /// leave the page unmarked and its change out of the next save.
     pub fn track_writes(&self, on: bool) {
         let regions = self.regions.lock();
         self.tracking.store(on, Ordering::Relaxed);

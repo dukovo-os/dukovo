@@ -19,9 +19,10 @@ use super::process::{
     Ending, Filter, LIMITS, Limit, Numbers, PosixTimer, ProcessRecord, Timer, Tree, write_actions,
     write_itimers, write_limits, write_numbers,
 };
-use super::tags::{file, ipc, known, process, repeats, thread};
+use super::tags::{file, ipc, known, process, repeats, socket, thread};
 use super::thread::{
-    Linux, Restart, Scheduling, Seccomp, ThreadRecord, Trap, write_masks, write_restart, write_trap,
+    ChainPrint, Linux, Restart, Scheduling, Seccomp, ThreadRecord, Trap, write_masks,
+    write_restart, write_trap,
 };
 use super::{HEADER, MAX, RecordError, Signal, Writer, header, read};
 
@@ -169,11 +170,19 @@ fn process_record(write: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
     })
 }
 
-/// A thread record with its number and registers, then `write`'s fields.
+/// A thread record with its number, registers and seccomp, then
+/// `write`'s fields.
 fn thread_record(write: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
+    thread_record_with(&Seccomp::default(), write)
+}
+
+/// A thread record with its number, registers and `seccomp`, then
+/// `write`'s fields.
+fn thread_record_with(seccomp: &Seccomp, write: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
     record(RecordKind::Thread, |writer| {
         writer.u64(thread::NUMBER, 9);
         writer.words(thread::REGISTERS, &registers());
+        seccomp.write(writer);
         write(writer);
     })
 }
@@ -411,13 +420,13 @@ fn a_process_record_with_a_value_no_call_sets_is_refused() {
 fn a_thread_record_reads_back_whole() {
     let restart = Restart { call: core::array::from_fn(|at| at as u64 * 3), no_handler: true };
     let linux = Linux { set_child_tid: 1, clear_child_tid: 2, robust_list: 3, robust_len: 24 };
-    let seccomp = Seccomp { mode: Seccomp::FILTER, no_new_privs: true, head: Some(4) };
+    let seccomp = Seccomp { mode: Seccomp::FILTER, no_new_privs: true, head: Some(4), chain: 5 };
     let scheduling = Scheduling { policy: 0, priority: 0, nice: -5 };
     let trap = Trap { signal: 11, vector: 14, error: 6, address: 0x1234 };
     let signal = Signal { number: 12, info: Info { code: -6, errno: 0, pid: 3, status: 0 } };
     let mut image = std::vec![0u8; 8 + 576];
     image[..8].copy_from_slice(&7u64.to_le_bytes());
-    let bytes = thread_record(|writer| {
+    let bytes = thread_record_with(&seccomp, |writer| {
         writer.bytes(thread::NAME, b"worker");
         writer.bytes(thread::EXTENDED, &image);
         write_restart(writer, &restart);
@@ -425,7 +434,6 @@ fn a_thread_record_reads_back_whole() {
         signal.write(writer, thread::PENDING);
         writer.words(thread::STACK, &[0x10_0000, 8192, 0]);
         linux.write(writer);
-        seccomp.write(writer);
         scheduling.write(writer);
         write_trap(writer, &trap);
         writer.u64(thread::POLL_LEFT, 501);
@@ -449,20 +457,34 @@ fn a_thread_record_reads_back_whole() {
 }
 
 #[test]
-fn a_thread_record_needs_its_number_and_registers() {
+fn a_thread_record_needs_its_number_registers_and_seccomp() {
     let bytes = thread_record(|_| ());
     let found = ThreadRecord::read(&bytes).unwrap();
     assert_eq!(found.stack, (0, 0, StackFlags::DISABLED.0));
     assert!(found.restart.is_none() && found.extended.is_none() && found.affinity().is_none());
-    let bytes = record_of_thread(|writer| writer.u64(thread::NUMBER, 3));
+    let seccomp = |writer: &mut Writer<'_>| Seccomp::default().write(writer);
+    let bytes = record_of_thread(|writer| {
+        writer.u64(thread::NUMBER, 3);
+        seccomp(writer);
+    });
     assert_eq!(ThreadRecord::read(&bytes).err(), Some(RecordError::Missing(thread::REGISTERS)));
-    let bytes = record_of_thread(|writer| writer.words(thread::REGISTERS, &registers()));
+    let bytes = record_of_thread(|writer| {
+        writer.words(thread::REGISTERS, &registers());
+        seccomp(writer);
+    });
     assert_eq!(ThreadRecord::read(&bytes).err(), Some(RecordError::Missing(thread::NUMBER)));
     let bytes = record_of_thread(|writer| {
         writer.u64(thread::NUMBER, 0);
         writer.words(thread::REGISTERS, &registers());
+        seccomp(writer);
     });
     assert_eq!(ThreadRecord::read(&bytes).err(), Some(RecordError::Invalid(thread::NUMBER)));
+    // A thread with no seccomp entry would read as one no filter limits.
+    let bytes = record_of_thread(|writer| {
+        writer.u64(thread::NUMBER, 3);
+        writer.words(thread::REGISTERS, &registers());
+    });
+    assert_eq!(ThreadRecord::read(&bytes).err(), Some(RecordError::Missing(thread::SECCOMP)));
 }
 
 /// A thread record with only `write`'s fields.
@@ -478,6 +500,7 @@ fn a_thread_record_with_an_address_past_user_memory_is_refused() {
         let bytes = record_of_thread(|writer| {
             writer.u64(thread::NUMBER, 3);
             writer.words(thread::REGISTERS, &registers);
+            Seccomp::default().write(writer);
         });
         ThreadRecord::read(&bytes).err()
     };
@@ -504,6 +527,7 @@ fn a_thread_record_with_a_value_no_call_sets_is_refused() {
             writer.words(thread::RESTART, &words);
             writer.u64(thread::NUMBER, 3);
             writer.words(thread::REGISTERS, &registers);
+            Seccomp::default().write(writer);
         });
         ThreadRecord::read(&bytes).err()
     };
@@ -533,12 +557,21 @@ fn a_thread_record_with_a_value_no_call_sets_is_refused() {
         thread_refusal(|writer| writer.words(thread::LINUX, &[0, 0, 0, 16])),
         invalid(thread::LINUX)
     );
-    let seccomp = |words: [u64; 3]| thread_refusal(|writer| writer.words(thread::SECCOMP, &words));
-    assert_eq!(seccomp([2, 1, 0]), invalid(thread::SECCOMP));
-    assert_eq!(seccomp([1, 0, 1]), invalid(thread::SECCOMP));
-    assert_eq!(seccomp([3, 0, 0]), invalid(thread::SECCOMP));
-    assert_eq!(seccomp([0, 2, 0]), invalid(thread::SECCOMP));
-    assert_eq!(seccomp([1, 0, 0]), None);
+    let seccomp = |words: [u64; 4]| {
+        let bytes = record_of_thread(|writer| {
+            writer.u64(thread::NUMBER, 3);
+            writer.words(thread::REGISTERS, &registers());
+            writer.words(thread::SECCOMP, &words);
+        });
+        ThreadRecord::read(&bytes).err()
+    };
+    assert_eq!(seccomp([2, 1, 0, 7]), invalid(thread::SECCOMP));
+    assert_eq!(seccomp([1, 0, 1, 0]), invalid(thread::SECCOMP));
+    assert_eq!(seccomp([3, 0, 0, 0]), invalid(thread::SECCOMP));
+    assert_eq!(seccomp([0, 2, 0, 0]), invalid(thread::SECCOMP));
+    assert_eq!(seccomp([1, 0, 0, 7]), invalid(thread::SECCOMP), "a print with no chain");
+    assert_eq!(seccomp([1, 0, 0, 0]), None);
+    assert_eq!(seccomp([2, 1, 3, 7]), None);
     let scheduling =
         |words: [u64; 3]| thread_refusal(|writer| writer.words(thread::SCHEDULING, &words));
     assert_eq!(scheduling([1, 0, 0]), invalid(thread::SCHEDULING));
@@ -568,6 +601,33 @@ fn a_thread_record_with_a_value_no_call_sets_is_refused() {
 }
 
 #[test]
+fn a_chain_print_tells_apart_chains_that_differ_in_any_filter() {
+    // BPF_RET | BPF_K with `k` as its value, in a `struct sock_filter`'s
+    // 8 bytes: code, jt, jf, then k.
+    let ret = |k: u64| (0x06 | k << 32).to_le_bytes();
+    let (allow, kill, trap) = (ret(0x7fff_0000), ret(0), ret(0x0003_0000));
+    let program = |instructions: &[[u8; 8]]| instructions.to_vec();
+    let (allow, kill, trap) = (program(&[allow]), program(&[kill]), program(&[trap]));
+    let print = |filters: &[(bool, &Vec<[u8; 8]>)]| {
+        let mut print = ChainPrint::EMPTY;
+        for &(log, program) in filters {
+            print.add(log, program.len(), program.iter().copied());
+        }
+        print.value()
+    };
+    let chain = print(&[(false, &kill), (false, &allow)]);
+    assert_eq!(chain, print(&[(false, &kill), (false, &allow)]));
+    assert_ne!(chain, print(&[(false, &allow), (false, &kill)]), "another order");
+    assert_ne!(chain, print(&[(true, &kill), (false, &allow)]), "another flag");
+    assert_ne!(chain, print(&[(false, &trap), (false, &allow)]), "another program");
+    assert_ne!(chain, print(&[(false, &allow)]), "one filter fewer");
+    // The same instructions cut into filters another way.
+    let joined = program(&[kill[0], allow[0]]);
+    assert_ne!(chain, print(&[(false, &joined)]));
+    assert_ne!(print(&[]), 0, "no chain is a record's 0");
+}
+
+#[test]
 fn a_field_written_in_parts_must_be_as_long_as_it_says() {
     let mut buf = [0u8; 128];
     let mut writer = Writer::new(&mut buf, RecordKind::Process);
@@ -592,6 +652,7 @@ fn every_tag_is_known_once_and_below_64() {
         (&thread::ALL[..], RecordKind::Thread),
         (&file::ALL[..], RecordKind::File),
         (&ipc::ALL[..], RecordKind::Ipc),
+        (&socket::ALL[..], RecordKind::Socket),
     ] {
         for (at, &tag) in all.iter().enumerate() {
             assert!(tag < 64 && tag > 0);
@@ -606,5 +667,6 @@ fn every_tag_is_known_once_and_below_64() {
     assert!(repeats(RecordKind::File, file::FLIGHT));
     assert!(!repeats(RecordKind::File, file::PIPE));
     assert!(repeats(RecordKind::Ipc, ipc::UNDO));
-    assert!(!known(RecordKind::Socket, 1));
+    assert!(repeats(RecordKind::Socket, socket::WAITING));
+    assert!(!repeats(RecordKind::Socket, socket::CONNECTION));
 }

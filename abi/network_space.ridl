@@ -505,9 +505,10 @@ interface network_space = 0x003a version 4 {
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, busy];
     /// Makes a socket of the space from `record`, an inet socket's record
     /// (radix-checkpoint(2)'s `socket` kind) as radix-process(2)'s
-    /// `describe` wrote it, with the bytes its connections had to read and
-    /// to send read from the file in slot `data`, open for reading, at
-    /// `offset`, and puts its file in slot `to`: a UDP socket, bound or
+    /// `describe` wrote it after the socket's file record, with the bytes
+    /// its connections had to read and to send read from the file in slot
+    /// `data`, open for reading, at `offset`, where they follow the file
+    /// record's own, and puts its file in slot `to`: a UDP socket, bound or
     /// connected, without the datagrams it held; a listening TCP socket,
     /// with the connections it had not yet given `accept`; or a TCP
     /// connection in the state it had, with its sequence numbers, windows,
@@ -517,7 +518,9 @@ interface network_space = 0x003a version 4 {
     /// (address_not_available). Fails with invalid_argument, detail the
     /// tag of the field, for a record that is not one or a connection whose
     /// numbers do not agree, and for a data file that holds fewer bytes.
-    /// Needs the control right. (Since version 4, ADR 0958.)
+    /// The keeper then gives the file in `to` its status flags, owner and
+    /// locks with radix-file(2)'s `restore` and the file record. Needs the
+    /// control right. (Since version 4, ADR 0958.)
     method restore_socket = 20 (record: in bytes, data: slot, offset: u64, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, busy,
                 occupied, address_not_available, address_in_use, bad_address, no_memory];

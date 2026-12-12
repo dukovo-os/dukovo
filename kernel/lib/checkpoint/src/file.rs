@@ -53,8 +53,8 @@ pub enum FileKind {
     MemoryFile,
     /// An event queue (epoll, kqueue).
     EventQueue,
-    /// A network socket, whose connection has a record of its own
-    /// (ADR 0958).
+    /// A TCP or UDP socket of a network space, whose state is a socket
+    /// record of its own, right after this one (ADR 0958).
     Inet,
 }
 

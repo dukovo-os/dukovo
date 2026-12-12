@@ -52,6 +52,7 @@ use radix_sync::barrier;
 
 use crate::domains::{Domain, DomainRef};
 use crate::sched::{self, Run, Thread, ThreadRef, wait};
+use crate::user::linux::VFORK;
 use crate::user::posix::signal::STOPPED;
 
 /// The wait a parked thread shows.
@@ -239,20 +240,28 @@ pub(crate) fn settled(domain: &Domain) -> bool {
 }
 
 /// Whether every thread within `domain` has settled, servers aside, and
-/// how many have not: those running, ready or blocked in a wait other
-/// than the park and a stop for job control.
+/// how many have not ([`has_settled`]).
 fn unsettled(domain: &Domain) -> (bool, u32) {
     let mut count = 0u32;
     sched::for_each_thread(|thread| {
         if !thread.domain().is_within(domain) || is_server(thread) {
             return;
         }
-        let settled = match thread.run() {
-            Run::New | Run::Dead => true,
-            Run::Blocked(reason) => reason == HELD || reason == STOPPED,
-            _ => false,
-        };
-        count += u32::from(!settled);
+        count += u32::from(!has_settled(thread));
     });
     (count == 0, count)
+}
+
+/// Whether `thread` of a frozen domain has settled: parked on its way
+/// back to user mode, stopped for job control, not yet started or ended;
+/// or a vfork parent's, which waits for a child the freeze holds before
+/// its `exec`, so that no settle would end. That one is halfway through
+/// its call, and radix-process(2)'s `save` refuses its process by name
+/// (`VforkParent`), which a settle that never ended would hide.
+pub(crate) fn has_settled(thread: &Thread) -> bool {
+    match thread.run() {
+        Run::New | Run::Dead => true,
+        Run::Blocked(reason) => reason == HELD || reason == STOPPED || reason == VFORK,
+        _ => false,
+    }
 }

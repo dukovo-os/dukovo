@@ -171,9 +171,10 @@ closes the connection, but for a session (below):
 	account's. _members_ are the names of people's accounts, with
 	commas between them, or empty. The name is one an account's may be
 	and that no group or account has, and is none of *root*, *admins*,
-	*elevate-without-password*, *console*, *nobody* and *nogroup*, nor
-	ends in *-socket* (*ACC-111*). A member is an account of a person,
-	a number from 1000 to 59999, in at most 32 groups besides its own
+	*elevate-without-password*, *console*, *display*, *session*, *nobody*
+	and *nogroup*, nor ends in *-socket* (*ACC-111*). A member is an
+	account of a person, a number from 1000 to 59999, in at most 32
+	groups besides its own
 	(*ACC-101*, *ACC-113*), and the group's line in the group file is
 	at most 510 bytes without its newline, as the C library reads no
 	more of a line (*ACC-113*). Answers *ok* and the number. Only root
@@ -937,7 +938,9 @@ The password of alice was reset from the startup-trouble menu on Sat Oct 31 12:4
 A screen session is a person's graphical session (ADR 1120). *sessiond*
 draws the sign-in, lock and secure screens, and sends authd the requests
 above; it runs as the account *session*, numbered as a service's (100 to
-999), whose name no other account may take. For *screen-session* authd
+999), whose name no other account may take. authd makes the account when it
+starts, if it is missing: a service account, its home
+_/system/state/sessiond_ and no password. For *screen-session* authd
 checks the password and the account as for any sign-in, including the
 sign-in rules of managed accounts (MANAGED ACCOUNTS) and the end date and
 the mark to change the password (ACCOUNTS THAT END), and opens the

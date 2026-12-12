@@ -164,14 +164,18 @@ impl<A: Allocator> Numbers<A> {
     /// Gives `machine` the number `number`, in room set aside for it,
     /// which this takes: for a process restored at the number it had
     /// (radix-process(2)'s `restore`), or with `held` a group's or
-    /// session's whose leader had gone. The count of numbers to give next
-    /// goes on as it was.
+    /// session's whose leader had gone. A process claims a number held
+    /// for its group or session in the held number's place, so that the
+    /// number is never free between the two, and its members' group or
+    /// session never without a number if the claim fails; the held
+    /// number's machine number has a number here no more. The count of
+    /// numbers to give next goes on as it was.
     ///
     /// # Errors
     ///
     /// As [`Numbers::commit`], and [`NumbersError::InUse`] if `number`
-    /// is in use, [`NumbersError::OutOfRange`] if it is 0 or past
-    /// [`NUMBER_LIMIT`].
+    /// is in use (a held number by anything but a process),
+    /// [`NumbersError::OutOfRange`] if it is 0 or past [`NUMBER_LIMIT`].
     pub fn claim(
         &mut self,
         number: u32,
@@ -188,13 +192,19 @@ impl<A: Allocator> Numbers<A> {
         if self.entries.iter().any(|entry| entry.machine == machine) {
             return Err(NumbersError::Exists);
         }
-        let at = self
-            .entries
-            .binary_search_by_key(&number, |entry| entry.number)
-            .err()
-            .ok_or(NumbersError::InUse)?;
-        self.reserved -= 1;
-        self.insert(at, Entry { number, process: process && !held, held, machine });
+        let entry = Entry { number, process: process && !held, held, machine };
+        match self.entries.binary_search_by_key(&number, |entry| entry.number) {
+            Err(at) => {
+                self.reserved -= 1;
+                self.insert(at, entry);
+            }
+            Ok(at) if entry.process && self.entries[at].held => {
+                self.reserved -= 1;
+                self.entries[at] = entry;
+                self.processes += 1;
+            }
+            Ok(_) => return Err(NumbersError::InUse),
+        }
         Ok(())
     }
 
@@ -271,6 +281,16 @@ impl<A: Allocator> Numbers<A> {
     pub fn machine(&self, number: u32) -> Option<u64> {
         let at = self.entries.binary_search_by_key(&number, |entry| entry.number).ok()?;
         Some(self.entries[at].machine)
+    }
+
+    /// The machine number of number `number` if it may name a process
+    /// group or session: a process's, or one held for a group or session
+    /// ([`Numbers::hold`]). A thread's names none, as a group is named by
+    /// the process that made it.
+    pub fn leader(&self, number: u32) -> Option<u64> {
+        let at = self.entries.binary_search_by_key(&number, |entry| entry.number).ok()?;
+        let entry = &self.entries[at];
+        (entry.process || entry.held).then_some(entry.machine)
     }
 
     /// The processes' entries, in the order of their numbers.

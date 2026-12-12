@@ -854,7 +854,15 @@ interface file = 0x000c version 16 {
     /// space in slot `numbers` (radix-number-space(2), with the control
     /// right), the container's. The file must be of the record's kind:
     /// wrong_kind otherwise, and busy once it has been read or written.
-    /// (Since version 16, ADR 0957.)
+    ///
+    /// A TCP or UDP socket is made whole, connection and queues included,
+    /// by radix-network-space(2)'s `restore_socket` from the socket record
+    /// that follows its file record in what `describe` wrote. `restore` on
+    /// the socket file that call made then takes the file record alone, as
+    /// `record`, and gives the socket its status flags, owner and locks:
+    /// a network socket's file record counts no queued bytes and no files
+    /// in flight, so `data` is not read and `passed` is empty. (Since
+    /// version 16, ADRs 0957 and 0958.)
     method restore = 47 (record: in bytes, data: slot, offset: u64, passed: in bytes,
                          numbers: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, invalid_argument, busy, occupied,

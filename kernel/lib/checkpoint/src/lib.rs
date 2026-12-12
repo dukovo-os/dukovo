@@ -26,6 +26,11 @@
 
 #![no_std]
 #![forbid(unsafe_code)]
+#![feature(vec_push_within_capacity)]
+// Kani's own, older nightly has the allocator API unstable still.
+#![cfg_attr(kani, feature(allocator_api))]
+
+extern crate alloc;
 
 pub mod check;
 pub mod file;

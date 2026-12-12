@@ -518,7 +518,9 @@ pub trait UserMode: crate::Threads {
     /// written ([`UserMode::mark_written`]), and takes write access from
     /// those mapped writable, so that the next write to each faults, and
     /// is noted again. Shoots the change down from every CPU that runs the
-    /// space.
+    /// space. A write through an entry a CPU cached before, made before
+    /// the shootdown reaches it, leaves no mark: the caller keeps the
+    /// space's threads from running meanwhile.
     fn clear_written(space: &Self::Space, start: u64, end: u64);
 
     /// Frees the page tables of `space` that map nothing: all of them

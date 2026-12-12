@@ -372,9 +372,16 @@ mod tests {
         assert_eq!(notices.read(now), []);
         notifyd.write_all(b"{\"name\":\"backup\",\"user\":1000,\"title\":\"Done\"}\n").unwrap();
         assert_eq!(notices.read(now).len(), 1);
-        // It goes away: tried again after five seconds, as at first.
+        // It goes away: tried again after five seconds, as at first. A
+        // test beside this one that starts a program holds a copy of
+        // notifyd's end between its fork and its exec, and the hang-up
+        // shows only once that copy is closed too: it is waited for.
         drop(notifyd);
-        assert_eq!(notices.read(now), []);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while notices.waited_on().is_some() && std::time::Instant::now() < deadline {
+            assert_eq!(notices.read(now), []);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert_eq!((notices.due(), notices.waited_on().is_some()), (Some(now + 5 * second), false));
         drop(listener);
         std::fs::remove_dir_all(&folder).unwrap();

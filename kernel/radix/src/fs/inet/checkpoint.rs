@@ -3,8 +3,10 @@
 
 //! Network sockets checkpointed and made again (ADR 0958): the record
 //! radix-process(2)'s `describe` writes for a socket of a network space
-//! ([`InetSocket::describe`]), and the socket radix-network-space(2)'s
-//! `restore_socket` makes from it ([`restore`]).
+//! ([`InetSocket::describe`]), right after the socket's file record
+//! (`user::checkpoint::files`), and the socket radix-network-space(2)'s
+//! `restore_socket` makes from it ([`restore`]), to which radix-file(2)'s
+//! `restore` then gives what the file record keeps.
 //!
 //! A TCP connection goes as smoltcp's repair carries it (`tcp::Repair`),
 //! with the bytes it has to read and to send in the data file, and comes
@@ -41,7 +43,7 @@ use radix_net::smoltcp::iface::SocketHandle;
 use radix_net::smoltcp::socket::tcp;
 use radix_net::smoltcp::time::Instant;
 use radix_net::smoltcp::wire::{IpAddress, IpEndpoint, Ipv4Address, Ipv6Address, TcpSeqNumber};
-use radix_vfs::{NodeRef, Slice, SliceMut};
+use radix_vfs::{NodeRef, SliceMut};
 
 use super::{
     Authority, Endpoint, InetSocket, Kind, Leases, Options, Part, Phase, State, kmalloc, memory,
@@ -53,89 +55,54 @@ use crate::net::waiters::Wakers;
 use crate::net::{Card, InterfaceRef};
 use crate::sched;
 
-/// What [`InetSocket::describe`] wrote.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Described {
-    /// The record's size.
-    pub size: usize,
-    /// The bytes it wrote to the data file.
-    pub data_size: u64,
-}
-
-/// A connection read whole under its stack's lock: its record's entry,
-/// and the bytes it has to read, then those it has to send.
-struct Saved {
-    connection: Connection,
-    bytes: Vec<u8, Kmalloc>,
-}
-
 impl InetSocket {
     /// Writes its record (radix-checkpoint(2)'s `socket` kind) into `out`,
-    /// and the bytes its connections have to read and to send to `data` at
-    /// `offset`, for radix-process(2)'s `describe` (ADR 0958): a UDP
-    /// socket, bound or connected or neither; a listening TCP socket, with
-    /// the connections waiting for its `accept`; or a TCP connection. A
+    /// and adds the bytes its connections have to read and to send to
+    /// `data`, for radix-process(2)'s `describe` (ADR 0958): a UDP socket,
+    /// bound or connected or neither; a listening TCP socket, with the
+    /// connections waiting for its `accept`; or a TCP connection. A
     /// connection, waiting ones included, is read only while its space is
     /// quiet, so that what is read is what the other end last heard.
     ///
-    /// `Ok(None)` for a socket no record carries, which the checkpoint
-    /// refuses: a ping socket, one of no space, a stream socket neither
-    /// listening nor connected, a connection being made, ended or reset, a
-    /// connection out through the machine's stacks, and a listening socket
-    /// with such a connection waiting.
+    /// The record's size, or `Ok(None)`, with `data` as it was, for a
+    /// socket no record carries, which the checkpoint refuses: a ping
+    /// socket, one of no space, a stream socket neither listening nor
+    /// connected, a connection being made, ended or reset, a connection out
+    /// through the machine's stacks, and a listening socket with such a
+    /// connection waiting.
     ///
     /// # Errors
     ///
-    /// invalid_argument for a connection of a space that is not quiet;
-    /// no_room if the record does not fit in `out`; no_memory; and what
-    /// writing to `data` fails with.
-    #[expect(dead_code, reason = "called by the describe of open files, added beside it")]
+    /// busy for a connection of a space that is not quiet; no_room if the
+    /// record does not fit in `out`; no_memory.
     pub fn describe(
         &self,
         out: &mut [u8],
-        data: &NodeRef,
-        offset: u64,
-    ) -> Result<Option<Described>, Status> {
-        let mut bytes = Vec::new_in(kmalloc());
-        let size = {
-            let state = self.state.lock();
-            let Some(space) = state.space.clone() else { return Ok(None) };
-            let mut writer = Writer::new(out, RecordKind::Socket);
-            let written = match (self.kind, state.phase) {
-                (Kind::Datagram, _) => {
-                    describe_datagram(&state, &mut writer);
-                    true
-                }
-                (Kind::Stream, Phase::Connected) => {
-                    describe_connection(&state, &space, &mut writer, &mut bytes)?
-                }
-                (Kind::Stream, Phase::Listening) => {
-                    describe_listener(&state, &space, &mut writer, &mut bytes)?
-                }
-                (Kind::Ping, _) | (Kind::Stream, Phase::Fresh | Phase::Connecting) => false,
-            };
-            if !written {
-                return Ok(None);
+        data: &mut Vec<u8, Kmalloc>,
+    ) -> Result<Option<usize>, Status> {
+        let before = data.len();
+        let state = self.state.lock();
+        let Some(space) = state.space.clone() else { return Ok(None) };
+        let mut writer = Writer::new(out, RecordKind::Socket);
+        let written = match (self.kind, state.phase) {
+            (Kind::Datagram, _) => {
+                describe_datagram(&state, &mut writer);
+                true
             }
-            writer.finish().map_err(|_| status(Kernel::NoRoom))?
+            (Kind::Stream, Phase::Connected) => {
+                describe_connection(&state, &space, &mut writer, data)?
+            }
+            (Kind::Stream, Phase::Listening) => {
+                describe_listener(&state, &space, &mut writer, data)?
+            }
+            (Kind::Ping, _) | (Kind::Stream, Phase::Fresh | Phase::Connecting) => false,
         };
-        // Written with no lock held: the data file may be slow.
-        let mut data_size = 0u64;
-        for piece in &bytes {
-            write_all(data, offset.saturating_add(data_size), piece)?;
-            data_size += piece.len() as u64;
+        if !written {
+            data.truncate(before);
+            return Ok(None);
         }
-        Ok(Some(Described { size, data_size }))
+        writer.finish().map(Some).map_err(|_| status(Kernel::NoRoom))
     }
-}
-
-/// Writes all of `bytes` to `data` at `at`.
-fn write_all(data: &NodeRef, at: u64, bytes: &[u8]) -> Result<(), Status> {
-    let wrote = data.write(at, &Slice(bytes)).map_err(crate::fs::status)?;
-    if wrote != bytes.len() {
-        return Err(status(Kernel::NoRoom));
-    }
-    Ok(())
 }
 
 /// Writes a UDP socket's record: what it is, where it is bound and
@@ -153,39 +120,38 @@ fn describe_datagram(state: &State, writer: &mut Writer<'_>) {
     kept_of(&state.options).write(writer);
 }
 
-/// Writes a TCP connection's record, with its bytes into `bytes`: false
+/// Writes a TCP connection's record, and adds its bytes to `data`: false
 /// if no record carries it.
 fn describe_connection(
     state: &State,
     space: &SpaceRef,
     writer: &mut Writer<'_>,
-    bytes: &mut Vec<Vec<u8, Kmalloc>, Kmalloc>,
+    data: &mut Vec<u8, Kmalloc>,
 ) -> Result<bool, Status> {
-    if !space.is_quiet() {
-        return Err(status(Kernel::InvalidArgument));
-    }
     let Some(part) = state.parts.first() else { return Ok(false) };
     if matches!(part.interface, InterfaceRef::Machine(_)) {
         return Ok(false);
     }
-    bytes.try_reserve_exact(1).map_err(|_| status(Kernel::NoMemory))?;
-    let Some(saved) = save(&part.interface.stack.lock(), part.handle)? else { return Ok(false) };
+    if !space.is_quiet() {
+        return Err(status(Kernel::Busy));
+    }
+    let Some(connection) = save(&part.interface.stack.lock(), part.handle, data)? else {
+        return Ok(false);
+    };
     write_socket(writer, SocketKind::Connection, state.v6, state.shut_read, state.shut_write);
     kept_of(&state.options).write(writer);
-    saved.connection.write(writer, tag::CONNECTION);
-    // Room was reserved above.
-    let _ = bytes.push_within_capacity(saved.bytes);
+    connection.write(writer, tag::CONNECTION);
     Ok(true)
 }
 
-/// Writes a listening socket's record, with the bytes of the connections
-/// waiting for its `accept` into `bytes`: false if no record carries one
-/// of them.
+/// Writes a listening socket's record, and adds the bytes of the
+/// connections waiting for its `accept` to `data`: false if no record
+/// carries one of them.
 fn describe_listener(
     state: &State,
     space: &SpaceRef,
     writer: &mut Writer<'_>,
-    bytes: &mut Vec<Vec<u8, Kmalloc>, Kmalloc>,
+    data: &mut Vec<u8, Kmalloc>,
 ) -> Result<bool, Status> {
     let Some(local) = state.local else { return Ok(false) };
     let backlog = state.pools.first().map_or(1, |pool| pool.members.lock().backlog);
@@ -198,37 +164,38 @@ fn describe_listener(
         let stack = pool.interface.stack.lock();
         let members = pool.members.lock();
         for part in members.parts.iter().filter(|part| waits(&stack, part)) {
-            if !space.is_quiet() {
-                return Err(status(Kernel::InvalidArgument));
-            }
             if matches!(pool.interface, InterfaceRef::Machine(_)) {
                 return Ok(false);
             }
-            bytes.try_reserve(1).map_err(|_| status(Kernel::NoMemory))?;
-            let Some(saved) = save(&stack, part.handle)? else { return Ok(false) };
-            saved.connection.write(writer, tag::WAITING);
-            // Room was reserved above.
-            let _ = bytes.push_within_capacity(saved.bytes);
+            if !space.is_quiet() {
+                return Err(status(Kernel::Busy));
+            }
+            let Some(connection) = save(&stack, part.handle, data)? else { return Ok(false) };
+            connection.write(writer, tag::WAITING);
         }
     }
     Ok(true)
 }
 
-/// The connection of the TCP socket `handle` on `stack`, its stack, read
-/// whole: `None` if it is in a state no record carries.
-fn save(stack: &Stack<Card>, handle: SocketHandle) -> Result<Option<Saved>, Status> {
+/// The connection of the TCP socket `handle` on `stack`, its stack, with
+/// the bytes it has to read, then those it has to send, added to `data`:
+/// `None` if it is in a state no record carries.
+fn save(
+    stack: &Stack<Card>,
+    handle: SocketHandle,
+    data: &mut Vec<u8, Kmalloc>,
+) -> Result<Option<Connection>, Status> {
     let Some(socket) = stack.socket::<tcp::Socket<'static>>(handle) else { return Ok(None) };
     let Ok(repair) = socket.repair_save() else { return Ok(None) };
     let len = |pieces: [&[u8]; 2]| pieces[0].len() + pieces[1].len();
     let (receive_len, send_len) = (len(repair.receive), len(repair.send));
-    let mut bytes = Vec::new_in(kmalloc());
-    bytes.try_reserve_exact(receive_len + send_len).map_err(|_| status(Kernel::NoMemory))?;
+    let Some(connection) = connection_of(&repair, receive_len, send_len) else { return Ok(None) };
+    data.try_reserve(receive_len + send_len).map_err(|_| status(Kernel::NoMemory))?;
     for &byte in repair.receive.iter().chain(&repair.send).copied().flatten() {
         // Room was reserved above.
-        let _ = bytes.push_within_capacity(byte);
+        let _ = data.push_within_capacity(byte);
     }
-    let Some(connection) = connection_of(&repair, receive_len, send_len) else { return Ok(None) };
-    Ok(Some(Saved { connection, bytes }))
+    Ok(Some(connection))
 }
 
 /// A connection's record of `repair`, which holds `receive_len` bytes to

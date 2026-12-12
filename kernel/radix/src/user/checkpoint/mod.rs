@@ -53,13 +53,6 @@ use super::{Result, UserRef, credentials, error};
 use crate::Arch;
 use crate::sched::{self, Name, Run, ThreadRef};
 
-/// The wait of a thread parked on its way back to user mode, held by its
-/// frozen domain (`super::hold`).
-const HELD: &str = "held";
-
-/// The wait of a vfork parent until its child runs `exec` or ends.
-const VFORK: &str = "vfork";
-
 /// The most bytes of a seccomp program `restore`'s base filter takes.
 const BASE_MAX: u64 = (radix_bpf::MAX_INSTRUCTIONS * radix_bpf::INSTRUCTION) as u64;
 
@@ -79,23 +72,16 @@ fn buffer(len: usize) -> Result<Vec<u8, Kmalloc>> {
     Ok(buf)
 }
 
-/// Whether `thread` has settled: parked on its way back to user mode,
-/// stopped for job control, not yet started or ended. Its user registers
-/// are then all of its state.
-fn settled(thread: &ThreadRef) -> bool {
-    match thread.run() {
-        Run::New | Run::Dead => true,
-        Run::Blocked(reason) => reason == HELD || reason == posix::signal::STOPPED,
-        _ => false,
-    }
-}
-
-/// Checks that `process`'s domain is frozen and its threads settled, as a
-/// save needs: invalid_argument otherwise.
+/// Checks that `process`'s domain is frozen and its threads settled
+/// (`hold::has_settled`), as a save needs: invalid_argument otherwise.
+/// A settled thread's user registers are all of its state, but for a
+/// vfork parent's, which `refusal` turns away first.
 fn check_settled(process: &ProcessObject) -> Result<()> {
     let frozen = process.account().domain().frozen().1;
     let mut all = true;
-    process.with_threads(&mut |threads| all = threads.iter().all(settled));
+    process.with_threads(&mut |threads| {
+        all = threads.iter().all(|thread| super::hold::has_settled(thread));
+    });
     if frozen && all { Ok(()) } else { Err(error(Kernel::InvalidArgument)) }
 }
 
@@ -109,7 +95,7 @@ fn refusal(process: &ProcessObject, space: &NumbersRef) -> CheckpointRefusal {
     }
     let mut waits = false;
     process.with_threads(&mut |threads| {
-        waits = threads.iter().any(|thread| thread.run() == Run::Blocked(VFORK));
+        waits = threads.iter().any(|thread| thread.run() == Run::Blocked(super::linux::VFORK));
     });
     if waits {
         return CheckpointRefusal::VforkParent;
@@ -267,14 +253,18 @@ fn copied_in(address: u64, len: u64, most: u64) -> Result<Vec<u8, Kmalloc>> {
 }
 
 /// The machine number of process group or session `local` of a restored
-/// process: its own for its own number, the one that has it in `space`,
-/// or one held for it until its leader is restored.
+/// process: its own for its own number, the process's or the held one
+/// that has it in `space`, or one held for it until its leader is
+/// restored. A thread's number names no group (invalid_argument).
 fn group_or_session(space: &NumbersRef, local: u32, own: (u32, u64)) -> Result<u64> {
     if local == own.0 {
         return Ok(own.1);
     }
-    if let Some(machine) = space.machine(u64::from(local)) {
+    if let Some(machine) = space.leader(local) {
         return Ok(machine);
+    }
+    if space.machine(u64::from(local)).is_some() {
+        return Err(Kernel::InvalidArgument.status(tags::process::NUMBERS));
     }
     let machine = sched::take_number();
     space.set_aside(None)?.claim(local, machine, false, true)?;
@@ -309,11 +299,12 @@ pub fn restore(user: &UserRef, target: &ProcessRef, label: u32, args: &[u64; 8])
     if parent_local != record.numbers.parent {
         return Err(Kernel::InvalidArgument.status(tags::process::NUMBERS));
     }
-    // The number held for its group or session until now is its own.
+    // The number held for its group or session until now is its own:
+    // the join takes the held number's place, so that the members restored
+    // before it keep their group's number if the join fails. The held
+    // numbers in the spaces above go once the tree names it in their
+    // place (`posix::restore_tree`).
     let held = space.held(record.numbers.pid);
-    if let Some(held) = held {
-        space.let_go_held(held);
-    }
     target.join_numbers_at(&space, record.numbers.pid)?;
     let me = (record.numbers.pid, target.number());
     let group = group_or_session(&space, record.numbers.group, me)?;
@@ -339,6 +330,9 @@ pub fn restore(user: &UserRef, target: &ProcessRef, label: u32, args: &[u64; 8])
     let filters = restore_filters(&record, &base)?;
     *target.linux.restored_filters.lock() = Some(filters);
     posix::restore_tree(target, &parent, &record, (group, session), held)?;
+    if let Some(held) = held {
+        space.let_go_held(held);
+    }
     if record.stopped.is_some() {
         target.stopped.store(true, core::sync::atomic::Ordering::Release);
     }
@@ -420,7 +414,10 @@ pub fn restore_thread(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Resul
         }
         cpus
     });
-    let filters = target.linux.restored_filters.lock();
+    let restored = target.linux.restored_filters.lock();
+    // The filters of a process `restore` made, until one of its threads
+    // runs (`restore_over`): no other process takes a thread from a record.
+    let filters = restored.as_ref().ok_or(Kernel::InvalidArgument.status(tags::thread::SECCOMP))?;
     let mut prepare = |thread: &ThreadRef| -> Result<()> {
         let user = thread.user().ok_or(error(Kernel::Gone))?;
         thread.set_thread_pointer(Arch::thread_pointer(&regs));
@@ -429,7 +426,7 @@ pub fn restore_thread(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Resul
         }
         user.signals.lock().load(&record)?;
         user.linux.load(&record);
-        user.linux.seccomp.load(&record.seccomp, filters.as_ref())?;
+        user.linux.seccomp.load(&record.seccomp, filters)?;
         *user.scheduling.lock() = scheduling;
         sched::set_policy(thread, scheduling.policy())
             .map_err(|_| Kernel::InvalidArgument.status(tags::thread::SCHEDULING))?;
@@ -447,8 +444,16 @@ pub fn restore_thread(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Resul
     let start = Start::Restored(regs, record.number);
     let thread =
         ProcessObject::start(target, start, NO_SLOT, None, None, record.mask, &mut prepare)?;
-    drop(filters);
+    drop(restored);
     timer::thread_restored(target, record.number, thread.id());
     let results = process::RestoreThreadResults { number: u64::from(record.number) };
     answer(label, process::RestoreThreadResults::WORDS, results.encode())
+}
+
+/// Ends the restore of `process` as a thread `restore_thread` made for it
+/// leaves its hold to run: its record's filters go, so that a thread made
+/// after takes none of them, whatever a keeper restores into it later.
+pub fn restore_over(process: &ProcessObject) {
+    let filters = process.linux.restored_filters.lock().take();
+    drop(filters);
 }

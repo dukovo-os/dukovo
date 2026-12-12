@@ -754,6 +754,9 @@ fn checkpoint_method(
         }
         address_space::TRACK_WRITES => {
             let a = address_space::TrackWritesArgs::decode(args)?;
+            if a.on {
+                space.check_frozen(user.space())?;
+            }
             space.track_writes(a.on);
             answer(label, 0, [0; 8])
         }

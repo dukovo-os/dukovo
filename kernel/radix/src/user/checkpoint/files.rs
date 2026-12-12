@@ -11,13 +11,18 @@
 //! beside each kind of file. Its token, and the tokens of what it shares
 //! (a pipe, a terminal, a socket's queues, a memory file's pages), say
 //! which records are of one object, so that the keeper makes each once.
-//! Process numbers are the container's.
+//! Process numbers are the container's. A network socket's file record is
+//! followed by its socket record (`fs::inet::checkpoint`, ADR 0958), and
+//! in the data file the bytes its connections hold follow the file's own.
 //!
 //! The keeper makes each file again with the ordinary calls; `restore`
 //! then gives it what no ordinary call sets: what its queues held and the
 //! files in flight in them, a terminal's state and number, a timer's time
 //! left, a counter's value, a watch file's numbers, its locks, and its
-//! description's status flags, owner and offset.
+//! description's status flags, owner and offset. A network socket is made
+//! whole from its socket record by radix-network-space(2)'s
+//! `restore_socket`, and `restore` gives it its locks, status flags and
+//! owner alone.
 
 use alloc::vec::Vec;
 
@@ -238,7 +243,18 @@ pub fn describe(
     if why != CheckpointRefusal::None {
         return described(label, (0, 0), why);
     }
-    let len = writer.finish().map_err(|_| error(Kernel::NoRoom))?;
+    let mut len = writer.finish().map_err(|_| error(Kernel::NoRoom))?;
+    // A network socket's own record follows its file record in the same
+    // buffer, the two together at most RECORD_MAX bytes, so that the
+    // keeper reads both with one buffer of that size.
+    if let Held::File(file, ..) = &held
+        && let Some(socket) = file.inet()
+    {
+        let Some(socket_len) = socket.describe(&mut buf[len..], &mut data)? else {
+            return described(label, (0, 0), CheckpointRefusal::FileKind);
+        };
+        len += socket_len;
+    }
     let (size, data_size) = (len as u64, data.len() as u64);
     // The keeper asks again with room for a record that does not fit, and
     // the data goes then.
@@ -361,12 +377,14 @@ fn describe_file(
         FileKind::Pipe | FileKind::Fifo => describe_pipe(file, writer, data)?,
         FileKind::UnixSocket => describe_socket(file, local, writer, data)?,
         FileKind::Terminal => describe_terminal(file, local, writer, data)?,
-        FileKind::Inet => inet_connection(file, writer),
         FileKind::Counter
         | FileKind::TimerFile
         | FileKind::SignalFile
         | FileKind::ProcessFile
         | FileKind::WatchFile => describe_kernel_file(file, local, writer)?,
+        // A network socket's state is a record of its own, which `describe`
+        // writes after this one.
+        FileKind::Inet => CheckpointRefusal::None,
         FileKind::File | FileKind::Directory | FileKind::MemoryFile | FileKind::EventQueue => {
             CheckpointRefusal::None
         }
@@ -376,14 +394,6 @@ fn describe_file(
     }
     describe_locks(file, process, local, writer)?;
     Ok(CheckpointRefusal::None)
-}
-
-/// A network socket's part of its record. Its connection's state is a
-/// record of its own (ADR 0958), which the TCP part of a checkpoint
-/// writes from `fs::inet`; until that hook is there, a network socket is a
-/// kind of file no record carries.
-fn inet_connection(_file: &FileObject, _writer: &mut Writer<'_>) -> CheckpointRefusal {
-    CheckpointRefusal::FileKind
 }
 
 /// The way of the pipe's end `end` is.
@@ -784,7 +794,9 @@ fn restore_kind(
             let next = record.watch_next.unwrap_or_else(|| numbers.last().map_or(1, |&n| n + 1));
             fs::watch_file::renumber(watches, &numbers, next)?;
         }
-        FileKind::Inet => inet_restore(file, record)?,
+        // radix-network-space(2)'s `restore_socket` made a network socket
+        // whole from its socket record, connection and queues included.
+        FileKind::Inet => {}
         FileKind::File
         | FileKind::Directory
         | FileKind::MemoryFile
@@ -797,13 +809,6 @@ fn restore_kind(
         return Err(Kernel::InvalidArgument.status(3));
     }
     Ok(())
-}
-
-/// A network socket's connection comes back from a record of its own
-/// (ADR 0958), which the TCP part of a restore takes through `fs::inet`;
-/// until that hook is there, not_supported.
-fn inet_restore(_file: &FileObject, _record: &FileRecord<'_>) -> Result<()> {
-    Err(error(Kernel::NotSupported))
 }
 
 /// A pipe's end: the pipe's size, and, from an end that reads, its bytes.

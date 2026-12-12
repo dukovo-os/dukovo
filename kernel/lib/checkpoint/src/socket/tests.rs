@@ -13,8 +13,9 @@ use radix_abi::checkpoint::RecordKind;
 use super::{
     Address, Connection, Endpoint, Options, SocketKind, SocketRecord, TcpState, write_socket,
 };
-use crate::tags::socket as tag;
-use crate::{RecordError, Writer};
+use crate::file::{FileKind, FileRecord, Status};
+use crate::tags::{file as file_tag, socket as tag};
+use crate::{MAX, RecordError, Writer, header};
 
 /// A socket record of `write`'s fields.
 fn record(write: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
@@ -247,4 +248,74 @@ fn options_a_socket_cannot_take_are_refused() {
     assert_eq!(refused(Options { keep_count: 128, ..options() }), invalid);
     assert_eq!(refused(Options { time_to_live: 0, ..options() }), invalid);
     assert_eq!(refused(options()), None);
+}
+
+/// A network socket's file record, with a path of `filler` bytes to make
+/// it longer, then the socket record of `socket`'s fields in what is left
+/// of one record's room, as radix-process(2)'s `describe` writes the two:
+/// both, and the file record's length.
+fn pair(
+    filler: usize,
+    socket: impl FnOnce(&mut Writer<'_>),
+) -> Result<(Vec<u8>, usize), RecordError> {
+    let mut buf = std::vec![0u8; MAX];
+    let mut writer = Writer::new(&mut buf, RecordKind::File);
+    writer.u64(file_tag::TOKEN, 7);
+    writer.u64(file_tag::KIND, FileKind::Inet.raw());
+    Status { flags: 0, rights: 0x0f }.write(&mut writer);
+    if filler > 0 {
+        let mut path = std::vec![b'x'; filler];
+        path[0] = b'/';
+        writer.bytes(file_tag::PATH, &path);
+    }
+    let file_len = writer.finish()?;
+    let mut writer = Writer::new(&mut buf[file_len..], RecordKind::Socket);
+    socket(&mut writer);
+    let socket_len = writer.finish()?;
+    buf.truncate(file_len + socket_len);
+    Ok((buf, file_len))
+}
+
+/// A listening socket's fields with `count` connections waiting.
+fn listener(writer: &mut Writer<'_>, count: usize) {
+    write_socket(writer, SocketKind::Listener, false, false, false);
+    v4([10, 88, 0, 2], 8080).write(writer, tag::LOCAL);
+    writer.u32(tag::BACKLOG, 128);
+    for _ in 0..count {
+        connection().write(writer, tag::WAITING);
+    }
+}
+
+#[test]
+fn a_socket_record_follows_its_file_record_and_each_reads_on_its_own() {
+    let (bytes, file_len) = pair(0, |writer| {
+        write_socket(writer, SocketKind::Connection, false, false, false);
+        connection().write(writer, tag::CONNECTION);
+    })
+    .unwrap();
+    assert_eq!(header(&bytes), Ok((RecordKind::File, file_len)));
+    let file = FileRecord::read(&bytes).unwrap();
+    assert_eq!(file.kind, FileKind::Inet);
+    // The connection's bytes are all the data the two have.
+    assert_eq!(file.data_size(), Some(0));
+    assert_eq!(SocketRecord::read(&bytes).err(), Some(RecordError::Kind));
+    let socket_bytes = &bytes[file_len..];
+    assert_eq!(header(socket_bytes), Ok((RecordKind::Socket, socket_bytes.len())));
+    let socket = SocketRecord::read(socket_bytes).unwrap();
+    assert_eq!(socket.connection, Some(connection()));
+    assert_eq!(socket.data_len(), 47);
+}
+
+#[test]
+fn a_socket_record_has_only_the_room_its_file_record_leaves() {
+    let mut buf = std::vec![0u8; MAX];
+    let mut writer = Writer::new(&mut buf, RecordKind::Socket);
+    listener(&mut writer, 300);
+    let alone = writer.finish().unwrap();
+    let (bytes, file_len) = pair(0, |writer| listener(writer, 300)).unwrap();
+    assert_eq!(bytes.len(), file_len + alone);
+    assert_eq!(SocketRecord::read(&bytes[file_len..]).unwrap().waiting_count, 300);
+    // A file record longer than MAX less the socket record's size.
+    let long = pair(MAX - alone, |writer| listener(writer, 300));
+    assert_eq!(long.err(), Some(RecordError::Full));
 }

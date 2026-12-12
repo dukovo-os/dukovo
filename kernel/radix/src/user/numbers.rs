@@ -292,7 +292,9 @@ impl NumberSpace {
     ///
     /// # Errors
     ///
-    /// As [`Room::claim`], and then it keeps the numbers it had.
+    /// As [`Room::claim`], and then it keeps the numbers it had; occupied
+    /// if it is in a space below this one, where it has another number
+    /// here already.
     pub fn claim_from(
         &self,
         room: Room<'_>,
@@ -300,7 +302,16 @@ impl NumberSpace {
         machine: u64,
         from: Option<&NumberSpace>,
     ) -> Result<u32> {
-        room.claim(number, machine, true, false)?;
+        // `room` has no room here when `from` is this space or below it:
+        // the process has its number here, which must be `number`, or it
+        // would be told one that may be another process's.
+        if from.is_some_and(|from| from.is_within(self)) {
+            if self.local(machine) != Some(number) {
+                return Err(error(Kernel::Occupied));
+            }
+        } else {
+            room.claim(number, machine, true, false)?;
+        }
         if let Some(from) = from {
             from.release_apart(machine, Some(self));
         }
@@ -386,6 +397,12 @@ impl NumberSpace {
     /// The machine number of number `number` here, if one has it.
     pub fn machine(&self, number: u64) -> Option<u64> {
         self.ids.lock().machine(u32::try_from(number).ok()?)
+    }
+
+    /// The machine number of number `number` here if it may name a process
+    /// group or session: a process's, or one held for a group or session.
+    pub fn leader(&self, number: u32) -> Option<u64> {
+        self.ids.lock().leader(number)
     }
 
     /// Closes the space to new processes, as its process 1 has ended:
