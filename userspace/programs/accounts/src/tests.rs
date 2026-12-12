@@ -461,7 +461,8 @@ fn requests_go_and_come_back() {
         Request::Unlock { password: None, ask: false },
         Request::Unlock { password: None, ask: true },
         Request::Forget,
-        Request::Prompts,
+        Request::Prompts { screen: false },
+        Request::Prompts { screen: true },
         Request::Prompted { id: 7, typed: Prompted::Password(b"s3cret".to_vec()) },
         Request::Prompted { id: 0, typed: Prompted::Password(Vec::new()) },
         Request::Prompted { id: u64::MAX, typed: Prompted::Cancelled },
@@ -471,9 +472,17 @@ fn requests_go_and_come_back() {
         Request::Prompted { id: 11, typed: Prompted::Chose(Choice::Never) },
         Request::Choose {
             terminal: "pts/1".into(),
+            login: 0,
             name: "alice".into(),
             question: Question::Warning,
             text: "Notes asks to: use all of your files".into(),
+        },
+        Request::Choose {
+            terminal: "none".into(),
+            login: 412,
+            name: "alice".into(),
+            question: Question::Permission,
+            text: "Notes asks to: use the camera".into(),
         },
         Request::Disable { name: "bob".into() },
         Request::Enable { name: "bob".into() },
@@ -848,11 +857,14 @@ fn requests_go_and_come_back() {
     );
     let choose = Request::Choose {
         terminal: "pts/2".into(),
+        login: 7,
         name: "bob".into(),
         question: Question::Grant,
         text: "Give Notes".into(),
     };
-    assert_eq!(choose.encode(), b"choose\0pts/2\0bob\0grant\0Give Notes\0");
+    assert_eq!(choose.encode(), b"choose\0pts/2\x007\0bob\0grant\0Give Notes\0");
+    assert_eq!(Request::Prompts { screen: false }.encode(), b"prompts\0");
+    assert_eq!(Request::Prompts { screen: true }.encode(), b"prompts\0screen\0");
     assert_eq!(
         Request::ShareSignIn {
             from: "::1".into(),
@@ -1275,6 +1287,54 @@ fn prompt_lines() {
         text: "x\ndone 8".into(),
     };
     assert_eq!(sneaky.encode(), "choose 9 pts/3 alice grant x?done 8\n");
+    // The secure screen's: the session, and the asker's program, which
+    // cannot move a field either.
+    let screen = Prompt::ScreenAsk {
+        id: 10,
+        session: 412,
+        name: "ana".into(),
+        app: "terminal".into(),
+        shown: "/system/commands/user add bob".into(),
+    };
+    assert_eq!(screen.encode(), "screen-ask 10 412 ana terminal /system/commands/user add bob\n");
+    assert_eq!(Prompt::decode(&screen.encode()), Some(screen));
+    let odd = Prompt::ScreenAsk {
+        id: 11,
+        session: 412,
+        name: "ana".into(),
+        app: "my app\nok".into(),
+        shown: String::new(),
+    };
+    assert_eq!(odd.encode(), "screen-ask 11 412 ana my?app?ok \n");
+    let nameless = Prompt::ScreenAsk {
+        id: 12,
+        session: 4,
+        name: "ana".into(),
+        app: String::new(),
+        shown: "x".into(),
+    };
+    assert_eq!(nameless.encode(), "screen-ask 12 4 ana ? x\n");
+    let screen_choose = Prompt::ScreenChoose {
+        id: 13,
+        session: 412,
+        name: "ana".into(),
+        question: Question::Warning,
+        text: "Notes asks to: use all of your files\ndone 1".into(),
+    };
+    assert_eq!(
+        screen_choose.encode(),
+        "screen-choose 13 412 ana warning Notes asks to: use all of your files?done 1\n"
+    );
+    assert_eq!(
+        Prompt::decode("screen-choose 13 412 ana grant Give Notes"),
+        Some(Prompt::ScreenChoose {
+            id: 13,
+            session: 412,
+            name: "ana".into(),
+            question: Question::Grant,
+            text: "Give Notes".into(),
+        })
+    );
     for bad in [
         "ask",
         "ask 1 pts/1",
@@ -1287,6 +1347,11 @@ fn prompt_lines() {
         "choose 1 pts/1 a permission",
         "choose 1 pts/1 a maybe x",
         "choose 1 pts/1 a grant ",
+        "screen-ask 1 x ana terminal ls",
+        "screen-ask 1 4 ana",
+        "screen-ask 1 4  terminal ls",
+        "screen-choose 1 4 ana grant ",
+        "screen-choose 1 4 ana maybe x",
     ] {
         assert_eq!(Prompt::decode(bad), None, "{bad}");
     }

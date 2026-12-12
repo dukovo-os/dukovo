@@ -138,6 +138,14 @@ impl Screens {
         self.open.iter().any(|screen| screen.number == login && login != 0).then_some(login)
     }
 
+    /// `login`, when it is the number of an open screen session whose
+    /// person is `uid`: where that person is asked for their password
+    /// (ADR 1123). No one else's is asked on their screen.
+    pub(super) fn of_login(&self, login: u64, uid: u32) -> Option<u64> {
+        let open = self.open.iter().find(|screen| screen.number == login && login != 0)?;
+        (open.uid == uid).then_some(login)
+    }
+
     /// The name of the person of session `number`.
     pub(super) fn name_of(&self, number: u64) -> Option<&str> {
         self.open.iter().find(|screen| screen.number == number).map(|s| s.name.as_str())
@@ -167,6 +175,41 @@ pub(super) fn is_sessiond(files: &Files, peer: Peer) -> bool {
             && user.uid == peer.user
             && (FIRST_SERVICE..=LAST_SERVICE).contains(&user.uid)
     })
+}
+
+/// The program a secure screen's prompt names for process `process` of
+/// screen session `number` (ADR 1123): the file name of its ancestor
+/// just below the session's first program, as the terminal a command
+/// was typed in, which /processes gives and the asker cannot choose; its
+/// own when it is that program, or its ancestors cannot be read.
+pub(super) fn app_of(process: u64, number: u64) -> String {
+    app_in(process, number, |at| proc::process(at).ok().map(|p| (p.name, p.parent, p.login)))
+}
+
+/// [`app_of`], with `read` giving a process's name, parent and login
+/// session.
+fn app_in(process: u64, number: u64, read: impl Fn(u64) -> Option<(String, u64, u64)>) -> String {
+    // Each process and its parent, up to the session's top, at most as
+    // deep as any chain of programs goes.
+    const DEEPEST: usize = 64;
+    let mut names = Vec::new();
+    let mut at = process;
+    while names.len() < DEEPEST {
+        let Some((name, parent, login)) = read(at) else { break };
+        if login != number {
+            break;
+        }
+        names.push(name);
+        if parent == 0 || parent == at {
+            break;
+        }
+        at = parent;
+    }
+    match names.len() {
+        0 => String::new(),
+        1 => names.swap_remove(0),
+        n => names.swap_remove(n - 2),
+    }
 }
 
 /// The refusal of a screen request from anyone but sessiond.
@@ -895,6 +938,52 @@ mod tests {
             home: format!("/users/{name}"),
             shell: String::new(),
         }
+    }
+
+    #[test]
+    fn a_prompt_names_the_program_below_the_sessions_first_one() {
+        // elevate 40, in a shell 30, in the terminal 20, which login 10,
+        // the session's first program, started; authd 1 is outside.
+        let tree = |at: u64| -> Option<(String, u64, u64)> {
+            let (name, parent, login) = match at {
+                40 => ("elevate", 30, 10),
+                30 => ("sh", 20, 10),
+                20 => ("terminal", 10, 10),
+                10 => ("login", 1, 10),
+                1 => ("authd", 0, 0),
+                50 => ("odd", 50, 10),
+                _ => return None,
+            };
+            Some((name.into(), parent, login))
+        };
+        assert_eq!(app_in(40, 10, tree), "terminal");
+        assert_eq!(app_in(20, 10, tree), "terminal");
+        // The first program asks for itself.
+        assert_eq!(app_in(10, 10, tree), "login");
+        // Not of the session, or gone: nothing to name.
+        assert_eq!(app_in(40, 11, tree), "");
+        assert_eq!(app_in(99, 10, tree), "");
+        // A process that is its own parent ends the walk.
+        assert_eq!(app_in(50, 10, tree), "odd");
+    }
+
+    #[test]
+    fn a_screen_session_asks_only_its_own_person() {
+        let mut screens = Screens::default();
+        screens.open.push(Screen {
+            number: 10,
+            uid: 1000,
+            name: "ana".into(),
+            ready: true,
+            first: None,
+            opened: 0,
+            child: false,
+            ending: None,
+        });
+        assert_eq!(screens.of_login(10, 1000), Some(10));
+        assert_eq!(screens.of_login(10, 1001), None);
+        assert_eq!(screens.of_login(11, 1000), None);
+        assert_eq!(screens.of_login(0, 1000), None);
     }
 
     #[test]

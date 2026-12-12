@@ -35,7 +35,11 @@
 //! where no program reads: consoled's `prompts` connection stays open,
 //! authd writes it an `ask` line for each password it wants, and holds
 //! the elevate request, with its descriptors, until consoled's
-//! `prompted` answer, or for at most [`PROMPT_TIME`].
+//! `prompted` answer, or for at most [`PROMPT_TIME`]. A password or a
+//! question for the person of a screen session, asked by a program in
+//! it, goes to sessiond's `prompts screen` connection instead, which
+//! asks it on the secure screen (ADR 1123); while sessiond is away it
+//! waits for it, for at most [`PROMPT_TIME`].
 //!
 //! It keeps the sharing passwords too (ADR 0228): the NT hash of each,
 //! in `/system/state/authd/sharing`, which only root reads. smbd(8)
@@ -195,8 +199,8 @@ struct Client {
     /// The pipe elevate passes signals on through, while its command
     /// runs, and what came of a line not whole yet.
     relay: Option<(OwnedFd, Vec<u8>)>,
-    /// Whether it is consoled's `prompts` connection.
-    prompter: bool,
+    /// Which `prompts` connection it is, if it is one.
+    prompter: Option<Prompter>,
     /// Its request, while the password for it is asked on a console.
     asked: Option<Asked>,
     /// The help session it started, while it runs: its connection stays
@@ -210,21 +214,58 @@ struct Client {
     done: bool,
 }
 
-/// A request held while its password is asked on a console.
+/// The programs that ask for passwords and answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Prompter {
+    /// consoled, on the consoles (ADR 0251).
+    Console,
+    /// sessiond, on the screen sessions' secure screen (ADR 1123).
+    Screen,
+}
+
+/// A request held while its password, or its answer, is asked.
 struct Asked {
     /// The prompt's number.
     id: u64,
     request: Request,
     /// When it is given up.
     until: Instant,
+    /// Its line.
+    prompt: Prompt,
+    /// Whether the prompter it is for has its line: a secure screen's is
+    /// told again to a sessiond that starts after it was asked.
+    told: bool,
 }
 
-/// What to ask on a console for the request being run: a password, with
-/// the terminal, whose it is, and what it runs; or one of bundled's
+impl Asked {
+    /// The prompter it is for, and the screen session it is asked in.
+    fn on(&self) -> (Prompter, Option<u64>) {
+        match self.prompt {
+            Prompt::ScreenAsk { session, .. } | Prompt::ScreenChoose { session, .. } => {
+                (Prompter::Screen, Some(session))
+            }
+            Prompt::Ask { .. } | Prompt::Choose { .. } | Prompt::Done { .. } => {
+                (Prompter::Console, None)
+            }
+        }
+    }
+}
+
+/// Where a prompt is asked: on the console of a terminal, as /processes
+/// names it, or on the secure screen of a screen session, for its
+/// person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Asking {
+    Console(String),
+    Screen(u64),
+}
+
+/// What to ask for the request being run: a password, with where, whose
+/// it is, the asker's program and what it runs; or one of bundled's
 /// questions about an app's permission (ADR 0224).
 enum Prompting {
-    Password { terminal: String, name: String, shown: String },
-    Choose { terminal: String, name: String, question: Question, text: String },
+    Password { at: Asking, name: String, app: String, shown: String },
+    Choose { at: Asking, name: String, question: Question, text: String },
 }
 
 /// A terminal pane, as elevate unlocks it: a session's terminal, by the
@@ -722,7 +763,7 @@ impl Authd {
                 descriptors: Vec::new(),
                 session: None,
                 relay: None,
-                prompter: false,
+                prompter: None,
                 asked: None,
                 help: None,
                 answer_fds: Vec::new(),
@@ -990,9 +1031,13 @@ impl Authd {
                     }
                     (Answer::Done(String::new()), now)
                 }
-                Request::Prompts => self.prompts(i, peer, now),
-                Request::Choose { terminal, name, question, text } => {
-                    self.choose(&files, peer, terminal, name, *question, text, now)
+                Request::Prompts { screen } => {
+                    let kind = if *screen { Prompter::Screen } else { Prompter::Console };
+                    (self.prompts(i, &files, kind, peer), now)
+                }
+                Request::Choose { terminal, login, name, question, text } => {
+                    let at = (terminal.as_str(), *login);
+                    self.choose(&files, peer, at, name, *question, text, now)
                 }
                 Request::SharePassword { name, current, new } => {
                     self.share_password(&files, name, current, new.as_deref(), peer, now)
@@ -1082,58 +1127,89 @@ impl Authd {
                     self.answer_ask(&files, *id, *yes, password.as_deref(), *ask, peer, now)
                 }
                 Request::Prompted { id, typed } => {
-                    let from =
-                        self.clients.iter().any(|c| c.prompter && c.peer.process == peer.process);
-                    if peer.is_root() && from {
-                        self.prompted(*id, typed, now);
+                    let from = self
+                        .clients
+                        .iter()
+                        .filter(|c| !c.done && c.peer.process == peer.process)
+                        .find_map(|c| c.prompter);
+                    let allowed = match from {
+                        Some(Prompter::Console) => peer.is_root(),
+                        Some(Prompter::Screen) => screens::is_sessiond(&files, peer),
+                        None => false,
+                    };
+                    if let Some(from) = from.filter(|_| allowed) {
+                        self.prompted(*id, typed, from, now);
                         (Answer::Done(String::new()), now)
                     } else {
-                        let why = "only the program that asks for passwords on the consoles answers \
-                                   them";
+                        let why = "only the program that asks for passwords on the consoles or the \
+                                   secure screen answers them";
                         (Answer::Refused(why.into()), now)
                     }
                 }
             },
         };
-        // A password to ask on a console: the request waits for it.
+        // A password or an answer to ask: the request waits for it.
         if let Some(prompting) = self.prompting.take() {
-            self.ask_console(i, request, prompting, now);
+            self.ask(i, request, prompting, now);
             return;
         }
         request.wipe();
         self.clients[i].answer(&answer, at, now);
     }
 
-    /// The `prompts` connection, client `i`'s: consoled's, which runs as
-    /// root. A later one takes over from an earlier one, whose prompts
-    /// are then asked by elevate.
-    fn prompts(&mut self, i: usize, peer: Peer, now: Instant) -> (Answer, Instant) {
-        if !peer.is_root() {
-            let why = "only consoled, which runs as root, asks for passwords on the consoles";
-            return (Answer::Refused(why.into()), now);
+    /// A `prompts` connection, client `i`'s, of `kind`: consoled's,
+    /// which runs as root, or sessiond's, as the account `session`. A
+    /// later one takes over from an earlier one of its kind: the
+    /// consoles' prompts are then asked by elevate, and the secure
+    /// screen's are told to the new one.
+    fn prompts(&mut self, i: usize, files: &Files, kind: Prompter, peer: Peer) -> Answer {
+        let (allowed, why, place) = match kind {
+            Prompter::Console => (
+                peer.is_root(),
+                "only consoled, which runs as root, asks for passwords on the consoles",
+                "on the consoles",
+            ),
+            Prompter::Screen => (
+                screens::is_sessiond(files, peer),
+                "only sessiond, as the account session, asks for passwords on the secure screen",
+                "on the secure screen",
+            ),
+        };
+        if !allowed {
+            return Answer::Refused(why.into());
         }
         for (j, client) in self.clients.iter_mut().enumerate() {
-            if client.prompter && j != i {
+            if client.prompter == Some(kind) && j != i {
                 client.done = true;
             }
         }
-        self.clients[i].prompter = true;
-        eprintln!("authd: process {} asks for passwords on the consoles", peer.process);
-        (Answer::Done(String::new()), now)
+        self.clients[i].prompter = Some(kind);
+        for client in &mut self.clients {
+            if let Some(asked) = &mut client.asked
+                && asked.on().0 == kind
+            {
+                asked.told = false;
+            }
+        }
+        eprintln!("authd: process {} asks for passwords {place}", peer.process);
+        Answer::Done(String::new())
     }
 
     /// A question of bundled's about an app's permission (ADR 0224), for
-    /// `name` on `terminal`: root's to ask, as bundled runs as root. It
-    /// waits for consoled's answer ([`Authd::prompting`]); with nothing to
-    /// ask on the consoles it is answered `elsewhere` at once. A question
-    /// for root on the terminal of a command elevated in a pane is asked
-    /// in that pane, of the person who elevated it (ADR 0493).
+    /// `name`, asked by a program at `at`, its terminal and its login
+    /// session: root's to ask, as bundled runs as root. It waits for
+    /// the answer ([`Authd::prompting`]). One from a screen session is
+    /// asked on its secure screen (ADR 1123), of its person; one from a
+    /// terminal on the consoles, and with nothing to ask there it is
+    /// answered `elsewhere` at once. A question for root on the terminal,
+    /// or in the screen session, of a command elevated there is asked of
+    /// the person who elevated it (ADR 0493).
     #[allow(clippy::too_many_arguments)]
     fn choose(
         &mut self,
         files: &Files,
         peer: Peer,
-        terminal: &str,
+        at: (&str, u64),
         name: &str,
         question: Question,
         text: &str,
@@ -1143,10 +1219,30 @@ impl Authd {
             let why = "only bundled, which runs as root, asks about apps' permissions";
             return (Answer::Refused(why.into()), now);
         }
-        if !self.has_prompter() {
+        let (terminal, login) = at;
+        let root = elevate::root_account(files.users.entries().cloned());
+        if let Some(session) = self.screens.open_number(login) {
+            let person = self.screens.name_of(session).unwrap_or_default().to_string();
+            let text = if name == root.name {
+                audit!(
+                    "{person} is asked on the secure screen of session {session} for root's \
+                     command elevated there: {text}"
+                );
+                format!("As root, through elevate: {text}")
+            } else if name == person {
+                text.to_string()
+            } else {
+                // No one else's question is asked on this person's screen.
+                return (Answer::Done(request::ELSEWHERE.into()), now);
+            };
+            let at = Asking::Screen(session);
+            self.prompting = Some(Prompting::Choose { at, name: person, question, text });
+            return (Answer::Done(String::new()), now);
+        }
+        // `none`, as /processes says of a program with no terminal.
+        if terminal == "none" || !self.has_prompter(Prompter::Console) {
             return (Answer::Done(request::ELSEWHERE.into()), now);
         }
-        let root = elevate::root_account(files.users.entries().cloned());
         let elevated = (name == root.name)
             .then(|| {
                 elevated_by(&self.sessions, terminal, |process| {
@@ -1163,14 +1259,14 @@ impl Authd {
                     session.terminal
                 );
                 Prompting::Choose {
-                    terminal: session.terminal.clone(),
+                    at: Asking::Console(session.terminal.clone()),
                     name: session.name.clone(),
                     question,
                     text: format!("As root, through elevate: {text}"),
                 }
             }
             None => Prompting::Choose {
-                terminal: terminal.into(),
+                at: Asking::Console(terminal.into()),
                 name: name.into(),
                 question,
                 text: text.into(),
@@ -1180,45 +1276,69 @@ impl Authd {
         (Answer::Done(String::new()), now)
     }
 
-    /// Whether a program asks for passwords on the consoles.
-    fn has_prompter(&self) -> bool {
-        self.clients.iter().any(|c| c.prompter && !c.done)
+    /// Where to ask the person of `peer`, acting for `user`, for their
+    /// password: on the secure screen of their screen session, if `peer`
+    /// runs in one, which waits for sessiond if it is away; else on the
+    /// console of `pane`'s terminal, if a program asks there.
+    fn password_at(&self, user: &User, pane: Option<&Pane>, peer: Peer) -> Option<Asking> {
+        if let Some(session) = self.screens.of_login(peer.login, user.uid) {
+            return Some(Asking::Screen(session));
+        }
+        let pane = pane?;
+        self.has_prompter(Prompter::Console).then(|| Asking::Console(pane.terminal.clone()))
     }
 
-    /// Has the line `prompt` go to the program that asks for passwords on
-    /// the consoles.
-    fn tell_prompter(&mut self, prompt: &Prompt, now: Instant) {
-        if let Some(prompter) = self.clients.iter_mut().find(|c| c.prompter && !c.done) {
-            prompter.tell(prompt.encode().as_bytes(), now);
+    /// Whether a program of `kind` asks for passwords.
+    fn has_prompter(&self, kind: Prompter) -> bool {
+        self.clients.iter().any(|c| c.prompter == Some(kind) && !c.done)
+    }
+
+    /// Has the line `prompt` go to the program of `kind` that asks for
+    /// passwords; whether there is one.
+    fn tell_prompter(&mut self, kind: Prompter, prompt: &Prompt, now: Instant) -> bool {
+        match self.clients.iter_mut().find(|c| c.prompter == Some(kind) && !c.done) {
+            Some(prompter) => {
+                prompter.tell(prompt.encode().as_bytes(), now);
+                true
+            }
+            None => false,
         }
     }
 
-    /// Holds client `i`'s `request` while its password is asked on a
-    /// console.
-    fn ask_console(&mut self, i: usize, request: Request, prompting: Prompting, now: Instant) {
+    /// Holds client `i`'s `request` while what `prompting` asks for is
+    /// asked.
+    fn ask(&mut self, i: usize, request: Request, prompting: Prompting, now: Instant) {
         let id = self.next_prompt;
         self.next_prompt += 1;
         let prompt = match prompting {
-            Prompting::Password { terminal, name, shown } => {
+            Prompting::Password { at: Asking::Console(terminal), name, shown, .. } => {
                 Prompt::Ask { id, terminal, name, shown }
             }
-            Prompting::Choose { terminal, name, question, text } => {
+            Prompting::Password { at: Asking::Screen(session), name, app, shown } => {
+                Prompt::ScreenAsk { id, session, name, app, shown }
+            }
+            Prompting::Choose { at: Asking::Console(terminal), name, question, text } => {
                 Prompt::Choose { id, terminal, name, question, text }
             }
+            Prompting::Choose { at: Asking::Screen(session), name, question, text } => {
+                Prompt::ScreenChoose { id, session, name, question, text }
+            }
         };
-        self.tell_prompter(&prompt, now);
         let until = now + PROMPT_TIME;
+        let mut asked = Asked { id, request, until, prompt, told: false };
+        asked.told = self.tell_prompter(asked.on().0, &asked.prompt, now);
         let client = &mut self.clients[i];
-        client.asked = Some(Asked { id, request, until });
+        client.asked = Some(asked);
         client.deadline = until + REQUEST_TIME;
     }
 
-    /// What was typed at a console for prompt `id`: the request that waits
-    /// for it is taken with it as its password, or answered.
-    fn prompted(&mut self, id: u64, typed: &Prompted, now: Instant) {
-        let Some(j) =
-            self.clients.iter().position(|c| c.asked.as_ref().is_some_and(|a| a.id == id))
-        else {
+    /// What `from` answered for prompt `id`: the request that waits for
+    /// it is taken with it as its password, or answered. An answer for
+    /// a prompt the other prompter asks is not taken.
+    fn prompted(&mut self, id: u64, typed: &Prompted, from: Prompter, now: Instant) {
+        let Some(j) = self.clients.iter().position(|c| {
+            c.asked.as_ref().is_some_and(|a| a.id == id && a.told && a.on().0 == from)
+        }) else {
             return;
         };
         let Some(Asked { mut request, .. }) = self.clients[j].asked.take() else { return };
@@ -1244,43 +1364,67 @@ impl Authd {
             (Prompted::Cancelled, true) => Answer::Done(request::CANCELLED.into()),
             (Prompted::Elsewhere, true) => Answer::Done(request::ELSEWHERE.into()),
             (Prompted::Password(_), true) | (Prompted::Chose(_), false) => {
-                Answer::Refused("the console answered another kind of question".into())
+                Answer::Refused("the prompt answered another kind of question".into())
             }
         };
         client.answer(&answer, now, now);
     }
 
-    /// Gives up the prompts whose time is up, tells consoled of those
-    /// whose asker went, and has elevate ask for the rest itself when
-    /// consoled went.
+    /// Tells the secure screen's prompter the prompts it has not had,
+    /// gives up the prompts whose time is up, and tells the prompters of
+    /// those whose asker or screen session went. With consoled gone,
+    /// elevate asks for the consoles' itself; with sessiond gone, the
+    /// secure screen's wait for it until their time is up, and then
+    /// their askers ask for themselves.
     fn tidy_prompts(&mut self, now: Instant) {
-        let prompter = self.has_prompter();
+        let console = self.has_prompter(Prompter::Console);
+        let screen = self.has_prompter(Prompter::Screen);
         let mut gone = Vec::new();
+        let mut untold = Vec::new();
         for client in &mut self.clients {
-            let Some(asked) = &client.asked else { continue };
+            let Some(asked) = &mut client.asked else { continue };
+            let (from, session) = asked.on();
+            let choosing = matches!(asked.request, Request::Choose { .. });
+            let elsewhere = if choosing { request::ELSEWHERE } else { request::NEEDS_PASSWORD };
+            let open = session.is_none_or(|n| self.screens.open_number(n).is_some());
             if client.done {
-                gone.push(asked.id);
+                gone.push((from, asked.id));
                 client.asked = None;
-            } else if !prompter {
-                let choosing = matches!(asked.request, Request::Choose { .. });
-                client.asked = None;
-                let then = if choosing { request::ELSEWHERE } else { request::NEEDS_PASSWORD };
-                client.answer(&Answer::Done(then.into()), now, now);
-            } else if asked.until <= now {
-                let choosing = matches!(asked.request, Request::Choose { .. });
-                gone.push(asked.id);
+            } else if !open {
+                // Its screen session ended: nobody is left to answer it.
+                gone.push((from, asked.id));
                 client.asked = None;
                 let answer = if choosing {
+                    Answer::Done(request::CANCELLED.into())
+                } else {
+                    Answer::Refused("the session it was asked in ended".into())
+                };
+                client.answer(&answer, now, now);
+            } else if from == Prompter::Console && !console {
+                client.asked = None;
+                client.answer(&Answer::Done(elsewhere.into()), now, now);
+            } else if asked.until <= now {
+                gone.push((from, asked.id));
+                client.asked = None;
+                let answer = if from == Prompter::Screen && !screen {
+                    Answer::Done(elsewhere.into())
+                } else if choosing {
                     Answer::Done(request::CANCELLED.into())
                 } else {
                     let minutes = PROMPT_TIME.as_secs() / 60;
                     Answer::Refused(format!("no password was typed in {minutes} minutes"))
                 };
                 client.answer(&answer, now, now);
+            } else if from == Prompter::Screen && screen && !asked.told {
+                asked.told = true;
+                untold.push(asked.prompt.clone());
             }
         }
-        for id in gone {
-            self.tell_prompter(&Prompt::Done { id }, now);
+        for prompt in untold {
+            self.tell_prompter(Prompter::Screen, &prompt, now);
+        }
+        for (from, id) in gone {
+            self.tell_prompter(from, &Prompt::Done { id }, now);
         }
     }
 
@@ -1603,9 +1747,10 @@ impl Authd {
     /// from a member of the elevate-without-password group; otherwise one
     /// must come, and be `user`'s. Whether one was typed, or
     /// the answer to give: `ok password` when one is needed and none came.
-    /// When `ask` lets it and a program asks for passwords on the
-    /// consoles, the pane's console is to ask for it instead
-    /// ([`Authd::prompting`]).
+    /// When `ask` lets it, the secure screen of the asker's screen
+    /// session, or the pane's console if a program asks for passwords on
+    /// the consoles, is to ask for it instead ([`Authd::password_at`],
+    /// [`Authd::prompting`]).
     #[allow(clippy::too_many_arguments)]
     fn authorize(
         &mut self,
@@ -1624,15 +1769,13 @@ impl Authd {
             return Ok(false);
         }
         let Some(password) = password else {
-            if ask
-                && let Some(pane) = pane
-                && self.has_prompter()
-            {
-                self.prompting = Some(Prompting::Password {
-                    terminal: pane.terminal.clone(),
-                    name: user.name.clone(),
-                    shown: String::new(),
-                });
+            if ask && let Some(at) = self.password_at(user, pane, peer) {
+                let app = match at {
+                    Asking::Screen(session) => screens::app_of(peer.process, session),
+                    Asking::Console(_) => String::new(),
+                };
+                let (name, shown) = (user.name.clone(), String::new());
+                self.prompting = Some(Prompting::Password { at, name, app, shown });
             }
             return Err((Answer::Done(request::NEEDS_PASSWORD.into()), now));
         };
@@ -3955,7 +4098,7 @@ impl Client {
         // One whose session runs waits for its end, consoled's prompts
         // connection for the next prompt, and help-session's and
         // sessiond's for their sessions' events; the rest are done.
-        let held = self.session.is_some() || self.prompter || self.help.is_some();
+        let held = self.session.is_some() || self.prompter.is_some() || self.help.is_some();
         if sent && (held || self.screen_events) {
             self.deadline = now + SESSION_TIME;
         } else {

@@ -481,10 +481,16 @@ pub enum Request {
     /// Lock elevate in the asker's terminal pane again, as `sudo -k`
     /// does. Anyone may ask.
     Forget,
-    /// Ask for passwords on the consoles (ADR 0251): authd writes
-    /// [`Prompt`] lines on this connection, which stays open. Root's to
-    /// ask, as consoled runs as root; a later one takes over.
-    Prompts,
+    /// Ask for passwords and answers (ADR 0251): authd writes [`Prompt`]
+    /// lines on this connection, which stays open. On the consoles,
+    /// `prompts`, root's to ask, as consoled runs as root; on the screen
+    /// sessions' secure screen, `prompts screen`, the account `session`'s
+    /// (ADR 1123). A later one of either kind takes over from the
+    /// earlier.
+    Prompts {
+        /// Whether it is sessiond's, for the screen sessions.
+        screen: bool,
+    },
     /// What the person at the console typed for prompt `id`, from the
     /// program that asked [`Request::Prompts`].
     Prompted {
@@ -501,8 +507,11 @@ pub enum Request {
     /// `elsewhere` when the terminal is not a console's or nothing asks
     /// on the consoles.
     Choose {
-        /// The asker's terminal, as /processes names it.
+        /// The asker's terminal, as /processes names it, or `none`.
         terminal: String,
+        /// The asker's login session (ADR 1121), 0 for none: a question
+        /// asked in a screen session is asked on its secure screen.
+        login: u64,
         /// Whose question it is.
         name: String,
         /// What kind of question, which decides its keys and colours.
@@ -1910,7 +1919,8 @@ impl Request {
                 vec![b"unlock", kind, password]
             }
             Request::Forget => vec![b"forget"],
-            Request::Prompts => vec![b"prompts"],
+            Request::Prompts { screen: false } => vec![b"prompts"],
+            Request::Prompts { screen: true } => vec![b"prompts", b"screen"],
             Request::Prompted { id, typed } => {
                 id_text = id.to_string();
                 let (kind, password): (&[u8], &[u8]) = match typed {
@@ -1921,13 +1931,17 @@ impl Request {
                 };
                 vec![b"prompted", id_text.as_bytes(), kind, password]
             }
-            Request::Choose { terminal, name, question, text } => vec![
-                b"choose",
-                terminal.as_bytes(),
-                name.as_bytes(),
-                question.word().as_bytes(),
-                text.as_bytes(),
-            ],
+            Request::Choose { terminal, login, name, question, text } => {
+                id_text = login.to_string();
+                vec![
+                    b"choose",
+                    terminal.as_bytes(),
+                    id_text.as_bytes(),
+                    name.as_bytes(),
+                    question.word().as_bytes(),
+                    text.as_bytes(),
+                ]
+            }
             Request::SharePassword { name, current, new } => {
                 let (kind, new): (&[u8], &[u8]) = match new {
                     Some(new) => (b"set", new),
@@ -2348,7 +2362,8 @@ impl Request {
                 Ok(Request::Unlock { password, ask })
             }
             [b"forget"] => Ok(Request::Forget),
-            [b"prompts"] => Ok(Request::Prompts),
+            [b"prompts"] => Ok(Request::Prompts { screen: false }),
+            [b"prompts", b"screen"] => Ok(Request::Prompts { screen: true }),
             [b"prompted", id, kind, password] => {
                 let id = text(id)?.parse().map_err(|_| malformed())?;
                 let typed = match (kind, password) {
@@ -2363,14 +2378,15 @@ impl Request {
                 };
                 Ok(Request::Prompted { id, typed })
             }
-            [b"choose", terminal, name, question, words] => {
+            [b"choose", terminal, login, name, question, words] => {
+                let login = text(login)?.parse().map_err(|_| malformed())?;
                 let question = Question::from_word(&text(question)?).ok_or_else(malformed)?;
                 let (terminal, name, words) = (text(terminal)?, text(name)?, text(words)?);
                 let one_line = |t: &str| !t.is_empty() && !t.chars().any(char::is_control);
                 if !one_line(&terminal) || !one_line(&name) || !one_line(&words) {
                     return Err(malformed());
                 }
-                Ok(Request::Choose { terminal, name, question, text: words })
+                Ok(Request::Choose { terminal, login, name, question, text: words })
             }
             [b"share-password", name, current, kind, new] => {
                 let new = match (kind, new) {
@@ -2690,7 +2706,7 @@ impl Request {
             | Request::KerberosTickets { .. }
             // Its own Drop wipes it.
             | Request::Console(_)
-            | Request::Prompts
+            | Request::Prompts { .. }
             | Request::Prompted { .. }
             | Request::Choose { .. }
             | Request::Disable { .. }
@@ -2833,7 +2849,7 @@ impl std::fmt::Debug for Request {
                 write!(f, "Unlock {{ password: {}, ask: {ask} }}", password.is_some())
             }
             Request::Forget => write!(f, "Forget"),
-            Request::Prompts => write!(f, "Prompts"),
+            Request::Prompts { screen } => write!(f, "Prompts {{ screen: {screen} }}"),
             Request::Prompted { id, typed } => {
                 let typed = match typed {
                     Prompted::Password(_) => "Password",
@@ -2843,10 +2859,10 @@ impl std::fmt::Debug for Request {
                 };
                 write!(f, "Prompted {{ id: {id}, typed: {typed} }}")
             }
-            Request::Choose { terminal, name, question, text } => write!(
+            Request::Choose { terminal, login, name, question, text } => write!(
                 f,
-                "Choose {{ terminal: {terminal:?}, name: {name:?}, question: {question:?}, text: \
-                 {text:?} }}"
+                "Choose {{ terminal: {terminal:?}, login: {login}, name: {name:?}, question: \
+                 {question:?}, text: {text:?} }}"
             ),
             Request::SharePassword { name, new, .. } => {
                 write!(f, "SharePassword {{ name: {name:?}, clear: {} }}", new.is_none())
@@ -3036,7 +3052,9 @@ impl Relay {
 /// The longest command line a [`Prompt::Ask`] shows, in characters.
 pub const PROMPT_SHOWN_MAX: usize = 256;
 
-/// A line authd writes on consoled's `prompts` connection.
+/// A line authd writes on a `prompts` connection: [`Prompt::Ask`] and
+/// [`Prompt::Choose`] on consoled's, [`Prompt::ScreenAsk`] and
+/// [`Prompt::ScreenChoose`] on sessiond's, [`Prompt::Done`] on both.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Prompt {
     /// Ask `name` for their password on the console of `terminal`, as
@@ -3066,6 +3084,37 @@ pub enum Prompt {
         /// Its words, one line of at most [`PROMPT_SHOWN_MAX`] characters.
         text: String,
     },
+    /// Ask `name` for their password on the secure screen of screen
+    /// session `session` (ADR 1123), for the program `app`, to run
+    /// `shown`, or to unlock elevate if it is empty.
+    ScreenAsk {
+        /// The prompt's number, for the answer.
+        id: u64,
+        /// The screen session's number.
+        session: u64,
+        /// Whose password it is.
+        name: String,
+        /// The file name of the asker's program, as /processes names it:
+        /// never words the asker chose.
+        app: String,
+        /// The command line, one line of at most [`PROMPT_SHOWN_MAX`]
+        /// characters; empty for an unlock.
+        shown: String,
+    },
+    /// Ask `name` the question `text` on the secure screen of screen
+    /// session `session`, with the answers of `question`.
+    ScreenChoose {
+        /// The prompt's number, for the answer.
+        id: u64,
+        /// The screen session's number.
+        session: u64,
+        /// Whose question it is.
+        name: String,
+        /// Its kind.
+        question: Question,
+        /// Its words, one line of at most [`PROMPT_SHOWN_MAX`] characters.
+        text: String,
+    },
     /// Prompt `id` is no longer wanted: its asker went away.
     Done {
         /// The prompt's number.
@@ -3079,27 +3128,33 @@ impl Prompt {
     /// are only if they have none; the command line takes the rest.
     pub fn encode(&self) -> String {
         let word = |text: &str| -> String {
-            text.chars()
+            let word: String = text
+                .chars()
                 .map(|c| if c.is_whitespace() || c.is_control() { '?' } else { c })
+                .collect();
+            if word.is_empty() { "?".into() } else { word }
+        };
+        let line = |text: &str| -> String {
+            text.chars()
+                .map(|c| if c.is_control() { '?' } else { c })
+                .take(PROMPT_SHOWN_MAX)
                 .collect()
         };
         match self {
             Prompt::Ask { id, terminal, name, shown } => {
-                let shown: String = shown
-                    .chars()
-                    .map(|c| if c.is_control() { '?' } else { c })
-                    .take(PROMPT_SHOWN_MAX)
-                    .collect();
-                format!("ask {id} {} {} {shown}\n", word(terminal), word(name))
+                format!("ask {id} {} {} {}\n", word(terminal), word(name), line(shown))
             }
             Prompt::Choose { id, terminal, name, question, text } => {
-                let text: String = text
-                    .chars()
-                    .map(|c| if c.is_control() { '?' } else { c })
-                    .take(PROMPT_SHOWN_MAX)
-                    .collect();
                 let (terminal, name, question) = (word(terminal), word(name), question.word());
-                format!("choose {id} {terminal} {name} {question} {text}\n")
+                format!("choose {id} {terminal} {name} {question} {}\n", line(text))
+            }
+            Prompt::ScreenAsk { id, session, name, app, shown } => {
+                let (name, app, shown) = (word(name), word(app), line(shown));
+                format!("screen-ask {id} {session} {name} {app} {shown}\n")
+            }
+            Prompt::ScreenChoose { id, session, name, question, text } => {
+                let (name, question, text) = (word(name), question.word(), line(text));
+                format!("screen-choose {id} {session} {name} {question} {text}\n")
             }
             Prompt::Done { id } => format!("done {id}\n"),
         }
@@ -3126,6 +3181,24 @@ impl Prompt {
                 let question = Question::from_word(fields.next()?)?;
                 let text = fields.next().filter(|t| !t.is_empty())?.to_string();
                 Some(Prompt::Choose { id, terminal, name, question, text })
+            }
+            "screen-ask" => {
+                let mut fields = rest.splitn(5, ' ');
+                let id = fields.next()?.parse().ok()?;
+                let session = fields.next()?.parse().ok()?;
+                let name = fields.next().filter(|n| !n.is_empty())?.to_string();
+                let app = fields.next().filter(|a| !a.is_empty())?.to_string();
+                let shown = fields.next()?.to_string();
+                Some(Prompt::ScreenAsk { id, session, name, app, shown })
+            }
+            "screen-choose" => {
+                let mut fields = rest.splitn(5, ' ');
+                let id = fields.next()?.parse().ok()?;
+                let session = fields.next()?.parse().ok()?;
+                let name = fields.next().filter(|n| !n.is_empty())?.to_string();
+                let question = Question::from_word(fields.next()?)?;
+                let text = fields.next().filter(|t| !t.is_empty())?.to_string();
+                Some(Prompt::ScreenChoose { id, session, name, question, text })
             }
             "done" => Some(Prompt::Done { id: rest.parse().ok()? }),
             _ => None,

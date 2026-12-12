@@ -338,7 +338,7 @@ impl Prompts {
 
     fn connect(&mut self, now: Instant) {
         let connected = connect_now(accounts::SOCKET).and_then(|mut stream| {
-            stream.write_all(&Request::Prompts.encode())?;
+            stream.write_all(&Request::Prompts { screen: false }.encode())?;
             stream.shutdown(Shutdown::Write)?;
             Ok(stream)
         });
@@ -413,6 +413,11 @@ impl Prompts {
                         }
                         None => answer(id, Prompted::Elsewhere),
                     }
+                }
+                // The secure screen's are sessiond's: one here was sent
+                // astray, and its asker asks itself.
+                Some(Prompt::ScreenAsk { id, .. } | Prompt::ScreenChoose { id, .. }) => {
+                    answer(id, Prompted::Elsewhere);
                 }
                 Some(Prompt::Done { id }) => self.asks.retain(|ask| ask.id != id),
                 None => {}

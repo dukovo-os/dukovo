@@ -56,6 +56,7 @@ use std::time::{Duration, Instant, SystemTime};
 use accounts::request::{Choice, Question};
 use manifest::bundle::permissions::{self, Tier};
 use manifest::bundle::{Manifest, Need, Request as Asked, RunsWith};
+use radix_abi::process::LoginKind;
 use spark_api::show;
 
 use crate::args::{Arg, Args};
@@ -343,16 +344,23 @@ fn asker(stream: &UnixStream) -> Option<u32> {
     radix_abi::file::socket_state(&sys::SYS, slot).ok().map(|state| state.user)
 }
 
-/// The terminal of the process at the other end of `stream`, as
-/// /processes names it, if it acts for `uid`: where to ask its person.
-fn terminal_of(stream: &UnixStream, uid: u32) -> Option<String> {
+/// Where the person of the process at the other end of `stream` is
+/// asked, if it acts for `uid`: its terminal, as /processes names it,
+/// or `none`, and its login session if that is a screen session, whose
+/// secure screen asks (ADR 1123); nowhere when it has neither.
+fn asked_at(stream: &UnixStream, uid: u32) -> Option<(String, u64)> {
     let slot = sys::slot_of(stream.as_raw_fd());
     let state = radix_abi::file::socket_state(&sys::SYS, slot).ok()?;
     let process = proc::process(state.peer).ok()?;
     if process.user != uid {
         return None;
     }
-    process.terminal.filter(|t| t != "none")
+    let screen = process.login_kind == Some(LoginKind::Screen);
+    let login = if screen { process.login } else { 0 };
+    match process.terminal.filter(|t| t != "none") {
+        Some(terminal) => Some((terminal, login)),
+        None => (login != 0).then(|| ("none".to_string(), login)),
+    }
 }
 
 /// The account of user `uid`.
@@ -3083,11 +3091,21 @@ fn asked_of(manifest: &Manifest, permission: &str) -> Option<Asked> {
     })
 }
 
-/// Asks `name`, on `terminal`, the question `text`, through authd(8) and
-/// the console's trusted prompt: what they chose ([`Choice::word`]),
-/// [`accounts::request::CANCELLED`] or [`accounts::request::ELSEWHERE`].
+/// Where `at` ([`asked_at`]) asks, for the audit log: the screen
+/// session, whose secure screen asks, or the terminal.
+fn place(at: &(String, u64)) -> String {
+    match at {
+        (_, 0) => at.0.clone(),
+        (_, login) => format!("screen session {login}"),
+    }
+}
+
+/// Asks `name`, at `at` ([`asked_at`]), the question `text`, through
+/// authd(8) and the console's trusted prompt or the secure screen: what
+/// they chose ([`Choice::word`]), [`accounts::request::CANCELLED`] or
+/// [`accounts::request::ELSEWHERE`].
 fn ask_person(
-    terminal: &str,
+    at: &(String, u64),
     name: &str,
     question: Question,
     text: &str,
@@ -3096,7 +3114,8 @@ fn ask_person(
         format!("cannot reach authd at {}: {}", accounts::SOCKET, util::strip_os_error(&e))
     })?;
     let request = accounts::request::Request::Choose {
-        terminal: terminal.into(),
+        terminal: at.0.clone(),
+        login: at.1,
         name: name.into(),
         question,
         text: text.into(),
@@ -3169,15 +3188,16 @@ fn ask(
         Some(g) if grants::covers(&g.given, &asked) => return Ok(Choice::Always.word().into()),
         _ => {}
     }
-    let Some(terminal) = terminal_of(&connection.stream, asker) else {
+    let Some(at) = asked_at(&connection.stream, asker) else {
         return Ok(accounts::request::ELSEWHERE.into());
     };
+    let terminal = place(&at);
     let user = account(asker)?;
     let question =
         if found.tier == Tier::Warning { Question::Warning } else { Question::Permission };
     let text =
         format!("{} asks to: {}", named(&manifest), grants::phrase(found, Some(&request), &asked));
-    let word = ask_person(&terminal, &user.name, question, &text)?;
+    let word = ask_person(&at, &user.name, question, &text)?;
     let Some(choice) = Choice::from_word(&word) else { return Ok(word) };
     let words = shown_words(&asked);
     let said = match choice {
@@ -3228,13 +3248,14 @@ fn grant(
     if let Some(twice) = folders.iter().enumerate().find(|(i, f)| folders[..*i].contains(f)) {
         return Err(format!("{} is named twice: give it to read, or to read and change", twice.1));
     }
-    let elsewhere = "bundle grant asks you on a console, where no program can answer for you, \
-                     and this terminal is not one";
-    let terminal = terminal_of(&connection.stream, asker).ok_or(elsewhere)?;
+    let elsewhere = "bundle grant asks you on a console or the secure screen, where no program \
+                     can answer for you, and it was run from neither";
+    let at = asked_at(&connection.stream, asker).ok_or(elsewhere)?;
+    let terminal = place(&at);
     let user = account(asker)?;
     let text =
         format!("Give {}: {}", named(&manifest), grants::phrase(found, Some(&request), &given));
-    let word = ask_person(&terminal, &user.name, Question::Grant, &text)?;
+    let word = ask_person(&at, &user.name, Question::Grant, &text)?;
     match Choice::from_word(&word) {
         Some(Choice::Always) => {}
         Some(_) => return Err("not given: you said no".into()),
