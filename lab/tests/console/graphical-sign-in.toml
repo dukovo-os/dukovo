@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The graphical sign-in on a machine's own card, keyboard and screens:
+# sessiond's screens drawn there, and the lab account's screen session
+# lent the front, locked and unlocked. Idle, switching between people and
+# restarts are the boot tests' (session-sign-in, session-switching). The
+# sign-in hides the people here, so that the account's name is typed
+# whatever accounts the machine has (graphical-sign-in.sh). The machine
+# starts at the text console again at the end.
+about = "the graphical sign-in on the machine's screens (ADRs 1120 to 1125): turned on as the Desktop edition does, the next start shows sessiond's sign-in, where the lab account's name and password open its screen session in front, which `session list` says; Super+L locks it, the lock screen shows, and its password unlocks it; turned off again, the next start shows the text console's sign-in. Check the screenshots graphical-sign-in and graphical-sign-in-lock by hand: the name and password fields, and the lab account's lock screen, in the desktop's dark look"
+time = "12m"
+fresh = true
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/../services/copy-file.sh {here}/graphical-sign-in.sh {machine} {machine-port:22}"
+expect = "copied: graphical-sign-in.sh"
+[[step]]
+run = "sh /users/lab/graphical-sign-in.sh on"
+root = true
+expect = "graphical sign-in: on"
+[[step]]
+run = "sync"
+[[step]]
+power = "reset"
+
+# sessiond draws the name and password fields once consoled lends it the
+# graphical console, with the focus in the name.
+[[step]]
+serial = "sessiond: the screens show the name and password"
+[[step]]
+wait = "ready"
+[[step]]
+screenshot = "graphical-sign-in"
+[[step]]
+type = "lab"
+[[step]]
+keys = ["tab"]
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = " of lab opened"
+[[step]]
+serial = "authd: lab signed in at the screen: session "
+[[step]]
+run = "session list --json"
+root = true
+expect = '"name":"lab","state":"front"'
+
+# Super+L: the window server asks sessiond to lock, and the lock screen is
+# up before the front comes back.
+[[step]]
+keys = ["meta_l-l"]
+[[step]]
+serial = "sessiond: the screens show the lock of session "
+[[step]]
+screenshot = "graphical-sign-in-lock"
+[[step]]
+run = "session list --json"
+root = true
+expect = '"name":"lab","state":"locked"'
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = " is unlocked"
+[[step]]
+run = "session list --json"
+root = true
+expect = '"name":"lab","state":"front"'
+
+# Off again: the next start is the text console's.
+[[step]]
+run = "sh /users/lab/graphical-sign-in.sh off"
+root = true
+expect = "graphical sign-in: off"
+[[step]]
+run = "sync"
+[[step]]
+power = "reset"
+[[step]]
+screen = "Name:"
+[[step]]
+wait = "ready"
