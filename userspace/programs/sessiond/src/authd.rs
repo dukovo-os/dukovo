@@ -67,6 +67,9 @@ pub enum For {
     Passwd(String),
     /// What was typed or chosen at prompt `id`.
     Prompted(u64),
+    /// The password given to confirm the person, at confirming `id` of
+    /// session `number`.
+    Verify(Number, u32),
 }
 
 /// What authd said.

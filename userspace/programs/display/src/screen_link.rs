@@ -41,6 +41,11 @@ pub const ID_MAX: usize = 128;
 /// of the design).
 pub const WITHIN_MOST_MS: u32 = 300_000;
 
+/// The widest and tallest the picture under a prompt is, in pixels: it
+/// is blurred and dimmed, so a small one, scaled to the screens, looks
+/// as a large one would, and the memory it takes stays small.
+pub const PICTURE_SIDE_MOST: u32 = 640;
+
 /// How a `verify` was answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -156,6 +161,18 @@ pub enum Said {
         /// Its new version.
         version: String,
     },
+    /// A prompt is to show over the session's screens: the window
+    /// server draws its first screen, scaled down to `width` by
+    /// `height` pixels, into the memory file of sessiond's that comes
+    /// with this line, `width * 4` bytes a row of XRGB8888, then says
+    /// [`Says::Picture`]. Said just before `give-back prompt`; each side
+    /// is at most [`PICTURE_SIDE_MOST`].
+    Picture {
+        /// How wide the picture is.
+        width: u32,
+        /// How tall.
+        height: u32,
+    },
 }
 
 impl Said {
@@ -188,6 +205,12 @@ impl Said {
                 if is_id(app) && is_id(version) && words.next().is_none() =>
             {
                 Said::Updated { app: app.to_owned(), version: version.to_owned() }
+            }
+            ("picture", Some(width), Some(height)) if words.next().is_none() => {
+                let side = |side: &str| {
+                    number_of(side).filter(|side| (1..=PICTURE_SIDE_MOST).contains(side))
+                };
+                Said::Picture { width: side(width)?, height: side(height)? }
             }
             _ => return None,
         };
@@ -222,6 +245,7 @@ impl fmt::Display for Said {
                 write!(f, "verified {id} {} {}", verdict.word(), plain(words, WORDS_MAX, ' '))
             }
             Said::Updated { app, version } => write!(f, "updated {app} {version}"),
+            Said::Picture { width, height } => write!(f, "picture {width} {height}"),
         }
     }
 }
@@ -293,9 +317,9 @@ pub enum Says {
         /// The app's reason, plain text.
         words: String,
     },
-    /// The dimmed picture of the session's screens comes with this line,
-    /// as one sealed memory file, before a `give-back prompt` is
-    /// answered.
+    /// The picture [`Said::Picture`] asked for is drawn in its memory
+    /// file, before the window server gives back the front for the
+    /// prompt.
     Picture,
 }
 
@@ -541,6 +565,8 @@ mod tests {
                 words: "The session is locked.".into(),
             },
             Said::Updated { app: "org.dukovo.notes".into(), version: "1.2.0_3".into() },
+            Said::Picture { width: 640, height: 360 },
+            Said::Picture { width: 1, height: 1 },
         ];
         said.extend(Why::ALL.map(Said::GiveBack));
         for one in said {
@@ -577,6 +603,12 @@ mod tests {
             "updated org.dukovo.notes",
             "updated org/dukovo 1.0",
             "updated a 1.0 more",
+            "picture",
+            "picture 640",
+            "picture 0 360",
+            "picture 641 360",
+            "picture 640 360 more",
+            "picture -1 360",
         ] {
             assert_eq!(Said::parse(unknown), None, "{unknown:?}");
         }

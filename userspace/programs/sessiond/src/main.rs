@@ -46,11 +46,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ::display::loan::reader::{Screen, Speech};
 use ::display::loan::{Ask, Power, Told};
-use ::display::screen_link::{Look, Said};
+use ::display::screen_link::{Look, PICTURE_SIDE_MOST, Said, Says, Verdict, WITHIN_MOST_MS, Why};
 use accounts::request::{Answer, Prompted, Request};
 use accounts::screens::{Ended, ScreenEvent, ScreenRefusal, Tile};
 use radix_abi::process::LoginKind;
 use screen_loan::Borrowed;
+use session_screens::backdrop::Backdrop;
 use session_screens::view::{Aid, Control, PowerItem};
 use session_screens::{draw, magnify, spoken};
 use sysapi::poll::{self, PollFd};
@@ -67,7 +68,7 @@ use crate::idle::{Showing, Step};
 use crate::input::{Heard as Input, Input as Devices};
 use crate::link::Link;
 use crate::power::{Asked, Open};
-use crate::prompts::Prompts;
+use crate::prompts::{Asked as Prompt, Key, Prompts, What};
 use crate::sessions::{Do, Layer, Locks, Number, Phase, Sessions};
 use crate::settings::Settings;
 use crate::socket::{Arrived, Listening, Peer, Request as Asking};
@@ -278,6 +279,12 @@ struct Sessiond {
     /// The sessions told that a prompt waits for them, whose window
     /// servers show the banner of `secure-key = "required"`.
     told_waiting: BTreeSet<Number>,
+    /// The softened picture of the session whose prompt shows, from its
+    /// window server, drawn under the prompt.
+    backdrop: Option<(Number, Backdrop)>,
+    /// When each person last confirmed to each app, by account name and
+    /// bundle ID: a yes the app may take again within the time it gives.
+    confirmed: BTreeMap<(String, String), u64>,
 }
 
 impl Sessiond {
@@ -341,6 +348,8 @@ impl Sessiond {
             going: None,
             prompts: Prompts::default(),
             told_waiting: BTreeSet::new(),
+            backdrop: None,
+            confirmed: BTreeMap::new(),
         }
     }
 
@@ -500,12 +509,25 @@ impl Sessiond {
                     match said {
                         Said::Locked => {
                             eprintln!("sessiond: session {number} is locked");
+                            self.verify_ends(number, "The session is locked.");
                             self.shows_locked(number, now);
                         }
                         Said::Unlocked => eprintln!("sessiond: session {number} is unlocked"),
+                        Said::SignOut { .. } => {
+                            self.verify_ends(number, "The session is signing out.");
+                        }
                         _ => {}
                     }
+                    let picture = picture_size(&self.display.screens());
                     if let Some(link) = self.links.get_mut(&number) {
+                        // The picture under the prompt is asked for just
+                        // before the front, and drawn before it comes.
+                        if said == Said::GiveBack(Why::Prompt) {
+                            self.backdrop = None;
+                            if let Some(size) = picture {
+                                link.ask_picture(size);
+                            }
+                        }
                         link.say(&said);
                     }
                 }
@@ -666,7 +688,14 @@ impl Sessiond {
                 if let Some(asked) = self.prompts.first_for(number).cloned() {
                     let (shows, done) = self.sessions.prompt(number, now);
                     if shows {
-                        eprintln!("sessiond: prompt {} of session {number} shows", asked.id);
+                        eprintln!("sessiond: {} of session {number} shows", asked.id);
+                        // The window server keeps the front under the
+                        // raise: its picture is asked for now.
+                        self.backdrop = None;
+                        let picture = picture_size(&self.display.screens());
+                        if let (Some(size), Some(link)) = (picture, self.links.get_mut(&number)) {
+                            link.ask_picture(size);
+                        }
                         self.ui.prompt_screen(&asked, true);
                         self.perform(done, now);
                         return;
@@ -802,6 +831,14 @@ impl Sessiond {
             // asked for when the session opened came before that.
             (For::Ready(_), Answer::Done(_)) => self.ask_tiles(now),
             (For::End(_) | For::Prompted(_), Answer::Done(_)) => {}
+            (For::Verify(number, id), Answer::Done(_)) => {
+                self.verified(number, id, Verdict::Yes, "", now);
+            }
+            (For::Verify(number, id), Answer::Refused(_)) => {
+                if self.ui.checking() == Some(Checking::Verify(Key::Verify(number, id))) {
+                    self.ui.failed(WRONG_PASSWORD);
+                }
+            }
         }
     }
 
@@ -871,6 +908,7 @@ impl Sessiond {
         self.adopting.remove(&number);
         self.prompts.ended(number);
         self.told_waiting.remove(&number);
+        self.backdrop = self.backdrop.take().filter(|(of, _)| *of != number);
         let done = self.sessions.ended(number, now);
         self.perform(done, now);
         if let Some(name) = name {
@@ -1066,11 +1104,18 @@ impl Sessiond {
         let heard = link.hear(number);
         let gone = link.is_gone();
         for says in heard {
-            match self.sessions.said(number, says, now) {
-                Ok(done) => self.perform(done, now),
-                Err(why) => {
-                    eprintln!("sessiond: session {number} said a line out of turn: {}", why.0);
+            match says {
+                Says::Picture => self.picture_drawn(number),
+                Says::Verify { id, bundle, within_ms, app, words } => {
+                    let what = What::Verify { name: String::new(), app, words, bundle, within_ms };
+                    self.verify(number, id, what, now);
                 }
+                says => match self.sessions.said(number, says, now) {
+                    Ok(done) => self.perform(done, now),
+                    Err(why) => {
+                        eprintln!("sessiond: session {number} said a line out of turn: {}", why.0);
+                    }
+                },
             }
         }
         if gone {
@@ -1216,20 +1261,137 @@ impl Sessiond {
                 self.power_confirmed(item, administrator, now);
             }
             Intent::Aid(aid, on) => self.turn(aid, on, true),
-            Intent::Prompted { id, answer } => {
+            Intent::Prompted { id: Key::Verify(number, id), answer } => {
+                self.confirm(number, id, answer, now);
+            }
+            Intent::Prompted { id: Key::Authd(id), answer } => {
                 let typed = match answer {
                     Given::Password(password) => Prompted::Password(password.take()),
                     Given::Chose(choice) => Prompted::Chose(choice),
                     Given::Canceled => Prompted::Cancelled,
                 };
                 // Never what was given: only that it was.
-                if let Some(asked) = self.prompts.take(id) {
+                if let Some(asked) = self.prompts.take(Key::Authd(id)) {
                     eprintln!("sessiond: prompt {id} of session {} answered", asked.session);
                     self.prompted(id, typed, now);
                 }
                 // The session's next prompt shows, or the session again.
                 self.offer_prompts(now);
             }
+        }
+    }
+
+    /// An app of session `number` asks, as `what`, to confirm that the
+    /// person is at the screens (section 4.9), after its window server
+    /// checked that the person pressed a key or a button in its window
+    /// just now. `what` comes without the person's name, which is the
+    /// session's.
+    fn verify(&mut self, number: Number, id: u32, mut what: What, now: u64) {
+        let Some(session) = self.sessions.get(number) else { return };
+        let refusal = if session.locked {
+            Some("The session is locked.")
+        } else if session.signing_out {
+            Some("The session is signing out.")
+        } else if self.prompts.verify_of(number).is_some() {
+            Some("Another app is confirming that it's you.")
+        } else {
+            None
+        };
+        if let Some(words) = refusal {
+            eprintln!("sessiond: confirmation {id} of session {number} is unavailable: {words}");
+            return self.answer_verify(number, id, Verdict::Unavailable, words);
+        }
+        let name = session.name.clone();
+        let What::Verify { name: whose, bundle, within_ms, .. } = &mut what else { return };
+        whose.clone_from(&name);
+        // A yes this person gave the app within the time it gives now;
+        // a program outside a bundle chose its own name, so it keeps
+        // none.
+        let within = u64::from((*within_ms).min(WITHIN_MOST_MS)) * 1_000_000;
+        let kept = bundle.as_ref().and_then(|bundle| self.confirmed.get(&(name, bundle.clone())));
+        if kept.is_some_and(|&at| now.saturating_sub(at) <= within) {
+            eprintln!("sessiond: confirmation {id} of session {number}: yes, given before");
+            return self.answer_verify(number, id, Verdict::Yes, "");
+        }
+        let asked = Prompt { id: Key::Verify(number, id), session: number, what };
+        if !self.prompts.verify(asked) {
+            let words = "Too many prompts wait.";
+            eprintln!("sessiond: confirmation {id} of session {number} is unavailable: {words}");
+            return self.answer_verify(number, id, Verdict::Unavailable, words);
+        }
+        eprintln!("sessiond: confirmation {id} of session {number} waits");
+        self.offer_prompts(now);
+    }
+
+    /// The person gave `answer` at confirming `id` of session `number`,
+    /// at `now`: a password, which authd checks, or a cancel.
+    fn confirm(&mut self, number: Number, id: u32, answer: Given, now: u64) {
+        let asked =
+            self.prompts.verify_of(number).filter(|asked| asked.id == Key::Verify(number, id));
+        let Some(What::Verify { name, .. }) = asked.map(|asked| &asked.what) else { return };
+        match answer {
+            Given::Password(password) => {
+                let request = Request::Check { name: name.clone(), password: password.take() };
+                self.authd.ask(request, &[], For::Verify(number, id), now);
+            }
+            Given::Chose(_) | Given::Canceled => {
+                self.verified(number, id, Verdict::Canceled, "", now);
+            }
+        }
+    }
+
+    /// Confirming `id` of session `number` is answered `verdict`, at
+    /// `now`: the app is told, a yes is kept for its bundle, and the
+    /// session's next prompt shows, or the session again.
+    fn verified(&mut self, number: Number, id: u32, verdict: Verdict, words: &str, now: u64) {
+        let Some(asked) = self.prompts.take(Key::Verify(number, id)) else { return };
+        eprintln!("sessiond: confirmation {id} of session {number}: {}", verdict.word());
+        if let (Verdict::Yes, What::Verify { name, bundle: Some(bundle), .. }) =
+            (verdict, asked.what)
+        {
+            let most = u64::from(WITHIN_MOST_MS) * 1_000_000;
+            self.confirmed.retain(|_, at| now.saturating_sub(*at) <= most);
+            self.confirmed.insert((name, bundle), now);
+        }
+        self.answer_verify(number, id, verdict, words);
+        self.offer_prompts(now);
+    }
+
+    /// The confirming that waits for session `number`, if one does, is
+    /// answered unavailable, for `words`: the session locked or signs
+    /// out.
+    fn verify_ends(&mut self, number: Number, words: &str) {
+        let Some(Key::Verify(_, id)) = self.prompts.verify_of(number).map(|asked| asked.id) else {
+            return;
+        };
+        self.prompts.take(Key::Verify(number, id));
+        eprintln!("sessiond: confirmation {id} of session {number} is unavailable: {words}");
+        self.answer_verify(number, id, Verdict::Unavailable, words);
+    }
+
+    /// Tells session `number`'s window server the answer to its `verify`
+    /// `id`.
+    fn answer_verify(&mut self, number: Number, id: u32, verdict: Verdict, words: &str) {
+        if let Some(link) = self.links.get_mut(&number) {
+            link.say(&Said::Verified { id, verdict, words: words.to_owned() });
+        }
+    }
+
+    /// Session `number`'s window server drew the picture asked of it
+    /// under the prompt: it is softened and dimmed, and shown under the
+    /// prompt while the session's prompts show.
+    fn picture_drawn(&mut self, number: Number) {
+        if self.sessions.prompting() != Some(number) {
+            eprintln!("sessiond: session {number} said a line out of turn: no prompt shows for it");
+            return;
+        }
+        let picture = self.links.get(&number).and_then(Link::picture);
+        match picture.and_then(|(pixels, size)| Backdrop::soften(pixels, size)) {
+            Some(backdrop) => {
+                self.backdrop = Some((number, backdrop));
+                self.dirty = true;
+            }
+            None => eprintln!("sessiond: the picture of session {number} cannot be read"),
         }
     }
 
@@ -1276,7 +1438,7 @@ impl Sessiond {
         }
         let (shows, done) = self.sessions.prompt(asked.session, now);
         if shows && self.ui.prompt_shown() != Some(asked.id) {
-            eprintln!("sessiond: prompt {} of session {} shows", asked.id, asked.session);
+            eprintln!("sessiond: {} of session {} shows", asked.id, asked.session);
             self.ui.prompt_screen(&asked, raised);
             self.dirty = true;
         }
@@ -1287,6 +1449,7 @@ impl Sessiond {
     /// `now`: it is in front again, as it was, and a secure screen the
     /// key brought for them ends.
     fn leave_prompt(&mut self, now: u64) {
+        self.backdrop = None;
         let raised = self.sessions.raised();
         let mut done = self.sessions.prompt_done(now);
         if raised {
@@ -1590,7 +1753,11 @@ impl Sessiond {
                 theme: &theme,
                 letters: &*self.letters,
                 zoom: zoom_of(size),
-                backdrop: None,
+                backdrop: self
+                    .backdrop
+                    .as_ref()
+                    .filter(|(of, _)| self.sessions.prompting() == Some(*of))
+                    .map(|(_, backdrop)| backdrop),
             };
             let panel_here = at == 0;
             let drawn = draw::draw(&view, &look, size, panel_here);
@@ -1711,6 +1878,16 @@ fn to_i32(value: u32) -> i32 {
 }
 
 /// The name of the account numbered `uid`, if there is one.
+/// The size of the picture asked for under a prompt: the first of
+/// `screens`, scaled down by a whole number until each side is at most
+/// [`PICTURE_SIDE_MOST`].
+fn picture_size(screens: &[(i32, (u32, u32))]) -> Option<(u32, u32)> {
+    let &(_, (width, height)) = screens.first()?;
+    let by = width.max(height).div_ceil(PICTURE_SIDE_MOST).max(1);
+    let size = (width.div_ceil(by), height.div_ceil(by));
+    (size.0 > 0 && size.1 > 0).then_some(size)
+}
+
 fn name_of(uid: u32) -> Option<String> {
     let users = accounts::users(&fs::read_to_string(PASSWD).unwrap_or_default());
     users.entries().find(|user| user.uid == uid).map(|user| user.name.clone())
@@ -1766,6 +1943,16 @@ impl Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_picture_under_a_prompt_is_a_small_copy_of_the_first_screen() {
+        assert_eq!(picture_size(&[]), None);
+        assert_eq!(picture_size(&[(0, (1920, 1080)), (1920, (3840, 2160))]), Some((640, 360)));
+        assert_eq!(picture_size(&[(0, (3840, 2160))]), Some((640, 360)));
+        assert_eq!(picture_size(&[(0, (1366, 768))]), Some((456, 256)));
+        assert_eq!(picture_size(&[(0, (640, 480))]), Some((640, 480)));
+        assert_eq!(picture_size(&[(0, (0, 0))]), None);
+    }
 
     #[test]
     fn the_clock_says_the_hour_of_twelve_and_the_day_in_words() {
