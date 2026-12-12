@@ -1,0 +1,270 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Pacing: when a frame starts, so that it is committed before the
+//! latch of the refresh it is for and no sooner than it needs to be
+//! (sections 38.2 and 44.1).
+//!
+//! The window server latches a commit a lead before each refresh
+//! (`dukovo_frame_clock_v1`, ADR 1078). A frame shows at the first
+//! refresh whose latch it makes. A frame starts at that refresh, less
+//! the lead, the longest of the recent times its work took, half a
+//! millisecond to spare, and how late an idle thread's timed wake comes
+//! (about 260 microseconds, by the pools spike). Times are nanoseconds
+//! on the monotonic clock.
+
+use std::time::Duration;
+
+use dukui_platform::FrameTiming;
+
+/// Time to spare before a latch.
+const MARGIN: u64 = 500_000;
+
+/// How late an idle thread's timed wake comes (the pools spike).
+const IDLE_WAKE: u64 = 260_000;
+
+/// A refresh to pace by until the window server tells one.
+const UNKNOWN_REFRESH: u64 = 16_666_667;
+
+/// The recent times one kind of work took.
+#[derive(Clone, Copy, Debug, Default)]
+struct Recent {
+    took: [u64; 8],
+    next: usize,
+}
+
+impl Recent {
+    fn add(&mut self, took: u64) {
+        self.took[self.next] = took;
+        self.next = (self.next + 1) % self.took.len();
+    }
+
+    /// The longest of them.
+    fn most(&self) -> u64 {
+        self.took.iter().copied().max().unwrap_or(0)
+    }
+}
+
+/// A window's pacing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pacing {
+    refresh: u64,
+    lead: u64,
+    variable: bool,
+    /// A refresh the window was shown at.
+    anchor: Option<u64>,
+    builds: Recent,
+    renders: Recent,
+    /// Pieces of work between frames: a layer's pixels or a band.
+    pieces: Recent,
+}
+
+impl Default for Pacing {
+    fn default() -> Self {
+        Self {
+            refresh: UNKNOWN_REFRESH,
+            lead: 0,
+            variable: false,
+            anchor: None,
+            builds: Recent::default(),
+            renders: Recent::default(),
+            pieces: Recent::default(),
+        }
+    }
+}
+
+/// Nanoseconds of `duration`, as many as a `u64` holds.
+fn nanos(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+}
+
+impl Pacing {
+    /// The window server told how the window's frames are timed.
+    pub(crate) fn timed(&mut self, timing: &FrameTiming) {
+        self.refresh = timing.refresh.map_or(UNKNOWN_REFRESH, nanos).max(1);
+        self.lead = nanos(timing.lead);
+        self.variable = timing.variable;
+    }
+
+    /// A frame showed at `time`, at a refresh of `refresh` if told.
+    pub(crate) fn presented(&mut self, time: u64, refresh: Option<Duration>) {
+        self.anchor = Some(time);
+        if let Some(refresh) = refresh {
+            self.refresh = nanos(refresh).max(1);
+        }
+    }
+
+    /// The UI thread took `took` to build a frame.
+    pub(crate) fn built(&mut self, took: u64) {
+        self.builds.add(took);
+    }
+
+    /// The render thread took `took` to draw and commit a frame.
+    pub(crate) fn rendered(&mut self, took: u64) {
+        self.renders.add(took);
+    }
+
+    /// The render thread took `took` for a piece of work between frames.
+    pub(crate) fn pieced(&mut self, took: u64) {
+        self.pieces.add(took);
+    }
+
+    /// Whether a piece of work between frames, begun at `now`, ends before
+    /// a frame due to start at `start`, as the recent ones took.
+    pub(crate) fn room(&self, now: u64, start: u64) -> bool {
+        now.saturating_add(self.pieces.most() + MARGIN) <= start
+    }
+
+    /// The refresh at which a frame committed at `ready` shows: the first
+    /// whose latch is at or after `ready`; on a screen that refreshes
+    /// when a frame is ready, a lead after `ready`, and no sooner than a
+    /// refresh after the last.
+    pub(crate) fn shows_at(&self, ready: u64) -> u64 {
+        let soonest = ready.saturating_add(self.lead);
+        let Some(anchor) = self.anchor else { return soonest };
+        if self.variable {
+            return soonest.max(anchor.saturating_add(self.refresh));
+        }
+        if soonest <= anchor {
+            return anchor;
+        }
+        let refreshes = (soonest - anchor).div_ceil(self.refresh);
+        anchor.saturating_add(refreshes.saturating_mul(self.refresh))
+    }
+
+    /// When a frame the render thread draws by itself, a motion's, starts
+    /// so that it shows at the soonest refresh after `after` it can make
+    /// from `now`, and that refresh.
+    pub(crate) fn render_frame(&self, now: u64, after: u64) -> (u64, u64) {
+        self.frame(now, self.renders.most(), after)
+    }
+
+    /// When the UI thread starts building a frame so that the render
+    /// thread can draw it for the soonest refresh it can make from `now`,
+    /// and that refresh.
+    pub(crate) fn build_frame(&self, now: u64, after: u64) -> (u64, u64) {
+        self.frame(now, self.builds.most() + self.renders.most(), after)
+    }
+
+    /// Whether a frame drawn from `now` still makes the latch of the
+    /// refresh at `shows`.
+    pub(crate) fn makes(&self, now: u64, shows: u64) -> bool {
+        now + self.renders.most() + MARGIN <= shows.saturating_sub(self.lead)
+    }
+
+    /// The refresh a frame drawn from `now` shows at.
+    pub(crate) fn drawn_now(&self, now: u64) -> u64 {
+        self.shows_at(now + self.renders.most() + MARGIN)
+    }
+
+    /// Start and refresh for work that takes `work`, for a refresh after
+    /// `after`, the one a frame was last drawn for (0 for none). Until the
+    /// window server says when a frame showed, refreshes are counted from
+    /// that one.
+    fn frame(&self, now: u64, work: u64, after: u64) -> (u64, u64) {
+        let need = work + MARGIN + IDLE_WAKE;
+        let ready = (now + need).max(after.saturating_add(1).saturating_sub(self.lead));
+        let shows = if self.anchor.is_none() && after > 0 {
+            after.saturating_add(self.refresh).max(ready.saturating_add(self.lead))
+        } else {
+            self.shows_at(ready)
+        };
+        let start = shows.saturating_sub(self.lead + need).max(now);
+        (start, shows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: u64 = 1_000_000;
+
+    fn sixty() -> Pacing {
+        let mut pacing = Pacing::default();
+        pacing.timed(&FrameTiming {
+            refresh: Some(Duration::from_nanos(16_666_667)),
+            lead: Duration::from_millis(2),
+            variable: false,
+            screen: None,
+        });
+        pacing.presented(100 * MS, None);
+        pacing
+    }
+
+    #[test]
+    fn a_frame_shows_at_the_first_refresh_whose_latch_it_makes() {
+        let pacing = sixty();
+        let refresh = 16_666_667;
+        assert_eq!(pacing.shows_at(100 * MS + 10 * MS), 100 * MS + refresh);
+        assert_eq!(
+            pacing.shows_at(100 * MS + refresh - 2 * MS),
+            100 * MS + refresh,
+            "at the latch"
+        );
+        assert_eq!(pacing.shows_at(100 * MS + refresh - 2 * MS + 1), 100 * MS + 2 * refresh);
+    }
+
+    #[test]
+    fn a_motion_frame_starts_its_work_and_margins_before_the_latch() {
+        let mut pacing = sixty();
+        pacing.rendered(3 * MS);
+        pacing.rendered(MS);
+        let now = 100 * MS + MS;
+        let (start, shows) = pacing.render_frame(now, 0);
+        assert_eq!(shows, 100 * MS + 16_666_667);
+        assert_eq!(
+            start,
+            shows - 2 * MS - 3 * MS - MARGIN - IDLE_WAKE,
+            "the longest recent render"
+        );
+        let late = 100 * MS + 12 * MS;
+        let (start, shows) = pacing.render_frame(late, 0);
+        assert_eq!(
+            (start, shows),
+            (late.max(start), 100 * MS + 2 * 16_666_667),
+            "too late for the first"
+        );
+    }
+
+    #[test]
+    fn a_ui_frame_starts_earlier_by_its_build() {
+        let mut pacing = sixty();
+        pacing.rendered(2 * MS);
+        pacing.built(4 * MS);
+        let (start, shows) = pacing.build_frame(100 * MS, 0);
+        assert_eq!(start, shows - 2 * MS - 6 * MS - MARGIN - IDLE_WAKE);
+    }
+
+    #[test]
+    fn a_screen_that_refreshes_when_ready_shows_a_lead_later_but_no_sooner_than_a_refresh() {
+        let mut pacing = sixty();
+        pacing.timed(&FrameTiming {
+            refresh: Some(Duration::from_nanos(6_944_444)),
+            lead: Duration::from_millis(1),
+            variable: true,
+            screen: None,
+        });
+        assert_eq!(pacing.shows_at(100 * MS + 20 * MS), 121 * MS);
+        assert_eq!(pacing.shows_at(100 * MS + MS), 100 * MS + 6_944_444);
+    }
+
+    #[test]
+    fn a_frame_is_drawn_once_for_each_refresh() {
+        let pacing = sixty();
+        let (_, first) = pacing.render_frame(101 * MS, 0);
+        let (start, second) = pacing.render_frame(101 * MS, first);
+        assert_eq!(second, first + 16_666_667);
+        assert!(start > 101 * MS);
+        let unknown = Pacing::default();
+        let (_, first) = unknown.render_frame(MS, 0);
+        assert_eq!(unknown.render_frame(MS, first).1, first + 16_666_667);
+    }
+
+    #[test]
+    fn with_no_refresh_seen_yet_a_frame_shows_a_lead_after_it_is_ready() {
+        let pacing = Pacing::default();
+        assert_eq!(pacing.shows_at(5 * MS), 5 * MS);
+        assert_eq!(pacing.render_frame(5 * MS, 0).0, 5 * MS);
+    }
+}

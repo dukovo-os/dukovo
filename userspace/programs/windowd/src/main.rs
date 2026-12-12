@@ -45,6 +45,7 @@ mod desktop;
 mod devices;
 mod frame_clock;
 mod handoff;
+mod hints;
 mod keeper;
 mod key_aids;
 mod keys;

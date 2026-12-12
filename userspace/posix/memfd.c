@@ -5,7 +5,8 @@
 // reads and writes, its flags and name, a shared mapping of it that every
 // process that has it sees, and its seals: each one's refusal, EBUSY for a
 // write seal while a writable shared mapping exists (in this process or
-// another), and the seal that seals the seals.
+// another), and the seal that seals the seals. A file with no name from
+// /devices/memory/new takes the same seals (ADR 1079).
 
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -428,6 +429,38 @@ static void seal_arguments(void) {
 	CHECK_ERROR(fcntl(-1, F_GET_SEALS), EBADF);
 }
 
+// A file with no name from /devices/memory/new is sealed as a window's
+// buffer is (ADR 1079): its maker's mapping made before the seals still
+// writes, and no other writable mapping or write is made after them.
+static void nameless_seals(void) {
+	int fd = open("/devices/memory/new", O_RDWR | O_CLOEXEC);
+	CHECK(fd >= 0);
+	if(fd < 0)
+		return;
+	CHECK(ftruncate(fd, PAGE) == 0);
+	char *map = map_shared(fd, 1, PROT_READ | PROT_WRITE);
+	CHECK(map != MAP_FAILED);
+	if(map == MAP_FAILED)
+		return;
+	int all = F_SEAL_FUTURE_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
+	CHECK(fcntl(fd, F_ADD_SEALS, all) == 0);
+	CHECK(seals_of(fd) == all);
+	memcpy(map, "drawn", 6);
+	char buffer[6];
+	CHECK(pread(fd, buffer, 6, 0) == 6 && !memcmp(buffer, "drawn", 6));
+	CHECK_ERROR(mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0), EPERM);
+	CHECK_ERROR(write(fd, "x", 1), EPERM);
+	CHECK_ERROR(ftruncate(fd, 2 * PAGE), EPERM);
+	char *reading = map_shared(fd, 1, PROT_READ);
+	CHECK(reading != MAP_FAILED);
+	CHECK(!memcmp(reading, "drawn", 6));
+	CHECK_ERROR(mprotect(reading, PAGE, PROT_READ | PROT_WRITE), EACCES);
+	CHECK(munmap(reading, PAGE) == 0);
+	CHECK(munmap(map, PAGE) == 0);
+	CHECK_ERROR(fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE), EPERM);
+	close(fd);
+}
+
 int main(void) {
 	check_start("memfd");
 	RUN(reads_and_writes);
@@ -443,5 +476,6 @@ int main(void) {
 	RUN(exec_seal);
 	RUN(seal_seal);
 	RUN(seal_arguments);
+	RUN(nameless_seals);
 	return check_end();
 }

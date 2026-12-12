@@ -1,0 +1,537 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A window on the render thread: its composer, its pacing, and its
+//! buffers while it is hidden, foretold to show, or resized (sections
+//! 35.4, 35.5 and 39.4).
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use dukui_platform::{
+    Canvas, Commit, FrameTiming, PlatformError, Presenter, Rect, WindowId, WindowState,
+};
+use dukui_render::compose::{Composer, Mode};
+use dukui_render::damage::Damage;
+use dukui_render::scene::Scene;
+use dukui_render::tiles::{CallingThread, Order, PixelRect, Pixels, Renderer, TileWorkers};
+use sysapi::memory::rows::RowWriter;
+
+use super::handover::Frame;
+use super::pacing::Pacing;
+use super::thread::Timelines;
+use super::timeline::{Record, Timeline};
+use super::{FrameWorkers, Report};
+
+/// How long a hidden window keeps its layers, picture and spare buffer.
+const KEPT_HIDDEN: u64 = 30_000_000_000;
+
+/// How long a spare buffer made at a hint waits for its show.
+const SPARE_WAITS: u64 = 2_000_000_000;
+
+/// The rows of one piece of a copy fanned out over the CPU pool.
+const COPY_ROWS: usize = 64;
+
+/// A window on the render thread.
+#[derive(Debug)]
+pub(crate) struct Window {
+    id: WindowId,
+    composer: Option<Composer>,
+    pacing: Pacing,
+    timing: FrameTiming,
+    state: WindowState,
+    /// A frame from the UI thread not drawn yet.
+    pending: Option<Frame>,
+    /// Whether a motion still moves, so the render thread draws by itself.
+    moving: bool,
+    /// Whether the window server holds every buffer, so drawing waits for
+    /// one to be free.
+    starved: bool,
+    /// Frames committed.
+    number: u64,
+    /// The refresh the last frame was drawn for.
+    drawn_for: u64,
+    /// While a motion moves, when its next frame starts and the refresh
+    /// it is drawn for.
+    planned: Option<(u64, u64)>,
+    /// Since when it is hidden.
+    hidden_since: Option<u64>,
+    /// Whether its memory was given back while hidden.
+    trimmed: bool,
+    /// When the last hint that it will show came, while a spare waits.
+    hint: Option<u64>,
+    /// Whether it draws straight into its buffer, during a resize and for
+    /// the configure that ends it.
+    flat: bool,
+    /// Whether layers or bands wait to be made between frames.
+    layers_due: bool,
+    /// Whether its pool holds a layer's memory, made at its first idle
+    /// moment.
+    pool_filled: bool,
+    /// The scale of the UI thread's last frame, which the frames the render
+    /// thread draws by itself keep.
+    scale: f64,
+    /// Every window's timeline, this one's among them.
+    timelines: Timelines,
+    /// The clock its work is timed by: the monotonic clock, but in tests
+    /// that step time themselves.
+    clock: fn() -> u64,
+}
+
+impl Window {
+    /// A window the UI thread opened.
+    pub(crate) fn new(id: WindowId, timelines: Timelines) -> Self {
+        lock(&timelines).insert(id, Timeline::default());
+        Self {
+            id,
+            composer: None,
+            pacing: Pacing::default(),
+            timing: FrameTiming::default(),
+            state: WindowState::default(),
+            pending: None,
+            moving: false,
+            starved: false,
+            number: 0,
+            drawn_for: 0,
+            planned: None,
+            hidden_since: None,
+            trimmed: false,
+            hint: None,
+            flat: false,
+            layers_due: false,
+            pool_filled: false,
+            scale: 1.0,
+            timelines,
+            clock: sysapi::time::monotonic_ns,
+        }
+    }
+
+    /// It, its work timed by `clock`.
+    #[cfg(test)]
+    pub(crate) fn with_clock(self, clock: fn() -> u64) -> Self {
+        Self { clock, ..self }
+    }
+
+    /// Whether it has the focus.
+    pub(crate) fn active(&self) -> bool {
+        self.state.active
+    }
+
+    /// Does `change` to its timeline.
+    fn timeline(&self, change: impl FnOnce(&mut Timeline)) {
+        if let Some(timeline) = lock(&self.timelines).get_mut(&self.id) {
+            change(timeline);
+        }
+    }
+
+    /// The UI thread's frame, joined to one that waits.
+    pub(crate) fn frame(&mut self, frame: Frame) {
+        self.pacing.built(frame.built.1.saturating_sub(frame.built.0));
+        match &mut self.pending {
+            Some(older) => older.join(frame),
+            None => self.pending = Some(frame),
+        }
+    }
+
+    /// How its frames are timed.
+    pub(crate) fn timed(&mut self, timing: FrameTiming) {
+        self.pacing.timed(&timing);
+        if let (Some(composer), Some((_, height))) = (&mut self.composer, timing.screen) {
+            composer.set_reach(height);
+        }
+        self.timing = timing;
+    }
+
+    /// Its state became `state` at `now`, as the configure `serial` said
+    /// if one did: a hidden window answers it at once, as nothing is
+    /// drawn for it.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open.
+    pub(crate) fn state(
+        &mut self,
+        state: WindowState,
+        serial: Option<u32>,
+        now: u64,
+        presenter: &mut dyn Presenter,
+    ) -> Result<(), PlatformError> {
+        if let Some(serial) = serial.filter(|_| state.suspended) {
+            presenter.configured(self.id, serial)?;
+        }
+        let was = std::mem::replace(&mut self.state, state);
+        if state.resizing && !was.resizing {
+            presenter.reserve(self.id, self.timing.screen);
+            if let Some(composer) = &mut self.composer {
+                composer.flatten();
+            }
+            self.flat = true;
+            self.layers_due = false;
+        } else if !state.resizing && was.resizing {
+            presenter.reserve(self.id, None);
+        }
+        if state.suspended && !was.suspended {
+            self.hidden_since = Some(now);
+        } else if !state.suspended && was.suspended {
+            self.hidden_since = None;
+            self.hint = None;
+            if std::mem::take(&mut self.trimmed) {
+                // Its layers were given back: the show draws flat, and they
+                // come again between frames.
+                self.flat = true;
+                self.pool_filled = false;
+            }
+        }
+        Ok(())
+    }
+
+    /// The window server foretold its show: the spare buffer is made now
+    /// and filled with the shown frame, so the show draws only what
+    /// changed.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone, or memory cannot be had.
+    pub(crate) fn about_to_show(
+        &mut self,
+        now: u64,
+        presenter: &mut dyn Presenter,
+        renderer: &Renderer,
+        tell: &dyn Fn(Report),
+    ) -> Result<(), PlatformError> {
+        if !self.state.suspended {
+            return Ok(());
+        }
+        if self.hint.is_some() {
+            // The spare is made: the hint only waits longer.
+            self.hint = Some(now);
+            return Ok(());
+        }
+        // None when a free buffer of the frame's size is kept already, which
+        // the show then draws into.
+        let Some(mut canvas) = presenter.spare(self.id)? else { return Ok(()) };
+        if canvas.last.is_some() {
+            copy_shown(&mut canvas, &FrameWorkers);
+        } else if let Some(composer) = &mut self.composer {
+            // No shown frame kept to copy: the frame is drawn whole, without layers.
+            let (width, height) = composer.size();
+            let pixels = Pixels::new(canvas.pixels, width, height, canvas.stride)
+                .ok_or_else(|| unfit(width, height))?;
+            let all = Damage::all(width, height);
+            composer.draw(
+                renderer,
+                &mut pixels.with_order(Order::Bgra),
+                &all,
+                Mode::Flat,
+                &FrameWorkers,
+            );
+        }
+        presenter.caught_up(self.id)?;
+        self.hint = Some(now);
+        tell(Report::Spare(self.id, true));
+        Ok(())
+    }
+
+    /// The show foretold will not come: the spare goes.
+    pub(crate) fn show_canceled(&mut self, presenter: &mut dyn Presenter, tell: &dyn Fn(Report)) {
+        if self.hint.take().is_some() {
+            presenter.free_spare(self.id);
+            tell(Report::Spare(self.id, false));
+        }
+    }
+
+    /// The window server let a buffer go.
+    pub(crate) fn free(&mut self) {
+        self.starved = false;
+    }
+
+    /// The frame `number` showed at `time`.
+    pub(crate) fn presented(
+        &mut self,
+        number: u64,
+        time: u64,
+        refresh: Option<std::time::Duration>,
+    ) {
+        self.pacing.presented(time, refresh);
+        self.timeline(|timeline| timeline.presented(number, time));
+    }
+
+    /// The frame `number` never showed.
+    pub(crate) fn discarded(&mut self, number: u64) {
+        self.timeline(|timeline| timeline.discarded(number));
+    }
+
+    /// When it next needs the render thread after `now`: at once to draw
+    /// a frame or make layers, at a motion frame's start, or at a hidden
+    /// window's next step; none while it waits for the UI thread or a
+    /// free buffer.
+    pub(crate) fn due(&self, now: u64) -> Option<u64> {
+        if self.state.suspended {
+            let trim = (!self.trimmed).then(|| self.hidden_since.map(|since| since + KEPT_HIDDEN));
+            let spare = self.hint.map(|hint| hint + SPARE_WAITS);
+            return trim.flatten().into_iter().chain(spare).min();
+        }
+        if self.starved {
+            return None;
+        }
+        if self.pending.is_some() {
+            return Some(now);
+        }
+        let between = self.layers_due || (!self.pool_filled && self.composer.is_some());
+        if self.moving {
+            let start = self.planned.map_or(now, |(start, _)| start);
+            // Work between frames goes in the gap when it fits there.
+            return Some(if between && self.pacing.room(now, start) { now } else { start });
+        }
+        between.then_some(now)
+    }
+
+    /// Does what is due at `now`: the hidden window's steps, a frame, or
+    /// else one layer's pixels.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone, or memory cannot be had.
+    pub(crate) fn work(
+        &mut self,
+        now: u64,
+        presenter: &mut dyn Presenter,
+        renderer: &Renderer,
+        tell: &dyn Fn(Report),
+    ) -> Result<(), PlatformError> {
+        if self.state.suspended {
+            self.hidden(now, presenter, tell);
+            return Ok(());
+        }
+        if self.starved {
+            return Ok(());
+        }
+        let motion_due = self.moving && self.planned.is_none_or(|(start, _)| start <= now);
+        if self.pending.is_some() || motion_due {
+            let drawn = self.draw(now, presenter, renderer, tell);
+            if drawn.is_err() {
+                // Nothing is due again until the UI thread hands over a
+                // frame, so a failure that lasts does not spin.
+                self.pending = None;
+                (self.moving, self.planned, self.layers_due) = (false, None, false);
+            }
+            return drawn;
+        }
+        let workers: &dyn TileWorkers =
+            if self.state.active { &FrameWorkers } else { &CallingThread };
+        let Some(composer) = &mut self.composer else { return Ok(()) };
+        let began = (self.clock)();
+        if self.layers_due {
+            self.layers_due = composer.make_next(renderer, workers);
+        } else if !self.pool_filled {
+            composer.fill_pool();
+            self.pool_filled = true;
+        }
+        self.pacing.pieced((self.clock)().saturating_sub(began));
+        Ok(())
+    }
+
+    /// The hidden window's steps due at `now`: the spare goes 2 seconds
+    /// after the last hint, and all but the shown buffer 30 seconds after
+    /// it hid.
+    fn hidden(&mut self, now: u64, presenter: &mut dyn Presenter, tell: &dyn Fn(Report)) {
+        if self.hint.is_some_and(|hint| now >= hint + SPARE_WAITS) {
+            self.hint = None;
+            presenter.free_spare(self.id);
+            tell(Report::Spare(self.id, false));
+        }
+        if !self.trimmed && self.hidden_since.is_some_and(|since| now >= since + KEPT_HIDDEN) {
+            self.trimmed = true;
+            self.layers_due = false;
+            presenter.trim(self.id);
+            if let Some(composer) = &mut self.composer {
+                composer.trim();
+            }
+        }
+    }
+
+    /// Draws a frame at `now`: the UI thread's that waits, with every
+    /// motion sampled at the refresh it will show at, and commits it.
+    fn draw(
+        &mut self,
+        now: u64,
+        presenter: &mut dyn Presenter,
+        renderer: &Renderer,
+        tell: &dyn Fn(Report),
+    ) -> Result<(), PlatformError> {
+        let size = match (&self.pending, &self.composer) {
+            (Some(frame), _) => frame.size,
+            (None, Some(composer)) => composer.size(),
+            (None, None) => return Ok(()),
+        };
+        let began = (self.clock)();
+        let held = presenter.held(self.id).buffers;
+        let Some(mut canvas) = presenter.canvas(self.id, u32::from(size.0), u32::from(size.1))?
+        else {
+            self.starved = true;
+            return Ok(());
+        };
+        let frame = self.pending.take();
+        let shows = match (&frame, self.planned) {
+            (Some(_), _) => self.pacing.drawn_now(now),
+            // A motion frame woken a little late is still drawn for its refresh while it can make it.
+            (None, Some((_, shows))) if self.pacing.makes(now, shows) => shows,
+            (None, _) => self.pacing.render_frame(now, self.drawn_for).1,
+        };
+        self.drawn_for = shows;
+        if let Some(frame) = &frame {
+            self.scale = frame.scale;
+        }
+        let scale = self.scale;
+        let composer = self.composer.get_or_insert_with(|| {
+            let empty = Arc::new(Scene::new(scale));
+            let reach = self.timing.screen.map_or(u32::from(size.1), |(_, height)| height);
+            Composer::new(size.0, size.1, empty, reach)
+        });
+        if composer.size() != size {
+            composer.resize(size.0, size.1);
+        }
+        if let Some(frame) = &frame {
+            if let Some((scene, damage)) = &frame.base {
+                composer.set_base(Arc::clone(scene), damage.as_ref());
+            }
+            for change in frame.changes.iter().cloned() {
+                composer.apply(change, shows);
+            }
+        }
+        let sampled = composer.sample(shows);
+        let mut damage = sampled.damage;
+        let configure = frame.as_ref().and_then(|frame| frame.configure);
+        let committed = !damage.is_empty() || configure.is_some();
+        if committed {
+            // Rows the frame draws across the whole width need no copy; other
+            // rows it touches are drawn only in the tiles it damages.
+            if !canvas.catch_up(whole_rows(&damage, size.0)) {
+                // Nothing kept to copy the rows behind from: they are drawn.
+                let behind = canvas.behind.clone();
+                damage.add(PixelRect::spanning(
+                    0,
+                    i64::from(behind.start),
+                    i64::from(size.0),
+                    i64::from(behind.end),
+                ));
+            }
+            let mode = if self.flat { Mode::Flat } else { Mode::Layers };
+            let workers: &dyn TileWorkers =
+                if self.state.active { &FrameWorkers } else { &CallingThread };
+            let pixels = Pixels::new(canvas.pixels, size.0, size.1, canvas.stride)
+                .ok_or_else(|| unfit(size.0, size.1))?;
+            composer.draw(renderer, &mut pixels.with_order(Order::Bgra), &damage, mode, workers);
+            let whole = damage.rects() == [PixelRect::sized(size.0, size.1)];
+            let rects: Vec<Rect> = if whole {
+                Vec::new()
+            } else {
+                damage.rects().iter().copied().map(platform_rect).collect()
+            };
+            self.number += 1;
+            let commit = Commit { number: self.number, damage: &rects, configure, scale };
+            presenter.commit(self.id, &commit)?;
+        }
+        let took = (self.clock)().saturating_sub(began);
+        self.pacing.rendered(took);
+        let made = presenter.held(self.id).buffers.saturating_sub(held);
+        let pixels: u64 = damage.rects().iter().map(PixelRect::area).sum();
+        let record = committed.then(|| Record {
+            number: self.number,
+            input: frame.as_ref().and_then(|frame| frame.input),
+            build: frame.as_ref().map(|frame| frame.built),
+            render: now,
+            commit: now + took,
+            predicted: shows,
+            presented: None,
+            discarded: false,
+            damage: pixels,
+            made: u32::try_from(made).unwrap_or(u32::MAX),
+            layers: u32::try_from(composer.made()).unwrap_or(u32::MAX),
+        });
+        if self.flat && !self.state.resizing {
+            // The configure that ends the resize, or the show after a trim,
+            // is drawn: layers are made now, between frames.
+            self.flat = false;
+        }
+        self.layers_due = !self.flat && composer.lacking();
+        if let Some(record) = record {
+            self.timeline(|timeline| timeline.push(record));
+        }
+        self.moving = !sampled.settled;
+        self.planned = self.moving.then(|| self.pacing.render_frame(now + took, self.drawn_for));
+        if !sampled.arrived.is_empty() {
+            tell(Report::Settled(self.id, sampled.arrived));
+        }
+        if !sampled.wants.is_empty() {
+            tell(Report::Wants(self.id, sampled.wants));
+        }
+        Ok(())
+    }
+
+    /// Forgets it: the UI thread closed it.
+    pub(crate) fn close(&mut self, presenter: &mut dyn Presenter) {
+        presenter.forget(self.id);
+        lock(&self.timelines).remove(&self.id);
+    }
+}
+
+/// The timelines, whole after any panic: each change to one cannot unwind
+/// part way.
+fn lock(
+    timelines: &Timelines,
+) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<WindowId, Timeline>> {
+    timelines.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The rows that `damage` covers across the whole of a frame `width`
+/// pixels wide, the most of them together: rows a frame draws whole.
+fn whole_rows(damage: &Damage, width: u16) -> std::ops::Range<u32> {
+    damage
+        .rects()
+        .iter()
+        .filter(|rect| rect.x == 0 && rect.width == width)
+        .max_by_key(|rect| rect.height)
+        .map_or(0..0, |rect| u32::from(rect.y)..rect.bottom())
+}
+
+/// The error of a canvas that cannot hold a frame of `width` by `height`.
+fn unfit(width: u16, height: u16) -> PlatformError {
+    PlatformError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("the canvas does not hold a frame of {width} by {height}"),
+    ))
+}
+
+/// A rectangle of pixels as the platform's.
+fn platform_rect(rect: PixelRect) -> Rect {
+    Rect {
+        x: u32::from(rect.x),
+        y: u32::from(rect.y),
+        width: u32::from(rect.width),
+        height: u32::from(rect.height),
+    }
+}
+
+/// Copies every row of the shown frame into `canvas` with the row write,
+/// in pieces over `workers`.
+fn copy_shown(canvas: &mut Canvas<'_>, workers: &dyn TileWorkers) {
+    let Some(last) = canvas.last else { return };
+    let piece = canvas.stride * COPY_ROWS;
+    if piece == 0 {
+        return;
+    }
+    let bytes = canvas.pixels.len().min(last.len());
+    let pieces: Vec<Mutex<(&mut [u8], &[u8])>> = canvas.pixels[..bytes]
+        .chunks_mut(piece)
+        .zip(last[..bytes].chunks(piece))
+        .map(Mutex::new)
+        .collect();
+    workers.run(pieces.len(), &|at| {
+        let mut piece = pieces[at].lock().unwrap_or_else(PoisonError::into_inner);
+        let (to, from) = &mut *piece;
+        // One writer for each piece's thread, sized by the whole copy, so a
+        // copy past the cache streams on every thread alike.
+        RowWriter::for_pass(bytes).write(to, from);
+    });
+    canvas.behind = 0..0;
+}

@@ -16,8 +16,14 @@
 //! last told.
 //!
 //! Each clock is settled after the windows are ([`settle`]): a window
-//! that moved to another screen is told that screen, and its timing if
-//! it differs, in one batch that `done` ends.
+//! that moved to another screen is told that screen, and its timing and
+//! the screen's size in pixels if they differ, in one batch that `done`
+//! ends.
+//!
+//! A program that bound version 2 is also told that its window will
+//! likely be shown ([`about_to_show`]) and that the show will not come
+//! ([`show_canceled`]), which the window manager sends from its own
+//! timers ([`crate::hints`]).
 //!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
@@ -30,6 +36,7 @@ use std::sync::Arc;
 
 use smithay::desktop::Window;
 use smithay::output::Output;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
     ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
@@ -52,6 +59,11 @@ struct Clock {
     screen: Option<Output>,
     /// The timing it was last told.
     told: Option<Timing>,
+    /// The size in pixels of the screen it was last told, which only a
+    /// program of version 2 is.
+    sized: Option<(u32, u32)>,
+    /// The version of the manager the program bound.
+    version: u32,
 }
 
 impl Clock {
@@ -60,27 +72,44 @@ impl Clock {
         window.user_data().get::<RefCell<Clock>>()
     }
 
+    /// Sends the event `opcode` with `args` to the program, which, if
+    /// it is gone, hears nothing and is let go of when the desktop
+    /// finds it gone.
+    fn send(&self, display: &DisplayHandle, opcode: u16, args: Vec<Argument<ObjectId, RawFd>>) {
+        let Some(object) = self.object.clone() else { return };
+        let event = Message { sender_id: object, opcode, args: args.into() };
+        let _ = display.backend_handle().send_event(event);
+    }
+
+    /// Whether the program bound a version of the manager that has the
+    /// events of version 2.
+    fn has_hints(&self) -> bool {
+        self.version >= clock::SINCE_HINTS
+    }
+
     /// Tells the program what changed of the window's clock, now that
-    /// the window follows `screen`, whose timing is `timing`.
-    fn settle(&mut self, display: &DisplayHandle, screen: &Output, timing: Timing) {
+    /// the window follows `screen`, whose timing is `timing` and whose
+    /// size in pixels is `size`.
+    fn settle(
+        &mut self,
+        display: &DisplayHandle,
+        screen: &Output,
+        timing: Timing,
+        size: (u32, u32),
+    ) {
         let Some(object) = self.object.clone() else { return };
         let moved = self.screen.as_ref() != Some(screen);
         let timed = self.told.is_none_or(|told| told.differs(timing));
-        if !moved && !timed {
+        let sized = self.has_hints() && self.sized != Some(size);
+        if !moved && !timed && !sized {
             return;
         }
-        let send = |opcode: u16, args: Vec<Argument<ObjectId, RawFd>>| {
-            let event = Message { sender_id: object.clone(), opcode, args: args.into() };
-            // A program that is gone hears nothing, and is let go of
-            // when the desktop finds it gone.
-            let _ = display.backend_handle().send_event(event);
-        };
         if moved {
             // As each wl_output the program bound for the screen names
             // it; a program that bound none is told the timing alone.
             if let Ok(client) = display.get_client(object.clone()) {
                 for output in screen.client_outputs(&client) {
-                    send(clock::OUTPUT, vec![Argument::Object(output.id())]);
+                    self.send(display, clock::OUTPUT, vec![Argument::Object(output.id())]);
                 }
             }
             self.screen = Some(screen.clone());
@@ -88,24 +117,59 @@ impl Clock {
         if timed {
             let Timing { refresh_ns, lead_ns, flags } = timing;
             let args = [refresh_ns, lead_ns, flags].map(Argument::Uint);
-            send(clock::TIMING, args.into());
+            self.send(display, clock::TIMING, args.into());
             self.told = Some(timing);
         }
-        send(clock::DONE, Vec::new());
+        if sized {
+            self.send(display, clock::SCREEN_SIZE, [size.0, size.1].map(Argument::Uint).into());
+            self.sized = Some(size);
+        }
+        self.send(display, clock::DONE, Vec::new());
     }
 }
 
+/// What the frame clock says of one screen: its timing, and its size in
+/// pixels.
+pub type Beat = (Output, Timing, (u32, u32));
+
 /// Tells each window's program what changed of its frame clock: the
-/// screen most of the window is on, and that screen's timing from
-/// `timings`. A window on no screen is told nothing until it is on one.
-pub fn settle(windows: &Windows, display: &DisplayHandle, timings: &[(Output, Timing)]) {
+/// screen most of the window is on, and that screen's timing and size
+/// from `beats`. A window on no screen is told nothing until it is on
+/// one.
+pub fn settle(windows: &Windows, display: &DisplayHandle, beats: &[Beat]) {
     for framed in windows.stacked() {
         let Some(clock) = Clock::of(&framed.window) else { continue };
         let Some(screen) = windows.main_screen(&framed.window) else { continue };
-        let Some((_, timing)) = timings.iter().find(|(output, _)| output == screen) else {
+        let Some((_, timing, size)) = beats.iter().find(|(output, ..)| output == screen) else {
             continue;
         };
-        clock.borrow_mut().settle(display, screen, *timing);
+        clock.borrow_mut().settle(display, screen, *timing, *size);
+    }
+}
+
+/// Tells the program of `window` that the window will likely be shown
+/// soon, if it bound version 2 and the window is suspended. Returns
+/// whether it was told.
+pub fn about_to_show(display: &DisplayHandle, window: &Window) -> bool {
+    let Some(clock) = Clock::of(window) else { return false };
+    let clock = clock.borrow();
+    let suspended = window.toplevel().is_some_and(|toplevel| {
+        toplevel.with_pending_state(|state| state.states.contains(State::Suspended))
+    });
+    if !clock.has_hints() || !suspended {
+        return false;
+    }
+    clock.send(display, clock::ABOUT_TO_SHOW, Vec::new());
+    true
+}
+
+/// Tells the program of `window`, if it bound version 2, that the show
+/// the last [`about_to_show`] foretold will not come.
+pub fn show_canceled(display: &DisplayHandle, window: &Window) {
+    let Some(clock) = Clock::of(window) else { return };
+    let clock = clock.borrow();
+    if clock.has_hints() {
+        clock.send(display, clock::SHOW_CANCELED, Vec::new());
     }
 }
 
@@ -174,7 +238,8 @@ impl ObjectData<Shell> for Manager {
             return None;
         }
         // Told at the next settle, once the window is on a screen.
-        *clock = Clock { object: Some(object.clone()), ..Clock::default() };
+        let version = handle.object_info(request.sender_id).map_or(1, |info| info.version);
+        *clock = Clock { object: Some(object.clone()), version, ..Clock::default() };
         Some(Arc::new(Object { surface: Some(surface) }))
     }
 

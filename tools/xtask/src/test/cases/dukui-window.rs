@@ -24,8 +24,8 @@ use super::super::*;
 use super::desktop_windows::CARD_AND_TABLET;
 
 /// The disk's label, and where Spark mounts it: the second virtio disk.
-const LABEL: &str = "DUKUITEST";
-const VOLUME: &str = "/volumes/vdb";
+pub(super) const LABEL: &str = "DUKUITEST";
+pub(super) const VOLUME: &str = "/volumes/vdb";
 
 /// Where the disk's programs are built: not where the image's are, as the
 /// window server there has no test input.
@@ -96,6 +96,18 @@ pub const CASE: Case = Case {
 /// Makes the disk of test programs: FAT32 holding the window server with
 /// test input, the driver, the test window and the script.
 pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
+    make_disk_with(ctx, disk, path, SCRIPT)
+}
+
+/// Makes the disk as [`make_disk`] does, with `script` as the script the
+/// desktop runs: the other tests of DukUI's windows carry the same
+/// programs.
+pub(super) fn make_disk_with(
+    ctx: &Ctx,
+    disk: &Disk,
+    path: &Path,
+    script: &str,
+) -> Result<(), String> {
     let toolchain = crate::ports::find_toolchain(ctx).map_err(|err| err.to_string())?;
     let target = ctx.target.join(TARGET);
     userspace::forget_stale_std_in(ctx, &toolchain, &target).map_err(|err| err.to_string())?;
@@ -106,9 +118,8 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     }
     process::run(ctx, &mut cmd).map_err(|err| err.to_string())?;
     let built = target.join(userspace::STD_TARGET_NAME).join("release");
-    let script = target.join("run.sh");
-    std::fs::write(&script, SCRIPT)
-        .map_err(|err| format!("writing {}: {err}", script.display()))?;
+    let run = target.join("run.sh");
+    std::fs::write(&run, script).map_err(|err| format!("writing {}: {err}", run.display()))?;
 
     let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));
     mkfs.args(["-F", "32", "-n", disk.label, "-i", "4f525448", "-C"])
@@ -120,7 +131,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     for package in PACKAGES {
         copy.arg(built.join(package));
     }
-    copy.arg(&script).arg("::/");
+    copy.arg(&run).arg("::/");
     host_tool(&mut copy).map(drop)
 }
 

@@ -191,6 +191,8 @@ impl TestWindow {
                 self.draw(platform)?;
                 Ok(Vec::new())
             }
+            // The window of this mode draws no timeline.
+            Told::Timeline => Ok(Vec::new()),
             Told::Quit => Ok(self.close(platform)),
         }
     }
@@ -287,6 +289,7 @@ mod tests {
             size: Some(Size { width: 400, height: 300 }),
             state: WindowState { active: true, ..WindowState::default() },
             scale: 1.0,
+            serial: None,
         };
         said.extend(window.heard(&mut platform, configure).unwrap());
         said.extend(pump(&mut platform, &mut window));
@@ -302,6 +305,7 @@ mod tests {
             size: None,
             state: WindowState { active: true, ..WindowState::default() },
             scale: 1.0,
+            serial: None,
         };
         window.heard(&mut platform, configure).unwrap();
         assert_eq!(window.frame, frame);
@@ -334,6 +338,7 @@ mod tests {
             size: Some(Size { width: 400, height: 300 }),
             state: WindowState::default(),
             scale: 2.0,
+            serial: None,
         };
         window.heard(&mut platform, configure).unwrap();
         pump(&mut platform, &mut window);

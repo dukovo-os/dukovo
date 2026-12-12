@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1078. windowd tells each window when its frames must arrive
 
-- Status: Accepted
+- Status: Accepted; version 2 of the clock adds the hint that a hidden window will likely show soon, and its cancel, tells the screen's size, and promises that windowd maps shared memory read-only ([1079](1079-dukui-draws-into-the-buffer-it-maps-and-seals-against-other-writers.md))
 - Date: 2026-12-12
 
 ## Context

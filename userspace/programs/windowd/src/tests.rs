@@ -16,6 +16,7 @@ mod feedback;
 mod full;
 mod glass;
 mod held;
+mod hinted;
 mod inputd;
 mod kept;
 mod laid;

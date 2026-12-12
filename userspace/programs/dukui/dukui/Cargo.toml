@@ -26,6 +26,8 @@ futures-core = "0.3.34"
 http = "1.4.0"
 # The pixels: the scene, the painter and the tile renderer (PR 2b).
 dukui-render = { path = "../dukui-render" }
+# The window server: the render thread's presenter, its buffers and frame timing (PR 2f).
+dukui-platform = { path = "../dukui-platform" }
 # The instant a command runs at, read and printed as RFC 3339.
 jiff = { version = "0.2.43", default-features = false, features = ["std"] }
 sysapi = { path = "../../sysapi" }

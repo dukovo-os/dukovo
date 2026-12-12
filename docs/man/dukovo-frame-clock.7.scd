@@ -30,11 +30,17 @@ itself.
 
 The protocol's file is _dukovo-frame-clock-v1.xml_ of the window
 protocols. The program binds *dukovo_frame_clock_manager_v1*, version
-1, and asks with *get_frame_clock*(new_id, wl_surface) for the clock of
-a window whose surface has its *xdg_toplevel*. A surface of another
+2 where the window server offers it, and asks with
+*get_frame_clock*(new_id, wl_surface) for the clock of a window whose
+surface has its *xdg_toplevel*. A surface of another
 role is the error *role*; a second clock of the same surface while the
 first is alive is the error *already*. The manager's *destroy* leaves
 the clocks made with it as they are.
+
+From version 2 the window server maps every *wl_shm* pool read-only, so
+a program may seal a pool's memory file against writes
+(*F_SEAL_FUTURE_WRITE*) before it gives the descriptor. A program that
+bound version 1 leaves its pools unsealed.
 
 The window server sends each event of the clock when the window first
 shows on a screen, and again whenever its value changes, each batch
@@ -62,8 +68,32 @@ nothing more.
 	the refresh is then the shortest it refreshes in. A flag the
 	program does not know is of a later version, and is left alone.
 
+*screen_size*(width, height)
+	Since version 2. The size in pixels of the screen the window
+	follows, as the screen is turned: a window that fills it at a scale
+	of 1 is of that size. Sent in the batch that *done* ends, when it is
+	first known and when it changes. A program reserves the memory for a
+	resize by it.
+
 *done*
 	What the program heard since the last *done* is whole.
+
+*about_to_show*
+	Since version 2. The window server will likely show the window
+	soon. It is sent only while the window is suspended (the
+	*suspended* state of *xdg_toplevel*), only for a show the window
+	server will make, and never by holding a show back, and again each
+	second while the reason for it holds: while the list of windows
+	rests on the window. The program makes what its first frame after
+	the show needs, such as a buffer to draw into and its views brought
+	up to date, and draws nothing until *suspended* ends. A program
+	that hears no hint for 2 seconds frees what it made.
+
+*show_canceled*
+	Since version 2. The show the last *about_to_show* foretold will
+	not come. The program frees what it made for it.
+
+These two events are sent when they happen, not in a batch.
 
 # PLANNING A FRAME
 
