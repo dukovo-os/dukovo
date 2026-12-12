@@ -307,3 +307,49 @@ fn lcd_text_is_gray_at_large_scales_and_inside_layers_and_blurs() {
     scene.end();
     assert_eq!(kept(&scene), Some(lcd), "a clip keeps the ground opaque");
 }
+
+/// Eight threads placing glyphs at once, in a cache small enough that it
+/// evicts all the while, each get every glyph exactly as one thread alone
+/// rasterizes it.
+#[test]
+fn the_cache_under_contention_and_eviction_gives_every_thread_the_same_glyphs() {
+    let runs: Vec<Run> = (0..24u8)
+        .map(|n| {
+            let antialias =
+                if n % 3 == 0 { Antialias::Lcd(Subpixel::HorizontalRgb) } else { Antialias::Gray };
+            let mut run = run("gRaphs", 0.25 * f32::from(n % 4), 30.0, antialias);
+            run.size = 11.0 + f32::from(n);
+            run
+        })
+        .collect();
+    let alone = cache();
+    let expected: Vec<Vec<Box<[u8]>>> = runs
+        .iter()
+        .map(|run| {
+            alone.place(run, 1.0).iter().map(|glyph| glyph.coverage.values.clone()).collect()
+        })
+        .collect();
+    let shared = GlyphCache::with_budget(Level::fallback(), 32 << 10);
+    let start = Barrier::new(8);
+    thread::scope(|scope| {
+        for thread in 0..8usize {
+            let (runs, expected, shared, start) = (&runs, &expected, &shared, &start);
+            scope.spawn(move || {
+                start.wait();
+                for round in 0..6 {
+                    for at in 0..runs.len() {
+                        let pick = (at * 7 + thread * 5 + round) % runs.len();
+                        let placed = shared.place(&runs[pick], 1.0);
+                        for (glyph, values) in placed.iter().zip(&expected[pick]) {
+                            assert_eq!(&glyph.coverage.values, values, "run {pick}");
+                        }
+                    }
+                }
+            });
+        }
+    });
+    for shard in &shared.shards {
+        let state = shard.state.lock().unwrap();
+        assert!(state.entries.values().all(|entry| matches!(entry, Entry::Ready { .. })));
+    }
+}

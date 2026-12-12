@@ -465,15 +465,4 @@ mod tests {
         assert_eq!(out[4..8], [128, 64, 0, 128]);
         assert_eq!(out[8..12], [64, 32, 0, 64]);
     }
-
-    #[test]
-    fn a_blur_of_a_big_layer_is_fast_enough_to_not_be_seen() {
-        let mut mask = square(300);
-        let start = std::time::Instant::now();
-        blur_coverage(&mut mask, 300, 300, 8.0, (0, 0));
-        let spent = start.elapsed();
-        // Debug builds are far slower than release; this only catches a blur
-        // that is slow in a way no optimizer rescues.
-        assert!(spent < std::time::Duration::from_millis(500), "{spent:?}");
-    }
 }

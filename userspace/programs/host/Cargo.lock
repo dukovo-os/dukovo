@@ -1714,6 +1714,7 @@ dependencies = [
  "libm",
  "moxcms",
  "peniko",
+ "png",
  "skrifa 0.50.0",
  "vello_common",
  "vello_cpu",

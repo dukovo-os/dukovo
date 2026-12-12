@@ -42,6 +42,7 @@ testing = ["fearless_simd/force_support_fallback"]
 
 [dev-dependencies]
 fearless_simd = { version = "1.3.0", default-features = false, features = ["std", "force_support_fallback"] }
+png = "0.18.1"
 
 [lints]
 workspace = true
