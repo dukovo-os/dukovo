@@ -1,0 +1,450 @@
+SPDX-FileCopyrightText: the Vello authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+RenderContext gains `fill_strips`, which fills coverage made beforehand,
+such as glyphs rasterized once and kept, given as strips and alpha
+values in the target's pixels, with the current paint, blend mode, mask
+and clip paths, in order with everything else drawn. Both dispatchers
+take it: the single-threaded one clips the strips at once, the
+multi-threaded one keeps them with the batch for a worker to clip.
+
+RenderContext also gains `fill_strips_with_component_coverage`, which
+draws a color with a coverage for each of a pixel's red, green and blue
+components (vello_common's `ComponentCoverage` paint) within such
+strips, for text on displays whose pixels are three colored stripes.
+The fine stage composites it source over one component at a time;
+alpha takes the largest of the three coverages.
+
+diff -ruN a/src/dispatch/mod.rs b/src/dispatch/mod.rs
+--- a/src/dispatch/mod.rs
++++ b/src/dispatch/mod.rs
+@@ -14,6 +14,7 @@
+ use vello_common::mask::Mask;
+ use vello_common::paint::{ImageResolver, Paint};
+ use vello_common::pixmap::PixmapMut;
++use vello_common::strip::Strip;
+ 
+ pub(crate) trait Dispatcher: Debug + Send {
+     fn has_layers(&self) -> bool;
+@@ -27,6 +28,14 @@
+         aliasing_threshold: Option<u8>,
+         mask: Option<Mask>,
+     );
++    fn fill_strips(
++        &mut self,
++        strips: &[Strip],
++        alphas: &[u8],
++        paint: Paint,
++        blend_mode: BlendMode,
++        mask: Option<Mask>,
++    );
+     fn stroke_path(
+         &mut self,
+         path: &BezPath,
+diff -ruN a/src/dispatch/multi_threaded/cost.rs b/src/dispatch/multi_threaded/cost.rs
+--- a/src/dispatch/multi_threaded/cost.rs
++++ b/src/dispatch/multi_threaded/cost.rs
+@@ -23,6 +23,8 @@
+             let path_length = (2.0 * (rect.width().abs() + rect.height().abs())) as f32;
+             path_length_adjusted_cost(4.0, path_length) / FAST_PATH_SPEEDUP
+         }
++        // Given strips are only copied and clipped, at a cost that grows with their number.
++        RenderTaskType::FillStrips { strips, .. } => (strips.end - strips.start) as f32,
+         RenderTaskType::FillPath {
+             path_range,
+             transform,
+diff -ruN a/src/dispatch/multi_threaded/worker.rs b/src/dispatch/multi_threaded/worker.rs
+--- a/src/dispatch/multi_threaded/worker.rs
++++ b/src/dispatch/multi_threaded/worker.rs
+@@ -128,6 +128,34 @@
+                         .recorded_commands
+                         .push(recorded_command);
+                 }
++                RenderTaskType::FillStrips {
++                    strips,
++                    alphas,
++                    paint,
++                    blend_mode,
++                    mask,
++                } => {
++                    let start = self.strip_storage.strips.len() as u32;
++                    self.strip_generator.generate_from_strips(
++                        &render_task.allocation_group.given_strips
++                            [strips.start as usize..strips.end as usize],
++                        &render_task.allocation_group.given_alphas
++                            [alphas.start as usize..alphas.end as usize],
++                        &mut self.strip_storage,
++                        path_clip.map(|clip| clip.path),
++                    );
++                    let end = self.strip_storage.strips.len() as u32;
++
++                    render_task.allocation_group.recorded_commands.push(
++                        RecordedCommand::RenderPath {
++                            thread_id: self.thread_id,
++                            strips: start..end,
++                            blend_mode,
++                            paint,
++                            mask,
++                        },
++                    );
++                }
+                 RenderTaskType::StrokePath {
+                     path_range,
+                     transform,
+diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
+--- a/src/dispatch/multi_threaded.rs
++++ b/src/dispatch/multi_threaded.rs
+@@ -487,6 +487,27 @@
+         });
+     }
+ 
++    fn fill_strips(
++        &mut self,
++        strips: &[Strip],
++        alphas: &[u8],
++        paint: Paint,
++        blend_mode: BlendMode,
++        mask: Option<Mask>,
++    ) {
++        let strip_start = self.allocation_group.given_strips.len() as u32;
++        self.allocation_group.given_strips.extend_from_slice(strips);
++        let alpha_start = self.allocation_group.given_alphas.len() as u32;
++        self.allocation_group.given_alphas.extend_from_slice(alphas);
++        self.register_task(RenderTaskType::FillStrips {
++            strips: strip_start..self.allocation_group.given_strips.len() as u32,
++            alphas: alpha_start..self.allocation_group.given_alphas.len() as u32,
++            paint,
++            blend_mode,
++            mask,
++        });
++    }
++
+     fn stroke_path(
+         &mut self,
+         path: &BezPath,
+@@ -781,6 +802,10 @@
+     strips: AllocationManager<Strip>,
+     /// The commands produced by a worker thread, which will be recorded by the main thread.
+     recorded_commands: AllocationManager<RecordedCommand>,
++    /// Strips given to `fill_strips`, kept for the worker that records them.
++    given_strips: AllocationManager<Strip>,
++    /// The alpha values of strips given to `fill_strips`.
++    given_alphas: AllocationManager<u8>,
+ }
+ 
+ impl Allocations {
+@@ -792,12 +817,16 @@
+         let path = self.paths.get();
+         let strips = self.strips.get();
+         let recorded_commands = self.recorded_commands.get();
++        let given_strips = self.given_strips.get();
++        let given_alphas = self.given_alphas.get();
+ 
+         AllocationGroup {
+             path,
+             render_tasks,
+             recorded_commands,
+             strips,
++            given_strips,
++            given_alphas,
+         }
+     }
+ 
+@@ -806,6 +835,8 @@
+         self.paths.put(allocation.path);
+         self.strips.put(allocation.strips);
+         self.recorded_commands.put(allocation.recorded_commands);
++        self.given_strips.put(allocation.given_strips);
++        self.given_alphas.put(allocation.given_alphas);
+     }
+ }
+ 
+@@ -814,6 +845,9 @@
+     pub(crate) path: Vec<PathEl>,
+     pub(crate) render_tasks: Vec<RenderTaskType>,
+     pub(crate) strips: Vec<Strip>,
++    /// Coverage given to `fill_strips`, as strips and their alpha values.
++    pub(crate) given_strips: Vec<Strip>,
++    pub(crate) given_alphas: Vec<u8>,
+     pub(crate) recorded_commands: Vec<RecordedCommand>,
+ }
+ 
+@@ -822,6 +856,8 @@
+         self.path.clear();
+         self.render_tasks.clear();
+         self.strips.clear();
++        self.given_strips.clear();
++        self.given_alphas.clear();
+         self.recorded_commands.clear();
+     }
+ }
+@@ -840,6 +876,13 @@
+         paint: Paint,
+         blend_mode: BlendMode,
+         mask: Option<Mask>,
++    },
++    FillStrips {
++        strips: Range<u32>,
++        alphas: Range<u32>,
++        paint: Paint,
++        blend_mode: BlendMode,
++        mask: Option<Mask>,
+     },
+     FillPath {
+         path_range: Range<u32>,
+diff -ruN a/src/dispatch/single_threaded.rs b/src/dispatch/single_threaded.rs
+--- a/src/dispatch/single_threaded.rs
++++ b/src/dispatch/single_threaded.rs
+@@ -24,6 +24,7 @@
+ use vello_common::record::{
+     CommandRecorder, LayerClip, LayerProps, Node, PoppedLayer, RecordedLayerKind,
+ };
++use vello_common::strip::Strip;
+ use vello_common::strip_generator::{GenerationMode, StripStorage};
+ use vello_common::util::strip_bbox;
+ use vello_common::viewport::ViewportState;
+@@ -310,6 +311,28 @@
+                     strip_storage,
+                     clip_path.map(|clip| clip.path),
+                 );
++            });
++        self.record_fill(strip_start, paint, blend_mode, mask);
++    }
++
++    fn fill_strips(
++        &mut self,
++        strips: &[Strip],
++        alphas: &[u8],
++        paint: Paint,
++        blend_mode: BlendMode,
++        mask: Option<Mask>,
++    ) {
++        let strip_start = self.strip_storage.strips.len();
++        let strip_storage = &mut self.strip_storage;
++        self.viewport
++            .with_generator_and_clip(|strip_generator, clip_path| {
++                strip_generator.generate_from_strips(
++                    strips,
++                    alphas,
++                    strip_storage,
++                    clip_path.map(|clip| clip.path),
++                );
+             });
+         self.record_fill(strip_start, paint, blend_mode, mask);
+     }
+diff -ruN a/src/fine/highp/mod.rs b/src/fine/highp/mod.rs
+--- a/src/fine/highp/mod.rs
++++ b/src/fine/highp/mod.rs
+@@ -66,6 +66,20 @@
+     ///
+     /// Efficiently broadcasts a single RGBA color across all pixels in the destination.
+     #[inline(never)]
++    fn component_composite(
++        dest: &mut [Self::Numeric],
++        color: [Self::Numeric; 4],
++        coverage: impl Iterator<Item = [u8; 4]>,
++    ) {
++        let alpha = color[3];
++        for (pixel, coverage) in dest.chunks_exact_mut(4).zip(coverage) {
++            for ((dest, source), coverage) in pixel.iter_mut().zip(color).zip(coverage) {
++                let coverage = f32::from(coverage) / 255.0;
++                *dest = source * coverage + *dest * (1.0 - alpha * coverage);
++            }
++        }
++    }
++
+     #[simd]
+     fn copy_solid(simd: S, dest: &mut [Self::Numeric], src: [Self::Numeric; 4]) {
+         let color = f32x16::block_splat(src.simd_into(simd));
+diff -ruN a/src/fine/lowp/mod.rs b/src/fine/lowp/mod.rs
+--- a/src/fine/lowp/mod.rs
++++ b/src/fine/lowp/mod.rs
+@@ -68,6 +68,22 @@
+     /// Fills a buffer with a solid color using SIMD operations.
+     ///
+     /// Efficiently broadcasts a single RGBA color across all pixels in the destination.
++    fn component_composite(
++        dest: &mut [Self::Numeric],
++        color: [Self::Numeric; 4],
++        coverage: impl Iterator<Item = [u8; 4]>,
++    ) {
++        let alpha = u16::from(color[3]);
++        for (pixel, coverage) in dest.chunks_exact_mut(4).zip(coverage) {
++            for ((dest, source), coverage) in pixel.iter_mut().zip(color).zip(coverage) {
++                let coverage = u16::from(coverage);
++                let source = div_255(u16::from(source) * coverage);
++                let kept = 255 - div_255(alpha * coverage);
++                *dest = (source + div_255(u16::from(*dest) * kept)) as u8;
++            }
++        }
++    }
++
+     #[simd]
+     fn copy_solid(simd: S, dest: &mut [Self::Numeric], src: [Self::Numeric; 4]) {
+         let target: &mut [u32] = cast_slice_mut(dest);
+diff -ruN a/src/fine/mod.rs b/src/fine/mod.rs
+--- a/src/fine/mod.rs
++++ b/src/fine/mod.rs
+@@ -24,6 +24,7 @@
+ use crate::peniko::{BlendMode, ImageQuality};
+ use crate::region::Region;
+ use crate::util::EncodedImageExt;
++use crate::util::scalar::div_255;
+ use alloc::vec;
+ use alloc::vec::Vec;
+ use core::fmt::Debug;
+@@ -391,6 +392,16 @@
+     /// effectively masking out or reducing the opacity of pixels.
+     fn apply_mask(simd: S, dest: &mut [Self::Numeric], src: impl Iterator<Item = Self::NumericVec>);
+ 
++    /// Composite a color source over the destination with a coverage for each component.
++    ///
++    /// `coverage` yields one red, green, blue and alpha coverage for each pixel of the
++    /// destination, in the destination's order; each component composites on its own.
++    fn component_composite(
++        dest: &mut [Self::Numeric],
++        color: [Self::Numeric; 4],
++        coverage: impl Iterator<Item = [u8; 4]>,
++    );
++
+     /// Apply a painter to render content into the destination buffer.
+     ///
+     /// Invokes the painter to generate pixel values and writes them to the destination.
+@@ -1015,6 +1026,37 @@
+         }
+ 
+         match encoded_paint {
++            EncodedPaint::ComponentCoverage(paint) => {
++                debug_assert!(
++                    default_blend,
++                    "component coverage composites source over only"
++                );
++                let color = T::extract_color(paint.color);
++                let mask = attrs.mask.as_ref();
++                let coverage = (0..width).flat_map(|column| {
++                    (0..Tile::HEIGHT).map(move |row| {
++                        let at = column * usize::from(Tile::HEIGHT) + usize::from(row);
++                        let x = x + column as u16;
++                        let y = y + row;
++                        let mut scale = alphas.map_or(255, |alphas| u16::from(alphas[at]));
++                        if let Some(mask) = mask {
++                            let sample = if x < mask.width() && y < mask.height() {
++                                mask.sample(x, y)
++                            } else {
++                                0
++                            };
++                            scale = div_255(scale * u16::from(sample));
++                        }
++                        let [r, g, b] = paint.coverage.sample(
++                            i32::from(sample_x) + column as i32,
++                            i32::from(sample_y) + i32::from(row),
++                        );
++                        let [r, g, b] = [r, g, b].map(|c| div_255(u16::from(c) * scale) as u8);
++                        [r, g, b, r.max(g).max(b)]
++                    })
++                });
++                T::component_composite(dest, color, coverage);
++            }
+             EncodedPaint::BlurredRoundedRect(rect) => {
+                 fill_complex_paint!(
+                     true,
+diff -ruN a/src/render.rs b/src/render.rs
+--- a/src/render.rs
++++ b/src/render.rs
+@@ -21,18 +21,23 @@
+ use hashbrown::HashMap;
+ use vello_common::blurred_rounded_rect::BlurredRoundedRectangle;
+ use vello_common::color::{AlphaColor, Srgb};
+-use vello_common::encode::{EncodeExt, EncodedPaint, invert_paint_transform};
++use vello_common::encode::{
++    ComponentCoverage, EncodeExt, EncodedComponentCoverage, EncodedPaint, invert_paint_transform,
++};
+ use vello_common::fearless_simd::Level;
+ use vello_common::filter::FilterData;
+ use vello_common::filter_effects::Filter;
+ use vello_common::kurbo::{Affine, BezPath, Rect, Stroke};
+ use vello_common::mask::Mask;
+-use vello_common::paint::{ImageId, ImageResolver, Paint, PaintType, Tint};
++use vello_common::paint::{
++    ImageId, ImageResolver, IndexedPaint, Paint, PaintType, PremulColor, Tint,
++};
+ use vello_common::peniko::color::palette::css::BLACK;
+ use vello_common::peniko::{BlendMode, Fill};
+ use vello_common::pixmap::{Pixmap, PixmapMut};
+ use vello_common::render_state::RenderState;
+ use vello_common::reset::ResetOptions;
++use vello_common::strip::Strip;
+ use vello_common::transforms::{RootTransforms, Transforms};
+ use vello_common::util::into_fast_path_rect;
+ 
+@@ -297,6 +302,69 @@
+         });
+     }
+ 
++    /// Fill coverage computed beforehand, such as glyphs rasterized once and kept, with the
++    /// current paint, blend mode and mask, in order with everything else drawn.
++    ///
++    /// `strips` and `alphas` are in the target's pixels, as
++    /// [`StripGenerator::generate_from_strips`](vello_common::strip_generator::StripGenerator::generate_from_strips)
++    /// takes them, so the current transform does not move them; the paint's transform still
++    /// applies to the paint. Clip paths apply as they do to a path. A filter effect does not
++    /// apply, and the call is not meant for use inside a filter layer, whose pixels are offset.
++    pub fn fill_strips(&mut self, strips: &[Strip], alphas: &[u8]) {
++        debug_assert!(
++            self.root_transforms.root_transform() == Affine::IDENTITY,
++            "fill_strips is not meant for use inside a filter layer"
++        );
++        if !self.paint_has_area() {
++            return;
++        }
++        let Some(paint) = self.encode_current_paint() else {
++            return;
++        };
++        self.dispatcher.fill_strips(
++            strips,
++            alphas,
++            paint,
++            self.state.blend_mode,
++            self.mask.clone(),
++        );
++    }
++
++    /// Fill coverage computed beforehand with `color`, covering each of a pixel's red, green
++    /// and blue components on its own, for text on displays whose pixels are three colored
++    /// stripes.
++    ///
++    /// `strips` and `alphas` bound the drawing as they do for [`RenderContext::fill_strips`],
++    /// usually at full coverage over the pixels `coverage` holds; within them, each component
++    /// takes its coverage from `coverage`. The drawing composites source over whatever the
++    /// blend mode is, since components covered apart have no meaning for other blend modes;
++    /// the mask and clip paths apply.
++    pub fn fill_strips_with_component_coverage(
++        &mut self,
++        strips: &[Strip],
++        alphas: &[u8],
++        color: AlphaColor<Srgb>,
++        coverage: ComponentCoverage,
++    ) {
++        debug_assert!(
++            self.root_transforms.root_transform() == Affine::IDENTITY,
++            "fill_strips_with_component_coverage is not meant for use inside a filter layer"
++        );
++        let index = self.encoded_paints.len();
++        self.encoded_paints
++            .push(EncodedPaint::ComponentCoverage(EncodedComponentCoverage {
++                color: PremulColor::from_alpha_color(color),
++                coverage,
++            }));
++        self.dispatcher.fill_strips(
++            strips,
++            alphas,
++            Paint::Indexed(IndexedPaint::new(index)),
++            BlendMode::default(),
++            self.mask.clone(),
++        );
++    }
++
+     /// Stroke a path.
+     pub fn stroke_path(&mut self, path: &BezPath) {
+         if !self.paint_has_area() {

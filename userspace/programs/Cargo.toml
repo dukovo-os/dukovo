@@ -10,6 +10,9 @@
 
 [workspace]
 resolver = "3"
+# The crates `ob` patches (tools/xtask/src/patched.rs): dependencies, not
+# members of the workspace.
+exclude = ["patched"]
 members = ["accounts", "acl", "aids", "audio", "authenticode", "catalog-repo", "consoled", "desktop-reader", "disk", "display", "display-pattern", "display-test", "dkv", "dukui/dukui", "dukui/dukui-driver", "dukui/dukui-platform", "dukui/dukui-render", "dukui/dukui-test", "dukui/dukui-tokens", "fuse-test", "game-kit", "git-https-test", "input", "inputd", "installer", "kerberos", "keymap", "linuxd", "manifest", "meander", "monitoring-test", "mosaic", "netproto", "netservices-test", "nfs", "nfsd", "nukesh", "reading", "report-test", "rubble", "screen-check", "slots", "smb", "smbd", "spark-api", "sqlite-test", "sshd", "std-test", "suits", "sysapi", "system-release", "systools", "terminal", "tls-test", "tuf", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd", "zappers"]
 
 [workspace.package]
@@ -75,6 +78,14 @@ trivially_copy_pass_by_ref = "warn"
 unnested_or_patterns = "warn"
 unused_self = "warn"
 used_underscore_binding = "warn"
+
+# Crates from crates.io that the programs build with changes of their own
+# (ADR 0182): `ob` puts each in patched/, from patches/crates.toml and its
+# patch there, before any Cargo command it runs on the programs; run
+# `./ob crates` before Cargo commands of your own.
+[patch.crates-io]
+vello_common = { path = "patched/vello_common-0.5.0" }
+vello_cpu = { path = "patched/vello_cpu-0.5.0" }
 
 [profile.release]
 # Symbols stay, so that backtraces name functions; debug info goes.

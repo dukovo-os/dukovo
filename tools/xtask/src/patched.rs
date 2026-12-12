@@ -213,19 +213,22 @@ mod tests {
     #[test]
     fn every_crate_has_its_patch_and_its_entry() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let crates =
-            parse(include_str!("../../../kernel/patches/crates.toml"), KERNEL.dir).unwrap();
-        let manifest = include_str!("../../../kernel/Cargo.toml");
-        for krate in &crates {
-            let patch = root.join(KERNEL.patches).join(format!("{}.patch", krate.path()));
-            assert!(patch.is_file(), "{} has no patch", krate.name);
-            let entry = format!(
-                "{} = {{ path = \"patched/{}-{}\" }}",
-                krate.name, krate.name, krate.version
-            );
-            assert!(manifest.contains(&entry), "kernel/Cargo.toml lacks `{entry}`");
+        for set in SETS {
+            let read = |path: &Path| std::fs::read_to_string(root.join(path)).unwrap();
+            let crates = parse(&read(Path::new(set.list)), set.dir).unwrap();
+            let workspace = Path::new(set.dir).parent().unwrap();
+            let manifest = read(&workspace.join("Cargo.toml"));
+            for krate in &crates {
+                let patch = root.join(set.patches).join(format!("{}.patch", krate.path()));
+                assert!(patch.is_file(), "{} has no patch", krate.name);
+                let entry = format!(
+                    "{} = {{ path = \"patched/{}-{}\" }}",
+                    krate.name, krate.name, krate.version
+                );
+                assert!(manifest.contains(&entry), "{} lacks `{entry}`", set.what);
+            }
+            let entries = manifest.matches("path = \"patched/").count();
+            assert_eq!(entries, crates.len(), "{} patch crates their list lacks", set.what);
         }
-        let entries = manifest.matches("path = \"patched/").count();
-        assert_eq!(entries, crates.len(), "kernel/Cargo.toml patches crates the list lacks");
     }
 }

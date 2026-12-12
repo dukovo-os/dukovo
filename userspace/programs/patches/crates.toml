@@ -9,15 +9,18 @@
 # change is one to offer upstream.
 
 # The 2D renderer's shared types. The patch has the cubic flattening's
-# subdivision count computed the same on every SIMD level.
+# subdivision count computed the same on every SIMD level, strips made
+# from coverage given ready-made, and a paint with a coverage for each
+# color component (text on striped LCD pixels).
 [[crate]]
 name = "vello_common"
 version = "0.5.0"
 sha256 = "174bb29766b3db7ed643b6355331752d1efc22c196f809120a963dd9d4ec0764"
 license = "Apache-2.0 OR MIT"
 
-# The 2D renderer's CPU backend. The patch has a run of cached glyph
-# coverage painted in the fine stage.
+# The 2D renderer's CPU backend. The patch has coverage given ready-made,
+# such as cached glyphs, filled in order with the rest of a scene, and
+# the fine stage's compositing of a coverage for each color component.
 [[crate]]
 name = "vello_cpu"
 version = "0.5.0"
