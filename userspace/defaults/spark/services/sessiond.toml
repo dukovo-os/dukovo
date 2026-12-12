@@ -41,13 +41,13 @@ memory = "64M"
 # its sockets; and its state, where it keeps which aids of the
 # accessibility menu are on.
 files.read-write = ["/devices/display/control", "/system/live/sessiond", "/system/state/sessiond"]
-# The input devices and their control file, to read the keys and the
-# pointer; every process, to tell whose a session is; and the sockets
-# of inputd, consoled and authd, which it only connects to. The
-# resources hold the fonts and themes it draws with.
+# The input devices, to read the keys and the pointer, and their
+# control file within, for the time of the last input; every process,
+# to tell whose a session is; and the sockets of inputd, consoled and
+# authd, which it only connects to. The resources hold the fonts and
+# themes it draws with.
 files.read = [
     "/devices/input",
-    "/devices/input/control",
     "/processes",
     "/system/live/inputd",
     "/system/live/consoled",

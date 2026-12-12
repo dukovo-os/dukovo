@@ -31,9 +31,11 @@ const BUNDLES_VOLUME: &str = "/volumes/vdc";
 const BEACON_FILE: &str = "org.example.beacon-1.0.0.dkv";
 const RIPGREP_FILE: &str = "io.github.burntsushi.ripgrep-15.2.0.dkv";
 
-/// beacon's data folder, and the number of its account.
+/// beacon's data folder, and the number of its account: the second
+/// service number, as the first, 100, is the account `session` of
+/// sessiond, which authd makes at its first start.
 const DATA: &str = "/shared/services/org.example.beacon/beacon";
-const BEACON_NUMBER: &str = "100";
+const BEACON_NUMBER: &str = "101";
 
 /// Dukovo's root on a copy of the test image, beacon's bundle and the
 /// catalog's.
