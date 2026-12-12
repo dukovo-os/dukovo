@@ -154,11 +154,28 @@ pub mod thread {
     pub const POLL_LEFT: u32 = 13;
     /// The CPUs it asked to run on, 64 to a word.
     pub const AFFINITY: u32 = 14;
+    /// How many of its signal frames were pushed with the program counter
+    /// in the vDSO and have not been returned from: a restore onto another
+    /// build of the vDSO is refused while there are any.
+    pub const VDSO_FRAMES: u32 = 15;
 
     /// Every tag, in order.
-    pub const ALL: [u32; 14] = [
-        NUMBER, NAME, REGISTERS, EXTENDED, RESTART, MASKS, PENDING, STACK, LINUX, SECCOMP,
-        SCHEDULING, TRAP, POLL_LEFT, AFFINITY,
+    pub const ALL: [u32; 15] = [
+        NUMBER,
+        NAME,
+        REGISTERS,
+        EXTENDED,
+        RESTART,
+        MASKS,
+        PENDING,
+        STACK,
+        LINUX,
+        SECCOMP,
+        SCHEDULING,
+        TRAP,
+        POLL_LEFT,
+        AFFINITY,
+        VDSO_FRAMES,
     ];
 
     /// The tags that may appear more than once.

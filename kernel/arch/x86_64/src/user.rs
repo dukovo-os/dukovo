@@ -835,6 +835,19 @@ pub fn user_registers() -> Option<UserRegisters> {
     capture(false)
 }
 
+/// Where the running thread goes on in user mode, or 0 before it has
+/// been there.
+pub fn user_instruction_pointer() -> u64 {
+    // SAFETY: as in `user_stack_pointer`.
+    unsafe {
+        match saved() {
+            Some(Saved::Syscall(frame)) => (*frame).rip,
+            Some(Saved::Trap(frame)) => (*frame).rip,
+            None => 0,
+        }
+    }
+}
+
 /// The running thread's stack pointer in user mode, or 0 before it has
 /// been there.
 pub fn user_stack_pointer() -> u64 {

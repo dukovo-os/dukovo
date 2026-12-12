@@ -1233,8 +1233,12 @@ interface process = 0x000a version 19 {
     /// then runs again the call a settle ended, if any, then goes on at the
     /// record's registers. Registers and extended state are checked as a
     /// return from a signal handler checks them, and a state component
-    /// this machine's processor lacks is not_supported. (Since version 19,
-    /// ADR 0954.)
+    /// this machine's processor lacks is not_supported. Where the process's
+    /// vDSO is another build than the one it had (radix-address-space(2)'s
+    /// `map_vdso`), a thread that would go on in the vDSO outside its entry
+    /// table, or that has a signal handler's frame pushed there and not yet
+    /// returned from, is not_supported, detail 1. (Since version 19, ADRs
+    /// 0954 and 0955.)
     method restore_thread = 87 (record: in bytes) -> (number: u64)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 occupied, not_supported, bad_address, no_memory, too_many_threads];

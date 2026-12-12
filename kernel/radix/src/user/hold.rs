@@ -232,6 +232,12 @@ pub(super) fn all_frozen(domain: &Domain) -> bool {
     frozen
 }
 
+/// Whether every thread within `domain` has settled ([`settle`]), servers
+/// aside: what a checkpoint reads a domain's processes in.
+pub(crate) fn settled(domain: &Domain) -> bool {
+    unsettled(domain).0
+}
+
 /// Whether every thread within `domain` has settled, servers aside, and
 /// how many have not: those running, ready or blocked in a wait other
 /// than the park and a stop for job control.

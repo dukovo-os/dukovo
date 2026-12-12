@@ -665,6 +665,10 @@ pub trait UserMode: crate::Threads {
     /// The running thread's stack pointer in user mode.
     fn user_stack_pointer() -> u64;
 
+    /// Where the running thread goes on in user mode: the instruction
+    /// after its system call, or the one its trap came at.
+    fn user_instruction_pointer() -> u64;
+
     /// Writes a signal handler's frame on the running thread's stack (or
     /// the alternate stack it names), saving its registers and extended
     /// state there, and makes it return to user mode in the handler.

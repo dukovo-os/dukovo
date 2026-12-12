@@ -609,6 +609,10 @@ impl UserMode for Arch {
         0
     }
 
+    fn user_instruction_pointer() -> u64 {
+        0
+    }
+
     fn push_signal_frame(_: &SignalFrame<'_>) -> bool {
         false
     }

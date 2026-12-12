@@ -1262,6 +1262,10 @@ impl UserMode for Arch {
         user::user_stack_pointer()
     }
 
+    fn user_instruction_pointer() -> u64 {
+        user::user_instruction_pointer()
+    }
+
     fn push_signal_frame(frame: &SignalFrame<'_>) -> bool {
         user::push_signal_frame(frame)
     }

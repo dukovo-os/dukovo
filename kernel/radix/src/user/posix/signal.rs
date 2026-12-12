@@ -78,6 +78,12 @@ pub struct ThreadSignals {
     /// What a fault that raised a signal for it left: the signal, the
     /// vector, the error code and the address.
     pub trap: Option<(u32, u64, u64, u64)>,
+    /// How many of its signal frames were pushed while it was in the vDSO
+    /// and have not been returned from: a restore onto another build of
+    /// the vDSO is refused while there are any (ADR 0955). A handler that
+    /// leaves its frame by `longjmp` leaves the count high, which only
+    /// refuses such a move.
+    pub vdso_frames: u32,
 }
 
 impl ThreadSignals {
@@ -91,6 +97,7 @@ impl ThreadSignals {
             saved_mask: None,
             restart: None,
             trap: None,
+            vdso_frames: 0,
         })
     }
 }
@@ -100,8 +107,11 @@ impl ThreadSignals {
     /// signals pending for it alone, its alternate stack, the call it runs
     /// again and a fault's signal it has yet to take.
     pub fn save(&self, writer: &mut Writer<'_>) {
-        let ThreadSignals { mask, pending, stack, saved_mask, restart, trap } = self;
+        let ThreadSignals { mask, pending, stack, saved_mask, restart, trap, vdso_frames } = self;
         checkpoint::write_masks(writer, *mask, *saved_mask);
+        if *vdso_frames != 0 {
+            writer.u32(tags::thread::VDSO_FRAMES, *vdso_frames);
+        }
         save_pending(pending, writer, tags::thread::PENDING);
         let &(base, size, flags) = stack;
         writer.words(tags::thread::STACK, &[base, size, u64::from(flags)]);
@@ -126,8 +136,9 @@ impl ThreadSignals {
     ///
     /// As [`load_pending`].
     pub fn load(&mut self, record: &ThreadRecord<'_>) -> Result<()> {
-        let ThreadSignals { mask, pending, stack, saved_mask, restart, trap } = self;
+        let ThreadSignals { mask, pending, stack, saved_mask, restart, trap, vdso_frames } = self;
         *mask = record.mask;
+        *vdso_frames = record.vdso_frames;
         *saved_mask = record.saved_mask;
         *stack = record.stack;
         *restart = record.restart.map(|restart| {
@@ -872,6 +883,8 @@ pub fn deliver(me: &ThreadRef, user: &UserRef) -> bool {
             }
             Step::Handle { signal, info, action, handling } => {
                 trace::signal(process, me.id(), signal, TraceSignal::Handled);
+                // Looked at before the frame moves it to the handler.
+                let in_vdso = in_vdso(user);
                 if !run_handler(signal, &info, &action, &handling) {
                     // No room for the frame: the process cannot go on.
                     warn!(
@@ -883,10 +896,20 @@ pub fn deliver(me: &ThreadRef, user: &UserRef) -> bool {
                     kill_process(process, SIGSEGV);
                     exit_current(user.clone(), EXIT_FAULT, Ending::Stop);
                 }
+                if in_vdso {
+                    let mut signals = user.signals.lock();
+                    signals.vdso_frames = signals.vdso_frames.saturating_add(1);
+                }
                 return true;
             }
         }
     }
+}
+
+/// Whether `user`'s thread, the running one, goes on in its process's
+/// vDSO when it returns to user mode.
+fn in_vdso(user: &UserRef) -> bool {
+    crate::user::vdso::holds(user.space(), Arch::user_instruction_pointer())
 }
 
 /// What a handler's frame keeps of its thread's signals.
@@ -1003,10 +1026,14 @@ pub fn method(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
             let mut regs = SyscallRegs::default();
             let mask =
                 Arch::pop_signal_frame(a.context, &mut regs).ok_or(error(Kernel::BadAddress))?;
+            let back_in_vdso = in_vdso(user);
             let posix = process.posix.lock();
             let mut signals = user.signals.lock();
             signals.mask = mask & !UNBLOCKABLE;
             signals.restart = None;
+            if back_in_vdso {
+                signals.vdso_frames = signals.vdso_frames.saturating_sub(1);
+            }
             if let Some(me) = sched::running() {
                 me.set_signalled(has_work(&posix, &signals));
             }

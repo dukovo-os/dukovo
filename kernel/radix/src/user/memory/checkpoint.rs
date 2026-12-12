@@ -292,14 +292,13 @@ fn fault_error(fault: Fault) -> radix_abi::Status {
 
 impl SpaceObject {
     /// Fails with invalid_argument unless the space may be read for a
-    /// checkpoint: its domain is frozen and every thread in it is held
-    /// out of user mode, and `caller`, the space of the program asking,
-    /// is not it.
+    /// checkpoint: its domain is frozen and settled (`hold::settle`), and
+    /// `caller`, the space of the program asking, is not it.
     pub fn check_frozen(&self, caller: &SpaceObject) -> Result<()> {
         let held = self
             .domain
             .as_ref()
-            .is_some_and(|domain| domain.frozen().1 && crate::user::hold::all_frozen(domain));
+            .is_some_and(|domain| domain.frozen().1 && crate::user::hold::settled(domain));
         if !held || core::ptr::eq(self, caller) {
             return Err(Kernel::InvalidArgument.status(0));
         }

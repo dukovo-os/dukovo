@@ -122,5 +122,27 @@ pub fn map_at(space: &SpaceObject, at: u64, build_id: &[u8], entries: u32) -> Re
         return Err(error(Kernel::NotSupported));
     }
     space.map_vdso(&pages.clock, &pages.image, Some(at))?;
+    if !same {
+        space.set_vdso_moved(entries);
+    }
     Ok(same)
+}
+
+/// Whether `address` is in `space`'s vDSO.
+pub fn holds(space: &SpaceObject, address: u64) -> bool {
+    let code = space.vdso_code();
+    let size = (radix_vdso::IMAGE.len() as u64).next_multiple_of(PAGE_SIZE);
+    code != 0 && address >= code && address - code < size
+}
+
+/// Whether a thread of a restored program may go on at `address` in
+/// `space` (ADR 0955): anywhere but in a vDSO of another build than the
+/// program had, where only the first `entries` entries of the table, the
+/// old table's, are the same code.
+pub fn may_resume_at(space: &SpaceObject, address: u64) -> bool {
+    let Some(entries) = space.vdso_moved() else { return true };
+    if !holds(space, address) {
+        return true;
+    }
+    radix_vdso::in_table(address - space.vdso_code(), entries)
 }

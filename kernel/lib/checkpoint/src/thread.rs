@@ -162,6 +162,9 @@ pub struct ThreadRecord<'a> {
     pub trap: Option<Trap>,
     /// What an interrupted `poll` runs again with, as the thread keeps it.
     pub poll_left: u64,
+    /// Its signal frames pushed with the program counter in the vDSO and
+    /// not yet returned from.
+    pub vdso_frames: u32,
     /// The CPUs it asked to run on, 64 to a word ([`ThreadRecord::affinity`]).
     affinity: Option<&'a [u8]>,
 }
@@ -191,6 +194,7 @@ impl<'a> ThreadRecord<'a> {
             scheduling: None,
             trap: None,
             poll_left: 0,
+            vdso_frames: 0,
             affinity: None,
         };
         let mut has_registers = false;
@@ -288,6 +292,7 @@ impl<'a> ThreadRecord<'a> {
                     record.trap = Some(Trap { signal: signal as u32, vector, error, address });
                 }
                 tag::POLL_LEFT => record.poll_left = field.u64()?,
+                tag::VDSO_FRAMES => record.vdso_frames = field.u32()?,
                 tag::AFFINITY => {
                     if field.value.is_empty() || !field.value.len().is_multiple_of(8) {
                         return Err(RecordError::Size(field.tag));

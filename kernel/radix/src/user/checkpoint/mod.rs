@@ -372,6 +372,16 @@ pub fn restore_thread(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Resul
         return Err(error(Kernel::InvalidArgument));
     }
     let regs = Arch::registers_from_words(&record.registers).ok_or(error(Kernel::NotSupported))?;
+    // Onto another build of the vDSO, only its table is the same code:
+    // a thread inside the old one elsewhere, or with a handler's frame
+    // that returns there, cannot go on (ADR 0955).
+    let space = target.space().ok_or(error(Kernel::Gone))?;
+    let resumes_at = Arch::frame_registers(&regs)[0];
+    if !crate::user::vdso::may_resume_at(&space, resumes_at)
+        || (space.vdso_moved().is_some() && record.vdso_frames != 0)
+    {
+        return Err(Kernel::NotSupported.status(1));
+    }
     let name = core::str::from_utf8(record.name).map_err(|_| error(Kernel::InvalidArgument))?;
     let limits = *target.posix.lock().limits;
     let scheduling = match &record.scheduling {

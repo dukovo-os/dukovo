@@ -68,7 +68,7 @@ mod program;
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use radix_abi::address_space::{ANONYMOUS_TOP, PAGE_SIZE};
 use radix_abi::capability::Rights as AbiRights;
@@ -248,6 +248,10 @@ pub struct SpaceObject {
     /// Where its vDSO's code starts, for `/processes/<n>/maps`; 0 for
     /// none.
     vdso: AtomicU64,
+    /// One more than the entries of the vDSO table a checkpointed program
+    /// had, when another build of the vDSO was mapped for it (ADR 0955):
+    /// 0 while its vDSO is this build's own.
+    vdso_moved: AtomicU32,
     /// An address in its first thread's stack, for `/processes/<n>/maps`;
     /// 0 for none known.
     stack: AtomicU64,
@@ -460,6 +464,7 @@ impl SpaceObject {
             swap_cursor: AtomicU64::new(0),
             running: AtomicBool::new(false),
             vdso: AtomicU64::new(0),
+            vdso_moved: AtomicU32::new(0),
             stack: AtomicU64::new(0),
             unmoved: AtomicU64::new(0),
             tracking: AtomicBool::new(false),
@@ -591,6 +596,23 @@ impl SpaceObject {
         self.map_kept_in(&mut regions, code, image.pages, &image_backing, 0, run)?;
         self.vdso.store(code, Ordering::Relaxed);
         Ok(code)
+    }
+
+    /// Where its vDSO's code starts, 0 if it has none.
+    pub fn vdso_code(&self) -> u64 {
+        self.vdso.load(Ordering::Relaxed)
+    }
+
+    /// Notes that its vDSO is another build than the one a restored
+    /// program had, whose table had `entries` entries.
+    pub fn set_vdso_moved(&self, entries: u32) {
+        self.vdso_moved.store(entries.saturating_add(1), Ordering::Relaxed);
+    }
+
+    /// The entries of the table of the vDSO a restored program had, if
+    /// its vDSO is another build now.
+    pub fn vdso_moved(&self) -> Option<u32> {
+        self.vdso_moved.load(Ordering::Relaxed).checked_sub(1)
     }
 
     /// Notes that its first thread's stack holds `address`, for
