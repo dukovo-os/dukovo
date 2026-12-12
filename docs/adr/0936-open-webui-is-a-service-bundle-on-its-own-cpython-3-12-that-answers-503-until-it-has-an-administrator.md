@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0936. Open WebUI is a service bundle on its own CPython 3.12 that answers 503 until it has an administrator
 
-- Status: Accepted
+- Status: Accepted; `ob ports` builds the wheels before these ports since [1118](1118-ob-ports-builds-the-wheels-before-the-python-applications-ports.md)
 - Date: 2026-12-07
 
 ## Context

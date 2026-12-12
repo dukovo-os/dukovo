@@ -645,8 +645,8 @@ jobs:
           done
 
       # The Python applications' ports, on the wheels just built, each
-      # packed into its bundle; every other port is up to date, and each
-      # bundle is packed again with them.
+      # packed into its bundle; every other port and wheel is up to date,
+      # and each bundle is packed again with them.
       - name: ./ob ports
         timeout-minutes: 60
         run: ./ob ports
