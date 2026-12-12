@@ -63,6 +63,11 @@
 //! sealed in a file under a key made from their password, which it opens
 //! when they sign in with the password and holds open, in its memory
 //! alone, while one of their sessions runs.
+//!
+//! It keeps the guest too, when root turns it on (ADR 1126, [`guest`]):
+//! an account that signs in at the sign-in screen alone, without a
+//! password, with a number of its own for each session, whose every
+//! trace authd erases at its sign-out and each time it starts.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -91,7 +96,7 @@ use radix_abi::names;
 use sysapi::poll::{PollFd, poll};
 use sysapi::signal::{self, Caught};
 
-use crate::args::Args;
+use crate::args::{Arg, Args};
 use crate::elevate::{self, Plan};
 use crate::util::{self, Fail};
 use crate::{proc, sessions, signin, sshkeys, sys};
@@ -337,6 +342,8 @@ struct Authd {
     ends: lifecycle::Ends,
     /// The screen sessions (ADR 1120).
     screens: screens::Screens,
+    /// The guest's erasing and its eraser (ADR 1126).
+    guest: guest::Guest,
 }
 
 /// What a ticket for a password over SSH holds (ADR 0348).
@@ -430,6 +437,7 @@ mod asks;
 pub(crate) mod blocking;
 pub(crate) mod console;
 mod groups;
+mod guest;
 mod help;
 mod jobs;
 mod keyring;
@@ -503,14 +511,18 @@ impl Files {
 
     /// The account a Windows PC's sign-in names: `typed` as it is, or in
     /// any case, as Windows takes names, when only one account is so
-    /// named.
+    /// named. Never the guest's, which reaches no shares (ADR 1126): a
+    /// sign-in to it is as one to no account.
     fn share_account(&self, typed: &str) -> Option<&User> {
-        if let Some(user) = self.user(typed) {
-            return Some(user);
-        }
-        let mut alike = self.users.entries().filter(|u| u.name.eq_ignore_ascii_case(typed));
-        let user = alike.next()?;
-        alike.next().is_none().then_some(user)
+        let named = match self.user(typed) {
+            Some(user) => Some(user),
+            None => {
+                let mut alike = self.users.entries().filter(|u| u.name.eq_ignore_ascii_case(typed));
+                let user = alike.next();
+                user.filter(|_| alike.next().is_none())
+            }
+        };
+        named.filter(|user| !self.is_guest(user))
     }
 
     fn user(&self, name: &str) -> Option<&User> {
@@ -886,7 +898,8 @@ impl Authd {
             Ok(files) if rescue::is_rescue() => rescue_mode::refuses(&request, files),
             _ => self.help_refuses(&request, peer),
         };
-        let (answer, at) = match (files, in_help) {
+        let refused = in_help.or_else(|| guest::refused(&request, files.as_ref().ok()?, peer));
+        let (answer, at) = match (files, refused) {
             (Err(why), _) | (Ok(_), Some(why)) => (Answer::Refused(why), now),
             (Ok(files), None) => match &request {
                 Request::Check { name, password } => self.check(&files, name, password, peer, now),
@@ -987,6 +1000,9 @@ impl Authd {
                     (self.screen_sessions(&files, numbers, peer), now)
                 }
                 Request::SessionOf { login } => (self.session_of(&files, *login, peer), now),
+                Request::Guest { on, now: forced } => {
+                    (self.guest_request(files, *on, *forced, peer), now)
+                }
                 Request::Session { name, password, term, command, console } => {
                     let at_terminal = signin::At { term, console: *console };
                     let (answer, at) = self.session(
@@ -1673,7 +1689,7 @@ impl Authd {
                 }
                 continue;
             }
-            if self.help_shell_ended(process, now) {
+            if self.help_shell_ended(process, now) || self.eraser_ended(process, ended) {
                 continue;
             }
             if self.screen_process_ended(process, ended) {
@@ -4143,6 +4159,7 @@ impl Authd {
             self.clients.retain(|c| !c.done);
             let time_next = self.keep_time(now);
             let ends_next = self.keep_ends(now);
+            let guest_next = self.keep_guest(now);
             let listening = self.clients.len() < CLIENTS_MAX;
             let mut fds = vec![
                 PollFd::optional(listening.then(|| self.listener.as_fd()), libc::POLLIN),
@@ -4181,6 +4198,7 @@ impl Authd {
                 .chain(self.console.next_check(now))
                 .chain(time_next)
                 .chain(ends_next)
+                .chain(guest_next)
                 .chain(self.screens.held_until())
                 .min();
             let timeout = next.map(|at| {
@@ -4236,9 +4254,9 @@ fn watch_children() -> io::Result<File> {
 
 /// Whether no account can be signed in to: no person's account, and
 /// root's password locked, as on a machine that was never set up. Then
-/// sign-in makes the owner's account first.
+/// sign-in makes the owner's account first. The guest is no one's.
 fn needs_owner(files: &Files) -> bool {
-    let person = files.users.entries().any(User::is_person);
+    let person = files.users.entries().any(|user| user.is_person() && !files.is_guest(user));
     let root_signs_in = !files.disabled("root")
         && files.hash("root").is_some_and(|phc| phc.is_empty() || hash::readable(phc));
     !person && !root_signs_in
@@ -4297,8 +4315,11 @@ fn own_dir(path: &str, mode: u32) -> Result<(), Fail> {
 
 /// authd(8).
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
-    if let Some(arg) = args.next()? {
-        return Err(args.unknown(&arg));
+    match args.next()? {
+        // The child that deletes the guest's last home (ADR 1126).
+        Some(Arg::Long(name)) if name == "erase" => return guest::erase(args),
+        Some(arg) => return Err(args.unknown(&arg)),
+        None => {}
     }
     // A client that goes away must not end authd: the write to it fails
     // instead.
@@ -4338,9 +4359,12 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     // An account with no home gets one: one `ob image --user` made, as
     // every file in an image is root's, or one whose home went. Not in
-    // Rescue, whose accounts are the installed system's (ADR 0540).
-    let people: Vec<User> = Files::read()
-        .map_or_default(|files| files.users.entries().filter(|u| u.is_person()).cloned().collect());
+    // Rescue, whose accounts are the installed system's (ADR 0540), nor
+    // the guest, whose fresh home its erasing makes.
+    let people: Vec<User> = Files::read().map_or_default(|files| {
+        let person = |user: &&User| user.is_person() && !files.is_guest(user);
+        files.users.entries().filter(person).cloned().collect()
+    });
     if rescue::is_rescue() {
         eprintln!(
             "authd: Rescue: answering SSH's sign-ins alone, by the accounts of the root at {}",
@@ -4379,8 +4403,12 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         times: managing::Times::default(),
         ends: lifecycle::Ends::default(),
         screens: screens::Screens::default(),
+        guest: guest::Guest::default(),
     };
     authd.start_blocking();
+    if !rescue::is_rescue() {
+        authd.guest_at_start();
+    }
     authd.run_loop().map_err(|e| util::failed(&"authd", e))?;
     let _ = fs::remove_file(accounts::SOCKET);
     // Asked to end: the computer is stopping, as Spark asks each service

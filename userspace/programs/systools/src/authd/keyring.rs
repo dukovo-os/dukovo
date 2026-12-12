@@ -97,6 +97,9 @@ pub struct Keyring {
     sealed_key: String,
     /// The secrets, by their entries' names.
     entries: BTreeMap<String, Vec<u8>>,
+    /// Whether it has a file: the guest's has none, and is lost at its
+    /// sign-out (ADR 1126).
+    on_disk: bool,
 }
 
 impl Drop for Keyring {
@@ -231,7 +234,20 @@ impl Keyring {
     pub fn make(owner: u32, password: &[u8], cost: Cost) -> Result<Keyring, String> {
         let key = Key(random::<KEY>()?);
         let sealed_key = seal_key(&key, owner, password, cost)?;
-        Ok(Keyring { owner, key, sealed_key, entries: BTreeMap::new() })
+        Ok(Keyring { owner, key, sealed_key, entries: BTreeMap::new(), on_disk: true })
+    }
+
+    /// A new, empty keyring for `owner` that lives in authd's memory
+    /// alone: the guest's, which no password seals.
+    pub fn in_memory(owner: u32) -> Result<Keyring, String> {
+        let key = Key(random::<KEY>()?);
+        Ok(Keyring {
+            owner,
+            key,
+            sealed_key: String::new(),
+            entries: BTreeMap::new(),
+            on_disk: false,
+        })
     }
 
     /// Opens `owner`'s keyring, from its file's `text`, with `password`.
@@ -268,7 +284,7 @@ impl Keyring {
         let entries = parse_entries(&plain);
         accounts::wipe(&mut plain);
         let entries = entries.ok_or_else(|| broken("its entries are not names and secrets"))?;
-        Ok(Keyring { owner, key, sealed_key: key_line.to_string(), entries })
+        Ok(Keyring { owner, key, sealed_key: key_line.to_string(), entries, on_disk: true })
     }
 
     /// Seals the keyring's key again under `password`, at `cost`, as a
@@ -312,8 +328,12 @@ impl Keyring {
         self.entries.keys().map(String::as_str)
     }
 
-    /// Writes its file, whole, in place of the one there.
+    /// Writes its file, whole, in place of the one there; one that lives
+    /// in memory alone is written nowhere.
     fn write(&self) -> Result<(), String> {
+        if !self.on_disk {
+            return Ok(());
+        }
         replace(&path(self.owner), &self.text()?, 0o600)
     }
 }
@@ -373,6 +393,18 @@ impl Authd {
         }
         if let Err(why) = self.open_keyring(files, user, password) {
             eprintln!("authd: keyring of {}: {why}", user.name);
+        }
+    }
+
+    /// Opens a keyring for the guest `user` that lives in memory alone and
+    /// goes at its sign-out (ADR 1126); one that cannot be made is said
+    /// in authd's log, and the sign-in goes on without it.
+    pub(super) fn open_guest_keyring(&mut self, user: &User) {
+        match Keyring::in_memory(user.uid) {
+            Ok(keyring) => {
+                self.keyrings.insert(user.uid, keyring);
+            }
+            Err(why) => eprintln!("authd: keyring of {}: {why}", user.name),
         }
     }
 
@@ -662,6 +694,19 @@ mod tests {
         let opened = Keyring::open(ALICE, &keyring.text().unwrap(), b"queen of hearts").unwrap();
         assert_eq!(opened.get("binary"), Some(&[0, 9, 10, 255][..]));
         assert_eq!(opened.get("gone"), None);
+    }
+
+    /// The guest's keyring keeps entries while it is open, and writes no
+    /// file: its write succeeds without reaching authd's folder, which a
+    /// test cannot write.
+    #[test]
+    fn the_guests_keyring_lives_in_memory_alone() {
+        let mut keyring = Keyring::in_memory(59_001).unwrap();
+        keyring.set("token", b"s3cret").unwrap();
+        assert_eq!(keyring.get("token"), Some(&b"s3cret"[..]));
+        assert_eq!(keyring.write(), Ok(()));
+        assert!(fs::metadata(path(59_001)).is_err());
+        assert_eq!(written(&keyring), Answer::Done(String::new()));
     }
 
     #[test]

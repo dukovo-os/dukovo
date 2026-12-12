@@ -24,6 +24,10 @@ wrong line with its line and column, and installs nothing then.
 With a _file_, or *-* for standard input, crontab installs the text as
 your crontab, in place of the one you had.
 
+The guest has no crontab: timerd refuses one from a user number of the
+guests' block, 59000 to 59999, as its jobs would outlast its session
+(*authd*(8), GUEST).
+
 # OPTIONS
 
 *-l*

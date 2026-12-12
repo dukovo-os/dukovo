@@ -7,13 +7,17 @@
 //! one request line to sessiond's socket and reads one answer line, `ok`
 //! with a text or `no` with the reason, as the authd clients do.
 //!
+//! `session guest on` and `off` (root) ask authd(8) itself, which makes
+//! and removes the guest's account and erases its sessions (ADR 1126),
+//! so that they work whether sessiond runs or not.
+//!
 //! When it fails, `service status sessiond` says whether sessiond runs
 //! and what its log says.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 
-use accounts::request::Answer;
+use accounts::request::{Answer, Request};
 use serde::Serialize;
 
 use crate::args::Args;
@@ -23,7 +27,8 @@ use crate::util::{self, Fail, fail, usage};
 const SOCKET: &str = "/system/live/sessiond/socket";
 
 /// What the usage line says.
-const USAGE: &str = "usage: session [lock | switch | sign-out | list [--json] | end NUMBER]";
+const USAGE: &str = "usage: session [lock | switch | sign-out | list [--json] | end NUMBER | guest \
+                     on | guest off [--now]]";
 
 /// How a time is written in the table, in local time.
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M";
@@ -77,6 +82,29 @@ impl Command {
             Command::List { .. } => "list".to_string(),
             Command::End(number) => format!("end {number}"),
         }
+    }
+}
+
+/// The request `words`, the arguments after `session guest`, make of
+/// authd: the guest on, or off, `--now` ending a guest session that runs.
+fn guest_change(words: &[String]) -> Result<Request, String> {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words[..] {
+        ["on"] => Ok(Request::Guest { on: true, now: false }),
+        ["off"] => Ok(Request::Guest { on: false, now: false }),
+        ["off", "--now"] => Ok(Request::Guest { on: false, now: true }),
+        [] => Err("guest needs on or off".to_string()),
+        ["off", "--now", other, ..] | ["on" | "off", other, ..] | [other, ..] => {
+            Err(format!("unexpected argument '{other}'"))
+        }
+    }
+}
+
+/// Asks authd `request` and gives the text of its `ok`.
+fn ask_authd(request: &Request) -> Result<String, Fail> {
+    match crate::account::ask(request)? {
+        Answer::Done(text) => Ok(text),
+        Answer::Refused(why) => Err(fail(why)),
     }
 }
 
@@ -182,6 +210,11 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         println!("{USAGE}");
         return Ok(0);
     }
+    if let Some(("guest", rest)) = words.split_first().map(|(first, rest)| (first.as_str(), rest)) {
+        let request = guest_change(rest).map_err(|why| usage(format!("{why}\n{USAGE}")))?;
+        println!("{}", ask_authd(&request)?);
+        return Ok(0);
+    }
     let command = Command::parse(&words).map_err(|why| usage(format!("{why}\n{USAGE}")))?;
     let text = ask(&command.request())?;
     match command {
@@ -227,6 +260,18 @@ mod tests {
             assert!(Command::parse(&words(line)).is_err(), "{line}");
         }
         assert!(Command::parse(&words("end 007")).is_err());
+    }
+
+    #[test]
+    fn the_guest_is_turned_on_and_off() {
+        let change = |line: &str| guest_change(&words(line));
+        assert_eq!(change("on"), Ok(Request::Guest { on: true, now: false }));
+        assert_eq!(change("off"), Ok(Request::Guest { on: false, now: false }));
+        assert_eq!(change("off --now"), Ok(Request::Guest { on: false, now: true }));
+        assert_eq!(change(""), Err("guest needs on or off".into()));
+        assert_eq!(change("on --now"), Err("unexpected argument '--now'".into()));
+        assert_eq!(change("maybe"), Err("unexpected argument 'maybe'".into()));
+        assert_eq!(change("off --now again"), Err("unexpected argument 'again'".into()));
     }
 
     #[test]

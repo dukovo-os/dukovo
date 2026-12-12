@@ -300,6 +300,9 @@ pub(super) fn check_managers(
                 shown(name)
             ));
         };
+        if files.is_guest(manager) {
+            return Err(super::guest::NO_MANAGING.into());
+        }
         if name == account {
             return Err(format!("{name} cannot manage itself (ACC-107)"));
         }
@@ -482,6 +485,9 @@ pub(super) fn install_check(files: &Files, check: &InstallCheck, peer: Peer) -> 
     else {
         return Answer::Done(request::INSTALL_ALLOWED.into());
     };
+    if files.is_guest(&user) {
+        return Answer::Refused(super::guest::NO_INSTALLS.into());
+    }
     let rules = match Managed::read() {
         Ok(managed) => managed.rules(user.uid),
         Err(why) => return Answer::Refused(why),

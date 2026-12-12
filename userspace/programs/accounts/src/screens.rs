@@ -197,6 +197,12 @@ pub enum ScreenEvent {
         /// How it ended.
         how: Ended,
     },
+    /// The guest's last session is being erased, and the guest cannot
+    /// sign in until it is (ADR 1126): `guest-wiping`.
+    GuestWiping,
+    /// The guest may sign in, or went off: the tiles are to be asked
+    /// again (ADR 1126). `guest-ready`.
+    GuestReady,
 }
 
 impl ScreenEvent {
@@ -204,6 +210,8 @@ impl ScreenEvent {
     pub fn encode(&self) -> String {
         match self {
             ScreenEvent::Ended { number, how } => format!("ended {number} {}\n", how.word()),
+            ScreenEvent::GuestWiping => "guest-wiping\n".into(),
+            ScreenEvent::GuestReady => "guest-ready\n".into(),
         }
     }
 
@@ -215,6 +223,8 @@ impl ScreenEvent {
             ["ended", number, how] => {
                 Some(ScreenEvent::Ended { number: number.parse().ok()?, how: Ended::of(how)? })
             }
+            ["guest-wiping"] => Some(ScreenEvent::GuestWiping),
+            ["guest-ready"] => Some(ScreenEvent::GuestReady),
             _ => None,
         }
     }
@@ -349,6 +359,16 @@ mod tests {
         }
         assert_eq!(ScreenEvent::decode("frozen 412 1765000000\n"), None);
         assert_eq!(ScreenEvent::decode("ended 412 melted\n"), None);
+    }
+
+    #[test]
+    fn the_guests_lines_read_back() {
+        assert_eq!(ScreenEvent::GuestWiping.encode(), "guest-wiping\n");
+        assert_eq!(ScreenEvent::GuestReady.encode(), "guest-ready\n");
+        for event in [ScreenEvent::GuestWiping, ScreenEvent::GuestReady] {
+            assert_eq!(ScreenEvent::decode(&event.encode()), Some(event));
+        }
+        assert_eq!(ScreenEvent::decode("guest-ready 59001\n"), None);
     }
 
     #[test]

@@ -28,6 +28,7 @@
 pub mod console;
 pub mod forwarding;
 pub mod group;
+pub mod guest;
 #[cfg(feature = "hash")]
 pub mod hash;
 pub mod lifecycle;
@@ -73,7 +74,9 @@ pub const USERS: &str = "/users";
 /// The shell an account gets: nukesh(1), Dukovo's own.
 pub const SHELL: &str = "/system/commands/nukesh";
 /// The numbers of people's accounts, as on Debian and Fedora; those below
-/// are the system's (root is 0) and, from Phase 13d, services'.
+/// are the system's (root is 0) and, from Phase 13d, services'. The last
+/// thousand are the guests' ([`guest::BLOCK`]), which no account made
+/// with [`add`] gets.
 pub const FIRST_USER: u32 = 1000;
 /// The last of them.
 pub const LAST_USER: u32 = 59999;
@@ -468,11 +471,12 @@ pub fn retired_line(number: u32, name: &str, day: &str) -> String {
     format!("{number}:{name}:{day}\n")
 }
 
-/// The number a new account gets: the lowest from [`FIRST_USER`] that no
-/// user and no group has, and that no removed account had (`retired`), so
-/// that the files a removed account left are never another's.
+/// The number a new account gets: the lowest from [`FIRST_USER`], below
+/// the guests' block, that no user and no group has, and that no removed
+/// account had (`retired`), so that the files a removed account left are
+/// never another's.
 pub fn free_number(users: &Table<User>, groups: &Table<Group>, retired: &[u32]) -> Option<u32> {
-    free_in(FIRST_USER..=LAST_USER, users, groups, retired)
+    free_in(FIRST_USER..=guest::FIRST - 1, users, groups, retired)
 }
 
 /// The lowest number of `range` that no user and no group has and no
@@ -483,11 +487,13 @@ fn free_in(
     groups: &Table<Group>,
     retired: &[u32],
 ) -> Option<u32> {
-    range.into_iter().find(|&n| {
-        !users.entries().any(|u| u.uid == n)
-            && !groups.entries().any(|g| g.gid == n)
-            && !retired.contains(&n)
-    })
+    let taken: std::collections::HashSet<u32> = users
+        .entries()
+        .map(|u| u.uid)
+        .chain(groups.entries().map(|g| g.gid))
+        .chain(retired.iter().copied())
+        .collect();
+    range.into_iter().find(|n| !taken.contains(n))
 }
 
 /// Adds the account `name` to `users` and `groups`, as authd(8) and `ob

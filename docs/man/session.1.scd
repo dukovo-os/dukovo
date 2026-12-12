@@ -21,11 +21,14 @@ session - the graphical session: show its state, lock it, switch people, sign ou
 
 *session end* _N_
 
+*session guest* *on*|*off* [*--now*]
+
 # DESCRIPTION
 
 *session* asks *sessiond*(8) about the graphical sessions on the screens
 (ADR 1125). It sends one request to _/system/live/sessiond/socket_ and
-prints the answer.
+prints the answer. *session guest* asks *authd*(8) instead, at
+_/system/live/authd/socket_, which keeps the guest's account.
 
 # COMMANDS
 
@@ -55,16 +58,33 @@ prints the answer.
 	Root only. Ends session _N_ and what it runs, as *user end* does for
 	an account. What was not saved is lost.
 
+*session guest on*
+	Root only. Turns the guest on (ADR 1126): the sign-in screen offers
+	Guest, which anyone signs in to without a password, one session at
+	a time, and everything it leaves is erased at its sign-out
+	(*authd*(8), GUEST). Refused with SES-105 when an account or a group
+	named *guest* is there already. The guest is off at first.
+
+*session guest off* [*--now*]
+	Root only. Turns the guest off: its account and home go once its
+	last session is erased. Refused while a guest session runs, unless
+	*--now* ends that session first; what the guest did not save is lost
+	either way.
+
 # EXIT STATUS
 
-0 when *sessiond* answered *ok*. Otherwise not 0, with its words, or
-that it is not running, on the standard error.
+0 when *sessiond*, or *authd* for *guest*, answered *ok*. Otherwise
+not 0, with its words, or that it is not running, on the standard
+error.
 
 # FILES
 
 _/system/live/sessiond/socket_
 	*sessiond*'s socket.
 
+_/system/live/authd/socket_
+	*authd*'s socket, for *guest*.
+
 # SEE ALSO
 
-*sessiond*(8), *session.toml*(5), *desktop*(1), *user*(1), *who*(1)
+*sessiond*(8), *authd*(8), *session.toml*(5), *desktop*(1), *user*(1), *who*(1)

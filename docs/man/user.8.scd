@@ -65,7 +65,9 @@ A command that names an account there is none called is refused with
 already with *ACC-105*.
 
 *user add* makes the account _name_: its user and group, its password
-and its home, _/users/_*name*. It asks for the password twice, unseen,
+and its home, _/users/_*name*, with the lowest number from 1000 that is
+free, below 59000: 59000 to 59999 are the guest's (*authd*(8), GUEST).
+It asks for the password twice, unseen,
 at the terminal; with no terminal, as in a script, the password is the
 first line of the standard input, asked once. No rules are forced on it:
 an empty password, or one shorter than 8 characters, or one of the

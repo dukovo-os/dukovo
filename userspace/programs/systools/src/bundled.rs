@@ -304,6 +304,20 @@ fn save_grants(grants: &Grants, uid: u32) -> Result<(), String> {
     write_whole(&format!("{}/{uid}", grants::FOLDER), &Grants::text(records), 0o600)
 }
 
+/// Forgets every grant held for the account `uid`, in memory and in its
+/// file: root's to ask, as authd does as it erases the guest (ADR 1126),
+/// whose next session has another number and is asked again.
+fn forget_person(shared: &Shared, asker: u32, uid: u32) -> Result<String, String> {
+    if asker != 0 {
+        return Err("only authd, which runs as root, has bundled forget an account's grants".into());
+    }
+    let mut grants = shared.grants();
+    let forgotten = grants.0.remove(&uid).map_or(0, |records| records.len());
+    save_grants(&grants, uid)?;
+    audit!("forgot the {forgotten} grants of user {uid}, as authd asked");
+    Ok(format!("forgot the {forgotten} grants of user {uid}"))
+}
+
 /// Reads every person's grants. A file bundled cannot read is set aside,
 /// as `UID.bad`, and its person is asked again.
 fn read_grants() -> Result<Grants, Fail> {
@@ -5664,6 +5678,7 @@ fn serve(shared: &Shared, stream: UnixStream) {
         Ok(Request::AddOns) => link_commands(&shared.lock(), add_on_place(asker))
             .map(|()| format!("linked the commands of {}'s add-ons", whom(add_on_place(asker)))),
         Ok(Request::Folders { ids }) => folders(shared, &mut connection, asker, &ids),
+        Ok(Request::ForgetPerson { uid }) => forget_person(shared, asker, uid),
         Ok(Request::Ask { id, permission, list }) => {
             ask(shared, &connection, asker, &id, &permission, &list)
         }
@@ -6590,5 +6605,27 @@ mod tests {
         assert_eq!(theirs.len(), WATCHERS_MAX);
         assert_eq!(theirs.last().map(String::as_str), Some("org.example.mail"));
         drop((runners, only));
+    }
+
+    #[test]
+    fn only_root_has_an_accounts_grants_forgotten() {
+        let shared = Shared {
+            registry: Mutex::new(Registry::default()),
+            grants: Mutex::new(Grants::default()),
+            watchers: Mutex::new(Vec::new()),
+            connections: AtomicUsize::new(0),
+            catalogs: Mutex::new(()),
+            wake: (Mutex::new(Wake::default()), Condvar::new()),
+            tonight: Mutex::new(()),
+            sheet: Kept::default(),
+            in_force: true,
+        };
+        shared.grants().0.insert(59_001, Vec::new());
+        let refused = forget_person(&shared, 59_001, 59_001);
+        assert_eq!(
+            refused,
+            Err("only authd, which runs as root, has bundled forget an account's grants".into())
+        );
+        assert!(shared.grants().0.contains_key(&59_001), "a refusal forgets nothing");
     }
 }

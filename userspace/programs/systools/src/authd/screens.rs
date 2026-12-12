@@ -32,6 +32,12 @@
 //! process of a `screen` login session of that number, in a screen
 //! domain, acting for a person. Their keepers are no longer authd's
 //! children, so their ends are found in `/processes` rather than reaped.
+//!
+//! The guest (ADR 1126, [`super::guest`]) signs in here alone, with no
+//! password, one session at a time, and unlocks with none, as its lock is
+//! a curtain; its tile comes last and says `guest`. authd keeps its
+//! session's domain, to stop it as the session ends and the guest is
+//! erased, and never takes a guest session back.
 
 use std::fs;
 use std::io;
@@ -50,9 +56,9 @@ use radix_abi::process::LoginKind;
 use ring::rand::{SecureRandom, SystemRandom};
 
 use super::people::{self, People};
-use super::{Authd, Checked, Files, Peer, Session, disabled_words, lifecycle, managing};
+use super::{Authd, Checked, Files, Peer, Session, disabled_words, guest, lifecycle, managing};
 use super::{console, note_first_sign_in, password_changed, password_policy, read_text, record};
-use crate::signin::{self, Keeper};
+use crate::signin::{self, Keeper, Spares};
 use crate::{proc, sessions};
 
 /// The most screen sessions at once (SES-101).
@@ -86,6 +92,9 @@ pub(super) struct Screen {
     child: bool,
     /// How it is ending, once something ended it.
     ending: Option<Ended>,
+    /// The guest's session's domain, which authd stops as it ends; any
+    /// other's it lets go of once the keeper started.
+    domain: Option<Spares>,
 }
 
 /// A sign-in held back until its person chooses a new password (ADR
@@ -234,12 +243,21 @@ fn refused(refusal: &ScreenRefusal) -> Answer {
 
 /// The tiles for `people`, each with when they last signed in at the
 /// screen, if they have, and their screen session, if they have one: the
-/// one who signed in there last first, then the rest by name.
-fn tiles(mut people: Vec<(&User, Option<i64>, Option<u64>)>) -> Vec<Tile> {
-    let last = people.iter().filter_map(|&(user, at, _)| Some((at?, user.uid))).max();
+/// one who signed in there last first, then the rest by name, and the
+/// guest, numbered `guest`, last of all.
+fn tiles(mut people: Vec<(&User, Option<i64>, Option<u64>)>, guest: Option<u32>) -> Vec<Tile> {
+    let is_guest = |user: &User| guest == Some(user.uid);
+    let last = people
+        .iter()
+        .filter(|(user, ..)| !is_guest(user))
+        .filter_map(|&(user, at, _)| Some((at?, user.uid)))
+        .max();
     people.sort_by(|a, b| {
         let first = |uid: u32| last.is_some_and(|(_, last)| last == uid);
-        first(b.0.uid).cmp(&first(a.0.uid)).then_with(|| a.0.name.cmp(&b.0.name))
+        is_guest(a.0)
+            .cmp(&is_guest(b.0))
+            .then_with(|| first(b.0.uid).cmp(&first(a.0.uid)))
+            .then_with(|| a.0.name.cmp(&b.0.name))
     });
     people
         .into_iter()
@@ -248,7 +266,7 @@ fn tiles(mut people: Vec<(&User, Option<i64>, Option<u64>)>) -> Vec<Tile> {
             full_name: user.full_name.clone(),
             picture: false,
             signed_in,
-            guest: false,
+            guest: is_guest(user),
         })
         .collect()
 }
@@ -362,7 +380,8 @@ impl Authd {
                 (user, last_at_screen(user.uid), signed_in)
             })
             .collect();
-        Answer::Done(Tile::encode_all(&tiles(people)))
+        let guest = files.guest().map(|guest| guest.uid);
+        Answer::Done(Tile::encode_all(&tiles(people, guest)))
     }
 
     /// `screen-session`: opens `name`'s screen session with the holder and
@@ -382,6 +401,9 @@ impl Authd {
             return (not_sessiond(), now);
         }
         self.tidy_screens();
+        if let Some(guest) = files.guest().filter(|guest| guest.name == name).cloned() {
+            return (self.guest_screen_session(files, &guest, descriptors, peer), now);
+        }
         let checked = self.check_password_why(files, name, password, peer.source(), peer, now);
         if let Err((answer, at, why)) = checked {
             let refusal = match why {
@@ -508,6 +530,26 @@ impl Authd {
         (self.open_screen(files, &user, new, descriptors, peer), now)
     }
 
+    /// Opens a guest session, `guest` being the guest's account, with the
+    /// holder and the link in `descriptors`: no password is asked, and
+    /// none is read. Not while the last guest session is being erased
+    /// (SES-103), nor while one runs.
+    fn guest_screen_session(
+        &mut self,
+        files: &Files,
+        guest: &User,
+        descriptors: Vec<OwnedFd>,
+        peer: Peer,
+    ) -> Answer {
+        if let Some(why) = self.guest_held_back() {
+            return refused(&ScreenRefusal::Busy(why));
+        }
+        if let Err(refusal) = self.may_open(guest) {
+            return refused(&refusal);
+        }
+        self.open_screen(files, guest, &[], descriptors, peer)
+    }
+
     /// Why `user` may not have a new screen session now: they have one,
     /// or there are [`SCREENS_MAX`].
     fn may_open(&self, user: &User) -> Result<(), ScreenRefusal> {
@@ -562,9 +604,13 @@ impl Authd {
             Err(err) => return failed(&format!("cannot open /devices/null: {err}")),
         };
         // Open before the session's programs run, which may need it.
-        self.open_keyring_at_sign_in(files, user, password);
-        let groups =
-            accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
+        let is_guest = files.is_guest(user);
+        if is_guest {
+            self.open_guest_keyring(user);
+        } else {
+            self.open_keyring_at_sign_in(files, user, password);
+        }
+        let groups = guest::other_groups(files, user);
         let keeper = Keeper {
             null: null.as_fd(),
             holder: holder.as_fd(),
@@ -576,8 +622,9 @@ impl Authd {
             bound = Some(number);
             bind_sockets(number, user).map_err(|err| format!("its sockets: {err}"))
         });
-        // The domain lives while its processes run: authd needs it no more.
-        drop(domain);
+        // The domain lives while its processes run: authd needs it no more,
+        // but for the guest's, which it stops as the session ends.
+        let domain = is_guest.then_some(domain);
         let number = match started {
             Ok(number) => number,
             Err(why) => {
@@ -604,6 +651,7 @@ impl Authd {
             opened: console::unix_now(),
             child: true,
             ending: None,
+            domain,
         });
         Answer::Done(number.to_string())
     }
@@ -632,8 +680,7 @@ impl Authd {
             Ok(null) => null,
             Err(err) => return failed(&format!("cannot open /devices/null: {err}")),
         };
-        let groups =
-            accounts::other_groups(&user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
+        let groups = guest::other_groups(files, &user);
         let domain = self.people.of(&user);
         let first = match signin::start_screen(names, &user, &groups, number, null.as_fd(), domain)
         {
@@ -694,6 +741,11 @@ impl Authd {
             return (failed(&format!("there is no screen session {number}")), now);
         };
         let name = screen.name.clone();
+        // The guest's lock is a curtain: it has no password to ask for.
+        if files.guest().is_some_and(|guest| guest.uid == screen.uid) {
+            audit!("the guest unlocked screen session {number}, for process {}", peer.process);
+            return (Answer::Done(String::new()), now);
+        }
         let checked = self.check_password_why(files, &name, password, peer.source(), peer, now);
         if let Err((answer, at, why)) = checked {
             let refusal = match why {
@@ -761,6 +813,13 @@ impl Authd {
             }
         }
         self.clients[i].screen_events = true;
+        // Guest sessions ended as authd started, before sessiond came: it
+        // reads these after the answer.
+        let now = Instant::now();
+        for number in std::mem::take(&mut self.guest.ended_at_start) {
+            let line = ScreenEvent::Ended { number, how: Ended::Forced }.encode();
+            self.clients[i].tell(line.as_bytes(), now);
+        }
         Answer::Done(String::new())
     }
 
@@ -780,7 +839,8 @@ impl Authd {
                 continue;
             }
             let Some((user, ready)) = taken_back(files, number, &processes) else { continue };
-            if self.screens.of(user.uid).is_some() {
+            // A guest's is ended and erased as authd starts, never kept.
+            if self.screens.of(user.uid).is_some() || files.is_guest(user) {
                 continue;
             }
             let started = processes.iter().find(|p| p.number == number).map_or(0, |p| p.started_ns);
@@ -794,6 +854,7 @@ impl Authd {
                 opened: boot + (started / 1_000_000_000) as i64,
                 child: false,
                 ending: None,
+                domain: None,
             });
         }
         let kept: Vec<String> = self
@@ -884,7 +945,8 @@ impl Authd {
     }
 
     /// Forgets screen session `number`, which ended as `how`: removes its
-    /// folder and tells sessiond.
+    /// folder and tells sessiond. A guest's is erased then, its domains
+    /// stopped first.
     fn screen_gone(&mut self, number: u64, how: Ended) {
         let Some(index) = self.screens.open.iter().position(|s| s.number == number) else {
             return;
@@ -892,13 +954,26 @@ impl Authd {
         let screen = self.screens.open.remove(index);
         remove_folder(number);
         audit!("screen session {number} of {} ended: {}", screen.name, how.word());
-        let line = ScreenEvent::Ended { number, how }.encode();
-        let now = Instant::now();
-        for client in self.clients.iter_mut().filter(|c| c.screen_events) {
-            client.tell(line.as_bytes(), now);
-        }
-        drop(screen);
+        self.tell_screen_events(&ScreenEvent::Ended { number, how });
         self.close_idle_keyrings();
+        if let Some(domain) = screen.domain {
+            let mut domains = vec![domain];
+            domains.extend(self.people.take(screen.uid));
+            self.start_wipe(screen.uid, domains, &[]);
+        }
+    }
+
+    /// Tells `event` on sessiond's `screen-events` connection: whether
+    /// there was one.
+    pub(super) fn tell_screen_events(&mut self, event: &ScreenEvent) -> bool {
+        let line = event.encode();
+        let now = Instant::now();
+        let mut told = false;
+        for client in self.clients.iter_mut().filter(|c| c.screen_events && !c.done) {
+            client.tell(line.as_bytes(), now);
+            told = true;
+        }
+        told
     }
 
     /// Forgets the sessions taken back whose keepers the kernel no longer
@@ -987,6 +1062,7 @@ mod tests {
             opened: 0,
             child: false,
             ending: None,
+            domain: None,
         });
         assert_eq!(screens.of_login(10, 1000), Some(10));
         assert_eq!(screens.of_login(10, 1001), None);
@@ -998,7 +1074,7 @@ mod tests {
     fn the_last_at_the_screen_comes_first_then_everyone_by_name() {
         let (ana, bo, cy) = (person("ana", 1000), person("bo", 1001), person("cy", 1002));
         let tiles =
-            tiles(vec![(&ana, Some(10), None), (&bo, None, None), (&cy, Some(20), Some(7))]);
+            tiles(vec![(&ana, Some(10), None), (&bo, None, None), (&cy, Some(20), Some(7))], None);
         let names: Vec<_> = tiles.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["cy", "ana", "bo"]);
         assert_eq!(tiles[0].signed_in, Some(7));
@@ -1008,7 +1084,7 @@ mod tests {
     #[test]
     fn with_no_one_at_the_screen_yet_the_tiles_go_by_name() {
         let (ana, bo) = (person("ana", 1000), person("bo", 1001));
-        let tiles = tiles(vec![(&bo, None, None), (&ana, None, None)]);
+        let tiles = tiles(vec![(&bo, None, None), (&ana, None, None)], None);
         let names: Vec<_> = tiles.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["ana", "bo"]);
     }
@@ -1018,7 +1094,21 @@ mod tests {
         // A disabled, ended or managed account is a tile as any other:
         // nothing of the account but its names and its session goes in.
         let ana = person("ana", 1000);
-        let tile = &tiles(vec![(&ana, None, None)])[0];
+        let tile = &tiles(vec![(&ana, None, None)], None)[0];
         assert_eq!(tile.encode(), "ana:ana full:");
+    }
+
+    #[test]
+    fn the_guests_tile_comes_last_and_says_so() {
+        let (ana, bo) = (person("ana", 1000), person("bo", 1001));
+        let mut guest = person("guest", 59_001);
+        guest.full_name = "Guest".into();
+        // Even signed in at the screen last, and running.
+        let people = vec![(&guest, Some(30), Some(412)), (&bo, None, None), (&ana, Some(10), None)];
+        let tiles = tiles(people, Some(59_001));
+        let names: Vec<_> = tiles.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["ana", "bo", "guest"]);
+        assert_eq!(tiles[2].encode(), "guest:Guest:signed-in=412 guest");
+        assert!(!tiles[0].guest && !tiles[1].guest);
     }
 }

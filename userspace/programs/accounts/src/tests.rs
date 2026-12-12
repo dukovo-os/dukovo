@@ -73,6 +73,17 @@ fn new_accounts_take_the_lowest_free_number() {
 }
 
 #[test]
+fn new_accounts_never_take_a_guests_number() {
+    let none = users("root:x:0:0::/:/bin/sh\n");
+    let no_groups = groups("root:x:0:\n");
+    // Every number below the guests' block gone: none is left to give.
+    let below: Vec<u32> = (FIRST_USER..guest::FIRST).collect();
+    assert_eq!(free_number(&none, &no_groups, &below), None);
+    let all_but_last: Vec<u32> = (FIRST_USER..guest::FIRST - 1).collect();
+    assert_eq!(free_number(&none, &no_groups, &all_but_last), Some(guest::FIRST - 1));
+}
+
+#[test]
 fn removing_accounts() {
     let mut users = users(
         "root:x:0:0::/:/bin/sh\nalice:x:1000:1000::/users/alice:/bin/sh\n\
@@ -1755,6 +1766,29 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
         b"end-screen-session\x00412\0maybe\0",
         b"screen-sessions\x00412,,x\0",
     ] {
+        assert!(Request::decode(malformed).is_err(), "{malformed:?}");
+    }
+}
+
+#[test]
+fn the_guest_requests_read_back() {
+    let requests = [
+        (Request::Guest { on: true, now: false }, b"guest\0on\0".to_vec()),
+        (Request::Guest { on: false, now: false }, b"guest\0off\0".to_vec()),
+        (Request::Guest { on: false, now: true }, b"guest\0off\0now\0".to_vec()),
+    ];
+    for (request, bytes) in requests {
+        assert_eq!(request.encode(), bytes);
+        assert_eq!(Request::decode(&bytes), Ok(request));
+    }
+    assert_eq!(
+        format!("{:?}", Request::Guest { on: false, now: true }),
+        "Guest { on: false, now: true }"
+    );
+    // `now` ends a session for `off` alone: turning the guest on ends none.
+    for malformed in
+        [b"guest\0on\0now\0".as_slice(), b"guest\0\0", b"guest\0yes\0", b"guest\0off\0later\0"]
+    {
         assert!(Request::decode(malformed).is_err(), "{malformed:?}");
     }
 }

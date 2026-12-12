@@ -77,6 +77,8 @@
 //! screen-events\0
 //! screen-sessions\0412,530\0
 //! session-of\0412\0
+//! guest\0on\0
+//! guest\0off\0now\0
 //! ```
 //!
 //! The web console's requests, `console` and a verb, are in
@@ -887,6 +889,15 @@ pub enum Request {
         /// The login session's number.
         login: u64,
     },
+    /// Turns the guest on, making its account, or off, removing it (ADR
+    /// 1126): root's to ask. `now` ends a guest session that runs first,
+    /// which is refused otherwise; it goes with `off` alone.
+    Guest {
+        /// Whether the guest is to be on.
+        on: bool,
+        /// Whether a guest session that runs is ended for it.
+        now: bool,
+    },
 }
 
 /// What kind of account [`Request::Add`] makes (ADR 1110).
@@ -1532,6 +1543,9 @@ pub const JOB_ENDED: &str = "its owner's account has ended";
 pub const JOB_OUT_OF_HOURS: &str = "its owner is outside their sign-in hours";
 /// Why a job did not run: its owner is no person's account, nor root's.
 pub const JOB_NO_USER: &str = "its owner is no person's account";
+/// Why a job did not run: its owner is the guest, who has no jobs (ADR
+/// 1126).
+pub const JOB_GUEST: &str = "its owner is the guest, whose jobs never run";
 
 /// The longest name of an entry in a keyring, in bytes.
 pub const KEYRING_NAME_MAX: usize = 256;
@@ -2147,6 +2161,9 @@ impl Request {
                 number = login.to_string();
                 vec![b"session-of", number.as_bytes()]
             }
+            Request::Guest { on: true, .. } => vec![b"guest", b"on"],
+            Request::Guest { on: false, now: false } => vec![b"guest", b"off"],
+            Request::Guest { on: false, now: true } => vec![b"guest", b"off", b"now"],
             Request::SshHelp { connection, proof: HelpProof::Key { signed, signature } } => {
                 hexed = [hex(signed), hex(signature), String::new()];
                 vec![
@@ -2636,6 +2653,9 @@ impl Request {
             [b"session-of", login] => {
                 Ok(Request::SessionOf { login: text(login)?.parse().map_err(|_| malformed())? })
             }
+            [b"guest", b"on"] => Ok(Request::Guest { on: true, now: false }),
+            [b"guest", b"off"] => Ok(Request::Guest { on: false, now: false }),
+            [b"guest", b"off", b"now"] => Ok(Request::Guest { on: false, now: true }),
             [b"help-log"] => Ok(Request::HelpLog { id: None }),
             [b"help-log", id] => Ok(Request::HelpLog { id: Some(text(id)?) }),
             [b"help-allow-elevate", password] => {
@@ -2763,7 +2783,8 @@ impl Request {
             | Request::EndScreenSession { .. }
             | Request::ScreenEvents
             | Request::ScreenSessions { .. }
-            | Request::SessionOf { .. } => {}
+            | Request::SessionOf { .. }
+            | Request::Guest { .. } => {}
         }
     }
 }
@@ -2972,6 +2993,7 @@ impl std::fmt::Debug for Request {
                 write!(f, "ScreenSessions {{ numbers: {numbers:?} }}")
             }
             Request::SessionOf { login } => write!(f, "SessionOf {{ login: {login} }}"),
+            Request::Guest { on, now } => write!(f, "Guest {{ on: {on}, now: {now} }}"),
         }
     }
 }

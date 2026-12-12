@@ -199,6 +199,11 @@ the audit log. A terminal that is not a console's is answered
 question: bundled records it, and tells each run of the bundle that
 watches, on the *watch* connection its runner keeps, at once.
 
+Asked *forget-person* _UID_ by root, bundled forgets every grant of that
+account, in its memory and its file: *authd*(8) asks it as it erases the
+guest's last session (ADR 1126), so that the next guest, who has another
+number, is asked again.
+
 # CATALOGS
 
 bundled reads the catalogs set in _/system/settings/catalogs_ with

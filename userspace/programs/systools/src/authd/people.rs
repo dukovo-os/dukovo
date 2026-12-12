@@ -101,6 +101,12 @@ impl People {
         make_domain(&name).map_err(|why| format!("cannot make the domain people/{name}: {why}"))
     }
 
+    /// Takes the domain of the person `number` out of those kept, to stop
+    /// it: the guest's, whose session ended (ADR 1126).
+    pub(super) fn take(&mut self, number: u32) -> Option<Spares> {
+        self.kept.remove(&number)
+    }
+
     /// The numbers of the people with a domain, in order.
     pub(super) fn numbers(&self) -> Vec<u32> {
         let mut numbers: Vec<u32> = self.kept.keys().copied().collect();
