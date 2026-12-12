@@ -13,6 +13,9 @@
 #![forbid(unsafe_code)]
 
 pub mod color;
+mod effects;
 pub mod geometry;
 pub mod gradient;
+pub mod scene;
 pub mod stroke;
+pub mod tiles;

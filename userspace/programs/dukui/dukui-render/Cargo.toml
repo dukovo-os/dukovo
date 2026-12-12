@@ -35,5 +35,13 @@ libm = "0.2.16"
 # feature stays off: with it on, kurbo's own float calls resolve to `std`.
 arrayvec = { version = "0.7.9", default-features = false }
 
+[features]
+# The golden-image harness, for DukUI's tests and apps' own: it draws at
+# the scalar SIMD level, which needs fearless_simd to keep that path.
+testing = ["fearless_simd/force_support_fallback"]
+
+[dev-dependencies]
+fearless_simd = { version = "1.3.0", default-features = false, features = ["std", "force_support_fallback"] }
+
 [lints]
 workspace = true

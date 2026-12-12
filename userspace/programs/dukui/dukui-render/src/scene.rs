@@ -1,0 +1,396 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The scene: what a layer draws, as plain data.
+//!
+//! A [`Scene`] is a display list in device pixels at one scale, recorded
+//! by the painter and drawn by the [renderer](crate::tiles::Renderer) in
+//! the order it was recorded. It holds no reference into the state that
+//! recorded it, so it moves to the thread that draws it as it is. Colors
+//! are converted once, as they are recorded, into the window's format
+//! (premultiplied sRGB at 8 bits a channel, section 36.3); strokes arrive
+//! already expanded into fills, so the renderer draws fills only.
+
+use std::sync::Arc;
+use std::vec::Vec;
+
+use vello_common::color::{AlphaColor, Srgb};
+use vello_common::kurbo::{Affine, BezPath, Rect, Shape as _};
+use vello_common::paint::Image;
+use vello_common::peniko::{self, Compose, Fill as FillRule, Mix};
+
+/// How a group's pixels combine with what is under them: the sixteen
+/// modes of CSS Compositing, each composited source over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BlendMode {
+    /// The group covers what is under it.
+    #[default]
+    Normal,
+    /// Darkens: the product of the two colors.
+    Multiply,
+    /// Lightens: the inverse of the product of the inverses.
+    Screen,
+    /// Multiply or screen, as the color under it is dark or light.
+    Overlay,
+    /// The darker of the two, a channel at a time.
+    Darken,
+    /// The lighter of the two, a channel at a time.
+    Lighten,
+    /// Brightens what is under it to reflect the group.
+    ColorDodge,
+    /// Darkens what is under it to reflect the group.
+    ColorBurn,
+    /// A softer overlay.
+    SoftLight,
+    /// Multiply or screen, as the group's color is dark or light.
+    HardLight,
+    /// The difference of the two, a channel at a time.
+    Difference,
+    /// As `Difference`, with less contrast.
+    Exclusion,
+    /// The group's hue, with the saturation and luminosity under it.
+    Hue,
+    /// The group's saturation, with the hue and luminosity under it.
+    Saturation,
+    /// The group's hue and saturation, with the luminosity under it.
+    Color,
+    /// The group's luminosity, with the hue and saturation under it.
+    Luminosity,
+}
+
+impl BlendMode {
+    /// The mode in the renderer's terms.
+    pub(crate) fn to_peniko(self) -> peniko::BlendMode {
+        let mix = match self {
+            Self::Normal => Mix::Normal,
+            Self::Multiply => Mix::Multiply,
+            Self::Screen => Mix::Screen,
+            Self::Overlay => Mix::Overlay,
+            Self::Darken => Mix::Darken,
+            Self::Lighten => Mix::Lighten,
+            Self::ColorDodge => Mix::ColorDodge,
+            Self::ColorBurn => Mix::ColorBurn,
+            Self::SoftLight => Mix::SoftLight,
+            Self::HardLight => Mix::HardLight,
+            Self::Difference => Mix::Difference,
+            Self::Exclusion => Mix::Exclusion,
+            Self::Hue => Mix::Hue,
+            Self::Saturation => Mix::Saturation,
+            Self::Color => Mix::Color,
+            Self::Luminosity => Mix::Luminosity,
+        };
+        peniko::BlendMode::new(mix, Compose::SrcOver)
+    }
+}
+
+/// A box of whole device pixels: `x0` and `y0` in, `x1` and `y1` out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Bounds {
+    pub(crate) x0: i32,
+    pub(crate) y0: i32,
+    pub(crate) x1: i32,
+    pub(crate) y1: i32,
+}
+
+impl Bounds {
+    /// No pixels.
+    pub(crate) const EMPTY: Self = Self { x0: 0, y0: 0, x1: 0, y1: 0 };
+
+    /// The pixels a shape with this bounding box can touch, anti-aliasing
+    /// included: the box rounded out, and one pixel more on each side.
+    /// Coordinates far outside any target are held at a quarter of `i32`'s
+    /// range, so sums of them do not overflow.
+    pub(crate) fn around(rect: Rect) -> Self {
+        const LIMIT: f64 = (i32::MAX / 4) as f64;
+        if !(rect.x0 <= rect.x1 && rect.y0 <= rect.y1) {
+            return Self::EMPTY;
+        }
+        // In range after the clamp, so the casts are exact.
+        #[expect(clippy::cast_possible_truncation, reason = "clamped to a quarter of i32's range")]
+        let held = |value: f64| value.clamp(-LIMIT, LIMIT) as i32;
+        Self {
+            x0: held(rect.x0.floor()) - 1,
+            y0: held(rect.y0.floor()) - 1,
+            x1: held(rect.x1.ceil()) + 1,
+            y1: held(rect.y1.ceil()) + 1,
+        }
+    }
+
+    /// Whether it holds no pixel.
+    pub(crate) fn is_empty(self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+
+    /// The pixels in both.
+    pub(crate) fn intersect(self, other: Self) -> Self {
+        let out = Self {
+            x0: self.x0.max(other.x0),
+            y0: self.y0.max(other.y0),
+            x1: self.x1.min(other.x1),
+            y1: self.y1.min(other.y1),
+        };
+        if out.is_empty() { Self::EMPTY } else { out }
+    }
+
+    /// The smallest box holding both.
+    pub(crate) fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+
+    /// The box grown by `by` pixels on every side.
+    pub(crate) fn grown(self, by: i32) -> Self {
+        if self.is_empty() {
+            return self;
+        }
+        Self { x0: self.x0 - by, y0: self.y0 - by, x1: self.x1 + by, y1: self.y1 + by }
+    }
+
+    /// Whether the two share a pixel.
+    pub(crate) fn meets(self, other: Self) -> bool {
+        !self.intersect(other).is_empty()
+    }
+
+    /// Its width in pixels.
+    pub(crate) fn width(self) -> u32 {
+        self.x1.abs_diff(self.x0)
+    }
+
+    /// Its height in pixels.
+    pub(crate) fn height(self) -> u32 {
+        self.y1.abs_diff(self.y0)
+    }
+}
+
+/// An outline in device pixels.
+#[derive(Clone, Debug)]
+pub(crate) enum Geometry {
+    /// A rectangle, which the renderer fills on a faster path.
+    Rect(Rect),
+    /// Any other outline.
+    Path(Arc<BezPath>),
+}
+
+impl Geometry {
+    /// The box that holds it.
+    pub(crate) fn bounding_box(&self) -> Rect {
+        match self {
+            Self::Rect(rect) => rect.abs(),
+            Self::Path(path) => path.bounding_box(),
+        }
+    }
+}
+
+/// What fills an outline, in device pixels.
+#[derive(Clone, Debug)]
+pub(crate) enum Brush {
+    /// A color, in sRGB already.
+    Solid(AlphaColor<Srgb>),
+    /// A gradient with sRGB stops, and where it lies.
+    Gradient(Arc<peniko::Gradient>, Affine),
+    /// Pixels, and where they lie.
+    Image(Image, Affine),
+}
+
+/// An outline filled with a brush.
+#[derive(Clone, Debug)]
+pub(crate) struct Fill {
+    pub(crate) geometry: Geometry,
+    pub(crate) rule: FillRule,
+    pub(crate) brush: Brush,
+}
+
+/// What a group does to what is drawn inside it.
+#[derive(Clone, Debug)]
+pub(crate) enum GroupKind {
+    /// Clipped to an outline.
+    Clip(Geometry),
+    /// Drawn into a layer of its own, then composited onto what is under it
+    /// at an opacity, through a mask, with a blend mode.
+    Layer { opacity: f32, blend: BlendMode, mask: Option<Fill> },
+    /// Drawn apart, blurred with a Gaussian of this standard deviation in
+    /// device pixels, then composited source over.
+    Blur { sigma: f64 },
+}
+
+/// The start of a group; its contents follow it, up to its `End`.
+#[derive(Clone, Debug)]
+pub(crate) struct Group {
+    pub(crate) kind: GroupKind,
+    /// The pixels the group can touch, known once it ends.
+    pub(crate) bounds: Bounds,
+    /// The index of its `End`, known once it ends.
+    pub(crate) end: usize,
+}
+
+/// A shadow of an outline: its coverage blurred and filled with a color.
+#[derive(Clone, Debug)]
+pub(crate) struct Shadow {
+    /// The outline, already offset.
+    pub(crate) geometry: Geometry,
+    pub(crate) color: AlphaColor<Srgb>,
+    /// The Gaussian's standard deviation, in device pixels.
+    pub(crate) sigma: f64,
+}
+
+/// One thing a scene draws.
+#[derive(Clone, Debug)]
+pub(crate) enum Item {
+    Fill(Fill, Bounds),
+    Shadow(Shadow, Bounds),
+    Begin(Group),
+    End,
+}
+
+impl Item {
+    /// The pixels it can touch.
+    pub(crate) fn bounds(&self) -> Bounds {
+        match self {
+            Self::Fill(_, bounds) | Self::Shadow(_, bounds) => *bounds,
+            Self::Begin(group) => group.bounds,
+            Self::End => Bounds::EMPTY,
+        }
+    }
+}
+
+/// How far a Gaussian of standard deviation `sigma` reaches: three
+/// deviations, past which it adds less than half an 8-bit step.
+pub(crate) fn reach(sigma: f64) -> i32 {
+    // Held below a quarter of i32's range, so the cast is exact.
+    #[expect(clippy::cast_possible_truncation, reason = "held far inside i32's range")]
+    let reach = (3.0 * sigma).ceil().clamp(0.0, f64::from(i32::MAX / 4)) as i32;
+    reach
+}
+
+/// What a layer draws: a display list in device pixels at one scale.
+#[derive(Clone, Debug)]
+pub struct Scene {
+    scale: f64,
+    items: Vec<Item>,
+    /// The `Begin`s not yet ended, innermost last, while recording.
+    open: Vec<usize>,
+}
+
+impl Scene {
+    /// An empty scene for a layer at `scale` device pixels a logical pixel.
+    #[must_use]
+    pub fn new(scale: f64) -> Self {
+        Self { scale, items: Vec::new(), open: Vec::new() }
+    }
+
+    /// The device pixels a logical pixel.
+    #[must_use]
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    /// Whether it draws nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Empties it for recording again at `scale`, keeping its memory.
+    pub fn clear(&mut self, scale: f64) {
+        self.scale = scale;
+        self.items.clear();
+        self.open.clear();
+    }
+
+    /// The items, in drawing order. Every group has ended.
+    pub(crate) fn items(&self) -> &[Item] {
+        debug_assert!(self.open.is_empty(), "a group was begun and not ended");
+        &self.items
+    }
+
+    /// The pixels the scene can touch.
+    #[must_use]
+    pub(crate) fn bounds(&self) -> Bounds {
+        top_level(&self.items, 0, self.items.len())
+            .fold(Bounds::EMPTY, |all, item| all.union(item.bounds()))
+    }
+
+    /// Records a fill.
+    pub(crate) fn fill(&mut self, fill: Fill) {
+        let bounds = Bounds::around(fill.geometry.bounding_box());
+        if !bounds.is_empty() {
+            self.items.push(Item::Fill(fill, bounds));
+        }
+    }
+
+    /// Records a shadow.
+    pub(crate) fn shadow(&mut self, shadow: Shadow) {
+        let bounds = Bounds::around(shadow.geometry.bounding_box()).grown(reach(shadow.sigma));
+        if !bounds.is_empty() {
+            self.items.push(Item::Shadow(shadow, bounds));
+        }
+    }
+
+    /// Begins a group: what is recorded until the matching
+    /// [`end`](Self::end) is drawn inside it.
+    pub(crate) fn begin(&mut self, kind: GroupKind) {
+        self.open.push(self.items.len());
+        self.items.push(Item::Begin(Group { kind, bounds: Bounds::EMPTY, end: 0 }));
+    }
+
+    /// Ends the innermost group, or a group that drew nothing is dropped.
+    ///
+    /// # Panics
+    ///
+    /// If no group is open: the painter pairs every begin with an end.
+    pub(crate) fn end(&mut self) {
+        let begin = self.open.pop().expect("a group ends only after it begins");
+        let end = self.items.len();
+        let contents = top_level(&self.items, begin + 1, end)
+            .fold(Bounds::EMPTY, |all, item| all.union(item.bounds()));
+        let Item::Begin(group) = &mut self.items[begin] else {
+            unreachable!("`open` holds the indexes of begins")
+        };
+        let bounds = match &group.kind {
+            GroupKind::Clip(geometry) => {
+                contents.intersect(Bounds::around(geometry.bounding_box()))
+            }
+            GroupKind::Layer { mask: None, .. } => contents,
+            GroupKind::Layer { mask: Some(mask), .. } => {
+                contents.intersect(Bounds::around(mask.geometry.bounding_box()))
+            }
+            GroupKind::Blur { sigma } => contents.grown(reach(*sigma)),
+        };
+        if bounds.is_empty() {
+            self.items.truncate(begin);
+            return;
+        }
+        group.bounds = bounds;
+        group.end = end;
+        self.items.push(Item::End);
+    }
+}
+
+/// The items from `start` up to `stop` outside any group among them, as a
+/// group's contents count in the group's bounds. Every group among them
+/// has ended, so its `End` is where its `end` says.
+fn top_level(items: &[Item], start: usize, stop: usize) -> impl Iterator<Item = &Item> {
+    let mut index = start;
+    core::iter::from_fn(move || {
+        if index >= stop {
+            return None;
+        }
+        let item = &items[index];
+        index = match item {
+            Item::Begin(group) => group.end + 1,
+            _ => index + 1,
+        };
+        Some(item)
+    })
+}
