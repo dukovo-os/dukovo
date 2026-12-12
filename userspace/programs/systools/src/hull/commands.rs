@@ -49,8 +49,8 @@ use socket2::{Domain, SockAddr, Socket, Type};
 use sysapi::dir::Dir;
 
 use super::assemble::layout::{self, Entry, Kind, Look, Source};
-use super::checkpoint::image;
 use super::assemble::{self, Held, Input, Kernel};
+use super::checkpoint::image;
 use super::cli::{self, Command, Global, LayerCommand, ListFormat, LogFormat, PsFormat};
 use super::config::{BlockIo, Cpu, Memory, Pids, Resources};
 use super::cpuset::Machine;
@@ -312,7 +312,7 @@ impl Context {
             annotations: plan.annotations.clone(),
             owner: util::user_name(sysapi::process::uid()),
             keeper: 0,
-            domain: domain_path(&options.id),
+            domain: domain_path(options.id),
             config_digest: state::config_digest(&text),
         };
         container.write(lock, &state)?;
@@ -369,14 +369,15 @@ impl Context {
             Birth::Made { .. } => keeper::first(dir, &numbers, &fds, &alive)
                 .map_err(|why| fail(format!("making process 1: {why}")))?,
             Birth::Restored { options: asked, chain, work } => {
-                let (image, parents) = chain.split_first().ok_or_else(|| fail("no image".into()))?;
+                let (image, parents) =
+                    chain.split_first().ok_or_else(|| fail("no image".into()))?;
                 let mut sent = vec![image.as_fd(), work.as_fd()];
                 sent.extend(fds.iter().copied());
                 sent.extend(parents.iter().map(AsFd::as_fd));
                 let request = RestoreRequest {
                     frozen: asked.frozen,
-                    tcp_established: asked.tcp_established,
-                    file_locks: asked.file_locks,
+                    tcp_established: asked.image.tcp_established,
+                    file_locks: asked.image.file_locks,
                     parents: parents.len(),
                 };
                 keeper::restore(dir, request, &sent, &alive)
@@ -735,15 +736,15 @@ impl Context {
         if !matches!(status, Status::Running | Status::Paused) {
             return Err(fail(format!("Container cannot be checkpointed in {status} state")));
         }
-        let image = make_folder(&options.image_path)?;
-        let work = make_folder(&options.work_path)?;
+        let image = make_folder(&options.image.image_path)?;
+        let work = make_folder(&options.image.work_path)?;
         let parent = match &options.parent_path {
             None => None,
             Some(path) if Path::new(path).is_absolute() => {
                 return Err(fail("--parent-path must be relative".into()));
             }
             Some(path) => {
-                let real = Path::new(&options.image_path).join(path);
+                let real = Path::new(&options.image.image_path).join(path);
                 let opened = Dir::open(&real.to_string_lossy()).map_err(|error| {
                     fail(format!(
                         "invalid --parent-path: {}: {}",
@@ -757,8 +758,8 @@ impl Context {
         let request = CheckpointRequest {
             options: image::Options {
                 leave_running: options.leave_running,
-                tcp_established: options.tcp_established,
-                file_locks: options.file_locks,
+                tcp_established: options.image.tcp_established,
+                file_locks: options.image.file_locks,
                 pre_dump: options.pre_dump,
             },
             parent: options.parent_path.clone(),
@@ -781,8 +782,8 @@ impl Context {
     fn restore(&self, options: &cli::Restore) -> Result<i32, Fail> {
         // The image is read before anything is made: one that cannot be
         // read refuses the restore at once.
-        let chain = image_chain(&options.image_path)?;
-        let work = make_folder(&options.work_path)?;
+        let chain = image_chain(&options.image.image_path)?;
+        let work = make_folder(&options.image.work_path)?;
         if !options.detach {
             sysapi::signal::block(&PASSED_ON).map_err(|e| failed("its signals", &e))?;
             sysapi::process::become_subreaper().map_err(|e| failed("adopting process 1", &e))?;
@@ -867,8 +868,8 @@ fn image_chain(path: &str) -> Result<Vec<Dir>, Fail> {
     let mut at = PathBuf::from(path);
     let mut chain = vec![opened(&at)?];
     while let Some(dir) = chain.last() {
-        let header = image::read_header(dir)
-            .map_err(|why| fail(format!("{}: {why}", at.display())))?;
+        let header =
+            image::read_header(dir).map_err(|why| fail(format!("{}: {why}", at.display())))?;
         let Some(parent) = header.parent else { break };
         if chain.len() > image::CHAIN_MAX {
             return Err(fail(format!(
@@ -1239,6 +1240,14 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn checkpoint_help_exits_0_as_podman_asks_whether_hull_checkpoints() {
+        for verb in ["checkpoint", "restore"] {
+            let line = [verb, "--help"].map(std::ffi::OsString::from).to_vec();
+            assert_eq!(main(&mut crate::args::Args::new("hull", line)).unwrap(), 0, "{verb}");
+        }
     }
 
     #[test]
