@@ -46,12 +46,22 @@
 //! moves the pages of its spaces' private anonymous memory to them
 //! (ADR 0942, [`migrate`]).
 //!
+//! A checkpoint (ADR 0955, [`checkpoint`]) reads a frozen space's regions
+//! and writes its pages to a file, and a restore makes a new space from
+//! them. While a space notes the pages written ([`track_writes`]), each
+//! entry of its private memory marks its page written the first time it
+//! is written, so that a checkpoint taken while the programs run
+//! (a pre-dump) writes again only those pages.
+//!
+//! [`track_writes`]: SpaceObject::track_writes
+//!
 //! Lock order: the capability store, then a frame's zeroing step, then its
 //! list of address spaces, then an address space's regions, then a shared
 //! mapping's pages or a file's kept pages (then the architecture's
 //! page-table lock, then the frame allocator's).
 
 mod anon;
+pub mod checkpoint;
 pub mod futex;
 pub mod migrate;
 mod program;
@@ -244,6 +254,12 @@ pub struct SpaceObject {
     /// How many of its pages of anonymous memory the last walk that moved
     /// them to its domain's memory nodes left on others ([`migrate`]).
     unmoved: AtomicU64,
+    /// Whether it notes which pages of its private memory are written
+    /// ([`SpaceObject::track_writes`]): while it does, such a page's
+    /// entry gives write access only once the page is marked written, so
+    /// that the first write after a mark is cleared faults and marks it.
+    /// Changed with the regions locked.
+    tracking: AtomicBool,
 }
 
 /// A region as `/processes/<n>/maps` shows it ([`SpaceObject::each_mapping`]).
@@ -446,6 +462,7 @@ impl SpaceObject {
             vdso: AtomicU64::new(0),
             stack: AtomicU64::new(0),
             unmoved: AtomicU64::new(0),
+            tracking: AtomicBool::new(false),
         };
         let space = Arc::try_new_in(space, kmalloc()).ok()?;
         let mut spaces = SPACES.lock();
@@ -535,15 +552,32 @@ impl SpaceObject {
 
     /// Maps the clock page, `clock`'s one page, read-only, and the vDSO,
     /// `image`'s pages, read and execute, right above it (ADR 0616), where
-    /// the kernel places anonymous memory given no hint; returns where the
-    /// vDSO went. For a space nothing runs in yet, whose end takes away
-    /// the clock page if the vDSO cannot be mapped.
-    pub fn map_vdso(&self, clock: &FrameRef, image: &FrameRef) -> Result<u64> {
+    /// the kernel places anonymous memory given no hint, or with the vDSO
+    /// at `at` (already_mapped if anything is there, busy on a space a
+    /// thread was made to run in); returns where the vDSO went. For a
+    /// space nothing runs in yet, whose end takes away the clock page if
+    /// the vDSO cannot be mapped.
+    pub fn map_vdso(&self, clock: &FrameRef, image: &FrameRef, at: Option<u64>) -> Result<u64> {
         let pages = image.pages + 1;
         let mut regions = self.regions.lock();
-        let start = Self::free_range(&regions, pages, self.anon_top)
-            .or_else(|| Self::free_range(&regions, pages, ANONYMOUS_TOP))
-            .ok_or(error(Kernel::NoMemory))?;
+        let start = match at {
+            // Where a checkpointed program had it (ADR 0955), on a space
+            // no thread was made to run in.
+            Some(at) => {
+                if self.running.load(Ordering::Acquire) {
+                    return Err(error(Kernel::Busy));
+                }
+                let start = at.checked_sub(PAGE_SIZE).ok_or(Kernel::InvalidArgument.status(0))?;
+                let end = user_pages(start, pages).ok_or(Kernel::InvalidArgument.status(0))?;
+                if overlaps(&regions, start, end) {
+                    return Err(error(Kernel::AlreadyMapped));
+                }
+                start
+            }
+            None => Self::free_range(&regions, pages, self.anon_top)
+                .or_else(|| Self::free_range(&regions, pages, ANONYMOUS_TOP))
+                .ok_or(error(Kernel::NoMemory))?,
+        };
         // The kernel's own frames, which no capability names, so no space
         // writes them: a futex word in them is named by the space alone
         // (`shared_futex_key`), and mapping them leaves `may_share` as it

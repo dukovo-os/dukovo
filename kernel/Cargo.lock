@@ -262,6 +262,7 @@ dependencies = [
  "radix-broadcom-net",
  "radix-btrfs",
  "radix-cap",
+ "radix-checkpoint",
  "radix-crosec",
  "radix-display",
  "radix-elf",
@@ -486,6 +487,13 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "proptest",
  "radix-sync",
+]
+
+[[package]]
+name = "radix-checkpoint"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "radix-abi",
 ]
 
 [[package]]

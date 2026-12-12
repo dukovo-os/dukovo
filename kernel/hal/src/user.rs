@@ -89,7 +89,8 @@ impl UserAccess {
 pub enum PageEdit {
     /// Leaves it.
     Keep,
-    /// Gives it this access, or none (keeping the frame) for `None`.
+    /// Gives it this access, or none (keeping the frame) for `None`; a
+    /// mark that it was written ([`UserMode::mark_written`]) stays.
     Set(Option<UserAccess>),
     /// Removes it: the frame goes to the `released` callback once no CPU
     /// can reach it.
@@ -109,6 +110,26 @@ pub enum Scanned {
     },
     /// The page is swapped out, to this slot.
     Swapped(u64),
+}
+
+/// What [`UserMode::holdings`] finds at a page that holds something, and
+/// whether the page is marked written ([`UserMode::mark_written`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holding {
+    /// The page holds a frame, with access or without.
+    Frame {
+        /// Where the frame is.
+        phys: u64,
+        /// Whether the page is marked written.
+        written: bool,
+    },
+    /// The page is swapped out.
+    Swapped {
+        /// Its swap slot.
+        slot: u64,
+        /// Whether the page is marked written.
+        written: bool,
+    },
 }
 
 /// A signal handler's frame: what [`UserMode::push_signal_frame`] writes on
@@ -325,8 +346,10 @@ pub trait UserMode: crate::Threads {
 
     /// Points the page at `virt` at the frame at `phys` with `access`
     /// (`None`: keeping the frame without access), replacing whatever was
-    /// there. `upgrade` says only access to the same frame is added, which
-    /// needs no shootdown.
+    /// there but its mark that it was written ([`UserMode::mark_written`]),
+    /// which stays with the page: its frame, its copy or what was swapped
+    /// out of it. `upgrade` says only access to the same frame is added,
+    /// which needs no shootdown.
     fn set_entry(
         space: &Self::Space,
         virt: u64,
@@ -445,8 +468,14 @@ pub trait UserMode: crate::Threads {
     fn migrate_page(space: &Self::Space, virt: u64, from: u64, to: u64) -> bool;
 
     /// Gives the page at `virt`, where nothing is mapped, of `space`, which
-    /// no thread runs yet (a fork's copy), the swap slot `slot`.
-    fn set_swapped(space: &Self::Space, virt: u64, slot: u64) -> Result<(), MapPageError>;
+    /// no thread runs yet (a fork's copy), the swap slot `slot`, marked
+    /// written if `written`, as the page it is a copy of was.
+    fn set_swapped(
+        space: &Self::Space,
+        virt: u64,
+        slot: u64,
+        written: bool,
+    ) -> Result<(), MapPageError>;
 
     /// The swap slot of the page at `virt`, if it is swapped out.
     fn swapped(space: &Self::Space, virt: u64) -> Option<u64>;
@@ -454,6 +483,33 @@ pub trait UserMode: crate::Threads {
     /// Takes every swapped-out page from `start` to `end` out of `space`,
     /// giving `each` its slot; `each` must not sleep.
     fn clear_swapped(space: &Self::Space, start: u64, end: u64, each: &mut impl FnMut(u64));
+
+    /// Calls `each` with every page from `start` to `end` that holds a
+    /// frame of its own (not part of a large page), with access or
+    /// without, or a swap slot, in order, until it returns `false`: one
+    /// walk with the page tables locked, so `each` must not sleep. Nothing
+    /// is made or brought back: what a checkpoint reads (ADR 0955).
+    fn holdings(
+        space: &Self::Space,
+        start: u64,
+        end: u64,
+        each: &mut impl FnMut(u64, Holding) -> bool,
+    );
+
+    /// Marks the page at `virt`, if it holds a frame or a swap slot, as
+    /// written since the space last asked ([`UserMode::clear_written`]),
+    /// as Linux's soft-dirty bit does (ADR 0955). The mark stays with the
+    /// page while it is swapped out, moved to other memory, copied by a
+    /// fork or by a write to a page it shares, and while its access
+    /// changes, until it is cleared.
+    fn mark_written(space: &Self::Space, virt: u64);
+
+    /// Clears the mark of every page from `start` to `end` that it was
+    /// written ([`UserMode::mark_written`]), and takes write access from
+    /// those mapped writable, so that the next write to each faults, and
+    /// is noted again. Shoots the change down from every CPU that runs the
+    /// space.
+    fn clear_written(space: &Self::Space, start: u64, end: u64);
 
     /// Frees the page tables of `space` that map nothing: all of them
     /// once every page is cleared. Their memory goes back from the CPU

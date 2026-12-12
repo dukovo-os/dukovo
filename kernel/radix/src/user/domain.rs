@@ -376,6 +376,8 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
                 hold::freeze(&domain, a.wait_ns).map_err(|_| error(Kernel::Interrupted))?
             } else {
                 hold::thaw(&domain);
+                // A checkpoint of its spaces is over.
+                super::memory::checkpoint::forget(&domain);
                 true
             };
             answer(label, SetFrozenResults::WORDS, SetFrozenResults { all_held }.encode())
@@ -413,6 +415,8 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             if user.process.domain().is_within(&domain) {
                 return Err(Kernel::InvalidArgument.status(1));
             }
+            // Pages its spaces' saves wrote before are written again.
+            super::memory::checkpoint::forget(&domain);
             let (settled, unsettled) =
                 hold::settle(&domain, a.wait_ns).map_err(|_| error(Kernel::Interrupted))?;
             answer(label, SettleResults::WORDS, SettleResults { settled, unsettled }.encode())

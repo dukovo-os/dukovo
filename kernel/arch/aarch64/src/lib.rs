@@ -19,7 +19,7 @@ use core::ops::Range;
 use core::sync::atomic::AtomicUsize;
 
 use radix_hal::{
-    Aml, BootParams, Cpu, CpuInfo, CpuLocal, CpuPlace, Devices, Dma, Fault, FaultTest,
+    Aml, BootParams, Cpu, CpuInfo, CpuLocal, CpuPlace, Devices, Dma, Fault, FaultTest, Holding,
     InterruptController, Ipi, MapPageError, Mmio, MsiMessage, PageEdit, PageTable, PciSegment,
     Platform, Scanned, Shootdowns, SignalFrame, Smp, SyscallRegs, Threads, Timer, UserAccess,
     UserFault, UserMode,
@@ -518,7 +518,7 @@ impl UserMode for Arch {
         false
     }
 
-    fn set_swapped(_: &Space, _: u64, _: u64) -> Result<(), MapPageError> {
+    fn set_swapped(_: &Space, _: u64, _: u64, _: bool) -> Result<(), MapPageError> {
         Err(MapPageError::NoMemory)
     }
 
@@ -527,6 +527,12 @@ impl UserMode for Arch {
     }
 
     fn clear_swapped(_: &Space, _: u64, _: u64, _: &mut impl FnMut(u64)) {}
+
+    fn holdings(_: &Space, _: u64, _: u64, _: &mut impl FnMut(u64, Holding) -> bool) {}
+
+    fn mark_written(_: &Space, _: u64) {}
+
+    fn clear_written(_: &Space, _: u64, _: u64) {}
 
     fn edit_pages(
         _: &Space,

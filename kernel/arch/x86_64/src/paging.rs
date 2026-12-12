@@ -49,7 +49,8 @@ use crate::percpu::{self, PerCpu};
 use crate::{apic, interrupts, kvm, smp, time};
 
 const PRESENT: u64 = 1;
-const WRITABLE: u64 = 1 << 1;
+/// The bit of an entry that lets the page be written through it.
+pub(crate) const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
 const WRITE_THROUGH: u64 = 1 << 3;
 const CACHE_DISABLE: u64 = 1 << 4;

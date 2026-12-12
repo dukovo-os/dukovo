@@ -84,7 +84,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use radix_hal::cmdline::CommandLine;
 use radix_hal::{
-    Aml, BootParams, Cpu, CpuInfo, CpuLocal, CpuPlace, Devices, Fault, FaultTest,
+    Aml, BootParams, Cpu, CpuInfo, CpuLocal, CpuPlace, Devices, Fault, FaultTest, Holding,
     InterruptController, Ipi, MapPageError, PageEdit, PageTable, PciSegment, Platform, Scanned,
     Shootdowns, SignalFrame, Smp, StackWord, SyscallRegs, Threads, Timer, UserAccess, UserFault,
     UserMode,
@@ -1038,12 +1038,17 @@ impl UserMode for Arch {
         virt < user::USER_TOP && space.space().migrate(virt, from, to)
     }
 
-    fn set_swapped(space: &Self::Space, virt: u64, slot: u64) -> Result<(), MapPageError> {
+    fn set_swapped(
+        space: &Self::Space,
+        virt: u64,
+        slot: u64,
+        written: bool,
+    ) -> Result<(), MapPageError> {
         assert!(
             (user::USER_START..user::USER_TOP).contains(&virt),
             "{virt:#x} is outside the user half"
         );
-        space.space().set_swapped(virt, slot)
+        space.space().set_swapped(virt, slot, written)
     }
 
     fn swapped(space: &Self::Space, virt: u64) -> Option<u64> {
@@ -1055,6 +1060,25 @@ impl UserMode for Arch {
 
     fn clear_swapped(space: &Self::Space, start: u64, end: u64, each: &mut impl FnMut(u64)) {
         space.space().clear_swapped(start, end.min(user::USER_TOP), each);
+    }
+
+    fn holdings(
+        space: &Self::Space,
+        start: u64,
+        end: u64,
+        each: &mut impl FnMut(u64, Holding) -> bool,
+    ) {
+        space.space().holdings(start, end.min(user::USER_TOP), each);
+    }
+
+    fn mark_written(space: &Self::Space, virt: u64) {
+        if virt < user::USER_TOP {
+            space.space().mark_written(virt);
+        }
+    }
+
+    fn clear_written(space: &Self::Space, start: u64, end: u64) {
+        space.space().clear_written(start, end.min(user::USER_TOP));
     }
 
     fn set_entry(

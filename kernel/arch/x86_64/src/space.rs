@@ -42,7 +42,7 @@
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 
-use radix_hal::{MAX_CPUS, MapPageError, Scanned, UserAccess};
+use radix_hal::{Holding, MAX_CPUS, MapPageError, Scanned, UserAccess};
 use radix_mm::{AllocError, Owner, Pcids};
 use radix_sync::SpinLock;
 
@@ -68,6 +68,13 @@ const HELD: u64 = 1 << 9;
 /// (ADR 0152): the slot's area in bits 52 to 59, and its page inverted in
 /// the address bits, as [`HELD`]'s frame is ([`swap_entry`]).
 const SWAPPED: u64 = 1 << 10;
+/// A software bit of a leaf entry, present or not: the page was written
+/// since a checkpoint last asked, as Linux's soft-dirty bit says (ADR
+/// 0955, [`AddressSpace::mark_written`]). Every change of the entry that
+/// keeps the page keeps it: of its access, its frame (a copy, a move to
+/// other memory) or to a swap slot and back. The CPU ignores bit 11 of an
+/// entry, which only HLAT paging, never turned on here, reads.
+const WRITTEN: u64 = 1 << 11;
 /// The bit the CPU sets in an entry it reads a page through.
 const ACCESSED: u64 = 1 << 5;
 /// A large page (in a page-directory or page-directory-pointer entry).
@@ -373,7 +380,7 @@ impl AddressSpace {
         let _guard = self.lock.lock();
         let end = end.min(USER_END);
         if start < end {
-            leaves_of(self.pml4, 4, 0, start, end, &mut |virt, slot| {
+            leaves_of(self.pml4, 4, 0, start, end, false, &mut |virt, slot| {
                 let entry = slot.load(Ordering::Relaxed);
                 if entry & PRESENT != 0 {
                     let used = entry & ACCESSED != 0;
@@ -402,7 +409,7 @@ impl AddressSpace {
         if entry & PRESENT == 0 || entry & ADDRESS != phys || unused && entry & ACCESSED != 0 {
             return false;
         }
-        let swapped = swap_entry(slot);
+        let swapped = swap_entry(slot) | entry & WRITTEN;
         if entry_slot
             .compare_exchange(entry, swapped, Ordering::Relaxed, Ordering::Relaxed)
             .is_err()
@@ -426,21 +433,19 @@ impl AddressSpace {
             let Some((entries, 1)) = mapping(self.pml4, virt) else { return false };
             let slot = &entries[index(virt, 1)];
             let entry = slot.load(Ordering::Relaxed);
-            if entry == held {
-                entry
-            } else if entry & PRESENT != 0 && entry & ADDRESS == from {
-                // A swap, not a store: it returns the accessed and dirty
-                // bits a CPU set up to the moment the entry went.
-                slot.swap(held, Ordering::Relaxed)
-            } else {
+            if entry & !WRITTEN != held && (entry & PRESENT == 0 || entry & ADDRESS != from) {
                 return false;
             }
+            // A swap, not a store: it returns the accessed and dirty bits a
+            // CPU set up to the moment the entry went, and the written mark.
+            slot.swap(held, Ordering::Relaxed)
         };
         if was & PRESENT != 0 {
             self.flush(virt);
         }
         crate::user::copy_frame(to, from);
-        let now = if was & PRESENT != 0 { was & !ADDRESS | to } else { held_entry(to) };
+        let now =
+            if was & PRESENT != 0 { was & !ADDRESS | to } else { held_entry(to) | was & WRITTEN };
         let _guard = self.lock.lock();
         // Found again: the table may have gone while the lock was let go.
         let Some((entries, 1)) = mapping(self.pml4, virt) else { return false };
@@ -449,13 +454,15 @@ impl AddressSpace {
             .is_ok()
     }
 
-    /// Gives the page at `virt` the swap slot `slot`, in a space no CPU
-    /// runs (a fork's copy), where nothing is mapped.
-    pub fn set_swapped(&self, virt: u64, slot: u64) -> Result<(), MapPageError> {
+    /// Gives the page at `virt` the swap slot `slot`, marked written if
+    /// `written`, in a space no CPU runs (a fork's copy), where nothing is
+    /// mapped.
+    pub fn set_swapped(&self, virt: u64, slot: u64, written: bool) -> Result<(), MapPageError> {
         assert!(virt < USER_END && virt.is_multiple_of(PAGE), "{virt:#x} is not a user page");
         let _guard = self.lock.lock();
         let entry = paging::entry(self.pml4, virt, 1, true).map_err(|_| MapPageError::NoMemory)?;
-        entry.store(swap_entry(slot), Ordering::Relaxed);
+        let mark = if written { WRITTEN } else { 0 };
+        entry.store(swap_entry(slot) | mark, Ordering::Relaxed);
         Ok(())
     }
 
@@ -472,7 +479,7 @@ impl AddressSpace {
         let _guard = self.lock.lock();
         let end = end.min(USER_END);
         if start < end {
-            leaves_of(self.pml4, 4, 0, start, end, &mut |_, slot| {
+            leaves_of(self.pml4, 4, 0, start, end, false, &mut |_, slot| {
                 let entry = slot.load(Ordering::Relaxed);
                 if entry & PRESENT == 0 {
                     slot.store(0, Ordering::Relaxed);
@@ -480,6 +487,67 @@ impl AddressSpace {
                 }
                 true
             });
+        }
+    }
+
+    /// Calls `each` with every page from `start` to `end` that holds a
+    /// frame of its own (not a large page's), with access or without, or
+    /// a swap slot, in order, until it returns `false`, with the tables'
+    /// lock held.
+    pub fn holdings(&self, start: u64, end: u64, each: &mut impl FnMut(u64, Holding) -> bool) {
+        let _guard = self.lock.lock();
+        let end = end.min(USER_END);
+        if start < end {
+            leaves_of(self.pml4, 4, 0, start, end, true, &mut |virt, slot| {
+                let entry = slot.load(Ordering::Relaxed);
+                let written = entry & WRITTEN != 0;
+                let holding = if entry & PRESENT != 0 {
+                    Holding::Frame { phys: entry & ADDRESS, written }
+                } else if entry & HELD != 0 {
+                    Holding::Frame { phys: held_frame(entry), written }
+                } else {
+                    Holding::Swapped { slot: swap_slot(entry), written }
+                };
+                each(virt, holding)
+            });
+        }
+    }
+
+    /// Marks the page at `virt` written, if its entry holds a frame or a
+    /// swap slot. The mark is the software's alone, so no CPU's cached
+    /// copy of the entry needs a flush; the update is atomic, as a CPU may
+    /// set the accessed or dirty bit at once.
+    pub fn mark_written(&self, virt: u64) {
+        let _guard = self.lock.lock();
+        if let Some(slot) = paging::leaf(self.pml4, virt)
+            && slot.load(Ordering::Relaxed) != 0
+        {
+            slot.fetch_or(WRITTEN, Ordering::Relaxed);
+        }
+    }
+
+    /// Takes the written mark from every page from `start` to `end`, and
+    /// write access from those mapped writable, then shoots the range down
+    /// if any lost it, so that the next write to each faults.
+    pub fn clear_written(&self, start: u64, end: u64) {
+        let guard = self.lock.lock();
+        let end = end.min(USER_END);
+        let mut protected = false;
+        if start < end {
+            leaves_of(self.pml4, 4, 0, start, end, true, &mut |_, slot| {
+                let entry = slot.load(Ordering::Relaxed);
+                let writable = entry & PRESENT != 0 && entry & paging::WRITABLE != 0;
+                let cleared = if writable { WRITTEN | paging::WRITABLE } else { WRITTEN };
+                // Atomic, so that no accessed or dirty bit a CPU sets
+                // meanwhile is lost.
+                slot.fetch_and(!cleared, Ordering::Relaxed);
+                protected |= writable;
+                true
+            });
+        }
+        drop(guard);
+        if protected {
+            self.flush_range(start..end);
         }
     }
 
@@ -531,7 +599,7 @@ impl AddressSpace {
         let guard = self.lock.lock();
         let slot = paging::entry(self.pml4, virt, 1, true).map_err(|_| MapPageError::NoMemory)?;
         let old = slot.load(Ordering::Relaxed);
-        slot.store(leaf_entry(phys, access), Ordering::Relaxed);
+        slot.store(leaf_entry(phys, access) | old & WRITTEN, Ordering::Relaxed);
         drop(guard);
         if old & PRESENT != 0 {
             if upgrade && old & ADDRESS == phys {
@@ -1002,15 +1070,17 @@ const _: () = {
 
 /// Calls `each` with the address and entry of every leaf of the table at
 /// `phys`, of `level` (4 for the PML4), mapping from `base`, from `start`
-/// to `end`, that is present (a 4 KiB page's) or swapped out, in order,
-/// until it returns `false`, which this returns then too. The caller
-/// holds the space's lock.
+/// to `end`, that is present (a 4 KiB page's) or swapped out, or with
+/// `held` holds a frame without access, in order, until it returns
+/// `false`, which this returns then too. The caller holds the space's
+/// lock.
 fn leaves_of(
     phys: u64,
     level: u32,
     base: u64,
     start: u64,
     end: u64,
+    held: bool,
     each: &mut impl FnMut(u64, &AtomicU64) -> bool,
 ) -> bool {
     let span = 1u64 << (12 + 9 * (level - 1));
@@ -1023,8 +1093,11 @@ fn leaves_of(
             let at = base + index as u64 * span;
             let go_on = if level > 1 {
                 entry & (PRESENT | LARGE) != PRESENT
-                    || leaves_of(entry & ADDRESS, level - 1, at, start, end, each)
-            } else if entry & PRESENT != 0 || entry & (SWAPPED | HELD) == SWAPPED {
+                    || leaves_of(entry & ADDRESS, level - 1, at, start, end, held, each)
+            } else if entry & PRESENT != 0
+                || entry & (SWAPPED | HELD) == SWAPPED
+                || held && entry & HELD != 0
+            {
                 each(at, &entries[index])
             } else {
                 true
@@ -1294,13 +1367,14 @@ where
                             }
                         },
                     };
-                    paging::table(table)[index].store(leaf_entry(frame, access), Ordering::Relaxed);
+                    let copied = leaf_entry(frame, access) | entry & WRITTEN;
+                    paging::table(table)[index].store(copied, Ordering::Relaxed);
                     filled |= paging::line_bit(index);
                 }
                 match edit {
                     Edit::Keep => left |= entry,
                     Edit::Set(access) => {
-                        let new = leaf_entry(frame, access);
+                        let new = leaf_entry(frame, access) | entry & WRITTEN;
                         slot.store(new, Ordering::Relaxed);
                         self.changed |= present && new != entry;
                         left |= new;
@@ -1616,7 +1690,7 @@ fn fill_around(a: u64, b: u64) -> Result<(), &'static str> {
         }
         space.map(USER_TEST, a, Access::ReadOnly).map_err(|_| "out of memory")?;
         space.set(USER_TEST + 3 * PAGE, a, None, false).map_err(|_| "out of memory")?;
-        space.set_swapped(USER_TEST + 5 * PAGE, 7).map_err(|_| "out of memory")?;
+        space.set_swapped(USER_TEST + 5 * PAGE, 7, false).map_err(|_| "out of memory")?;
         let taken = 1 | 1 << 3 | 1 << 5;
         if space.empty(USER_TEST, RUN) != run_bits(RUN) & !taken {
             return Err("empty pages were not told from mapped, held and swapped ones");
@@ -1646,6 +1720,95 @@ fn fill_around(a: u64, b: u64) -> Result<(), &'static str> {
     // SAFETY: no CPU ever ran the space, and nothing keeps the reference.
     unsafe { space.destroy() };
     result
+}
+
+/// The written marks' part of the `tlb` self-test, with `a` and `b` two
+/// frames: a mark stays with its page as the entry loses its access, as
+/// the page moves to another frame, to a swap slot or to a fork's copy,
+/// and goes when cleared, with write access.
+fn written_marks(a: u64, b: u64) -> Result<(), &'static str> {
+    let moved = pattern_frame(0)?;
+    let spaces = [AddressSpace::new(), AddressSpace::new()];
+    let result = match &spaces {
+        [Ok(space), Ok(copy)] => written_marks_in(space, copy, (a, b, moved)),
+        _ => Err("out of memory"),
+    };
+    for space in spaces.into_iter().flatten() {
+        let end = USER_TEST + MARK_PAGES * PAGE;
+        space.clear_swapped(USER_TEST, end, &mut |_| {});
+        space.edit(USER_TEST, end, &mut |_, _, _| Edit::Clear, &mut |_| {});
+        // SAFETY: no CPU ever ran the space, and nothing keeps the
+        // reference.
+        unsafe { space.destroy() };
+    }
+    memory::free_pages(moved, 1, Owner::Kernel);
+    result
+}
+
+/// How many pages from `USER_TEST` the written marks' test uses.
+const MARK_PAGES: u64 = 5;
+
+/// What [`AddressSpace::holdings`] finds in each page the written marks'
+/// test uses.
+fn holdings_of(space: &AddressSpace) -> [Option<Holding>; MARK_PAGES as usize] {
+    let mut found = [None; MARK_PAGES as usize];
+    space.holdings(USER_TEST, USER_TEST + MARK_PAGES * PAGE, &mut |virt, holding| {
+        found[((virt - USER_TEST) / PAGE) as usize] = Some(holding);
+        true
+    });
+    found
+}
+
+fn written_marks_in(
+    space: &AddressSpace,
+    copy: &AddressSpace,
+    (a, b, moved): (u64, u64, u64),
+) -> Result<(), &'static str> {
+    let page = |n: u64| USER_TEST + n * PAGE;
+    let check = |ok: bool, what: &'static str| if ok { Ok(()) } else { Err(what) };
+    let frame = |phys, written| Some(Holding::Frame { phys, written });
+    let swapped = |slot, written| Some(Holding::Swapped { slot, written });
+    let no_memory = |_| "out of memory";
+
+    // Page 0 is marked, loses its access, then moves to another frame;
+    // page 1 stays unmarked; page 2 is marked and swapped out; page 3 gets
+    // a marked swap slot; page 4 holds nothing, and a mark leaves it so.
+    space.set(page(0), a, Some(Access::ReadWrite), false).map_err(no_memory)?;
+    space.mark_written(page(0));
+    space.set(page(0), a, None, false).map_err(no_memory)?;
+    check(space.migrate(page(0), a, moved), "a held page did not move")?;
+    space.set(page(1), b, Some(Access::ReadWrite), false).map_err(no_memory)?;
+    space.set(page(2), b, Some(Access::ReadWrite), false).map_err(no_memory)?;
+    space.mark_written(page(2));
+    check(space.swap_out(page(2), b, 9, false), "a marked page was not swapped out")?;
+    space.set_swapped(page(3), 11, true).map_err(no_memory)?;
+    space.mark_written(page(4));
+    check(
+        holdings_of(space)
+            == [frame(moved, true), frame(b, false), swapped(9, true), swapped(11, true), None],
+        "a written mark did not stay with its page",
+    )?;
+
+    // A fork's copy gets the frames with their marks.
+    let copied = space
+        .copy_into(copy, page(0), page(MARK_PAGES), &mut |_, _, access| (Edit::Keep, Some(access)));
+    check(copied.is_ok(), "out of memory")?;
+    check(
+        holdings_of(copy) == [frame(moved, true), frame(b, false), None, None, None],
+        "a fork's copy lost a written mark",
+    )?;
+
+    // Cleared, the marks go, and so does write access.
+    space.clear_written(page(0), page(MARK_PAGES));
+    check(
+        holdings_of(space)
+            == [frame(moved, false), frame(b, false), swapped(9, false), swapped(11, false), None],
+        "a written mark stayed after it was cleared",
+    )?;
+    check(
+        space.entry(page(1)) == Some((b, Some(Access::ReadOnly))),
+        "a page kept write access when its marks were cleared",
+    )
 }
 
 /// Reads `TEST.address` in the first test space (run on every CPU).
@@ -1863,8 +2026,10 @@ pub fn self_test(on_others: &dyn Fn(fn())) -> Result<(), &'static str> {
         // `check_spaces`, and nothing keeps the references.
         unsafe { space.destroy() };
     }
-    let result =
-        result.and_then(|()| fill_around(a, b)).and_then(|()| large_pages(on_others, b, B));
+    let result = result
+        .and_then(|()| fill_around(a, b))
+        .and_then(|()| written_marks(a, b))
+        .and_then(|()| large_pages(on_others, b, B));
     memory::free_pages(a, 1, Owner::Kernel);
     memory::free_pages(b, 1, Owner::Kernel);
     result

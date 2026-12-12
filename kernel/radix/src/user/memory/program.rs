@@ -177,6 +177,16 @@ impl ProgramPages {
         Some(phys)
     }
 
+    /// Whether `phys` is the frame kept for page `index` of the file: a
+    /// page every space that maps the file shares, which a checkpoint
+    /// leaves out, as the file holds what it does (ADR 0955).
+    pub(super) fn holds(&self, index: u64, phys: u64) -> bool {
+        let chunks = self.chunks.lock();
+        chunks
+            .binary_search_by_key(&(index / CHUNK), |&(number, _)| number)
+            .is_ok_and(|at| chunks[at].1[(index % CHUNK) as usize] == phys)
+    }
+
     /// [`take`](Self::take) for page `first + i` of the file, for each bit
     /// `i` of `pages`, with the chunks locked once: puts the frame kept
     /// for each that has one in `frames[i]`, counted as shared once more

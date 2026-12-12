@@ -14,21 +14,23 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use radix_abi::capability::{self as abi_cap, ObjectKind as AbiKind, Rights as AbiRights};
+use radix_abi::checkpoint::PageRun;
 use radix_abi::errors::Kernel;
 use radix_abi::{address_space, memory, random, ring, thread};
 use radix_cap::{CapError, Derivation, ObjectKind, Rights, SlotRef};
+use radix_hal::UserMode;
 use radix_ipc::info::Info;
 use radix_klog::info;
 use radix_mm::{Flags, HEAP};
 
 use super::memory::{
     Anon, FileSource, Placement, ProgramPages, Remap, SharedPages, SpaceObject, SpaceRef,
-    cap_rights, frame_made, futex,
+    cap_rights, checkpoint, frame_made, futex,
 };
 use super::objects::{self, Found, Object};
 use super::{Result, UserRef, cap_error, error};
-use crate::caps;
 use crate::sched::ThreadRef;
+use crate::{Arch, caps};
 
 /// What a method did.
 pub enum Answer {
@@ -644,7 +646,142 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
             let results = address_space::RemapResults { address };
             answer(label, address_space::RemapResults::WORDS, results.encode())
         }
+        _ => checkpoint_method(user, &space, label, args),
+    }
+}
+
+/// The address space interface's methods for a checkpoint and a restore
+/// (ADR 0955, since version 6), kept out of line, as [`call`] says.
+#[inline(never)]
+fn checkpoint_method(
+    user: &UserRef,
+    space: &SpaceRef,
+    label: u32,
+    args: &[u64; 8],
+) -> Result<Answer> {
+    let aligned = |address: u64| address.is_multiple_of(address_space::PAGE_SIZE);
+    match label {
+        address_space::REGIONS => {
+            let a = address_space::RegionsArgs::decode(args)?;
+            space.check_frozen(user.space())?;
+            let mut records = kernel_buffer(a.records.len, checkpoint::RECORDS_MAX)?;
+            let (next, count, used) = space.region_records(a.from, &mut records)?;
+            copy_out(a.records.address, &records[..used])?;
+            let results = address_space::RegionsResults { next, count };
+            answer(label, address_space::RegionsResults::WORDS, results.encode())
+        }
+        address_space::SAVE_PAGES => {
+            let a = address_space::SavePagesArgs::decode(args)?;
+            if !aligned(a.address) {
+                return Err(Kernel::InvalidArgument.status(0));
+            }
+            space.check_frozen(user.space())?;
+            let (_, file) = objects::file(user.cspace, a.file, Rights::WRITE)?;
+            if file.is_special() || file.at.node.stat().kind != radix_vfs::Kind::File {
+                return Err(error(Kernel::WrongKind));
+            }
+            file.at.writable().map_err(crate::fs::status)?;
+            // Whole runs only.
+            let most = checkpoint::RECORDS_MAX / PageRun::SIZE * PageRun::SIZE;
+            let mut runs = kernel_buffer(a.runs.len, most)?;
+            let written_only = a.flags.contains(address_space::SaveFlags::WRITTEN_ONLY);
+            let saved = space.save_pages(
+                a.address,
+                pages_of(a.size)?,
+                (&file.at.node, a.offset),
+                &mut runs,
+                written_only,
+                space.process_number(),
+            )?;
+            copy_out(a.runs.address, &runs[..saved.runs_len])?;
+            let count = (saved.runs_len / PageRun::SIZE) as u32;
+            let results =
+                address_space::SavePagesResults { pages: saved.pages, count, next: saved.next };
+            answer(label, address_space::SavePagesResults::WORDS, results.encode())
+        }
+        address_space::LOAD_PAGES => {
+            let a = address_space::LoadPagesArgs::decode(args)?;
+            if !aligned(a.address) {
+                return Err(Kernel::InvalidArgument.status(0));
+            }
+            let (_, file) = objects::file(user.cspace, a.file, Rights::READ)?;
+            if file.is_special() || file.at.node.stat().kind != radix_vfs::Kind::File {
+                return Err(error(Kernel::WrongKind));
+            }
+            if a.pages == 0 {
+                return Err(Kernel::InvalidArgument.status(3));
+            }
+            space.load_pages(a.address, &file.at.node, a.offset, a.pages)?;
+            answer(label, 0, [0; 8])
+        }
+        address_space::SHARE_PAGES => {
+            let a = address_space::SharePagesArgs::decode(args)?;
+            if !aligned(a.from_address) || !aligned(a.at) || a.pages == 0 {
+                return Err(Kernel::InvalidArgument.status(1));
+            }
+            let (_, from) = objects::space(user.cspace, a.from, Rights::CONTROL)?;
+            space.share_pages(&from, a.from_address, a.at, a.pages)?;
+            answer(label, 0, [0; 8])
+        }
+        address_space::MAP_SHARED_LIKE => {
+            let a = address_space::MapSharedLikeArgs::decode(args)?;
+            if !aligned(a.from_address) {
+                return Err(Kernel::InvalidArgument.status(1));
+            }
+            let (_, from) = objects::space(user.cspace, a.from, Rights::CONTROL)?;
+            // Shared memory is never writable and executable.
+            let access = anonymous_access(a.rights, false)?;
+            space.map_shared_like(&from, a.from_address, a.at, pages_of(a.size)?, access)?;
+            answer(label, 0, [0; 8])
+        }
+        address_space::MAP_VDSO => {
+            let a = address_space::MapVdsoArgs::decode(args)?;
+            if !aligned(a.at) {
+                return Err(Kernel::InvalidArgument.status(0));
+            }
+            if a.build_id.len > super::vdso::BUILD_ID_MAX as u64 {
+                return Err(Kernel::InvalidArgument.status(1));
+            }
+            let mut build_id = kernel_buffer(a.build_id.len, super::vdso::BUILD_ID_MAX)?;
+            if !radix_ipc::range::user_bytes(a.build_id.address, a.build_id.len)
+                || !Arch::copy_from_user(&mut build_id, a.build_id.address)
+            {
+                return Err(error(Kernel::BadAddress));
+            }
+            let same_build = super::vdso::map_at(space, a.at, &build_id, a.entries)?;
+            let results = address_space::MapVdsoResults { same_build };
+            answer(label, address_space::MapVdsoResults::WORDS, results.encode())
+        }
+        address_space::TRACK_WRITES => {
+            let a = address_space::TrackWritesArgs::decode(args)?;
+            space.track_writes(a.on);
+            answer(label, 0, [0; 8])
+        }
         _ => Err(error(Kernel::NoSuchMethod)),
+    }
+}
+
+/// A buffer of zeros in kernel memory for `len` bytes of the caller's,
+/// at most `most` of them.
+fn kernel_buffer(len: u64, most: usize) -> Result<Vec<u8, radix_mm::Kmalloc>> {
+    let len = usize::try_from(len).unwrap_or(usize::MAX).min(most);
+    let mut buffer = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+    buffer.try_reserve_exact(len).map_err(|_| error(Kernel::NoMemory))?;
+    while buffer.len() < len {
+        // Room was reserved above.
+        let _ = buffer.push_within_capacity(0);
+    }
+    Ok(buffer)
+}
+
+/// Copies `bytes` to the caller's memory at `address`.
+fn copy_out(address: u64, bytes: &[u8]) -> Result<()> {
+    if radix_ipc::range::user_bytes(address, bytes.len() as u64)
+        && Arch::copy_to_user(address, bytes)
+    {
+        Ok(())
+    } else {
+        Err(error(Kernel::BadAddress))
     }
 }
 

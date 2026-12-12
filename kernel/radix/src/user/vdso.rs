@@ -21,6 +21,13 @@
 //! libraries then make system calls for the time, as before. Programs the
 //! kernel starts itself (`super::loader`) get no vDSO either, as they get
 //! no auxiliary vector.
+//!
+//! A restore (ADR 0955) maps the vDSO where the checkpointed program had
+//! it ([`map_at`]). The program may hold the addresses of its functions,
+//! so another build of it is mapped only if its entry table, at a fixed
+//! place in every build, has every entry the old one had: each exported
+//! name is an entry of the table, which jumps to the function, and an
+//! entry leads to the same function in every build.
 
 use alloc::sync::Arc;
 
@@ -30,8 +37,10 @@ use radix_klog::{info, warn};
 use radix_mm::{FRAMES, Flags, Owner};
 use radix_sync::Once;
 
-use super::Result;
+use radix_abi::errors::Kernel;
+
 use super::memory::{FrameObject, FrameRef, SpaceObject};
+use super::{Result, error};
 use crate::Arch;
 
 /// The clock page's frame and the vDSO's.
@@ -88,5 +97,30 @@ pub fn is_kept(frame: &FrameRef) -> bool {
 /// no_memory if the space has no room or no memory for them.
 pub fn map(space: &SpaceObject) -> Result<Option<u64>> {
     let Some(pages) = PAGES.get() else { return Ok(None) };
-    space.map_vdso(&pages.clock, &pages.image).map(Some)
+    space.map_vdso(&pages.clock, &pages.image, None).map(Some)
+}
+
+/// The most bytes of a build ID that [`map_at`] takes.
+pub const BUILD_ID_MAX: usize = 64;
+
+/// Maps the clock page and the vDSO into `space`, a new space no thread
+/// was made to run in, with the vDSO at `at`, as radix-address-space(2)'s
+/// `map_vdso` does: where a checkpointed program had a vDSO of build
+/// `build_id` with `entries` entries. Returns whether this vDSO is the
+/// same build.
+///
+/// # Errors
+///
+/// not_supported if there is no vDSO, or it is another build whose table
+/// has fewer entries; already_mapped, busy and no_memory as
+/// [`SpaceObject::map_vdso`] says.
+pub fn map_at(space: &SpaceObject, at: u64, build_id: &[u8], entries: u32) -> Result<bool> {
+    let Some(pages) = PAGES.get() else { return Err(error(Kernel::NotSupported)) };
+    let image = radix_vdso::IMAGE;
+    let same = radix_vdso::build_id(image) == Some(build_id);
+    if !same && radix_vdso::entries(image).is_none_or(|has| has < entries) {
+        return Err(error(Kernel::NotSupported));
+    }
+    space.map_vdso(&pages.clock, &pages.image, Some(at))?;
+    Ok(same)
 }

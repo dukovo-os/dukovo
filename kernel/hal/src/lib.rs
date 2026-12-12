@@ -50,7 +50,7 @@ pub use idle::{FirmwareState, IdleState};
 pub use radix_hw::pci::Address as PciAddress;
 pub use radix_hw::{Dma, Mmio, MsiMessage, Page};
 pub use user::{
-    MapPageError, PageEdit, Scanned, SignalFrame, SyscallRegs, UserAccess, UserFault,
+    Holding, MapPageError, PageEdit, Scanned, SignalFrame, SyscallRegs, UserAccess, UserFault,
     UserFaultKind, UserMode,
 };
 pub use vmware::Vmware;
