@@ -46,8 +46,8 @@ frame.
   a ring of drawn rows, about a screen's height each side of the view,
   in bands of 256 rows, and a scroll offset only moves where the ring
   is read. A frame draws only the rows that show; the bands beyond
-  them are made between frames, and none during a resize. The pinned
-  header, the
+  them are made between frames, one at a time and nearest the view
+  first, and none during a resize. The pinned header, the
   scroll bar's thumb, its marks and an index's highlight follow the
   offset by scroll-linked constraints, so they need no frame from the
   UI thread either.
