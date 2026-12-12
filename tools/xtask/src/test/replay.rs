@@ -379,7 +379,7 @@ pub(super) fn command(
     let images = test_images(ctx, &built, &dir, &[case], &roots)?;
     let base = &images
         .iter()
-        .find(|(made, _)| *made == (case.image, case.media.is_cd()))
+        .find(|(made, _)| *made == (case.image, case.media.is_iso()))
         .expect("built above")
         .1;
     let replay = Replay {

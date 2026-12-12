@@ -206,6 +206,10 @@ pub enum Media {
     IdeCdrom,
     /// A SATA hard disk.
     Disk,
+    /// The ISO written whole to a USB stick, as people write a Linux
+    /// ISO, which the firmware starts as it starts the DVD (ADR 1117).
+    #[serde(rename = "usb-iso")]
+    UsbIso,
 }
 
 impl Media {
@@ -216,8 +220,9 @@ impl Media {
             "cdrom" => Ok(Media::Cdrom),
             "ide-cdrom" => Ok(Media::IdeCdrom),
             "disk" => Ok(Media::Disk),
+            "usb-iso" => Ok(Media::UsbIso),
             _ => Err(Error::new(format!(
-                "unknown media `{value}`; use usb, cdrom, ide-cdrom or disk"
+                "unknown media `{value}`; use usb, cdrom, ide-cdrom, disk or usb-iso"
             ))),
         }
     }
@@ -225,6 +230,12 @@ impl Media {
     /// Whether it is a CD-ROM, which holds an ISO.
     pub fn is_cd(self) -> bool {
         matches!(self, Media::Cdrom | Media::IdeCdrom)
+    }
+
+    /// Whether it holds the ISO, not the stick's disk image: a CD-ROM's,
+    /// or a USB stick the ISO was written to.
+    pub fn is_iso(self) -> bool {
+        self.is_cd() || self == Media::UsbIso
     }
 }
 
@@ -235,6 +246,7 @@ impl fmt::Display for Media {
             Media::Cdrom => "cdrom",
             Media::IdeCdrom => "ide-cdrom",
             Media::Disk => "disk",
+            Media::UsbIso => "usb-iso",
         })
     }
 }
