@@ -260,6 +260,7 @@ mod service;
 mod servicefiles;
 mod servicetry;
 mod session;
+mod session_settings;
 mod sessions;
 mod settings_edit;
 mod share;

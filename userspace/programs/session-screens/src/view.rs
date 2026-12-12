@@ -12,6 +12,8 @@
 //! [`View::controls`], so that the keys, the pointer and the reader
 //! agree on what the controls are.
 
+use std::sync::Arc;
+
 /// What a screen shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
@@ -68,6 +70,13 @@ pub struct People {
 /// How many tiles show in a row at most.
 pub const TILES_SHOWN: usize = 6;
 
+/// The side a tile's picture is drawn at, in points.
+pub const TILE_PICTURE: i32 = 112;
+
+/// The side of the picture over a person's name on a page of theirs, in
+/// points.
+pub const PERSON_PICTURE: i32 = 144;
+
 /// A tile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TileView {
@@ -78,6 +87,43 @@ pub struct TileView {
     /// Whether the person has a screen session: `Signed in` under the
     /// name.
     pub signed_in: bool,
+    /// The person's picture, decoded and scaled to the side it is drawn
+    /// at (B, G, R and A bytes), when they have one that decoded.
+    pub picture: Option<Arc<Vec<u8>>>,
+    /// The guest's tile, when it is: what its line under the name says.
+    pub guest: Option<GuestState>,
+}
+
+impl TileView {
+    /// The line under the name: `Signed in`, or the guest's.
+    pub fn under(&self) -> Option<&'static str> {
+        match self.guest {
+            Some(state) => Some(state.words()),
+            None => self.signed_in.then_some("Signed in"),
+        }
+    }
+}
+
+/// What the guest's tile says (ADR 1126).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestState {
+    /// It may sign in: no password asked.
+    Free,
+    /// A guest session runs; picking the tile returns to it.
+    InUse,
+    /// The last guest's session is being erased (SES-103).
+    GettingReady,
+}
+
+impl GuestState {
+    /// Its words, under `Guest`.
+    pub fn words(self) -> &'static str {
+        match self {
+            GuestState::Free => "No password",
+            GuestState::InUse => "In use",
+            GuestState::GettingReady => "Getting ready",
+        }
+    }
 }
 
 /// Whose panel it is.
@@ -87,6 +133,8 @@ pub struct Person {
     pub shown: String,
     /// The account's name, shown small under a full name.
     pub account: String,
+    /// Their picture, as [`TileView::picture`] has it.
+    pub picture: Option<Arc<Vec<u8>>>,
 }
 
 /// A person's panel, or the hidden list's.
@@ -133,6 +181,10 @@ pub enum Entry {
     Field(FieldView),
     /// One button, for an account whose password is empty.
     Button,
+    /// Ask for more time, on the lock screen of a managed person whose
+    /// hours are over, after their right password (section 4.15 of the
+    /// design).
+    AskForTime,
 }
 
 /// A field.
@@ -407,6 +459,8 @@ pub enum Button {
     Confirm,
     /// Show all of a command line that was cut.
     ShowAll,
+    /// Ask for more time, on the time-up lock screen.
+    AskForTime,
 }
 
 impl Button {
@@ -432,6 +486,7 @@ impl Button {
             Button::No => "No",
             Button::Confirm => "Confirm",
             Button::ShowAll => "Show all",
+            Button::AskForTime => "Ask for more time",
         }
     }
 }
@@ -511,6 +566,28 @@ impl PowerItem {
 }
 
 impl View {
+    /// Puts in each picture the screens draw from `picture`, which is
+    /// given the account's name and the side in points
+    /// ([`TILE_PICTURE`], [`PERSON_PICTURE`]): the shown tiles', and the
+    /// person's over their panel or their new password. A tile scrolled
+    /// out of sight gets none, so that only what shows is decoded.
+    pub fn give_pictures(&mut self, mut picture: impl FnMut(&str, i32) -> Option<Arc<Vec<u8>>>) {
+        match &mut self.page {
+            Page::People(people) => {
+                let end = (people.first + TILES_SHOWN).min(people.tiles.len());
+                let first = people.first.min(end);
+                for tile in &mut people.tiles[first..end] {
+                    tile.picture = picture(&tile.account, TILE_PICTURE);
+                }
+            }
+            Page::Panel(Panel { person: Some(person), .. })
+            | Page::NewPassword(NewPassword { person, .. }) => {
+                person.picture = picture(&person.account, PERSON_PICTURE);
+            }
+            _ => {}
+        }
+    }
+
     /// The controls the person can reach, in the order Tab moves the
     /// focus: the page's, then the corners', each open menu's items
     /// after its button. A control that waits for authd's answer is
@@ -626,6 +703,7 @@ impl Panel {
                 }
                 (Entry::Button, Purpose::SignIn) => controls.push(Control::Button(Button::SignIn)),
                 (Entry::Button, Purpose::Unlock) => controls.push(Control::Button(Button::Unlock)),
+                (Entry::AskForTime, _) => controls.push(Control::Button(Button::AskForTime)),
             }
         }
         match self.purpose {
@@ -661,6 +739,8 @@ mod tests {
             shown: format!("Person {at}"),
             account: format!("p{at}"),
             signed_in: false,
+            picture: None,
+            guest: None,
         };
         Page::People(People { tiles: (0..count).map(tile).collect(), first })
     }
@@ -668,7 +748,7 @@ mod tests {
     fn panel(purpose: Purpose) -> Panel {
         Panel {
             purpose,
-            person: Some(Person { shown: "Ana Lima".into(), account: "ana".into() }),
+            person: Some(Person { shown: "Ana Lima".into(), account: "ana".into(), picture: None }),
             name: None,
             password: Entry::Field(FieldView {
                 field: Field::Password,
@@ -679,6 +759,32 @@ mod tests {
             checking: false,
             back: true,
         }
+    }
+
+    #[test]
+    fn pictures_are_asked_for_the_shown_tiles_and_the_panel_alone() {
+        let asked = |view: &mut View| {
+            let mut asked = Vec::new();
+            view.give_pictures(|account, side| {
+                asked.push((account.to_owned(), side));
+                Some(Arc::new(vec![7u8; 4]))
+            });
+            asked
+        };
+        let mut people = view(tiles(9, 2));
+        let shown: Vec<_> = (2..8).map(|at| (format!("p{at}"), TILE_PICTURE)).collect();
+        assert_eq!(asked(&mut people), shown);
+        let Page::People(people) = &people.page else { unreachable!() };
+        let pictured: Vec<_> = people.tiles.iter().map(|tile| tile.picture.is_some()).collect();
+        assert_eq!(pictured, [false, false, true, true, true, true, true, true, false]);
+
+        let mut lock = view(Page::Panel(panel(Purpose::Unlock)));
+        assert_eq!(asked(&mut lock), [("ana".to_owned(), PERSON_PICTURE)]);
+        let Page::Panel(Panel { person: Some(person), .. }) = &lock.page else { unreachable!() };
+        assert!(person.picture.is_some());
+
+        let mut note = view(Page::Note(Note { words: "x".into(), button: None }));
+        assert!(asked(&mut note).is_empty());
     }
 
     #[test]

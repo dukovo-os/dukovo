@@ -446,6 +446,7 @@ mod managed;
 pub(crate) mod managing;
 mod password_policy;
 mod people;
+mod pictures;
 pub(crate) mod proofs;
 mod rescue_mode;
 mod screens;
@@ -1002,6 +1003,15 @@ impl Authd {
                 Request::SessionOf { login } => (self.session_of(&files, *login, peer), now),
                 Request::Guest { on, now: forced } => {
                     (self.guest_request(files, *on, *forced, peer), now)
+                }
+                Request::SetPicture { name, remove } => {
+                    (self.set_picture(i, &files, name, *remove, peer), now)
+                }
+                Request::AskTimeFor { name, password, minutes } => {
+                    self.ask_time_for(&files, name, password, *minutes, peer, now)
+                }
+                Request::ScreenStart { name, auto, command } => {
+                    self.screen_start(i, &files, name, *auto, command, peer, now)
                 }
                 Request::Session { name, password, term, command, console } => {
                     let at_terminal = signin::At { term, console: *console };
@@ -3027,6 +3037,8 @@ impl Authd {
         }
         self.wrong.retain(|(account, _), _| account != name);
         self.remove_keyring(&user);
+        // The number may come back to another person: the picture does not.
+        pictures::forget(user.uid);
         console::removed(name);
         self.console.account_gone(name);
         // Its own /tmp goes with it (ADR 0255); its sign-in records stay,
@@ -4336,6 +4348,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     own_dir(console::clients::FOLDER, 0o700)?;
     // The screen sessions' sockets, each in a folder of root's (ADR 1120).
     own_dir(signin::SCREENS, 0o755)?;
+    // The accounts' pictures, which sessiond(8) and the web console read:
+    // made before they start, as a service's view goes without a folder of
+    // /system/state that is not there yet.
+    own_dir(accounts::PICTURES, 0o755)?;
     let dir = Path::new(accounts::SOCKET).parent().unwrap_or(Path::new("/"));
     own_dir(&dir.to_string_lossy(), 0o755)?;
     record_boot();

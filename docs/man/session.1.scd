@@ -23,6 +23,10 @@ session - the graphical session: show its state, lock it, switch people, sign ou
 
 *session guest* *on*|*off* [*--now*]
 
+*session settings* [*--json*]
+
+*session settings* [*--show-people* *on*|*off*] [*--power-at-sign-in* *anyone*|*administrators*] [*--auto-sign-in* *off*|_NAME_] [*--lock-after-most* *off*|_SECONDS_]
+
 # DESCRIPTION
 
 *session* asks *sessiond*(8) about the graphical sessions on the screens
@@ -70,6 +74,19 @@ _/system/live/authd/socket_, which keeps the guest's account.
 	last session is erased. Refused while a guest session runs, unless
 	*--now* ends that session first; what the guest did not save is lost
 	either way.
+
+*session settings* [*--json*]
+	Says what _/system/settings/session.toml_ gives for *show-people*,
+	*power-at-sign-in*, *auto-sign-in* and *lock-after-most*
+	(*session.toml*(5)); with *--json*, as one JSON object.
+
+*session settings* _options_
+	Root only. Sets the keys given and writes nothing else: the file's
+	other keys and its comments stay. *--auto-sign-in off* and
+	*--lock-after-most off* take the key away. A time is 1 to 86400
+	seconds. The change takes effect when *sessiond* starts again,
+	which locks every session, and the command does not restart it.
+	The web console's Accounts page does the same.
 
 # EXIT STATUS
 

@@ -26,8 +26,8 @@ use window_frame::{Theme, Zoom};
 use crate::backdrop::Backdrop;
 use crate::view::{
     Aid, Button, ChangePassword, Command, Control, Entry, FieldText, FieldView, Line as Words,
-    Mark, NewPassword, Note, Page, Panel, People, Person, PowerCheck, PowerItem, Prompt, Purpose,
-    Secure, TILES_SHOWN, View,
+    Mark, NewPassword, Note, PERSON_PICTURE, Page, Panel, People, Person, PowerCheck, PowerItem,
+    Prompt, Purpose, Secure, TILE_PICTURE, TILES_SHOWN, View,
 };
 
 /// What the password panel says where the secure key has to be pressed
@@ -344,8 +344,10 @@ impl<'a> Scene<'a> {
         }
     }
 
-    /// The colors and the initials of a round picture's placeholder.
-    fn avatar(&mut self, rect: Rect, shown: &str, account: &str) {
+    /// A round picture: the person's own, `picture`, when it is one of
+    /// this `rect`'s side, else the placeholder with their initials. A
+    /// transparent pixel of the picture shows the placeholder's ground.
+    fn avatar(&mut self, rect: Rect, shown: &str, account: &str, picture: Option<&[u8]>) {
         const HUES: [(u32, u32); 4] = [
             (0x5b_9be0, 0x24_5798),
             (0x78_a85c, 0x36_612a),
@@ -365,6 +367,17 @@ impl<'a> Scene<'a> {
         self.canvas.round(inner, all_round(radius - edge), |y| {
             light.towards(dark, ((y - inner.y) * 255 / inner.h.max(1)).clamp(0, 255) as u8)
         });
+        let side = usize::try_from(rect.w).unwrap_or(0);
+        if let Some(pixels) = picture.filter(|pixels| side > 0 && pixels.len() == side * side * 4) {
+            let from = |x: i32, y: i32| {
+                let at = ((y - rect.y) as usize * side + (x - rect.x) as usize) * 4;
+                let [blue, green, red, cover] =
+                    [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]];
+                Colour { red, green, blue, cover }
+            };
+            self.canvas.round_each(inner, radius - edge, from);
+            return;
+        }
         let face = Face::of(rect.w * 4, 400);
         let letters = initials(shown);
         let left = rect.x + (rect.w - self.width(face, &letters)) / 2;
@@ -377,7 +390,13 @@ impl<'a> Scene<'a> {
     fn who(&mut self, top: i32, person: &Person, picture: i32) -> i32 {
         let mid = self.size.0 / 2;
         let side = self.p(picture);
-        self.avatar(Rect::new(mid - side / 2, top, side, side), &person.shown, &person.account);
+        let picture = person.picture.as_deref().map(Vec::as_slice);
+        self.avatar(
+            Rect::new(mid - side / 2, top, side, side),
+            &person.shown,
+            &person.account,
+            picture,
+        );
         let mut y = top + side + self.p(22);
         let (name, small) = (self.face(34, 400), self.face(15, 400));
         let room = self.size.0 - self.p(80);
@@ -669,7 +688,7 @@ impl<'a> Scene<'a> {
         if count == 0 {
             return top;
         }
-        let (arrow, gap, side) = (self.p(44), self.p(24), self.p(112));
+        let (arrow, gap, side) = (self.p(44), self.p(24), self.p(TILE_PICTURE));
         let room = self.size.0 - 2 * (arrow + gap + self.p(34));
         let wide = ((room - (count - 1) * gap) / count).clamp(self.p(60), self.p(150));
         let total = count * wide + (count - 1) * gap;
@@ -687,12 +706,14 @@ impl<'a> Scene<'a> {
             let rect = Rect::new(start + at as i32 * (wide + gap), top, wide, height);
             let mid = rect.x + wide / 2;
             let picture = Rect::new(mid - side / 2, top + self.p(18), side, side);
-            self.avatar(picture, &tile.shown, &tile.account);
+            let own = tile.picture.as_deref().map(Vec::as_slice);
+            self.avatar(picture, &tile.shown, &tile.account, own);
             let mut y = picture.bottom() + self.p(14);
             self.centered(mid, y, wide - self.p(8), name, &tile.shown, self.palette.text);
             y += self.rows(name) + self.p(3);
-            if tile.signed_in {
-                self.centered(mid, y, wide - self.p(8), small, "Signed in", self.palette.good);
+            if let Some(words) = tile.under() {
+                let ink = if tile.guest.is_some() { self.palette.text } else { self.palette.good };
+                self.centered(mid, y, wide - self.p(8), small, words, ink);
             }
             self.register(Control::Tile(index), rect, self.p(8));
         }
@@ -736,7 +757,7 @@ impl<'a> Scene<'a> {
         let left = mid - width / 2;
         let mut y = top;
         if let Some(person) = &panel.person {
-            y = self.who(y, person, 144);
+            y = self.who(y, person, PERSON_PICTURE);
             if panel.purpose == Purpose::Unlock {
                 let face = self.face(17, 400);
                 self.centered(mid, y + self.p(8), self.size.0, face, "Locked", self.palette.text);
@@ -789,13 +810,10 @@ impl<'a> Scene<'a> {
                 self.register(Control::Field(view.field), field, self.p(3));
                 self.register(Control::Go, go, self.p(3));
             }
-            PanelEntry::Button(purpose) => {
-                let (control, words) = match purpose {
-                    Purpose::SignIn => (Control::Button(Button::SignIn), Button::SignIn.words()),
-                    Purpose::Unlock => (Control::Button(Button::Unlock), Button::Unlock.words()),
-                };
+            PanelEntry::Button(button) => {
+                let words = button.words();
                 let left = self.size.0 / 2 - self.button_width(words) / 2;
-                self.button(control, (left, at.1), Kind::Primary, words);
+                self.button(Control::Button(*button), (left, at.1), Kind::Primary, words);
             }
         }
         at.1 + height
@@ -806,7 +824,7 @@ impl<'a> Scene<'a> {
         let (mid, width) = (self.size.0 / 2, self.p(346));
         let left = mid - width / 2;
         let on = !new.checking;
-        let mut y = self.who(top, &new.person, 144);
+        let mut y = self.who(top, &new.person, PERSON_PICTURE);
         let face = self.face(17, 400);
         self.centered(
             mid,
@@ -875,7 +893,7 @@ impl<'a> Scene<'a> {
                     .map_or(who.as_str(), |(_, rest)| rest.trim_end_matches(')'));
                 let total = side + gap + self.width(face, &words);
                 let left = (mid - total / 2).max(0);
-                self.avatar(Rect::new(left, y, side, side), shown, account);
+                self.avatar(Rect::new(left, y, side, side), shown, account, None);
                 let row = middle(self.letters, face, y, side);
                 let room = self.size.0 - left - side - gap;
                 self.left(left + side + gap, row, room, face, &words, self.palette.text);
@@ -1483,7 +1501,7 @@ struct CommandBox {
 /// What a panel takes its password in, for [`Scene::entry`].
 enum PanelEntry<'a> {
     Field(&'a FieldView),
-    Button(Purpose),
+    Button(Button),
 }
 
 impl Panel {
@@ -1491,7 +1509,11 @@ impl Panel {
     fn entry_of(&self) -> PanelEntry<'_> {
         match &self.password {
             Entry::Field(view) => PanelEntry::Field(view),
-            Entry::Button => PanelEntry::Button(self.purpose),
+            Entry::Button => PanelEntry::Button(match self.purpose {
+                Purpose::SignIn => Button::SignIn,
+                Purpose::Unlock => Button::Unlock,
+            }),
+            Entry::AskForTime => PanelEntry::Button(Button::AskForTime),
         }
     }
 }
@@ -1509,11 +1531,12 @@ mod tests {
     use super::*;
     use crate::backdrop::Backdrop;
     use crate::view::{Command, Corners, Field, TileView};
+    use std::sync::Arc;
     use window_frame::letters::Fixed;
     use window_frame::theme::{Chosen, Scheme, Source};
 
     fn person() -> Person {
-        Person { shown: "Ana Lima".into(), account: "ana".into() }
+        Person { shown: "Ana Lima".into(), account: "ana".into(), picture: None }
     }
 
     fn hidden(field: Field, count: usize) -> FieldView {
@@ -1620,6 +1643,8 @@ mod tests {
             shown: format!("Person {at}"),
             account: format!("p{at}"),
             signed_in: at == 0,
+            picture: None,
+            guest: None,
         };
         let tiles = |count: usize, first: usize| {
             Page::People(People { tiles: (0..count).map(tile).collect(), first })
@@ -1718,6 +1743,64 @@ mod tests {
     fn pixel(drawn: &Drawn, size: (u32, u32), x: i32, y: i32) -> [u8; 4] {
         let at = (y as usize * size.0 as usize + x as usize) * 4;
         drawn.pixels[at..at + 4].try_into().unwrap()
+    }
+
+    /// A panel's picture of `side` pixels: red on its left half, and
+    /// fully transparent on its right half.
+    fn half_red(side: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for _ in 0..side {
+            for x in 0..side {
+                bytes.extend(if x < side / 2 { [0, 0, 255, 255] } else { [0, 255, 0, 0] });
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_picture_shows_inside_the_circle_and_the_corners_keep_the_ground() {
+        let source = Source::built_in();
+        let letters = Fixed::new();
+        let theme = source.theme(Chosen { scheme: Scheme::ALL[0], ..source.first() });
+        let look =
+            Look { theme: &theme, letters: &letters, zoom: Zoom::of(1.0).unwrap(), backdrop: None };
+        let size = (1280, 800);
+        let page = |picture: Option<Arc<Vec<u8>>>| {
+            let mut panel = panel(Purpose::SignIn, Entry::Button);
+            if let Page::Panel(inner) = &mut panel {
+                inner.person.as_mut().unwrap().picture = picture;
+            }
+            view(panel)
+        };
+        let plain = draw(&page(None), &look, size, true);
+        let with = draw(&page(Some(Arc::new(half_red(144)))), &look, size, true);
+        // The circle is 144 pixels across, from x 568 and y 160.
+        assert_eq!(pixel(&with, size, 600, 232), [0, 0, 255, 255]);
+        // Where the picture is transparent the placeholder's ground shows,
+        // without its letters, which are drawn at the middle.
+        assert_eq!(pixel(&with, size, 680, 190), pixel(&plain, size, 680, 190));
+        assert_ne!(pixel(&with, size, 640, 232), pixel(&plain, size, 640, 232));
+        // The square's corners lie outside the circle.
+        for (x, y) in [(569, 161), (710, 161), (569, 302), (710, 302)] {
+            assert_eq!(pixel(&with, size, x, y), pixel(&plain, size, x, y), "{x} {y}");
+        }
+    }
+
+    #[test]
+    fn a_picture_of_another_side_is_not_drawn() {
+        let source = Source::built_in();
+        let letters = Fixed::new();
+        let theme = source.theme(Chosen { scheme: Scheme::ALL[0], ..source.first() });
+        let look =
+            Look { theme: &theme, letters: &letters, zoom: Zoom::of(1.0).unwrap(), backdrop: None };
+        let size = (1280, 800);
+        let mut wrong = panel(Purpose::SignIn, Entry::Button);
+        if let Page::Panel(inner) = &mut wrong {
+            inner.person.as_mut().unwrap().picture = Some(Arc::new(half_red(100)));
+        }
+        let plain = draw(&view(panel(Purpose::SignIn, Entry::Button)), &look, size, true);
+        let with = draw(&view(wrong), &look, size, true);
+        assert_eq!(with.pixels, plain.pixels);
     }
 
     #[test]

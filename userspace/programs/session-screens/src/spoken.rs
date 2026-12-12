@@ -98,8 +98,8 @@ pub fn page(view: &View) -> String {
 pub fn control(view: &View, control: Control) -> String {
     match control {
         Control::Tile(at) => match tile(view, at) {
-            Some((shown, true)) => format!("{shown}, signed in, button"),
-            Some((shown, false)) => format!("{shown}, button"),
+            Some((shown, Some(under))) => format!("{shown}, {}, button", under.to_lowercase()),
+            Some((shown, None)) => format!("{shown}, button"),
             None => "Person, button".to_owned(),
         },
         Control::TilesBefore => "Earlier people, button".to_owned(),
@@ -132,10 +132,10 @@ fn on_the_page(control: Control) -> bool {
     )
 }
 
-/// The name and whether the person is signed in, of tile `at`.
-fn tile(view: &View, at: usize) -> Option<(&str, bool)> {
+/// The name and the line under it, of tile `at`.
+fn tile(view: &View, at: usize) -> Option<(&str, Option<&'static str>)> {
     let Page::People(people) = &view.page else { return None };
-    people.tiles.get(at).map(|tile| (tile.shown.as_str(), tile.signed_in))
+    people.tiles.get(at).map(|tile| (tile.shown.as_str(), tile.under()))
 }
 
 /// The field the page shows as `field`.
@@ -155,7 +155,7 @@ fn field_view(view: &View, field: Field) -> Option<&FieldView> {
 fn password_of(entry: &Entry) -> Option<&FieldView> {
     match entry {
         Entry::Field(field) => Some(field),
-        Entry::Button => None,
+        Entry::Button | Entry::AskForTime => None,
     }
 }
 
@@ -205,7 +205,7 @@ mod tests {
     };
 
     fn person() -> Person {
-        Person { shown: "Ana Lima".into(), account: "ana".into() }
+        Person { shown: "Ana Lima".into(), account: "ana".into(), picture: None }
     }
 
     fn hidden(field: Field, count: usize) -> FieldView {
@@ -256,6 +256,8 @@ mod tests {
             shown: shown.into(),
             account: "x".into(),
             signed_in: shown == "Ana Lima",
+            picture: None,
+            guest: None,
         });
         let screen = view(Page::People(People { tiles: tiles.to_vec(), first: 0 }));
         assert_eq!(control(&screen, Control::Tile(0)), "Ana Lima, signed in, button");

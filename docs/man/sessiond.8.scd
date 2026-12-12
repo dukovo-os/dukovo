@@ -80,6 +80,21 @@ window server has not said *up* in 15 seconds, sessiond ends the session
 and the panel says *Your desktop did not start. Try again, or use a text
 console with Ctrl+Alt+F2.* (SES-102).
 
+# PICTURES
+
+A person's picture (ADR 1127), which *user picture* (*user*(8)) sets and
+*authd* keeps, shows in the circle on their tile, on their panel and
+on their lock screen, in place of their initials. sessiond never
+decodes it. It starts itself again as *sessiond --decode* _side_, as the
+account *session*, with the file as standard input and a pipe for the
+pixels: the child reads at most 512 KiB, checks the picture's size again
+(4096 by 4096 pixels at most), limits its own memory to 192 MiB, decodes
+the PNG or JPEG, crops its middle square, scales it to _side_ pixels
+and writes it back. It has 2 seconds in all; one that crashes, fails or
+takes longer is ended, and the tile shows the initials as for a
+person with no picture. A part of a picture that is transparent shows the
+circle's color.
+
 # LOCKING
 
 A session locks when:
@@ -354,6 +369,10 @@ _/system/live/consoled/display_
 
 _/system/live/authd/socket_
 	Where sessiond asks *authd* to check, open and end sessions.
+
+_/system/state/pictures/_number
+	The people's pictures (PICTURES), which *authd* keeps and anyone
+	reads.
 
 # SEE ALSO
 

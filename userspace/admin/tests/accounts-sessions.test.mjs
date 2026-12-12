@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { sessionsAnswer, shown } from './accounts-fixtures.mjs';
+import { screenLine, sessionsAnswer, shown } from './accounts-fixtures.mjs';
 import {
   buttonOf, openAccounts, refusal, settle,
 } from './accounts-view.mjs';
@@ -27,18 +27,18 @@ test('Signed in now lists this browser first, then the other browsers, the termi
     ['Terminal build2 panes', 'since 9:00 AM', 'End'],
     ['SSH10.8.0.2 · pts/3 · 5 processes', 'since yesterday 9:40 PM', 'End'],
   ]);
-  assert.deepEqual(app.calls.filter((path) => path.endsWith('/sessions')), ['/api/1/accounts/sam/sessions']);
+  assert.deepEqual(app.calls.filter((path) => path.startsWith('/api/1/accounts/') && path.endsWith('/sessions')), ['/api/1/accounts/sam/sessions']);
 });
 
 test('the person at their own account may end their other browsers and terminals, and not a session at the machine or the one in use', async (context) => {
   const app = await openAccounts(context, { route: 'account', unlocked: true });
   assert.deepEqual(rowsOf(app).map((row) => row[2]), ['this one', 'End', 'End', ''], 'a session at the machine is an administrator\'s to end');
-  assert.deepEqual(app.calls.filter((path) => path.endsWith('/sessions')), ['/api/1/accounts/chase/sessions']);
+  assert.deepEqual(app.calls.filter((path) => path.startsWith('/api/1/accounts/') && path.endsWith('/sessions')), ['/api/1/accounts/chase/sessions']);
 });
 
 test('End on a console session asks first, then asks admind\'s route for that session, and reads the sessions again', async (context) => {
   const app = await openAccounts(context, { rest: 'sam', unlocked: true });
-  const before = app.calls.filter((path) => path.endsWith('/sessions')).length;
+  const before = app.calls.filter((path) => path.startsWith('/api/1/accounts/') && path.endsWith('/sessions')).length;
   buttonOf(app.view.main.querySelector('#signed-in'), 'End').click();
   await settle();
   assert.equal(app.dialog().querySelector('h2').textContent, 'End the session in Firefox on Android from 192.168.1.40?');
@@ -47,7 +47,7 @@ test('End on a console session asks first, then asks admind\'s route for that se
   await app.submit();
   assert.deepEqual(app.posts, [['/api/1/accounts/sam/sessions/s-2/end', {}]]);
   assert.equal(app.dialog(), null);
-  assert.equal(app.calls.filter((path) => path.endsWith('/sessions')).length, before + 1);
+  assert.equal(app.calls.filter((path) => path.startsWith('/api/1/accounts/') && path.endsWith('/sessions')).length, before + 1);
 });
 
 test('End on a terminal asks for the terminal\'s own route and says that its shells are hung up', async (context) => {
@@ -133,7 +133,47 @@ test('the sessions are read again every ten seconds and only that section is dra
 test('a locked administrator and a reader are not given sessions, and the sessions route is not asked', async (context) => {
   const locked = await openAccounts(context, { rest: 'sam' });
   assert.equal(locked.view.main.querySelector('#signed-in'), null);
-  assert.equal(locked.calls.filter((path) => path.endsWith('/sessions')).length, 0);
+  assert.equal(locked.calls.filter((path) => path.startsWith('/api/1/accounts/') && path.endsWith('/sessions')).length, 0);
   await locked.timers[0][1]();
-  assert.equal(locked.calls.filter((path) => path.endsWith('/sessions')).length, 0);
+  assert.equal(locked.calls.filter((path) => path.startsWith('/api/1/accounts/') && path.endsWith('/sessions')).length, 0);
+});
+
+/** A world where `session list` says that sam has a session at a screen, and user show does not list it as the machine's. */
+const atAScreen = () => ({
+  reads: {
+    '/api/1/screen/sessions': [screenLine(12, 'sam', { state: 'locked', since: 1_794_000_000 }), screenLine(13, 'alice')],
+    '/api/1/accounts/sam': shown('sam', { sessions: [] }),
+  },
+});
+
+test('a session at a screen is "At the screen (session N)" with End, and another account\'s is not listed', async (context) => {
+  const app = await openAccounts(context, { rest: 'sam', unlocked: true, world: atAScreen() });
+  const rows = rowsOf(app);
+  assert.deepEqual(rows.map((row) => row[0]), [
+    'This browserFirefox on Linux · 192.168.1.25',
+    'Firefox on Android192.168.1.40 · last used 9:50 AM',
+    'Terminal build2 panes',
+    'At the screen (session 12)Locked',
+  ]);
+  assert.equal(rows[3][2], 'End');
+  assert.ok(app.calls.includes('/api/1/screen/sessions'));
+});
+
+test('End on a session at a screen asks first, then runs session end with its number', async (context) => {
+  const app = await openAccounts(context, { rest: 'sam', unlocked: true, world: atAScreen(), prefs: { commands: 'shown' } });
+  app.view.main.querySelector('#signed-in').querySelectorAll('button').find((one) => one.getAttribute('aria-label') === 'End the session at the screen (session 12)').click();
+  await settle();
+  assert.equal(app.dialog().querySelector('h2').textContent, 'End the session at the screen (session 12)?');
+  assert.ok(app.dialog().textContent.includes('ends now, and what it runs stops. Whatever was not saved is lost.'));
+  assert.deepEqual(app.panels.at(-1), ['accounts.screen-end', { session: '12' }]);
+  assert.deepEqual(app.ran('accounts.screen-end'), [], 'nothing is run before it is said yes');
+  await app.submit();
+  assert.deepEqual(app.ran('accounts.screen-end'), [{ session: '12' }]);
+  assert.deepEqual(app.posts, []);
+});
+
+test('a list of the screens that does not answer leaves what user show says, and the page does not fail', async (context) => {
+  const app = await openAccounts(context, { rest: 'sam', unlocked: true, world: { reads: { '/api/1/screen/sessions': new Error('not yet') } } });
+  assert.equal(rowsOf(app).length, 4);
+  assert.equal(app.problems.length, 0);
 });

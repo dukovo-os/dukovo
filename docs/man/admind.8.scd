@@ -612,6 +612,51 @@ command reads it from its standard input, and it is one line of at most
 	between, as *4123-1763110000*. ACC-104 when the account has no such
 	session.
 
+*POST /api/1/screen/guest/set* (*accounts.guest-set*, area *accounts*)
+	*session guest on* or *session guest off* [*--now*]: *on* is true or
+	false; *now*, only with *on* false, ends a guest session that runs
+	first. SES-105 when an account or a group named *guest* is there
+	already, SES-103 while the guest is being erased. It names no file:
+	*authd*(8) keeps the guest.
+
+*GET /api/1/screen/sessions* (*accounts.screens*, area *accounts*)
+	*session list --json*, as an administrator: the sessions at the
+	screens, each with *session*, *name*, *state* (*front*, *locked* or
+	*behind*) and *since*.
+
+*POST /api/1/screen/sessions/{session}/end* (*accounts.screen-end*, area *accounts*)
+	*session end N*: *session* is a number as *session list* gives it.
+	What the session had not saved is lost.
+
+*GET /api/1/screen/settings* (*accounts.sign-in-screen*, area *accounts*)
+	*session settings --json*: what _/system/settings/session.toml_ says
+	of *show-people*, *power-at-sign-in*, *auto-sign-in* and
+	*lock-after-most* (*session.toml*(5)).
+
+*POST /api/1/screen/settings/set* (*accounts.sign-in-screen-set*, area *accounts*)
+	*session settings*: optional *show\_people* (true or false),
+	*power\_at\_sign\_in* (*anyone* or *administrators*),
+	*auto\_sign\_in* (*off* or an account's name) and *lock\_after\_most*
+	(0 for off, or 1 to 86400 seconds); at least one. It names and
+	compares _/system/settings/session.toml_, and keeps its comments and
+	other keys. The screen uses it after the next restart of *sessiond*(8),
+	which locks every session, so the action does not restart it.
+
+*GET /api/1/accounts/{name}/picture* (a route, not an action)
+	The account's picture, a PNG or JPEG file as *authd*(8) keeps it in
+	_/system/state/pictures_. The person's own, or any for an
+	administrator; ADM-122 for another's, and 404 (ADM-116) when there is
+	none.
+
+*POST /api/1/accounts/{name}/picture* (a route, not an action)
+	Sets the picture from *picture*, a PNG or JPEG file of at most 512
+	KiB in base64, more than an action's input holds. admind writes it to
+	a file of mode 0600, runs *user picture NAME FILE* (the person's own
+	as the person, another's as an administrator) and deletes the file.
+
+*POST /api/1/accounts/{name}/picture/remove* (a route, not an action)
+	*user picture NAME --remove*.
+
 *POST /api/1/accounts/add-managed* (*accounts.add-managed*, area *accounts*)
 	*user add --managed*: *name*, *managers* (one to eight names of
 	accounts that are not managed, with commas between them), optional

@@ -17,8 +17,8 @@ use accounts::screens::{ScreenRefusal, Tile};
 use session_screens::Secret;
 use session_screens::view::{
     Aid, Button, ChangePassword, Command, Control, Corners, Entry, Field, FieldText, FieldView,
-    Line, Mark, NewPassword, Note, Page as PageView, Panel, People, Person, PowerCheck, PowerItem,
-    Prompt, Purpose, Secure, TILES_SHOWN, TileView, View,
+    GuestState, Line, Mark, NewPassword, Note, Page as PageView, Panel, People, Person, PowerCheck,
+    PowerItem, Prompt, Purpose, Secure, TILES_SHOWN, TileView, View,
 };
 
 use crate::prompts::{Asked, Key, What};
@@ -84,6 +84,13 @@ pub enum Intent {
         number: Number,
         /// The password's bytes.
         password: Password,
+    },
+    /// Ask for more time for session `number`, whose person's hours are
+    /// over, with the password they just typed (section 4.15 of the
+    /// design).
+    AskTime {
+        /// The session.
+        number: Number,
     },
     /// The person chose a tile: the session it is signed in with, if
     /// any.
@@ -177,6 +184,8 @@ pub enum Checking<'a> {
     SignIn(&'a str),
     /// The unlock of this session.
     Unlock(Number),
+    /// The ask for more time of this session.
+    AskTime(Number),
     /// The password change of the account of this name.
     ChangePassword(&'a str),
     /// The administrator's password of the power check.
@@ -215,6 +224,17 @@ struct PanelState {
     /// wrong ones came.
     wait: Option<(u64, u32)>,
     back: bool,
+    /// The time-up lock after the person's right password: their hours
+    /// are over.
+    time_up: Option<TimeUp>,
+}
+
+/// What the time-up lock says (section 4.15 of the design).
+struct TimeUp {
+    /// When the person may use the computer again.
+    again: String,
+    /// Whether they asked for more time.
+    asked: bool,
 }
 
 /// The page that shows, with what is typed in it.
@@ -280,6 +300,8 @@ pub struct Ui {
     secure_key_required: bool,
     secure_key_pressed: bool,
     spoken: Vec<Speak>,
+    /// Whether the last guest's session is being erased (SES-103).
+    guest_busy: bool,
 }
 
 impl Ui {
@@ -301,6 +323,7 @@ impl Ui {
             secure_key_required,
             secure_key_pressed: false,
             spoken: Vec::new(),
+            guest_busy: false,
         };
         ui.people_screen();
         ui
@@ -319,6 +342,64 @@ impl Ui {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The last guest's session is being erased, or no longer.
+    pub fn set_guest_busy(&mut self, busy: bool) {
+        self.guest_busy = busy;
+    }
+
+    /// authd refused to unlock session `number` because its person's
+    /// hours are over, after their right password: the panel becomes the
+    /// time-up lock, which says when they may use the computer `again`
+    /// and offers Ask for more time.
+    pub fn time_up(&mut self, number: Number, again: String) {
+        if let Page::Panel(state) = &mut self.page
+            && matches!(state.who, Who::Account { session: Some(session), .. } if session == number)
+        {
+            state.time_up = Some(TimeUp { again, asked: false });
+            (state.checking, state.lines, state.wait) = (false, Vec::new(), None);
+            self.focus = Some(Control::Button(Button::AskForTime));
+            self.spoken.push(Speak::Page);
+        }
+    }
+
+    /// The managers were asked for more time for session `number`.
+    pub fn time_asked(&mut self, number: Number) {
+        if let Page::Panel(state) = &mut self.page
+            && matches!(state.who, Who::Account { session: Some(session), .. } if session == number)
+            && let Some(time_up) = &mut state.time_up
+        {
+            time_up.asked = true;
+            state.checking = false;
+            self.spoken.push(Speak::Lines);
+        }
+    }
+
+    /// Session `number`'s person has time again: its lock is the
+    /// ordinary one, which their password opens.
+    pub fn thawed(&mut self, number: Number) {
+        if let Page::Panel(state) = &mut self.page
+            && matches!(state.who, Who::Account { session: Some(session), .. } if session == number)
+            && state.time_up.take().is_some()
+        {
+            (state.checking, state.lines) = (false, Vec::new());
+            self.focus = Some(Control::Field(Field::Password));
+            self.spoken.push(Speak::Page);
+        }
+    }
+
+    /// The session whose time-up lock shows after its person's right
+    /// password, if one does.
+    pub fn time_up_shown(&self) -> Option<Number> {
+        match &self.page {
+            Page::Panel(PanelState {
+                who: Who::Account { session: Some(number), .. },
+                time_up: Some(_),
+                ..
+            }) => Some(*number),
+            _ => None,
         }
     }
 
@@ -399,7 +480,10 @@ impl Ui {
     /// What the page waits for authd to answer, if it waits.
     pub fn checking(&self) -> Option<Checking<'_>> {
         match &self.page {
-            Page::Panel(PanelState { checking: true, who, .. }) => Some(match who {
+            Page::Panel(PanelState { checking: true, who, time_up, .. }) => Some(match who {
+                Who::Account { session: Some(number), .. } if time_up.is_some() => {
+                    Checking::AskTime(*number)
+                }
                 Who::Account { session: Some(number), .. } => Checking::Unlock(*number),
                 Who::Account { name, .. } | Who::Typed(name) => Checking::SignIn(name),
             }),
@@ -665,6 +749,14 @@ impl Ui {
                         shown: shown(tile),
                         account: tile.name.clone(),
                         signed_in: tile.signed_in.is_some(),
+                        picture: None,
+                        guest: tile.guest.then_some(if self.guest_busy {
+                            GuestState::GettingReady
+                        } else if tile.signed_in.is_some() {
+                            GuestState::InUse
+                        } else {
+                            GuestState::Free
+                        }),
                     })
                     .collect(),
                 first: self.first,
@@ -674,7 +766,8 @@ impl Ui {
                     Who::Account { name, shown, session } => {
                         let purpose =
                             if session.is_some() { Purpose::Unlock } else { Purpose::SignIn };
-                        let person = Person { shown: shown.clone(), account: name.clone() };
+                        let person =
+                            Person { shown: shown.clone(), account: name.clone(), picture: None };
                         (purpose, Some(person), None)
                     }
                     Who::Typed(typed) => {
@@ -683,7 +776,17 @@ impl Ui {
                         (Purpose::SignIn, None, Some(field))
                     }
                 };
-                let mut lines = state.lines.clone();
+                let mut lines = Vec::new();
+                if let Some(time_up) = &state.time_up {
+                    lines.push(plain("Time is up. Your programs are paused, not closed."));
+                    lines.push(plain(&time_up.again));
+                    if time_up.asked {
+                        lines.push(plain("Asked. You can unlock when a manager gives more time."));
+                    }
+                } else if self.is_guest(&state.who) && purpose == Purpose::SignIn {
+                    lines.push(plain("No password. Everything is erased at sign-out."));
+                }
+                lines.extend(state.lines.iter().cloned());
                 if let Some((until, tries)) = state.wait.filter(|(until, _)| *until > now) {
                     let seconds = (until - now).div_ceil(SECOND);
                     let unit = if seconds == 1 { "second" } else { "seconds" };
@@ -692,14 +795,21 @@ impl Ui {
                         words: format!("Wait {seconds} {unit}: {tries} wrong tries."),
                     });
                 }
-                if self.caps_lock {
+                let entry = if state.time_up.is_some() {
+                    Entry::AskForTime
+                } else if self.takes_password(state) {
+                    Entry::Field(hidden(Field::Password, &state.password))
+                } else {
+                    Entry::Button
+                };
+                if self.caps_lock && matches!(entry, Entry::Field(_)) {
                     lines.push(Line { mark: Mark::Warning, words: "Caps Lock is on".to_owned() });
                 }
                 PageView::Panel(Panel {
                     purpose,
                     person,
                     name,
-                    password: Entry::Field(hidden(Field::Password, &state.password)),
+                    password: entry,
                     lines,
                     needs_secure_key: self.secure_key_required && !self.secure_key_pressed,
                     checking: state.checking || state.wait.is_some_and(|(until, _)| until > now),
@@ -708,7 +818,7 @@ impl Ui {
             }
             Page::NewPassword { name, shown, new, again, lines, checking, .. } => {
                 PageView::NewPassword(NewPassword {
-                    person: Person { shown: shown.clone(), account: name.clone() },
+                    person: Person { shown: shown.clone(), account: name.clone(), picture: None },
                     new: hidden(Field::New, new),
                     again: hidden(Field::Again, again),
                     lines: lines.clone(),
@@ -727,7 +837,7 @@ impl Ui {
             }),
             Page::ChangePassword { name, shown, fields, lines, checking } => {
                 PageView::ChangePassword(ChangePassword {
-                    person: Person { shown: shown.clone(), account: name.clone() },
+                    person: Person { shown: shown.clone(), account: name.clone(), picture: None },
                     fields: [
                         hidden(Field::Current, &fields[0]),
                         hidden(Field::New, &fields[1]),
@@ -856,7 +966,10 @@ impl Ui {
         // A page with a field starts there; the tiles at the first.
         self.focus = match &self.page {
             Page::Panel(PanelState { who: Who::Typed(_), .. }) => Some(Control::Field(Field::Name)),
-            Page::Panel(_) => Some(Control::Field(Field::Password)),
+            Page::Panel(state) if self.takes_password(state) => {
+                Some(Control::Field(Field::Password))
+            }
+            Page::Panel(_) => first,
             Page::Prompt { asked, .. } => Some(match &asked.what {
                 What::Password { .. } | What::Verify { .. } => Control::Field(Field::Password),
                 // The safe answer has the focus, so that Enter given
@@ -900,6 +1013,25 @@ impl Ui {
 
     fn shown_of(&self, name: &str) -> String {
         self.tiles.iter().find(|tile| tile.name == name).map_or_else(|| name.to_owned(), shown)
+    }
+
+    /// Whether the panel takes a password in a field: not the guest's,
+    /// nor one of an account whose password is empty, which have a Sign
+    /// in or Unlock button, nor the time-up lock.
+    fn takes_password(&self, state: &PanelState) -> bool {
+        let button = match &state.who {
+            Who::Account { name, .. } => {
+                self.tiles.iter().any(|tile| tile.name == *name && (tile.open || tile.guest))
+            }
+            Who::Typed(_) => false,
+        };
+        !button && state.time_up.is_none()
+    }
+
+    /// Whether the panel is the guest's.
+    fn is_guest(&self, who: &Who) -> bool {
+        matches!(who, Who::Account { name, .. }
+            if self.tiles.iter().any(|tile| tile.name == *name && tile.guest))
     }
 
     /// The secret of the field that has the focus, if it is a password's.
@@ -1206,6 +1338,19 @@ impl Ui {
                 vec![Intent::Choose(None)]
             }
             Button::SignIn | Button::Unlock | Button::ShutDown | Button::Restart => self.submit(),
+            Button::AskForTime => match &mut self.page {
+                Page::Panel(PanelState {
+                    who: Who::Account { session: Some(number), .. },
+                    time_up: Some(TimeUp { asked: false, .. }),
+                    checking,
+                    lines,
+                    ..
+                }) if !*checking => {
+                    (*checking, *lines) = (true, Vec::new());
+                    vec![Intent::AskTime { number: *number }]
+                }
+                _ => Vec::new(),
+            },
             Button::ChangePassword if matches!(self.page, Page::ChangePassword { .. }) => {
                 self.submit()
             }
@@ -1285,11 +1430,16 @@ fn panel(who: Who, back: bool) -> PanelState {
         checking: false,
         wait: None,
         back,
+        time_up: None,
     }
 }
 
 fn wrong(words: &str) -> Line {
     Line { mark: Mark::Wrong, words: words.to_owned() }
+}
+
+fn plain(words: &str) -> Line {
+    Line { mark: Mark::Plain, words: words.to_owned() }
 }
 
 fn hidden(field: Field, secret: &Secret) -> FieldView {
@@ -1306,7 +1456,14 @@ mod tests {
     use super::*;
 
     fn tile(name: &str, full: &str, signed_in: Option<Number>) -> Tile {
-        Tile { name: name.into(), full_name: full.into(), picture: false, signed_in, guest: false }
+        Tile {
+            name: name.into(),
+            full_name: full.into(),
+            picture: false,
+            signed_in,
+            guest: false,
+            open: false,
+        }
     }
 
     fn two() -> Ui {

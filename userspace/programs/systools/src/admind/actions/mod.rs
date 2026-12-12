@@ -76,6 +76,7 @@ mod security;
 mod server;
 mod service;
 pub mod show;
+mod sign_in_screen;
 mod snapshots;
 mod ssh;
 mod storage;
@@ -1220,6 +1221,11 @@ registry![
     accounts::TokenRevoke,
     accounts::StepsReset,
     accounts::End,
+    sign_in_screen::GuestSet,
+    sign_in_screen::Screens,
+    sign_in_screen::ScreenEnd,
+    sign_in_screen::SignInScreen,
+    sign_in_screen::SignInScreenSet,
     accounts::AddManaged,
     accounts::Manage,
     accounts::Unmanage,

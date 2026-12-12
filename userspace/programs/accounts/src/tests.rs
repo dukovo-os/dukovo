@@ -1794,6 +1794,54 @@ fn the_guest_requests_read_back() {
 }
 
 #[test]
+fn pictures_more_time_at_the_lock_and_started_sessions_read_back() {
+    let requests = [
+        (Request::SetPicture { name: "ana".into(), remove: false }, b"set-picture\0ana\0".to_vec()),
+        (
+            Request::SetPicture { name: "ana".into(), remove: true },
+            b"set-picture\0ana\0remove\0".to_vec(),
+        ),
+        (
+            Request::AskTimeFor { name: "kim".into(), password: b"pw".to_vec(), minutes: 30 },
+            b"ask-time-for\0kim\x0030\0pw\0".to_vec(),
+        ),
+        (
+            Request::ScreenStart { name: "bo".into(), auto: true, command: Vec::new() },
+            b"screen-start\0bo\0auto\0".to_vec(),
+        ),
+        (
+            Request::ScreenStart {
+                name: "bo".into(),
+                auto: false,
+                command: vec!["terminal".into(), "-e".into()],
+            },
+            b"screen-start\0bo\0asked\0terminal\0-e\0".to_vec(),
+        ),
+    ];
+    for (request, bytes) in requests {
+        assert_eq!(request.encode(), bytes);
+        let shown = format!("{request:?}");
+        assert!(!shown.contains("pw"), "{shown}");
+        assert_eq!(Request::decode(&bytes), Ok(request));
+    }
+    let mut asked =
+        Request::AskTimeFor { name: "kim".into(), password: b"pw".to_vec(), minutes: 5 };
+    asked.wipe();
+    let Request::AskTimeFor { password, .. } = &asked else { unreachable!() };
+    assert!(password.iter().all(|&byte| byte == 0));
+    for malformed in [
+        b"set-picture\0ana\0keep\0".as_slice(),
+        b"ask-time-for\0kim\x000\0pw\0",
+        b"ask-time-for\0kim\0x\0pw\0",
+        b"screen-start\0",
+        b"screen-start\0bo\0",
+        b"screen-start\0bo\0maybe\0",
+    ] {
+        assert!(Request::decode(malformed).is_err(), "{malformed:?}");
+    }
+}
+
+#[test]
 fn a_password_typed_at_a_prompt_goes_with_its_request() {
     let mut prompted = Request::Prompted { id: 3, typed: Prompted::Password(b"hunter2".to_vec()) };
     prompted.wipe();

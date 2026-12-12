@@ -202,12 +202,17 @@ const MACHINE_WORDS = Object.freeze({
   other: ['Another session', 'the session'],
 });
 
+/** What the state of a session at a screen is called, as `session list` gives it. */
+const SCREEN_STATES = Object.freeze({ front: 'In front', locked: 'Locked', behind: 'Behind another person\'s' });
+
 /**
  * One thing an account is signed in with, as a row of "Signed in now":
  * `{title, detail, since, what}`, where `what` names it in a button or a
  * question ("the terminal build"). `entry.kind` is `console` for an entry of
  * the sessions route's `sessions` (13.3), `terminal` for one of its
- * `terminals`, and for a session at the machine the `kind` of `user show`.
+ * `terminals`, `screen-session` with an `id` and a `state` for a session at a screen
+ * (`session list`), and for a session at the machine the `kind` of `user
+ * show`.
  */
 export function sessionWords(entry, zone, now = Date.now()) {
   const since = Number.isFinite(entry.since_ms) ? sinceWords(entry.since_ms, zone, now) : '';
@@ -231,6 +236,14 @@ export function sessionWords(entry, zone, now = Date.now()) {
       what: `the terminal ${name}`,
     };
   }
+  if (entry.kind === 'screen-session') {
+    return {
+      title: `At the screen (session ${entry.id})`,
+      detail: SCREEN_STATES[entry.state] ?? '',
+      since,
+      what: `the session at the screen (session ${entry.id})`,
+    };
+  }
   const [title, what] = MACHINE_WORDS[entry.kind] ?? MACHINE_WORDS.other;
   return {
     title,
@@ -243,15 +256,20 @@ export function sessionWords(entry, zone, now = Date.now()) {
 /**
  * Everything an account is signed in with, as rows in the order the page
  * lists them: console sessions with this browser first, then terminals,
- * then sessions at the machine. `lists` is `{sessions, terminals, machine}`:
- * the sessions route's two lists (13.3) and `user show`'s `sessions`. A row
+ * then sessions at a screen, then sessions at the machine. `lists` is
+ * `{sessions, terminals, machine, screens}`: the sessions route's two lists
+ * (13.3), `user show`'s `sessions` and the account's lines of `session
+ * list` (`{session, name, state, since}`), which is null when it was not
+ * read: `user show` then says the session at the screen, as the machine's. A row
  * is `{scope, id, this, title, detail, since, what}`; `scope` is `console`,
- * `terminal` or `machine`, which End asks different routes for. A console
+ * `terminal`, `screen` or `machine`, which End asks different routes for. A console
  * terminal's shells are sessions at the machine too, which `user show` cannot
  * tell from SSH: those on a pseudo-terminal that a terminal names in `ttys`
  * are its row's, and not listed again.
  */
-export function signedIn({ sessions = [], terminals = [], machine = [] }, zone, now = Date.now()) {
+export function signedIn({
+  sessions = [], terminals = [], machine = [], screens = null,
+}, zone, now = Date.now()) {
   const bySince = (a, b) => (a.since_ms ?? 0) - (b.since_ms ?? 0);
   const rowOf = (scope, entry, kind = scope) => ({
     scope, id: entry.id, this: entry.this === true, ...sessionWords({ ...entry, kind }, zone, now),
@@ -261,6 +279,10 @@ export function signedIn({ sessions = [], terminals = [], machine = [] }, zone, 
   return [
     ...consoles.map((entry) => rowOf('console', entry)),
     ...[...terminals].sort(bySince).map((entry) => rowOf('terminal', entry)),
-    ...machine.filter((entry) => !terminalsOwn.has(entry.terminal)).sort(bySince).map((entry) => rowOf('machine', entry, entry.kind)),
+    ...(screens ?? []).map((one) => ({
+      id: String(one.session), state: one.state, since_ms: Number.isFinite(one.since) ? one.since * 1000 : null,
+    })).sort(bySince).map((entry) => rowOf('screen', entry, 'screen-session')),
+    ...machine.filter((entry) => !terminalsOwn.has(entry.terminal) && !(screens !== null && entry.kind === 'screen'))
+      .sort(bySince).map((entry) => rowOf('machine', entry, entry.kind)),
   ];
 }

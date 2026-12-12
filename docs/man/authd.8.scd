@@ -569,6 +569,22 @@ closes the connection, but for a session (below):
 	root may ask, inside *elevate*(8), as *session guest* does
 	(*session*(1)).
 
+*set-picture* _name_ [*remove*]
+	Sets _name_'s picture (ADR 1127) to the one file the request sends
+	as a descriptor, or with *remove* takes it away, which is no error
+	when there is none. The person asks for their own, and root, inside
+	*elevate*(8), for anyone's; the guest and the system's accounts
+	have none. authd reads at most 512 KiB and one byte from the start
+	of the file, which must be a regular file, and refuses one that is
+	longer (*a picture is at most 512 KiB*), that is not a PNG or a
+	JPEG (*a picture is a PNG or a JPEG*), or whose header gives no
+	size, a side of 0 or a side above 4096 (*a picture is at most
+	4096 by 4096 pixels*). It never decodes it. The picture is
+	_/system/state/pictures/_number, root's, mode 0644, written
+	through a temporary file and a rename. Removing an account removes
+	its picture, as erasing the guest does. *tiles* says *picture* for a
+	person who has one.
+
 authd knows who asks by the connection: the kernel gives it the process
 at the other end, and the user and group it acted for when it connected
 (*SO_PEERCRED*, *radix-posix*(7)). An administrator is root inside

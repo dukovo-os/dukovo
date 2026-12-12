@@ -79,6 +79,11 @@
 //! session-of\0412\0
 //! guest\0on\0
 //! guest\0off\0now\0
+//! set-picture\0alice\0
+//! set-picture\0alice\0remove\0
+//! ask-time-for\0kim\030\0secret\0
+//! screen-start\0alice\0auto\0
+//! screen-start\0alice\0asked\0terminal\0
 //! ```
 //!
 //! The web console's requests, `console` and a verb, are in
@@ -897,6 +902,42 @@ pub enum Request {
         on: bool,
         /// Whether a guest session that runs is ended for it.
         now: bool,
+    },
+    /// Sets account `name`'s picture (ADR 1127) from the memory file sent
+    /// with the request's first bytes, or removes it when `remove`: the
+    /// person's own, or root's for anyone; never the guest's. authd checks
+    /// the kind, size and header and never decodes it.
+    SetPicture {
+        /// The account.
+        name: String,
+        /// Whether the picture is removed, with no file sent.
+        remove: bool,
+    },
+    /// More time past managed person `name`'s hours, asked at their lock
+    /// screen when time is up (ADR 1111): the account `session`'s to ask,
+    /// with the person's own password, as [`Request::AskTime`] from them.
+    AskTimeFor {
+        /// The person.
+        name: String,
+        /// Their password.
+        password: Vec<u8>,
+        /// How many minutes, 1 to [`managed::MORE_MAX`].
+        minutes: u32,
+    },
+    /// Opens `name`'s screen session with no password, as root's `session
+    /// start` and the boot's automatic sign-in ask sessiond to: the
+    /// account `session`'s to ask, with the two descriptors of
+    /// [`Request::ScreenSession`], and answered as it is. `command`, when
+    /// not empty, takes the place of the person's `at_sign_in` list.
+    ScreenStart {
+        /// The person.
+        name: String,
+        /// Whether it is the automatic sign-in, which an administrator's
+        /// account is refused (SES-104).
+        auto: bool,
+        /// The program and its arguments to start in place of the
+        /// person's own; empty for theirs.
+        command: Vec<String>,
     },
 }
 
@@ -2164,6 +2205,20 @@ impl Request {
             Request::Guest { on: true, .. } => vec![b"guest", b"on"],
             Request::Guest { on: false, now: false } => vec![b"guest", b"off"],
             Request::Guest { on: false, now: true } => vec![b"guest", b"off", b"now"],
+            Request::SetPicture { name, remove: false } => vec![b"set-picture", name.as_bytes()],
+            Request::SetPicture { name, remove: true } => {
+                vec![b"set-picture", name.as_bytes(), b"remove"]
+            }
+            Request::AskTimeFor { name, password, minutes } => {
+                number = minutes.to_string();
+                vec![b"ask-time-for", name.as_bytes(), number.as_bytes(), password]
+            }
+            Request::ScreenStart { name, auto, command } => {
+                let how: &[u8] = if *auto { b"auto" } else { b"asked" };
+                let mut fields: Vec<&[u8]> = vec![b"screen-start", name.as_bytes(), how];
+                fields.extend(command.iter().map(String::as_bytes));
+                fields
+            }
             Request::SshHelp { connection, proof: HelpProof::Key { signed, signature } } => {
                 hexed = [hex(signed), hex(signature), String::new()];
                 vec![
@@ -2656,6 +2711,24 @@ impl Request {
             [b"guest", b"on"] => Ok(Request::Guest { on: true, now: false }),
             [b"guest", b"off"] => Ok(Request::Guest { on: false, now: false }),
             [b"guest", b"off", b"now"] => Ok(Request::Guest { on: false, now: true }),
+            [b"set-picture", name] => Ok(Request::SetPicture { name: text(name)?, remove: false }),
+            [b"set-picture", name, b"remove"] => {
+                Ok(Request::SetPicture { name: text(name)?, remove: true })
+            }
+            [b"ask-time-for", name, minutes, password] => {
+                let minutes: u32 = text(minutes)?.parse().map_err(|_| malformed())?;
+                if !(1..=managed::MORE_MAX).contains(&minutes) {
+                    return Err(malformed());
+                }
+                Ok(Request::AskTimeFor { name: text(name)?, password: password.to_vec(), minutes })
+            }
+            [b"screen-start", name, how @ (b"auto" | b"asked"), ref command @ ..] => {
+                Ok(Request::ScreenStart {
+                    name: text(name)?,
+                    auto: how == b"auto",
+                    command: command.iter().map(|arg| text(arg)).collect::<Result<_, _>>()?,
+                })
+            }
             [b"help-log"] => Ok(Request::HelpLog { id: None }),
             [b"help-log", id] => Ok(Request::HelpLog { id: Some(text(id)?) }),
             [b"help-allow-elevate", password] => {
@@ -2692,6 +2765,7 @@ impl Request {
             | Request::Session { password, .. }
             | Request::ScreenSession { password, .. }
             | Request::ScreenUnlock { password, .. }
+            | Request::AskTimeFor { password, .. }
             | Request::Reset { password, .. } => wipe(password),
             Request::ScreenNewPassword { ticket, new } => {
                 wipe(ticket);
@@ -2784,7 +2858,9 @@ impl Request {
             | Request::ScreenEvents
             | Request::ScreenSessions { .. }
             | Request::SessionOf { .. }
-            | Request::Guest { .. } => {}
+            | Request::Guest { .. }
+            | Request::SetPicture { .. }
+            | Request::ScreenStart { .. } => {}
         }
     }
 }
@@ -2994,6 +3070,15 @@ impl std::fmt::Debug for Request {
             }
             Request::SessionOf { login } => write!(f, "SessionOf {{ login: {login} }}"),
             Request::Guest { on, now } => write!(f, "Guest {{ on: {on}, now: {now} }}"),
+            Request::SetPicture { name, remove } => {
+                write!(f, "SetPicture {{ name: {name:?}, remove: {remove} }}")
+            }
+            Request::AskTimeFor { name, minutes, .. } => {
+                write!(f, "AskTimeFor {{ name: {name:?}, minutes: {minutes} }}")
+            }
+            Request::ScreenStart { name, auto, command } => {
+                write!(f, "ScreenStart {{ name: {name:?}, auto: {auto}, command: {command:?} }}")
+            }
         }
     }
 }

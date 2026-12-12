@@ -35,6 +35,7 @@ pub mod lifecycle;
 pub mod managed;
 #[cfg(feature = "ntlm")]
 pub mod ntlm;
+pub mod picture;
 pub mod policy;
 pub mod request;
 pub mod rescue;
@@ -45,6 +46,7 @@ pub mod sshd_config;
 mod tests;
 
 use std::fmt;
+use std::path::PathBuf;
 
 /// The users: Linux's `/etc/passwd`, which `/etc` links to.
 pub const PASSWD: &str = "/system/settings/passwd";
@@ -61,6 +63,18 @@ pub const PASSWORDS: &str = "/system/state/authd/passwords";
 /// password Windows PCs sign in to shares with. It is worth the password
 /// to anyone who reads it, so it is root's alone, mode 0600.
 pub const SHARING: &str = "/system/state/authd/sharing";
+/// The accounts' pictures (ADR 1127): a file named by the account's
+/// number each, root's, mode 0644, which starts as a PNG or a JPEG. It is
+/// not in [`STATE`], which only root enters, because sessiond(8) reads
+/// them as its own account.
+pub const PICTURES: &str = "/system/state/pictures";
+
+/// Where the picture of the account numbered `uid` is, whether or not it
+/// has one.
+#[must_use]
+pub fn picture_of(uid: u32) -> PathBuf {
+    PathBuf::from(format!("{PICTURES}/{uid}"))
+}
 /// The numbers of removed accounts, which no account gets again (ADR
 /// 0220): a line `number:name:removed`, the day of the removal, each.
 pub const RETIRED: &str = "/system/state/authd/retired";

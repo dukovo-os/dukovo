@@ -788,6 +788,7 @@ fn every_route_is_found_by_its_own_verb_and_no_other_and_no_route_is_in_the_tabl
             Route::Follow,
             Route::Fresh,
             Route::SignedIn,
+            Route::Picture,
             Route::Once,
             Route::Clients,
             Route::ClientAreas,
@@ -796,7 +797,7 @@ fn every_route_is_found_by_its_own_verb_and_no_other_and_no_route_is_in_the_tabl
         ];
         assert_eq!(entry.verb == Verb::Get, reads.contains(&entry.route), "{}", entry.path);
     }
-    assert_eq!(TABLE.len(), 63 + usize::from(cfg!(feature = "lab")));
+    assert_eq!(TABLE.len(), 66 + usize::from(cfg!(feature = "lab")));
     // The MCP server takes a POST and nothing else, and nothing under it.
     assert!(matches!(lookup(Verb::Get, MCP), Lookup::WrongVerb));
     assert!(

@@ -934,8 +934,9 @@ pub fn start_keeper(
 /// Starts the first program of `user`'s screen session `number`, `login
 /// --screen`, acting for them and the groups `groups`, joined to that
 /// login session, in the domain in slot `domain` if there is one, with
-/// `null` as its 0, 1 and 2. Returns the number of its process, a child
-/// of authd's.
+/// `null` as its 0, 1 and 2, and `command` after `--` when it is not
+/// empty, which login starts in place of the person's own. Returns the
+/// number of its process, a child of authd's.
 pub fn start_screen(
     names: u32,
     user: &User,
@@ -943,11 +944,17 @@ pub fn start_screen(
     number: u64,
     null: BorrowedFd<'_>,
     domain: Option<u32>,
+    command: &[String],
 ) -> Result<u64, String> {
+    let mut args: Vec<&[u8]> = vec![b"login", b"--screen"];
+    if !command.is_empty() {
+        args.push(b"--");
+        args.extend(command.iter().map(String::as_bytes));
+    }
     let program = Program {
         what: "the screen session",
         path: FIRST_PROGRAM,
-        args: &[b"login", b"--screen"],
+        args: &args,
         folder: b"/",
         env: screen_environment(user, number),
         descriptors: &[(null, 0), (null, 1), (null, 2)],

@@ -23,10 +23,12 @@
 
 mod access;
 mod authd;
+mod decode;
 mod display;
 mod idle;
 mod input;
 mod link;
+mod pictures;
 mod power;
 mod prompts;
 mod sessions;
@@ -67,6 +69,7 @@ use crate::display::Display;
 use crate::idle::{Showing, Step};
 use crate::input::{Heard as Input, Input as Devices};
 use crate::link::Link;
+use crate::pictures::Pictures;
 use crate::power::{Asked, Open};
 use crate::prompts::{Asked as Prompt, Key, Prompts, What};
 use crate::sessions::{Do, Layer, Locks, Number, Phase, Sessions};
@@ -103,6 +106,10 @@ const POINTER_SIDE: u32 = 32;
 const STARTING_AGAIN: &str = "The desktop is starting again.";
 const DID_NOT_START: &str =
     "Your desktop did not start. Try again, or use a text console with Ctrl+Alt+F2.";
+/// How many minutes Ask for more time asks for at the time-up lock: as
+/// many as `user ask time` suggests.
+const ASK_MINUTES: u32 = 30;
+
 const STOPPED: &str = "Your desktop stopped and could not start again. Sign in again, or use a \
                        text console with Ctrl+Alt+F2.";
 const WRONG_PASSWORD: &str = "That password is not right.";
@@ -117,6 +124,9 @@ const NOT_STARTED: &str = "The sign-in could not start. The log says why.";
 static END: Caught = Caught::new();
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|argument| argument == "--decode") {
+        return decode::child();
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
@@ -285,6 +295,14 @@ struct Sessiond {
     /// When each person last confirmed to each app, by account name and
     /// bundle ID: a yes the app may take again within the time it gives.
     confirmed: BTreeMap<(String, String), u64>,
+    /// The sessions whose people's hours are over, each with the Unix
+    /// second their hours start again, 0 for none today (ADR 1111).
+    frozen: BTreeMap<Number, u64>,
+    /// The password typed at a frozen session's lock, kept while its
+    /// time-up lock shows, for Ask for more time; wiped when it goes.
+    kept: Option<(Number, Password)>,
+    /// The people's pictures, decoded at the sides drawn.
+    pictures: Pictures,
 }
 
 impl Sessiond {
@@ -350,6 +368,9 @@ impl Sessiond {
             told_waiting: BTreeSet::new(),
             backdrop: None,
             confirmed: BTreeMap::new(),
+            frozen: BTreeMap::new(),
+            kept: None,
+            pictures: Pictures::new(),
         }
     }
 
@@ -746,6 +767,21 @@ impl Sessiond {
                 authd::Heard::Event(ScreenEvent::Ended { number, how }) => {
                     self.ended(number, how, now);
                 }
+                authd::Heard::Event(ScreenEvent::Frozen { number, until }) => {
+                    self.frozen_at(number, until, now);
+                }
+                authd::Heard::Event(ScreenEvent::Thawed { number }) => {
+                    if self.frozen.remove(&number).is_some() {
+                        eprintln!("sessiond: session {number} has time again");
+                    }
+                    self.kept = self.kept.take().filter(|(of, _)| *of != number);
+                    self.ui.thawed(number);
+                }
+                authd::Heard::Event(ScreenEvent::GuestWiping) => self.ui.set_guest_busy(true),
+                authd::Heard::Event(ScreenEvent::GuestReady) => {
+                    self.ui.set_guest_busy(false);
+                    self.ask_tiles(now);
+                }
                 authd::Heard::Answer(asked, answer) => self.answered(asked, answer, now),
                 authd::Heard::Prompt(prompt) => {
                     if let Some((id, typed)) = self.prompts.heard(prompt) {
@@ -795,8 +831,30 @@ impl Sessiond {
                 self.perform(done, now);
             }
             (For::Unlock(number, _), Answer::Refused(words)) => {
-                if self.ui.checking() == Some(Checking::Unlock(number)) {
-                    self.ui.refused(ScreenRefusal::decode(&words), now);
+                if self.ui.checking() != Some(Checking::Unlock(number)) {
+                    return;
+                }
+                match (ScreenRefusal::decode(&words), self.frozen.get(&number)) {
+                    // The right password, past the hours.
+                    (ScreenRefusal::NotNow(_), Some(&until)) => {
+                        self.ui.time_up(number, again_words(until, unix_seconds()));
+                    }
+                    (refusal, _) => {
+                        self.kept = None;
+                        self.ui.refused(refusal, now);
+                    }
+                }
+            }
+            (For::AskTime(number), answer) => {
+                if self.ui.checking() != Some(Checking::AskTime(number)) {
+                    return;
+                }
+                match answer {
+                    Answer::Done(_) => {
+                        eprintln!("sessiond: session {number} asked for more time");
+                        self.ui.time_asked(number);
+                    }
+                    Answer::Refused(words) => self.ui.failed(&words),
                 }
             }
             (For::Sessions(numbers), Answer::Done(text)) => {
@@ -909,6 +967,8 @@ impl Sessiond {
         self.prompts.ended(number);
         self.told_waiting.remove(&number);
         self.backdrop = self.backdrop.take().filter(|(of, _)| *of != number);
+        self.frozen.remove(&number);
+        self.kept = self.kept.take().filter(|(of, _)| *of != number);
         let done = self.sessions.ended(number, now);
         self.perform(done, now);
         if let Some(name) = name {
@@ -919,6 +979,19 @@ impl Sessiond {
             }
         }
         self.ask_tiles(now);
+    }
+
+    /// Session `number`'s person is past their hours until `until`
+    /// (ADR 1111): authd paused their programs, and the session locks at
+    /// once, showing nothing of it. Its lock looks like any other until
+    /// their right password.
+    fn frozen_at(&mut self, number: Number, until: u64, now: u64) {
+        let Some(session) = self.sessions.get(number) else { return };
+        if self.frozen.insert(number, until).is_none() {
+            eprintln!("sessiond: session {number} of {} is past its hours, locked", session.name);
+        }
+        let done = self.sessions.lock(number, Locks::AtOnce, now);
+        self.perform(done, now);
     }
 
     /// authd answered whether the power check's password was right.
@@ -1216,11 +1289,33 @@ impl Sessiond {
             }
             Intent::Unlock { number, password } => match self.sessions.generation(number) {
                 Some(generation) => {
-                    let request = Request::ScreenUnlock { number, password: password.take() };
+                    let password = password.take();
+                    // Its person's hours are over: a right password shows
+                    // the time-up lock, whose Ask for more time sends it.
+                    self.kept = self
+                        .frozen
+                        .contains_key(&number)
+                        .then(|| (number, Password::from(password.clone())));
+                    let request = Request::ScreenUnlock { number, password };
                     self.authd.ask(request, &[], For::Unlock(number, generation), now);
                 }
                 None => self.ui.people_screen(),
             },
+            Intent::AskTime { number } => {
+                let kept = self.kept.take_if(|(of, _)| *of == number);
+                match (kept, self.sessions.get(number)) {
+                    (Some((_, password)), Some(session)) => {
+                        let request = Request::AskTimeFor {
+                            name: session.name.clone(),
+                            password: password.take(),
+                            minutes: ASK_MINUTES,
+                        };
+                        self.authd.ask(request, &[], For::AskTime(number), now);
+                    }
+                    // The password went with the page that showed it.
+                    _ => self.ui.failed("Type your password again to ask for more time."),
+                }
+            }
             Intent::Choose(number) => {
                 let done = self.sessions.choose(number, now);
                 self.perform(done, now);
@@ -1730,6 +1825,14 @@ impl Sessiond {
 
     /// Draws the screens again if they changed, at `now`.
     fn draw(&mut self, now: u64) {
+        // The password kept for Ask for more time goes with the page that
+        // asked for it, or that shows the time-up lock.
+        if let Some((number, _)) = &self.kept
+            && self.ui.time_up_shown() != Some(*number)
+            && self.ui.checking() != Some(Checking::Unlock(*number))
+        {
+            self.kept = None;
+        }
         if !self.dirty || self.sessions.dark() {
             return;
         }
@@ -1737,7 +1840,17 @@ impl Sessiond {
         let seconds = unix_seconds();
         self.minute = seconds.div_euclid(60);
         let (time, date) = clock(seconds);
-        let view = self.ui.view(now, &time, &date);
+        let mut view = self.ui.view(now, &time, &date);
+        // The pictures are drawn on the first screen alone, at its zoom.
+        if let Some(&(_, size)) = self.display.screens().first() {
+            let zoom = zoom_of(size);
+            self.pictures.start();
+            view.give_pictures(|account, points| {
+                let side = u32::try_from(zoom.pixels(points)).ok()?;
+                self.pictures.of(account, side, decode::decoded)
+            });
+            self.pictures.done();
+        }
         // Logged as it is drawn: what is put on screens that are off
         // shows only once they turn on.
         let shown = self.ui.shown();
@@ -1863,6 +1976,39 @@ fn clock(seconds: i64) -> (String, String) {
     let day = DAYS.get(civil.weekday as usize).copied().unwrap_or_default();
     let month = MONTHS.get(civil.month.saturating_sub(1) as usize).copied().unwrap_or_default();
     (format!("{hour}:{:02}", civil.minute), format!("{day}, {month} {}", civil.day))
+}
+
+/// What the time-up lock says of when its person may use the computer
+/// again, their hours starting at `until` (Unix seconds, 0 for none
+/// today), at `now`.
+fn again_words(until: u64, now: i64) -> String {
+    let at = |seconds: i64| {
+        let civil = time::local(seconds).ok()?;
+        let (hour, half) = match civil.hour {
+            0 => (12, "AM"),
+            hour @ 1..=11 => (hour, "AM"),
+            12 => (12, "PM"),
+            hour => (hour - 12, "PM"),
+        };
+        Some((civil, format!("{hour}:{:02} {half}", civil.minute)))
+    };
+    let until = i64::try_from(until).unwrap_or(0);
+    match (until > now).then(|| at(until)).flatten() {
+        Some((civil, time)) => match at(now) {
+            Some((today, _))
+                if (today.year, today.month, today.day) == (civil.year, civil.month, civil.day) =>
+            {
+                format!("You can use this computer again at {time}.")
+            }
+            _ => {
+                const DAYS: [&str; 7] =
+                    ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+                let day = DAYS.get(civil.weekday as usize).copied().unwrap_or_default();
+                format!("You can use this computer again on {day} at {time}.")
+            }
+        },
+        None => "A manager can give you more time.".to_owned(),
+    }
 }
 
 /// The time now, in Unix seconds.

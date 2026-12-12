@@ -13,6 +13,8 @@
 //!   lies, for the pointer.
 //! - [`magnify`] shows a picture twice as large around a point, for
 //!   the magnifier.
+//! - [`picture`] decodes an account's picture, in a child process of
+//!   sessiond(8), and scales it to the side it is drawn at.
 //! - [`secret`] is the password field's text, which never leaves it
 //!   but in the request to authd, and is wiped when it goes.
 //! - [`spoken`] is what the screen reader says of a page and of a
@@ -29,6 +31,7 @@
 pub mod backdrop;
 pub mod draw;
 pub mod magnify;
+pub mod picture;
 pub mod secret;
 pub mod spoken;
 pub mod view;

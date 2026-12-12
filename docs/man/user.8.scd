@@ -37,6 +37,10 @@ user - make, list, disable, remove, rename and change accounts
 
 *user rules* [*--preset* _preset_] [*--installs* *allowed* | *ask* | *never*] [*--places* _places_] [*--hours* _window_]... [*--no-hours*] [*--more* _minutes_] _name_
 
+*user picture* _name_ _file_
+
+*user picture* _name_ *--remove*
+
 *user ask time* _minutes_
 
 *user asks* [*--json*]
@@ -293,6 +297,20 @@ that asks for one, that has fewer characters than the least length
 name. It asks for nothing else: no mix of kinds of characters, and no
 change after a time, as NIST SP 800-63B-4 advises. A refusal is
 *ACC-116*. A password already set is not checked again.
+
+# PICTURE
+
+*user picture* sets a person's picture (ADR 1127), which the sign-in
+screen shows on their tile, on their panel and on their lock screen. The
+person sets their own; root, as an administrator inside *elevate*(8),
+sets anyone's. The guest and the system's accounts have none. _file_ is
+a PNG or a JPEG of at most 512 KiB and at most 4096 by 4096 pixels: the
+command opens it as the person who runs it, and *authd*(8) checks the
+kind, the size and the size the file says its picture is, and does not
+decode it; a refusal says which. *user picture* _name_ *--remove* takes
+the picture away, and none is no error. A picture is shown to anyone at
+the machine, as the person's name is. Removing an account removes its
+picture.
 
 # MANAGED ACCOUNTS
 
@@ -633,6 +651,10 @@ _/system/state/authd/managed_
 
 _/system/state/authd/asks_
 	The asks of managed people, root's alone (ADR 1111).
+
+_/system/state/pictures/_number
+	The picture of the account with that number, as it was sent, root's,
+	mode 0644 (ADR 1127).
 
 # EXIT STATUS
 

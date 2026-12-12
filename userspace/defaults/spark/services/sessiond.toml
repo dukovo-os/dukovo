@@ -47,9 +47,9 @@ memory = "64M"
 files.read-write = ["/devices/display/control", "/system/live/sessiond", "/system/state/sessiond"]
 # The input layer's control file, for the time of the last input (inputd
 # hands it the keyboards and pointers themselves); every process, to tell
-# whose a session is; and the sockets of inputd, consoled and authd, which
-# it only connects to. The resources hold the fonts and themes it draws
-# with.
+# whose a session is; the sockets of inputd, consoled and authd, which it
+# only connects to; and the accounts' pictures (ADR 1127). The resources
+# hold the fonts and themes it draws with.
 files.read = [
     "/devices/input/control",
     "/processes",
@@ -57,4 +57,5 @@ files.read = [
     "/system/live/consoled",
     "/system/live/authd",
     "/system/resources",
+    "/system/state/pictures",
 ]

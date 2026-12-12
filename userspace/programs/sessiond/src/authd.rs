@@ -70,6 +70,8 @@ pub enum For {
     /// The password given to confirm the person, at confirming `id` of
     /// session `number`.
     Verify(Number, u32),
+    /// More time asked at session `number`'s time-up lock.
+    AskTime(Number),
 }
 
 /// What authd said.

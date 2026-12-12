@@ -29,3 +29,6 @@ window-pointers = { path = "../window-pointers" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+png = "0.18"

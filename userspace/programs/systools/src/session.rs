@@ -28,7 +28,7 @@ const SOCKET: &str = "/system/live/sessiond/socket";
 
 /// What the usage line says.
 const USAGE: &str = "usage: session [lock | switch | sign-out | list [--json] | end NUMBER | guest \
-                     on | guest off [--now]]";
+                     on | guest off [--now] | settings ...]";
 
 /// How a time is written in the table, in local time.
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M";
@@ -209,6 +209,12 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if words.iter().any(|word| word == "--help" || word == "-h") {
         println!("{USAGE}");
         return Ok(0);
+    }
+    if let Some(("settings", rest)) =
+        words.split_first().map(|(first, rest)| (first.as_str(), rest))
+    {
+        let rest = rest.iter().map(std::ffi::OsString::from).collect();
+        return crate::session_settings::main(&mut Args::new("session", rest));
     }
     if let Some(("guest", rest)) = words.split_first().map(|(first, rest)| (first.as_str(), rest)) {
         let request = guest_change(rest).map_err(|why| usage(format!("{why}\n{USAGE}")))?;

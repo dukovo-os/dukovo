@@ -6,7 +6,8 @@
 // ends their own other sessions and terminals; an unlocked administrator ends
 // any of another account's. The session in use is Sign out's, and says "this
 // one". Console sessions and terminals end by admind's own routes (13.3), and
-// a session at the machine by `accounts.end`.
+// a session at the machine by `accounts.end` and one at a screen by
+// `accounts.screen-end`.
 
 import { h } from '../../dom.js';
 import { endCall, mayEnd } from './model.js';
@@ -17,6 +18,7 @@ const ENDS = Object.freeze({
   console: (what) => `${what} ends now. Whoever was signed in there has to sign in again.`,
   terminal: (what) => `${what} ends now: its shells get a hangup, so whatever runs in them stops.`,
   machine: (what) => `${what} is asked to stop, and what does not stop in 5 seconds is killed.`,
+  screen: (what) => `${what} ends now, and what it runs stops. Whatever was not saved is lost.`,
 });
 
 /** The first letter of `words` in capitals, for a sentence that begins with a name. */

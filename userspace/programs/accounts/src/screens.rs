@@ -29,11 +29,15 @@ pub struct Tile {
     pub signed_in: Option<u64>,
     /// Whether it is the guest's.
     pub guest: bool,
+    /// Whether its password is empty, so that the panel has a Sign in
+    /// button in place of the field: anyone at the screen could sign in
+    /// with an empty field, so this tells them nothing more.
+    pub open: bool,
 }
 
 impl Tile {
     /// Its text: `NAME:FULL NAME:WORDS`, the words being `picture`,
-    /// `signed-in=N` and `guest` as they hold, spaced. A full name holds
+    /// `signed-in=N`, `guest` and `open` as they hold, spaced. A full name holds
     /// no colon (`check_full_name`); a tab or another control character
     /// in it shows as a space.
     pub fn encode(&self) -> String {
@@ -48,6 +52,9 @@ impl Tile {
         }
         if self.guest {
             words.push("guest".into());
+        }
+        if self.open {
+            words.push("open".into());
         }
         format!("{}:{full_name}:{}", self.name, words.join(" "))
     }
@@ -66,12 +73,14 @@ impl Tile {
             picture: false,
             signed_in: None,
             guest: false,
+            open: false,
         };
         for word in words.split(' ') {
             match word.split_once('=') {
                 Some(("signed-in", number)) => tile.signed_in = Some(number.parse().ok()?),
                 _ if word == "picture" => tile.picture = true,
                 _ if word == "guest" => tile.guest = true,
+                _ if word == "open" => tile.open = true,
                 _ => {}
             }
         }
@@ -203,6 +212,21 @@ pub enum ScreenEvent {
     /// The guest may sign in, or went off: the tiles are to be asked
     /// again (ADR 1126). `guest-ready`.
     GuestReady,
+    /// The managed person of screen session `number` is past their hours
+    /// (ADR 1111): sessiond locks it with the time-up screen until
+    /// `until`, the second of the Unix clock their hours start again, 0
+    /// when nothing today ends it. `frozen N UNTIL`.
+    Frozen {
+        /// The session.
+        number: u64,
+        /// When their hours start again.
+        until: u64,
+    },
+    /// The session's person has time again, given or come: `thawed N`.
+    Thawed {
+        /// The session.
+        number: u64,
+    },
 }
 
 impl ScreenEvent {
@@ -212,6 +236,8 @@ impl ScreenEvent {
             ScreenEvent::Ended { number, how } => format!("ended {number} {}\n", how.word()),
             ScreenEvent::GuestWiping => "guest-wiping\n".into(),
             ScreenEvent::GuestReady => "guest-ready\n".into(),
+            ScreenEvent::Frozen { number, until } => format!("frozen {number} {until}\n"),
+            ScreenEvent::Thawed { number } => format!("thawed {number}\n"),
         }
     }
 
@@ -225,6 +251,11 @@ impl ScreenEvent {
             }
             ["guest-wiping"] => Some(ScreenEvent::GuestWiping),
             ["guest-ready"] => Some(ScreenEvent::GuestReady),
+            ["frozen", number, until] => Some(ScreenEvent::Frozen {
+                number: number.parse().ok()?,
+                until: until.parse().ok()?,
+            }),
+            ["thawed", number] => Some(ScreenEvent::Thawed { number: number.parse().ok()? }),
             _ => None,
         }
     }
@@ -292,6 +323,7 @@ mod tests {
                 picture: true,
                 signed_in: Some(412),
                 guest: false,
+                open: false,
             },
             Tile {
                 name: "bo".into(),
@@ -299,10 +331,11 @@ mod tests {
                 picture: false,
                 signed_in: None,
                 guest: false,
+                open: true,
             },
         ];
         let text = Tile::encode_all(&tiles);
-        assert_eq!(text, "ana:Ana Lima:picture signed-in=412\tbo::");
+        assert_eq!(text, "ana:Ana Lima:picture signed-in=412\tbo::open");
         assert_eq!(Tile::decode_all(&text), Some(tiles));
         assert_eq!(Tile::decode_all(""), Some(Vec::new()));
     }
@@ -315,6 +348,7 @@ mod tests {
             picture: false,
             signed_in: None,
             guest: false,
+            open: false,
         };
         let decoded = Tile::decode_all(&Tile::encode_all(&[tile])).unwrap();
         assert_eq!(decoded[0].full_name, "Cy Tab");
@@ -357,8 +391,20 @@ mod tests {
             let event = ScreenEvent::Ended { number: 412, how };
             assert_eq!(ScreenEvent::decode(&event.encode()), Some(event));
         }
-        assert_eq!(ScreenEvent::decode("frozen 412 1765000000\n"), None);
+        assert_eq!(ScreenEvent::decode("frozen 412\n"), None);
         assert_eq!(ScreenEvent::decode("ended 412 melted\n"), None);
+    }
+
+    #[test]
+    fn time_up_and_time_again_read_back() {
+        let frozen = ScreenEvent::Frozen { number: 412, until: 1_765_000_000 };
+        assert_eq!(frozen.encode(), "frozen 412 1765000000\n");
+        let thawed = ScreenEvent::Thawed { number: 412 };
+        assert_eq!(thawed.encode(), "thawed 412\n");
+        for event in [frozen, thawed, ScreenEvent::Frozen { number: 7, until: 0 }] {
+            assert_eq!(ScreenEvent::decode(&event.encode()), Some(event));
+        }
+        assert_eq!(ScreenEvent::decode("thawed x\n"), None);
     }
 
     #[test]
