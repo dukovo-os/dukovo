@@ -90,12 +90,12 @@ pub fn lint(ctx: &Ctx) -> Result<()> {
     }
 
     step("Running Clippy on the host tests of the programs on Rust's standard library");
-    let mut cmd = userspace::host_cargo(ctx, "clippy");
+    let mut cmd = userspace::host_cargo(ctx, "clippy")?;
     cmd.args(["--all-targets", "--", "-D", "warnings"]);
     process::run(ctx, &mut cmd)?;
     for (package, feature) in userspace::TEST_FEATURES {
         step(&format!("Running Clippy on {package} with the feature {feature}"));
-        let mut cmd = userspace::host_cargo_of(ctx, "clippy", &[package]);
+        let mut cmd = userspace::host_cargo_of(ctx, "clippy", &[package])?;
         cmd.args(["--all-targets", "--features", feature, "--", "-D", "warnings"]);
         process::run(ctx, &mut cmd)?;
     }
@@ -111,7 +111,7 @@ pub fn lint(ctx: &Ctx) -> Result<()> {
     let ports = ports::build_all(ctx, &[])?;
     userspace::forget_stale_std(ctx, &ports.toolchain)?;
     step("Running Clippy on the programs on Rust's standard library");
-    let mut cmd = userspace::std_cargo(ctx, "clippy", &ports.toolchain);
+    let mut cmd = userspace::std_cargo(ctx, "clippy", &ports.toolchain)?;
     cmd.arg("--workspace").args(["--", "-D", "warnings"]);
     process::run(ctx, &mut cmd)
 }

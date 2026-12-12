@@ -33,9 +33,9 @@ cd dukovo
 `rust-toolchain.toml` through rustup, with the Rust sources the kernel
 build needs and the AArch64 target the lint step checks against, then runs
 `./ob doctor`, which checks every other tool, and `./ob crates`, which
-fetches the crates from crates.io that the kernel builds with patches of
-its own (smoltcp, for now) and patches them into `kernel/patched/`. If rustup itself is
-missing, `ob` says so; install it from your distribution (`rustup`
+fetches the crates from crates.io that the kernel and the programs build
+with patches of their own and patches them into `kernel/patched/` and
+`userspace/programs/patched/`. If rustup itself is missing, `ob` says so; install it from your distribution (`rustup`
 package) or from <https://rustup.rs>.
 
 When something is missing, `./ob doctor` prints the command that installs

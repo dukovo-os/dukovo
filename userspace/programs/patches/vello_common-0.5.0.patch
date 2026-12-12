@@ -1,0 +1,262 @@
+SPDX-FileCopyrightText: the Vello authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+The cubic flattening computed its subdivision count and points with
+`mul_add`, which SIMD levels with FMA fuse and the others do not, so the
+same curve could flatten into a different number of lines on different
+processors. This writes each product and sum out, so every level
+flattens a curve into the same lines (ADR 1051). The coverage of those
+lines may still differ in its lowest bits from level to level, where
+other `mul_add`s remain.
+
+StripGenerator gains `generate_from_strips`, which takes coverage made
+beforehand, such as glyphs rasterized once and kept, as strips and
+alpha values in the target's pixels, and intersects it with the clip
+path as it does a path's.
+
+EncodedPaint gains `ComponentCoverage`: a color with a coverage for each
+of a pixel's red, green and blue components, for text on displays whose
+pixels are three colored stripes. It may always have transparency.
+
+diff -ruN a/src/encode.rs b/src/encode.rs
+--- a/src/encode.rs
++++ b/src/encode.rs
+@@ -13,6 +13,7 @@
+ use crate::util::f32_to_u8;
+ use alloc::borrow::Cow;
+ use alloc::fmt::Debug;
++use alloc::sync::Arc;
+ use alloc::vec;
+ use alloc::vec::Vec;
+ use bytemuck::Pod;
+@@ -544,6 +545,54 @@
+     Image(EncodedImage),
+     /// A blurred, rounded rectangle.
+     BlurredRoundedRect(EncodedBlurredRoundedRectangle),
++    /// A color drawn with a coverage for each color component.
++    ComponentCoverage(EncodedComponentCoverage),
++}
++
++/// A color drawn with a coverage for each of a pixel's red, green and blue components.
++///
++/// This is how text is drawn for displays whose pixels are three colored stripes: each stripe
++/// is covered on its own. Pixels outside the coverage are not covered. Drawing composites
++/// source over, one component at a time; alpha takes the largest of the three coverages.
++#[derive(Debug, Clone)]
++pub struct EncodedComponentCoverage {
++    /// The color, premultiplied.
++    pub color: PremulColor,
++    /// The coverage.
++    pub coverage: ComponentCoverage,
++}
++
++/// Coverage for each of a pixel's red, green and blue components, for a rectangle of pixels.
++#[derive(Debug, Clone)]
++pub struct ComponentCoverage {
++    /// Three values for each pixel, red, green and blue, row by row from the top left.
++    pub values: Arc<[u8]>,
++    /// The rectangle's left edge, in the target's pixels.
++    pub x: i32,
++    /// The rectangle's top edge, in the target's pixels.
++    pub y: i32,
++    /// The rectangle's width in pixels.
++    pub width: u16,
++    /// The rectangle's height in pixels.
++    pub height: u16,
++}
++
++impl ComponentCoverage {
++    /// The red, green and blue coverage of the target's pixel at (`x`, `y`): zero outside the
++    /// rectangle.
++    #[inline]
++    pub fn sample(&self, x: i32, y: i32) -> [u8; 3] {
++        let (column, row) = (x.wrapping_sub(self.x), y.wrapping_sub(self.y));
++        if column < 0 || row < 0 || column >= i32::from(self.width) || row >= i32::from(self.height)
++        {
++            return [0; 3];
++        }
++        // In range, so both are non-negative and below `u16::MAX`.
++        let at = (row as usize * usize::from(self.width) + column as usize) * 3;
++        self.values
++            .get(at..at + 3)
++            .map_or([0; 3], |values| [values[0], values[1], values[2]])
++    }
+ }
+ 
+ impl EncodedPaint {
+@@ -552,7 +601,7 @@
+         match self {
+             Self::Gradient(gradient) => gradient.may_have_transparency,
+             Self::Image(image) => image.may_have_transparency,
+-            Self::BlurredRoundedRect(_) => true,
++            Self::BlurredRoundedRect(_) | Self::ComponentCoverage(_) => true,
+         }
+     }
+ }
+diff -ruN a/src/flatten_simd.rs b/src/flatten_simd.rs
+--- a/src/flatten_simd.rs
++++ b/src/flatten_simd.rs
+@@ -4,6 +4,10 @@
+ //! This is a temporary module that contains a SIMD version of flattening of cubic curves, as
+ //! well as some code that was copied from kurbo, which is needed to reimplement the
+ //! full `flatten` method.
++//!
++//! Products and sums are written out rather than fused with `mul_add`: SIMD levels with FMA
++//! fuse them and the others do not, which flattened the same curve into a different number
++//! of lines on different processors. Written out, every level computes the same values.
+ 
+ #[cfg(not(feature = "std"))]
+ use crate::kurbo::common::FloatFuncs as _;
+@@ -393,8 +397,7 @@
+     const D: f32 = 0.67;
+     const D_POWI_4: f32 = 0.201_511_2;
+ 
+-    let temp = F::splat(x.token(), 0.25)
+-        .mul_add(x * x, F::splat(simd, D_POWI_4))
++    let temp = (F::splat(x.token(), 0.25) * (x * x) + F::splat(simd, D_POWI_4))
+         .sqrt()
+         .sqrt();
+     let denom = temp + (1. - D);
+@@ -411,7 +414,7 @@
+     const B: f32 = 0.39;
+     const ONE_MINUS_B: f32 = 1.0 - B;
+ 
+-    let temp = f32x8::splat(simd, 0.25).mul_add(x * x, B * B).sqrt();
++    let temp = (f32x8::splat(simd, 0.25) * (x * x) + B * B).sqrt();
+     let factor = f32x8::splat(simd, ONE_MINUS_B) + temp;
+     x * factor
+ }
+@@ -452,11 +455,11 @@
+     let (p2_128, p3_128) = split_single(p2p3);
+ 
+     // Use Horner's method to evaluate p(t) as ((a*t + b)*t + c)*t + d. This allows hoisting
+-    // coefficients out of the loop, and then evaluating as three sequential FMAs. Estrin's method
++    // coefficients out of the loop, and then evaluating as three sequential multiply-adds. Estrin's method
+     // would expose more ILP, but the increase in work on such small polynomials (cubic here and
+     // quad below) makes it a net slowdown.
+-    let coeff_a = (p1_128 - p2_128).mul_add(3.0, p3_128 - p0_128);
+-    let coeff_b = p1_128.mul_add(-2.0, p0_128 + p2_128) * 3.0;
++    let coeff_a = (p1_128 - p2_128) * 3.0 + (p3_128 - p0_128);
++    let coeff_b = (p1_128 * -2.0 + (p0_128 + p2_128)) * 3.0;
+     let coeff_c = (p1_128 - p0_128) * 3.0;
+     let coeff_d = p0_128;
+ 
+@@ -469,9 +472,7 @@
+     let odd_pts: &mut [f32] = bytemuck::cast_slice_mut(&mut result.odd_pts);
+ 
+     for i in 0..n.div_ceil(2) {
+-        let evaluated = (coeff_a.mul_add(t, coeff_b))
+-            .mul_add(t, coeff_c)
+-            .mul_add(t, coeff_d);
++        let evaluated = ((coeff_a * t + coeff_b) * t + coeff_c) * t + coeff_d;
+ 
+         let (low, high) = simd.split_f32x8(evaluated);
+ 
+@@ -496,8 +497,8 @@
+         let p_onehalf = f32x8::from_slice(simd, &odd_pts[i * 8..][..8]);
+         let p2 = f32x8::from_slice(simd, &even_pts[(i * 8 + 2)..][..8]);
+         let x = p0 * -0.5;
+-        let x1 = p_onehalf.mul_add(2.0, x);
+-        let p1 = p2.mul_add(-0.5, x1);
++        let x1 = p_onehalf * 2.0 + x;
++        let p1 = p2 * -0.5 + x1;
+ 
+         p1.store_slice(&mut odd_pts[(i * 8)..][..8]);
+ 
+@@ -512,7 +513,7 @@
+         let d02x = d01x + d12x;
+         let d02y = d01y + d12y;
+         // (d02x * ddy) - (d02y * ddx)
+-        let cross = ddx.mul_add(-d02y, d02x * ddy);
++        let cross = ddx * -d02y + d02x * ddy;
+ 
+         let x0_x2_a = {
+             let (d01x_low, _) = simd.split_f32x8(d01x);
+@@ -526,11 +527,11 @@
+ 
+             simd.combine_f32x4(d12y_low, d01y_low)
+         };
+-        let x0_x2_num = temp1.mul_add(ddy, x0_x2_a);
++        let x0_x2_num = temp1 * ddy + x0_x2_a;
+         let x0_x2 = x0_x2_num / cross;
+         let (ddx_low, _) = simd.split_f32x8(ddx);
+         let (ddy_low, _) = simd.split_f32x8(ddy);
+-        let dd_hypot = ddy_low.mul_add(ddy_low, ddx_low * ddx_low).sqrt();
++        let dd_hypot = (ddy_low * ddy_low + ddx_low * ddx_low).sqrt();
+         let (x0, x2) = simd.split_f32x8(x0_x2);
+         let scale_denom = dd_hypot * (x2 - x0);
+         let (temp2, _) = simd.split_f32x8(cross);
+@@ -579,15 +580,15 @@
+ 
+     const IOTA2: [f32; 8] = [0., 0., 1., 1., 2., 2., 3., 3.];
+     let iota2 = f32x8::from_slice(simd, IOTA2.as_ref());
+-    let x = iota2.mul_add(dx, f32x8::splat(simd, x0));
++    let x = iota2 * dx + f32x8::splat(simd, x0);
+     let da = f32x8::splat(simd, ctx.da[i]);
+-    let mut a = da.mul_add(x, f32x8::splat(simd, ctx.a0[i]));
++    let mut a = da * x + f32x8::splat(simd, ctx.a0[i]);
+     let a_inc = 4.0 * dx * da;
+     let uscale = f32x8::splat(simd, ctx.uscale[i]);
+     let u0 = f32x8::splat(simd, ctx.u0[i]);
+ 
+     // See Horner comment above
+-    let coeff_a = p1.mul_add(-2.0, p0) + p2;
++    let coeff_a = p1 * -2.0 + p0 + p2;
+     let coeff_b = (p1 - p0) * 2.0;
+     let coeff_c = p0;
+ 
+@@ -596,7 +597,7 @@
+     for j in 0..n.div_ceil(4) {
+         let u = approx_parabola_inv_integral_simd(a);
+         let t = (u - u0) * uscale;
+-        let p = coeff_a.mul_add(t, coeff_b).mul_add(t, coeff_c);
++        let p = (coeff_a * t + coeff_b) * t + coeff_c;
+         p.store_slice(&mut out[j * 8..][..8]);
+         a += a_inc;
+     }
+diff -ruN a/src/strip_generator.rs b/src/strip_generator.rs
+--- a/src/strip_generator.rs
++++ b/src/strip_generator.rs
+@@ -201,6 +201,41 @@
+         );
+     }
+ 
++    /// Generate strips from coverage computed beforehand, such as a glyph rasterized once and
++    /// kept: no flattening and no tiles, only the clip.
++    ///
++    /// `strips` are in this generator's pixels, sorted by row, never overlapping within a
++    /// row, without gaps to fill, and end with a sentinel strip; their alpha indices count
++    /// from the start of `alphas`, as those of strips this generator makes count from the
++    /// start of its storage. They are intersected with `clip_path` as a path's strips are.
++    pub fn generate_from_strips(
++        &mut self,
++        strips: &[Strip],
++        alphas: &[u8],
++        strip_storage: &mut StripStorage,
++        clip_path: Option<PathDataRef<'_>>,
++    ) {
++        if strips.is_empty() {
++            return;
++        }
++        render_with_clip(
++            self.level,
++            &mut self.temp_storage,
++            strip_storage,
++            clip_path,
++            |out_strips, out_alphas| {
++                let base = u32::try_from(out_alphas.len())
++                    .expect("a strip storage holds fewer than 2^31 alpha values");
++                out_alphas.extend_from_slice(alphas);
++                out_strips.extend(strips.iter().map(|strip| {
++                    let mut strip = *strip;
++                    strip.set_alpha_idx(strip.alpha_idx() + base);
++                    strip
++                }));
++            },
++        );
++    }
++
+     /// Generate strips directly for a pixel-aligned rectangle.
+     ///
+     /// This bypasses the full path processing pipeline (flatten -> tiles -> strips)

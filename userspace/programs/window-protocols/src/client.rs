@@ -31,7 +31,7 @@ use wayland_backend::protocol::{Argument, Interface, Message};
 
 use crate::accessibility::{self, Action, Spot, accessible, wanted};
 use crate::frame_clock::{self, Timing, clock, flags};
-use crate::look::{self, LOOK, Measurement, Renderer, TOKENS_MOST, Temperature};
+use crate::look::{self, LOOK, Measurement, Renderer, Subpixel, TOKENS_MOST, Temperature};
 use crate::reader::{self, HELD_SHIFT, HOW_AFTER, HOW_NOW, Kind, Typed, event, request as asks};
 use crate::session;
 use crate::title_bar::{self, Mode, Scheme, bar};
@@ -832,6 +832,8 @@ pub struct LookSaid {
     pub temperature: Temperature,
     /// How many bytes the file of tokens has, if one came.
     pub tokens_size: Option<u32>,
+    /// The last order said for each `wl_output`, by the object's ID.
+    pub subpixels: Vec<(ObjectId, Subpixel)>,
     /// How many batches of events ended in `done`.
     pub batches: u32,
 }
@@ -850,6 +852,7 @@ impl Default for LookSaid {
             measurement: Measurement::Metric,
             temperature: Temperature::Celsius,
             tokens_size: None,
+            subpixels: Vec::new(),
             batches: 0,
         }
     }
@@ -868,6 +871,7 @@ enum Change {
     Languages(Vec<String>),
     Formats(String),
     Units(Measurement, Temperature),
+    Subpixel(ObjectId, Subpixel),
 }
 
 /// What the look object heard, behind a lock for the program to look
@@ -903,6 +907,12 @@ impl Seen {
                 Change::Units(measurement, temperature) => {
                     self.said.measurement = measurement;
                     self.said.temperature = temperature;
+                }
+                Change::Subpixel(output, order) => {
+                    match self.said.subpixels.iter_mut().find(|(known, _)| *known == output) {
+                        Some(said) => said.1 = order,
+                        None => self.said.subpixels.push((output, order)),
+                    }
                 }
             }
         }
@@ -955,6 +965,9 @@ impl ObjectData for Sees {
             (look::object::UNITS, [Argument::Uint(measurement), Argument::Uint(temperature)]) => {
                 Some(Change::Units(Measurement::of(*measurement), Temperature::of(*temperature)))
             }
+            (look::object::SUBPIXEL, [Argument::Object(output), Argument::Uint(order)]) => {
+                Some(Change::Subpixel(output.clone(), Subpixel::of(*order)))
+            }
             (look::object::DONE, []) => {
                 self.0.lock().unwrap_or_else(PoisonError::into_inner).settle();
                 None
@@ -987,8 +1000,24 @@ impl Look {
     ///
     /// When the registry is gone.
     pub fn bind(backend: &Backend, registry: &ObjectId, global: Global) -> Result<Look, NotSent> {
+        Look::bind_at(backend, registry, global, LOOK.version)
+    }
+
+    /// Binds the look as [`Look::bind`] does, at `version` if the
+    /// window server has it: a program that is written for version 1
+    /// binds 1.
+    ///
+    /// # Errors
+    ///
+    /// When the registry is gone.
+    pub fn bind_at(
+        backend: &Backend,
+        registry: &ObjectId,
+        (global, has): Global,
+        version: u32,
+    ) -> Result<Look, NotSent> {
         let sees = Arc::new(Sees::default());
-        let object = bind_with(backend, registry, global, &LOOK, sees.clone())?;
+        let object = bind_with(backend, registry, (global, has.min(version)), &LOOK, sees.clone())?;
         Ok(Look { backend: backend.clone(), object, sees })
     }
 

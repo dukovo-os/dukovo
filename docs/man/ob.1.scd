@@ -112,7 +112,7 @@ _target/userspace/_).
 	CI's cache of the kernel and program builds (ADR 0928). Main's
 	first boot shard builds the system from nothing and saves
 	_target/kernel/_, _target/userspace/_, _target/programs/_ and
-	_kernel/patched/_; the jobs of a pull request that build the system
+	_kernel/patched/_ and _userspace/programs/patched/_; the jobs of a pull request that build the system
 	restore the newest such build and take it up, so that Cargo builds
 	again only what the pull request changed. Cargo judges a crate by
 	the times of its files, and a checkout makes every file new.
@@ -217,15 +217,16 @@ _target/userspace/_).
 
 *crates*
 	Fetch each crate from crates.io that _kernel/patches/crates.toml_
-	lists, check the SHA-256 of its _.crate_ file, apply its patch from
-	_kernel/patches/_ and put it in _kernel/patched/_, where
-	_kernel/Cargo.toml_ takes it from in place of crates.io's: smoltcp,
-	patched so that a closed socket's memory comes back (ADR 0182). A
-	crate already there from the same file and patch is left as it is,
-	and one the list no longer has is removed. Every *ob* command that
-	runs Cargo on the kernel does this first; run it before Cargo
-	commands of your own on the kernel, such as cargo-deny's, which CI
-	runs after it.
+	or _userspace/programs/patches/crates.toml_ lists, check the SHA-256
+	of its _.crate_ file, apply its patch from the list's folder and put
+	it in _kernel/patched/_ or _userspace/programs/patched/_, where the
+	workspace's _Cargo.toml_ takes it from in place of crates.io's:
+	smoltcp for the kernel, patched so that a closed socket's memory
+	comes back, and the renderer's vello crates for the programs (ADR
+	0182). A crate already there from the same file and patch is left as
+	it is, and one the list no longer has is removed. Every *ob* command
+	that runs Cargo on a workspace does this first; run it before Cargo
+	commands of your own, such as cargo-deny's, which CI runs after it.
 
 *wheels* [_project_]... | *--list* | *check* _file.whl_
 	Build the Python packages of _wheels/_ as wheels for Dukovo, from their
@@ -665,7 +666,8 @@ _target/userspace/_).
 	*fuzz* runs the cargo-fuzz targets of the update path's parsers and
 	verifiers (ADR 0536), of the boot manager's readers (ADR 0960), of
 	Secure Boot's signatures (ADR 0966), of linuxd's netlink requests
-	(ADR 0621) and of Hull's seccomp profiles (ADR 0637), in
+	(ADR 0621), of Hull's seccomp profiles (ADR 0637) and of DukUI's
+	pictures (ADR 1051), in
 	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
 	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
 	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
@@ -673,8 +675,9 @@ _target/userspace/_).
 	*startup-image* (a startup image's sections and the start request),
 	*authenticode-parse* (a signed PE file's hash and signatures, a
 	certificate, and the signature lists of Secure Boot's key variables),
-	*linuxd-netlink* (linuxd's netlink request parser) and
-	*seccomp-profile* (Hull's seccomp profile compiler).
+	*linuxd-netlink* (linuxd's netlink request parser),
+	*seccomp-profile* (Hull's seccomp profile compiler) and
+	*color-profile* (the ICC profile of a DukUI picture, converted to sRGB).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads
@@ -3168,9 +3171,10 @@ _target/userspace/_).
 	by the same key to install over those built before (ADR 0925).
 
 	*--all*
-		Also remove _target/_, _.cache/_ and _kernel/patched/_, which hold
-		the build tool itself, the container's Cargo cache and the
-		crates the kernel patches.
+		Also remove _target/_, _.cache/_, _kernel/patched/_ and
+		_userspace/programs/patched/_, which hold the build tool itself,
+		the container's Cargo cache and the crates the kernel and the
+		programs patch.
 
 *help* [_command_]
 	Show the list of commands, or the help for one command.
@@ -3890,7 +3894,11 @@ _kernel/patches/_
 	which lists each with the SHA-256 of its _.crate_ file and its
 	license, and each one's _<name>-<version>.patch_.
 
-_kernel/patched/_
+_userspace/programs/patches/_
+	The same for the programs' workspace: _crates.toml_ and each crate's
+	_<name>-<version>.patch_.
+
+_kernel/patched/_, _userspace/programs/patched/_
 	The patched crates, made by *crates* (not in git).
 
 _LICENSES/_

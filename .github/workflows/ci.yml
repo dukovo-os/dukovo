@@ -404,6 +404,78 @@ jobs:
         shell: pwsh
         run: ./tools/windows/chkdsk.ps1 ntfs-volumes
 
+  # DukUI's renderer on the other hosts and processors (ADR 1029): its
+  # unit tests and golden images on macOS, on Windows and on AArch64 Linux
+  # under QEMU, each on the scalar path, which must give the golden
+  # images' bytes, and on the best SIMD path the machine has, which must
+  # stay within a step a channel of it. The patched vello crates are made once
+  # where ./ob runs and handed to the others.
+  render-crates:
+    name: Renderer's patched crates
+    needs: scope
+    if: needs.scope.outputs.render == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ./ob crates
+        run: ./ob crates
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patched-crates
+          path: userspace/programs/patched/
+          retention-days: 3
+
+  render-hosts:
+    name: Renderer on ${{ matrix.name }}
+    needs: [scope, render-crates]
+    if: needs.scope.outputs.render == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-15
+            target: ''
+          - name: Windows
+            os: windows-2025
+            target: ''
+          - name: AArch64 Linux
+            os: ubuntu-24.04
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: patched-crates
+          path: userspace/programs/patched
+
+      - name: Install the AArch64 linker and QEMU
+        if: matrix.target != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+          rustup target add ${{ matrix.target }}
+          {
+            echo "CARGO_BUILD_TARGET=${{ matrix.target }}"
+            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc"
+            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64 -L /usr/aarch64-linux-gnu"
+          } >> "$GITHUB_ENV"
+
+      - name: The renderer's tests
+        run: |
+          # The host lock as a path Cargo reads on every host.
+          lock="$PWD/userspace/programs/host/Cargo.lock"
+          if [ "$RUNNER_OS" = Windows ]; then lock=$(cygpath -m "$lock"); fi
+          cargo test --locked --manifest-path userspace/programs/Cargo.toml -p dukui-render \
+            --config "resolver.lockfile-path='$lock'"
+
   # Windows' own SMB client against smbd (ADRs 0228, 0229): QEMU boots
   # the smbd boot test's image, which the build job writes, without KVM,
   # and Windows maps its shares through a port QEMU forwards, copies
@@ -1065,6 +1137,7 @@ jobs:
       container: ${{ steps.scope.outputs.container }}
       code: ${{ steps.scope.outputs.code }}
       virtualbox: ${{ steps.scope.outputs.virtualbox }}
+      render: ${{ steps.scope.outputs.render }}
       go: ${{ steps.scope.outputs.go }}
       linux: ${{ steps.scope.outputs.linux }}
       wheels: ${{ steps.scope.outputs.wheels }}
@@ -1149,6 +1222,10 @@ jobs:
             # VirtualBox boots the cloud image: cloud-setup, the guest
             # agent, the image, and the drivers VirtualBox's machine uses.
             echo "virtualbox=$(needs '^(userspace/programs/systools/src/(cloud|guest_agent)|userspace/defaults/spark/services/(cloud-setup|guest-agent)\.toml|tools/xtask/src/image\.rs|tools/virtualbox/|kernel/drivers/(ahci|intel)/)')"
+            # DukUI's renderer is tested on the other hosts and processors
+            # for a change to it, to the crates it patches or how they are
+            # patched, to the host lock or to the toolchain.
+            echo "render=$(needs '^(userspace/programs/dukui/dukui-render/|userspace/programs/patches/|userspace/programs/host/Cargo\.lock|tools/xtask/src/patched\.rs|rust-toolchain\.toml)')"
           } | tee -a "$GITHUB_OUTPUT"
 
       # ob chooses a pull request's boot tests (ADR 0421), so this job
@@ -1410,8 +1487,9 @@ jobs:
           path: .cache/tuf-conformance
           key: tuf-conformance-${{ hashFiles('tools/xtask/src/tuf.rs') }}
 
-      # The kernel takes the crates it patches from kernel/patched (ADR 0182).
-      - name: Patch the kernel's crates
+      # The kernel and the programs take the crates they patch from
+      # kernel/patched and userspace/programs/patched (ADR 0182).
+      - name: Patch the crates
         run: ./ob crates
 
       - name: cargo deny (build tool)
@@ -1506,7 +1584,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [lint, build, docs, unit, chkdsk, smb-windows, virtualbox, boot, wheels, instructions, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows]
+    needs: [lint, build, docs, unit, chkdsk, smb-windows, render-crates, render-hosts, virtualbox, boot, wheels, instructions, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows]
     runs-on: ubuntu-24.04
     steps:
       - name: Check that every job passed or was skipped

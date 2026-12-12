@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Crates from crates.io that the programs' workspace builds with changes of
+# its own (ADR 0182): `ob` fetches each, checks the SHA-256 of its .crate
+# file (the one Cargo.lock files record), applies <name>-<version>.patch
+# from this directory and puts it in userspace/programs/patched/, where
+# userspace/programs/Cargo.toml's [patch.crates-io] takes it from. Each
+# change is one to offer upstream.
+
+# The 2D renderer's shared types. The patch has the cubic flattening's
+# subdivision count computed the same on every SIMD level, strips made
+# from coverage given ready-made, and a paint with a coverage for each
+# color component (text on striped LCD pixels).
+[[crate]]
+name = "vello_common"
+version = "0.5.0"
+sha256 = "174bb29766b3db7ed643b6355331752d1efc22c196f809120a963dd9d4ec0764"
+license = "Apache-2.0 OR MIT"
+
+# The 2D renderer's CPU backend. The patch has coverage given ready-made,
+# such as cached glyphs, filled in order with the rest of a scene, and
+# the fine stage's compositing of a coverage for each color component.
+[[crate]]
+name = "vello_cpu"
+version = "0.5.0"
+sha256 = "4ae9fbd409e3130cedb84ba0ffbd473e41d2031698520faa053bcafd2bfe4fe5"
+license = "Apache-2.0 OR MIT"

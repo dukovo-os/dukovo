@@ -1039,7 +1039,11 @@ impl SeatHandler for Shell {
     }
 }
 
-impl OutputHandler for Shell {}
+impl OutputHandler for Shell {
+    fn output_bound(&mut self, output: Output, wl_output: WlOutput) {
+        self.appearance.output_bound(&output, &wl_output);
+    }
+}
 
 impl XdgDecorationHandler for Shell {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {

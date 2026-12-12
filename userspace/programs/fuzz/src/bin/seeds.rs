@@ -23,6 +23,7 @@ use std::process::Command;
 use authenticode::esl::{self, CERT_SHA256, CERT_X509, Entry as ListEntry, Guid};
 use authenticode::key::KeyFile;
 use authenticode::{pe as signed_pe, pkcs7};
+use moxcms::ColorProfile;
 use radix_bpf::seccomp::AUDIT_ARCH_X86_64;
 use serde_json::json;
 use slots::state::{Slot, State};
@@ -420,4 +421,14 @@ fn main() {
         "bytes-wide-rules",
         &[5, 3, 40, 3, 1, 2, 3, 5, 0, 7, 3, 4, 2, 255, 5, 6, 3],
     );
+
+    let p3 = ColorProfile::new_display_p3().encode().expect("the profile encodes");
+    put("color-profile", "srgb", &ColorProfile::new_srgb().encode().expect("the profile encodes"));
+    put("color-profile", "display-p3", &p3);
+    put(
+        "color-profile",
+        "adobe-rgb",
+        &ColorProfile::new_adobe_rgb().encode().expect("the profile encodes"),
+    );
+    put("color-profile", "header-only", &p3[..128]);
 }

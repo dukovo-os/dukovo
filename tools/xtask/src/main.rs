@@ -113,7 +113,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("build", "Build the kernel, with its symbol table, and the user programs into out/sysroot"),
     ("build-cache", "Record the build in target/ for CI's build cache, or take up one CI restored"),
     ("ports", "Build the ports (the C library and programs from elsewhere) into out/sysroot"),
-    ("crates", "Fetch the crates.io crates the kernel patches, and patch them into kernel/patched"),
+    ("crates", "Fetch the crates.io crates the kernel and the programs patch, and patch them"),
     (
         "wheels",
         "Build Python packages for Dukovo as wheels, from their sources, and check what they link",
@@ -181,13 +181,14 @@ patches."
         "crates" => {
             "Usage: ./ob crates
 
-Fetches each crate from crates.io that kernel/patches/crates.toml lists,
-checks the SHA-256 of its .crate file, applies its patch from
-kernel/patches and puts it in kernel/patched, where kernel/Cargo.toml takes
-it from in place of crates.io's (ADR 0182). A crate already there from the
-same file and patch is left as it is. ob's own commands do this before any
-Cargo command on the kernel; run it before Cargo commands of your own, such
-as cargo-deny's."
+Fetches each crate from crates.io that kernel/patches/crates.toml or
+userspace/programs/patches/crates.toml lists, checks the SHA-256 of its
+.crate file, applies its patch from the list's folder and puts it in
+kernel/patched or userspace/programs/patched, where the workspace's
+Cargo.toml takes it from in place of crates.io's (ADR 0182). A crate
+already there from the same file and patch is left as it is. ob's own
+commands do this before any Cargo command on the workspace; run it before
+Cargo commands of your own, such as cargo-deny's."
         }
         "doctor" => {
             "Usage: ./ob doctor
@@ -1175,8 +1176,9 @@ CI runs this on the commits of every pull request."
 
 Removes out/ and the kernel's and user programs' build directories.
 
-  --all        Also remove target/, .cache/ and kernel/patched/ (the build
-               tool, caches and the crates the kernel patches)"
+  --all        Also remove target/, .cache/, kernel/patched/ and
+               userspace/programs/patched/ (the build tool, caches and the
+               crates the kernel and the programs patch)"
         }
         "help" => {
             "Usage: ./ob help [<command>]
@@ -1434,7 +1436,7 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
         }
         "crates" => {
             args.finish()?;
-            patched::ensure(&ctx)
+            patched::ensure_all(&ctx)
         }
         "build" => {
             let profile = args.profile(&ctx.config)?;
@@ -1607,7 +1609,7 @@ fn clean(ctx: &Ctx, all: bool) -> Result<()> {
     if all {
         paths.push(ctx.target.clone());
         paths.push(ctx.root.join(".cache"));
-        paths.push(ctx.root.join(patched::DIR));
+        paths.extend(patched::SETS.iter().map(|set| ctx.root.join(set.dir)));
     }
     for path in paths {
         if path.exists() {
