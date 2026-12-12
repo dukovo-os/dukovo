@@ -27,10 +27,12 @@ version = "0.5.0"
 sha256 = "4ae9fbd409e3130cedb84ba0ffbd473e41d2031698520faa053bcafd2bfe4fe5"
 license = "Apache-2.0 OR MIT"
 
-# The Wayland compositor library windowd is built on. The patch maps
-# clients' wl_shm pools read-only, so that a client may seal its buffers
-# against other writers and draw straight into them (ADR 1079), and
-# refuses every write into a pool.
+# The Wayland compositor library windowd is built on. The patch has its
+# changes for Radix (ADR 0712), and maps clients' wl_shm pools read-only,
+# so that a client may seal its buffers against other writers and draw
+# straight into them (ADR 1079), refusing every write into a pool. It is
+# here and not among the ports' crates, as the host's tests of windowd
+# need the read-only pools too, and Cargo takes one patch of a crate.
 [[crate]]
 name = "smithay"
 version = "0.7.0"
