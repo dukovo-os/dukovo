@@ -3132,6 +3132,11 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
                     fs::ipmi::control(file, a.request, a.size, copy_in, copy_out)?;
                     0
                 }
+                Target::Node if crate::backlight::is_device_file(&file.at.node) => {
+                    found.cap.check(ObjectKind::File, Rights::WRITE).map_err(cap_error)?;
+                    crate::backlight::control(a.request, a.argument)?;
+                    0
+                }
                 Target::Node if matches!(a.request, file::CLONE | file::CLONE_RANGE) => {
                     clone_file(user, found, file, &a)?;
                     0
@@ -4279,6 +4284,8 @@ enum Target<'a> {
     Display,
     /// `/kernel/device_changes` (ADR 0821).
     DeviceChanges,
+    /// `/kernel/supply_changes` (ADR 1136).
+    SupplyChanges,
     /// `/devices/ipmi0` (ADR 0661).
     Ipmi,
     /// An event counter (ADR 0613).
@@ -4322,6 +4329,8 @@ fn target(file: &FileObject) -> Target<'_> {
         Target::Display
     } else if file.is_device_changes() {
         Target::DeviceChanges
+    } else if file.is_supply_changes() {
+        Target::SupplyChanges
     } else if file.is_ipmi() {
         Target::Ipmi
     } else if let Some(counter) = file.counter() {
@@ -4428,7 +4437,8 @@ fn read_special(
         Target::Capture => fs::capture::read(file, out, non_blocking).map(|n| n as u64),
         Target::Crashes => fs::crashes::read(file, out, non_blocking).map(|n| n as u64),
         Target::Display => crate::display::read(file, out, non_blocking).map(|n| n as u64),
-        Target::DeviceChanges => fs::device_changes::read(file, out).map(|n| n as u64),
+        Target::DeviceChanges => fs::device_changes::DEVICES.read(file, out).map(|n| n as u64),
+        Target::SupplyChanges => fs::device_changes::SUPPLIES.read(file, out).map(|n| n as u64),
         Target::Counter(counter) => counter.read(out, non_blocking).map(|n| n as u64),
         Target::TimerFile(timer) => timer.read(out, non_blocking).map(|n| n as u64),
         Target::SignalFile(signals) => signals.read(user, out, non_blocking).map(|n| n as u64),
@@ -4590,6 +4600,7 @@ fn write_special(
         | Target::Crashes
         | Target::Display
         | Target::DeviceChanges
+        | Target::SupplyChanges
         | Target::Watch
         | Target::Ipmi => Err(error(Kernel::InvalidArgument)),
         Target::Counter(counter) => counter.write(data, non_blocking).map(|n| n as u64),

@@ -755,6 +755,14 @@ _target/userspace/_).
 		_/proc/acpi/button/lid/LID0/state_ must read as the table says,
 		and the fixed power button must still power the machine off
 		(*radix-sysfs*(5), *radix-proc*(5), *dukovo-boot*(7)'s *ACPI*).
+		The kernel is started with *selftest=acpi-method*, which gives
+		it _/kernel/test/acpi-method_ (*radix-debug*(7)): the test runs
+		the table's test methods through it. Closing the lid must report
+		SW_LID on the input device _Lid Switch_, as must opening it, and
+		a notify that finds the lid as it was must report nothing.
+		Plugging the adapter in must move _/kernel/supply_changes_ by
+		two, the adapter and the battery that now charges, and pulling it
+		out again by two, and a notify that changes nothing by none.
 
 	*acpi-thermal*
 		Boot normally under BIOS with an SSDT of the test's

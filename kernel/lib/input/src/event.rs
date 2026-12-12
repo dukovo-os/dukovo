@@ -15,8 +15,9 @@ use radix_abi::input::{
 };
 
 /// The most things one report says that reach a reader as one frame; a
-/// report that says more is read as several.
-pub const FRAME_MAX: usize = 64;
+/// report that says more is read as several. A touchpad's frame of ten
+/// fingers is never split.
+pub const FRAME_MAX: usize = 128;
 
 /// One thing a report said: an InputEvent without its time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

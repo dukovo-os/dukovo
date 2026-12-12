@@ -404,6 +404,22 @@ pub fn wait_for_disks() {
     storage::BOOTED.store(true, Ordering::Release);
 }
 
+/// Waits until every controller has taken itself from the firmware and
+/// looked at what was plugged into it, for at most `ns` nanoseconds: the
+/// firmware's legacy emulation of a PS/2 keyboard and mouse ends with the
+/// handoff, and the PS/2 mouse's commands must reach the device and not
+/// the emulation.
+pub fn wait_for_handoff(ns: u64) {
+    let deadline = <Arch as Timer>::now_ns().saturating_add(ns);
+    while LOOKED.load(Ordering::Acquire) < COUNT.load(Ordering::Acquire) {
+        if <Arch as Timer>::now_ns() >= deadline {
+            info!("USB: a controller is not yet out of the firmware's hands; going on");
+            return;
+        }
+        sched::sleep_ns(10_000_000);
+    }
+}
+
 /// The keyboards' lock lights are to change: wakes every controller's
 /// thread, which lights its keyboards' (`crate::input::lights`).
 pub fn lights_changed() {

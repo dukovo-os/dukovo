@@ -280,7 +280,12 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 	program draws on the machine's screens, as *consoled*(8) does, and
 	_attention_, which the one service that shows trusted prompts holds
 	(*radix-display*(2), ADR 0700). They took the place of Phase 9's
-	_fb0_, the one framebuffer the firmware set up.
+	_fb0_, the one framebuffer the firmware set up. On a laptop whose
+	panel the kernel dims, _backlight/_*name* is that backlight's file,
+	root's alone (mode 0600), which takes the *control* request
+	*BACKLIGHT_SET* to set the level, from root and from a service
+	given the file by its service file, when it holds the file with the
+	write right (*radix-sysfs*(5), ADR 1135).
 
 *bootfs*
 	The boot archive (*radix-processes*(7)), read-only, with the

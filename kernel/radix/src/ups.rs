@@ -7,7 +7,9 @@
 //!
 //! A USB controller's thread finds a UPS among a device's HID interfaces
 //! (`usb::hid`), [`add`]s it, and reads its reports every
-//! [`POLL_NS`], giving [`update`] what they said. A UPS is named `ups0`,
+//! [`POLL_NS`], giving [`update`] what they said. A UPS that comes or
+//! goes, or whose status or whole percent changes, counts in
+//! `/kernel/supply_changes`, as a battery's does (`acpi::devices`). A UPS is named `ups0`,
 //! `ups1`... in the order they come, the lowest number free.
 //!
 //! When a UPS runs the machine on its battery and says it is low
@@ -88,13 +90,16 @@ pub fn add(model: &str, maker: &str) -> Option<usize> {
     };
     let by = if maker.is_empty() { "" } else { " by " };
     info!("UPS: ups{slot} is {model}{by}{maker}; {what}");
+    crate::fs::device_changes::SUPPLIES.changed();
     Some(slot)
 }
 
 /// The UPS in `slot` was unplugged.
 pub fn remove(slot: usize) {
-    if let Some(ups) = UPSES.lock().get_mut(slot).and_then(Option::take) {
+    let gone = UPSES.lock().get_mut(slot).and_then(Option::take);
+    if let Some(ups) = gone {
         info!("UPS: {} is gone", ups.name);
+        crate::fs::device_changes::SUPPLIES.changed();
     }
 }
 
@@ -109,6 +114,9 @@ pub fn update(slot: usize, state: State) {
     ups.low = if state.low() { ups.low.saturating_add(1) } else { 0 };
     let (name, low) = (ups.name.clone(), ups.low);
     drop(upses);
+    if !first && (before.status(), before.percent()) != (state.status(), state.percent()) {
+        crate::fs::device_changes::SUPPLIES.changed();
+    }
     let percent = Charge(state.percent());
     if state.on_battery() && (first || !before.on_battery()) {
         warn!("UPS: {name}: the mains is gone; the machine runs on its battery, at {percent}");

@@ -9,7 +9,7 @@
 const DASH = '—';
 
 /** What a device is and how it is connected, as the table says them. */
-const KINDS = { keyboard: 'Keyboard', keys: 'Keys', pointer: 'Pointer', tablet: 'Tablet', touch: 'Touch', switch: 'Switch', other: 'Other' };
+const KINDS = { keyboard: 'Keyboard', keys: 'Keys', pointer: 'Pointer', tablet: 'Tablet', touch: 'Touch', touchpad: 'Touchpad', switch: 'Switch', other: 'Other' };
 const BUSES = { usb: 'USB', ps2: 'PS/2', i2c: 'I2C', virtual: 'Virtual' };
 const LIGHTS = { 'num-lock': 'Num Lock', 'caps-lock': 'Caps Lock', 'scroll-lock': 'Scroll Lock' };
 

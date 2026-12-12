@@ -99,7 +99,7 @@ static ENTRIES: Once<Vec<Entry, Kmalloc>> = Once::new();
 /// The configuration space of the function at `address`, mapped anew
 /// and read without sizing its BARs; `None` when no window of the
 /// firmware's holds it (a function behind a VMD, or a Hyper-V one).
-fn config(address: Address) -> Option<Function> {
+pub fn config(address: Address) -> Option<Function> {
     let mut window = None;
     <Arch as Devices>::pci_segments(&mut |found| {
         if found.segment == address.segment

@@ -37,8 +37,8 @@ use std::io;
 pub use radix_abi::input as abi;
 use radix_abi::input::{
     EV_ABS, EV_KEY, EV_REL, EV_SW, INPUT_AXIS, INPUT_BITS, INPUT_INFO, INPUT_LAST, INPUT_LIGHTS,
-    INPUT_LIST, INPUT_NAME, INPUT_PLACE, INPUT_SERIAL, INPUT_STATE, INPUT_TEXT_MAX, INPUT_TIE,
-    InputAxis, InputInfo, KEY_CODES,
+    INPUT_LIST, INPUT_NAME, INPUT_PLACE, INPUT_PROPS, INPUT_SERIAL, INPUT_SLOTS, INPUT_SLOTS_MAX,
+    INPUT_STATE, INPUT_TEXT_MAX, INPUT_TIE, InputAxis, InputInfo, KEY_CODES,
 };
 
 use kind::{Has, Kinds};
@@ -149,6 +149,16 @@ impl<C: Control> Device<C> {
         self.codes(INPUT_BITS, kind)
     }
 
+    /// INPUT_PROPS: a bit for each INPUT_PROP_* the device has, without
+    /// the zero bytes at the end.
+    ///
+    /// # Errors
+    ///
+    /// The request's failure.
+    pub fn props(&self) -> io::Result<Vec<u8>> {
+        self.codes(INPUT_PROPS, 0)
+    }
+
     /// INPUT_STATE: a bit for each key and button that is down (`kind`
     /// EV_KEY) or each switch that is on (EV_SW), as [`Device::bits`]
     /// answers. A paused description is answered with none.
@@ -170,7 +180,8 @@ impl<C: Control> Device<C> {
         Ok(bytes)
     }
 
-    /// The keys, moving axes, positions and switches the device has.
+    /// The keys, moving axes, positions and switches the device has, and
+    /// what its surface is.
     ///
     /// # Errors
     ///
@@ -181,6 +192,7 @@ impl<C: Control> Device<C> {
             moves: self.bits(EV_REL)?,
             places: self.bits(EV_ABS)?,
             switches: self.bits(EV_SW)?,
+            props: self.props()?,
         })
     }
 
@@ -203,6 +215,21 @@ impl<C: Control> Device<C> {
         let mut bytes = [0; InputAxis::SIZE];
         self.file.control(INPUT_AXIS, u64::from(code), &mut bytes)?;
         wire::axis(&bytes).ok_or_else(short)
+    }
+
+    /// INPUT_SLOTS: the value of the ABS_MT_* axis `code` in each of a
+    /// touchpad's slots, slot 0 first. A paused description is answered
+    /// as if every slot were empty.
+    ///
+    /// # Errors
+    ///
+    /// The request's failure: EINVAL for a device with no slots or an
+    /// axis it has not.
+    pub fn slots(&self, code: u16) -> io::Result<Vec<i32>> {
+        let mut bytes = [0; INPUT_SLOTS_MAX as usize * 4];
+        let whole = self.file.control(INPUT_SLOTS, u64::from(code), &mut bytes)? as usize;
+        let (values, _) = bytes[..whole.min(bytes.len())].as_chunks::<4>();
+        Ok(values.iter().map(|value| i32::from_le_bytes(*value)).collect())
     }
 
     /// INPUT_LIGHTS: lights the lock lights `lights` names, in SET_LEDS's

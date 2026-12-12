@@ -10,10 +10,22 @@
 //! out of what it held down, drops what changes nothing (a key that goes
 //! up without having gone down, a position the pointer is already at),
 //! and makes the `Motion` that _/devices/mouse_ reads.
+//!
+//! A touchpad's fingers are kept by slot, as Linux's type B multi-touch
+//! protocol keeps them (radix-input(2)): each ABS_MT_* axis but
+//! ABS_MT_SLOT holds a value for each slot, and a value is dropped only
+//! when it repeats the one its own slot holds, so a second finger at the
+//! first finger's X is not lost. The driver's ABS_MT_SLOT only chooses
+//! the slot; the readers read one before a change in a slot other than
+//! the last they read of. _/devices/mouse_ reads a touchpad's first
+//! finger as relative motion, as Linux's mousedev does, so a pointer
+//! does not jump to where the finger lands.
 
 use radix_abi::input::{
-    ABS_CODES, ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, EV_KINDS, EV_LED, EV_REL, EV_SW, EV_SYN,
-    InputAxis, InputInfo, KEY_CODES, LED_CODES, MOTION_ABSOLUTE, Motion, POSITION_MAX, REL_CODES,
+    ABS_CODES, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_X, ABS_Y, BTN_LEFT, BTN_TOOL_DOUBLETAP,
+    BTN_TOOL_PEN, BTN_TOOL_QUADTAP, BTN_TOOL_QUINTTAP, BTN_TOUCH, EV_ABS, EV_KEY, EV_KINDS, EV_LED,
+    EV_REL, EV_SW, EV_SYN, INPUT_PROP_CODES, INPUT_PROP_POINTER, INPUT_SLOTS_MAX, InputAxis,
+    InputInfo, KEY_CODES, LED_CODES, MOTION_ABSOLUTE, Motion, POSITION_MAX, REL_CODES,
     REL_HWHEEL_HI_RES, REL_WHEEL_HI_RES, REL_X, REL_Y, REPEATED, SW_CODES,
 };
 
@@ -25,8 +37,19 @@ pub type Keys = Bits<{ KEY_CODES as usize / 64 }>;
 /// A bit for each code of a kind with at most 64.
 pub type Few = Bits<1>;
 
-/// The most axes with a range a device has.
-pub const AXES_MAX: usize = 8;
+/// The most axes with a range a device has: a touchpad's take 14.
+pub const AXES_MAX: usize = 16;
+/// The most slots a device has.
+pub const SLOTS_MAX: usize = INPUT_SLOTS_MAX as usize;
+/// The ABS_MT_* axes that hold a value for each slot: every one after
+/// ABS_MT_SLOT, as Linux has them.
+const PER_SLOT: core::ops::RangeInclusive<u16> = 0x30..=0x3d;
+/// How far _/devices/mouse_ moves for a millimeter of a finger on a
+/// touchpad, as Linux's mousedev moves it.
+const COUNTS_PER_MM: i64 = 8;
+/// The width a touchpad that says no resolution is taken to have, in
+/// millimeters.
+const WIDTH_UNKNOWN_MM: i64 = 100;
 /// How many buttons _/devices/mouse_ tells of: BTN_LEFT and the fifteen
 /// codes after it.
 const BUTTONS: u16 = 16;
@@ -82,6 +105,11 @@ pub struct About {
     pub lights: Few,
     /// The ABS_* axes it has, with their ranges.
     pub axes: [Option<Axis>; AXES_MAX],
+    /// What kind of surface it is: a bit for each INPUT_PROP_*.
+    pub props: Few,
+    /// How many fingers it tells apart, each in a slot of its ABS_MT_*
+    /// axes: 0 for a device without multi-touch, at most [`SLOTS_MAX`].
+    pub slots: u8,
 }
 
 /// `text` as a field of `N` bytes padded with zeros: as much of it as
@@ -121,6 +149,8 @@ impl About {
             switches: Few::new(),
             lights: Few::new(),
             axes: [None; AXES_MAX],
+            props: Few::new(),
+            slots: 0,
         }
     }
 
@@ -167,6 +197,17 @@ impl About {
         })
     }
 
+    /// INPUT_PROPS: writes a bit for each INPUT_PROP_* it has into
+    /// `out`, as many bytes as fit, and returns the bytes of them all.
+    pub fn properties(&self, out: &mut [u8]) -> usize {
+        self.props.write(INPUT_PROP_CODES, out)
+    }
+
+    /// Whether the axis `code` holds a value for each slot.
+    fn is_per_slot(&self, code: u16) -> bool {
+        self.slots > 0 && PER_SLOT.contains(&code)
+    }
+
     /// The kinds it has codes of.
     fn kinds(&self) -> Few {
         let mut kinds = Few::of(&[EV_SYN]);
@@ -184,6 +225,10 @@ impl About {
 pub enum Heard {
     /// It changed something: every reader hears it.
     Changed,
+    /// It changed a value of the slot it names, which is not the slot
+    /// the readers last read of: they read ABS_MT_SLOT with that slot
+    /// first.
+    ChangedIn(u8),
     /// A key that is down, pressed again: _/devices/kbd_ reads a repeat,
     /// and a device's file nothing.
     Repeat,
@@ -207,6 +252,18 @@ impl Moved {
     pub const NOTHING: Moved = Moved { dx: 0, dy: 0, placed: false, pressed: false };
 }
 
+/// Where a touchpad's first finger was, for _/devices/mouse_'s relative
+/// motion.
+#[derive(Clone, Copy, Debug, Default)]
+struct Finger {
+    /// ABS_X and ABS_Y since the finger last landed or the fingers last
+    /// changed; `None` until the next position comes.
+    at: [Option<i32>; 2],
+    /// What each axis moved that is not yet a whole count of the mouse
+    /// file, in counts times the axis's units a millimeter.
+    carried: [i64; 2],
+}
+
 /// A device the hub knows.
 #[derive(Debug)]
 pub struct Device {
@@ -223,7 +280,20 @@ pub struct Device {
     /// What each wheel has turned that is not yet a whole notch, in
     /// 120ths: vertical, horizontal.
     turned: [i32; 2],
+    /// Each ABS_MT_* axis's value in each slot, by code from 0x30.
+    per_slot: [[i32; SLOTS_MAX]; PER_SLOT_AXES],
+    /// The slot the driver's ABS_MT_SLOT chose last.
+    chosen: u8,
+    /// The slot the readers last read an ABS_MT_SLOT of: what INPUT_AXIS
+    /// answers on ABS_MT_SLOT.
+    passed: u8,
+    finger: Finger,
 }
+
+/// How many axes hold a value for each slot.
+const PER_SLOT_AXES: usize = 14;
+
+const _: () = assert!(*PER_SLOT.end() - *PER_SLOT.start() + 1 == PER_SLOT_AXES as u16);
 
 impl Device {
     /// The device `number`, with nothing down.
@@ -235,6 +305,13 @@ impl Device {
             on: Few::new(),
             values: [0; AXES_MAX],
             turned: [0; 2],
+            per_slot: core::array::from_fn(|axis| {
+                let code = *PER_SLOT.start() + axis as u16;
+                [if code == ABS_MT_TRACKING_ID { -1 } else { 0 }; SLOTS_MAX]
+            }),
+            chosen: 0,
+            passed: 0,
+            finger: Finger::default(),
         }
     }
 
@@ -253,10 +330,40 @@ impl Device {
             EV_KEY => self.down.set(said.code, false),
             EV_SW => self.on.set(said.code, said.value != 0),
             EV_REL => said.value != 0,
+            EV_ABS if self.about.slots > 0 && said.code == ABS_MT_SLOT => {
+                if let Ok(slot) = u8::try_from(said.value)
+                    && slot < self.about.slots
+                {
+                    self.chosen = slot;
+                }
+                return Heard::Nothing;
+            }
+            EV_ABS if self.about.is_per_slot(said.code) => {
+                return self.place_in_slot(said.code, said.value);
+            }
             EV_ABS => self.place(said.code, said.value),
             _ => false,
         };
         if changed { Heard::Changed } else { Heard::Nothing }
+    }
+
+    /// Notes that the axis `code`, which holds a value for each slot, is
+    /// at `value` in the slot the driver chose.
+    fn place_in_slot(&mut self, code: u16, value: i32) -> Heard {
+        if self.about.axis_index(code).is_none() {
+            return Heard::Nothing;
+        }
+        let slot = usize::from(self.chosen);
+        let held = &mut self.per_slot[usize::from(code - PER_SLOT.start())][slot];
+        if *held == value {
+            return Heard::Nothing;
+        }
+        *held = value;
+        if self.chosen == self.passed {
+            return Heard::Changed;
+        }
+        self.passed = self.chosen;
+        Heard::ChangedIn(self.chosen)
     }
 
     /// Notes that the axis `code` is at `value`; false if it was there
@@ -288,18 +395,50 @@ impl Device {
     }
 
     /// INPUT_AXIS: the axis `code`, with where it last was; a reader that
-    /// is not `heard` is told its least.
+    /// is not `heard` is told its least. ABS_MT_SLOT is the slot the
+    /// readers last read of, and another ABS_MT_* axis its value there.
     pub fn axis(&self, code: u16, heard: bool) -> Option<InputAxis> {
         let index = self.about.axis_index(code)?;
         let axis = self.about.axes[index]?;
+        let value = match code {
+            ABS_MT_SLOT if self.about.slots > 0 => i32::from(self.passed),
+            code if self.about.is_per_slot(code) => {
+                self.per_slot[usize::from(code - PER_SLOT.start())][usize::from(self.passed)]
+            }
+            _ => self.values[index],
+        };
         Some(InputAxis {
-            value: if heard { self.values[index] } else { axis.min },
+            value: if heard { value } else { axis.min },
             min: axis.min,
             max: axis.max,
             fuzz: axis.fuzz,
             flat: axis.flat,
             resolution: axis.resolution,
         })
+    }
+
+    /// INPUT_SLOTS: writes the value of the axis `code` in each slot
+    /// into `out`, an `i32` to a slot, as many as fit whole, and returns
+    /// the bytes of them all. A reader that is not `heard` is told that
+    /// every slot is empty: ABS_MT_TRACKING_ID -1, and each other axis
+    /// its least. `None` for a device without slots or an axis that does
+    /// not hold a value for each slot.
+    pub fn slots(&self, code: u16, heard: bool, out: &mut [u8]) -> Option<usize> {
+        if !self.about.is_per_slot(code) {
+            return None;
+        }
+        let axis = self.about.axes[self.about.axis_index(code)?]?;
+        let values = &self.per_slot[usize::from(code - PER_SLOT.start())];
+        let slots = usize::from(self.about.slots);
+        for (place, value) in out.as_chunks_mut::<4>().0.iter_mut().zip(&values[..slots]) {
+            let value = match (heard, code) {
+                (true, _) => *value,
+                (false, ABS_MT_TRACKING_ID) => -1,
+                (false, _) => axis.min,
+            };
+            *place = value.to_le_bytes();
+        }
+        Some(slots * 4)
     }
 
     /// INPUT_INFO's answer.
@@ -327,11 +466,61 @@ impl Device {
             (EV_REL, REL_HWHEEL_HI_RES) => {
                 self.turned[1] = self.turned[1].saturating_add(said.value);
             }
+            (EV_ABS, ABS_X | ABS_Y) if self.about.props.has(INPUT_PROP_POINTER) => {
+                self.follow(moved, said);
+            }
+            (
+                EV_KEY,
+                BTN_TOUCH
+                | BTN_TOOL_PEN..=BTN_TOOL_QUINTTAP
+                | BTN_TOOL_DOUBLETAP..=BTN_TOOL_QUADTAP,
+            )
+            // A finger that lands or lifts, also as another lifts in the
+            // same frame, so that the count stays.
+            | (EV_ABS, ABS_MT_TRACKING_ID) => {
+                // The first finger may be another one: where it was is
+                // no start for where the next one is.
+                self.finger = Finger::default();
+            }
             (EV_ABS, ABS_X | ABS_Y) => moved.placed = true,
             (EV_KEY, code) if (BTN_LEFT..BTN_LEFT + BUTTONS).contains(&code) => {
                 moved.pressed = true;
             }
             _ => {}
+        }
+    }
+
+    /// Adds what a touchpad's first finger moved, which `said` (ABS_X or
+    /// ABS_Y) says, to `moved`, in [`COUNTS_PER_MM`] counts a millimeter
+    /// of the axis.
+    fn follow(&mut self, moved: &mut Moved, said: Said) {
+        let index = usize::from(said.code == ABS_Y);
+        let touching = self.down.has(BTN_TOUCH);
+        let was = core::mem::replace(&mut self.finger.at[index], touching.then_some(said.value));
+        let (Some(was), true) = (was, touching) else { return };
+        let Some(axis) = self.about.axis_index(said.code).and_then(|at| self.about.axes[at]) else {
+            return;
+        };
+        // Units a millimeter, as a fraction: the resolution, or the
+        // width over WIDTH_UNKNOWN_MM.
+        let (units, per_mm) = match axis.resolution {
+            0 => (i64::from(axis.max) - i64::from(axis.min), WIDTH_UNKNOWN_MM),
+            resolution => (i64::from(resolution), 1),
+        };
+        if units <= 0 {
+            return;
+        }
+        let carried = &mut self.finger.carried[index];
+        let total = *carried + (i64::from(said.value) - i64::from(was)) * COUNTS_PER_MM * per_mm;
+        let counts = total / units;
+        *carried = total - counts * units;
+        // A jump across a whole i32 axis of one unit a millimeter is
+        // more counts than an i32 holds.
+        let counts = i32::try_from(counts).unwrap_or(if counts < 0 { i32::MIN } else { i32::MAX });
+        if index == 0 {
+            moved.dx = moved.dx.saturating_add(counts);
+        } else {
+            moved.dy = moved.dy.saturating_add(counts);
         }
     }
 
@@ -381,7 +570,10 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
-    use radix_abi::input::{BTN_RIGHT, BUS_USB, KEY_A, SW_LID};
+    use radix_abi::input::{
+        ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_PRESSURE, BTN_RIGHT, BTN_TOOL_FINGER, BUS_I2C,
+        BUS_USB, KEY_A, SW_LID,
+    };
 
     use super::*;
 
@@ -477,12 +669,12 @@ mod tests {
     }
 
     #[test]
-    fn a_ninth_axis_is_refused_and_one_it_has_is_replaced() {
+    fn a_seventeenth_axis_is_refused_and_one_it_has_is_replaced() {
         let mut about = About::new(BUS_USB, "Many axes", "");
-        for code in 0..8 {
+        for code in 0..16 {
             assert!(about.add_axis(Axis { code, max: 1, ..Axis::default() }));
         }
-        assert!(!about.add_axis(Axis { code: 8, ..Axis::default() }));
+        assert!(!about.add_axis(Axis { code: 16, ..Axis::default() }));
         assert!(about.add_axis(Axis { code: 3, max: 9, ..Axis::default() }));
         assert_eq!(Device::new(0, &about).axis(3, true).map(|axis| axis.max), Some(9));
     }
@@ -491,7 +683,7 @@ mod tests {
     fn frame(device: &mut Device, said: &[Said]) -> Moved {
         let mut moved = Moved::default();
         for &said in said {
-            if device.hear(said) == Heard::Changed {
+            if matches!(device.hear(said), Heard::Changed | Heard::ChangedIn(_)) {
                 device.add(&mut moved, said);
             }
         }
@@ -544,5 +736,118 @@ mod tests {
         let moved = frame(&mut device, &[Said::at(ABS_X, 5000), Said::at(ABS_Y, -500)]);
         let motion = device.motion(0, &moved).unwrap();
         assert_eq!((motion.x, motion.y), (65535, 0));
+    }
+
+    /// A touchpad of three slots, 100 by 50 mm at 10 units a millimeter.
+    fn touchpad() -> Device {
+        let mut about = About::new(BUS_I2C, "A touchpad", "i2c-1");
+        about.keys = Keys::of(&[BTN_LEFT, BTN_TOUCH, BTN_TOOL_FINGER, BTN_TOOL_DOUBLETAP]);
+        about.props = Few::of(&[INPUT_PROP_POINTER]);
+        about.slots = 3;
+        let position = |code, max| Axis { code, max, resolution: 10, ..Axis::default() };
+        for axis in [
+            position(ABS_X, 1000),
+            position(ABS_Y, 500),
+            position(ABS_MT_POSITION_X, 1000),
+            position(ABS_MT_POSITION_Y, 500),
+            Axis { code: ABS_MT_SLOT, max: 2, ..Axis::default() },
+            Axis { code: ABS_MT_TRACKING_ID, max: 65535, ..Axis::default() },
+        ] {
+            assert!(about.add_axis(axis));
+        }
+        Device::new(3, &about)
+    }
+
+    fn in_slot(slot: i32) -> Said {
+        Said::at(ABS_MT_SLOT, slot)
+    }
+
+    #[test]
+    fn two_fingers_at_the_same_x_are_both_kept() {
+        let mut device = touchpad();
+        assert_eq!(device.hear(in_slot(0)), Heard::Nothing);
+        assert_eq!(device.hear(Said::at(ABS_MT_POSITION_X, 300)), Heard::Changed);
+        assert_eq!(device.hear(in_slot(1)), Heard::Nothing);
+        assert_eq!(device.hear(Said::at(ABS_MT_POSITION_X, 300)), Heard::ChangedIn(1));
+        // Repeated in its own slot it is dropped; in a third it is not.
+        assert_eq!(device.hear(Said::at(ABS_MT_POSITION_X, 300)), Heard::Nothing);
+        assert_eq!(device.hear(in_slot(2)), Heard::Nothing);
+        assert_eq!(device.hear(Said::at(ABS_MT_POSITION_X, 300)), Heard::ChangedIn(2));
+        // A slot it does not have chooses nothing.
+        assert_eq!(device.hear(in_slot(3)), Heard::Nothing);
+        assert_eq!(device.hear(Said::at(ABS_MT_POSITION_X, 301)), Heard::Changed);
+        assert_eq!(device.axis(ABS_MT_SLOT, true).map(|axis| axis.value), Some(2));
+        assert_eq!(device.axis(ABS_MT_POSITION_X, true).map(|axis| axis.value), Some(301));
+        assert_eq!(device.axis(ABS_MT_SLOT, false).map(|axis| axis.value), Some(0));
+    }
+
+    #[test]
+    fn input_slots_answers_each_slot_and_empty_slots_to_a_paused_reader() {
+        let mut device = touchpad();
+        for said in [in_slot(1), Said::at(ABS_MT_TRACKING_ID, 7), Said::at(ABS_MT_POSITION_Y, 40)] {
+            device.hear(said);
+        }
+        let read = |device: &Device, code, heard| {
+            let mut out = [0u8; 12];
+            let whole = device.slots(code, heard, &mut out);
+            whole.map(|whole| {
+                (
+                    whole,
+                    out.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| i32::from_le_bytes(*b))
+                        .collect::<Vec<_>>(),
+                )
+            })
+        };
+        assert_eq!(read(&device, ABS_MT_TRACKING_ID, true), Some((12, vec![-1, 7, -1])));
+        assert_eq!(read(&device, ABS_MT_POSITION_Y, true), Some((12, vec![0, 40, 0])));
+        assert_eq!(read(&device, ABS_MT_TRACKING_ID, false), Some((12, vec![-1, -1, -1])));
+        assert_eq!(read(&device, ABS_MT_POSITION_Y, false), Some((12, vec![0, 0, 0])));
+        // As many as fit whole.
+        let mut out = [0x55u8; 6];
+        assert_eq!(device.slots(ABS_MT_TRACKING_ID, true, &mut out), Some(12));
+        assert_eq!(out, [0xff, 0xff, 0xff, 0xff, 0x55, 0x55]);
+        // No such axis, an axis of one value, a device without slots.
+        assert_eq!(read(&device, ABS_MT_PRESSURE, true), None);
+        assert_eq!(read(&device, ABS_MT_SLOT, true), None);
+        assert_eq!(read(&device, ABS_X, true), None);
+        assert_eq!(tablet().slots(ABS_MT_TRACKING_ID, true, &mut out), None);
+        let mut props = [0u8; 4];
+        assert_eq!(device.about.properties(&mut props), 4);
+        assert_eq!(props, [1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_mouse_file_moves_by_a_touchpad_s_first_finger_without_jumps() {
+        let mut device = touchpad();
+        let motion = |device: &mut Device, said: &[Said]| {
+            let moved = frame(device, said);
+            device.motion(0, &moved).map(|motion| (motion.dx, motion.dy, motion.flags))
+        };
+        // The finger lands at (500, 250): nothing moves, nothing jumps.
+        let lands = [Said::key(BTN_TOUCH, true), Said::at(ABS_X, 500), Said::at(ABS_Y, 250)];
+        assert_eq!(motion(&mut device, &lands), None);
+        // 10 units are a millimeter, 8 counts; 1 unit carries 0.8.
+        assert_eq!(motion(&mut device, &[Said::at(ABS_X, 510)]), Some((8, 0, 0)));
+        assert_eq!(motion(&mut device, &[Said::at(ABS_X, 511)]), None);
+        assert_eq!(
+            motion(&mut device, &[Said::at(ABS_X, 512), Said::at(ABS_Y, 245)]),
+            Some((1, -4, 0))
+        );
+        // A second finger: the first may be another, so start again.
+        let second = [Said::key(BTN_TOOL_DOUBLETAP, true), Said::at(ABS_X, 900)];
+        assert_eq!(motion(&mut device, &second), None);
+        assert_eq!(motion(&mut device, &[Said::at(ABS_X, 905)]), Some((4, 0, 0)));
+        // Lifted and landing elsewhere moves nothing.
+        assert_eq!(motion(&mut device, &[Said::key(BTN_TOUCH, false)]), None);
+        assert_eq!(motion(&mut device, &[Said::at(ABS_X, 100)]), None);
+        assert_eq!(motion(&mut device, &[Said::key(BTN_TOUCH, true)]), None);
+        assert_eq!(motion(&mut device, &[Said::at(ABS_X, 50)]), None);
+        assert_eq!(motion(&mut device, &[Said::at(ABS_X, 40)]), Some((-8, 0, 0)));
+        // Without a resolution the width is 100 mm: 10 units here.
+        device.about.axes[0] = Some(Axis { code: ABS_X, max: 1000, ..Axis::default() });
+        assert_eq!(motion(&mut device, &[Said::at(ABS_X, 50)]), Some((8, 0, 0)));
     }
 }

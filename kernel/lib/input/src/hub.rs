@@ -47,10 +47,10 @@ use alloc::vec::Vec;
 use core::alloc::Allocator;
 
 use radix_abi::input::{
-    DEVICE_ADDED, DEVICE_REMOVED, DEVICES_LOST, EV_ABS, EV_KEY, EV_REL, EVENTS_KEPT, Event,
-    INPUT_CHANGES_KEPT, INPUT_EVENTS_FIRST, INPUT_EVENTS_KEPT, InputChange, InputEvent, KEY_DELETE,
-    KEY_KPDOT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_RIGHTALT, KEY_RIGHTCTRL, MOTIONS_KEPT, Motion,
-    PRESSED, RELEASED, REPEATED, SYN_DROPPED, SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
+    ABS_MT_SLOT, DEVICE_ADDED, DEVICE_REMOVED, DEVICES_LOST, EV_ABS, EV_KEY, EV_REL, EVENTS_KEPT,
+    Event, INPUT_CHANGES_KEPT, INPUT_EVENTS_FIRST, INPUT_EVENTS_KEPT, InputChange, InputEvent,
+    KEY_DELETE, KEY_KPDOT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_RIGHTALT, KEY_RIGHTCTRL, MOTIONS_KEPT,
+    Motion, PRESSED, RELEASED, REPEATED, SYN_DROPPED, SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
 };
 
 use crate::device::{About, Device, Heard, Keys, Moved};
@@ -286,8 +286,11 @@ impl Frame {
         self.moved = Moved::NOTHING;
     }
 
-    fn is_full(&self) -> bool {
-        self.count == FRAME_MAX || self.key_count == FRAME_MAX
+    /// Whether it has no room for `said`, heard as `heard`: an
+    /// ABS_MT_SLOT and the value after it go in one frame.
+    fn is_full(&self, heard: Heard) -> bool {
+        let events = if matches!(heard, Heard::ChangedIn(_)) { 2 } else { 1 };
+        self.count + events > FRAME_MAX || self.key_count == FRAME_MAX
     }
 
     /// Adds `said`, which `device` heard as `heard`.
@@ -302,7 +305,11 @@ impl Frame {
                 Event { time_ns: self.time_ns, code: said.code, value, reserved: 0 };
             self.key_count += 1;
         }
-        if heard == Heard::Changed {
+        if let Heard::ChangedIn(slot) = heard {
+            self.events[self.count] = Said::at(ABS_MT_SLOT, i32::from(slot)).event(self.time_ns);
+            self.count += 1;
+        }
+        if matches!(heard, Heard::Changed | Heard::ChangedIn(_)) {
             self.events[self.count] = said.event(self.time_ns);
             self.count += 1;
             device.add(&mut self.moved, said);
@@ -374,6 +381,9 @@ impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
     ///
     /// [`Refused::NoRoom`] with no memory for it, with [`DEVICES_MAX`]
     /// devices already, or when every number has been used.
+    // Not inlined: a `Device` is too large to share a frame of the
+    // kernel's stack with its caller's (ADR 0058).
+    #[inline(never)]
     pub fn add(&mut self, about: &About, now: u64) -> Result<u32, Refused> {
         let number = self.next;
         let next = number.checked_add(1).ok_or(Refused::NoRoom)?;
@@ -674,7 +684,7 @@ impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
                 secure = true;
                 continue;
             }
-            if self.frame.is_full() {
+            if self.frame.is_full(heard) {
                 self.send(index);
             }
             self.note_repeat(index, time_ns, said, heard);

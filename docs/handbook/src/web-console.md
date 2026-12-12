@@ -4882,12 +4882,13 @@ read. `hardware screens` prints the same list in a terminal (hardware(8)).
 ### Input devices
 
 **Input devices** reads the list when you press **Show the input devices**, and
-changes nothing; it reads no key. Every keyboard, mouse, tablet, touch device
-and switch the system reads is a row of one table: the **Device** by the name
-it gives itself, over its file, as **/devices/input/0**; what it **Is**, as
-**Keyboard**, **Pointer** or **Tablet**, worked out from the keys and axes it
-has; how it is **Connected**, as **USB**, **PS/2** or **Virtual**, over its
-maker's and its own numbers and where it is plugged in; how often it is
+changes nothing; it reads no key. Every keyboard, mouse, tablet, touch device,
+touchpad and switch the system reads is a row of one table: the **Device** by
+the name it gives itself, over its file, as **/devices/input/0**; what it **Is**,
+as **Keyboard**, **Pointer**, **Tablet** or **Touchpad**, worked out from the
+keys, axes and properties it has; how it is **Connected**, as **USB**, **PS/2**
+or **Virtual**, over its maker's and its own numbers and where it is plugged
+in; how often it is
 **Read**, as **125 times a second**, or **When it sends** for a device that
 sends when it likes; and what it **Has**: its keys, buttons, wheels and lights.
 While Ctrl+Alt+Delete has the consoles in front of a program, a line over the

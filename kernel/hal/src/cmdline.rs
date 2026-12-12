@@ -257,6 +257,19 @@ pub const FLAGS: &[Flag] = &[
         locked: Locked::Allowed,
     },
     Flag {
+        name: "i2c-hid.touchpads",
+        value: Some("off"),
+        summary: "leave the touchpads on I2C unbound and unpowered, so that one that also answers \
+                  on PS/2 can be tried there",
+        locked: Locked::Allowed,
+    },
+    Flag {
+        name: "i8042.aux",
+        value: Some("on|off"),
+        summary: "turn the PS/2 controller's second port on or off, whatever ACPI says of a PS/2 mouse",
+        locked: Locked::Allowed,
+    },
+    Flag {
         name: "ups",
         value: Some("show"),
         summary: "show the UPSes plugged in by USB, but do not shut the machine down when one's \
@@ -268,6 +281,13 @@ pub const FLAGS: &[Flag] = &[
         value: Some("off"),
         summary: "run none of the firmware's AML: no uACPI, and the kernel hears the ACPI power \
                   button itself",
+        locked: Locked::Allowed,
+    },
+    Flag {
+        name: "backlight",
+        value: Some("video|native"),
+        summary: "drive the laptop panel's brightness with ACPI video (video) or the graphics \
+                  device's own PWM (native), where the kernel would choose the other or none",
         locked: Locked::Allowed,
     },
     Flag {
@@ -388,7 +408,7 @@ pub const FLAGS: &[Flag] = &[
         summary: "run a self-test at the end of boot: page-fault, crash-reboot, breakpoint, \
                   mm-stress, stack-overflow, smep, smap, tlb, msr, copy, caps, fpu, sched-fair, \
                   sched-rt, sched-pi, sched-balance, lockdep, rcu, oom, user, ipc, fuzz, bench, \
-                  iommu, net, gpio or i2c",
+                  iommu, net, gpio, i2c or acpi-method",
         locked: Locked::Refused,
     },
     Flag {
@@ -616,6 +636,7 @@ pub const SELFTESTS: &[&str] = &[
     "net",
     "gpio",
     "i2c",
+    "acpi-method",
 ];
 
 /// Why a `memreserve=` value is refused.
@@ -1107,11 +1128,18 @@ mod tests {
     #[test]
     fn flag_names_are_unique_and_simple() {
         for (i, flag) in FLAGS.iter().enumerate() {
-            assert!(
-                flag.name.chars().all(|c| {
-                    c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'
-                })
-            );
+            // A driver's own setting is named after it, as Linux names
+            // one: `i8042.aux`, one dot between two simple words.
+            let mut words = flag.name.split('.');
+            let simple = |word: &str| {
+                !word.is_empty()
+                    && word.chars().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'
+                    })
+            };
+            assert!(words.next().is_some_and(simple), "{}", flag.name);
+            assert!(words.next().is_none_or(simple), "{}", flag.name);
+            assert!(words.next().is_none(), "{}", flag.name);
             assert!(FLAGS[i + 1..].iter().all(|other| other.name != flag.name));
         }
     }

@@ -558,16 +558,32 @@ impl Node for BlockNode {
     }
 }
 
-/// A read-only filesystem of synthetic nodes.
+/// A filesystem of synthetic nodes, whose tree never changes: read-only,
+/// unless some of its files take writes.
 pub struct SyntheticFs {
     kind: FsKind,
     root: NodeRef,
+    /// Whether some of its files take writes, which a read-only
+    /// filesystem would refuse before they reach the file.
+    written: bool,
 }
 
 impl SyntheticFs {
-    /// The filesystem of kind `kind` whose root is `root`.
+    /// The filesystem of kind `kind` whose root is `root`: read-only,
+    /// unless it is devfs, whose devices are written to.
     pub fn make(kind: FsKind, root: NodeRef) -> Result<crate::FsRef> {
-        Ok(mem::arc(SyntheticFs { kind, root })?)
+        SyntheticFs::with(kind, root, kind == FsKind::Dev)
+    }
+
+    /// The filesystem of kind `kind` whose root is `root`, some of whose
+    /// files take writes, as a test kernel's hooks in sysfs do. The rest
+    /// refuse them themselves, and its directories refuse every change.
+    pub fn written(kind: FsKind, root: NodeRef) -> Result<crate::FsRef> {
+        SyntheticFs::with(kind, root, true)
+    }
+
+    fn with(kind: FsKind, root: NodeRef, written: bool) -> Result<crate::FsRef> {
+        Ok(mem::arc(SyntheticFs { kind, root, written })?)
     }
 }
 
@@ -585,8 +601,7 @@ impl FileSystem for SyntheticFs {
     }
 
     fn read_only(&self) -> bool {
-        // devfs's devices are written to, but its tree never changes.
-        self.kind != FsKind::Dev
+        !self.written
     }
 
     fn light_drops(&self) -> bool {

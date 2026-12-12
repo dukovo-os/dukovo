@@ -48,7 +48,7 @@ use super::controller::{Name, Path, RECOVERY_NS, RESET_US, Why, alloc, read_devi
 use super::hid::{HidPlan, MAX_HIDS};
 use super::shown::{self, RootHub, Shown};
 use super::{Kind, STARTS, Start};
-use crate::hid::{Feature, Port};
+use crate::hid::{BoxedLayout, Feature, Port};
 use crate::sched;
 
 /// How often the thread looks at the controller.
@@ -108,7 +108,7 @@ struct Hid {
     /// Its interrupt IN endpoint's address, for CLEAR_FEATURE.
     endpoint: u8,
     length: usize,
-    layout: Layout<Kmalloc>,
+    layout: BoxedLayout,
     decoder: Decoder,
     /// Its input device, which goes when this does or its pipe is given
     /// up.
@@ -888,7 +888,7 @@ impl Legacy {
                 let setup = Setup::report_descriptor(interface, length as u16);
                 let came =
                     hcd.control(target, max, setup, &mut buffer[..length], CONTROL_MS, waiter);
-                came.ok().map(|came| Layout::parse(&buffer[..came], heap))
+                came.ok().map(|came| Layout::parse_boxed(&buffer[..came], heap))
             })
             .flatten();
         let layout = match (own, plan.boot) {
@@ -903,7 +903,7 @@ impl Legacy {
                 self.control_out(at, Setup::set_protocol(interface, false))?;
                 let boot =
                     if protocol == hid::PROTOCOL_KEYBOARD { BOOT_KEYBOARD } else { BOOT_MOUSE };
-                Layout::parse(boot, heap).map_err(|_| Why::Device("out of memory"))?
+                Layout::parse_boxed(boot, heap).map_err(|_| Why::Device("out of memory"))?
             }
             (Some(Err(err)), _) => {
                 warn!("USB: {}: interface {interface}: {err}", Name(self.bus, path));

@@ -1,0 +1,25 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Backlights (Phase 22, ADR 1135): how bright a laptop's panel is.
+//!
+//! The kernel drives one backlight for the panel at most, the firmware's
+//! (ACPI video, `acpi_video0`) or the graphics device's own (Intel's
+//! panel PWM, `intel_backlight`), and shows it as Linux does, in
+//! _/kernel/class/backlight/NAME_: `type`, `max_brightness`,
+//! `brightness` (the level last set) and `actual_brightness` (the level
+//! the hardware says it has). That tree is read-only, so the level is set
+//! through _/devices/backlight/NAME_, a device file of root's that Spark
+//! grants to the graphical session's service.
+
+module backlight;
+
+/// radix-file(2)'s `control` request on _/devices/backlight/NAME_ that
+/// sets the backlight's level to `argument`, from 0 to its
+/// `max_brightness`. The level is set soon after on the kernel's ACPI
+/// work thread, since the firmware's method may wait on the embedded
+/// controller: the request does not wait for it, and a later request
+/// replaces one not yet set. Fails with invalid_argument for a level
+/// above `max_brightness`. Needs the write right. (Since Phase 22, ADR
+/// 1135.)
+const BACKLIGHT_SET: u32 = 0x424c0001;

@@ -6,9 +6,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 # Keyboards and mice
 
 Every keyboard, mouse, tablet and other thing you press or move is an
-input device. Dukovo reads a computer's built-in PS/2 keyboard, USB
-keyboards and mice, and in a virtual machine the virtio keyboard,
-mouse and tablet. Touchpads and touch screens are planned.
+input device. Dukovo reads a computer's built-in PS/2 keyboard, PS/2
+mice, USB keyboards and mice, and in a virtual machine the virtio
+keyboard, mouse and tablet. Touchpads and touch screens are planned.
 The full references are hardware(8), inputd(8), consoled(8),
 radix-input(2) and ADRs 0706 to 0708.
 
@@ -104,10 +104,24 @@ counted in 120ths of a notch: a plain wheel moves 120 at a time, and
 a smooth one by as little as it turned, so a program that scrolls by
 the pixel follows the wheel exactly.
 
+## PS/2 mice
+
+A mouse on the PS/2 controller's second port is read when the
+firmware's ACPI tables name a PS/2 mouse, as Linux decides. The kernel
+resets the mouse, asks it whether it has a wheel and five buttons, sets
+8 counts a millimeter and 100 reports a second, and lists it as `PS/2
+mouse`, at `ps2-aux`. A laptop whose touchpad is on I2C usually names no
+PS/2 mouse, so its second port stays off and no phantom pointer
+appears. The boot setting `i8042.aux=on` probes the port anyway, for a
+machine whose firmware names no mouse, and `i8042.aux=off` leaves it
+alone. The `Mouse:` lines of `dmesg` say what the kernel found. A mouse
+that resets itself in the middle of its packets is probed again, and keeps
+its place in the list if it comes back as the same kind of mouse.
+
 ## Input devices on a virtual machine
 
-A virtual machine's PS/2 keyboard and USB keyboard, mouse and tablet
-work as a real computer's do. For the virtio devices, with QEMU:
+A virtual machine's PS/2 keyboard and mouse and USB keyboard, mouse and
+tablet work as a real computer's do. For the virtio devices, with QEMU:
 
 ```
 qemu-system-x86_64 ... -device virtio-keyboard-pci -device virtio-tablet-pci
@@ -125,6 +139,10 @@ Tablet` and `QEMU Virtio Mouse`, connected as `virtual`.
   inputs` from another keyboard, or over SSH, says whether the system
   reads it. If it is listed, `dmesg | grep -i keyboard` as root says
   what the kernel made of it.
+- **A PS/2 mouse that does not move.** `hardware inputs` lists it as
+  `PS/2 mouse` when the kernel found it. If it is missing, `dmesg | grep
+  Mouse` says whether ACPI named no PS/2 mouse, and `i8042.aux=on` on
+  the kernel's command line probes the second port anyway.
 - **Nothing reaches a program that draws the screens.** `service
   inputd status` says whether inputd runs, which hands such a program
   its devices.

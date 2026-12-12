@@ -24,7 +24,10 @@
 //! things are made the input files' own: a wheel that counts whole
 //! notches is read in 120ths of one, as every wheel is there, and a key
 //! the host sends again while it is held is the hub's to repeat. A kind
-//! or a code the files do not carry is dropped.
+//! or a code the files do not carry is dropped. A multi-touch device, as
+//! QEMU's `virtio-multitouch-pci` (QEMU 8.1 or later), says its
+//! properties and its ABS_MT_* axes, and has a slot for each value of
+//! its ABS_MT_SLOT's range.
 //!
 //! When consoled changes the lock lights, the thread sends each keyboard
 //! that has them its new ones.
@@ -34,9 +37,9 @@ use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use radix_abi::input::{
-    ABS_X, ABS_Y, BUS_VIRTUAL, EV_ABS, EV_KEY, EV_LED, EV_REL, EV_SYN, KEY_CODES, LED_CAPS_LOCK,
-    LED_CAPSL, LED_NUM_LOCK, LED_NUML, LED_SCROLL_LOCK, LED_SCROLLL, REL_HWHEEL_HI_RES,
-    REL_WHEEL_HI_RES, REL_X, REL_Y, SYN_REPORT,
+    ABS_CODES, ABS_MT_SLOT, BUS_VIRTUAL, EV_ABS, EV_KEY, EV_LED, EV_REL, EV_SYN, INPUT_PROP_CODES,
+    INPUT_SLOTS_MAX, KEY_CODES, LED_CAPS_LOCK, LED_CAPSL, LED_NUM_LOCK, LED_NUML, LED_SCROLL_LOCK,
+    LED_SCROLLL, REL_HWHEEL_HI_RES, REL_WHEEL_HI_RES, REL_X, REL_Y, SYN_REPORT,
 };
 use radix_hal::Devices;
 use radix_hw::pci::{Bar, Function, MsiX};
@@ -325,17 +328,27 @@ fn about(input: &Input, function: &Function) -> (About, [bool; 2]) {
         about.moves.set(code, there);
     }
     let points = input.codes(EV_ABS);
-    for code in [ABS_X, ABS_Y].into_iter().filter(|&code| has(&points, code)) {
-        if let Some(range) = input.range(code) {
-            about.add_axis(Axis {
-                code,
-                min: range.min,
-                max: range.max,
-                fuzz: range.fuzz,
-                flat: range.flat,
-                resolution: range.resolution,
-            });
+    for code in (0..ABS_CODES as u16).filter(|&code| has(&points, code)) {
+        let Some(range) = input.range(code) else { continue };
+        let axis = Axis {
+            code,
+            min: range.min,
+            max: range.max,
+            fuzz: range.fuzz,
+            flat: range.flat,
+            resolution: range.resolution,
+        };
+        if !about.add_axis(axis) {
+            break;
         }
+        if code == ABS_MT_SLOT {
+            let slots = i64::from(range.max) + 1;
+            about.slots = slots.clamp(0, i64::from(INPUT_SLOTS_MAX)) as u8;
+        }
+    }
+    let props = input.properties();
+    for code in (0..INPUT_PROP_CODES as u16).filter(|&code| has(&props, code)) {
+        about.props.set(code, true);
     }
     let lights = input.codes(EV_LED);
     for (_, code) in LIGHTS {
@@ -363,7 +376,7 @@ impl Bound {
             (EV_REL, REL_HWHEEL) if !self.fine[1] => {
                 Some(Said::moved(REL_HWHEEL_HI_RES, value.saturating_mul(NOTCH)))
             }
-            (EV_ABS, ABS_X | ABS_Y) => Some(Said::at(code, value)),
+            (EV_ABS, code) if u32::from(code) < ABS_CODES => Some(Said::at(code, value)),
             _ => None,
         }
     }

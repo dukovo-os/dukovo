@@ -9,27 +9,44 @@
 //! A battery's description (`_BIX`, else `_BIF`) is read when it is found
 //! and again after the firmware notifies 0x81; its state (`_BST`) when one
 //! of its files is read, at most once a second as Linux's `cache_time`
-//! has it, or at once after a notify of 0x80. An adapter's `_PSR` and a
-//! lid's `_LID` are read at each look. `/kernel/class/power_supply` shows
-//! the batteries and adapters in Linux's layout (`fs::sysfs`), and
-//! `/processes/acpi/button/lid` the lids (`fs::procfs`). AML is never run
-//! under a lock: on a laptop it reads the embedded controller, which
-//! takes milliseconds.
+//! has it, and at once after a notify of 0x80 or 0x81, and after an
+//! adapter's notify, since much firmware notifies only the adapter when
+//! the charger is pulled. While a battery charges or discharges the
+//! thread `battery` reads it again on a timer (`radix_uacpi::supply`).
+//! An adapter's `_PSR` and a lid's `_LID` are read at each look.
+//! `/kernel/class/power_supply` shows the batteries and adapters in
+//! Linux's layout (`fs::sysfs`), and `/processes/acpi/button/lid` the
+//! lids (`fs::procfs`). AML is never run under a lock: on a laptop it
+//! reads the embedded controller, which takes milliseconds.
+//!
+//! Every read counts what moved, in `/kernel/supply_changes`
+//! (`fs::device_changes`): an adapter that went online or offline, a
+//! battery whose status or whole percent changed, or that came or went.
+//!
+//! Each lid is an input device, `Lid Switch`, on `BUS_HOST`, with the
+//! switch SW_LID (1 is closed). Its first state is read from `_LID`, and a
+//! notify reports only a change, since firmware also notifies when
+//! nothing changed. Look in `/kernel/class/input/state` and
+//! `/processes/acpi/button/lid/*/state` when a closed lid is not heard.
 
 use core::ffi::CStr;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use radix_abi::input::{BUS_HOST, EV_SW, SW_LID};
 use radix_hal::Timer;
-use radix_klog::{info, warn};
+use radix_klog::{TextBuf, error, info, warn};
 use radix_sync::{Once, SpinLock};
 use radix_uacpi::power::{Info, State};
+use radix_uacpi::supply::{self, Look, Supplies};
 use radix_uacpi::{Node, NodeName};
 
-use crate::Arch;
+use crate::input::{self, About, Few, Said};
+use crate::sched::{self, Options, ThreadRef};
+use crate::{Arch, fs};
 
-const MAX_BATTERIES: usize = 4;
-const MAX_ADAPTERS: usize = 2;
+const MAX_BATTERIES: usize = supply::BATTERIES;
+const MAX_ADAPTERS: usize = supply::ADAPTERS;
 pub const MAX_LIDS: usize = 2;
 const MAX_BUTTONS: usize = 2;
 
@@ -48,6 +65,8 @@ const INFO_CHANGED: u64 = 0x81;
 pub struct Battery {
     node: Node,
     name: NodeName,
+    /// Its place in [`SUPPLIES`].
+    index: usize,
     info_stale: AtomicBool,
     state_stale: AtomicBool,
     last: SpinLock<Reading>,
@@ -68,18 +87,31 @@ pub struct Reading {
 pub struct Adapter {
     node: Node,
     name: NodeName,
+    /// Its place in [`SUPPLIES`].
+    index: usize,
 }
 
 /// A lid.
 pub struct Lid {
     node: Node,
     name: NodeName,
+    /// Its input device's number, if the input hub had room for it.
+    input: Once<u32>,
+    /// Whether it last said it was closed.
+    closed: AtomicBool,
 }
 
 static BATTERIES: [Once<Battery>; MAX_BATTERIES] = [const { Once::new() }; MAX_BATTERIES];
 static ADAPTERS: [Once<Adapter>; MAX_ADAPTERS] = [const { Once::new() }; MAX_ADAPTERS];
 static LIDS: [Once<Lid>; MAX_LIDS] = [const { Once::new() }; MAX_LIDS];
 static BUTTONS: [Once<Node>; MAX_BUTTONS] = [const { Once::new() }; MAX_BUTTONS];
+
+/// What the batteries and adapters last said, from which the change
+/// count and the timer follow. Its lock is held for no AML and no log.
+static SUPPLIES: SpinLock<Supplies> = SpinLock::new(Supplies::new());
+
+/// The thread `battery`, which reads the batteries on the timer.
+static WATCH: Once<ThreadRef> = Once::new();
 
 /// What a press of a power button of the namespace calls.
 static PRESSED: Once<fn()> = Once::new();
@@ -100,12 +132,12 @@ pub fn lids() -> impl Iterator<Item = &'static Lid> {
 }
 
 /// Puts the devices with `hid` into `slots`, in the order uACPI finds
-/// them.
-fn collect<T>(hid: &CStr, what: &str, slots: &'static [Once<T>], make: impl Fn(Node) -> T) {
+/// them, each made from its place in the list and its node.
+fn collect<T>(hid: &CStr, what: &str, slots: &'static [Once<T>], make: impl Fn(usize, Node) -> T) {
     let mut count = 0;
     radix_uacpi::find_devices(hid, &mut |node| {
         if let Some(slot) = slots.get(count) {
-            let _ = slot.set(make(node));
+            let _ = slot.set(make(count, node));
         }
         count += 1;
     });
@@ -117,16 +149,26 @@ fn collect<T>(hid: &CStr, what: &str, slots: &'static [Once<T>], make: impl Fn(N
 /// Finds the devices, hears their notifies and logs what they are and
 /// say. Called once, once uACPI has started.
 pub fn find() {
-    collect(c"PNP0C0A", "batteries", &BATTERIES, |node| Battery {
+    collect(c"PNP0C0A", "batteries", &BATTERIES, |index, node| Battery {
         node,
         name: node.name_text(),
+        index,
         info_stale: AtomicBool::new(true),
         state_stale: AtomicBool::new(true),
         last: SpinLock::new(Reading::default()),
     });
-    collect(c"ACPI0003", "AC adapters", &ADAPTERS, |node| Adapter { node, name: node.name_text() });
-    collect(c"PNP0C0D", "lids", &LIDS, |node| Lid { node, name: node.name_text() });
-    collect(c"PNP0C0C", "power buttons", &BUTTONS, |node| node);
+    collect(c"ACPI0003", "AC adapters", &ADAPTERS, |index, node| Adapter {
+        node,
+        name: node.name_text(),
+        index,
+    });
+    collect(c"PNP0C0D", "lids", &LIDS, |_, node| Lid {
+        node,
+        name: node.name_text(),
+        input: Once::new(),
+        closed: AtomicBool::new(false),
+    });
+    collect(c"PNP0C0C", "power buttons", &BUTTONS, |_, node| node);
 
     for battery in batteries() {
         listen(battery.node, battery.name, battery_notified);
@@ -136,7 +178,7 @@ pub fn find() {
     }
     for adapter in adapters() {
         listen(adapter.node, adapter.name, adapter_notified);
-        let state = match adapter.online() {
+        let state = match adapter.read() {
             Some(true) => "plugged in",
             Some(false) => "unplugged",
             None => "that does not say whether it is plugged in",
@@ -145,10 +187,55 @@ pub fn find() {
     }
     for lid in lids() {
         listen(lid.node, lid.name, lid_notified);
-        match lid.open() {
+        let open = lid.open();
+        match open {
             Some(open) => info!("Lid: {} is {}", lid.name, if open { "open" } else { "closed" }),
             None => info!("Lid: {} does not say whether it is open", lid.name),
         }
+        lid.add_input(open);
+    }
+    start_watching();
+}
+
+/// Starts the thread `battery`, if there are batteries.
+fn start_watching() {
+    if batteries().next().is_none() {
+        return;
+    }
+    match sched::spawn("battery", watch, 0, Options::new()) {
+        Ok(thread) => {
+            let _ = WATCH.set(thread);
+        }
+        Err(err) => error!("Power: could not start the thread that reads the batteries: {err}"),
+    }
+}
+
+/// Reads the batteries again as often as [`Supplies::next_read_ns`] says,
+/// and sleeps while it says none is due: until it is woken, which an
+/// adapter's or a battery's notify does once it has read what changed.
+fn watch(_: usize) {
+    loop {
+        let due = SUPPLIES.lock().next_read_ns();
+        match due {
+            Some(at) if Arch::now_ns() >= at => read_batteries_again(),
+            Some(at) => sched::block_until(at, "battery"),
+            None => sched::block("battery"),
+        }
+    }
+}
+
+/// Wakes the thread `battery` to work out when it reads next.
+fn wake_watch() {
+    if let Some(thread) = WATCH.get() {
+        sched::wake(thread);
+    }
+}
+
+/// Reads the state of every battery again, though a second has not gone.
+fn read_batteries_again() {
+    for battery in batteries() {
+        battery.state_stale.store(true, Ordering::Release);
+        let _ = battery.read();
     }
 }
 
@@ -187,16 +274,25 @@ fn battery_notified(node: Node, value: u64) {
     }
     if value == STATUS_CHANGED || value == INFO_CHANGED {
         battery.state_stale.store(true, Ordering::Release);
+        let _ = battery.read();
+        wake_watch();
     }
 }
 
+/// An adapter's notify says that the mains changed, and much firmware
+/// says nothing of the battery then: `_PSR` and every battery are read
+/// again, and the thread `battery` finds out whether a battery now
+/// charges or discharges.
 fn adapter_notified(node: Node, value: u64) {
     let Some(adapter) = adapters().find(|adapter| adapter.node == node) else { return };
-    if value == STATUS_CHANGED
-        && let Some(online) = adapter.online()
-    {
+    if value != STATUS_CHANGED {
+        return;
+    }
+    if let Some(online) = adapter.read() {
         info!("Power: {} is {}", adapter.name, if online { "plugged in" } else { "unplugged" });
     }
+    read_batteries_again();
+    wake_watch();
 }
 
 fn lid_notified(node: Node, value: u64) {
@@ -205,6 +301,7 @@ fn lid_notified(node: Node, value: u64) {
         && let Some(open) = lid.open()
     {
         info!("Lid: {} {}", lid.name, if open { "opened" } else { "closed" });
+        lid.report(open);
     }
 }
 
@@ -246,7 +343,22 @@ impl Battery {
             // Try again at the next look.
             self.info_stale.store(true, Ordering::Release);
         }
-        *self.last.lock() = fresh;
+        let look = Look::of(present, fresh.info.as_ref(), fresh.state.as_ref());
+        // The notify thread, the battery thread and readers of its files
+        // read it at once: a read that began before the one kept says an
+        // older state, and is not kept or counted. What is kept and what
+        // is counted move together, under the one lock.
+        let changed = {
+            let mut kept = self.last.lock();
+            if kept.read_ns > fresh.read_ns {
+                return *kept;
+            }
+            *kept = fresh;
+            SUPPLIES.lock().battery_read(self.index, look, now)
+        };
+        if changed {
+            fs::device_changes::SUPPLIES.changed();
+        }
         fresh
     }
 }
@@ -294,6 +406,15 @@ impl Adapter {
     pub fn online(&self) -> Option<bool> {
         self.node.integer(c"_PSR").ok().map(|online| online != 0)
     }
+
+    /// Reads `_PSR`, which counts a change in `/kernel/supply_changes`.
+    fn read(&self) -> Option<bool> {
+        let online = self.online();
+        if SUPPLIES.lock().adapter_read(self.index, online) {
+            fs::device_changes::SUPPLIES.changed();
+        }
+        online
+    }
 }
 
 impl Lid {
@@ -305,6 +426,33 @@ impl Lid {
     /// Whether it is open (`_LID`).
     pub fn open(&self) -> Option<bool> {
         self.node.integer(c"_LID").ok().map(|open| open != 0)
+    }
+
+    /// Makes the input device `Lid Switch` of this lid, which says it is
+    /// closed if `open` says so: a lid that does not say is taken to be
+    /// open.
+    fn add_input(&self, open: Option<bool>) {
+        let mut place = TextBuf::<32>::new();
+        let _ = write!(place, "acpi-{}", self.name);
+        let mut about = About::new(BUS_HOST, "Lid Switch", place.as_str());
+        about.switches = Few::of(&[SW_LID]);
+        let Some(number) = input::add(&about) else { return };
+        let _ = self.input.set(number);
+        if open == Some(false) {
+            self.report(false);
+        }
+    }
+
+    /// Tells the input hub that the lid is `open` now, if that is not
+    /// what it said last.
+    fn report(&self, open: bool) {
+        let Some(&number) = self.input.get() else { return };
+        let closed = !open;
+        if self.closed.swap(closed, Ordering::AcqRel) == closed {
+            return;
+        }
+        let said = Said { kind: EV_SW, code: SW_LID, value: i32::from(closed) };
+        input::frame(number, Arch::now_ns(), &[said]);
     }
 }
 

@@ -630,6 +630,14 @@ impl Devices for Arch {
         i8042::send(byte)
     }
 
+    fn start_mouse_port(byte: fn(u8)) -> Option<&'static str> {
+        i8042::start_aux(byte)
+    }
+
+    fn mouse_send(byte: u8) -> bool {
+        i8042::send_to_mouse(byte)
+    }
+
     fn start_serial_line(byte: fn(u8)) -> Option<&'static str> {
         serial::start_line(byte)
     }
