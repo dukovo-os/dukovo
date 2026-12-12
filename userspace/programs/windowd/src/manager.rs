@@ -38,6 +38,7 @@ use window_frame::{Button, Edge, Part};
 
 use smithay::utils::Rectangle;
 
+use crate::hints::Hints;
 use crate::keys::Ask;
 use crate::panel::{Panel, Row};
 use crate::picker::Picker;
@@ -190,6 +191,8 @@ pub struct Manager {
     rest: Option<Rest>,
     /// The tip that names that button.
     tip: Option<Tip>,
+    /// What the hidden windows were told of a show to come.
+    hints: Hints,
 }
 
 /// A stay of the pointer on a button of a frame.
@@ -214,7 +217,15 @@ impl Default for Manager {
     fn default() -> Manager {
         let double_click_ns = u64::from(Settings::default().double_click_ms) * 1_000_000;
         let shade = Shade::default();
-        Manager { hold: Hold::None, clicked: None, double_click_ns, shade, rest: None, tip: None }
+        Manager {
+            hold: Hold::None,
+            clicked: None,
+            double_click_ns,
+            shade,
+            rest: None,
+            tip: None,
+            hints: Hints::default(),
+        }
     }
 }
 
@@ -311,16 +322,36 @@ impl Manager {
     /// When the pointer has rested long enough on a button of a frame
     /// for what that shows to come, on the monotonic clock, if it
     /// rests on one and that did not show yet.
-    pub fn due(&self) -> Option<u64> {
+    fn rest_due(&self) -> Option<u64> {
         let rest = self.rest.as_ref().filter(|rest| !rest.shown)?;
         Some(rest.since_ns.saturating_add(REST_NS))
+    }
+
+    /// When the window manager next has something to do for the time
+    /// that passes: what a rest on a button shows, or a hint to a
+    /// window the list of windows rests on ([`crate::hints`]).
+    pub fn due(&self) -> Option<u64> {
+        [self.rest_due(), self.hints.due()].into_iter().flatten().min()
+    }
+
+    /// It is `now_ns`, and the list of windows may have opened, closed
+    /// or moved its selection: the windows it hints are told, as are
+    /// those whose hint is due. Returns whether a program was told.
+    pub fn hint(&mut self, shell: &Shell, now_ns: u64) -> bool {
+        let Hold::List { panel, listed, .. } = &self.hold else {
+            self.hints.closed(shell, None);
+            return false;
+        };
+        let selected = panel.chosen().and_then(|row| listed.get(row));
+        self.hints.selecting(shell, selected, now_ns);
+        self.hints.tick(shell, now_ns)
     }
 
     /// It is `now_ns`: under the button the pointer has rested on long
     /// enough shows the picker of layouts, if it is a maximize button,
     /// or a tip with the button's name. Returns whether either does.
     pub fn rested(&mut self, shell: &mut Shell, now_ns: u64) -> bool {
-        if self.due().is_none_or(|due| due > now_ns) {
+        if self.rest_due().is_none_or(|due| due > now_ns) {
             return false;
         }
         let Some(rest) = &mut self.rest else { return false };
@@ -501,7 +532,10 @@ impl Manager {
                     self.hold = moved(window, code, at);
                 }
             }
-            (BTN_LEFT, Part::Button(button)) => self.hold = Hold::Button { window, button },
+            (BTN_LEFT, Part::Button(button)) => {
+                self.hints.pressed(shell, &window, button);
+                self.hold = Hold::Button { window, button };
+            }
             (BTN_LEFT, Part::Edge(edge)) => self.by_edge(shell, window, edge, code, at),
             (BTN_RIGHT, Part::Title) => self.menu(shell, window, at.to_i32_floor()),
             _ => {}
@@ -523,6 +557,7 @@ impl Manager {
                 let on =
                     *under == Under::Part { window: window.clone(), part: Part::Button(button) };
                 self.let_go(shell);
+                self.hints.released(shell, on);
                 if on {
                     match button {
                         Button::Minimize => shell.minimize(&window),
@@ -850,7 +885,10 @@ impl Manager {
     /// The person chose the row `row` of the panel that shows.
     fn choose(&mut self, shell: &mut Shell, row: usize) {
         match core::mem::replace(&mut self.hold, Hold::None) {
-            Hold::List { listed, .. } => shell.focus(listed.get(row)),
+            Hold::List { listed, .. } => {
+                self.hints.closed(shell, listed.get(row));
+                shell.focus(listed.get(row));
+            }
             Hold::Offer { listed, zone, at, .. } => {
                 let Some(window) = listed.get(row) else { return };
                 shell.windows.drop_at(window, at, Fills::Zone(zone), None);

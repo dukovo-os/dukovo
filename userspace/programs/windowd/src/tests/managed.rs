@@ -33,7 +33,7 @@ pub(super) const MENU_WIDTH: i32 = 330;
 const LIST_WIDTH: i32 = 480;
 
 /// The frame of a window whose own pixels are `size`.
-fn frame_of((width, height): (u32, u32), shape: Shape) -> Layout {
+pub(super) fn frame_of((width, height): (u32, u32), shape: Shape) -> Layout {
     Layout::of(&Theme::basic(), (width as i32, height as i32), shape, Bar::Full, None)
 }
 

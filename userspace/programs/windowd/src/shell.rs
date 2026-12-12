@@ -427,6 +427,19 @@ impl Shell {
         }
     }
 
+    /// Tells the program of `window` that the window will likely be
+    /// shown soon ([`frame_clock::about_to_show`]). Returns whether it
+    /// did.
+    pub fn hint_show(&self, window: &Window) -> bool {
+        frame_clock::about_to_show(&self.display, window)
+    }
+
+    /// Tells the program of `window` that the show it was hinted of
+    /// will not come ([`frame_clock::show_canceled`]).
+    pub fn cancel_show(&self, window: &Window) {
+        frame_clock::show_canceled(&self.display, window);
+    }
+
     /// The window whose surface, or whose surface's ancestor, `surface`
     /// is, among those a program has drawn.
     fn window_of(&self, surface: &WlSurface) -> Option<Window> {

@@ -1076,6 +1076,16 @@ pub struct ClockSaid {
     /// How the screen refreshes and how long before that a commit must
     /// arrive.
     pub timing: Option<Timing>,
+    /// The size in pixels of the screen the window follows, once said
+    /// (version 2).
+    pub screen: Option<(u32, u32)>,
+    /// How many `about_to_show` events came (version 2). Each counts
+    /// when it comes, not at a `done`, so a program that compares
+    /// counts sees each hint.
+    pub hinted: u32,
+    /// How many `show_canceled` events came (version 2), counted as
+    /// `hinted` is.
+    pub canceled: u32,
     /// How many batches of events ended in `done`.
     pub batches: u32,
 }
@@ -1098,6 +1108,7 @@ struct Paced {
     said: ClockSaid,
     output: Option<ObjectId>,
     timing: Option<Timing>,
+    screen: Option<(u32, u32)>,
 }
 
 impl ObjectData for Paces {
@@ -1113,12 +1124,22 @@ impl ObjectData for Paces {
                 clock::TIMING,
                 &[Argument::Uint(refresh_ns), Argument::Uint(lead_ns), Argument::Uint(flags)],
             ) => paced.timing = Some(Timing { refresh_ns, lead_ns, flags }),
+            (clock::SCREEN_SIZE, &[Argument::Uint(width), Argument::Uint(height)]) => {
+                paced.screen = Some((width, height));
+            }
+            (clock::ABOUT_TO_SHOW, []) => paced.said.hinted = paced.said.hinted.wrapping_add(1),
+            (clock::SHOW_CANCELED, []) => {
+                paced.said.canceled = paced.said.canceled.wrapping_add(1);
+            }
             (clock::DONE, []) => {
                 if let Some(output) = paced.output.take() {
                     paced.said.output = Some(output);
                 }
                 if let Some(timing) = paced.timing.take() {
                     paced.said.timing = Some(timing);
+                }
+                if let Some(screen) = paced.screen.take() {
+                    paced.said.screen = Some(screen);
                 }
                 paced.said.batches = paced.said.batches.wrapping_add(1);
             }
@@ -1137,6 +1158,7 @@ pub struct FrameClock {
     backend: Backend,
     object: ObjectId,
     paces: Arc<Paces>,
+    version: u32,
 }
 
 impl FrameClock {
@@ -1155,13 +1177,14 @@ impl FrameClock {
         surface: &ObjectId,
     ) -> Result<FrameClock, NotSent> {
         let manager = bind(backend, registry, global, &frame_clock::MANAGER)?;
+        let version = frame_clock::MANAGER.version.min(global.1).max(1);
         let paces = Arc::new(Paces::default());
         let get = [Argument::NewId(ObjectId::null()), Argument::Object(surface.clone())];
         let makes = Some(paces.clone() as Arc<dyn ObjectData>);
         let get_frame_clock = frame_clock::manager::GET_FRAME_CLOCK;
         let object = request(backend, &manager, get_frame_clock, get, makes, None)?;
         request(backend, &manager, frame_clock::manager::DESTROY, [], None, None)?;
-        Ok(FrameClock { backend: backend.clone(), object, paces })
+        Ok(FrameClock { backend: backend.clone(), object, paces, version })
     }
 
     /// What the window server said of the clock, as of the last batch
@@ -1175,6 +1198,15 @@ impl FrameClock {
     /// this changed.
     pub fn batches(&self) -> u32 {
         self.paces.0.lock().unwrap_or_else(PoisonError::into_inner).said.batches
+    }
+
+    /// The version of the manager the clock was made with: the later
+    /// of the one the window server offers and the one this program
+    /// speaks. From [`frame_clock::clock::SINCE_HINTS`] the window
+    /// server maps every `wl_shm` pool read-only, so the program may
+    /// seal a pool's memory file.
+    pub fn version(&self) -> u32 {
+        self.version
     }
 
     /// Stops hearing of the window's frames.
@@ -1225,6 +1257,18 @@ mod tests {
         let said = heard(vec![timing(16_666_667, 3_000_000, 0), done()]);
         let expected = Timing { refresh_ns: 16_666_667, lead_ns: 3_000_000, flags: 0 };
         assert_eq!((said.timing, said.batches, said.variable()), (Some(expected), 1, false));
+    }
+
+    #[test]
+    fn the_hints_count_when_they_come_and_the_screen_size_waits_for_the_done() {
+        let hint = event(clock::ABOUT_TO_SHOW, []);
+        let canceled = event(clock::SHOW_CANCELED, []);
+        let size = event(clock::SCREEN_SIZE, [3840, 2160].map(Argument::Uint));
+        let said = heard(vec![hint, canceled, event(clock::ABOUT_TO_SHOW, []), size]);
+        assert_eq!((said.hinted, said.canceled, said.screen, said.batches), (2, 1, None, 0));
+        let size = event(clock::SCREEN_SIZE, [3840, 2160].map(Argument::Uint));
+        let said = heard(vec![size, done(), done()]);
+        assert_eq!((said.screen, said.batches), (Some((3840, 2160)), 2));
     }
 
     #[test]

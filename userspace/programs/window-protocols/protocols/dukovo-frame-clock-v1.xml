@@ -26,10 +26,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     that its own building and drawing end before that deadline.
   </description>
 
-  <interface name="dukovo_frame_clock_manager_v1" version="1">
+  <interface name="dukovo_frame_clock_manager_v1" version="2">
     <description summary="gives windows a frame clock">
       The global a program binds to learn when its windows' frames must
       arrive.
+
+      From version 2 the window server maps every wl_shm pool
+      read-only, so a program may seal a pool's memory file against
+      writes (F_SEAL_FUTURE_WRITE) before it gives the descriptor. A
+      program that bound version 1 has no such promise, and leaves its
+      pools unsealed.
     </description>
 
     <enum name="error">
@@ -60,12 +66,15 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     </request>
   </interface>
 
-  <interface name="dukovo_frame_clock_v1" version="1">
+  <interface name="dukovo_frame_clock_v1" version="2">
     <description summary="when one window's frames must arrive">
       The window server sends each event when the window first shows on
       a screen, and again whenever its value changes. A done event ends
       each batch. When the surface is destroyed, the object does
       nothing more.
+
+      The events about_to_show and show_canceled come from version 2,
+      and are not tied to a batch: each is sent when it happens.
     </description>
 
     <enum name="flags" bitfield="true">
@@ -122,6 +131,38 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <description summary="the events of a change were sent">
         What the program has heard since the last done is whole.
       </description>
+    </event>
+
+    <event name="about_to_show" since="2">
+      <description summary="the window will likely be shown soon">
+        The window server will likely show the window soon. It sends
+        this only while the window is suspended (xdg_toplevel's
+        suspended state), only for a show it will make, and never by
+        holding a show back. It sends it again each second while the
+        reason for it holds.
+
+        The program makes what its first frame after the show needs: a
+        buffer to draw into, its views brought up to date. It draws
+        nothing until the suspended state ends.
+      </description>
+    </event>
+
+    <event name="show_canceled" since="2">
+      <description summary="the show that was foretold will not come">
+        The show that the last about_to_show foretold will not come.
+        The program frees what it made for it.
+      </description>
+    </event>
+
+    <event name="screen_size" since="2">
+      <description summary="the size of the screen the window follows">
+        The size, in pixels, of the screen the window follows. The
+        window server sends it with output and timing, in the batch
+        that done ends, when the size is first known and when it
+        changes. A program reserves the memory for a resize by it.
+      </description>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
     </event>
   </interface>
 </protocol>
