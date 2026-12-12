@@ -601,10 +601,18 @@ fn start_eraser(numbers: &[u32]) -> io::Result<i32> {
 
 /// What `authd --erase` deletes for `numbers`, with `waiting`, the
 /// folders in [`WIPING`]: those, and each number's `/tmp` and runtime
-/// folder. Only a number of the guests' block is taken.
-fn erased(numbers: &[u32], waiting: impl Iterator<Item = String>) -> Vec<String> {
-    let mut paths: Vec<String> = waiting.collect();
-    for number in numbers.iter().filter(|n| guest::BLOCK.contains(n)) {
+/// folder. Only a number of the guests' block is taken, and nothing of
+/// a number in `running`, whose processes run on (after authd started
+/// again, it cannot end a session from before): what they still hold
+/// open they could change under the deleting, so it waits, in
+/// [`WIPING`], for an authd start when none runs.
+fn erased(numbers: &[u32], waiting: impl Iterator<Item = String>, running: &[u32]) -> Vec<String> {
+    let runs = |path: &String| {
+        let number = path.rsplit_once('-').and_then(|(_, number)| number.parse::<u32>().ok());
+        number.is_some_and(|number| running.contains(&number))
+    };
+    let mut paths: Vec<String> = waiting.filter(|path| !runs(path)).collect();
+    for number in numbers.iter().filter(|n| guest::BLOCK.contains(n) && !running.contains(n)) {
         paths.push(format!("{}/{number}", signin::TMP));
         paths.push(format!("{}/{number}", signin::RUN));
     }
@@ -625,8 +633,14 @@ pub(super) fn erase(args: &mut Args) -> Result<i32, Fail> {
     }
     let waiting = fs::read_dir(WIPING).into_iter().flatten().flatten();
     let waiting = waiting.map(|entry| entry.path().to_string_lossy().into_owned());
+    let running: Vec<u32> = proc::processes()
+        .unwrap_or_default()
+        .iter()
+        .filter(|process| !process.zombie() && guest::BLOCK.contains(&process.user))
+        .map(|process| process.user)
+        .collect();
     let mut failed = false;
-    for path in erased(&numbers, waiting) {
+    for path in erased(&numbers, waiting, &running) {
         if let Err(err) = fs::remove_dir_all(&path)
             && err.kind() != io::ErrorKind::NotFound
         {
@@ -1181,17 +1195,21 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_eraser_takes_only_guests_numbers() {
+    fn the_eraser_takes_only_guests_numbers_whose_processes_ended() {
         let waiting = ["/users/.wiping/guest-7-59000".to_string()];
         assert_eq!(
-            erased(&[59_001, 1000], waiting.into_iter()),
+            erased(&[59_001, 1000], waiting.clone().into_iter(), &[]),
             [
                 "/users/.wiping/guest-7-59000",
                 "/system/live/authd/tmp/59001",
                 "/system/live/authd/run/59001",
             ]
         );
-        assert!(erased(&[], std::iter::empty()).is_empty());
+        assert!(erased(&[], std::iter::empty(), &[]).is_empty());
+        // What a session from before authd's start still runs as waits.
+        assert!(erased(&[59_000], waiting.into_iter(), &[59_000]).is_empty());
+        let other = ["/users/.wiping/guest-7-59000".to_string()];
+        assert_eq!(erased(&[], other.into_iter(), &[59_003]), ["/users/.wiping/guest-7-59000"]);
     }
 
     #[test]
