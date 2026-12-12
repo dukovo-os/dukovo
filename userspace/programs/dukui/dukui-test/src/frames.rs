@@ -427,8 +427,14 @@ pub fn run(name: &str) -> Result<(), String> {
             println!("{line}");
         }
     }
-    // The requests that close the window are sent before the program
-    // ends. Nothing is read: the window server is told, and that is all.
+    // The render thread ends first. A thread reads the connection only
+    // once every other thread that prepared to read has read too, and the
+    // prepare below holds its read until the program ends: a render
+    // thread still reading would wait for it, and the join for that.
+    drop(window);
+    // The requests that close the window, and the render thread's last,
+    // are sent before the program ends. Nothing is read: the window
+    // server is told, and that is all.
     match platform.prepare() {
         Ok(_) | Err(PlatformError::Gone) => Ok(()),
         Err(why) => Err(why.to_string()),

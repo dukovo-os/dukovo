@@ -436,6 +436,11 @@ pub trait Platform {
     /// Gets ready for the UI thread to wait: handles what was read
     /// already, sends what waits to be sent, and says what to wait for.
     ///
+    /// Until [`Platform::ready`], the platform may hold its connection's
+    /// read, and a render thread that reads the connection then waits
+    /// for it: the UI thread does not wait on the render thread between
+    /// the two, and ends it before a last `prepare`.
+    ///
     /// # Errors
     ///
     /// When the window server is gone.
