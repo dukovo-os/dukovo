@@ -23,7 +23,12 @@
     expect(dead_code, reason = "the runtime runs an app from PR 2e's launch on")
 )]
 
+// The derives name DukUI's items as `::dukui::..`, as they are named in
+// an app, so DukUI's own tests can use them too.
+extern crate self as dukui;
+
 mod app;
+mod arg;
 mod carried;
 mod chain;
 mod changed;
@@ -32,9 +37,15 @@ mod component;
 mod context;
 mod cx;
 mod element;
+#[doc(hidden)]
+pub mod folder;
+pub mod gates;
+pub mod gpu;
 mod ids;
+pub mod image;
 mod key;
 mod keys;
+pub mod layout;
 mod log;
 mod model;
 mod origin;
@@ -42,10 +53,15 @@ pub mod outbound;
 pub mod par;
 mod part;
 mod pool;
+pub mod prelude;
+mod query;
 mod reconcile;
+pub mod render;
 mod rng;
 mod runtime;
+pub mod style;
 mod subscription;
+pub mod system;
 pub mod task;
 #[cfg(test)]
 mod test_gate;
@@ -55,17 +71,35 @@ mod text;
 mod time;
 mod url;
 
+/// What the macros' expansions name, which no app names itself.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::command::{
+        CommandField, Number, Route, clone_field, debug_field, eq_field, fill_value, no_value_field,
+    };
+    pub use crate::folder;
+    pub use crate::query::{
+        Declared, DocumentPrompts, DocumentQueries, Prompts, Queries, component_declared,
+        model_declared,
+    };
+    pub use crate::text::TextArg;
+}
+
 pub use app::App;
+pub use arg::CommandArg;
 pub use carried::Carried;
 pub use changed::Changed;
-pub use command::{Attributes, CommandState, Commands, ModelCommands, NewId, Uses};
+pub use command::{Attributes, CommandState, Commands, ModelCommands, NewId, SetsValue, Uses};
 pub use component::{Component, Declare};
 pub use cx::{Cx, ModelCx, Recipient, Sending};
+pub use dukui_macros::{CommandArg, Commands, QueryValue, Reason, library, prompts, queries, t};
 pub use element::{Element, IntoElement, memo};
 pub use keys::Keys;
+pub use layout::wrap;
 pub use model::{Model, Read, Shared};
 pub use origin::{ClientName, Origin};
-pub use part::{Part, PartElement, PartField, part};
+pub use part::{Part, PartCollection, PartElement, PartField, part};
+pub use query::{DocumentId, Later, Names, Prompt, Query};
 pub use subscription::{Subscription, Subscriptions, changed_keys, changes};
 pub use task::{Priority, Progress, Report, Sender, Spawning, TaskEnd};
 pub use text::{Arg, Reason, Text};

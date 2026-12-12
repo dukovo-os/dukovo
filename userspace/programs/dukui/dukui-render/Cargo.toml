@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-render"
+description = "DukUI's pixels: the scene and its display lists, colors and their spaces, strokes, effects, pictures with their profiles, the glyph cache and the renderer that draws them in tiles on the CPU"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The renderer's crates are built with `std`, as the rest of the programs'
+# graph builds kurbo (usvg's). In a program that links `std`, its float
+# methods stand in for `libm`'s in these crates whatever their features
+# say, and the C library's differ by processor and by host, so the
+# renderer calls none of their transcendental functions (ADR 1029,
+# section 36.3 of the DukUI design). `libm` stays on, as their lock
+# entries have it.
+#
+# Paths' coverage as strips, which the glyph cache keeps.
+vello_common = { version = "0.5.0", default-features = false, features = ["std", "libm"] }
+# The 8-bit pipeline that paints and blends standard windows (ADR 1051).
+vello_cpu = { version = "0.5.0", default-features = false, features = ["std", "libm", "u8_pipeline"] }
+# The geometry vello_cpu takes; no type of it is in DukUI's API.
+kurbo = { version = "0.13.1", default-features = false, features = ["std", "libm"] }
+# The paints vello_cpu takes; no type of it is in DukUI's API.
+peniko = { version = "0.6.1", default-features = false, features = ["std", "libm"] }
+# `std` for `Level::new`, which reads the processor's SIMD levels when
+# the app starts.
+fearless_simd = { version = "1.3.0", default-features = false, features = ["std"] }
+# Glyph outlines, rasterized once into the glyph cache.
+skrifa = { version = "0.50.0", default-features = false, features = ["libm"] }
+# Pictures' ICC profiles and CICP tags, without its processor-specific paths.
+moxcms = { version = "0.9.3", default-features = false }
+libm = "0.2.16"
+# The fixed-capacity vectors of the stroker's root finders, as in kurbo.
+arrayvec = { version = "0.7.9", default-features = false }
+
+[features]
+# The golden-image harness, for DukUI's tests and apps' own: it draws at
+# the scalar SIMD level, which needs fearless_simd to keep that path.
+testing = ["fearless_simd/force_support_fallback"]
+
+[dev-dependencies]
+fearless_simd = { version = "1.3.0", default-features = false, features = ["std", "force_support_fallback"] }
+png = "0.18.1"
+
+[lints]
+workspace = true

@@ -6,10 +6,12 @@
 
 use wayland_client::Proxy;
 use window_protocols::client::Look;
+use window_protocols::look::LOOK;
 
 use crate::{Client, Outcome};
 
 pub use window_protocols::client::{LookSaid, WindowColor};
+pub use window_protocols::look::Subpixel;
 
 impl Client {
     /// Binds the look, which every program may.
@@ -18,11 +20,21 @@ impl Client {
     ///
     /// When the window server does not offer the look, or is gone.
     pub fn hear_look(&mut self) -> Outcome {
+        self.hear_look_at(LOOK.version)
+    }
+
+    /// Binds the look at `version`, as a program written for that
+    /// version does.
+    ///
+    /// # Errors
+    ///
+    /// When the window server does not offer the look, or is gone.
+    pub fn hear_look_at(&mut self, version: u32) -> Outcome {
         let backend = self.connection.backend();
         let (Some(registry), Some(global)) = (&self.told.registry, self.told.looks) else {
             return Err("the window server does not tell the person's look".into());
         };
-        self.look = Some(Look::bind(&backend, &registry.id(), global)?);
+        self.look = Some(Look::bind_at(&backend, &registry.id(), global, version)?);
         self.sent()
     }
 
@@ -42,6 +54,24 @@ impl Client {
     pub fn look_said(&mut self) -> Outcome<LookSaid> {
         self.sent()?;
         Ok(self.look()?.said())
+    }
+
+    /// The subpixel order the window server last said for each screen,
+    /// by the screen's name, as the program's own `wl_output` names it.
+    ///
+    /// # Errors
+    ///
+    /// When the program does not hear the look, or the window server
+    /// is gone.
+    pub fn look_subpixels(&mut self) -> Outcome<Vec<(String, Subpixel)>> {
+        self.sent()?;
+        let said = self.look()?.said();
+        let named = said.subpixels.into_iter().filter_map(|(output, order)| {
+            let (global, _) = self.told.outputs.iter().find(|(_, bound)| bound.id() == output)?;
+            let (_, screen) = self.told.screens.iter().find(|(name, _)| name == global)?;
+            Some((screen.name.clone(), order))
+        });
+        Ok(named.collect())
     }
 
     /// The file of tokens the window server last sent, read: the first

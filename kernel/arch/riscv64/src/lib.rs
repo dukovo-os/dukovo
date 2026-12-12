@@ -344,6 +344,8 @@ impl Devices for Arch {
         None
     }
 
+    fn mask_interrupt(_gsi: u32, _masked: bool) {}
+
     fn start_keyboard(_byte: fn(u8)) -> Option<&'static str> {
         None
     }

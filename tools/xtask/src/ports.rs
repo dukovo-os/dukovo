@@ -3818,11 +3818,22 @@ pub fn work_dir(ctx: &Ctx, name: &str) -> PathBuf {
     ctx.target.join("ports/work").join(name)
 }
 
+/// Whether a port builds from the programs' workspace, whose manifest its
+/// tree lists. Cargo then reads every `[patch.crates-io]` path of the
+/// workspace, so the crates it patches must be in place
+/// ([`crate::patched::PROGRAMS`]) even for a program that links none.
+fn builds_the_programs_workspace(recipe: &Recipe) -> bool {
+    recipe.source.tree.iter().any(|path| path == crate::userspace::STD_MANIFEST)
+}
+
 /// Builds one port: a fresh copy of its sources with its patches applied,
 /// then its build.sh.
 fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
     let (recipe, dir) = (&port.recipe, port.dir.as_path());
     step(&format!("Building port {} {}", recipe.name, recipe.version));
+    if builds_the_programs_workspace(recipe) {
+        crate::patched::ensure(ctx, &crate::patched::PROGRAMS)?;
+    }
     let work = work_dir(ctx, &recipe.name);
     if work.exists() {
         std::fs::remove_dir_all(&work).context(|| format!("removing {}", work.display()))?;
@@ -4744,6 +4755,18 @@ mod tests {
              [bundle]\nid = \"org.x.x\"\nname = \"X\"\ncommands = [\"x\"]\n"
         );
         toml::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn a_port_of_the_programs_workspace_has_its_patched_crates_made_first() {
+        let meander = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ports/meander/recipe.toml"),
+        )
+        .unwrap();
+        assert!(builds_the_programs_workspace(&toml::from_str(&meander).unwrap()));
+        let other = tree_recipe(r#"["userspace/programs/meander", "userspace/Cargo.toml"]"#);
+        assert!(!builds_the_programs_workspace(&other));
+        assert!(!builds_the_programs_workspace(&curl_recipe(CURL_UPSTREAM)));
     }
 
     #[test]

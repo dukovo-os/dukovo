@@ -992,7 +992,7 @@ pub fn setup(ctx: &Ctx) -> Result<()> {
     process::run(ctx, &mut cmd)?;
     step("Checking host tools");
     doctor(ctx)?;
-    patched::ensure(ctx)
+    patched::ensure_all(ctx)
 }
 
 #[cfg(test)]

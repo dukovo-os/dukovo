@@ -6,8 +6,9 @@
 /out/
 /kernel/target/
 /boot/target/
-# The crates ob patches for the kernel (ADR 0182)
+# The crates ob patches for the kernel and the programs (ADR 0182)
 /kernel/patched/
+/userspace/programs/patched/
 # Cargo for Radix's link to the toolchain's Rust folder (ob(1))
 .radix-rust
 

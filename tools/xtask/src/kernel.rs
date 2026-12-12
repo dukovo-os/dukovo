@@ -74,7 +74,7 @@ fn rustflags(ctx: &Ctx) -> Vec<String> {
 /// A Cargo command for the kernel workspace, writing to `target/kernel`,
 /// once the crates the kernel patches are in place (ADR 0182).
 pub fn cargo(ctx: &Ctx, subcommand: &str) -> Result<std::process::Command> {
-    patched::ensure(ctx)?;
+    patched::ensure(ctx, &patched::KERNEL)?;
     let mut cmd = process::cargo(ctx);
     cmd.args([subcommand, "--manifest-path", "kernel/Cargo.toml"])
         .arg("--target-dir")

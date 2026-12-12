@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! DukUI's pixels: the scene that widgets record and the renderer that
+//! draws it (sections 36.1 to 36.3 of the DukUI design).
+//!
+//! Widgets record a display list per layer into a [`scene`]; the render
+//! thread draws its damage with vello_cpu's 8-bit pipeline, in tiles of one
+//! fixed grid, so the pixels are the same on one core or sixty-four. On the
+//! scalar path, which tests use, they are the same on every processor;
+//! the SIMD paths apps use stay within a step a channel of it (ADRs 1029
+//! and 1051). Text is drawn from a cache of each glyph's coverage, in gray
+//! or LCD ([`glyph`]). This crate depends on no other DukUI or Dukovo
+//! crate, so it builds and is tested the same on the Linux, Windows and
+//! macOS hosts. Apps reach its types through `dukui`.
+#![forbid(unsafe_code)]
+
+pub mod color;
+mod effects;
+pub mod geometry;
+pub mod glyph;
+pub mod gpu;
+pub mod gradient;
+pub mod image;
+pub mod painter;
+pub mod scene;
+pub mod stroke;
+pub mod tiles;

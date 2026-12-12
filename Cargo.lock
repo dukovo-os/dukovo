@@ -342,6 +342,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-tokens"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "toml",
+]
+
+[[package]]
 name = "ed25519-compact"
 version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1432,6 +1439,7 @@ name = "window-frame"
 version = "1.0.0-alpha.1"
 dependencies = [
  "cosmic-text",
+ "dukui-tokens",
  "radix-fbcon",
  "serde",
  "toml",

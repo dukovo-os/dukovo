@@ -182,7 +182,7 @@ pub fn command(
 /// beside whatever libraries the Linux desktop brings.
 fn window_test_static(ctx: &Ctx) -> Result<PathBuf> {
     step("Building window-test as a static program for Linux");
-    let mut cmd = userspace::host_cargo_of(ctx, "build", &["window-test"]);
+    let mut cmd = userspace::host_cargo_of(ctx, "build", &["window-test"])?;
     cmd.args(["--quiet", "--release", "--target", "x86_64-unknown-linux-gnu"])
         .env("RUSTFLAGS", "-C target-feature=+crt-static");
     process::run(ctx, &mut cmd)?;

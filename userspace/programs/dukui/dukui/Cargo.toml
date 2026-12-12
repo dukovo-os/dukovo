@@ -16,13 +16,22 @@ publish.workspace = true
 testing = []
 
 [dependencies]
+dukui-macros = { path = "../dukui-macros" }
+# The app's English Fluent files, which the commands folder's check reads
+# for the messages of sensitive queries and prompts.
+fluent-syntax = "0.12.0"
 # A task's stream of results (`cx.stream`).
 futures-core = "0.3.34"
 # Parsing a URL's scheme, host and port; no type of it is in DukUI's API.
 http = "1.4.0"
+# The pixels: the scene, the painter and the tile renderer (PR 2b).
+dukui-render = { path = "../dukui-render" }
 # The instant a command runs at, read and printed as RFC 3339.
 jiff = { version = "0.2.43", default-features = false, features = ["std"] }
 sysapi = { path = "../../sysapi" }
+# The names DukUI keeps (interface/reserved.toml) and the folder's other
+# files, read as tables of values; the same features as dukui-macros.
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 # The async runtime `cx.spawn`'s futures run on, with every driver on, so
 # an app's tokio-based crates work in its tasks.
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "net"] }

@@ -4146,11 +4146,11 @@ fn unit_tests(ctx: &Ctx) -> Result<()> {
     }
 
     step("Running unit tests for the programs on Rust's standard library on the host");
-    let mut cmd = userspace::host_cargo(ctx, "test");
+    let mut cmd = userspace::host_cargo(ctx, "test")?;
     process::run(ctx, &mut cmd)?;
     for (package, feature) in userspace::TEST_FEATURES {
         step(&format!("Running {package}'s unit tests with the feature {feature}"));
-        let mut cmd = userspace::host_cargo_of(ctx, "test", &[package]);
+        let mut cmd = userspace::host_cargo_of(ctx, "test", &[package])?;
         cmd.args(["--features", feature]);
         process::run(ctx, &mut cmd)?;
     }
@@ -4211,6 +4211,7 @@ fn kani(ctx: &Ctx) -> Result<()> {
     }
     for program in PROVED_PROGRAMS {
         step(&format!("Checking the Kani proofs of {program}"));
+        crate::patched::ensure(ctx, &crate::patched::PROGRAMS)?;
         let mut cmd = process::cargo(ctx);
         crate::rustc_wrapper::unconfigure(&mut cmd);
         // `cargo kani` takes no `--config`, so the lock of the host builds

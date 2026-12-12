@@ -474,7 +474,8 @@ fn scan(ctx: &Ctx, args: &[&str]) -> Result<()> {
 
 /// The Cargo.lock files the repository tracks, each as a path to read it
 /// by and the name to show it by. The list comes from git, so that a lock
-/// a build left behind, such as one under `kernel/patched`, is not in it.
+/// a build left behind, such as one under `kernel/patched` or
+/// `userspace/programs/patched`, is not in it.
 fn system_locks(ctx: &Ctx) -> Result<Vec<(PathBuf, String)>> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(&ctx.root).args(["ls-files", "-z"]);

@@ -28,7 +28,7 @@ mod keeper;
 mod stress;
 #[cfg(test)]
 mod tests;
-mod work;
+pub(crate) mod work;
 
 use std::cell::Cell;
 use std::future::Future;

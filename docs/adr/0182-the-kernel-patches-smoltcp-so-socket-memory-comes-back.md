@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0182. The kernel patches smoltcp, so that a socket's memory comes back
 
-- Status: Accepted
+- Status: Accepted; also the programs' workspace since 2026-12-12
 - Date: 2026-10-30
 
 ## Context
@@ -53,6 +53,16 @@ free it" call would let safe code do exactly that.
   left alone. Every Cargo command `ob` runs on the kernel does this
   first, as does `ob setup`; CI's cargo-deny job runs `ob crates`
   before it checks the kernel.
+- **The workspace of programs on Rust's standard library has a list of
+  its own.** `userspace/programs/patches/crates.toml` and
+  `userspace/programs/patches/<name>-<version>.patch` work as the
+  kernel's do, and `ob crates` puts the result in
+  `userspace/programs/patched/<name>-<version>` (ignored by git), where
+  `[patch.crates-io]` in userspace/programs/Cargo.toml takes it from.
+  One implementation serves both lists. Every Cargo command `ob` runs
+  on that workspace does this first, and `ob clean --all` removes both
+  folders. vello_common and vello_cpu 0.5.0 (Apache-2.0 OR MIT) are the
+  first, for the renderer's output to be the same on every SIMD level.
 - **smoltcp 0.14.0 is the first, with one patch** (0BSD, as smoltcp is,
   to be offered upstream):
   - `into_buffers` on TCP, UDP and ICMP sockets and `into_storage` on

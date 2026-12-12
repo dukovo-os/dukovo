@@ -54,7 +54,7 @@ runs:
     - name: Drop what the Rust cache kept of the builds
       if: inputs.ports-key != '' && inputs.save != 'true' && github.event_name == 'pull_request'
       shell: bash
-      run: rm -rf target/kernel target/userspace target/programs target/build-cache.toml kernel/patched
+      run: rm -rf target/kernel target/userspace target/programs target/build-cache.toml kernel/patched userspace/programs/patched
 
     # The paths are the same as the save's below, in the same order, as a
     # cache is found only by the paths it was saved with.
@@ -69,6 +69,7 @@ runs:
           target/programs
           target/build-cache.toml
           kernel/patched
+          userspace/programs/patched
         key: ${{ steps.name.outputs.key }}
         restore-keys: ${{ steps.name.outputs.prefix }}
 
@@ -84,7 +85,7 @@ runs:
           fi
           echo "::warning::The build restored from $RESTORED could not be adopted; building the system from nothing"
         fi
-        rm -rf target/kernel target/userspace target/programs target/build-cache.toml kernel/patched
+        rm -rf target/kernel target/userspace target/programs target/build-cache.toml kernel/patched userspace/programs/patched
 
     - name: ./ob build-cache record
       if: inputs.ports-key != '' && inputs.save == 'true'
@@ -101,4 +102,5 @@ runs:
           target/programs
           target/build-cache.toml
           kernel/patched
+          userspace/programs/patched
         key: ${{ steps.name.outputs.key }}

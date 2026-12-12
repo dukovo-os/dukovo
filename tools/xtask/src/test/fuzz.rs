@@ -26,7 +26,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 15] = [
+pub const TARGETS: [&str; 16] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -42,6 +42,7 @@ pub const TARGETS: [&str; 15] = [
     "linuxd-netlink",
     "bpf-filter",
     "seccomp-profile",
+    "color-profile",
 ];
 
 /// The fuzz crate, relative to the root of the tree.
@@ -116,6 +117,9 @@ pub(super) fn command(ctx: &Ctx, options: &Options) -> Result<()> {
             );
         }
     }
+    // dukui-render, which the color-profile target links, builds against
+    // the programs' patched crates.
+    crate::patched::ensure(ctx, &crate::patched::PROGRAMS)?;
     let seconds = options.seconds.unwrap_or(DEFAULT_SECONDS);
     let mut crashed = Vec::new();
     for target in options.targets() {
