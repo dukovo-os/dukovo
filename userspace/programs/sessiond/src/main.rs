@@ -1,0 +1,1690 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! sessiond(8): the graphical sign-in (ADR 1120).
+//!
+//! consoled lends sessiond the graphical console. sessiond draws the
+//! sign-in, lock and secure screens on it, opens and unlocks each
+//! person's screen session through authd(8), and lends the front to the
+//! window server of the session the person works in (ADR 1125).
+//!
+//! The parts decide alone, and are tested on the host: who is lent the
+//! front ([`sessions`]), what the screens show and what the person asks
+//! ([`ui`]), when idle locks or turns the screens off ([`idle`]), what
+//! shutting down asks first ([`power`]) and the settings ([`settings`]).
+//! This file waits on every descriptor, hands each part what came, and
+//! takes the steps the parts answer.
+//!
+//! A password lives in the screens' [`session_screens::Secret`] while it
+//! is typed and in the request's bytes while it is sent, which are
+//! wiped; it is never written to the log, spoken or shown.
+
+#![forbid(unsafe_code)]
+
+mod access;
+mod authd;
+mod display;
+mod idle;
+mod input;
+mod link;
+mod power;
+mod sessions;
+mod settings;
+mod socket;
+mod ui;
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ::display::loan::reader::{Screen, Speech};
+use ::display::loan::{Ask, Power, Told};
+use ::display::screen_link::{Look, Said};
+use accounts::request::{Answer, Request};
+use accounts::screens::{Ended, ScreenEvent, ScreenRefusal, Tile};
+use radix_abi::process::LoginKind;
+use screen_loan::Borrowed;
+use session_screens::view::{Aid, Control, PowerItem};
+use session_screens::{draw, magnify, spoken};
+use sysapi::poll::{self, PollFd};
+use sysapi::signal::{self, Caught};
+use sysapi::{fd, time};
+use window_frame::Zoom;
+use window_frame::canvas::Rect;
+use window_frame::letters::{Fixed, Fonts, Letters};
+use window_frame::theme::{Scheme, Size, Source, Theme};
+
+use crate::authd::{Authd, For};
+use crate::display::Display;
+use crate::idle::{Showing, Step};
+use crate::input::{Heard as Input, Input as Devices};
+use crate::link::Link;
+use crate::power::{Asked, Open};
+use crate::sessions::{Do, Layer, Locks, Number, Phase, Sessions};
+use crate::settings::Settings;
+use crate::socket::{Arrived, Listening, Peer, Request as Asking};
+use crate::ui::{Checking, Intent, Password, Speak, Ui};
+
+/// A second, in nanoseconds.
+const SECOND: u64 = 1_000_000_000;
+
+/// Where the theme's fonts are.
+const FONTS: &str = "/system/resources/fonts";
+
+/// The display layer's control file, opened once for each session's
+/// holder of the screens.
+const CONTROL: &str = "/devices/display/control";
+
+/// The input layer's control file, asked when input last came.
+const INPUT_CONTROL: &str = "/devices/input/control";
+
+/// The accounts, read for the name of a window server's user and for
+/// whether an account is an administrator's.
+const PASSWD: &str = accounts::PASSWD;
+const GROUP: &str = accounts::GROUP;
+
+/// How long the session at the secure screen has to sign out before the
+/// machine powers off or restarts anyway.
+const SIGN_OUT_BEFORE_POWER: u64 = 10 * SECOND;
+
+/// The side of the pointer's picture, in pixels.
+const POINTER_SIDE: u32 = 32;
+
+/// The words of the screens that are sessiond's alone.
+const STARTING_AGAIN: &str = "The desktop is starting again.";
+const DID_NOT_START: &str =
+    "Your desktop did not start. Try again, or use a text console with Ctrl+Alt+F2.";
+const STOPPED: &str = "Your desktop stopped and could not start again. Sign in again, or use a \
+                       text console with Ctrl+Alt+F2.";
+const WRONG_PASSWORD: &str = "That password is not right.";
+
+/// What a request that needs consoled answers while it is away.
+const CONSOLED_AWAY: &str = "consoled is not reachable now";
+const NOT_ADMINISTRATOR: &str = "That account is not an administrator's.";
+const BUSY: &str = "Another sign-in is being checked. Try again in a moment.";
+const NOT_STARTED: &str = "The sign-in could not start. The log says why.";
+
+/// SIGTERM, SIGINT or SIGHUP: sessiond ends.
+static END: Caught = Caught::new();
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("sessiond: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Borrows the graphical console and serves it until sessiond is asked
+/// to end.
+fn run() -> Result<(), String> {
+    let woken = catch_signals().map_err(|err| format!("its signals: {err}"))?;
+    let (settings, wrong) = Settings::read();
+    for line in wrong {
+        eprintln!("sessiond: {line}");
+    }
+    let (borrowed, holder) = Borrowed::ask("sessiond").map_err(|why| why.words())?;
+    let display = Display::new(holder).map_err(|err| format!("the screens: {err}"))?;
+    // Spark made sessiond's live folder, its own: session(1) and the
+    // window servers reach the sockets in it.
+    let folder = Path::new(socket::SOCKET).parent().unwrap_or(Path::new("/"));
+    if let Err(err) = fs::set_permissions(folder, fs::Permissions::from_mode(0o755)) {
+        eprintln!("sessiond: {}: {err}", folder.display());
+    }
+    let bind = |path: &str, by_byte| {
+        Listening::bind(path, by_byte).map_err(|err| format!("cannot listen at {path}: {err}"))
+    };
+    let requests = bind(socket::SOCKET, false)?;
+    let screens = bind(socket::SCREENS, true)?;
+    let mut sessiond = Sessiond::new(borrowed, display, settings, requests, screens);
+    sessiond.start(time::monotonic_ns());
+    sessiond.serve(&woken)
+}
+
+/// Has the signals that end sessiond write to a pipe it waits on, and
+/// returns the pipe's end to read.
+fn catch_signals() -> io::Result<File> {
+    let (woken, wakes) = fd::pipe()?;
+    fd::set_nonblocking(&woken, true)?;
+    fd::set_nonblocking(&wakes, true)?;
+    END.wake_through(wakes)?;
+    for ends in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        signal::catch(ends, &END, libc::SA_RESTART)?;
+    }
+    // A window server or a client that went must not end sessiond: the
+    // write to it fails instead.
+    signal::ignore(libc::SIGPIPE)?;
+    Ok(File::from(woken))
+}
+
+/// A sign-in authd is checking: the descriptors it was sent with, which
+/// become the session's link and holder when authd opens the session.
+#[derive(Debug)]
+struct Opening {
+    /// The account's name.
+    name: String,
+    /// sessiond's end of the link to the session's window server.
+    link: OwnedFd,
+    /// The session's holder of the screens.
+    holder: OwnedFd,
+}
+
+/// A window server that connected to the screens socket after sessiond
+/// started again, while authd is asked whether it keeps its session.
+#[derive(Debug)]
+struct Adopting {
+    /// The account's name.
+    name: String,
+    /// The connection, which becomes the link.
+    stream: UnixStream,
+    /// Its holder of the screens.
+    holder: OwnedFd,
+}
+
+/// What a password on the power check must be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Needs {
+    /// None: the person saw whose sessions end.
+    Nothing,
+    /// That account's own.
+    Own(String),
+    /// An administrator's.
+    Administrator,
+}
+
+/// The machine is about to power off or restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Going {
+    /// Off or restart.
+    item: PowerItem,
+    /// The session signing out first.
+    signing_out: Number,
+    /// When it goes even if that session has not ended.
+    until: u64,
+}
+
+/// Which descriptors poll(2) found ready.
+#[derive(Debug, Default)]
+struct Ready {
+    signal: bool,
+    display: bool,
+    consoled: bool,
+    authd: bool,
+    requests: bool,
+    screens: bool,
+    /// The sessions whose links are ready.
+    links: Vec<Number>,
+    /// The places of the ready ones among the devices' descriptors.
+    input: Vec<usize>,
+}
+
+/// sessiond.
+struct Sessiond {
+    borrowed: Borrowed,
+    display: Display,
+    devices: Devices,
+    /// The input layer's control file, while it opens.
+    input_control: Option<File>,
+    authd: Authd,
+    sessions: Sessions,
+    /// Each session's link and holder.
+    links: BTreeMap<Number, Link>,
+    /// When each session opened, in Unix seconds, for `session list`.
+    opened: BTreeMap<Number, i64>,
+    opening: Option<Opening>,
+    adopting: BTreeMap<Number, Adopting>,
+    ui: Ui,
+    /// The tiles authd last answered.
+    tiles: Vec<Tile>,
+    requests: Listening,
+    screens: Listening,
+    settings: Settings,
+    aids: access::Aids,
+    letters: Box<dyn Letters>,
+    pointer: window_pointers::Picture,
+    /// The controls on the screen with the panel, as last drawn, and the
+    /// screen's left edge.
+    controls: Vec<(Control, Rect)>,
+    panel_left: i32,
+    /// The magnifier's focus on the panel's screen, as last drawn.
+    magnified: Option<(i32, i32)>,
+    /// Whether the screens are to be drawn again.
+    dirty: bool,
+    /// What the screens showed when they were last drawn, as the log
+    /// said it.
+    shown: String,
+    /// The minute the clock last showed.
+    minute: i64,
+    /// When the graphical console left the front for a text console.
+    away_since: Option<u64>,
+    /// When the person last used an input device, as the kernel says
+    /// or, without the input layer's control file, as sessiond hears:
+    /// no input before sessiond started counts.
+    last_input: u64,
+    power_check: Option<(PowerItem, Needs)>,
+    going: Option<Going>,
+}
+
+impl Sessiond {
+    fn new(
+        borrowed: Borrowed,
+        display: Display,
+        settings: Settings,
+        requests: Listening,
+        screens: Listening,
+    ) -> Sessiond {
+        let devices = Devices::new();
+        let ui =
+            Ui::new(settings.show_people, settings.secure_key_required, devices.layout_short());
+        let source = Source::built_in();
+        let letters: Box<dyn Letters> = match Fonts::load(Path::new(FONTS), &source.fonts()) {
+            Ok(fonts) => Box::new(fonts),
+            Err(why) => {
+                eprintln!("sessiond: {why}; words are written in the consoles' letters");
+                Box::new(Fixed::new())
+            }
+        };
+        let pointer = window_pointers::Set::built_in().drawn(
+            window_pointers::Shape::Default,
+            POINTER_SIDE,
+            window_pointers::Colour::White,
+            0,
+        );
+        let input_control = File::open(INPUT_CONTROL)
+            .inspect_err(|err| {
+                eprintln!("sessiond: {INPUT_CONTROL}: {err}; idle counts from what sessiond hears");
+            })
+            .ok();
+        Sessiond {
+            borrowed,
+            display,
+            devices,
+            input_control,
+            authd: Authd::new(),
+            sessions: Sessions::default(),
+            links: BTreeMap::new(),
+            opened: BTreeMap::new(),
+            opening: None,
+            adopting: BTreeMap::new(),
+            ui,
+            tiles: Vec::new(),
+            requests,
+            screens,
+            settings,
+            aids: [false; 5],
+            letters,
+            pointer,
+            controls: Vec::new(),
+            panel_left: 0,
+            magnified: None,
+            dirty: true,
+            shown: String::new(),
+            minute: 0,
+            away_since: None,
+            last_input: 0,
+            power_check: None,
+            going: None,
+        }
+    }
+
+    /// Lays out the screens, turns on the aids the state file has on,
+    /// and asks inputd for the devices, at `now`.
+    fn start(&mut self, now: u64) {
+        self.last_input = now;
+        self.arrange();
+        let kept = access::read(Path::new(access::FILE));
+        for aid in Aid::ALL.into_iter().filter(|aid| kept[aid.index()]) {
+            self.turn(aid, true, false);
+        }
+        self.devices.connect(self.display.waited_on(), now);
+        // consoled lends the front when the graphical console shows,
+        // which the layer says (EVENT_FRONT).
+    }
+
+    /// Serves until sessiond is asked to end, with the signals' pipe
+    /// `woken`.
+    fn serve(&mut self, woken: &File) -> Result<(), String> {
+        loop {
+            let now = time::monotonic_ns();
+            let timeout = self.due(now).map(|at| Duration::from_nanos(at.saturating_sub(now)));
+            let ready = self.wait(woken, timeout).map_err(|err| format!("poll: {err}"))?;
+            let now = time::monotonic_ns();
+            if ready.signal {
+                let mut bytes = [0u8; 64];
+                while matches!((&*woken).read(&mut bytes), Ok(read) if read > 0) {}
+                if END.take() {
+                    eprintln!("sessiond: asked to end");
+                    return Ok(());
+                }
+            }
+            if ready.display {
+                self.heard_display(now);
+            }
+            if ready.consoled || self.borrowed.told_early() {
+                self.heard_consoled(now);
+            }
+            if ready.authd || self.authd.due().is_some_and(|at| at <= now) {
+                self.heard_authd(now);
+            }
+            if ready.requests || self.requests.due().is_some_and(|at| at <= now) {
+                self.heard_requests(now);
+            }
+            if ready.screens || self.screens.due().is_some_and(|at| at <= now) {
+                self.heard_screens(now);
+            }
+            for number in ready.links {
+                self.heard_link(number, now);
+            }
+            if !ready.input.is_empty() {
+                let heard = self.devices.heard(&ready.input, now);
+                self.heard_input(heard, now);
+            }
+            self.tick(now);
+            self.borrowed.write();
+            for link in self.links.values_mut() {
+                link.write();
+            }
+            self.speak(now);
+            self.draw(now);
+        }
+    }
+
+    /// When the loop has something to do of itself.
+    fn due(&self, now: u64) -> Option<u64> {
+        let clock = (self.sessions.shows_own() && !self.sessions.dark()).then(|| {
+            let into = unix_seconds().rem_euclid(60).unsigned_abs();
+            now + (60 - into) * SECOND
+        });
+        [
+            self.sessions.due(),
+            self.authd.due(),
+            self.requests.due(),
+            self.screens.due(),
+            self.devices.due(),
+            self.borrowed.due(),
+            self.ui.due(),
+            self.idle(now).map(|(at, _)| at),
+            self.going.map(|going| going.until),
+            clock,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Waits for a descriptor, or until `timeout` ends.
+    fn wait(&self, woken: &File, timeout: Option<Duration>) -> io::Result<Ready> {
+        let (read, write) = (libc::POLLIN, libc::POLLIN | libc::POLLOUT);
+        let wanted = |writes: bool| if writes { write } else { read };
+        let mut fds = vec![
+            PollFd::new(woken.as_fd(), read),
+            PollFd::new(self.display.waited_on(), read),
+            PollFd::optional(self.borrowed.consoled(), wanted(self.borrowed.writes())),
+        ];
+        let authd = added(&mut fds, reading(self.authd.waited_on()));
+        let requests = added(&mut fds, reading(self.requests.waited_on()));
+        let screens = added(&mut fds, reading(self.screens.waited_on()));
+        let numbers: Vec<Number> = self.links.keys().copied().collect();
+        let links = added(
+            &mut fds,
+            self.links
+                .values()
+                .map(|link| PollFd::optional(link.waited_on(), wanted(link.writes()))),
+        );
+        let input = added(&mut fds, reading(self.devices.waited_on()));
+        match poll::poll(&mut fds, timeout) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => return Ok(Ready::default()),
+            Err(err) => return Err(err),
+        }
+        let hit = |at: usize| fds[at].revents() != 0;
+        let any = |range: std::ops::Range<usize>| range.into_iter().any(hit);
+        Ok(Ready {
+            signal: hit(0),
+            display: hit(1),
+            consoled: hit(2),
+            authd: any(authd),
+            requests: any(requests),
+            screens: any(screens),
+            links: links.zip(numbers).filter(|&(at, _)| hit(at)).map(|(_, n)| n).collect(),
+            input: input.clone().filter(|&at| hit(at)).map(|at| at - input.start).collect(),
+        })
+    }
+
+    /// Takes each step in `done`, at `now`.
+    fn perform(&mut self, done: Vec<Do>, now: u64) {
+        for step in done {
+            match step {
+                Do::Lend(number) => {
+                    let lent = self.links.get(&number).map(|link| self.display.lend(link.holder()));
+                    match lent {
+                        Some(Ok(())) => {
+                            eprintln!("sessiond: session {number} is in front");
+                            // The secure key counts while sessiond's own
+                            // screens show, and is pressed again after.
+                            self.ui.secure_key_forgotten();
+                            // Not seen until the front comes back, when
+                            // the page is set again.
+                            self.ui.people_screen();
+                            self.dirty = true;
+                        }
+                        Some(Err(err)) => {
+                            eprintln!("sessiond: cannot lend the front to session {number}: {err}");
+                            self.sessions.lend_failed(number);
+                        }
+                        None => {
+                            eprintln!("sessiond: session {number} has no link to lend to");
+                            self.sessions.lend_failed(number);
+                        }
+                    }
+                }
+                Do::Say(number, said) => {
+                    match said {
+                        Said::Locked => {
+                            eprintln!("sessiond: session {number} is locked");
+                            self.shows_locked(number, now);
+                        }
+                        Said::Unlocked => eprintln!("sessiond: session {number} is unlocked"),
+                        _ => {}
+                    }
+                    if let Some(link) = self.links.get_mut(&number) {
+                        link.say(&said);
+                    }
+                }
+                Do::Recall => {
+                    if let Some(number) = self.sessions.lent() {
+                        eprintln!("sessiond: took the front back from session {number}");
+                    }
+                    if let Err(err) = self.display.recall() {
+                        eprintln!("sessiond: cannot take the front back: {err}");
+                    }
+                }
+                Do::AttentionEnd => {
+                    if let Err(err) = self.display.attention_end() {
+                        eprintln!("sessiond: cannot end the secure key's raise: {err}");
+                    }
+                }
+                Do::Ready(number) => {
+                    let request = Request::ScreenReady { number };
+                    self.authd.ask(request, &[], For::Ready(number), now);
+                    // What was on at the sign-in turns on in the session.
+                    if let Some(link) = self.links.get_mut(&number) {
+                        for aid in Aid::ALL.into_iter().filter(|aid| self.aids[aid.index()]) {
+                            link.say(&Said::Access { aid: aid.word().to_owned(), on: true });
+                        }
+                    }
+                }
+                Do::End(number, forced) => {
+                    let request = Request::EndScreenSession { number, forced };
+                    self.authd.ask(request, &[], For::End(number), now);
+                }
+                Do::LeaveFor(console) => self.leave_for(console, now),
+            }
+        }
+    }
+
+    /// Session `number` locked, at `now`: its lock screen shows if the
+    /// person works in it, and the people if it was in front and the
+    /// person switches. A secure screen that showed over it ends.
+    fn shows_locked(&mut self, number: Number, now: u64) {
+        let Some(name) = self.sessions.get(number).map(|session| session.name.clone()) else {
+            return;
+        };
+        if self.sessions.chosen() == Some(number) {
+            self.ui.lock_screen(number, &name);
+        } else if self.sessions.lent() == Some(number) {
+            self.ui.people_screen();
+        } else {
+            return;
+        }
+        if self.sessions.raised() {
+            // A program of the session or idle locked it under the
+            // secure screen, which gives way to the lock screen.
+            let done = self.sessions.secure_done(true, false);
+            self.perform(done, now);
+        }
+        // Drawn now, before the front is asked back: the person never
+        // sees the desktop after it locked.
+        self.dirty = true;
+        self.draw(now);
+    }
+
+    /// Has consoled show the text console `console`, and gives it the
+    /// front, at `now`.
+    fn leave_for(&mut self, console: u32, now: u64) {
+        match self.borrowed.leaves_for(console) {
+            Ok(true) => match self.display.give_back() {
+                Ok(()) => {
+                    self.sessions.left();
+                    self.away_since = Some(now);
+                    self.ui.secure_key_forgotten();
+                }
+                Err(err) => {
+                    eprintln!("sessiond: cannot give the front back to consoled: {err}");
+                    let done = self.sessions.layer(Layer::Front, now);
+                    self.perform(done, now);
+                }
+            },
+            Ok(false) | Err(_) => {
+                eprintln!("sessiond: consoled cannot show console {console} now");
+                // Still in front, and nothing more to leave for.
+                let done = self.sessions.layer(Layer::Front, now);
+                self.perform(done, now);
+            }
+        }
+    }
+
+    /// Lays out the screens as they are now.
+    fn arrange(&mut self) {
+        if let Err(why) = self.display.arrange() {
+            eprintln!("sessiond: cannot show on the screens: {why}");
+        }
+        let screens = self.display.screens();
+        let width = screens.iter().map(|(left, size)| left + to_i32(size.0)).max().unwrap_or(0);
+        let height = screens.iter().map(|(_, size)| to_i32(size.1)).max().unwrap_or(0);
+        self.devices.set_area(width, height);
+        self.dirty = true;
+    }
+
+    /// What the layer said of sessiond's holder.
+    fn heard_display(&mut self, now: u64) {
+        for heard in self.display.heard() {
+            let layer = match heard {
+                display::Heard::Screens => {
+                    self.arrange();
+                    continue;
+                }
+                display::Heard::Front => Layer::Front,
+                display::Heard::Back => Layer::Back,
+                display::Heard::Recalled => Layer::Recalled,
+                display::Heard::Raised => Layer::Raised,
+                display::Heard::BorrowerEnded => Layer::BorrowerEnded,
+            };
+            let lent = self.sessions.lent();
+            let back = layer == Layer::Front && !self.sessions.stacked();
+            if back {
+                eprintln!("sessiond: the graphical console is in front");
+            }
+            let done = self.sessions.layer(layer, now);
+            self.perform(done, now);
+            match layer {
+                Layer::Front | Layer::BorrowerEnded => {
+                    // The text console the person went to was left: the
+                    // session they went from hears so (section 7.5). The
+                    // time it left is kept otherwise: a front that came
+                    // back only to be given to consoled set it just now,
+                    // in leave_for, and the lock clock at the console
+                    // runs from it.
+                    if back
+                        && self.away_since.take().is_some()
+                        && let Some(number) = self.sessions.chosen()
+                        && let Some(link) = self.links.get_mut(&number)
+                    {
+                        link.say(&Said::ConsoleDone);
+                    }
+                    // Returned unasked: its window server ended, and the
+                    // keeper starts another.
+                    if let Some(number) = lent
+                        && self.sessions.chosen() == Some(number)
+                        && self.sessions.get(number).is_some_and(|s| s.phase == Phase::Restarting)
+                    {
+                        self.ui.note_screen(STARTING_AGAIN, None);
+                    }
+                }
+                Layer::Raised => self.raised(now),
+                Layer::Back | Layer::Recalled => self.ui.secure_key_forgotten(),
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// The secure key's raise was passed to sessiond, at `now`.
+    fn raised(&mut self, now: u64) {
+        match self.sessions.lent().and_then(|number| self.sessions.get(number)) {
+            Some(session) => {
+                let name = session.name.clone();
+                self.ui.secure_screen(&name);
+            }
+            None => {
+                // sessiond's own screens showed: they are the system's
+                // already, and stay.
+                self.ui.secure_key(now);
+                let done = self.sessions.secure_done(false, false);
+                self.perform(done, now);
+            }
+        }
+    }
+
+    /// What consoled told.
+    fn heard_consoled(&mut self, now: u64) {
+        for told in self.borrowed.hear(now) {
+            match told {
+                Told::Console(console) if self.sessions.shows_own() && !self.sessions.raised() => {
+                    self.leave_for(console, now);
+                }
+                // consoled's own prompts are answered at its own console;
+                // the braille display's keys type in the session, not on
+                // these screens; who reads is kept by the loan.
+                Told::Console(_) | Told::Prompt(_) | Told::Key(_) | Told::Reader(_) => {}
+            }
+        }
+    }
+
+    /// What authd answered and told.
+    fn heard_authd(&mut self, now: u64) {
+        for heard in self.authd.heard(now) {
+            match heard {
+                authd::Heard::Connected => {
+                    // Nothing is named when sessiond knows no session:
+                    // authd would sweep the folders of sessions whose
+                    // window servers have yet to connect again.
+                    let numbers = self.known(None);
+                    if !numbers.is_empty() {
+                        let request = Request::ScreenSessions { numbers: numbers.clone() };
+                        self.authd.ask(request, &[], For::Sessions(numbers), now);
+                    }
+                    self.ask_tiles(now);
+                }
+                authd::Heard::Event(ScreenEvent::Ended { number, how }) => {
+                    self.ended(number, how, now);
+                }
+                authd::Heard::Answer(asked, answer) => self.answered(asked, answer, now),
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Asks authd for the tiles.
+    fn ask_tiles(&mut self, now: u64) {
+        self.authd.ask(Request::Tiles, &[], For::Tiles, now);
+    }
+
+    /// authd answered `answer` to what was `asked`.
+    fn answered(&mut self, asked: For, answer: Answer, now: u64) {
+        match (asked, answer) {
+            (For::Tiles, Answer::Done(text)) => match Tile::decode_all(&text) {
+                Some(tiles) => {
+                    self.tiles.clone_from(&tiles);
+                    self.ui.set_tiles(tiles);
+                }
+                None => eprintln!("sessiond: authd's tiles are not tiles"),
+            },
+            (For::SignIn(name) | For::NewPassword(name), answer) => {
+                let opening = self.opening.take_if(|opening| opening.name == name);
+                match (answer, opening) {
+                    (Answer::Done(text), Some(opening)) => self.opened(&text, opening, now),
+                    (Answer::Done(_), None) => {
+                        eprintln!("sessiond: authd opened a session sessiond did not ask for");
+                    }
+                    // A refusal belongs to the page that asked: one the
+                    // person left since says nothing of it.
+                    (Answer::Refused(words), _) => {
+                        if self.ui.checking() == Some(Checking::SignIn(&name)) {
+                            self.ui.refused(ScreenRefusal::decode(&words), now);
+                        }
+                    }
+                }
+            }
+            (For::Unlock(number, generation), Answer::Done(_)) => {
+                let done = self.sessions.unlocked(number, generation, now);
+                self.perform(done, now);
+            }
+            (For::Unlock(number, _), Answer::Refused(words)) => {
+                if self.ui.checking() == Some(Checking::Unlock(number)) {
+                    self.ui.refused(ScreenRefusal::decode(&words), now);
+                }
+            }
+            (For::Sessions(numbers), Answer::Done(text)) => {
+                let kept: Vec<Number> =
+                    text.split_whitespace().filter_map(|number| number.parse().ok()).collect();
+                self.kept(&numbers, &kept, now);
+            }
+            (For::Sessions(numbers), Answer::Refused(words)) => {
+                eprintln!("sessiond: authd does not say which sessions it keeps: {words}");
+                for number in numbers {
+                    self.adopting.remove(&number);
+                }
+            }
+            (For::Check(name), answer) => self.checked(&name, &answer, now),
+            (For::Passwd(name), answer) => {
+                if self.ui.checking() != Some(Checking::ChangePassword(&name)) {
+                    return;
+                }
+                match answer {
+                    Answer::Done(_) => self.ui.password_changed(),
+                    Answer::Refused(words) => self.ui.failed(&words),
+                }
+            }
+            (For::Tiles | For::Ready(_) | For::End(_), Answer::Refused(words)) => {
+                eprintln!("sessiond: authd refused: {words}");
+            }
+            // authd wrote down the sign-in just before it answered, and
+            // the one who signed in last is the first tile: the tiles
+            // asked for when the session opened came before that.
+            (For::Ready(_), Answer::Done(_)) => self.ask_tiles(now),
+            (For::End(_), Answer::Done(_)) => {}
+        }
+    }
+
+    /// authd opened the session of `opening`, and answered `text`, its
+    /// number, at `now`.
+    fn opened(&mut self, text: &str, opening: Opening, now: u64) {
+        let Ok(number) = text.trim().parse::<Number>() else {
+            eprintln!("sessiond: authd answered `{text}` for a session's number");
+            return;
+        };
+        match Link::new(number, opening.link, opening.holder) {
+            Ok(link) => {
+                eprintln!("sessiond: session {number} of {} opened", opening.name);
+                self.links.insert(number, link);
+                self.opened.insert(number, unix_seconds());
+                let done = self.sessions.opened(number, &opening.name, now);
+                self.perform(done, now);
+            }
+            Err(err) => {
+                // A session sessiond cannot reach is of no use to the
+                // person: authd ends it, and the sign-in says it failed.
+                eprintln!("sessiond: session {number}'s link: {err}");
+                let request = Request::EndScreenSession { number, forced: true };
+                self.authd.ask(request, &[], For::End(number), now);
+                self.ui.failed(DID_NOT_START);
+            }
+        }
+        self.ask_tiles(now);
+    }
+
+    /// authd keeps the sessions `kept` of those `asked` about: the others
+    /// are gone, and the window servers of kept ones that connected
+    /// again are taken back.
+    fn kept(&mut self, asked: &[Number], kept: &[Number], now: u64) {
+        for &number in asked {
+            let adopting = self.adopting.remove(&number);
+            if !kept.contains(&number) {
+                if self.sessions.get(number).is_some() {
+                    eprintln!("sessiond: authd no longer keeps session {number}");
+                    self.ended(number, Ended::Forced, now);
+                }
+                continue;
+            }
+            let Some(adopting) = adopting else { continue };
+            match Link::new(number, OwnedFd::from(adopting.stream), adopting.holder) {
+                Ok(link) => {
+                    eprintln!("sessiond: took back session {number} of {}, locked", adopting.name);
+                    self.links.insert(number, link);
+                    let done = self.sessions.adopted(number, &adopting.name, now);
+                    self.perform(done, now);
+                    self.ask_tiles(now);
+                }
+                Err(err) => eprintln!("sessiond: session {number}'s link: {err}"),
+            }
+        }
+    }
+
+    /// Session `number` ended `how`, at `now`.
+    fn ended(&mut self, number: Number, how: Ended, now: u64) {
+        let name = self.sessions.get(number).map(|session| session.name.clone());
+        if name.is_some() {
+            eprintln!("sessiond: session {number} ended: {}", how.word());
+        }
+        let chosen = self.sessions.chosen() == Some(number);
+        self.links.remove(&number);
+        self.opened.remove(&number);
+        self.adopting.remove(&number);
+        let done = self.sessions.ended(number, now);
+        self.perform(done, now);
+        if let Some(name) = name {
+            if how == Ended::Keeper && chosen {
+                self.ui.note_screen(STOPPED, Some(name));
+            } else if chosen || self.ui.person() == Some(name.as_str()) {
+                self.ui.people_screen();
+            }
+        }
+        self.ask_tiles(now);
+    }
+
+    /// authd answered whether the power check's password was right.
+    fn checked(&mut self, name: &str, answer: &Answer, now: u64) {
+        let Some((item, needs)) = self.power_check.clone() else { return };
+        // The person left the power check since it was asked: nothing
+        // powers off on a page that no longer shows.
+        if self.ui.checking() != Some(Checking::Power) {
+            return;
+        }
+        match answer {
+            Answer::Refused(_) => self.ui.failed(WRONG_PASSWORD),
+            Answer::Done(_) if needs == Needs::Administrator && !is_administrator(name) => {
+                self.ui.failed(NOT_ADMINISTRATOR);
+            }
+            Answer::Done(_) => {
+                self.power_check = None;
+                self.power(item, None, now);
+            }
+        }
+    }
+
+    /// The requests that came to sessiond's socket.
+    fn heard_requests(&mut self, now: u64) {
+        for heard in self.requests.requests(now) {
+            let answer = match heard.request {
+                Ok(request) => self.request(request, heard.peer, now),
+                Err(why) => Answer::Refused(why),
+            };
+            if let Answer::Refused(why) = &answer {
+                eprintln!("sessiond: refused process {}: {why}", heard.peer.process);
+            }
+            self.requests.answer(heard.id, &answer);
+        }
+    }
+
+    /// The answer to `request` of `peer`, at `now`.
+    fn request(&mut self, request: Asking, peer: Peer, now: u64) -> Answer {
+        let own = peer.screen().filter(|&number| self.sessions.get(number).is_some());
+        let refused = |words: &str| Answer::Refused(words.to_owned());
+        match request {
+            Asking::State => match own {
+                Some(number) => Answer::Done(format!("screen {number} {}", self.state_of(number))),
+                None => Answer::Done("not a screen session".to_owned()),
+            },
+            Asking::Lock | Asking::Switch | Asking::SignOut if own.is_none() => {
+                refused("only a program in a screen session may ask that of its session")
+            }
+            Asking::Lock => {
+                let done = own.map_or_default(|n| self.sessions.lock(n, Locks::Asked, now));
+                self.perform(done, now);
+                Answer::Done(String::new())
+            }
+            Asking::Switch if own != self.sessions.front() => {
+                refused("the session is not the one in front")
+            }
+            Asking::Switch => {
+                let done = self.sessions.switch(now);
+                self.perform(done, now);
+                Answer::Done(String::new())
+            }
+            Asking::SignOut => {
+                let done = own.map_or_default(|n| self.sessions.sign_out(n, false));
+                self.perform(done, now);
+                Answer::Done(String::new())
+            }
+            Asking::List | Asking::End(_) if !peer.is_root() => refused("only root may ask that"),
+            Asking::List => Answer::Done(self.list()),
+            Asking::End(number) if self.sessions.get(number).is_none() => {
+                Answer::Refused(format!("there is no screen session {number}"))
+            }
+            Asking::End(number) => {
+                let done = self.sessions.end(number, now);
+                self.perform(done, now);
+                Answer::Done(String::new())
+            }
+            Asking::Show if peer.kind != Some(LoginKind::Console) => {
+                refused("only a program at a text console may ask for the graphical sign-in")
+            }
+            Asking::Show => {
+                if !self.borrowed.tell(&Ask::Show) {
+                    return refused(CONSOLED_AWAY);
+                }
+                // The person who typed it finds their own tile chosen
+                // (section 4.4).
+                if let Some(chosen) =
+                    name_of(peer.user).and_then(|name| self.ui.person_panel(&name))
+                {
+                    let done = self.sessions.choose(chosen, now);
+                    self.perform(done, now);
+                    self.dirty = true;
+                }
+                Answer::Done(String::new())
+            }
+        }
+    }
+
+    /// The sessions sessiond knows, with `new` if one is: each is named
+    /// whenever authd is asked which it keeps, since authd sweeps the
+    /// folders of those it does not.
+    fn known(&self, new: Option<Number>) -> Vec<Number> {
+        let mut numbers: Vec<Number> =
+            self.links.keys().chain(self.adopting.keys()).copied().chain(new).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        numbers
+    }
+
+    /// Session `number`'s state as `session` and `session list` say it.
+    fn state_of(&self, number: Number) -> &'static str {
+        if self.sessions.front() == Some(number) {
+            "front"
+        } else if self.sessions.get(number).is_some_and(|session| session.locked) {
+            "locked"
+        } else {
+            "behind"
+        }
+    }
+
+    /// `session list`'s answer: each session, separated by tabs.
+    fn list(&self) -> String {
+        let entry = |session: &sessions::Session| {
+            let since = self.opened.get(&session.number).map_or("-".to_owned(), i64::to_string);
+            let state = self.state_of(session.number);
+            format!("{} {} {state} {since}", session.number, session.name)
+        };
+        self.sessions.all().map(entry).collect::<Vec<_>>().join("\t")
+    }
+
+    /// The window servers that came to the screens socket.
+    fn heard_screens(&mut self, now: u64) {
+        for arrived in self.screens.arrivals(now) {
+            let process = arrived.peer.process;
+            match self.arrival(&arrived) {
+                Ok((number, name)) => {
+                    let Arrived { stream, holder, .. } = arrived;
+                    self.adopting.insert(number, Adopting { name, stream, holder });
+                    let numbers = self.known(Some(number));
+                    let request = Request::ScreenSessions { numbers: numbers.clone() };
+                    self.authd.ask(request, &[], For::Sessions(numbers), now);
+                }
+                Err(why) => eprintln!("sessiond: process {process} at the screens socket: {why}"),
+            }
+        }
+    }
+
+    /// The session and the account of a window server that connected to
+    /// the screens socket, if it is a session's window server: in the
+    /// session's screen login, a child of its keeper, in the keeper's
+    /// screen domain, as the keeper's user.
+    fn arrival(&self, arrived: &Arrived) -> Result<(Number, String), String> {
+        let peer = arrived.peer;
+        let number = peer.screen().ok_or("it is not in a screen session")?;
+        if self.links.get(&number).is_some_and(|link| !link.is_gone())
+            || self.adopting.contains_key(&number)
+        {
+            return Err(format!("session {number} has a window server already"));
+        }
+        let server = Status::of(peer.process).ok_or("its status cannot be read")?;
+        let keeper = Status::of(number).ok_or("its keeper's status cannot be read")?;
+        let fits = server.parent == number
+            && server.login == number
+            && server.user == u64::from(peer.user)
+            && server.domain.starts_with("people/=screen-")
+            && keeper.login == number
+            && keeper.user == server.user
+            && keeper.domain == server.domain;
+        if !fits {
+            return Err(format!("it is not session {number}'s window server"));
+        }
+        let users = accounts::users(&fs::read_to_string(PASSWD).unwrap_or_default());
+        let name = users
+            .entries()
+            .find(|user| u64::from(user.uid) == server.user)
+            .map(|user| user.name.clone())
+            .ok_or("its user has no account")?;
+        Ok((number, name))
+    }
+
+    /// What session `number`'s window server said.
+    fn heard_link(&mut self, number: Number, now: u64) {
+        let Some(link) = self.links.get_mut(&number) else { return };
+        let heard = link.hear(number);
+        let gone = link.is_gone();
+        for says in heard {
+            match self.sessions.said(number, says, now) {
+                Ok(done) => self.perform(done, now),
+                Err(why) => {
+                    eprintln!("sessiond: session {number} said a line out of turn: {}", why.0);
+                }
+            }
+        }
+        if gone {
+            // Its keeper ends next, and authd says so; or the window
+            // server connects again.
+            self.links.remove(&number);
+        }
+        self.dirty = true;
+    }
+
+    /// What the keyboards and pointers said, at `now`.
+    fn heard_input(&mut self, heard: Vec<Input>, now: u64) {
+        if heard.is_empty() {
+            return;
+        }
+        self.last_input = self.last_input.max(now);
+        if self.sessions.dark() {
+            // The input that wakes the screens does nothing else.
+            eprintln!("sessiond: input turns the screens on");
+            let done = self.sessions.set_dark(false, now);
+            if let Err(why) = self.display.on() {
+                eprintln!("sessiond: cannot turn the screens on: {why}");
+            }
+            self.perform(done, now);
+            self.dirty = true;
+            return;
+        }
+        for input in heard {
+            let intents = match input {
+                Input::Press(press) => self.ui.press(press, now),
+                Input::Click { x, y } => self.clicked(x, y),
+                Input::Console(console) if self.sessions.shows_own() && !self.sessions.raised() => {
+                    self.leave_for(console, now);
+                    Vec::new()
+                }
+                Input::Reader => {
+                    let on = !self.aids[Aid::ScreenReader.index()];
+                    self.turn(Aid::ScreenReader, on, true);
+                    Vec::new()
+                }
+                Input::CapsLock(on) => {
+                    self.ui.set_caps_lock(on);
+                    Vec::new()
+                }
+                Input::Pointer { x, y } => {
+                    if self.sessions.shows_own() {
+                        self.display.point((x, y), &self.pointer);
+                    }
+                    if self.aids[Aid::Magnifier.index()] {
+                        self.dirty = true;
+                    }
+                    continue;
+                }
+                Input::Console(_) | Input::Woke => continue,
+            };
+            for intent in intents {
+                self.intent(intent, now);
+            }
+            // A page the person left the secure screen's pages for, as
+            // the power check's Cancel does, ends the raise: the session
+            // is in front again, as Cancel on the secure screen does.
+            if self.sessions.raised() && !self.ui.on_secure() {
+                let done = self.sessions.secure_done(false, false);
+                self.perform(done, now);
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// The control under a click at `x`, `y`, if any, clicked.
+    fn clicked(&mut self, x: i32, y: i32) -> Vec<Intent> {
+        let mut at = (x - self.panel_left, y);
+        if let Some(focus) = self.magnified {
+            let size =
+                self.display.screens().into_iter().find(|(left, _)| *left == self.panel_left);
+            if let Some((_, size)) = size {
+                at = magnify::unmagnified(size, focus, at);
+            }
+        }
+        let control = self.controls.iter().find(|(_, rect)| rect.contains(at.0, at.1));
+        match control {
+            Some(&(control, _)) => self.ui.click(control),
+            None => Vec::new(),
+        }
+    }
+
+    /// Does what the person asked on the screens, at `now`.
+    fn intent(&mut self, intent: Intent, now: u64) {
+        match intent {
+            Intent::SignIn { name, password } => {
+                let request =
+                    Request::ScreenSession { name: name.clone(), password: password.take() };
+                self.open(name.clone(), request, For::SignIn(name), now);
+            }
+            Intent::NewPassword { name, ticket, new } => {
+                let request = Request::ScreenNewPassword { ticket, new: new.take() };
+                self.open(name.clone(), request, For::NewPassword(name), now);
+            }
+            Intent::Unlock { number, password } => match self.sessions.generation(number) {
+                Some(generation) => {
+                    let request = Request::ScreenUnlock { number, password: password.take() };
+                    self.authd.ask(request, &[], For::Unlock(number, generation), now);
+                }
+                None => self.ui.people_screen(),
+            },
+            Intent::Choose(number) => {
+                let done = self.sessions.choose(number, now);
+                self.perform(done, now);
+            }
+            Intent::Lock => {
+                let done = self.sessions.secure_done(true, false);
+                self.perform(done, now);
+            }
+            Intent::Switch => {
+                let done = self.sessions.secure_done(false, true);
+                self.perform(done, now);
+                self.ui.people_screen();
+            }
+            Intent::SignOut => {
+                let lent = self.sessions.lent();
+                let mut done = self.sessions.secure_done(false, false);
+                if let Some(number) = lent {
+                    done.extend(self.sessions.sign_out(number, false));
+                }
+                self.perform(done, now);
+                self.ui.people_screen();
+            }
+            Intent::Cancel => {
+                let done = self.sessions.secure_done(false, false);
+                self.perform(done, now);
+                self.ui.people_screen();
+            }
+            Intent::ChangePassword { name, current, new } => {
+                let request = Request::Passwd {
+                    name: name.clone(),
+                    current: current.take(),
+                    new: new.take(),
+                };
+                self.authd.ask(request, &[], For::Passwd(name), now);
+            }
+            Intent::Power(item) => self.ask_power(item, now),
+            Intent::PowerConfirmed { item, administrator } => {
+                self.power_confirmed(item, administrator, now);
+            }
+            Intent::Aid(aid, on) => self.turn(aid, on, true),
+        }
+    }
+
+    /// Asks authd to open the session of `name` with `request`, sent with
+    /// a new holder of the screens and the window server's end of a new
+    /// link, at `now`.
+    fn open(&mut self, name: String, request: Request, asked: For, now: u64) {
+        if self.opening.is_some() {
+            self.ui.failed(BUSY);
+            return;
+        }
+        let made = File::options()
+            .read(true)
+            .write(true)
+            .open(CONTROL)
+            .and_then(|holder| Ok((OwnedFd::from(holder), UnixStream::pair()?)));
+        match made {
+            Ok((holder, (ours, theirs))) => {
+                self.authd.ask(request, &[holder.as_fd(), theirs.as_fd()], asked, now);
+                self.opening = Some(Opening { name, link: OwnedFd::from(ours), holder });
+            }
+            Err(err) => {
+                drop(request);
+                eprintln!("sessiond: cannot start a sign-in: {err}");
+                self.ui.failed(NOT_STARTED);
+            }
+        }
+    }
+
+    /// The person asked to shut down or restart, at `now`: what that
+    /// asks first, if anything.
+    fn ask_power(&mut self, item: PowerItem, now: u64) {
+        let shown = |name: &str| {
+            self.tiles
+                .iter()
+                .find(|tile| tile.name == name && !tile.full_name.is_empty())
+                .map_or_else(|| name.to_owned(), |tile| tile.full_name.clone())
+        };
+        let open: Vec<Open> = self
+            .sessions
+            .all()
+            .filter(|session| session.phase != Phase::Ending)
+            .map(|session| Open { name: session.name.clone(), shown: shown(&session.name) })
+            .collect();
+        let secure = self
+            .sessions
+            .lent()
+            .filter(|_| self.sessions.raised())
+            .and_then(|number| self.sessions.get(number))
+            .map(|session| (session.number, session.name.clone()));
+        let at_secure = secure.as_ref().map(|(_, name)| name.as_str());
+        let administrator = at_secure.is_some_and(is_administrator);
+        let policy = self.settings.power_at_sign_in;
+        match power::asked(item, policy, &open, at_secure, administrator) {
+            Asked::Now => self.power(item, secure.map(|(number, _)| number), now),
+            Asked::Seen { heading, words } => {
+                self.power_check = Some((item, Needs::Nothing));
+                self.ui.power_check_screen(item, heading, words, None);
+            }
+            Asked::Password { heading, words, name, administrator } => {
+                let needs = match (&name, administrator) {
+                    (_, true) => Needs::Administrator,
+                    (Some(own), false) => Needs::Own(own.clone()),
+                    (None, false) => Needs::Administrator,
+                };
+                self.power_check = Some((item, needs));
+                self.ui.power_check_screen(item, heading, words, Some(name));
+            }
+        }
+    }
+
+    /// The power check was confirmed, with the password typed if one was
+    /// asked for, at `now`.
+    fn power_confirmed(
+        &mut self,
+        item: PowerItem,
+        administrator: Option<(String, Password)>,
+        now: u64,
+    ) {
+        let Some((asked, needs)) = self.power_check.clone().filter(|(asked, _)| *asked == item)
+        else {
+            eprintln!("sessiond: a power check was confirmed that was not asked");
+            return;
+        };
+        match (needs, administrator) {
+            (Needs::Nothing, _) => {
+                self.power_check = None;
+                self.power(asked, None, now);
+            }
+            (Needs::Own(expected), Some((name, _))) if name != expected => {
+                self.ui.failed(WRONG_PASSWORD);
+            }
+            (Needs::Own(_) | Needs::Administrator, Some((name, password))) => {
+                let request = Request::Check { name: name.clone(), password: password.take() };
+                self.authd.ask(request, &[], For::Check(name), now);
+            }
+            (Needs::Own(_) | Needs::Administrator, None) => self.ui.failed(WRONG_PASSWORD),
+        }
+    }
+
+    /// Powers off or restarts the machine through consoled, which does
+    /// it as its own menu does; after session `signing_out` signed out,
+    /// if one is to, at `now`.
+    fn power(&mut self, item: PowerItem, signing_out: Option<Number>, now: u64) {
+        if let Some(number) = signing_out {
+            let mut done = self.sessions.secure_done(false, false);
+            done.extend(self.sessions.sign_out(number, false));
+            self.perform(done, now);
+            self.going =
+                Some(Going { item, signing_out: number, until: now + SIGN_OUT_BEFORE_POWER });
+            return;
+        }
+        let power = match item {
+            PowerItem::ShutDown => Power::Off,
+            PowerItem::Restart => Power::Restart,
+        };
+        if self.borrowed.tell(&Ask::Power(power)) {
+            eprintln!("sessiond: the machine powers {} as the sign-in asked", power.word());
+        } else {
+            eprintln!("sessiond: cannot power {}: {CONSOLED_AWAY}", power.word());
+            self.ui.failed(CONSOLED_AWAY);
+        }
+    }
+
+    /// Turns `aid` on or off, keeping that in the state file when `keep`.
+    fn turn(&mut self, aid: Aid, on: bool, keep: bool) {
+        self.aids[aid.index()] = on;
+        self.ui.set_aid(aid, on);
+        if keep && let Err(err) = access::write(Path::new(access::FILE), self.aids) {
+            eprintln!("sessiond: {}: {err}", access::FILE);
+        }
+        match aid {
+            Aid::StickyKeys => self.devices.set_sticky_keys(on),
+            Aid::ScreenReader if !on => self.borrowed.say(Speech::Stop),
+            Aid::ScreenReader => self.speak_page(),
+            Aid::Magnifier | Aid::HighContrast | Aid::LargerText => {}
+        }
+        self.dirty = true;
+    }
+
+    /// Has the screen reader say the page whole.
+    fn speak_page(&mut self) {
+        let view = self.ui.view(time::monotonic_ns(), "", "");
+        self.borrowed.say(Speech::Now(spoken::page(&view)));
+    }
+
+    /// Has the screen reader say what changed, if it is on, and a
+    /// braille display show it.
+    fn speak(&mut self, now: u64) {
+        let spoken = self.ui.take_spoken();
+        if spoken.is_empty() {
+            return;
+        }
+        let (time, date) = clock(unix_seconds());
+        let view = self.ui.view(now, &time, &date);
+        // A braille display shows the control with the focus, or the
+        // page, as one row, as consoled's reader does (section 4.13).
+        let row = match view.focus {
+            Some(focus) => spoken::control(&view, focus),
+            None => spoken::page(&view),
+        };
+        self.borrowed.show(&Screen::of(&[row], 0, 0));
+        if !self.aids[Aid::ScreenReader.index()] {
+            return;
+        }
+        for speak in spoken {
+            let said = match (speak, view.focus) {
+                (Speak::Page, _) | (Speak::Lines, None) => Speech::Now(spoken::page(&view)),
+                (Speak::Focus(control), _) => Speech::Now(spoken::control(&view, control)),
+                (Speak::Lines, Some(focus)) => Speech::Say(spoken::control(&view, focus)),
+            };
+            self.borrowed.say(said);
+        }
+    }
+
+    /// What is due of itself at `now`.
+    fn tick(&mut self, now: u64) {
+        for (number, name) in self.sessions.late(now) {
+            eprintln!("sessiond: session {number}'s desktop did not start within 15 seconds");
+            if self.sessions.chosen() == Some(number) {
+                self.ui.note_screen(DID_NOT_START, Some(name));
+            }
+        }
+        let done = self.sessions.tick(now);
+        self.perform(done, now);
+        if self.ui.tick(now) {
+            self.dirty = true;
+        }
+        self.read_last_input();
+        if let Some((at, step)) = self.idle(now)
+            && at <= now
+        {
+            match step {
+                Step::Lock(number) => {
+                    eprintln!("sessiond: idle locks session {number}");
+                    let done = self.sessions.lock(number, Locks::AtOnce, now);
+                    self.perform(done, now);
+                }
+                Step::ScreensOff => {
+                    eprintln!("sessiond: idle turns the screens off");
+                    let done = self.sessions.set_dark(true, now);
+                    self.perform(done, now);
+                    if let Err(why) = self.display.off() {
+                        eprintln!("sessiond: cannot turn the screens off: {why}");
+                    }
+                }
+            }
+        }
+        if let Some(going) = self.going
+            && (going.until <= now || self.sessions.get(going.signing_out).is_none())
+        {
+            self.going = None;
+            self.power(going.item, None, now);
+        }
+        let Sessiond { borrowed, display, devices, .. } = self;
+        borrowed.stand_again(now, || display.lendable());
+        devices.tick(now, display.waited_on());
+        let minute = unix_seconds().div_euclid(60);
+        if minute != self.minute && self.sessions.shows_own() {
+            self.dirty = true;
+        }
+    }
+
+    /// The next step of idle, and when it is due.
+    fn idle(&self, now: u64) -> Option<(u64, Step)> {
+        idle::next(&self.settings.idle, self.showing(now), self.last_input, self.sessions.dark())
+    }
+
+    /// Reads when the person last used an input device, as the kernel
+    /// says (INPUT_LAST). A failure is logged once, and idle then counts
+    /// from what sessiond hears.
+    fn read_last_input(&mut self) {
+        let Some(control) = &self.input_control else { return };
+        match input::last_input(control.as_fd()) {
+            Ok(last) => self.last_input = self.last_input.max(last),
+            Err(err) => {
+                eprintln!("sessiond: {INPUT_CONTROL}: {err}; idle counts from what sessiond hears");
+                self.input_control = None;
+            }
+        }
+    }
+
+    /// What shows, as idle has it. The person's own session, unlocked,
+    /// counts as in front while the screens are off or the secure
+    /// screen is over it, so that its lock clock runs on through both
+    /// (section 4.5).
+    fn showing(&self, now: u64) -> Showing {
+        let chosen = self.sessions.chosen().and_then(|number| self.sessions.get(number));
+        let working = chosen.filter(|session| {
+            !session.locked && !session.signing_out && session.phase != Phase::Ending
+        });
+        match working {
+            // At a text console: the session locks on its time from
+            // when the graphical console left the front.
+            Some(session) if !self.sessions.stacked() => Showing::Console {
+                number: session.number,
+                lock_after: session.locking.lock_after,
+                since: self.away_since.unwrap_or(now),
+            },
+            Some(session) => Showing::Session {
+                number: session.number,
+                lock_after: session.locking.lock_after,
+                inhibited: !session.inhibits.is_empty(),
+            },
+            None if self.sessions.shows_own() => Showing::Own,
+            None => Showing::Nothing,
+        }
+    }
+
+    /// Draws the screens again if they changed, at `now`.
+    fn draw(&mut self, now: u64) {
+        if !self.dirty || self.sessions.dark() {
+            return;
+        }
+        self.dirty = false;
+        let seconds = unix_seconds();
+        self.minute = seconds.div_euclid(60);
+        let (time, date) = clock(seconds);
+        let view = self.ui.view(now, &time, &date);
+        // Logged as it is drawn: what is put on screens that are off
+        // shows only once they turn on.
+        let shown = self.ui.shown();
+        if shown != self.shown {
+            eprintln!("sessiond: the screens show {shown}");
+            self.shown = shown;
+        }
+        let theme = self.theme();
+        let in_front = self.sessions.shows_own();
+        let magnifier = self.aids[Aid::Magnifier.index()];
+        for (at, (left, size)) in self.display.screens().into_iter().enumerate() {
+            let look = draw::Look { theme: &theme, letters: &*self.letters, zoom: zoom_of(size) };
+            let panel_here = at == 0;
+            let drawn = draw::draw(&view, &look, size, panel_here);
+            let mut pixels = drawn.pixels;
+            if panel_here {
+                self.panel_left = left;
+                self.magnified = magnifier.then(|| self.focus(&view, &drawn.controls));
+                if let Some(focus) = self.magnified {
+                    pixels = magnify::magnify(&pixels, size, focus);
+                }
+                self.controls = drawn.controls;
+            }
+            if let Err(why) = self.display.paint(at, &pixels, in_front) {
+                eprintln!("sessiond: cannot show screen {at}: {why}");
+            }
+        }
+    }
+
+    /// Where the magnifier looks on the panel's screen: the control with
+    /// the focus, or the pointer.
+    fn focus(&self, view: &session_screens::View, controls: &[(Control, Rect)]) -> (i32, i32) {
+        let focused = view.focus.and_then(|focus| controls.iter().find(|(c, _)| *c == focus));
+        match focused {
+            Some((_, rect)) => (rect.x + rect.w / 2, rect.y + rect.h / 2),
+            None => {
+                let (x, y) = self.devices.place();
+                (x - self.panel_left, y)
+            }
+        }
+    }
+
+    /// The theme the screens are drawn with: the look of the session
+    /// whose screen shows, or the machine's, with the aids over it.
+    fn theme(&self) -> Theme {
+        let person = self.ui.person().and_then(|name| self.sessions.of_name(name));
+        let look = person.and_then(|session| session.look.as_ref()).unwrap_or(&self.settings.look);
+        theme_of(look, self.aids)
+    }
+}
+
+/// Adds `more` to `fds`, and returns where they are.
+fn added<'a>(
+    fds: &mut Vec<PollFd<'a>>,
+    more: impl IntoIterator<Item = PollFd<'a>>,
+) -> std::ops::Range<usize> {
+    let first = fds.len();
+    fds.extend(more);
+    first..fds.len()
+}
+
+/// `all`, each waited on until it can be read.
+fn reading(all: Vec<BorrowedFd<'_>>) -> impl Iterator<Item = PollFd<'_>> {
+    all.into_iter().map(|fd| PollFd::new(fd, libc::POLLIN))
+}
+
+/// The theme of `look`, with high contrast and larger text if `aids`
+/// has them on.
+fn theme_of(look: &Look, aids: access::Aids) -> Theme {
+    let source = Source::built_in();
+    let scheme = if aids[Aid::HighContrast.index()] {
+        Scheme::HighContrast
+    } else {
+        Scheme::named(&look.scheme).unwrap_or_default()
+    };
+    let size = Size::WORDS.iter().find(|(word, _)| *word == look.size).map_or_default(|(_, s)| *s);
+    let size =
+        if aids[Aid::LargerText.index()] && size == Size::Normal { Size::Larger } else { size };
+    let chosen = source.chosen(scheme, look.color.as_deref(), look.intensity);
+    source.theme(chosen).sized(size)
+}
+
+/// The zoom of a screen of `size`: how many times 1080 rows it has,
+/// whole, so that the panel is as large to the eye on a 4K screen as on
+/// a 1080p one.
+fn zoom_of(size: (u32, u32)) -> Zoom {
+    Zoom::nearest((f64::from(size.1) / 1080.0).floor().max(1.0))
+}
+
+/// The clock's words at `seconds`, Unix time: `9:41` and `Friday,
+/// December 11`.
+fn clock(seconds: i64) -> (String, String) {
+    const DAYS: [&str; 7] =
+        ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let Ok(civil) = time::local(seconds) else { return (String::new(), String::new()) };
+    let hour = match civil.hour % 12 {
+        0 => 12,
+        hour => hour,
+    };
+    let day = DAYS.get(civil.weekday as usize).copied().unwrap_or_default();
+    let month = MONTHS.get(civil.month.saturating_sub(1) as usize).copied().unwrap_or_default();
+    (format!("{hour}:{:02}", civil.minute), format!("{day}, {month} {}", civil.day))
+}
+
+/// The time now, in Unix seconds.
+fn unix_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// `value` as an i32, at most i32::MAX.
+fn to_i32(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// The name of the account numbered `uid`, if there is one.
+fn name_of(uid: u32) -> Option<String> {
+    let users = accounts::users(&fs::read_to_string(PASSWD).unwrap_or_default());
+    users.entries().find(|user| user.uid == uid).map(|user| user.name.clone())
+}
+
+/// Whether the account `name` is an administrator's.
+fn is_administrator(name: &str) -> bool {
+    let users = accounts::users(&fs::read_to_string(PASSWD).unwrap_or_default());
+    let groups = accounts::groups(&fs::read_to_string(GROUP).unwrap_or_default());
+    users
+        .entries()
+        .find(|user| user.name == name)
+        .is_some_and(|user| accounts::is_admin(user, &groups))
+}
+
+/// What sessiond checks of a process, from `/processes/N/status`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Status {
+    parent: u64,
+    user: u64,
+    login: u64,
+    domain: String,
+}
+
+impl Status {
+    /// Process `number`'s, if it can be read.
+    fn of(number: u64) -> Option<Status> {
+        fs::read_to_string(format!("/processes/{number}/status"))
+            .ok()
+            .map(|text| Status::parse(&text))
+    }
+
+    /// The status `text` says.
+    fn parse(text: &str) -> Status {
+        let mut status = Status::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once(": ") else { continue };
+            match key {
+                "parent" => status.parent = value.parse().unwrap_or(0),
+                "user" => status.user = value.parse().unwrap_or(u64::MAX),
+                "login" => {
+                    let number = value.split_once(' ').map_or(value, |(number, _)| number);
+                    status.login = number.parse().unwrap_or(0);
+                }
+                "domain" => value.clone_into(&mut status.domain),
+                _ => {}
+            }
+        }
+        status
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_says_the_hour_of_twelve_and_the_day_in_words() {
+        let (time, date) = clock(0);
+        // The epoch, in whatever zone the host has.
+        assert!(time.contains(':'), "{time}");
+        assert!(date.contains(", "), "{date}");
+    }
+
+    #[test]
+    fn a_status_says_the_parent_the_user_the_login_and_the_domain() {
+        let text = "number: 812\nparent: 800\nuser: 1000\ndomain: people/=screen-ana\n\
+                    login: 800 screen\nname: windowd\n";
+        let status = Status::parse(text);
+        assert_eq!(
+            status,
+            Status { parent: 800, user: 1000, login: 800, domain: "people/=screen-ana".into() }
+        );
+        assert_eq!(Status::parse("").user, 0);
+    }
+
+    #[test]
+    fn a_screen_is_zoomed_by_whole_steps_of_its_rows() {
+        assert!(zoom_of((1920, 1080)).is_one());
+        assert!(zoom_of((1024, 768)).is_one());
+        assert_eq!(zoom_of((3840, 2160)).whole(), 2);
+    }
+
+    #[test]
+    fn the_aids_change_the_scheme_and_the_size() {
+        let look =
+            Look { scheme: "light".into(), color: None, intensity: None, size: "normal".into() };
+        let plain = theme_of(&look, [false; 5]);
+        let mut aids = [false; 5];
+        aids[Aid::HighContrast.index()] = true;
+        aids[Aid::LargerText.index()] = true;
+        let aided = theme_of(&look, aids);
+        assert_ne!(format!("{plain:?}"), format!("{aided:?}"));
+    }
+}

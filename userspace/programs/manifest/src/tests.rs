@@ -50,6 +50,7 @@ const SHIPPED: &[(&str, &str)] = &[
     ("metricsd", include_str!("../../../defaults/spark/services/metricsd.toml")),
     ("alertd", include_str!("../../../defaults/spark/services/alertd.toml")),
     ("admind", include_str!("../../../defaults/spark/services/admind.toml")),
+    ("sessiond", include_str!("../../../defaults/spark/services/sessiond.toml")),
     ("tune", include_str!("../../../defaults/spark/services/tune.toml")),
     ("limits-hog", include_str!("../../../spark/tests/services/limits/limits-hog.toml")),
     ("limits-steady", include_str!("../../../spark/tests/services/limits/limits-steady.toml")),

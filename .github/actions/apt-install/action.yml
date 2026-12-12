@@ -51,6 +51,11 @@ runs:
           timeout 120 "${apt[@]}" update &&
             timeout "$1" "${apt[@]}" install -y --no-install-recommends --download-only $PACKAGES
         }
+        # Microsoft's package source, which GitHub's Ubuntu images list,
+        # gives nothing the jobs install, and an update fails when it
+        # refuses (403 on 12-12): it is dropped before the first update.
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+          /etc/apt/sources.list.d/microsoft-prod.sources
         if ! download 90; then
           echo "::warning::The runner's Ubuntu mirror was slow; downloading from archive.ubuntu.com instead"
           # The mirror list where the runner has one, and the sources.
