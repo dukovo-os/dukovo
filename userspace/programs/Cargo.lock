@@ -1654,6 +1654,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-platform"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "sysapi",
+]
+
+[[package]]
 name = "dukui-tokens"
 version = "1.0.0-alpha.1"
 dependencies = [

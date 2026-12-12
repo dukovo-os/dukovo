@@ -632,6 +632,7 @@ pub const HOST_TESTED: &[&str] = &[
     "display-test",
     "dkv",
     "dukovo-install",
+    "dukui-platform",
     "dukui-tokens",
     "game-kit",
     "git-https-test",
