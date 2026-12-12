@@ -447,7 +447,7 @@ enum LoginKind: u8 {
 }
 
 /// A process.
-interface process = 0x000a version 17 {
+interface process = 0x000a version 19 {
     kind = process;
     /// Makes a kernel object, charged to this process's resource domain,
     /// and puts its capability, with every right, in slot `to`: a process
@@ -1164,4 +1164,78 @@ interface process = 0x000a version 17 {
     method join_login = 80 (logins: slot, process: slot, number: u64) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_permitted, busy,
                 invalid_argument];
+    /// Writes this process's record (radix-checkpoint(2), a process
+    /// record) in `record` if it fits, and answers its size either way:
+    /// its numbers in its number space, its program and memory layout, its
+    /// credentials, limits, signal actions and pending signals, its timers,
+    /// its terminal and session, and the seccomp filters its threads use.
+    /// The process must be of a domain that is frozen and settled
+    /// (radix-resource-domain(2)'s `settle`): invalid_argument otherwise.
+    /// A process the kernel will not checkpoint is answered with the
+    /// reason in `refused`, and no record. Needs the control right. (Since
+    /// version 19, ADR 0954.)
+    method save = 82 (record: out bytes) -> (size: u64, refused: CheckpointRefusal)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                bad_address, no_memory];
+    /// Writes the record of the process's thread `index`, counted from 0 in
+    /// the order the threads were made, in `record` if it fits, and
+    /// answers its size either way: its number, registers and extended
+    /// state, the call it runs again if a settle ended one, its signal mask
+    /// and pending signals, its alternate stack, robust list and seccomp
+    /// chain. out_of_range past the last thread. As `save`, on a process
+    /// of a frozen, settled domain. (Since version 19, ADR 0954.)
+    method save_thread = 83 (index: u32, record: out bytes)
+        -> (size: u64, refused: CheckpointRefusal)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                out_of_range, bad_address, no_memory];
+    /// Writes the record of the open file in this process's slot `slot` in
+    /// `record` if it fits, and answers its size either way, with its bulk
+    /// contents (the bytes a pipe or socket holds, a small deleted file's
+    /// data) written to the file in the caller's slot `data` at `offset`:
+    /// `data_size` bytes. The file's token says which open file it is: two
+    /// slots, in one process or two, that answer the same token hold the
+    /// same open file. empty_slot for a slot that holds nothing. As
+    /// `save`, on a process of a frozen, settled domain. (Since version 19,
+    /// ADR 0957.)
+    method describe = 84 (slot: u32, record: out bytes, data: slot, offset: u64)
+        -> (size: u64, data_size: u64, refused: CheckpointRefusal)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                bad_address, no_memory, no_room];
+    /// Copies the capability in this process's slot `from` to the caller's
+    /// slot `to`, so that a keeper reads a memory file or a deleted file
+    /// the process holds. Only on a process of a frozen domain:
+    /// invalid_argument otherwise. Needs the control right. (Since version
+    /// 19, ADR 0957.)
+    method copy_out = 85 (from: u32, to: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                occupied];
+    /// Makes this process, which the caller made in a frozen domain with
+    /// radix-resource-domain(2)'s `create_process` and which has no thread
+    /// yet, the process `record` describes: it joins the number space in
+    /// slot `numbers` at the record's number (occupied if that number is
+    /// taken), takes the process in slot `parent` as its parent (a process
+    /// of the same domain, or the caller's own process), and has every
+    /// other part of the record set as the call that sets it on a running
+    /// process would check it: credentials by the number space's user map,
+    /// limits no higher than the limits the process was started with, and
+    /// each seccomp filter by the filter checker, with `base_filter`, the
+    /// container's own, the first filter of every chain (invalid_argument
+    /// otherwise). A record of an ended process makes it ended, with its
+    /// code, for its parent to wait for. busy once it has a thread. Needs
+    /// the control right. (Since version 19, ADR 0954.)
+    method restore = 86 (record: in bytes, numbers: slot, parent: slot, base_filter: in bytes)
+        -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                occupied, busy, not_permitted, bad_address, no_memory, over_limit];
+    /// Makes a thread of this process, which `restore` made, from `record`,
+    /// at the record's number, and answers that number. The thread is held
+    /// as its domain is frozen; when it runs, it takes its pending signals,
+    /// then runs again the call a settle ended, if any, then goes on at the
+    /// record's registers. Registers and extended state are checked as a
+    /// return from a signal handler checks them, and a state component
+    /// this machine's processor lacks is not_supported. (Since version 19,
+    /// ADR 0954.)
+    method restore_thread = 87 (record: in bytes) -> (number: u64)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                occupied, not_supported, bad_address, no_memory, too_many_threads];
 }

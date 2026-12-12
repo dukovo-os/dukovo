@@ -602,7 +602,7 @@ struct ScrubProgress {
 }
 
 /// A directory.
-interface directory = 0x000b version 18 {
+interface directory = 0x000b version 19 {
     kind = directory;
     /// Opens the file or directory at `path` (`.` for this one) and puts
     /// a capability to it with `rights` in slot `to`. Returns what it is.
@@ -1495,4 +1495,38 @@ interface directory = 0x000b version 18 {
     /// map. (Since Phase 18, ADR 0639.)
     method make_view_as = 65 (to: slot, flags: MakeViewFlags) -> ()
         raises [no_such_slot, empty_slot, occupied, no_memory];
+    /// Makes a folder of pseudo-terminals of its own, as a container's
+    /// `devpts` mount is on Linux (`newinstance`), and puts a capability to
+    /// it in slot `to`, with the read, write, copy and transfer rights: its
+    /// `ptmx` makes pseudo-terminals numbered from 0 among its own alone,
+    /// each of which appears in it as its number, as `/devices/pts` holds
+    /// the machine's. A view attaches it at a container's `/dev/pts`. It
+    /// goes with the last capability to it or to anything in it. Needs no
+    /// right. (Since version 19, ADR 0957.)
+    method pts_instance = 66 (to: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, occupied, no_memory];
+    /// Writes an ipc record (radix-checkpoint(2)) for each System V
+    /// segment and semaphore set of the memory filesystem at `path`, from
+    /// the first numbered `from` or after, as many as fit in `records`, and
+    /// answers how many it wrote and the number to ask from next (0 after
+    /// the last): its kind, number, key, owners, mode, times and size, a
+    /// set's values and each process's undo entries by machine number, and
+    /// a segment's pages token. Needs the read right and the bypass right,
+    /// which a container's keeper holds on its own memory filesystem.
+    /// (Since version 19, ADR 0957.)
+    method ipc_records = 67 (path: in bytes, from: u32, records: out bytes)
+        -> (next: u32, count: u32)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                no_memory, bad_address, not_found, not_directory, name_too_long, bad_name,
+                outside, too_many_links, not_supported];
+    /// Makes on the memory filesystem at `path` the System V object an ipc
+    /// record describes, at its number and with its key, owners, mode,
+    /// times and values, a segment's bytes read from the file in slot
+    /// `data` at `offset`. occupied if an object has that number or key.
+    /// Needs the write right and the bypass right. (Since version 19, ADR
+    /// 0957.)
+    method ipc_restore = 68 (path: in bytes, record: in bytes, data: slot, offset: u64) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                occupied, no_memory, bad_address, not_found, not_directory, name_too_long,
+                bad_name, outside, too_many_links, no_space, not_supported];
 }

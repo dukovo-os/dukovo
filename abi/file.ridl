@@ -356,7 +356,7 @@ const SOCKET_NAME_MAX: u64 = 107;
 const PIPE_SIZE_MAX: u64 = 1048576;
 
 /// A file.
-interface file = 0x000c version 15 {
+interface file = 0x000c version 16 {
     kind = file;
     /// Reads from byte `offset` into `buffer`; returns how many bytes it
     /// read, fewer than asked at the end of the file. Needs the read right.
@@ -841,4 +841,18 @@ interface file = 0x000c version 15 {
     method socket_peer = 46 ()
         -> (process: u64, user: u32, group: u32, login: u64, login_kind: u32)
         raises [no_such_slot, empty_slot, not_socket, not_connected];
+    /// Gives an open file that nothing has read or written yet the state
+    /// `record` describes (radix-checkpoint(2), a file record, as
+    /// radix-process(2)'s `describe` wrote it), which no other call sets: a
+    /// pipe's or socket's queued bytes and records, read from the file in
+    /// slot `data` at `offset`, with the descriptors in flight in them, the
+    /// slots of which `passed` lists in order (u32 each); a socket's names
+    /// and options; a timer file's time left and expirations; a counter's
+    /// value; a terminal's settings, queues and number; the offset of a
+    /// file read by position. The file must be of the record's kind:
+    /// wrong_kind otherwise, and busy once it has been read or written.
+    /// (Since version 16, ADR 0957.)
+    method restore = 47 (record: in bytes, data: slot, offset: u64, passed: in bytes) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, invalid_argument, busy, occupied,
+                bad_address, no_memory, too_many];
 }

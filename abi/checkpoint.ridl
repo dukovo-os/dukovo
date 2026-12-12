@@ -1,0 +1,177 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Checkpoint records (Phase 18, ADR 0952): what the kernel tells of a
+//! frozen, settled container's processes, threads, memory and open files,
+//! and takes back to make them again.
+//!
+//! A keeper reads a container through these records (radix-process(2)'s
+//! `save`, `save_thread` and `describe`, radix-address-space(2)'s
+//! `regions`) and writes them to an image; at restore it hands the same
+//! records back (`restore`, `restore_thread`, radix-file(2)'s `restore`).
+//! The kernel checks each record it is given as it checks the calls that
+//! would set the same state on a running process, so a record can make
+//! nothing a container's own processes could not have made.
+//!
+//! A record is a RecordHeader followed by its entries, each a RecordEntry
+//! and then its value, padded with zeros to a multiple of 8 bytes. The
+//! header's kind says which tags its entries may have; a tag a reader
+//! does not know, an entry that runs past the record's length, and a
+//! second entry of a tag that may appear once are each invalid_argument.
+//! Numbers are little-endian. A record is at most RECORD_MAX bytes; bulk
+//! contents (a pipe's queue, a small deleted file) go to a file the
+//! caller names instead.
+
+module checkpoint;
+
+/// The first four bytes of every record: "DKCR" in memory order.
+const RECORD_MAGIC: u32 = 0x52434b44;
+/// The version of the records the kernel writes and reads. A record of
+/// another version is invalid_argument.
+const RECORD_VERSION: u32 = 1;
+/// The largest record, in bytes.
+const RECORD_MAX: u64 = 65536;
+
+/// What a record describes.
+enum RecordKind: u32 {
+    /// A process: radix-process(2)'s `save` and `restore`.
+    process = 1;
+    /// A thread: `save_thread` and `restore_thread`.
+    thread = 2;
+    /// An open file: `describe` and radix-file(2)'s `restore`.
+    file = 3;
+    /// A System V segment or semaphore set: radix-directory(2)'s
+    /// `ipc_records` and `ipc_restore`.
+    ipc = 4;
+}
+
+/// Why the kernel will not checkpoint a process or one of its objects.
+/// The calls that read records answer it, and write no record, when it is
+/// not `none`.
+enum CheckpointRefusal: u32 {
+    /// Nothing is refused.
+    none = 0;
+    /// The process is traced (radix-process(2)'s `trace`).
+    traced = 1;
+    /// The process waits for a child made with `vfork` to exec or end.
+    vfork_parent = 2;
+    /// The process is in a number space made inside the container.
+    inner_number_space = 3;
+    /// A slot holds a native capability that no record carries: a window,
+    /// a device, a ring.
+    native_object = 4;
+    /// A mapping of frames, a ring or a device.
+    mapping_kind = 5;
+    /// An open file of a kind no record carries: a raw or ping socket, a
+    /// device file, a FUSE file of a server other than the domain's own.
+    file_kind = 6;
+    /// A Unix socket's queue holds credentials of a process outside the
+    /// domain.
+    foreign_credentials = 7;
+}
+
+/// The start of every record.
+struct RecordHeader {
+    /// RECORD_MAGIC.
+    magic: u32;
+    /// RECORD_VERSION.
+    version: u32;
+    /// A RecordKind.
+    kind: u32;
+    /// The record's length in bytes, this header included.
+    length: u32;
+}
+
+/// The start of each entry of a record.
+struct RecordEntry {
+    /// What the entry is: a tag of the record's kind.
+    tag: u32;
+    /// The value's length in bytes, before its padding.
+    length: u32;
+}
+
+/// What a mapping is, in a RegionRecord.
+enum RegionKind: u32 {
+    /// Private anonymous memory: a heap, a stack.
+    private_anonymous = 1;
+    /// A private mapping of a file: a program's segments, a library's.
+    private_file = 2;
+    /// Shared anonymous memory.
+    shared_anonymous = 3;
+    /// A shared mapping of a memory file (`memfd_create`, `/dev/shm`).
+    memory_file = 4;
+    /// A System V shared memory segment.
+    segment = 5;
+    /// The vDSO's code.
+    vdso = 6;
+    /// The clock page or the clock offsets page below the vDSO.
+    clock = 7;
+    /// Frames, a ring or a device, which no checkpoint carries.
+    other = 8;
+}
+
+/// What else a RegionRecord says of a mapping.
+flags RegionFlags: u32 {
+    /// It grows down, as a stack mapped with `MAP_GROWSDOWN`.
+    grows_down = 0;
+    /// Its pages are locked in memory (`mlock`).
+    locked = 1;
+    /// A core dump leaves it out (`MADV_DONTDUMP`).
+    no_dump = 2;
+    /// A fork gives the child none of it (`MADV_DONTFORK`).
+    no_fork = 3;
+}
+
+/// One mapping, as `regions` writes it: this, then the path and then the
+/// name, then zeros to a multiple of 8 bytes.
+struct RegionRecord {
+    /// The first address.
+    start: u64;
+    /// The address past the last.
+    end: u64;
+    /// The radix-address-space(2) rights it is mapped with.
+    rights: u64;
+    /// For a mapping of a file, the offset in the file of its first page.
+    offset: u64;
+    /// For shared pages (shared anonymous memory, a memory file, a
+    /// segment), the token of the pages: two mappings with one token map
+    /// the same pages.
+    token: u64;
+    /// A RegionKind.
+    kind: u32;
+    /// RegionFlags.
+    flags: u32;
+    /// The length of the file's path in the process's view, 0 for none.
+    path_length: u32;
+    /// The length of its name, 0 for none.
+    name_length: u32;
+}
+
+/// What a PageRun's pages are.
+enum PageRunKind: u32 {
+    /// Written to the file, in order.
+    written = 1;
+    /// The same pages as those another space of the domain wrote since the
+    /// settle, at `from_address` of the process `from_process`.
+    shared = 2;
+    /// Not written since the last save with written_only: the earlier
+    /// image holds them.
+    unchanged = 3;
+}
+
+/// A run of pages `save_pages` reports.
+struct PageRun {
+    /// The first page's address.
+    address: u64;
+    /// How many pages.
+    pages: u64;
+    /// For a shared run, the machine number of the process whose space
+    /// first wrote them, and the address there.
+    from_process: u64;
+    /// See from_process.
+    from_address: u64;
+    /// A PageRunKind.
+    kind: u32;
+    /// Zero.
+    reserved: u32;
+}

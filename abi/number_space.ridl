@@ -39,7 +39,7 @@ struct NumberPair {
 }
 
 /// A number space.
-interface number_space = 0x0037 version 1 {
+interface number_space = 0x0037 version 2 {
     kind = number_space;
     /// The space's level (1 for one made below the machine's), its
     /// process 1's machine number (0 until one has joined), how many
@@ -62,4 +62,18 @@ interface number_space = 0x0037 version 1 {
     /// returns how many there are. Needs the read right.
     method list = 4 (buffer: out bytes) -> (count: u32)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, bad_address];
+    /// Sets how far this space's CLOCK_MONOTONIC and CLOCK_BOOTTIME are
+    /// from the machine's, in nanoseconds, either way, as Linux's time
+    /// namespaces do (time_namespaces(7)): every reading of those clocks by
+    /// a process of the space, through a call or the vDSO, and every
+    /// deadline it gives on them, are moved by these. CLOCK_REALTIME is
+    /// the machine's. A space made below this one starts with its offsets.
+    /// Only before the first process joins the space: busy after. Needs
+    /// the control right. (Since version 2, ADR 0956.)
+    method set_clock_offsets = 5 (monotonic_ns: i64, boottime_ns: i64) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, busy, no_memory];
+    /// The offsets `set_clock_offsets` gave, or 0 and 0. (Since version 2,
+    /// ADR 0956.)
+    method clock_offsets = 6 () -> (monotonic_ns: i64, boottime_ns: i64)
+        raises [no_such_slot, empty_slot, wrong_kind];
 }

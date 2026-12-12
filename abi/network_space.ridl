@@ -272,7 +272,7 @@ struct SpaceRoute {
 /// `socket` the send or the receive right; joining and leaving segments,
 /// publishing, and changing links, addresses, routes and settings the
 /// control right.
-interface network_space = 0x003a version 3 {
+interface network_space = 0x003a version 4 {
     kind = network_space;
     /// Makes a socket of `family` and `kind` in slot `to`, with `flags`,
     /// in this space: the same as radix-network(2)'s `socket`, which this
@@ -490,4 +490,27 @@ interface network_space = 0x003a version 3 {
                                    gateway: in bytes) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_found,
                 not_supported, occupied, invalid_argument, bad_address];
+    /// Quiets the space, with `quiet`, or lets it speak again: while quiet,
+    /// its places drop every frame that comes for it, and its sockets send
+    /// nothing, not even the FIN or RST of a socket that closes. A keeper
+    /// quiets a container while it reads and makes its TCP connections
+    /// again, so that neither end of a connection learns of the gap but by
+    /// its own retransmissions, as Linux's `TCP_REPAIR` with a locked
+    /// network does. Needs the control right. (Since version 4, ADR 0958.)
+    method set_quiet = 19 (quiet: bool) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
+    /// Makes a socket of the space from `record`, an inet socket's file
+    /// record (radix-checkpoint(2)) as radix-process(2)'s `describe` wrote
+    /// it, with its queued bytes and datagrams read from the file in slot
+    /// `data` at `offset`, and puts its file in slot `to`: a UDP socket,
+    /// bound or connected; a listening TCP socket, with the connections it
+    /// had not yet given `accept`; or a TCP connection in the state it
+    /// had, with its sequence numbers, windows, options and the bytes not
+    /// yet acknowledged or sent, which goes on without a handshake. A
+    /// connection only while the space is quiet (busy otherwise), and only
+    /// on an address the space holds (address_not_available). Needs the
+    /// control right. (Since version 4, ADR 0958.)
+    method restore_socket = 20 (record: in bytes, data: slot, offset: u64, to: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, busy,
+                occupied, address_not_available, address_in_use, bad_address, no_memory];
 }

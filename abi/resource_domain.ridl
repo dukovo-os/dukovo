@@ -102,7 +102,7 @@ enum OomClass: u32 {
 /// and `freezing` need the read right; `create` and `create_process` the
 /// write right or control (since ADR 0630); the other methods need the
 /// control right.
-interface resource_domain = 0x000d version 6 {
+interface resource_domain = 0x000d version 7 {
     kind = resource_domain;
     /// Makes a domain named `name` below this one, with CPU weight
     /// `weight`, memory limit `limit_pages` (NO_LIMIT for none beyond this
@@ -274,4 +274,42 @@ interface resource_domain = 0x000d version 6 {
     /// `cgroup.events` show. (Since version 6, ADR 0941.)
     method freezing = 19 () -> (asked: bool, effective: bool, frozen: bool)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
+    /// Makes the process in slot `process`, one of this domain's own (not
+    /// of a domain below it), the domain's server: a freeze never holds its
+    /// threads, so that it goes on answering the calls the domain's other
+    /// processes make to it while they are frozen, and `freezing` and
+    /// `settle` count the domain frozen and settled without them. A
+    /// container's linuxd is its domain's server (hull(1)). A domain has
+    /// one server at most: occupied while the one it has lives.
+    /// invalid_argument for a process of another domain. Needs the control
+    /// right on the domain and on the process. (Since version 7, ADR 0953.)
+    method set_server = 20 (process: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                occupied];
+    /// Settles a frozen domain for a checkpoint: ends each wait of its
+    /// threads, and of those of the domains below it, that a signal would
+    /// end, as a signal would but delivering none, so that each thread
+    /// waits on its way back to user mode with no call half done. A call
+    /// so ended runs again when the thread next runs, or fails with EINTR,
+    /// as each does after SIGSTOP and SIGCONT (signal(7)): what it would
+    /// do then is the thread's registers. While the domain stays frozen, a
+    /// call that would start such a wait ends at once in the same way.
+    /// Waits up to `wait_ns` for every thread but the server's to be held,
+    /// stopped for job control, never run, or ended, and answers whether
+    /// they all are and how many are not. A thaw ends the settling.
+    /// invalid_argument for a domain that is not frozen, detail 1 for one
+    /// the caller is in. Needs the control right. (Since version 7, ADR
+    /// 0953.)
+    method settle = 21 (wait_ns: u64) -> (settled: bool, unsettled: u32)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                interrupted];
+    /// Puts in slot `to` a capability, with the read and control rights, to
+    /// the process of this domain or a domain below it whose machine number
+    /// is `machine`, as radix-number-space(2)'s `list` gives them: what
+    /// checkpoint reads and restores through (radix-process(2)'s `save`).
+    /// no_such_process when no process of the domain has that number.
+    /// Needs the control right. (Since version 7, ADR 0954.)
+    method process_of = 22 (machine: u64, to: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, no_such_process,
+                occupied, no_memory];
 }
