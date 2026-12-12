@@ -1657,11 +1657,14 @@ dependencies = [
 name = "dukui"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "dukui-macros",
+ "fluent-syntax 0.12.0",
  "futures-core",
  "http",
  "jiff",
  "sysapi",
  "tokio",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -1672,6 +1675,19 @@ dependencies = [
  "sysapi",
  "wayland-client",
  "window-protocols",
+]
+
+[[package]]
+name = "dukui-macros"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "fluent-syntax 0.12.0",
+ "heck",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "syn 2.0.119",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]

@@ -861,6 +861,12 @@ pub trait Devices {
         arg: usize,
     ) -> Option<u32>;
 
+    /// Masks or unmasks global system interrupt `gsi`, routed by
+    /// [`Devices::route_interrupt`], keeping its route. A level-triggered
+    /// interrupt whose device only a thread can quiet is masked by its
+    /// handler, and unmasked once the thread has quieted the device.
+    fn mask_interrupt(gsi: u32, masked: bool);
+
     /// Routes ISA interrupt `irq` to `handler(arg)` on the boot CPU, with
     /// interrupts masked, through the firmware's overrides of ISA's own
     /// edge-triggered, active-high interrupts: on a PC, COM2 and COM4's

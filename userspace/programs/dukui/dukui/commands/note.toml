@@ -1,0 +1,41 @@
+format = 1
+prefix = "note"
+owner = "model"
+
+[commands.new]
+description = "Makes a new, empty note and answers with its ID."
+returns = "note-id"
+
+[commands.delete]
+description = "Deletes notes. Undo puts them back."
+args = [{ name = "notes", type = "keys", of = "note-id" }]
+
+[commands.set-pinned]
+description = "Pins a note to the top of the list, or unpins it."
+args = [{ name = "note", type = "note-id" }, { name = "pinned", type = "bool" }]
+
+[commands.set-title]
+description = "Sets a note's title."
+args = [{ name = "note", type = "note-id" }, { name = "title", type = "string" }]
+
+[commands.set-text]
+description = "Sets a note's whole text."
+args = [{ name = "note", type = "note-id" }, { name = "text", type = "string" }]
+
+[commands.save-again]
+flags = ["long"]
+description = "Tries again to save the notes whose last save failed."
+
+[internal.restore]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.loaded]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.written]
+args = [{ name = "note", type = "note-id" }, { name = "result", type = "native" }]
+
+[types.note-id]
+type = "u64"

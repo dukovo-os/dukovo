@@ -1,0 +1,219 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `dukui::prelude::*` beside an app's own items and Rust's standard
+//! prelude (section 46.1's API row). Both globs are imported and every
+//! macro of the standard prelude is used, so a name the prelude takes
+//! from either fails the build here. The same file shows `t!` against
+//! `i18n/en-US/tests-text.ftl` and the layout macros from the prelude.
+
+#![forbid(unsafe_code)]
+
+use app::*;
+use dukui::prelude::*;
+
+/// The items of an app that glob-imports the prelude, named as an app
+/// names things.
+mod app {
+    pub struct Notes {
+        pub titles: Vec<String>,
+    }
+
+    pub struct Tab;
+
+    pub enum Mode {
+        Reading,
+        Editing,
+    }
+
+    pub fn greeting() -> &'static str {
+        "hello"
+    }
+
+    pub fn wrap_up(notes: &Notes) -> usize {
+        notes.titles.len()
+    }
+}
+
+impl Component for Tab {
+    type Command = TabCommand;
+
+    fn view(&self) -> Element<TabCommand> {
+        Element::empty()
+    }
+
+    fn run(&mut self, _: TabCommand, _: &mut Cx<Tab>) {}
+}
+
+/// Why a save failed, with the derive the prelude brings.
+#[derive(Debug, Reason)]
+pub enum SaveError {
+    /// The disk is full.
+    #[reason("tests-text-disk-full")]
+    DiskFull,
+}
+
+/// How notes are sorted, a value a person picks, with the derive the
+/// prelude brings.
+#[derive(Clone, Copy, Debug, PartialEq, CommandArg)]
+pub enum SortOrder {
+    /// By title.
+    Title,
+}
+
+/// What a query answers with, with the derive the prelude brings.
+#[derive(QueryValue)]
+pub struct Summary {
+    /// The note's title.
+    pub title: String,
+}
+
+#[test]
+fn the_standard_prelude_macros_work_beside_the_glob_imports() {
+    let notes = Notes { titles: vec!["Plans".to_owned(), "Recipes".to_owned()] };
+    let line = format!("{} {}", greeting(), wrap_up(&notes));
+    assert_eq!(line, "hello 2");
+    assert_eq!(vec![1, 2, 3].len(), 3);
+    assert_eq!(line.len(), 7, "{}", "a message");
+    assert_ne!(line.len(), 0);
+    assert!(matches!(Mode::Reading, Mode::Reading));
+    assert!(!matches!(Mode::Editing, Mode::Reading));
+    debug_assert!(line.starts_with("hello"));
+    debug_assert_eq!(line.len(), 7);
+    debug_assert_ne!(line.len(), 0);
+
+    let mut out = String::new();
+    {
+        use std::fmt::Write as _;
+        write!(out, "a").unwrap();
+        writeln!(out, "b").unwrap();
+    }
+    assert_eq!(out, "ab\n");
+    assert_eq!(concat!("a", 1, true), "a1true");
+    assert_eq!(stringify!(x + y), "x + y");
+    let first = line!();
+    let second = line!();
+    assert_eq!(second, first + 1);
+    let width = column!();
+    assert!(width > 1);
+    assert!(file!().ends_with("prelude.rs"));
+    assert!(module_path!().starts_with("prelude"));
+    assert_eq!(env!("CARGO_PKG_NAME"), "dukui");
+    assert_eq!(option_env!("DUKUI_PRELUDE_TEST_UNSET"), None);
+    assert!(include_str!("prelude.rs").contains("dukui::prelude"));
+    assert!(include_bytes!("prelude.rs").starts_with(b"// SPDX"));
+    let testing = cfg!(test);
+    assert!(testing);
+
+    let pair = (1, "a");
+    let (number, letter) = pair;
+    assert_eq!((number, letter), (1, "a"));
+    let _ = format_args!("{number}").to_string();
+    assert!(dbg_free(&notes));
+}
+
+/// A helper that calls the macros whose arms never run, so each is
+/// resolved by the compiler without a panic at run time.
+fn dbg_free(notes: &Notes) -> bool {
+    if notes.titles.is_empty() {
+        panic!("no titles");
+    }
+    if notes.titles.len() > 100 {
+        unreachable!("a hundred titles");
+    }
+    if notes.titles.len() > 200 {
+        todo!("more titles");
+    }
+    if notes.titles.len() > 300 {
+        unimplemented!("even more titles");
+    }
+    if notes.titles.len() > 400 {
+        assert_eq!(compile_error_free(), 0);
+    }
+    true
+}
+
+fn compile_error_free() -> i32 {
+    0
+}
+
+#[test]
+fn the_prelude_names_what_an_app_writes_in_most_files() {
+    let names = [
+        std::any::type_name::<(Cx<Tab>, ModelCx<Tab>, Declare<Tab>, Shared<Tab>)>(),
+        std::any::type_name::<(Keys<u8>, CommandState, Carried<u8>, Text, Element<TabCommand>)>(),
+    ];
+    assert_eq!(names.len(), 2);
+    needs_component::<Tab>();
+}
+
+fn needs_component<T: Component>() {}
+
+// Only its bound is checked: that `Model` names the trait, which nothing
+// here implements, so the function is never called.
+#[allow(dead_code)]
+fn names_model<T: Model>() {}
+
+fn needs_reason<T: Reason>() {}
+
+fn needs_command_arg<T: CommandArg>() {}
+
+fn names_a_folder_type<T: dukui::__private::folder::FolderType>() {}
+
+#[test]
+fn the_derives_share_their_names_with_their_traits() {
+    needs_reason::<SaveError>();
+    needs_command_arg::<SortOrder>();
+    names_a_folder_type::<Summary>();
+    assert_eq!(SaveError::DiskFull.reason(), Text::message("tests-text-disk-full"));
+}
+
+#[test]
+fn a_message_with_its_arguments_is_a_text() {
+    let count = 3_i64;
+    let error = SaveError::DiskFull;
+    assert_eq!(t!("tests-text-greeting"), Text::message("tests-text-greeting"));
+    assert_eq!(
+        t!("tests-text-notes-count", notes_count = count),
+        Text::message("tests-text-notes-count").arg("notes-count", 3_i64)
+    );
+    assert_eq!(
+        t!("tests-text-failed", reason = &error),
+        Text::message("tests-text-failed").arg("reason", Text::message("tests-text-disk-full"))
+    );
+    assert_eq!(
+        t!("tests-text-renamed", old_title = "Plans", title = String::from("Ideas")),
+        Text::message("tests-text-renamed").arg("old-title", "Plans").arg("title", "Ideas")
+    );
+}
+
+#[test]
+fn a_message_is_an_expression_in_any_position() {
+    let texts = [t!("tests-text-greeting"), t!("tests-text-greeting")];
+    let same = |text: Text| text == t!("tests-text-greeting");
+    assert!(texts.into_iter().all(same));
+    let _ = t!("tests-text-greeting");
+    assert_eq!(Some(t!("tests-text-greeting")), Some(Text::message("tests-text-greeting")));
+}
+
+#[test]
+fn the_layout_macros_make_nodes_of_their_kinds() {
+    let view: Element<TabCommand> = col![
+        row![Element::empty(), Element::empty()],
+        button_row![Element::empty()],
+        wrap![Element::empty()],
+        stack![Element::empty(), Element::empty()],
+        split![Element::empty(), Element::empty(), Element::empty()],
+        wrap(["a", "b"].map(|key| Element::empty().key(key))),
+    ];
+    let text = format!("{view:?}");
+    for kind in ["col", "row", "button_row", "wrap", "stack", "split"] {
+        assert!(text.contains(&format!("{kind} {{")), "{kind} in {text}");
+    }
+    assert!(text.starts_with("col { children: [row {"), "{text}");
+}
+
+/// The commands of a component that has none.
+#[derive(Commands)]
+#[commands(component = Tab)]
+pub enum TabCommand {}

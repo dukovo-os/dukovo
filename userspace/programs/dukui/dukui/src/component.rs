@@ -4,13 +4,15 @@
 //! Components: state, a view of it, and the commands that change it
 //! (section 8.1 of the design).
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
 use crate::command::{AnyCommand, downcast};
 use crate::cx::{Cx, CxCore};
 use crate::element::{Element, Node};
+use crate::folder::{PromptSchema, QuerySchema, Types};
+use crate::query::{Names, Prompts, Queries};
 use crate::subscription::{ErasedSubscription, Subscriptions};
 use crate::{CommandState, Commands};
 
@@ -64,12 +66,95 @@ pub trait Component: Sized + 'static {
 /// What a component or a model declares about its type (section 9.14).
 pub struct Declare<T> {
     pub(crate) reports_touched: bool,
+    pub(crate) names: Vec<TypeId>,
+    pub(crate) queries: Option<fn(&mut Types) -> Vec<QuerySchema>>,
+    pub(crate) prompts: Option<fn(&mut Types) -> Vec<PromptSchema>>,
     _type: PhantomData<fn() -> T>,
 }
 
 impl<T> Declare<T> {
     pub(crate) fn of_type() -> Declare<T> {
-        Declare { reports_touched: false, _type: PhantomData }
+        Declare {
+            reports_touched: false,
+            names: Vec::new(),
+            queries: None,
+            prompts: None,
+            _type: PhantomData,
+        }
+    }
+
+    /// Says the type gives names for the IDs of type `K`, through its
+    /// `impl Names<K>` (section 9.2).
+    ///
+    /// Without the impl, this does not compile:
+    ///
+    /// ```compile_fail,E0277
+    /// use dukui::{Attributes, Commands, Declare, Model, ModelCommands, ModelCx};
+    ///
+    /// struct Library;
+    ///
+    /// #[derive(Clone, Debug, PartialEq)]
+    /// enum NoteCommand {}
+    ///
+    /// impl Commands for NoteCommand {
+    ///     fn id(&self) -> &'static str { "note" }
+    ///     fn attributes(&self) -> Attributes { Attributes::new() }
+    /// }
+    /// impl ModelCommands for NoteCommand { type Model = Library; }
+    ///
+    /// impl Model for Library {
+    ///     type Command = NoteCommand;
+    ///     fn declare(d: &mut Declare<Library>) { d.names::<u64>(); }
+    ///     fn run(&mut self, _: NoteCommand, _: &mut ModelCx<Library>) {}
+    /// }
+    /// ```
+    pub fn names<K: 'static>(&mut self) -> &mut Declare<T>
+    where
+        T: Names<K>,
+    {
+        self.names.push(TypeId::of::<K>());
+        self
+    }
+
+    /// Says the type has a `#[queries]` block (section 9.12).
+    ///
+    /// Without the block, this does not compile:
+    ///
+    /// ```compile_fail,E0277
+    /// use dukui::{Attributes, Commands, Declare, Model, ModelCommands, ModelCx};
+    ///
+    /// struct Library;
+    ///
+    /// #[derive(Clone, Debug, PartialEq)]
+    /// enum NoteCommand {}
+    ///
+    /// impl Commands for NoteCommand {
+    ///     fn id(&self) -> &'static str { "note" }
+    ///     fn attributes(&self) -> Attributes { Attributes::new() }
+    /// }
+    /// impl ModelCommands for NoteCommand { type Model = Library; }
+    ///
+    /// impl Model for Library {
+    ///     type Command = NoteCommand;
+    ///     fn declare(d: &mut Declare<Library>) { d.queries(); }
+    ///     fn run(&mut self, _: NoteCommand, _: &mut ModelCx<Library>) {}
+    /// }
+    /// ```
+    pub fn queries(&mut self) -> &mut Declare<T>
+    where
+        T: Queries,
+    {
+        self.queries = Some(T::query_schemas);
+        self
+    }
+
+    /// Says the type has a `#[prompts]` block (section 9.13).
+    pub fn prompts(&mut self) -> &mut Declare<T>
+    where
+        T: Prompts,
+    {
+        self.prompts = Some(T::prompt_schemas);
+        self
     }
 }
 

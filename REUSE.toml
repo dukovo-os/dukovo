@@ -22,6 +22,13 @@ path = [
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The commands folders that `#[derive(Commands)]` writes and compares byte
+# for byte (dukui-commands(5)), so that a header would read as a difference.
+[[annotations]]
+path = "userspace/programs/**/commands/*.toml"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The fuzz targets' seed corpus (ADR 0536): inputs of the parsers, made from
 # the tests' fixtures by `cargo run --bin seeds`, byte for byte, so that a
 # header would change what they hold.
