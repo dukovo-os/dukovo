@@ -4738,6 +4738,7 @@ checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
 dependencies = [
  "bytemuck",
  "core_maths",
+ "foldhash",
  "font-types 0.12.7",
  "once_cell",
  "smallvec",

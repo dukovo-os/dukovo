@@ -3,18 +3,8 @@
 
 //! `ob lint` and `ob fmt`.
 
-use std::collections::BTreeSet;
-
 use crate::process::{self, step};
-use crate::{Ctx, Error, Result, boot, kernel, look, patched, ports, test, unsafe_code, userspace};
-
-/// The crates of dukui-render's renderer that must build without `std`,
-/// so that no `std` float method stands in for `libm`'s (ADR 1029).
-const NO_STD: &[&str] = &["kurbo", "peniko", "color", "vello_common", "vello_cpu"];
-
-/// The crates among [`NO_STD`] that take their math from `libm`, which
-/// vello_cpu reaches through them.
-const NEEDS_LIBM: &[&str] = &["kurbo", "peniko", "color", "vello_common"];
+use crate::{Ctx, Result, boot, kernel, look, ports, test, unsafe_code, userspace};
 
 /// The Cargo workspaces in the repository.
 pub(crate) const MANIFESTS: &[&str] = &[
@@ -110,8 +100,6 @@ pub fn lint(ctx: &Ctx) -> Result<()> {
         process::run(ctx, &mut cmd)?;
     }
 
-    renderer_features(ctx)?;
-
     step("Running Clippy on the user programs");
     let mut cmd = userspace::cargo(ctx, "clippy");
     cmd.arg("--workspace").args(userspace::target_args(ctx)).args(["--", "-D", "warnings"]);
@@ -128,100 +116,11 @@ pub fn lint(ctx: &Ctx) -> Result<()> {
     process::run(ctx, &mut cmd)
 }
 
-/// Checks the features that the host lock gives the renderer's crates.
-fn renderer_features(ctx: &Ctx) -> Result<()> {
-    step("Checking that the renderer's crates build without std and with libm");
-    patched::ensure(ctx, &patched::PROGRAMS)?;
-    for krate in NO_STD {
-        let mut cmd = process::cargo(ctx);
-        cmd.args(["tree", "--manifest-path", userspace::STD_MANIFEST])
-            .arg("--config")
-            .arg(format!(
-                r#"resolver.lockfile-path="{}""#,
-                ctx.root.join(userspace::HOST_LOCK).display()
-            ))
-            .args(["-p", "dukui-render", "-e", "features", "-i", krate]);
-        let output = process::output(ctx, &mut cmd)?;
-        check_renderer_features(krate, &String::from_utf8_lossy(&output.stdout))
-            .map_err(Error::new)?;
-    }
-    Ok(())
-}
-
-/// The features of `krate` that `cargo tree -e features -i <krate>` prints:
-/// each node of the form `<krate> feature "<name>"`.
-fn features_in(tree: &str, krate: &str) -> BTreeSet<String> {
-    let prefix = format!("{krate} feature \"");
-    tree.lines()
-        .filter_map(|line| {
-            let node = line.trim_start_matches(|c: char| !c.is_alphanumeric());
-            node.strip_prefix(&prefix)?.split('"').next().map(str::to_owned)
-        })
-        .collect()
-}
-
-/// Whether the features of `krate` in `tree` suit a renderer crate: `std`
-/// off, and `libm` on where [`NEEDS_LIBM`] says. The message names the
-/// crate and what to change.
-fn check_renderer_features(krate: &str, tree: &str) -> std::result::Result<(), String> {
-    let features = features_in(tree, krate);
-    if features.contains("std") {
-        return Err(format!(
-            "{krate} has its `std` feature on in the programs' host lock, and the renderer's \
-             float math must come from libm alone (ADR 1029); give {krate} \
-             `default-features = false` in the crate that turns it on, and drop `std` from \
-             its features"
-        ));
-    }
-    if NEEDS_LIBM.contains(&krate) && !features.contains("libm") {
-        return Err(format!(
-            "{krate} lacks its `libm` feature in the programs' host lock, so it would take \
-             float math from std (ADR 1029); add `features = [\"libm\"]` to {krate} in \
-             userspace/programs/dukui/dukui-render/Cargo.toml"
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::{MANIFESTS, check_renderer_features, features_in};
-
-    const KURBO: &str = "kurbo v0.13.1\n\
-        └── peniko v0.6.1\n\
-        └── kurbo feature \"libm\"\n    \
-            └── dukui-render v1.0.0 (/x) (*)\n";
-
-    #[test]
-    fn the_features_of_a_tree_are_read() {
-        let features = features_in(KURBO, "kurbo");
-        assert_eq!(features.into_iter().collect::<Vec<_>>(), ["libm"]);
-        assert!(features_in(KURBO, "peniko").is_empty());
-    }
-
-    #[test]
-    fn libm_without_std_passes() {
-        assert!(check_renderer_features("kurbo", KURBO).is_ok());
-        // vello_cpu takes its math from libm through its dependencies.
-        assert!(check_renderer_features("vello_cpu", "vello_cpu v0.5.0 (*)\n").is_ok());
-    }
-
-    #[test]
-    fn std_is_refused_by_name() {
-        let tree = format!("{KURBO}├── kurbo feature \"std\"\n");
-        let err = check_renderer_features("kurbo", &tree).unwrap_err();
-        assert!(err.starts_with("kurbo has its `std` feature on"), "{err}");
-        let err = check_renderer_features("vello_cpu", "├── vello_cpu feature \"std\"\n");
-        assert!(err.unwrap_err().contains("vello_cpu"));
-    }
-
-    #[test]
-    fn missing_libm_is_refused_by_name() {
-        let err = check_renderer_features("peniko", "peniko v0.6.1\n").unwrap_err();
-        assert!(err.starts_with("peniko lacks its `libm` feature"), "{err}");
-    }
+    use super::MANIFESTS;
 
     /// The comment that opens each manifest's set of Clippy's pedantic lints.
     const OPENS: &str = "# Clippy's pedantic lints that find bugs";

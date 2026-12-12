@@ -26,8 +26,9 @@ The renderer spike and PR 2b measured how far these reach. Rust's own
 `f32` and `f64` methods are inherent, so when `std` is linked anywhere in
 a program's graph, `powf`, `exp`, `hypot` and `sin` shadow the `libm`
 trait methods inside kurbo, peniko and vello, whatever their features
-say. Building those crates without `std` and with `libm` keeps them on
-`libm` only while `std` is out of the graph. Other `mul_add` calls remain
+say. The programs' workspace builds kurbo with `std` already (SVG
+decoding uses it), so the renderer's crates are built with `std` too, and
+their features cannot keep them on `libm`. Other `mul_add` calls remain
 in `vello_common` (strip coverage, tiles, encode) and in `vello_cpu`
 (high-precision paths, images); they fuse on AVX2, AVX-512 and NEON and
 not on the scalar level or SSE4.2.
@@ -63,10 +64,10 @@ not on the scalar level or SSE4.2.
   own stroker, builds each gradient's sRGB ramp itself, and does its own
   blurs and shadows, so none of the crates' `pow`, `exp`, `hypot`, `atan2`
   or `sin` is called.
-- **The `ob lint` check stays.** It checks that kurbo, peniko, color,
-  vello_common and vello_cpu build without `std` and with `libm`, the
-  configuration that keeps them on `libm` once `std` is out of a graph.
-  On its own it does not keep them there.
+- **The crates build with `std`, `libm` on.** Building them without
+  `std` would keep them on `libm` only in a graph without `std`, which no
+  program has, so no lint checks their features; what keeps the pixels
+  the same is the rule above, and the golden images check it.
 - **The same results on any number of cores.** Parallel work is cut into
   pieces by its size alone and joined in a fixed order, so the number of
   cores changes the time a frame takes, never its pixels (sections 38.4

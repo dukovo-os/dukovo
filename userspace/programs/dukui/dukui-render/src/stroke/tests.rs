@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The stroker against kurbo's, built here without `std` and with `libm`:
-//! both take their float functions from `libm`, so any difference between
-//! the outputs is a porting error. A source scan keeps `std`'s float methods
+//! The stroker against kurbo's. kurbo is built with `std` in the programs'
+//! graph, so it takes `atan2`, `hypot` and the like from the C library while
+//! the stroker takes them from `libm`: the outputs must have the same elements
+//! with points within `CLOSE` of each other, which last-bit differences meet
+//! and any porting error breaks. A source scan keeps `std`'s float methods
 //! that reach the C library out of these files.
 
 use std::{fs, path::Path};
@@ -144,6 +146,32 @@ fn kurbo_style(style: &StrokeStyle) -> kurbo::Stroke {
         .with_dashes(style.dash_offset, &style.dash_pattern)
 }
 
+/// How far a point of the stroker's output may lie from kurbo's, in pixels.
+/// The two math libraries differ in last bits, which corners near a cusp
+/// grow to a few millionths of a pixel.
+const CLOSE: f64 = 1e-5;
+
+/// The points of an element, or `None` for a close.
+fn points(element: PathEl) -> Option<Vec<Point>> {
+    match element {
+        PathEl::MoveTo(p) | PathEl::LineTo(p) => Some(vec![p]),
+        PathEl::QuadTo(p1, p2) => Some(vec![p1, p2]),
+        PathEl::CurveTo(p1, p2, p3) => Some(vec![p1, p2, p3]),
+        PathEl::ClosePath => None,
+    }
+}
+
+/// Whether two elements are of the same kind with their points within
+/// `CLOSE`.
+fn close(ours: PathEl, theirs: PathEl) -> bool {
+    std::mem::discriminant(&ours) == std::mem::discriminant(&theirs)
+        && points(ours)
+            .into_iter()
+            .flatten()
+            .zip(points(theirs).into_iter().flatten())
+            .all(|(a, b)| (a.x - b.x).abs() <= CLOSE && (a.y - b.y).abs() <= CLOSE)
+}
+
 /// Strokes `count` seeded paths both ways and compares them element by
 /// element.
 fn assert_equals_kurbo(seed: u64, count: usize, shapes: Shapes, dashed: bool) {
@@ -155,10 +183,14 @@ fn assert_equals_kurbo(seed: u64, count: usize, shapes: Shapes, dashed: bool) {
         let ours = stroke(&path, &style, tolerance);
         let theirs =
             kurbo::stroke(path.iter(), &kurbo_style(&style), &StrokeOpts::default(), tolerance);
-        assert_eq!(
+        let same = ours.elements().len() == theirs.elements().len()
+            && ours.elements().iter().zip(theirs.elements()).all(|(a, b)| close(*a, *b));
+        assert!(
+            same,
+            "path {index} of seed {seed}: {path:?} with {style:?} at tolerance {tolerance}\n\
+             ours {:?}\ntheirs {:?}",
             ours.elements(),
-            theirs.elements(),
-            "path {index} of seed {seed}: {path:?} with {style:?} at tolerance {tolerance}"
+            theirs.elements()
         );
     }
 }
@@ -239,18 +271,6 @@ fn the_scan_finds_a_forbidden_call() {
     let call = format!("a.{}(2.0)", FORBIDDEN[4]);
     let found = forbidden_calls(&format!("let a = 1.0;\nlet b = {call};\n"));
     assert_eq!(found, [format!("2: let b = {call};")]);
-}
-
-/// Features of other crates can make kurbo's own float calls resolve to
-/// `std` (a `std` feature of `arrayvec` does), which would void the
-/// comparison with kurbo above.
-#[test]
-fn kurbo_takes_its_float_functions_from_libm() {
-    let mut rng = Rng(5);
-    for _ in 0..200 {
-        let vector = kurbo::Vec2::new(rng.between(-4.0, 4.0), rng.between(-4.0, 4.0));
-        assert_eq!(kurbo::Vec2::atan2(vector), libm::atan2(vector.y, vector.x));
-    }
 }
 
 #[test]
