@@ -488,12 +488,18 @@ fn numbers() -> Numbers<Global> {
 /// Gives `machine` a number in `space`, finding room first as the kernel
 /// does: memory found apart, then taken in.
 fn give(space: &mut Numbers<Global>, machine: u64, process: bool) -> u32 {
+    room(space);
+    space.commit(machine, process).unwrap()
+}
+
+/// Sets room aside for one number, finding memory for it as the kernel
+/// does.
+fn room(space: &mut Numbers<Global>) {
     while !space.reserve() {
         let wants = space.wants().unwrap();
         let old = space.adopt(Vec::with_capacity(wants));
         assert!(old.is_empty());
     }
-    space.commit(machine, process).unwrap()
 }
 
 #[test]
@@ -562,6 +568,52 @@ fn numbers_are_used_again_only_after_release_and_past_the_limit() {
 }
 
 #[test]
+fn a_reaped_leaders_number_is_held_until_its_group_is_empty() {
+    let mut space = numbers();
+    assert_eq!(give(&mut space, 10, true), 1);
+    assert_eq!(give(&mut space, 11, true), 2);
+    assert!(space.hold(10));
+    assert!(!space.hold(99));
+    assert_eq!(space.process_count(), 1, "a held number is no process's");
+    assert_eq!(space.processes().count(), 1);
+    // Its process's last reference goes: the number stays.
+    assert_eq!(space.release(10), None);
+    assert_eq!(space.number(10), Some(1));
+    assert_eq!(space.machine(1), Some(10));
+    assert_eq!(space.held().map(|entry| entry.number).collect::<Vec<_>>(), [1]);
+    // Another number is never given it, even past the limit.
+    space.set_next(NUMBER_LIMIT - 1);
+    assert_eq!(give(&mut space, 12, false), NUMBER_LIMIT - 1);
+    assert_eq!(give(&mut space, 13, false), 3, "1 and 2 are in use");
+    space.let_go_unused(|machine| machine == 10);
+    assert_eq!(space.number(10), Some(1), "still named");
+    space.let_go_unused(|_| false);
+    assert_eq!(space.number(10), None);
+    assert_eq!(space.number(11), Some(2), "only held numbers go");
+    assert_eq!(space.len(), 3);
+}
+
+#[test]
+fn a_number_is_claimed_as_it_was() {
+    let mut space = numbers();
+    assert_eq!(space.claim(7, 70, true, false), Err(NumbersError::NotReserved));
+    room(&mut space);
+    assert_eq!(space.claim(0, 70, true, false), Err(NumbersError::OutOfRange));
+    assert_eq!(space.claim(NUMBER_LIMIT, 70, true, false), Err(NumbersError::OutOfRange));
+    assert_eq!(space.claim(7, 70, true, false), Ok(()));
+    room(&mut space);
+    assert_eq!(space.claim(7, 71, true, false), Err(NumbersError::InUse));
+    assert_eq!(space.claim(3, 70, false, false), Err(NumbersError::Exists));
+    assert_eq!(space.claim(3, 30, true, true), Ok(()), "the room is still set aside");
+    assert_eq!(space.process_count(), 1, "a held claim is no process's");
+    assert_eq!(space.machine(3), Some(30));
+    assert_eq!(space.machine(7), Some(70));
+    // The count goes on from where it was: 1, not 8.
+    assert_eq!(give(&mut space, 80, true), 1);
+    assert_eq!(space.processes().map(|entry| entry.number).collect::<Vec<_>>(), [1, 7]);
+}
+
+#[test]
 fn spaces_nest_eight_levels_deep() {
     let mut level = 0;
     let mut spaces = Vec::new();
@@ -609,6 +661,10 @@ fn groups_and_sessions_follow_posix() {
     assert_eq!(tree.new_session(12), Ok(12));
     assert_eq!(tree.get(12).unwrap().group, 12);
     assert_eq!(tree.set_group(10, 12, 11), Err(TreeError::NotPermitted));
+    // A group or session lives while any member is in it, the leader or
+    // not: 11 leads a group of itself alone, 10 a session of 10 and 11.
+    assert!(tree.names_group_or_session(11) && tree.names_group_or_session(10));
+    assert!(!tree.names_group_or_session(13));
     // Signals: to itself, its descendants, and its user's processes in its
     // session or its resource domain; tracing: only its descendants.
     let same = |_: &u64, _: &u64| true;

@@ -93,6 +93,20 @@ fn with_tree<R>(f: impl FnOnce(&mut Tree<ProcessRef, Kmalloc>) -> R) -> R {
     f(tree.get_or_insert_with(|| Tree::new(kmalloc())))
 }
 
+/// Keeps the numbers of a process group or session leader that has been
+/// reaped while its group or session lives on, as Linux keeps a `struct
+/// pid` they name, and lets go of those no group or session names now:
+/// after `process` was reaped (`reaped`), or left a group or session. A
+/// number space alone needs this; the machine's numbers are never given
+/// again. With the tree locked, which comes before the spaces' locks.
+fn keep_names(tree: &Tree<ProcessRef, Kmalloc>, process: &ProcessObject, reaped: bool) {
+    let Some(space) = process.numbers() else { return };
+    if reaped && tree.names_group_or_session(process.number()) {
+        space.hold(process.number());
+    }
+    space.let_go_unnamed(&|machine| tree.names_group_or_session(machine));
+}
+
 /// Signal actions, kept on the kernel's heap: the kernel's stack frames
 /// are too small for them.
 pub type SignalActions = Actions<Vec<Action, Kmalloc>>;
@@ -525,6 +539,9 @@ pub fn exited(process: &ProcessObject) {
                 leftover = Some(handle);
             }
         });
+        for reaped in gone.iter().chain(leftover.iter()) {
+            keep_names(tree, reaped, true);
+        }
         // POSIX: a process group newly orphaned with a stopped member gets
         // SIGHUP and SIGCONT.
         groups.retain(|&(group, was)| !was && tree.orphaned(group) && tree.has_stopped(group));
@@ -728,7 +745,13 @@ pub fn method(
             let a = process::SetGroupArgs::decode(args)?;
             with_tree(|tree| -> Result<()> {
                 join(tree, me)?;
-                tree.set_group(me.number(), a.pid, a.group).map_err(tree_error)
+                tree.set_group(me.number(), a.pid, a.group).map_err(tree_error)?;
+                // The group it left may have been a reaped leader's.
+                let moved = if a.pid == 0 { me.number() } else { a.pid };
+                if let Some(moved) = tree.get(moved).map(|member| member.handle.clone()) {
+                    keep_names(tree, &moved, false);
+                }
+                Ok(())
             })?;
             answer(label, 0, [0; 8])
         }
@@ -736,7 +759,9 @@ pub fn method(
             process::NewSessionArgs::decode(args)?;
             let session = with_tree(|tree| -> Result<u64> {
                 join(tree, me)?;
-                tree.new_session(me.number()).map_err(tree_error)
+                let session = tree.new_session(me.number()).map_err(tree_error)?;
+                keep_names(tree, me, false);
+                Ok(session)
             })?;
             // A new session has no controlling terminal.
             let old = me.posix.lock().terminal.take();
@@ -1037,7 +1062,11 @@ pub fn wait_child(me: &ProcessRef, pid: i64, flags: ChildWaitFlags) -> Result<Wa
         let found = with_tree(|tree| -> Result<Found<ProcessRef>> {
             join(tree, me)?;
             let group = tree.get(me.number()).map_or(0, |m| m.group);
-            Ok(tree.wait(me.number(), Which::from_wait(pid, group), for_))
+            let found = tree.wait(me.number(), Which::from_wait(pid, group), for_);
+            if let Found::Child { reaped: Some(reaped), .. } = &found {
+                keep_names(tree, reaped, true);
+            }
+            Ok(found)
         })?;
         match found {
             Found::Child { pid, status, times, reaped } => {

@@ -22,6 +22,11 @@
 //! spared the signals it has no handler for, and its end kills the rest
 //! of the space and closes it to new processes ([`NumberSpace::end`]).
 //!
+//! A reaped process group or session leader's numbers are held while a
+//! member of its group or session lives on (`posix` holds and lets them
+//! go with the process tree locked), so that `getpgid` and `kill(-pgid)`
+//! go on naming the group.
+//!
 //! Locking: a space's map is locked alone, after the process tree's lock
 //! or a process's state lock if one is held, and nothing is locked or
 //! allocated under it. The room a number takes is found first, with no
@@ -240,8 +245,35 @@ impl NumberSpace {
     }
 
     /// Lets go of the numbers `machine` has here and in each space above.
+    /// A held number stays ([`NumberSpace::hold`]).
     pub fn release(&self, machine: u64) {
         self.release_apart(machine, None);
+    }
+
+    /// Keeps the numbers `machine`, a reaped process, has here and in each
+    /// space above, for the process group or session it still names
+    /// (`radix_posix::numbers::Numbers::hold`).
+    pub fn hold(&self, machine: u64) {
+        for space in self.chain() {
+            let mut ids = space.ids.lock();
+            if ids.hold(machine) {
+                space.count.store(ids.process_count(), Ordering::Release);
+            }
+        }
+    }
+
+    /// Lets go of the held numbers here and in each space above that
+    /// `named` says no process group or session names now. `named` runs
+    /// under each space's lock, so it takes no lock and allocates nothing.
+    pub fn let_go_unnamed(&self, named: &dyn Fn(u64) -> bool) {
+        for space in self.chain() {
+            space.ids.lock().let_go_unused(named);
+        }
+    }
+
+    /// It and the spaces above it, nearest first.
+    fn chain(&self) -> impl Iterator<Item = &NumberSpace> {
+        core::iter::successors(Some(self), |space| space.parent.as_deref())
     }
 
     /// The number here of the thread or process whose machine number is

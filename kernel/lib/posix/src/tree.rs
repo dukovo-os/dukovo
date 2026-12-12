@@ -650,6 +650,13 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
         self.members.iter().any(|m| m.group == group && m.life == Life::Stopped)
     }
 
+    /// Whether a member, live or not, is in process group or session
+    /// `id`: whether a number space holds the number of a reaped leader
+    /// (`numbers::Numbers::hold`).
+    pub fn names_group_or_session(&self, id: u64) -> bool {
+        self.members.iter().any(|m| m.group == id || m.session == id)
+    }
+
     /// Whether any live member is in process group `group`.
     pub fn group_exists(&self, group: u64) -> bool {
         self.members.iter().any(|m| m.group == group && !matches!(m.life, Life::Zombie { .. }))
