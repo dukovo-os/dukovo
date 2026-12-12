@@ -21,6 +21,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod memory;
 pub mod tags;
 
 use radix_abi::checkpoint::{RECORD_MAGIC, RECORD_MAX, RECORD_VERSION, RecordHeader, RecordKind};
