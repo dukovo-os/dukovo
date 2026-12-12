@@ -315,7 +315,8 @@ pub enum Told {
     Shown(Output, u64),
     /// The desktop is in front again.
     Front,
-    /// Screens came or went: [`Screens::arrange`] is due.
+    /// Screens came or went, or the desktop came to the front with its
+    /// screens' modes never set: [`Screens::arrange`] is due.
     Rearrange,
 }
 
@@ -384,6 +385,12 @@ pub struct Screens<L: Link> {
     shown: Vec<Screen<L>>,
     /// Whether the desktop is in front: only then is a frame drawn.
     front: bool,
+    /// Whether the change that sets the screens' modes, which
+    /// [`Screens::arrange`] makes, was refused because the desktop was
+    /// not in front: a screen session's window server arranges before
+    /// sessiond lends it the front. Frames alone show nothing then, so
+    /// the front's coming arranges the screens again.
+    unset: bool,
     /// The cookie of the last change.
     cookie: u64,
     /// Which screen the pointer was last put on.
@@ -407,14 +414,15 @@ impl<L: Link> Screens<L>
 where
     PixmanRenderer: Bind<L::Pixels>,
 {
-    /// The screens `holder`, which is in front, reaches. None shows
-    /// until [`Screens::arrange`].
+    /// The screens `holder` reaches. None shows until
+    /// [`Screens::arrange`].
     pub fn new(holder: Holder<L>) -> Screens<L> {
         Screens {
             holder,
             found: Found::default(),
             shown: Vec::new(),
             front: true,
+            unset: false,
             cookie: 0,
             pointed: None,
             filter: None,
@@ -797,7 +805,8 @@ where
                 screen.direct.all_shown();
             }
         }
-        if in_back(&made) {
+        self.unset = in_back(&made);
+        if self.unset {
             self.front = false;
             return Ok(());
         }
@@ -844,7 +853,7 @@ where
             EVENT_FRONT => {
                 self.front = true;
                 self.shown.iter_mut().for_each(Screen::lost);
-                Told::Front
+                if self.unset { Told::Rearrange } else { Told::Front }
             }
             EVENT_SCREEN | EVENT_OVERFLOW => Told::Rearrange,
             _ => Told::Nothing,

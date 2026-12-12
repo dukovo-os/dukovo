@@ -21,8 +21,8 @@ use std::rc::Rc;
 use display::abi::{
     ASK_BEAT, BLOB_MODE, Blob, CARD_HOT_PLUG, CARD_SETS_MODES, CARD_SHARED_PAGES, CARD_VIRTIO,
     CHANGE, DROP, DisplayEvent, FORMAT_ARGB8888, FORMAT_XRGB8888, GET, KIND_CARD, KIND_PIPE,
-    KIND_PLANE, KIND_SCREEN, LIST, MAKE_BLOB, MOVE_POINTER, Mode, PART_INFO, PART_MODES, RETURN,
-    Thing,
+    KIND_PLANE, KIND_SCREEN, LIST, MAKE_BLOB, MOVE_POINTER, Mode, PART_INFO, PART_MODES,
+    PIPE_IS_ACTIVE, RETURN, Thing,
 };
 use display::wire::ChangeBytes;
 use display::{Control, Holder};
@@ -275,6 +275,21 @@ impl FakeKernel {
         }
     }
 
+    /// The width and height of the mode of each pipe that runs one: what
+    /// the screens show, beside a pipe the card has stopped.
+    pub fn running(&self) -> Vec<(u32, u32)> {
+        let mut pipes = Vec::new();
+        self.layer.list(&mut |thing| {
+            if thing.kind == KIND_PIPE {
+                pipes.push(thing.id);
+            }
+        });
+        let info = pipes.into_iter().filter_map(|pipe| self.layer.pipe_info(pipe));
+        info.filter(|info| info.flags & PIPE_IS_ACTIVE != 0)
+            .map(|info| (info.mode.width, info.mode.height))
+            .collect()
+    }
+
     /// The next event the desktop's holder has not read.
     pub fn event(&mut self) -> Option<DisplayEvent> {
         let desktop = self.layer.holder_of(DESKTOP, false).ok()?;
@@ -387,6 +402,15 @@ pub struct Wire(pub Rc<RefCell<FakeKernel>>);
 /// the lender has lent to the desktop: the desktop's holder, which is
 /// in front, and the card.
 pub fn lent(screens: &[Option<(u32, u32)>], shared: bool) -> (Holder<Wire>, Rc<FakeCard>) {
+    let (holder, card) = unlent(screens, shared);
+    holder.file().0.borrow_mut().lend(true);
+    (holder, card)
+}
+
+/// [`lent`]'s kernel before the lender lends: the desktop's holder is
+/// not in front, as a screen session's window server is not when it
+/// starts.
+pub fn unlent(screens: &[Option<(u32, u32)>], shared: bool) -> (Holder<Wire>, Rc<FakeCard>) {
     let mut kernel = FakeKernel::new(screens, shared);
     let lender = kernel.layer.holder_of(LENDER, true).unwrap();
     // The lender's first change takes the screens from the log.
@@ -394,9 +418,7 @@ pub fn lent(screens: &[Option<(u32, u32)>], shared: bool) -> (Holder<Wire>, Rc<F
     let asked = kernel::ChangeRequest::read(nothing.bytes_mut()).unwrap();
     assert!(kernel.layer.change(lender, Asked::of(&asked), &asked).is_ok());
     let card = kernel.card.1.clone();
-    let wire = Wire(Rc::new(RefCell::new(kernel)));
-    wire.0.borrow_mut().lend(true);
-    (Holder::new(wire), card)
+    (Holder::new(Wire(Rc::new(RefCell::new(kernel)))), card)
 }
 
 /// The error the C library makes of `status`.
