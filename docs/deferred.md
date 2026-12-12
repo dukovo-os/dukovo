@@ -564,6 +564,7 @@ and the gaps its design's review rounds left to phases after Phase 25.
 | --- | --- | --- |
 | The font index, `dukovo-font-index(5)` | Text is its first user | DukUI's text pull request (2e) |
 | `dukui-driver` reading a window's accessibility tree, to find controls by role and name as the kit's tests do (ADR 1039) | The kit's widgets, which write the tree, come later; until then the driver sends input and lists windows | DukUI's text pull request (2e) |
+| The manual pages `dukui-driver(1)` and `dukui-test(1)`, with a lab test that drives a DukUI window on a real machine (ADR 1039) | The lab image carries neither program nor a window server with test input, and the lab's coverage gate holds every section 1 page to a lab test; until then the programs' own documentation says what they do | DukUI's speed gate pull request (7), whose lab tests drive DukUI apps |
 | Window hints: private, edited, glass reaching into the window, and the kind of window | The window API that sets them is their first user | DukUI's windows pull request (5a) |
 | Touch and pen events in windowd's test input (ADR 1039) | windowd takes no touch or pen input yet | Touch and pen input in windowd |
 | Timers of the kit's event loop wake to the millisecond: `poll(2)` in sysapi takes milliseconds, rounded up, though the kernel's poll keeps nanoseconds | A frame planned to the lead (ADR 1078) can wake up to a millisecond late until a poll with a finer timeout is in sysapi | DukUI's frames pull request (2f) |

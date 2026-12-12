@@ -2,17 +2,42 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `dukui-test`: a DukUI window for the tests of test images, which
-//! `dukui-driver` drives from outside (ADR 1039).
+//! `dukui-driver` drives from outside (ADR 1039). Like the driver, it is
+//! carried by a test and is in no image's programs.
 //!
 //! `dukui-test window [--name NAME]` opens one window through DukUI's
-//! Wayland platform, draws it in one color, and says a line on its
-//! standard output for each thing it hears: `shown NAME WIDTHxHEIGHT` at
-//! its first presented frame, `key NAME KEY` for each key press and
-//! `closed NAME` when the window closes. Lines for `color RRGGBB` and
-//! `quit` come on a Unix socket, which `dukui-driver tell` writes to.
+//! Wayland platform and draws it in one color. The window is titled
+//! `DukUI test NAME` and has the app ID `org.dukovo.DukuiTest`. NAME is
+//! `test` if none is given, and is the name of a file: it has no `/` in
+//! it. The program says a line on its standard output for each thing it
+//! hears, a word and the name first:
+//!
+//! - `shown NAME WIDTHxHEIGHT`: the window's first frame was presented on
+//!   a screen, with that many pixels;
+//! - `key NAME KEY`: a key was pressed while the window had the keyboard,
+//!   where KEY is the character it types, or its name in lowercase if it
+//!   types none (`enter`, `tab`, `f5`, `shift`); a key held down says it
+//!   once, and a release says nothing;
+//! - `color NAME RRGGBB`: the frame in the color that was asked for was
+//!   presented;
+//! - `closed NAME`: the window is closed, by the window server's request
+//!   or by `quit`, and the program ends.
+//!
+//! It listens on a Unix socket, `dukui-test/NAME` in the folder
+//! `XDG_RUNTIME_DIR` names, or `/tmp/dukui-test/NAME` where the
+//! environment names none; a program that starts while a window of the
+//! same name listens ends with status 1. Each line written to the socket
+//! asks for one thing, and `dukui-driver tell` writes it: `color RRGGBB`
+//! (six hexadecimal digits of red, green and blue) draws the window in
+//! that color and says `color` once the frame is presented, and `quit`
+//! closes the window. A line that is neither is said on the standard
+//! error and does nothing.
 //!
 //! It waits in DukUI's event loop for the window server and the socket
-//! together, and sleeps and polls on no timer.
+//! together, starts no thread, and sleeps and polls on no timer. It ends
+//! with status 0 when the window was closed, and 1 when it could not open,
+//! the window server went away, or the command line is wrong, with the
+//! reason or the usage on the standard error.
 
 #![forbid(unsafe_code)]
 

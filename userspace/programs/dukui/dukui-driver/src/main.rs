@@ -1,8 +1,60 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `dukui-driver`, the command (dukui-driver(1)): parses the command
-//! line and has the driver do what it says.
+//! `dukui-driver`, the command: drives the desktop and its apps from
+//! outside their process, in test images (ADR 1039). It is the test
+//! program of the boot tests of DukUI, and is in no image's programs: a
+//! test carries it, with a window server built with test input, on a
+//! disk.
+//!
+//! It connects to the socket that `WAYLAND_DISPLAY` names in
+//! `XDG_RUNTIME_DIR`, as `desktop` sets them for the command it starts,
+//! binds the test input (`dukovo_test_input_v1`), does what its command
+//! line says and ends. A release image's windowd offers no test input,
+//! and the driver says so and ends with status 1. Input goes through the
+//! desktop as a keyboard's and a mouse's does: the desktop's own keys,
+//! its choice of the window that has the keyboard and its rules for the
+//! pointer apply to it as they do to a person's. Each command that says
+//! anything says it in one line on the standard output, which a test can
+//! wait for:
+//!
+//! - `windows`: a line for each mapped window: `*` if it has the keyboard
+//!   and a space if not, its number, its app ID (`-` for none) and its
+//!   title. The number is the test input's own, kept until the window is
+//!   gone and given to no other window.
+//! - `wait APP_ID [SECONDS]`: waits until a window with the app ID is
+//!   mapped, 10 seconds if no time is given, and says its number; a window
+//!   already mapped is found at once.
+//! - `keys KEY...`: presses each key in turn, down and up. A key is named
+//!   as Linux names it without `KEY_`, in any case (`enter`, `f5`,
+//!   `leftctrl`; `ctrl`, `shift`, `alt` and `super` name the left key of
+//!   each). Letters are named by the key, and Shift is a key of its own:
+//!   `keys A` presses the key `a`, and `keys shift+a` is the capital. A
+//!   chord joins modifiers and a key with `+`: the modifiers go down in
+//!   the order written, the key goes down and up, and the modifiers are
+//!   released in the opposite order.
+//! - `type TEXT...`: types the words, joined with single spaces, with the
+//!   person's layout, with Shift or AltGr where the layout needs them. A
+//!   character no key of the layout types, a new line or a tab among
+//!   them, has the window server end the connection, and none of the text
+//!   is typed; `keys` presses Enter and Tab.
+//! - `pointer X Y`: moves the pointer to that place of the desktop, in
+//!   logical pixels from the top left corner of the first screen; a place
+//!   off the screens is the nearest on them.
+//! - `click [left|right|middle]`: presses and releases a button, the left
+//!   one if none is named, where the pointer is.
+//! - `scroll up|down|left|right [CLICKS]`: turns the vertical or the
+//!   horizontal wheel by that many clicks, one if none is given, for the
+//!   window under the pointer.
+//! - `tell NAME LINE...`: writes the words, joined with single spaces, to
+//!   the socket of the `dukui-test` window called NAME. It does not
+//!   connect to the desktop.
+//!
+//! It ends with status 0 when the command was done; 1 when it could not
+//! be, with the reason on the standard error (no window server, no test
+//! input, a window that did not show in time, a character that cannot be
+//! typed, a window that does not listen); and 2 for a mistake in the
+//! command line.
 
 #![forbid(unsafe_code)]
 

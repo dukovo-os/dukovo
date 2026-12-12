@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `dukui-driver`: drives DukUI apps from outside their process, for
-//! the boot tests and lab tests of test images (dukui-driver(1),
-//! ADR 1039).
+//! the boot tests of test images (ADR 1039; the command's own
+//! documentation is in its `main.rs`).
 //!
 //! The driver connects to windowd as any program does, binds the test
 //! input that only a test image's windowd offers
