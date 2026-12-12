@@ -15,7 +15,7 @@ use std::arch::x86_64::{__cpuid, _rdtsc};
 
 use radix_hal::clock::{ClockPage, Counter, WallClock};
 
-use super::IMAGE;
+use super::{ENTRY_SIZE, IMAGE, TABLE_OFFSET, build_id, entries, in_table};
 
 const PAGE: usize = 4096;
 
@@ -292,4 +292,58 @@ fn getcpu_reads_the_cpus_number_as_the_page_says() {
         // SAFETY: null pointers ask for nothing.
         assert_eq!(unsafe { getcpu(ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) }, 0);
     }
+}
+
+/// The table's entries in order, each with the names it is: the order is
+/// part of what a checkpointed program relies on, and never changes.
+const ENTRY_NAMES: [&[&str]; 6] = [
+    &["__vdso_clock_gettime", "clock_gettime"],
+    &["__vdso_gettimeofday", "gettimeofday"],
+    &["__vdso_time", "time"],
+    &["__vdso_clock_getres", "clock_getres"],
+    &["__vdso_getcpu", "getcpu"],
+    &["__dukovo_clock_read"],
+];
+
+#[test]
+fn each_name_is_its_entry_of_the_table_in_order() {
+    let mapped = Mapped::new();
+    let image = mapped.base as usize + PAGE;
+    let table = TABLE_OFFSET as usize;
+    let entry_size = ENTRY_SIZE as usize;
+    let table_end = table + ENTRY_NAMES.len() * entry_size;
+    for (index, names) in ENTRY_NAMES.iter().enumerate() {
+        let entry = table + index * entry_size;
+        for name in *names {
+            assert_eq!(mapped.address(name) - image, entry, "{name}");
+        }
+        // A jump to code past the table, then int3 padding.
+        let bytes = &IMAGE[entry..entry + entry_size];
+        assert_eq!(bytes[0], 0xe9, "entry {index}");
+        assert!(bytes[5..].iter().all(|&byte| byte == 0xcc), "entry {index}");
+        let jump = i32::from_le_bytes(bytes[1..5].try_into().unwrap());
+        let target = (entry + 5).checked_add_signed(jump as isize).unwrap();
+        assert!((table_end..IMAGE.len()).contains(&target), "entry {index} jumps to {target:#x}");
+    }
+    assert_eq!(entries(IMAGE), Some(ENTRY_NAMES.len() as u32));
+}
+
+#[test]
+fn the_image_names_its_build() {
+    let id = build_id(IMAGE).expect("a build ID");
+    assert_eq!(id.len(), 20);
+    assert!(id.iter().any(|&byte| byte != 0));
+    // The ELF header alone, without the program headers, names none.
+    assert_eq!(build_id(&IMAGE[..64]), None);
+    assert_eq!(entries(&[]), None);
+}
+
+#[test]
+fn only_the_table_is_in_the_table() {
+    let count = ENTRY_NAMES.len() as u32;
+    assert!(in_table(TABLE_OFFSET, count));
+    assert!(in_table(TABLE_OFFSET + u64::from(count) * ENTRY_SIZE - 1, count));
+    assert!(!in_table(TABLE_OFFSET - 1, count));
+    assert!(!in_table(TABLE_OFFSET + u64::from(count) * ENTRY_SIZE, count));
+    assert!(!in_table(TABLE_OFFSET, 0));
 }

@@ -6,7 +6,9 @@
 //! segment is read and execute, laid out by `src/vdso.lds`, with the names
 //! `src/vdso.map` exports. The image is then checked: it must work
 //! wherever it is mapped, with nothing to relocate and nothing to write,
-//! and export every name. The kernel maps it as it is.
+//! export every name, each at its place in the entry table, and name its
+//! build and its table in its notes (`src/image.rs`, which the crate
+//! reads them with too). The kernel maps it as it is.
 //!
 //! Clang is `$RADIX_CLANG`, which `ob` sets to the Clang the ports are
 //! built with, or else the newest `clang-N` on `PATH`, or `clang`, as for
@@ -17,6 +19,12 @@
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+// The crate's own reading of the image, so that the image is checked as
+// the kernel reads it.
+#[path = "src/image.rs"]
+#[allow(dead_code, reason = "the build script reads only some of what the crate does")]
+mod image;
 
 /// The oldest Clang, as for the ports.
 const CLANG_MIN: u32 = 20;
@@ -41,16 +49,17 @@ const CFLAGS: &[&str] = &[
 ];
 
 /// The flags of the link: a shared object with both hash tables (Linux's
-/// C libraries and Go's runtime look names up through either), no build
-/// ID, which would differ from build to build of the same source, and no
-/// symbol table beyond the dynamic one.
+/// C libraries and Go's runtime look names up through either), a build ID
+/// made from the image's bytes, so the same for each build of the same
+/// source and different for any other (a restore tells builds apart by
+/// it), and no symbol table beyond the dynamic one.
 const LDFLAGS: &[&str] = &[
     "-flavor",
     "gnu",
     "-shared",
     "-soname=linux-vdso.so.1",
     "--hash-style=both",
-    "--build-id=none",
+    "--build-id=sha1",
     "-z",
     "max-page-size=4096",
     "-z",
@@ -61,20 +70,20 @@ const LDFLAGS: &[&str] = &[
     "--strip-all",
 ];
 
-/// The names the image must export.
-const EXPORTS: &[&str] = &[
-    "__vdso_clock_gettime",
-    "clock_gettime",
-    "__vdso_gettimeofday",
-    "gettimeofday",
-    "__vdso_time",
-    "time",
-    "__vdso_clock_getres",
-    "clock_getres",
-    "__vdso_getcpu",
-    "getcpu",
-    "__dukovo_clock_read",
+/// The names the image must export, by the entry of the table each is,
+/// in the table's order (ADR 0955), which never changes: a new function
+/// goes at the end.
+const ENTRIES: &[&[&str]] = &[
+    &["__vdso_clock_gettime", "clock_gettime"],
+    &["__vdso_gettimeofday", "gettimeofday"],
+    &["__vdso_time", "time"],
+    &["__vdso_clock_getres", "clock_getres"],
+    &["__vdso_getcpu", "getcpu"],
+    &["__dukovo_clock_read"],
 ];
+
+/// The length of a build ID made with SHA-1.
+const BUILD_ID_LEN: usize = 20;
 
 fn main() {
     let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
@@ -84,6 +93,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/clock_page.h");
     println!("cargo:rerun-if-changed=src/vdso.lds");
     println!("cargo:rerun-if-changed=src/vdso.map");
+    println!("cargo:rerun-if-changed=src/image.rs");
     println!("cargo:rerun-if-env-changed=RADIX_CLANG");
     println!("cargo:rerun-if-env-changed=RADIX_LLD");
     let image = out.join("vdso.so");
@@ -156,7 +166,8 @@ fn lld() -> PathBuf {
 /// shared object with one loadable segment, read and execute, starting at
 /// its first byte and address 0, holding every allocated section, nothing
 /// writable, no relocation and no library it needs, and every name of
-/// [`EXPORTS`] in its dynamic symbols, with no other.
+/// [`ENTRIES`] in its dynamic symbols, with no other, each at its entry
+/// of the table ([`check_table`]), and a build ID.
 fn check(image: &[u8]) -> Result<(), String> {
     let elf = Elf { bytes: image };
     if image.get(..4) != Some(b"\x7fELF".as_slice()) || image.get(4..6) != Some(&[2, 1]) {
@@ -256,13 +267,52 @@ fn check(image: &[u8]) -> Result<(), String> {
     let mut exported = Vec::new();
     for index in 1..u64::from(count) {
         let at = symtab + index * 24;
-        exported.push(elf.string(strtab + u64::from(elf.u32(at)?))?);
+        exported.push((elf.string(strtab + u64::from(elf.u32(at)?))?, elf.u64(at + 8)?));
     }
     exported.sort_unstable();
-    let mut wanted: Vec<&str> = EXPORTS.to_vec();
+    let mut names: Vec<&str> = exported.iter().map(|&(name, _)| name).collect();
+    let mut wanted: Vec<&str> = ENTRIES.concat();
     wanted.sort_unstable();
-    if exported != wanted {
+    names.dedup();
+    if names != wanted || names.len() != exported.len() {
         return Err(format!("it exports {exported:?}, not {wanted:?}"));
+    }
+    check_table(image, size, &exported)?;
+    match image::build_id(image) {
+        Some(id) if id.len() == BUILD_ID_LEN => Ok(()),
+        _ => Err("no build ID".into()),
+    }
+}
+
+/// Whether the entry table of `image`, whose segment is `size` bytes, is
+/// as `src/image.rs` says: each name of [`ENTRIES`] (in `exported`, with
+/// its address) at its entry, each entry a jump past the table and int3
+/// padding, and the note that says how many entries there are.
+fn check_table(image: &[u8], size: u64, exported: &[(&str, u64)]) -> Result<(), String> {
+    let table_end = image::TABLE_OFFSET + ENTRIES.len() as u64 * image::ENTRY_SIZE;
+    for (index, names) in ENTRIES.iter().enumerate() {
+        let entry = image::TABLE_OFFSET + index as u64 * image::ENTRY_SIZE;
+        for name in *names {
+            let found = exported.iter().find(|&&(exported, _)| exported == *name);
+            if found.map(|&(_, address)| address) != Some(entry) {
+                return Err(format!("{name} is not entry {index} of the table, at {entry:#x}"));
+            }
+        }
+        let bytes = usize::try_from(entry)
+            .ok()
+            .and_then(|at| image.get(at..at + image::ENTRY_SIZE as usize))
+            .ok_or("the table runs past the image")?;
+        let jump = i32::from_le_bytes(bytes[1..5].try_into().expect("four bytes"));
+        let target = (entry + 5).wrapping_add_signed(i64::from(jump));
+        if bytes[0] != 0xe9 || bytes[5..].iter().any(|&byte| byte != 0xcc) {
+            return Err(format!("entry {index} is not a jump and int3 padding"));
+        }
+        if target < table_end || target >= size {
+            return Err(format!("entry {index} jumps to {target:#x}, not to code past the table"));
+        }
+    }
+    if image::entries(image) != Some(ENTRIES.len() as u32) {
+        return Err("the table's note does not give its entries".into());
     }
     Ok(())
 }
