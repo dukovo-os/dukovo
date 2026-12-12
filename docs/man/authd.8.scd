@@ -1108,7 +1108,7 @@ the guest's sign-in meanwhile (SES-103), telling *sessiond*
   session's, with *resource_domain.stop*, which ends every process in
   them and below them at once, so that no program slips out by forking,
   and waits up to 5 seconds until no process of the number is left;
-. it renames _/users/guest_ to _/users/.wiping/guest-_*time*_-_*number*,
+. it renames _/users/guest_ to _/users/.wiping/guest-_*time*-*number*,
   a folder of root's, mode 0700, on the same volume, and starts
   *authd --erase*, which deletes it, and the number's _/tmp_
   (_/system/live/authd/tmp/_*number*) and runtime folder, while authd
