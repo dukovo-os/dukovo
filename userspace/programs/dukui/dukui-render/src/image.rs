@@ -8,7 +8,7 @@
 //! its pixels are converted once to premultiplied sRGB and kept. Decoders
 //! hand over pixels already decoded; this module reads no file format.
 //!
-//! The conversion is in [`convert`]: it never takes a path that depends on
+//! The conversion is in `convert`: it never takes a path that depends on
 //! the processor, so a picture has the same bytes everywhere. A profile that
 //! cannot be used makes the picture sRGB; [`Image::profile_used`] says so.
 

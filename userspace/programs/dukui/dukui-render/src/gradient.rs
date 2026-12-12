@@ -5,7 +5,7 @@
 //! color ramp the renderer paints them with.
 //!
 //! A gradient blends its stops in the space it names, Oklab by default. The
-//! renderer's pipeline interpolates sRGB values linearly, so [`Gradient::ramp`]
+//! renderer's pipeline interpolates sRGB values linearly, so `Gradient::ramp`
 //! samples the blend in the gradient's space densely enough that the straight
 //! lines between neighboring ramp stops stay within half an 8-bit step of it.
 
@@ -94,7 +94,7 @@ impl Gradient {
     /// sRGB color with its opacity, so the pipeline's linear interpolation of
     /// sRGB values between neighbors lands within half an 8-bit step of the
     /// blend in the gradient's space. Each color goes through
-    /// [`Color::to_standard`].
+    /// `Color::to_standard`.
     #[must_use]
     pub(crate) fn ramp(&self) -> Vec<(f32, [f32; 4])> {
         let standard = |color: Color| color.to_standard();

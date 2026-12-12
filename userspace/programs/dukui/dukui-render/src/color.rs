@@ -6,7 +6,7 @@
 //! Color 4's matrices and Oklab, mixing, and the text form apps and scripts
 //! exchange.
 //!
-//! The renderer reads a color through [`Color::to_standard`], which gives the
+//! The renderer reads a color through `Color::to_standard`, which gives the
 //! sRGB values of a standard window. If a color looks wrong on screen, check
 //! that function first, then the gamut mapping in `convert`.
 
