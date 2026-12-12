@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# The graphical sign-in: sessiond(8) draws the sign-in, lock and secure
+# screens on the display, opens and unlocks each person's screen session
+# through authd(8), and decides which session is in front. session(1)
+# locks, switches and lists them.
+#
+# It is off in the release: the Desktop edition's installer turns it on
+# and starts consoled(8) with `--graphical 7`, so that the sign-in is the
+# first screen.
+#
+# service.toml(5) explains each setting. `service check sessiond` checks
+# this file, and `service edit sessiond` checks it as you save.
+
+service_version = 1
+description = "Graphical sign-in"
+program = "/system/commands/sessiond"
+# The account it runs as, which owns nothing but its own folders.
+account = "session"
+# The group the kernel lets open the display's control file and read the
+# input layer's, which are root's otherwise; authd makes it with the
+# account.
+groups = ["display"]
+# `service sessiond enable` and `service sessiond disable` set this.
+enabled = false
+# After consoled, authd and inputd, whose screens, accounts and devices
+# it takes over.
+order = 12
+# Started again whenever it ends: a machine with no sign-in screen can
+# not be used.
+restart = "always"
+
+[limits]
+# Twice the default CPU weight, as consoled's, keeps typing in the
+# password field quick while services are busy.
+cpu_weight = 200
+memory = "64M"
+
+# What it holds beyond what every service reads (service.toml(5)).
+[permissions]
+# The display's control file, through which it takes the front, lends
+# it and gives it back, and opens each session's holder of the screens;
+# its live folder, where session(1) and the window servers reach it on
+# its sockets; and its state, where it keeps which aids of the
+# accessibility menu are on.
+files.read-write = ["/devices/display/control", "/system/live/sessiond", "/system/state/sessiond"]
+# The input layer's control file, for the time of the last input (inputd
+# hands it the keyboards and pointers themselves); every process, to tell
+# whose a session is; and the sockets of inputd, consoled and authd, which
+# it only connects to. The resources hold the fonts and themes it draws
+# with.
+files.read = [
+    "/devices/input/control",
+    "/processes",
+    "/system/live/inputd",
+    "/system/live/consoled",
+    "/system/live/authd",
+    "/system/resources",
+]

@@ -139,7 +139,13 @@ mod tests {
             archive(&dir, &[dir.join("0001-a.patch"), dir.join("3.2.1/0002-b.patch")]).unwrap();
         let file = dir.join("out.tar");
         std::fs::write(&file, bytes).unwrap();
-        let listed = std::process::Command::new("tar").arg("-tvf").arg(&file).output().unwrap();
+        // `tar -tv` prints times in the local zone; the archive says 1970 in UTC.
+        let listed = std::process::Command::new("tar")
+            .arg("-tvf")
+            .arg(&file)
+            .env("TZ", "UTC")
+            .output()
+            .unwrap();
         let text = String::from_utf8_lossy(&listed.stdout);
         assert!(listed.status.success(), "{text}{}", String::from_utf8_lossy(&listed.stderr));
         let lines: Vec<&str> = text.lines().collect();

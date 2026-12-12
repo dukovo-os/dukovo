@@ -1,0 +1,389 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! sessiond's sockets (section 7.7 of the design).
+//!
+//! - `/system/live/sessiond/socket` takes one request a connection, a
+//!   line, from anyone; who asks is what the kernel says of the other
+//!   end (`socket_peer`): its account and login session, which decide
+//!   what it may ask. The answer is one line, `ok ...` or `no WORDS`, as
+//!   authd's are.
+//! - `/system/live/sessiond/screens` takes the window server of a
+//!   screen session that was open before sessiond started again: it
+//!   says `up` with its display holder, and the connection becomes the
+//!   session's link once sessiond has checked that it is the session's
+//!   own window server (`main.rs`).
+//!
+//! Neither waits for a client: a client that says nothing within
+//! [`REQUEST_TIME`] is let go, and the clients in all and of one process
+//! are few.
+
+use std::io::{ErrorKind, Write};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+
+use accounts::request::Answer;
+use radix_abi::file;
+use radix_abi::process::LoginKind;
+use sysapi::{kernel, net};
+
+use crate::sessions::Number;
+
+/// The request socket.
+pub const SOCKET: &str = "/system/live/sessiond/socket";
+
+/// The socket a window server connects to after sessiond started again.
+pub const SCREENS: &str = "/system/live/sessiond/screens";
+
+/// How long a client has to say its request, in nanoseconds.
+pub const REQUEST_TIME: u64 = 5_000_000_000;
+
+/// The most clients at once, and of one process.
+const CLIENTS_MOST: usize = 32;
+const OF_ONE_MOST: usize = 4;
+
+/// The longest request, with its newline.
+const LINE_MAX: usize = 256;
+
+/// Who is at the other end of a connection, as the kernel said when it
+/// connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Peer {
+    /// Its process.
+    pub process: u64,
+    /// The user it acts for.
+    pub user: u32,
+    /// Its login session, 0 for none.
+    pub login: u64,
+    /// That session's kind, if the kernel named one sessiond knows.
+    pub kind: Option<LoginKind>,
+}
+
+impl Peer {
+    /// The other end of `stream`; nobody if the kernel does not say.
+    pub fn of(stream: &UnixStream) -> Peer {
+        match file::socket_peer(&kernel::SYS, kernel::slot_of(stream)) {
+            Ok(peer) => Peer {
+                process: peer.process,
+                user: peer.user,
+                login: peer.login,
+                kind: u8::try_from(peer.login_kind).ok().and_then(LoginKind::from_raw),
+            },
+            Err(_) => Peer { process: 0, user: u32::MAX, login: 0, kind: None },
+        }
+    }
+
+    /// Whether it acts for root.
+    pub fn is_root(self) -> bool {
+        self.user == 0
+    }
+
+    /// The screen session it runs in, if it does.
+    pub fn screen(self) -> Option<Number> {
+        (self.kind == Some(LoginKind::Screen) && self.login != 0).then_some(self.login)
+    }
+}
+
+/// A request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// The asker's own screen session's state.
+    State,
+    /// Lock the asker's screen session.
+    Lock,
+    /// Switch to another person from the asker's screen session.
+    Switch,
+    /// Sign the asker's screen session out.
+    SignOut,
+    /// Every screen session (root).
+    List,
+    /// End a screen session (root).
+    End(Number),
+    /// Show the graphical sign-in, with the asker's tile chosen (`desktop`
+    /// at a text console).
+    Show,
+}
+
+impl Request {
+    /// The request of `line`.
+    ///
+    /// # Errors
+    ///
+    /// Why it is not one, in words.
+    pub fn parse(line: &str) -> Result<Request, String> {
+        let request = match line.split_once(' ').unwrap_or((line, "")) {
+            ("state", "") => Request::State,
+            ("lock", "") => Request::Lock,
+            ("switch", "") => Request::Switch,
+            ("sign-out", "") => Request::SignOut,
+            ("list", "") => Request::List,
+            ("show", "") => Request::Show,
+            ("end", number) if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => {
+                Request::End(number.parse().map_err(|_| "no such session".to_owned())?)
+            }
+            _ => {
+                let shown: String = line.chars().take(32).filter(|c| !c.is_control()).collect();
+                return Err(format!("`{shown}` is not a request of sessiond's"));
+            }
+        };
+        Ok(request)
+    }
+}
+
+/// A connection that has not said all it has to.
+#[derive(Debug)]
+struct Client {
+    id: u64,
+    stream: UnixStream,
+    peer: Peer,
+    line: Vec<u8>,
+    until: u64,
+    /// The descriptors that came with what it said: a window server's
+    /// holder.
+    fds: Vec<OwnedFd>,
+    /// Whether its request was heard and it waits for the answer.
+    heard: bool,
+}
+
+/// A request heard.
+#[derive(Debug)]
+pub struct Heard {
+    /// The connection, to answer.
+    pub id: u64,
+    /// Who asked.
+    pub peer: Peer,
+    /// The request, or why it is not one.
+    pub request: Result<Request, String>,
+}
+
+/// A window server that came to the screens socket and said `up`.
+#[derive(Debug)]
+pub struct Arrived {
+    /// Who it is.
+    pub peer: Peer,
+    /// The connection, which becomes the link.
+    pub stream: UnixStream,
+    /// Its display holder.
+    pub holder: OwnedFd,
+}
+
+/// A listening socket and its clients.
+#[derive(Debug)]
+pub struct Listening {
+    listener: UnixListener,
+    clients: Vec<Client>,
+    next: u64,
+    /// Whether a client's line is read a byte at a time, so that
+    /// nothing after it is taken from the connection: a window server's
+    /// connection to the screens socket becomes its link, and its next
+    /// lines are the link's.
+    by_byte: bool,
+}
+
+impl Listening {
+    /// Listens at `path`, for anyone to connect; reads each client's
+    /// line a byte at a time when `by_byte`.
+    ///
+    /// # Errors
+    ///
+    /// What binding the socket fails with.
+    pub fn bind(path: &str, by_byte: bool) -> std::io::Result<Listening> {
+        use std::os::unix::fs::PermissionsExt;
+        // A socket left by a sessiond that ended; none is there at the
+        // first start.
+        let _ = std::fs::remove_file(path);
+        let listener = UnixListener::bind(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
+        listener.set_nonblocking(true)?;
+        Ok(Listening { listener, clients: Vec::new(), next: 1, by_byte })
+    }
+
+    /// The socket and the clients, to wait on.
+    pub fn waited_on(&self) -> Vec<BorrowedFd<'_>> {
+        let clients = self.clients.iter().filter(|c| !c.heard).map(|c| c.stream.as_fd());
+        std::iter::once(self.listener.as_fd()).chain(clients).collect()
+    }
+
+    /// When the first client's time is up.
+    pub fn due(&self) -> Option<u64> {
+        self.clients.iter().filter(|c| !c.heard).map(|c| c.until).min()
+    }
+
+    /// Takes the connections that came, and the lines that came whole,
+    /// by `now`; lets go of clients whose time is up.
+    fn take(&mut self, now: u64) -> Vec<usize> {
+        loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    let peer = Peer::of(&stream);
+                    let of_one =
+                        self.clients.iter().filter(|c| c.peer.process == peer.process).count();
+                    if self.clients.len() >= CLIENTS_MOST || of_one >= OF_ONE_MOST {
+                        // Said if it takes it; the connection closes either way.
+                        let _ = (&stream).write_all(b"no sessiond has too many clients\n");
+                        continue;
+                    }
+                    if stream.set_nonblocking(true).is_err() {
+                        continue;
+                    }
+                    let id = self.next;
+                    self.next += 1;
+                    self.clients.push(Client {
+                        id,
+                        stream,
+                        peer,
+                        line: Vec::new(),
+                        until: now.saturating_add(REQUEST_TIME),
+                        fds: Vec::new(),
+                        heard: false,
+                    });
+                }
+                Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let mut whole = Vec::new();
+        let mut at = 0;
+        // A window server's holder comes with its line; a request comes
+        // with no descriptor, and any sent with one is closed.
+        let (size, keep) = if self.by_byte { (1, 1) } else { (LINE_MAX, 0) };
+        while at < self.clients.len() {
+            let client = &mut self.clients[at];
+            if client.heard {
+                at += 1;
+                continue;
+            }
+            match read_line(client, size, keep) {
+                Some(true) => {
+                    whole.push(at);
+                    at += 1;
+                }
+                Some(false) if client.until > now => at += 1,
+                // Gone, too long, or out of time.
+                _ => {
+                    self.clients.remove(at);
+                }
+            }
+        }
+        whole
+    }
+
+    /// The requests heard by `now`.
+    pub fn requests(&mut self, now: u64) -> Vec<Heard> {
+        let whole = self.take(now);
+        let mut heard = Vec::new();
+        for at in whole {
+            let client = &mut self.clients[at];
+            client.heard = true;
+            let line = String::from_utf8_lossy(&client.line).trim_end_matches('\n').to_owned();
+            heard.push(Heard { id: client.id, peer: client.peer, request: Request::parse(&line) });
+        }
+        heard
+    }
+
+    /// Answers the request of connection `id`, and lets it go.
+    pub fn answer(&mut self, id: u64, answer: &Answer) {
+        if let Some(at) = self.clients.iter().position(|c| c.id == id) {
+            let client = self.clients.remove(at);
+            // A client that does not take one line at once has gone.
+            let _ = (&client.stream).write_all(answer.encode().as_bytes());
+        }
+    }
+
+    /// The window servers that said `up` with their holder by `now`.
+    pub fn arrivals(&mut self, now: u64) -> Vec<Arrived> {
+        let whole = self.take(now);
+        let mut arrived = Vec::new();
+        for at in whole.into_iter().rev() {
+            let client = self.clients.remove(at);
+            let line = client.line.strip_suffix(b"\n").unwrap_or(&client.line);
+            let mut fds = client.fds.into_iter();
+            match (line, fds.next(), fds.next()) {
+                (b"up", Some(holder), None) => {
+                    arrived.push(Arrived { peer: client.peer, stream: client.stream, holder });
+                }
+                _ => eprintln!(
+                    "sessiond: process {} came to the screens socket without `up` and one holder",
+                    client.peer.process
+                ),
+            }
+        }
+        arrived
+    }
+}
+
+/// Reads what `client` wrote, at most `size` bytes a read, keeping at
+/// most `keep` descriptors that come with it. Some(true) once its line
+/// came whole, Some(false) while it has not, None if it went or wrote
+/// too much.
+fn read_line(client: &mut Client, size: usize, keep: usize) -> Option<bool> {
+    let mut bytes = [0u8; LINE_MAX];
+    loop {
+        if client.line.contains(&b'\n') {
+            return Some(true);
+        }
+        let read = net::receive_with_fds(&client.stream, &mut bytes[..size], &mut client.fds, keep);
+        match read {
+            Ok(0) => return None,
+            Ok(read) if client.line.len() + read > LINE_MAX => return None,
+            Ok(read) => client.line.extend_from_slice(&bytes[..read]),
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            Err(err) if err.kind() == ErrorKind::WouldBlock => return Some(false),
+            Err(_) => return None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+
+    #[test]
+    fn requests_are_parsed_and_read_back() {
+        for (line, request) in [
+            ("state", Request::State),
+            ("lock", Request::Lock),
+            ("switch", Request::Switch),
+            ("sign-out", Request::SignOut),
+            ("list", Request::List),
+            ("end 4021", Request::End(4021)),
+            ("show", Request::Show),
+        ] {
+            assert_eq!(Request::parse(line), Ok(request));
+        }
+        for wrong in ["", "end", "end x", "end -1", "lock now", "LOCK", "power off"] {
+            assert!(Request::parse(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_is_heard_once_whole_and_answered() {
+        let folder = std::env::temp_dir().join(format!("sessiond-socket-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("socket");
+        let mut listening = Listening::bind(path.to_str().unwrap(), false).unwrap();
+        let mut client = UnixStream::connect(&path).unwrap();
+        assert!(listening.requests(0).is_empty());
+        client.write_all(b"lo").unwrap();
+        assert!(listening.requests(1).is_empty());
+        client.write_all(b"ck\n").unwrap();
+        let heard = listening.requests(2);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(heard[0].request, Ok(Request::Lock));
+        listening.answer(heard[0].id, &Answer::Done("locked".into()));
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert_eq!(answer, "ok locked\n");
+        // A client that says nothing in time is let go.
+        let mut quiet = UnixStream::connect(&path).unwrap();
+        listening.requests(3);
+        assert_eq!(listening.due(), Some(3 + REQUEST_TIME));
+        listening.requests(3 + REQUEST_TIME);
+        let mut nothing = Vec::new();
+        quiet.read_to_end(&mut nothing).unwrap();
+        assert!(nothing.is_empty());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

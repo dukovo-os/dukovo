@@ -61,6 +61,7 @@ machine with AMT, an AMD machine and a laptop; see
 | The paused tick of idle CPUs on real machines (ADR 0812): the lab's performance tests on an Intel and an AMD desktop, beside a run with `tick=always`, and the idle states a CPU at rest reaches | Measured under KVM only, where a CPU has one idle state | A lab run |
 | A first run of the lab test `console/desktop-terminal` on a lab machine: the terminal on a real graphics card and keyboard, typed to in two tabs and kept through a restart of the window server (ADRs 0860, 0865) | The test was written with the terminal, beside the boot test `desktop-terminal` that passes in QEMU; its waits for the window are untried on a real machine | The next lab run |
 | A first run of the lab test `console/desktop-reader` on a lab machine: the desktop's screen reader started with the desktop while `reader` is on, heard on a real sound card, and ended when it is turned off (ADRs 0881, 0882) | The test was written with the reader, beside the boot tests `desktop-reader` and `desktop-braille` that follow every word in QEMU; a real braille display in the desktop is tried by hand | The next lab run |
+| A first run of the lab test `console/graphical-sign-in` on a lab machine: sessiond's screens on a real graphics card and keyboard, the lab account's screen session opened, locked with Super+L and unlocked (ADRs 1120 to 1125) | The test was written with sessiond, beside the boot tests `session-sign-in` and `session-switching` that follow it in QEMU; its steps are untried on a real machine | The next lab run |
 | A first run of the lab test `console/desktop-looks` on a lab machine: the looks taken one after another on a real graphics card, with the fonts of the image (ADRs 0870, 0873) | The test was written with the looks, beside the boot test `desktop-looks` that compares every pixel in QEMU | The next lab run |
 | A restart of the lab PC during `stress/server-week` ends the run: the lab does not pick a run up again, and the log it wrote as it went keeps what was done | A run that survives a restart of the lab PC | Lab harness |
 | The installer's tests on a real lab machine: booting it from the install stick or DVD | The `amt` driver boots only the lab image, written to the disk by the net-booted writer (ADR 0429); a stick a person plugs in still needs the machine told to boot from it | Lab harness |
@@ -553,12 +554,17 @@ These come from finished work; the releases themselves are in the
 | Attestation of many machines from one console (Phase 21 attests one) | Needs Fleet | Phase 41 |
 | A card maker's own PKCS#11 module for cards that are not PIV (Phase 21) | PIV covers the common cards and keys | A need |
 | Unlocking an encrypted root and signing in on a graphical screen (Phase 21 asks on the console) | Needs the lock screen | Phase 22 |
+| Step S2b of the sign-in: `session start`, `session auto` and SES-104, `session guest`, the keyring prompt, `follow`, `updated`, pictures, a person's keyboard-layout line, the Sign in button of an account with an empty password, and the sign-out sheet (windowd answers `sign-out ready` at once now) | Phase 22a builds sessiond in two steps (ADR 1123) | Step S2b |
+| Dimming, the lid, the battery and brightness at the sign-in screens: `screen-off-on-battery` is read and ignored, and `lock_on_lid` is kept and used by nothing | They need the battery and backlight code of the laptop steps | Step L2b |
+| Boot test steps for a window server that stops answering (sessiond takes the front back after 500 ms), a screen session's keeper that dies (`ended: keeper` and the note) and a sessiond that hangs (consoled's own menu on a second Ctrl+Alt+Delete) | A name grants no signal (ADR 0214): no program a boot test can run, root's included, may stop or kill a screen session's processes or sessiond, so sessiond's and consoled's unit tests cover these | A test hook that stops or kills a named process in test images |
+| Ending a screen session that authd took back after it restarted: `session end` ends none of its processes, authd answers that the session ended, and takes it back again a second later while its keeper runs | The session's processes are no longer below authd, and a name grants no signal (ADR 0214), so authd's `kill` of them is refused | A kernel call that signals every process of a login session, for the holder of the logins capability (step S2b) |
+| Muting the sound of the sessions behind a session in front (ADR 1125, ADR 1130) | The kernel's audio has one player for each output and programs write the OSS files directly, so audiod has no streams to mute | An audio mixer in the kernel's audio, or audiod taking over the writes |
 
 ### DukUI
 
 The UI kit is built over many pull requests, each piece with its first
-user (ADR 1021). These are what its first pull request left for later,
-and the gaps its design's review rounds left to phases after Phase 25.
+user (ADR 1021). These are what its pull requests left for later, and
+the gaps its design's review rounds left to phases after Phase 25.
 
 | Item | Why it waits | Waits on |
 | --- | --- | --- |
@@ -569,6 +575,11 @@ and the gaps its design's review rounds left to phases after Phase 25.
 | Touch and pen events in windowd's test input (ADR 1039) | windowd takes no touch or pen input yet | Touch and pen input in windowd |
 | Timers of the kit's event loop wake to the millisecond: `poll(2)` in sysapi takes milliseconds, rounded up, though the kernel's poll keeps nanoseconds | A frame planned to the lead (ADR 1078) can wake up to a millisecond late until a poll with a finer timeout is in sysapi | DukUI's frames pull request (2f) |
 | The `variable` flag of `dukovo_frame_clock_v1` (ADR 1078) | windowd drives no screen with a variable refresh | Variable refresh in the display layer |
+| A model checker (`loom`) run over the pools' queues and a frame's shared counter (ADR 1028) | The queues are plain lists under one lock, which stress tests drive from many threads at once; `loom` and its crates are not in the tree | Lock-free queues in the pools, if DukUI's speed gate pull request (7) shows the lock costs |
+| A frame's width counted in cores rather than CPUs (ADR 1028) | Radix tells a program nothing of which CPUs share a core, so DukUI counts the CPUs the app may use | A topology call in sysapi |
+| The debug lines that compare a pool job's CPU time with its wall time, on Dukovo | Radix has no clock of a thread's CPU time yet; the lines run on Linux hosts | A thread clock in Radix |
+| A mark on a model's key ends when the key is removed (ADR 1047) | No call tells the runtime that a key is gone, so a mark lasts as long as its model or component | DukUI's consent pull request (6b), the first to refuse on marks |
+| Making a pool thread again after the system refused to make one | A refused thread is logged, and its job waits for the next job pushed | DukUI's speed gate pull request (7), whose load tests would show the stall |
 | `SourceMap`'s `block_at_line` and `lines_of`, and the code editor's `.on_scroll(..)` with its line number, in the eight languages besides Rust (DukUI design, known gap 1) | Written with the editors | Phase 28 |
 | The Swift and Zig projections checked by a compiler; a spelling may change (known gaps 2 and 3) | Neither toolchain is ported yet | The Swift and Zig toolchain ports |
 | `Decimal`'s maker takes 64-bit units in C, C++ and Go, so a larger value is made by parsing (known gap 4) | Those languages have no 128-bit integer in their standards | Phase 24, if a native 128-bit type is adopted |
@@ -862,6 +873,7 @@ machine asks for them.
 | `*:read` as an API token's scope, as an AI client has it: a token that reads every area names `*`, which also changes them | admin(8) |
 | The banner of a change that is being tried naming the AI client that asked for it: the journal's row and the task do, and the Security page's script is at its size budget | ADR 0690 |
 | What only a screen reader is told (`.sr-only`) held inside the scrolling box of every page, as the AI clients page holds its own: on a page whose table has such a caption below the window's end, the Overview at 1280 by 800 for one, the document is taller than its window and scrolls into nothing. One rule on the shell's page box does it for all pages, and moves what each page's menus and popovers are placed against, so each page is looked at first | Lab test `web-console/clients` |
+| The `show` request of sessiond's socket checking that the asker's console is the one in front, not only that the asker is in a console login session: consoled does not say which console shows, and a person at another console can ask for no more than the graphical console | ADR 1137 |
 
 ### Not scheduled
 

@@ -76,7 +76,9 @@ pub(super) fn install(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "beacon, as the account beacon, starting now and at each boot",
         "installed org.example.beacon 1.0.0, for everyone; its service beacon runs",
     ])?;
-    vm.expect_anywhere("authd: made the account beacon (100) of a service of org.example.beacon")?;
+    // The first service number, 100, is the account `session` of sessiond,
+    // which authd makes at its first start.
+    vm.expect_anywhere("authd: made the account beacon (101) of a service of org.example.beacon")?;
     // As its account, in its data folder; it crashes, and starts again.
     vm.expect_anywhere("beacon: beacon 1.0.0 runs as beacon, start 1")?;
     vm.expect_anywhere("beacon: beacon crashes")?;
@@ -92,7 +94,7 @@ pub(super) fn install(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "beacon beacon",
         "Permission denied",
         "status 2",
-        "uid=100(beacon) gid=100(beacon) groups=100(beacon)",
+        "uid=101(beacon) gid=101(beacon) groups=101(beacon)",
     ])?;
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
