@@ -31,6 +31,7 @@ mod glaze;
 mod known;
 pub use known::Known;
 pub mod resize;
+mod unseen;
 pub mod zones;
 
 use smithay::backend::renderer::element::Id;

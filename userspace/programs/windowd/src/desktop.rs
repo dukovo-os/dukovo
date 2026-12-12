@@ -851,6 +851,10 @@ where
         if stale {
             self.screens.stale();
         }
+        // After everything above that moves, draws or hides a window,
+        // and the frames drawn anew, whose pixels are what hides what
+        // lies under them.
+        self.shell.settle_suspended(self.screens.front());
         self.constrain();
         // What the steps above sent, as the first flush.
         let _ = self.display.flush_clients();

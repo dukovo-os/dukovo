@@ -82,13 +82,16 @@ pub struct Picture {
     /// a box and its shadow are pixels too.
     rect: Rect,
     zoom: Zoom,
+    /// The rectangles of `rect`, in its own plane, whose every pixel
+    /// covers all.
+    opaque: Vec<Rect>,
     buffer: MemoryRenderBuffer,
 }
 
 impl Default for Picture {
     fn default() -> Picture {
         let buffer = MemoryRenderBuffer::new(Fourcc::Argb8888, (1, 1), 1, Transform::Normal, None);
-        Picture { rect: Rect::default(), zoom: Zoom::ONE, buffer }
+        Picture { rect: Rect::default(), zoom: Zoom::ONE, opaque: Vec::new(), buffer }
     }
 }
 
@@ -106,13 +109,34 @@ impl Picture {
     pub fn draw(&mut self, zoom: Zoom, rect: Rect, draw: impl FnOnce(&mut Canvas<'_>)) {
         (self.zoom, self.rect) = (zoom, rect);
         let size = (rect.w, rect.h);
+        let mut opaque = Vec::new();
         let mut context = self.buffer.render();
         context.resize(size);
         let drawn = context.draw(|pixels| {
             draw(&mut Canvas::over(rect, pixels));
+            opaque = opaque_rects(rect, pixels);
             Ok::<_, Infallible>(vec![Rectangle::from_size(size.into())])
         });
         let Ok(()) = drawn;
+        self.opaque = opaque;
+    }
+
+    /// The places of the desktop, from the corner of what the picture
+    /// is a picture of, that the picture covers all of: each rectangle
+    /// is as far in from the pixels it was drawn in as whole points
+    /// allow.
+    pub fn opaque(&self) -> impl Iterator<Item = Rectangle<i32, Logical>> + '_ {
+        let number = self.zoom.number();
+        let inward = move |pixel: i32, up: bool| {
+            let points = f64::from(pixel) / number;
+            (if up { points.ceil() } else { points.floor() }) as i32
+        };
+        self.opaque.iter().filter_map(move |rect| {
+            let (left, top) = (inward(rect.x, true), inward(rect.y, true));
+            let (right, bottom) = (inward(rect.right(), false), inward(rect.bottom(), false));
+            let whole = right > left && bottom > top;
+            whole.then(|| Rectangle::new((left, top).into(), (right - left, bottom - top).into()))
+        })
     }
 
     /// Where the pixels lie from the corner of what they are a picture
@@ -167,6 +191,51 @@ impl Picture {
         let Ok(()) = read;
         held
     }
+}
+
+/// The rectangles of the plane `rect` whose every pixel covers all,
+/// from `pixels`, each blue, green, red and how much it covers, a row
+/// after another from the top. Rows that cover all in the same columns
+/// are one rectangle.
+fn opaque_rects(rect: Rect, pixels: &[u8]) -> Vec<Rect> {
+    let Ok(width) = usize::try_from(rect.w) else { return Vec::new() };
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut done = Vec::new();
+    // The rectangles whose last row is the one before.
+    let mut growing: Vec<Rect> = Vec::new();
+    for (row, bytes) in pixels.chunks_exact(width * 4).enumerate() {
+        let y = rect.y + row as i32;
+        let mut runs = Vec::new();
+        let mut from = None;
+        for column in 0..=width {
+            let covers = column < width && bytes[column * 4 + 3] == u8::MAX;
+            match (covers, from) {
+                (true, None) => from = Some(column),
+                (false, Some(start)) => {
+                    runs.push((rect.x + start as i32, (column - start) as i32));
+                    from = None;
+                }
+                _ => {}
+            }
+        }
+        let mut next = Vec::new();
+        for (x, w) in runs {
+            match growing.iter().position(|above| above.x == x && above.w == w) {
+                Some(at) => {
+                    let mut above = growing.swap_remove(at);
+                    above.h += 1;
+                    next.push(above);
+                }
+                None => next.push(Rect::new(x, y, w, 1)),
+            }
+        }
+        done.append(&mut growing);
+        growing = next;
+    }
+    done.append(&mut growing);
+    done
 }
 
 /// A picture where it lies in a screen's frame.
@@ -302,6 +371,22 @@ mod tests {
             more.rect(Rect::new(4, 4, 8, 8)),
             Rectangle::new((5, 5).into(), (10, 10).into())
         );
+    }
+
+    #[test]
+    fn rows_that_cover_all_in_the_same_columns_are_one_opaque_rectangle() {
+        let rect = Rect::new(-1, 2, 4, 3);
+        let (opaque, clear) = ([1, 2, 3, 255], [0; 4]);
+        let rows = [
+            [clear, opaque, opaque, clear],
+            [clear, opaque, opaque, clear],
+            [opaque, opaque, opaque, [1, 2, 3, 254]],
+        ];
+        let pixels: Vec<u8> = rows.into_iter().flatten().flatten().collect();
+        let mut found = opaque_rects(rect, &pixels);
+        found.sort_by_key(|found| (found.y, found.x));
+        // A pixel that covers 254 of 255 hides nothing entirely.
+        assert_eq!(found, [Rect::new(0, 2, 2, 2), Rect::new(-1, 4, 3, 1)]);
     }
 
     #[test]

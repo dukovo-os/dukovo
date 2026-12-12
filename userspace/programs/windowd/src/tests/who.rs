@@ -211,7 +211,7 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
     // Whatever is added here acts on a program's own windows alone, or
     // is listed with who may have it (ADR 0843): nothing a program is
     // offered shows it another program's windows or sends them input.
-    const EVERY: [&str; 21] = [
+    const EVERY: [&str; 22] = [
         "dukovo_accessibility_manager_v1",
         "dukovo_session_manager_v1",
         "dukovo_title_bar_manager_v1",
@@ -224,6 +224,7 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
         "wp_cursor_shape_manager_v1",
         "wp_fractional_scale_manager_v1",
         "wp_presentation",
+        "wp_single_pixel_buffer_manager_v1",
         "wp_tearing_control_manager_v1",
         "wp_viewporter",
         "xdg_wm_base",
