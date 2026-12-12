@@ -228,6 +228,50 @@ mod tests {
         assert_eq!(entry, BTreeMap::from(expected));
     }
 
+    /// The bytes of hexadecimal text, with spaces between its parts for
+    /// reading.
+    fn unhex(text: &str) -> Vec<u8> {
+        let digits: Vec<u8> = text.bytes().filter(|byte| *byte != b' ').collect();
+        digits
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect()
+    }
+
+    // The two tests below hold the writer to the bytes of Podman's test of
+    // go-criu's reader (pkg/criu/hullstats in ports/podman's patch 0006):
+    // the magics, the payload's size, the entry as field 1 or 2 of a
+    // StatsEntry, then each field's key and varint.
+
+    #[test]
+    fn a_dump_is_the_bytes_go_criu_reads_in_podmans_test() {
+        let dump = Dump {
+            freezing_time: 1_234,
+            frozen_time: 300_000,
+            memdump_time: 128,
+            memwrite_time: 70_000,
+            pages_scanned: 1 << 40,
+            pages_skipped_parent: 0,
+            pages_written: 513,
+        };
+        let golden = "4059105506330957 1e000000 0a1c 08d209 10e0a712 188001 20f0a204 \
+                      28808080808020 3000 388104 4800";
+        assert_eq!(dump.bytes(), unhex(golden));
+    }
+
+    #[test]
+    fn a_restore_is_the_bytes_go_criu_reads_in_podmans_test() {
+        let restore = Restore {
+            pages_compared: 0,
+            pages_skipped_cow: 9,
+            forking_time: 4_000,
+            restore_time: u32::MAX,
+            pages_restored: 77,
+        };
+        let golden = "4059105506330957 11000000 120f 0800 1009 18a01f 20ffffffff0f 284d";
+        assert_eq!(restore.bytes(), unhex(golden));
+    }
+
     #[test]
     fn varints_take_seven_bits_a_byte() {
         let mut out = Vec::new();
