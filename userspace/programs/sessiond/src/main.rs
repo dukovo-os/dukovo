@@ -766,7 +766,11 @@ impl Sessiond {
             (For::Tiles | For::Ready(_) | For::End(_), Answer::Refused(words)) => {
                 eprintln!("sessiond: authd refused: {words}");
             }
-            (For::Ready(_) | For::End(_), Answer::Done(_)) => {}
+            // authd wrote down the sign-in just before it answered, and
+            // the one who signed in last is the first tile: the tiles
+            // asked for when the session opened came before that.
+            (For::Ready(_), Answer::Done(_)) => self.ask_tiles(now),
+            (For::End(_), Answer::Done(_)) => {}
         }
     }
 
