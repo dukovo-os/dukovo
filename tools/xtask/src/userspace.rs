@@ -658,6 +658,7 @@ pub const HOST_TESTED: &[&str] = &[
     "dukovo-install",
     "dukui",
     "dukui-driver",
+    "dukui-macros",
     "dukui-platform",
     "dukui-render",
     "dukui-test",
