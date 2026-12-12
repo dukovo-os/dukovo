@@ -71,7 +71,7 @@ impl TileWorkers for CallingThread {
 }
 
 /// A rectangle of whole device pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PixelRect {
     /// Its left edge.
     pub x: u16,
@@ -328,7 +328,6 @@ impl Renderer {
         tools: &mut Tools,
     ) {
         let Tools { context, pixmap, resources, mask, text } = tools;
-        context.reset();
         let tile = tile_bounds(x, y);
         let origin = (i32::from(x), i32::from(y));
         for (piece, prepared) in stack.iter().zip(prepared) {
@@ -360,6 +359,10 @@ impl Renderer {
             stack::close(context, opened);
         }
         render(context, pixmap, resources);
+        // Reset now rather than at the next tile, so that a spare context
+        // holds no picture it drew: a layer draws into its picture again,
+        // and gives its memory to the pool, only while nothing else holds it.
+        context.reset();
     }
 
     /// Makes what the pixels of `area` need before any tile: glyph runs

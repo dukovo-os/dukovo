@@ -63,6 +63,22 @@ impl Picture {
         Pixels::new(pixmap.data_as_u8_slice_mut(), width, height, usize::from(width) * 4)
     }
 
+    /// A picture of `pixmap`'s pixels.
+    pub(crate) fn from_pixmap(pixmap: Pixmap) -> Self {
+        Self { pixmap: Arc::new(pixmap) }
+    }
+
+    /// Its pixmap, for its memory to be used again: none while a stack
+    /// that draws it is being drawn, when the picture is given back.
+    pub(crate) fn into_pixmap(self) -> Result<Pixmap, Picture> {
+        Arc::try_unwrap(self.pixmap).map_err(|pixmap| Picture { pixmap })
+    }
+
+    /// The bytes its memory holds, which may be more than its pixels use.
+    pub(crate) fn capacity(&self) -> usize {
+        self.pixmap.capacity() * 4
+    }
+
     /// The rectangle of its pixels, in its own.
     fn rect(&self) -> Rect {
         Rect::new(0.0, 0.0, f64::from(self.width()), f64::from(self.height()))

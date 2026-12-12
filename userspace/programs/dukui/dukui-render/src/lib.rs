@@ -16,12 +16,15 @@
 #![forbid(unsafe_code)]
 
 pub mod color;
+pub mod compose;
+pub mod damage;
 mod effects;
 pub mod geometry;
 pub mod glyph;
 pub mod gpu;
 pub mod gradient;
 pub mod image;
+pub mod layer;
 pub mod motion;
 pub mod painter;
 pub mod scene;

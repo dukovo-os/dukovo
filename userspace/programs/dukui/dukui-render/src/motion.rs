@@ -421,6 +421,18 @@ impl Moving {
         Moving::new(Motion::None, value, 0.0, value, settle)
     }
 
+    /// The distance within which it counts as arrived.
+    #[must_use]
+    pub fn settle(&self) -> f64 {
+        self.settle
+    }
+
+    /// It, counting as arrived within `settle`.
+    #[must_use]
+    pub fn with_settle(self, settle: f64) -> Moving {
+        Moving { settle, ..self }
+    }
+
     /// The value the motion moves toward.
     #[must_use]
     pub fn target(&self) -> f64 {
