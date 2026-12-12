@@ -41,18 +41,29 @@ const FEATURE: &str = "windowd/test-input";
 /// boot is given a minute, as the first program of its kind starts
 /// slowly on an emulated processor; the script waits for the window to
 /// end before it does, so that the desktop outlives it.
+///
+/// What the window says goes to a file too, and the script waits for
+/// the window to say it heard a step before it takes the next: a frame
+/// shows at the screen's next refresh, and a `quit` told at once would
+/// close the window before its new color was presented. A line that
+/// does not come in a minute is said to be missing, and the script goes
+/// on.
 const SCRIPT: &str = "\
 D=/volumes/vdb
 L=/devices/kmsg
-$D/dukui-test window --name one >$L 2>&1 &
+O=${XDG_RUNTIME_DIR:-/tmp}/dukui-window.said
+heard() { n=0; until grep -qs \"$1\" $O; do n=$((n + 1)); if [ $n -gt 300 ]; then echo \"dukui-window: no $1\" >$L; return 1; fi; sleep 0.2; done; }
+$D/dukui-test window --name one 2>&1 | tee $O >$L &
 echo 'dukui-window: waiting' >$L
 $D/dukui-driver wait org.dukovo.DukuiTest 60 >$L 2>&1
 echo 'dukui-window: windows' >$L
 $D/dukui-driver windows >$L 2>&1
 echo 'dukui-window: keys' >$L
 $D/dukui-driver keys a >$L 2>&1
+heard 'key one a'
 echo 'dukui-window: color' >$L
 $D/dukui-driver tell one color 2266aa >$L 2>&1
+heard 'color one 2266aa'
 echo 'dukui-window: quit' >$L
 $D/dukui-driver tell one quit >$L 2>&1
 wait

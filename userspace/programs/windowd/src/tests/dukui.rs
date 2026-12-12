@@ -478,6 +478,25 @@ fn a_window_that_both_buffers_hold_waits_and_is_told_when_one_is_free() {
 }
 
 #[test]
+fn a_window_of_one_color_shows_another_color_and_is_told_presented() {
+    let mut world = World::one_screen();
+    let app = start(&mut world);
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    for (number, rgb) in [(1, [64, 64, 64]), (2, [0x22, 0x66, 0xaa])] {
+        ask(&mut world, &app, move |pump| {
+            if number == 1 {
+                pump.open("Colors");
+            }
+            let pixels = vec![word(rgb); (SIZE.width * SIZE.height) as usize];
+            assert!(pump.platform.present(WindowId(1), &whole(number, SIZE, &pixels)).unwrap());
+            pump.until(|event| matches!(event, Event::Presented { frame, .. } if *frame == number));
+        });
+        world.settle();
+        assert_eq!(world.colour(left + 160, top + 100), rgb, "frame {number}");
+    }
+}
+
+#[test]
 fn damage_brings_the_buffer_that_was_not_written_up_to_date_and_a_frame_of_one_color_shows_whole() {
     let mut world = World::one_screen();
     let app = start(&mut world);
