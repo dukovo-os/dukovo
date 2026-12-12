@@ -618,16 +618,17 @@ impl Sessiond {
             match layer {
                 Layer::Front | Layer::BorrowerEnded => {
                     // The text console the person went to was left: the
-                    // session they went from hears so (section 7.5).
+                    // session they went from hears so (section 7.5). The
+                    // time it left is kept otherwise: a front that came
+                    // back only to be given to consoled set it just now,
+                    // in leave_for, and the lock clock at the console
+                    // runs from it.
                     if back
                         && self.away_since.take().is_some()
                         && let Some(number) = self.sessions.chosen()
                         && let Some(link) = self.links.get_mut(&number)
                     {
                         link.say(&Said::ConsoleDone);
-                    }
-                    if layer == Layer::Front {
-                        self.away_since = None;
                     }
                     // Returned unasked: its window server ended, and the
                     // keeper starts another.
