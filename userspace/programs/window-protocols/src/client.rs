@@ -6,7 +6,11 @@
 //! giving a window the name the window server knows it again by
 //! (`dukovo_session_v1`, ADR 0729), and saying what a window holds
 //! (`dukovo_accessibility_v1`, ADR 0880). The screen reader's side of
-//! its own protocol is here too (`dukovo_reader_v1`, ADR 0881).
+//! its own protocol is here too (`dukovo_reader_v1`, ADR 0881), and so
+//! are hearing the person's look (`dukovo_look_v1`, ADR 1024) and when
+//! a window's frames must arrive (`dukovo_frame_clock_v1`, ADR 1078).
+//! A test program's side of `dukovo_test_input_v1` (ADR 1039) is in
+//! `client/test_input.rs`.
 //!
 //! The protocols are spoken from this crate's tables, by the numbers of
 //! their requests and events, with no code written by a tool: this is
@@ -16,16 +20,25 @@
 
 use std::ffi::CString;
 use std::fmt;
+use std::fs::File;
+use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::unix::fs::FileExt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Interface, Message};
 
 use crate::accessibility::{self, Action, Spot, accessible, wanted};
+use crate::frame_clock::{self, Timing, clock, flags};
+use crate::look::{self, LOOK, Measurement, Renderer, TOKENS_MOST, Temperature};
 use crate::reader::{self, HELD_SHIFT, HOW_AFTER, HOW_NOW, Kind, Typed, event, request as asks};
 use crate::session;
 use crate::title_bar::{self, Mode, Scheme, bar};
+
+mod test_input;
+
+pub use test_input::{TestInput, WindowSaid, WindowsSaid};
 
 /// The number of `wl_registry.bind` among the registry's requests.
 pub const BIND: u16 = 0;
@@ -37,6 +50,11 @@ pub enum NotSent {
     Gone,
     /// A name it carries has a zero byte in it.
     ZeroByte,
+    /// The window server speaks a version of the protocol that came
+    /// before the request.
+    Older,
+    /// A text it carries is longer than the protocol allows.
+    TooLong,
 }
 
 impl fmt::Display for NotSent {
@@ -44,6 +62,8 @@ impl fmt::Display for NotSent {
         f.write_str(match self {
             NotSent::Gone => "the object is gone",
             NotSent::ZeroByte => "the name has a zero byte in it",
+            NotSent::Older => "the window server speaks an older version",
+            NotSent::TooLong => "a text is longer than the protocol allows",
         })
     }
 }
@@ -160,6 +180,11 @@ pub fn request(
 ) -> Result<ObjectId, NotSent> {
     let request = Message { sender_id: object.clone(), opcode, args: args.into_iter().collect() };
     backend.send_request(request, makes, bound).map_err(|_| NotSent::Gone)
+}
+
+/// The version `object` is spoken in, or 1 for one that is gone.
+fn version(backend: &Backend, object: &ObjectId) -> u32 {
+    backend.info(object.clone()).map_or(1, |info| info.version)
 }
 
 /// A global of the registry: its number, and the version the window
@@ -293,6 +318,20 @@ fn text(text: &str) -> Argument<ObjectId, RawFd> {
     Argument::Str(Some(Box::new(CString::new(whole).unwrap_or_default())))
 }
 
+/// What the screen reader asked of a node of a window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// The node's number.
+    pub node: u32,
+    /// What to do with it.
+    pub action: Action,
+    /// What the action is done with, for those of version 2's `act_on`
+    /// that take something: the value, the selection's four numbers or
+    /// the command's ID. A program checks it as it checks what a person
+    /// types.
+    pub argument: String,
+}
+
 /// What a window's accessible object heard: what is wanted of the
 /// program, and what the screen reader asked of the window's nodes
 /// since the program last looked.
@@ -304,7 +343,7 @@ struct Wanted(Mutex<WantedNow>);
 #[derive(Debug, Default)]
 struct WantedNow {
     what: Option<u32>,
-    asked: Vec<(u32, Action)>,
+    asked: Vec<Asked>,
 }
 
 impl ObjectData for Wanted {
@@ -322,7 +361,28 @@ impl ObjectData for Wanted {
                 accessible::ACT,
                 &[Argument::Uint(node), Argument::Uint(action), Argument::Uint(_)],
             ) => {
-                heard.asked.extend(Action::of(action).map(|action| (node, action)));
+                let argument = String::new();
+                heard.asked.extend(Action::of(action).map(|action| Asked {
+                    node,
+                    action,
+                    argument,
+                }));
+            }
+            (
+                accessible::ACT_ON,
+                [
+                    Argument::Uint(node),
+                    Argument::Uint(action),
+                    Argument::Str(Some(argument)),
+                    Argument::Uint(_),
+                ],
+            ) => {
+                let (node, argument) = (*node, string(argument));
+                heard.asked.extend(Action::of(*action).map(|action| Asked {
+                    node,
+                    action,
+                    argument,
+                }));
             }
             _ => {}
         }
@@ -395,14 +455,22 @@ impl Accessible {
     }
 
     /// What the screen reader asked of the window's nodes since this
-    /// was last asked: each node's number, and what to do with it.
-    pub fn asked(&self) -> Vec<(u32, Action)> {
+    /// was last asked, in the order it asked.
+    pub fn asked(&self) -> Vec<Asked> {
         core::mem::take(&mut self.wanted.0.lock().unwrap_or_else(PoisonError::into_inner).asked)
     }
 
+    /// Whether the window server takes updates in pieces
+    /// ([`Accessible::update_part`]) and may ask actions with an
+    /// argument: both speak version 2.
+    pub fn takes_parts(&self) -> bool {
+        version(&self.backend, &self.object) >= accessible::PARTS_SINCE
+    }
+
     /// Sends the update in the first `size` bytes of `file`, which the
-    /// program has finished writing. The window server keeps a copy of
-    /// the descriptor, so the program's may be closed at once.
+    /// program has finished writing, or the last piece of one sent in
+    /// pieces. The window server keeps a copy of the descriptor, so the
+    /// program's may be closed at once.
     ///
     /// # Errors
     ///
@@ -410,6 +478,22 @@ impl Accessible {
     pub fn update(&self, file: BorrowedFd<'_>, size: u32) -> Result<(), NotSent> {
         let args = [Argument::Fd(file.as_raw_fd()), Argument::Uint(size)];
         request(&self.backend, &self.object, accessible::UPDATE, args, None, None).map(|_| ())
+    }
+
+    /// Sends a piece of an update that is not its last, from the first
+    /// `size` bytes of `file`, as [`Accessible::update`] does a whole
+    /// one: the update that ends it sends its last piece.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone, or the window server does not take
+    /// updates in pieces ([`Accessible::takes_parts`]).
+    pub fn update_part(&self, file: BorrowedFd<'_>, size: u32) -> Result<(), NotSent> {
+        if !self.takes_parts() {
+            return Err(NotSent::Older);
+        }
+        let args = [Argument::Fd(file.as_raw_fd()), Argument::Uint(size)];
+        request(&self.backend, &self.object, accessible::UPDATE_PART, args, None, None).map(|_| ())
     }
 
     /// Stops describing the window.
@@ -452,6 +536,26 @@ pub enum Told {
         size: u32,
         /// The serial to answer with once it is read.
         serial: u32,
+    },
+    /// A piece of the next update of a window's tree, which its
+    /// program sent in pieces: the update's [`Told::Tree`] follows,
+    /// with its last piece.
+    TreePart {
+        /// The window's number.
+        window: u32,
+        /// The file whose first `size` bytes hold the piece.
+        file: OwnedFd,
+        /// How long the piece is.
+        size: u32,
+    },
+    /// The program of a window describes it in this version of
+    /// `dukovo_accessible_v1`: from 2 on it takes the actions with an
+    /// argument ([`Reader::act_on`]).
+    Speaks {
+        /// The window's number.
+        window: u32,
+        /// The version.
+        version: u32,
     },
     /// A key was pressed with the reader key held.
     Key {
@@ -507,6 +611,16 @@ impl ObjectData for Tells {
                     Argument::Fd(file) => Some(Told::Tree { window, file, size, serial }),
                     _ => None,
                 }
+            }
+            (event::TREE_PART, [Argument::Uint(window), _, Argument::Uint(size)]) => {
+                let (window, size) = (*window, *size);
+                match event.args.swap_remove(1) {
+                    Argument::Fd(file) => Some(Told::TreePart { window, file, size }),
+                    _ => None,
+                }
+            }
+            (event::SPEAKS, [Argument::Uint(window), Argument::Uint(version)]) => {
+                Some(Told::Speaks { window: *window, version: *version })
             }
             (event::KEY, [Argument::Uint(code), Argument::Uint(held)]) => {
                 let code = u16::try_from(*code).ok();
@@ -635,6 +749,33 @@ impl Reader {
         self.ask(asks::ACT, [window, node, action as u32].map(Argument::Uint))
     }
 
+    /// Asks the program of `window` to do `action` with the node `node`
+    /// of the window's tree, with `argument`: an action of version 2's
+    /// `act_on`, which only a program that speaks that version is
+    /// passed ([`Told::Speaks`]).
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone, the window server speaks version 1
+    /// of the reader's protocol, or `argument` is longer than
+    /// [`accessibility::ARGUMENT_MOST`].
+    pub fn act_on(
+        &self,
+        window: u32,
+        node: u32,
+        action: Action,
+        argument: &str,
+    ) -> Result<(), NotSent> {
+        if version(&self.backend, &self.object) < reader::PARTS_SINCE {
+            return Err(NotSent::Older);
+        }
+        if argument.len() > accessibility::ARGUMENT_MOST {
+            return Err(NotSent::TooLong);
+        }
+        let args = [window, node, action as u32].map(Argument::Uint);
+        self.ask(asks::ACT_ON, args.into_iter().chain([text(argument)]))
+    }
+
     /// Has a box drawn around the rectangle `at` (x, y, width, height)
     /// of `window`, from the corner of the window's geometry, or of
     /// the desktop for the window 0; with no rectangle, has none
@@ -651,5 +792,430 @@ impl Reader {
             }
             None => self.ask(asks::NO_MARK, []),
         }
+    }
+}
+
+/// The window color the person chose, as the look says it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowColor {
+    /// Its name in the theme, or `#RRGGBB`.
+    pub name: String,
+    /// The color as 0xRRGGBB.
+    pub rgb: u32,
+    /// How much of it the frames take, from 15 to 85.
+    pub intensity: u32,
+}
+
+/// What the window server last said of the person's look, as of the
+/// last `done`: what it has not said yet is the first of its kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LookSaid {
+    /// The scheme that shows.
+    pub scheme: look::Scheme,
+    /// The window color.
+    pub window_color: WindowColor,
+    /// The text size, in percent.
+    pub text_size: u32,
+    /// What is reduced: the bits of [`look::reduce`].
+    pub reduce: u32,
+    /// How frames are drawn.
+    pub renderer: Renderer,
+    /// The desktop style's name.
+    pub desktop_style: String,
+    /// The person's languages, the one they prefer first.
+    pub languages: Vec<String>,
+    /// The locale of numbers and dates.
+    pub formats: String,
+    /// The system of measurement.
+    pub measurement: Measurement,
+    /// The temperature scale.
+    pub temperature: Temperature,
+    /// How many bytes the file of tokens has, if one came.
+    pub tokens_size: Option<u32>,
+    /// How many batches of events ended in `done`.
+    pub batches: u32,
+}
+
+impl Default for LookSaid {
+    fn default() -> LookSaid {
+        LookSaid {
+            scheme: look::Scheme::Dark,
+            window_color: WindowColor::default(),
+            text_size: 100,
+            reduce: 0,
+            renderer: Renderer::Glass,
+            desktop_style: String::new(),
+            languages: Vec::new(),
+            formats: String::new(),
+            measurement: Measurement::Metric,
+            temperature: Temperature::Celsius,
+            tokens_size: None,
+            batches: 0,
+        }
+    }
+}
+
+/// One event of a batch, until the `done` that ends it.
+#[derive(Debug)]
+enum Change {
+    Tokens(OwnedFd, u32),
+    Scheme(look::Scheme),
+    WindowColor(WindowColor),
+    TextSize(u32),
+    Reduce(u32),
+    Renderer(Renderer),
+    DesktopStyle(String),
+    Languages(Vec<String>),
+    Formats(String),
+    Units(Measurement, Temperature),
+}
+
+/// What the look object heard, behind a lock for the program to look
+/// at: what is whole, the file of tokens that came with it, and the
+/// events of the batch that is not whole yet.
+#[derive(Debug, Default)]
+struct Sees(Mutex<Seen>);
+
+#[derive(Debug, Default)]
+struct Seen {
+    said: LookSaid,
+    file: Option<OwnedFd>,
+    batch: Vec<Change>,
+}
+
+impl Seen {
+    /// Takes the batch in: the program has all of one change.
+    fn settle(&mut self) {
+        for change in self.batch.drain(..) {
+            match change {
+                Change::Tokens(file, size) => {
+                    self.said.tokens_size = Some(size);
+                    self.file = Some(file);
+                }
+                Change::Scheme(scheme) => self.said.scheme = scheme,
+                Change::WindowColor(color) => self.said.window_color = color,
+                Change::TextSize(percent) => self.said.text_size = percent,
+                Change::Reduce(bits) => self.said.reduce = bits,
+                Change::Renderer(renderer) => self.said.renderer = renderer,
+                Change::DesktopStyle(style) => self.said.desktop_style = style,
+                Change::Languages(tags) => self.said.languages = tags,
+                Change::Formats(locale) => self.said.formats = locale,
+                Change::Units(measurement, temperature) => {
+                    self.said.measurement = measurement;
+                    self.said.temperature = temperature;
+                }
+            }
+        }
+        self.said.batches = self.said.batches.wrapping_add(1);
+    }
+}
+
+impl ObjectData for Sees {
+    fn event(
+        self: Arc<Self>,
+        _backend: &Backend,
+        mut event: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData>> {
+        let change = match (event.opcode, &mut event.args[..]) {
+            (look::object::TOKENS, [_, Argument::Uint(size)]) if *size <= TOKENS_MOST => {
+                let size = *size;
+                match event.args.swap_remove(0) {
+                    Argument::Fd(file) => Some(Change::Tokens(file, size)),
+                    _ => None,
+                }
+            }
+            (look::object::SCHEME, [Argument::Uint(scheme)]) => {
+                Some(Change::Scheme(look::Scheme::of(*scheme)))
+            }
+            (
+                look::object::WINDOW_COLOR,
+                [Argument::Str(Some(name)), Argument::Uint(rgb), Argument::Uint(intensity)],
+            ) => Some(Change::WindowColor(WindowColor {
+                name: string(name),
+                rgb: *rgb & 0xff_ffff,
+                intensity: *intensity,
+            })),
+            (look::object::TEXT_SIZE, [Argument::Uint(percent)]) => {
+                Some(Change::TextSize(*percent))
+            }
+            (look::object::REDUCE, [Argument::Uint(bits)]) => Some(Change::Reduce(*bits)),
+            (look::object::RENDERER, [Argument::Uint(renderer)]) => {
+                Some(Change::Renderer(Renderer::of(*renderer)))
+            }
+            (look::object::DESKTOP_STYLE, [Argument::Str(Some(style))]) => {
+                Some(Change::DesktopStyle(string(style)))
+            }
+            (look::object::LANGUAGES, [Argument::Str(Some(tags))]) => {
+                let tags = string(tags).split_whitespace().map(str::to_owned).collect();
+                Some(Change::Languages(tags))
+            }
+            (look::object::FORMATS, [Argument::Str(Some(locale))]) => {
+                Some(Change::Formats(string(locale)))
+            }
+            (look::object::UNITS, [Argument::Uint(measurement), Argument::Uint(temperature)]) => {
+                Some(Change::Units(Measurement::of(*measurement), Temperature::of(*temperature)))
+            }
+            (look::object::DONE, []) => {
+                self.0.lock().unwrap_or_else(PoisonError::into_inner).settle();
+                None
+            }
+            _ => None,
+        };
+        if let Some(change) = change {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).batch.push(change);
+        }
+        None
+    }
+
+    fn destroyed(&self, _object: ObjectId) {}
+}
+
+/// The look object: through it a program hears what the person's look
+/// is (dukovo-look(7)).
+#[derive(Debug)]
+pub struct Look {
+    backend: Backend,
+    object: ObjectId,
+    sees: Arc<Sees>,
+}
+
+impl Look {
+    /// Binds the look from the global `global` of `registry`, which the
+    /// window server offers every program.
+    ///
+    /// # Errors
+    ///
+    /// When the registry is gone.
+    pub fn bind(backend: &Backend, registry: &ObjectId, global: Global) -> Result<Look, NotSent> {
+        let sees = Arc::new(Sees::default());
+        let object = bind_with(backend, registry, global, &LOOK, sees.clone())?;
+        Ok(Look { backend: backend.clone(), object, sees })
+    }
+
+    /// What the window server said of the look, as of the last batch it
+    /// ended with `done`.
+    pub fn said(&self) -> LookSaid {
+        self.sees.0.lock().unwrap_or_else(PoisonError::into_inner).said.clone()
+    }
+
+    /// How many batches the window server ended with `done`: a program
+    /// that looks after each wait takes [`Look::said`] only when this
+    /// changed.
+    pub fn batches(&self) -> u32 {
+        self.sees.0.lock().unwrap_or_else(PoisonError::into_inner).said.batches
+    }
+
+    /// The file of tokens the window server last sent, as of the last
+    /// `done`: the compact form, for `dukui-tokens` to read. `None`
+    /// before one came.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read, or has fewer bytes than the event
+    /// said.
+    pub fn tokens(&self) -> io::Result<Option<Vec<u8>>> {
+        let seen = self.sees.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (Some(file), Some(size)) = (&seen.file, seen.said.tokens_size) else {
+            return Ok(None);
+        };
+        let file = File::from(file.try_clone()?);
+        let mut bytes = vec![0; size as usize];
+        file.read_exact_at(&mut bytes, 0)?;
+        Ok(Some(bytes))
+    }
+
+    /// Stops hearing of the look.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn stop(self) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, look::object::DESTROY, [], None, None).map(|_| ())
+    }
+}
+
+/// What the window server last said of a window's frame clock, as of
+/// the last `done`: what it has not said yet is none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClockSaid {
+    /// The screen the window follows, as the program's own `wl_output`
+    /// for it last named it; none while none was named. A window that
+    /// moves to a screen the program bound no `wl_output` for is not
+    /// told of it, and this still names the screen before: the timing
+    /// is what such a program follows (dukovo-frame-clock(7)).
+    pub output: Option<ObjectId>,
+    /// How the screen refreshes and how long before that a commit must
+    /// arrive.
+    pub timing: Option<Timing>,
+    /// How many batches of events ended in `done`.
+    pub batches: u32,
+}
+
+impl ClockSaid {
+    /// Whether the screen refreshes when a frame is ready.
+    pub fn variable(&self) -> bool {
+        self.timing.is_some_and(|timing| timing.flags & flags::VARIABLE != 0)
+    }
+}
+
+/// What the frame clock object heard, behind a lock for the program to
+/// look at: what is whole, and the events of the batch that is not
+/// whole yet.
+#[derive(Debug, Default)]
+struct Paces(Mutex<Paced>);
+
+#[derive(Debug, Default)]
+struct Paced {
+    said: ClockSaid,
+    output: Option<ObjectId>,
+    timing: Option<Timing>,
+}
+
+impl ObjectData for Paces {
+    fn event(
+        self: Arc<Self>,
+        _backend: &Backend,
+        event: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData>> {
+        let mut paced = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match (event.opcode, &event.args[..]) {
+            (clock::OUTPUT, [Argument::Object(output)]) => paced.output = Some(output.clone()),
+            (
+                clock::TIMING,
+                &[Argument::Uint(refresh_ns), Argument::Uint(lead_ns), Argument::Uint(flags)],
+            ) => paced.timing = Some(Timing { refresh_ns, lead_ns, flags }),
+            (clock::DONE, []) => {
+                if let Some(output) = paced.output.take() {
+                    paced.said.output = Some(output);
+                }
+                if let Some(timing) = paced.timing.take() {
+                    paced.said.timing = Some(timing);
+                }
+                paced.said.batches = paced.said.batches.wrapping_add(1);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn destroyed(&self, _object: ObjectId) {}
+}
+
+/// A window's frame clock: through it a program hears when the window's
+/// frames must arrive (`protocols/dukovo-frame-clock-v1.xml`).
+#[derive(Debug)]
+pub struct FrameClock {
+    backend: Backend,
+    object: ObjectId,
+    paces: Arc<Paces>,
+}
+
+impl FrameClock {
+    /// Makes the frame clock of the window whose `wl_surface` is
+    /// `surface`, which has its `xdg_toplevel` already, with a manager
+    /// bound from the global `global` of `registry` and let go again:
+    /// the object outlives it.
+    ///
+    /// # Errors
+    ///
+    /// When the registry or the surface is gone.
+    pub fn of(
+        backend: &Backend,
+        registry: &ObjectId,
+        global: Global,
+        surface: &ObjectId,
+    ) -> Result<FrameClock, NotSent> {
+        let manager = bind(backend, registry, global, &frame_clock::MANAGER)?;
+        let paces = Arc::new(Paces::default());
+        let get = [Argument::NewId(ObjectId::null()), Argument::Object(surface.clone())];
+        let makes = Some(paces.clone() as Arc<dyn ObjectData>);
+        let get_frame_clock = frame_clock::manager::GET_FRAME_CLOCK;
+        let object = request(backend, &manager, get_frame_clock, get, makes, None)?;
+        request(backend, &manager, frame_clock::manager::DESTROY, [], None, None)?;
+        Ok(FrameClock { backend: backend.clone(), object, paces })
+    }
+
+    /// What the window server said of the clock, as of the last batch
+    /// it ended with `done`.
+    pub fn said(&self) -> ClockSaid {
+        self.paces.0.lock().unwrap_or_else(PoisonError::into_inner).said.clone()
+    }
+
+    /// How many batches the window server ended with `done`: a program
+    /// that looks after each wait takes [`FrameClock::said`] only when
+    /// this changed.
+    pub fn batches(&self) -> u32 {
+        self.paces.0.lock().unwrap_or_else(PoisonError::into_inner).said.batches
+    }
+
+    /// Stops hearing of the window's frames.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn stop(self) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, clock::DESTROY, [], None, None).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
+
+    type Event = Message<ObjectId, OwnedFd>;
+
+    fn event(opcode: u16, args: impl IntoIterator<Item = Argument<ObjectId, OwnedFd>>) -> Event {
+        Message { sender_id: ObjectId::null(), opcode, args: args.into_iter().collect() }
+    }
+
+    fn timing(refresh_ns: u32, lead_ns: u32, flags: u32) -> Event {
+        event(clock::TIMING, [refresh_ns, lead_ns, flags].map(Argument::Uint))
+    }
+
+    fn done() -> Event {
+        event(clock::DONE, [])
+    }
+
+    /// What a frame clock says after it heard `events`, on a connection
+    /// nothing answers.
+    fn heard(events: Vec<Event>) -> ClockSaid {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let backend = Backend::connect(ours).unwrap();
+        let paces = Arc::new(Paces::default());
+        for event in events {
+            assert!(paces.clone().event(&backend, event).is_none());
+        }
+        paces.0.lock().unwrap().said.clone()
+    }
+
+    #[test]
+    fn a_frame_clock_is_whole_at_the_done_that_ends_a_batch() {
+        assert_eq!(heard(vec![timing(16_666_667, 3_000_000, 0)]), ClockSaid::default());
+        let said = heard(vec![timing(16_666_667, 3_000_000, 0), done()]);
+        let expected = Timing { refresh_ns: 16_666_667, lead_ns: 3_000_000, flags: 0 };
+        assert_eq!((said.timing, said.batches, said.variable()), (Some(expected), 1, false));
+    }
+
+    #[test]
+    fn a_later_batch_changes_what_it_says_and_a_batch_without_timing_keeps_it() {
+        let said = heard(vec![
+            timing(16_666_667, 3_000_000, 0),
+            done(),
+            timing(6_944_444, 2_500_000, flags::VARIABLE),
+            done(),
+            done(),
+        ]);
+        let expected = Timing { refresh_ns: 6_944_444, lead_ns: 2_500_000, flags: flags::VARIABLE };
+        assert_eq!((said.timing, said.batches, said.variable()), (Some(expected), 3, true));
+    }
+
+    #[test]
+    fn the_output_is_kept_with_its_batch_and_an_event_of_a_later_version_is_left_alone() {
+        let output = event(clock::OUTPUT, [Argument::Object(ObjectId::null())]);
+        let later = event(77, [Argument::Uint(1)]);
+        let said = heard(vec![later, output, done()]);
+        assert_eq!((said.output, said.timing, said.batches), (Some(ObjectId::null()), None, 1));
     }
 }

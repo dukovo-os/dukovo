@@ -253,7 +253,10 @@ impl Window {
         if let Some((registry, global)) = registry.as_ref().zip(told.names) {
             let _ = client::name_window(&backend, registry, global, &toplevel.id(), NAME);
         }
+        // The program describes its windows in version 1, whose three
+        // actions are all it takes.
         let accessible = registry.as_ref().zip(told.describes).and_then(|(registry, global)| {
+            let global = (global.0, global.1.min(1));
             Accessible::of(&backend, registry, global, &toplevel.id()).ok()
         });
         // A commit with no picture asks for the first configure.
@@ -452,7 +455,8 @@ impl Window {
             self.outbox.push_back(Heard::Held(false));
         }
         let asked = shown.accessible.as_ref().map_or_default(Accessible::asked);
-        for (node, action) in asked {
+        for asked in asked {
+            let (node, action) = (asked.node, asked.action);
             self.outbox.push_back(Heard::Asked { node, action });
         }
     }

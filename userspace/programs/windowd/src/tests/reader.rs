@@ -10,6 +10,7 @@
 //! the reader it started; a program that describes its window is the
 //! test program too.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
@@ -24,10 +25,11 @@ use input::abi::{
 };
 use reading::says;
 use reading::tree::{Node, Role, Tree, Update};
-use window_protocols::accessibility::UPDATE_MOST;
+use window_protocols::accessibility::accessible::PARTS_SINCE;
+use window_protocols::accessibility::{PIECES_MOST, UPDATE_MOST};
 use window_protocols::client::{NotSent, Reader};
 use window_protocols::reader::{Kind as Whose, Typed};
-use window_test::{Action, Heard, ReaderTold};
+use window_test::{Action, Asked, Heard, ReaderTold};
 
 use super::notices::{notice, notify};
 use super::who::app;
@@ -55,6 +57,11 @@ enum Told {
     Keyboard(u32),
     /// A window's number, the update's serial, and the update.
     Tree(u32, u32, Update),
+    /// A window's number, and how long a piece of its next update is.
+    Part(u32, usize),
+    /// A window's number, and the version its program describes it
+    /// in.
+    Speaks(u32, u32),
     /// A key's code, and whether Shift is held.
     Key(u16, bool),
     Typed(Typed),
@@ -62,7 +69,10 @@ enum Told {
 }
 
 impl Told {
-    fn of(told: ReaderTold) -> Told {
+    /// What `told` is, with the pieces of updates that came before it
+    /// in `pieces`, by their windows' numbers: an update that came in
+    /// pieces is read whole, as the reader reads it.
+    fn of(told: ReaderTold, pieces: &mut HashMap<u32, Vec<u8>>) -> Told {
         match told {
             ReaderTold::Window { id, title, program, kind } => {
                 Told::Window(id, title, program, kind)
@@ -70,11 +80,20 @@ impl Told {
             ReaderTold::WindowGone(id) => Told::Gone(id),
             ReaderTold::Keyboard(id) => Told::Keyboard(id),
             ReaderTold::Tree { window, file, size, serial } => {
-                let mut bytes = vec![0; size as usize];
-                File::from(file).read_exact_at(&mut bytes, 0).unwrap();
+                let mut bytes = pieces.remove(&window).unwrap_or_default();
+                let mut last = vec![0; size as usize];
+                File::from(file).read_exact_at(&mut last, 0).unwrap();
+                bytes.extend(last);
                 let update = Update::read(&bytes).expect("what was passed is no update");
                 Told::Tree(window, serial, update)
             }
+            ReaderTold::TreePart { window, file, size } => {
+                let mut bytes = vec![0; size as usize];
+                File::from(file).read_exact_at(&mut bytes, 0).unwrap();
+                pieces.entry(window).or_default().extend(bytes);
+                Told::Part(window, size as usize)
+            }
+            ReaderTold::Speaks { window, version } => Told::Speaks(window, version),
             ReaderTold::Key { code, shift } => Told::Key(code, shift),
             ReaderTold::Typed(typed) => Told::Typed(typed),
             ReaderTold::Front(front) => Told::Front(front),
@@ -134,7 +153,8 @@ impl World {
     fn reader_told(&mut self, reader: &Program) -> Vec<Told> {
         self.settle();
         let told = self.ask(reader, |client| client.reader_told().unwrap());
-        told.into_iter().map(Told::of).collect()
+        let mut pieces = HashMap::new();
+        told.into_iter().map(|told| Told::of(told, &mut pieces)).collect()
     }
 
     /// Has the reader ask the desktop with `ask`, and waits until the
@@ -218,9 +238,12 @@ fn a_program_is_asked_for_its_tree_only_while_a_reader_listens() {
     let desktop = Node { id: 1, role: Role::Pane, name: "Desktop".to_owned(), ..Node::default() };
     // Nothing of the desktop's own has the keys.
     let own = Update { root: Some(1), focus: Some(0), nodes: vec![desktop], say: Vec::new() };
+    // The reader hears which version the window is described in
+    // before anything of what it holds.
+    let speaks = Told::Speaks(1, PARTS_SINCE);
     assert_eq!(
         world.reader_told(&reader),
-        [Told::Front(true), Told::window(1), Told::Keyboard(1), Told::Tree(0, 1, own)]
+        [Told::Front(true), Told::window(1), speaks, Told::Keyboard(1), Told::Tree(0, 1, own)]
     );
     assert!(world.wants_tree(&program));
     // What it sends now reaches the reader as it was sent.
@@ -235,7 +258,9 @@ fn a_program_is_asked_for_its_tree_only_while_a_reader_listens() {
     world.ask(&reader, |client| client.read_desktop().unwrap());
     assert!(world.wants_tree(&program));
     let told = world.reader_told(&reader);
-    assert_eq!(told[..3], [Told::Front(true), Told::window(2), Told::Keyboard(2)]);
+    let again =
+        [Told::Front(true), Told::window(2), Told::Speaks(2, PARTS_SINCE), Told::Keyboard(2)];
+    assert_eq!(told[..4], again);
 }
 
 #[test]
@@ -245,7 +270,8 @@ fn a_window_that_comes_while_the_reader_listens_is_asked_for_its_tree_once_descr
     assert_eq!(world.reader_told(&reader)[..2], [Told::Front(true), Told::Keyboard(0)]);
     let program = world.describing(7);
     assert!(world.wants_tree(&program));
-    assert_eq!(world.reader_told(&reader), [Told::window(1), Told::Keyboard(1)]);
+    let told = world.reader_told(&reader);
+    assert_eq!(told, [Told::window(1), Told::Keyboard(1), Told::Speaks(1, PARTS_SINCE)]);
     // The reader's connection ends, as when the reader fails: the
     // program is told to build nothing.
     drop(reader);
@@ -356,7 +382,8 @@ fn a_program_that_describes_its_window_no_more_has_it_told_of_anew() {
     world.ask(&program, |client| client.describe().unwrap());
     assert!(world.wants_tree(&program));
     world.updates(&program, &button("OK"));
-    assert_eq!(world.reader_told(&reader), [Told::Tree(2, 1, button("OK"))]);
+    let told = world.reader_told(&reader);
+    assert_eq!(told, [Told::Speaks(2, PARTS_SINCE), Told::Tree(2, 1, button("OK"))]);
 }
 
 #[test]
@@ -672,6 +699,72 @@ fn a_notification_is_said_once_when_it_comes() {
 }
 
 #[test]
+fn an_update_sent_in_pieces_reaches_the_reader_piece_by_piece_and_then_whole() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let reader = world.reads();
+    world.reader_told(&reader);
+    let update = button("A button whose update comes in pieces");
+    let sent = written(&update);
+    let length = sent.len();
+    world.ask(&program, move |client| client.update_in_pieces(&sent, 16).unwrap());
+    let told = world.reader_told(&reader);
+    let (last, parts) = told.split_last().unwrap();
+    assert_eq!(*last, Told::Tree(1, 1, update));
+    assert_eq!(parts.len(), length.div_ceil(16) - 1);
+    assert!(parts.iter().all(|part| *part == Told::Part(1, 16)), "{parts:?}");
+    // One piece more than an update may have ends the program.
+    let more = "x".repeat(PIECES_MOST as usize + 1);
+    let sent = world.ask(&program, move |client| {
+        client.update_in_pieces(&more, 1).and_then(|()| client.caught_up())
+    });
+    assert!(sent.is_err());
+}
+
+#[test]
+fn a_reader_of_version_1_hears_no_versions_and_no_update_that_came_in_pieces() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let reader = world.reader();
+    world.ask(&reader, |client| client.read_desktop_in(1).unwrap());
+    let told = world.reader_told(&reader);
+    assert!(!told.iter().any(|told| matches!(told, Told::Speaks(..))), "{told:?}");
+    let sent = written(&button("OK"));
+    world.ask(&program, move |client| client.update_in_pieces(&sent, 8).unwrap());
+    assert_eq!(world.reader_told(&reader), []);
+    // An update in one piece reaches it as before.
+    world.updates(&program, &button("OK"));
+    assert_eq!(world.reader_told(&reader), [Told::Tree(1, 1, button("OK"))]);
+}
+
+#[test]
+fn an_action_with_an_argument_is_asked_only_of_a_program_of_version_2() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let older = world.program();
+    world.show(&older, SIZE, 8);
+    world.ask(&older, |client| client.describe_in(1).unwrap());
+    let reader = world.reads();
+    let told = world.reader_told(&reader);
+    assert!(told.contains(&Told::Speaks(1, PARTS_SINCE)), "{told:?}");
+    assert!(told.contains(&Told::Speaks(2, 1)), "{told:?}");
+    for window in [1, 2] {
+        world.reader_asks(&reader, move |reader| {
+            reader.act_on(window, 3, Action::SetValue, "37.5")?;
+            reader.act_on(window, 4, Action::Run, "task.pin")?;
+            // Each action comes by its own request, and by no other.
+            reader.act_on(window, 5, Action::Press, "")?;
+            reader.act(window, 6, Action::Increment)
+        });
+    }
+    let asked = world.ask(&program, |client| client.asked_of_nodes().unwrap());
+    let set = Asked { node: 3, action: Action::SetValue, argument: "37.5".to_owned() };
+    let run = Asked { node: 4, action: Action::Run, argument: "task.pin".to_owned() };
+    assert_eq!(asked, [set, run]);
+    assert_eq!(world.ask(&older, |client| client.asked_of_nodes().unwrap()), []);
+}
+
+#[test]
 fn what_the_reader_asks_of_a_node_is_asked_of_the_window_s_program() {
     let mut world = World::one_screen();
     let program = world.describing(7);
@@ -683,6 +776,8 @@ fn what_the_reader_asks_of_a_node_is_asked_of_the_window_s_program() {
     // Of a window that is not there, nothing is asked of any program.
     world.reader_asks(&reader, |reader| reader.act(9, 2, Action::Press));
     let asked = world.ask(&program, |client| client.asked_of_nodes().unwrap());
+    let asked: Vec<(u32, Action)> =
+        asked.into_iter().map(|asked| (asked.node, asked.action)).collect();
     assert_eq!(asked, [(2, Action::Press), (5, Action::Focus)]);
     assert_eq!(world.ask(&other, |client| client.asked_of_nodes().unwrap()), Vec::new());
 }

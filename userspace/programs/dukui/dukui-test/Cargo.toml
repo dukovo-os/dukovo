@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-test"
+description = "A DukUI window for the tests of test images: it shows one color, says what it hears of the window server on its standard output, and takes lines on a socket that change the color or close it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The place of the command socket, which the driver's `tell` writes to.
+dukui-driver = { path = "../dukui-driver" }
+# The platform the window is opened through, and the loop it waits in.
+dukui-platform = { path = "../dukui-platform" }
+
+[lints]
+workspace = true

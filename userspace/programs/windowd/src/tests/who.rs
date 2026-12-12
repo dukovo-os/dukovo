@@ -211,8 +211,10 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
     // Whatever is added here acts on a program's own windows alone, or
     // is listed with who may have it (ADR 0843): nothing a program is
     // offered shows it another program's windows or sends them input.
-    const EVERY: [&str; 21] = [
+    const EVERY: [&str; 24] = [
         "dukovo_accessibility_manager_v1",
+        "dukovo_frame_clock_manager_v1",
+        "dukovo_look_v1",
         "dukovo_session_manager_v1",
         "dukovo_title_bar_manager_v1",
         "wl_compositor",
@@ -224,6 +226,7 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
         "wp_cursor_shape_manager_v1",
         "wp_fractional_scale_manager_v1",
         "wp_presentation",
+        "wp_single_pixel_buffer_manager_v1",
         "wp_tearing_control_manager_v1",
         "wp_viewporter",
         "xdg_wm_base",
@@ -245,6 +248,12 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
         offered.sort();
         let mut wanted: Vec<&str> =
             EVERY.into_iter().filter(|name| watches || *name != WATCHING).collect();
+        // The window server of a test image offers its person's own
+        // programs the test input, which neither a program in a sandbox
+        // nor root's has (ADR 1039).
+        if cfg!(feature = "test-input") && kind == Kind::Own {
+            wanted.push("dukovo_test_input_v1");
+        }
         wanted.sort_unstable();
         assert_eq!(offered, wanted, "{kind:?}");
     }

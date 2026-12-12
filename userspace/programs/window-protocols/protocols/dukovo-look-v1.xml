@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_look_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="the person's look, for every program">
+    A program that draws in the person's look needs to know what it is:
+    the colors and sizes of the theme, the scheme, the window color, how
+    large the text is, whether motion and transparency are reduced, and
+    the person's languages and formats. The window server knows all of
+    it already, because it draws every window's frame in the same look,
+    so it tells every program. A program reads nothing else to look
+    right, and so it looks right whether it runs in a sandbox or not.
+
+    The window server sends every event of the interface when a program
+    binds the global, and each again when its value changes, whether
+    the person changed a setting or a theme file. A done event ends each
+    batch of events and says that what the program has heard is whole:
+    the program changes what it shows once, at done.
+
+    dukovo-look(7) describes the file of tokens.
+  </description>
+
+  <interface name="dukovo_look_v1" version="1">
+    <description summary="the person's look">
+      The global every program of the desktop may bind.
+    </description>
+
+    <enum name="scheme">
+      <description summary="which of the desktop's schemes shows">
+        The person chooses one of three schemes. Every token has a value
+        in each, and the tokens event holds the values of the scheme
+        that shows.
+      </description>
+      <entry name="dark" value="0" summary="light things on dark grounds"/>
+      <entry name="light" value="1" summary="dark things on light grounds"/>
+      <entry name="high_contrast" value="2"
+             summary="black and white, with lines that show"/>
+    </enum>
+
+    <enum name="reduce" bitfield="true">
+      <description summary="what the person asked to have reduced">
+        The bits of the reduce event. A program that draws its own
+        animation or translucency does as these say; the standard
+        widgets of the toolkit already do.
+      </description>
+      <entry name="motion" value="1" summary="nothing moves or fades on the way"/>
+      <entry name="transparency" value="2"
+             summary="translucent surfaces are solid"/>
+    </enum>
+
+    <enum name="renderer">
+      <description summary="how the window server draws glass">
+        Glass lets what lies beneath a frame show through it, blurred.
+        The basic look is a tint without the blur.
+      </description>
+      <entry name="glass" value="0" summary="frames of glass"/>
+      <entry name="basic" value="1" summary="frames that are a tint"/>
+    </enum>
+
+    <enum name="measurement">
+      <description summary="the system of measurement the person uses">
+        What the person measures lengths, weights and volumes in.
+      </description>
+      <entry name="metric" value="0" summary="meters, grams and liters"/>
+      <entry name="us" value="1" summary="the United States' customary units"/>
+      <entry name="uk" value="2"
+             summary="miles and pints with metric weights, as in the United Kingdom"/>
+    </enum>
+
+    <enum name="temperature">
+      <description summary="the scale the person reads temperatures in"/>
+      <entry name="celsius" value="0" summary="degrees Celsius"/>
+      <entry name="fahrenheit" value="1" summary="degrees Fahrenheit"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop hearing of the look">
+        The window server sends nothing more to the object.
+      </description>
+    </request>
+
+    <event name="tokens">
+      <description summary="the resolved table of tokens">
+        The tokens of the scheme that shows, as the compact form
+        dukovo-look(7) describes: a file of UTF-8 text, of which the
+        first size bytes are the table. The file is a memory file the
+        window server made and does not change again, so a program may
+        map it or read it at its own time and keep the descriptor. A
+        changed table is another file, in another tokens event.
+
+        The size is at most 65536. A program reads a file that is more
+        with no trust: dukovo-look(7) says what it refuses.
+      </description>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+    </event>
+
+    <event name="scheme">
+      <description summary="which scheme shows">
+        The scheme the tokens are of.
+      </description>
+      <arg name="scheme" type="uint" enum="scheme"/>
+    </event>
+
+    <event name="window_color">
+      <description summary="the person's window color">
+        The window color the person chose, which tints the frames and
+        the glass: its name in the theme (twilight, lagoon, graphite,
+        sky, steel, fern, orchid or duke), or #RRGGBB for a color of
+        their own. The rgb is the same color as 0xRRGGBB, whatever its
+        name. The intensity, from 15 to 85, is how much of it the frames
+        take.
+
+        A program does not paint its own window with it: it is for a
+        program that draws something that goes with the window's frame.
+        In the high contrast scheme the frames take no window color.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="rgb" type="uint"/>
+      <arg name="intensity" type="uint"/>
+    </event>
+
+    <event name="text_size">
+      <description summary="how large the text is">
+        The person's text size, as a percent of the size a theme is
+        designed for: 100, 133 or 167.
+      </description>
+      <arg name="percent" type="uint"/>
+    </event>
+
+    <event name="reduce">
+      <description summary="what is reduced">
+        The bits of the reduce enum that the person turned on.
+      </description>
+      <arg name="bits" type="uint" enum="reduce"/>
+    </event>
+
+    <event name="renderer">
+      <description summary="glass or basic">
+        How the window server draws frames now. The high contrast scheme
+        is always basic.
+      </description>
+      <arg name="renderer" type="uint" enum="renderer"/>
+    </event>
+
+    <event name="desktop_style">
+      <description summary="the desktop style">
+        The name of the person's desktop style: horizon, zenith,
+        quadrant or meridian. A name this version does not know is
+        one of a later version.
+      </description>
+      <arg name="style" type="string"/>
+    </event>
+
+    <event name="languages">
+      <description summary="the person's languages">
+        BCP 47 tags separated by single spaces, in the order the person
+        prefers them. If the person chose a language for the program
+        that binds, it is the first.
+      </description>
+      <arg name="tags" type="string"/>
+    </event>
+
+    <event name="formats">
+      <description summary="the locale of numbers and dates">
+        The locale, as a BCP 47 tag, whose number, date and time
+        formats the person chose. It may differ from the languages.
+      </description>
+      <arg name="locale" type="string"/>
+    </event>
+
+    <event name="units">
+      <description summary="measurement and temperature">
+        The system of measurement and the temperature scale the person
+        uses.
+      </description>
+      <arg name="measurement" type="uint" enum="measurement"/>
+      <arg name="temperature" type="uint" enum="temperature"/>
+    </event>
+
+    <event name="done">
+      <description summary="what was sent is whole">
+        Ends a batch of events. Sent after the events of the bind, and
+        after the events of every change, all of which arrive together.
+        A program that rebuilds its views for a change does it once, at
+        done.
+      </description>
+    </event>
+  </interface>
+</protocol>

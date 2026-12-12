@@ -125,6 +125,9 @@ fn a_busy_pointer_turns_in_its_plane_alone_and_stands_still_where_nothing_moves(
     world.heard(&program, |heard| matches!(heard, Heard::Enter(..)));
     world.settle();
     world.ask(&program, |client| client.point_as(PointerShape::Wait)).unwrap();
+    // The program's answer comes once its request is sent, which the
+    // desktop may not have read yet: the next turn reads it.
+    world.turn();
     // 1.1 seconds, a turn: 550 turns of the loop of 2 milliseconds.
     let before = world.showed();
     let mut woken = 0;

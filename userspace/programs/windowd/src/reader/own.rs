@@ -47,7 +47,7 @@ const QUESTION: &str = "An answer is asked for. Press Control Alt Delete to give
                         system's own prompt.";
 
 /// windowd's own things at one time.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Own {
     nodes: Vec<Node>,
     /// The node that has the keys, or 0 while a program has them.

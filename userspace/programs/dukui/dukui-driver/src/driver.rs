@@ -1,0 +1,237 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The connection to windowd and its test input: binding the global,
+//! sending input and waiting for the windows to be as a test wants.
+
+use std::fmt;
+use std::io;
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
+
+use sysapi::poll::wait_readable;
+use wayland_client::backend::{ReadEventsGuard, WaylandError};
+use wayland_client::protocol::wl_registry;
+use wayland_client::{Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle};
+use window_protocols::client::{Global, NotSent, TestInput, WindowsSaid};
+
+/// Why the driver cannot go on.
+#[derive(Debug)]
+pub enum Error {
+    /// There is no window server to connect to.
+    NoServer(String),
+    /// The window server does not offer the test input: it is the one
+    /// of a release image.
+    NoTestInput,
+    /// The window server is gone.
+    Gone,
+    /// The window server ended the connection, with this reason.
+    Refused(String),
+    /// Reading or writing the connection failed.
+    Io(io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::NoServer(why) => write!(
+                f,
+                "cannot connect to the window server: {why} (WAYLAND_DISPLAY names its socket \
+                 in XDG_RUNTIME_DIR)"
+            ),
+            Error::NoTestInput => f.write_str(
+                "the window server offers no test input: only the windowd of a test image does",
+            ),
+            Error::Gone => f.write_str("the window server is gone"),
+            Error::Refused(why) => write!(f, "the window server refused: {why}"),
+            Error::Io(why) => why.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<NotSent> for Error {
+    fn from(_: NotSent) -> Error {
+        Error::Gone
+    }
+}
+
+/// What the window server's registry offered.
+#[derive(Debug, Default)]
+struct Offered {
+    test_input: Option<Global>,
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for Offered {
+    fn event(
+        offered: &mut Offered,
+        _registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        (): &(),
+        _connection: &Connection,
+        _handle: &QueueHandle<Offered>,
+    ) {
+        let wl_registry::Event::Global { name, interface, version } = event else { return };
+        if interface == window_protocols::test_input::TEST_INPUT.name {
+            offered.test_input = Some((name, version));
+        }
+    }
+}
+
+/// What a lost connection is said to be.
+fn gone(error: WaylandError) -> Error {
+    use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    match error {
+        WaylandError::Io(error)
+            if matches!(
+                error.kind(),
+                BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof
+            ) =>
+        {
+            Error::Gone
+        }
+        WaylandError::Io(error) => Error::Io(error),
+        WaylandError::Protocol(error) => Error::Refused(error.message),
+    }
+}
+
+fn dispatching(error: DispatchError) -> Error {
+    match error {
+        DispatchError::Backend(error) => gone(error),
+        DispatchError::BadMessage { .. } => Error::Gone,
+    }
+}
+
+/// A test program's connection to the window server, with the test
+/// input bound.
+#[derive(Debug)]
+pub struct Driver {
+    connection: Connection,
+    queue: EventQueue<Offered>,
+    offered: Offered,
+    input: TestInput,
+}
+
+impl Driver {
+    /// Connects to the window server the environment names
+    /// (`WAYLAND_DISPLAY`), binds the test input and takes in the
+    /// first batch of events: the windows that are mapped.
+    ///
+    /// # Errors
+    ///
+    /// When there is no window server, or it offers no test input.
+    pub fn connect() -> Result<Driver, Error> {
+        let connection =
+            Connection::connect_to_env().map_err(|why| Error::NoServer(why.to_string()))?;
+        Driver::start(connection)
+    }
+
+    /// Takes the window server on the other end of `stream`: the
+    /// connection a test makes without an environment.
+    ///
+    /// # Errors
+    ///
+    /// When the window server offers no test input.
+    pub fn from_socket(stream: UnixStream) -> Result<Driver, Error> {
+        let connection = Connection::from_socket(stream).map_err(|_| Error::Gone)?;
+        Driver::start(connection)
+    }
+
+    fn start(connection: Connection) -> Result<Driver, Error> {
+        let mut queue = connection.new_event_queue();
+        let registry = connection.display().get_registry(&queue.handle(), ());
+        let mut offered = Offered::default();
+        queue.roundtrip(&mut offered).map_err(dispatching)?;
+        let global = offered.test_input.ok_or(Error::NoTestInput)?;
+        let input = TestInput::bind(&connection.backend(), &registry.id(), global)?;
+        let mut driver = Driver { connection, queue, offered, input };
+        // The window server answers the bind with the first batch, a
+        // moment after it answers the first request for a reply.
+        driver.finish()?;
+        Ok(driver)
+    }
+
+    /// The test input, to press keys and move the pointer with.
+    pub fn input(&self) -> &TestInput {
+        &self.input
+    }
+
+    /// What the window server said of the windows, as of the last batch
+    /// it ended with `done`.
+    pub fn said(&self) -> WindowsSaid {
+        self.input.said()
+    }
+
+    /// Has the window server read all that was sent and refuse what it
+    /// does not take. It answers two requests for a reply in turn, as
+    /// the first is answered before the input it follows is done, and a
+    /// refusal of that input, such as a character no key types, comes
+    /// before the second's answer.
+    ///
+    /// # Errors
+    ///
+    /// The window server's reason, if it ended the connection.
+    pub fn finish(&mut self) -> Result<(), Error> {
+        for _ in 0..2 {
+            self.queue.roundtrip(&mut self.offered).map_err(dispatching)?;
+        }
+        Ok(())
+    }
+
+    /// Waits until `found` is given something of what the window server
+    /// said of the windows, for at most `patience`. Returns what it
+    /// found, or none if the time passed.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone or refuses.
+    pub fn wait_for<T>(
+        &mut self,
+        patience: Duration,
+        mut found: impl FnMut(&WindowsSaid) -> Option<T>,
+    ) -> Result<Option<T>, Error> {
+        let until = Instant::now() + patience;
+        loop {
+            if let Some(found) = found(&self.input.said()) {
+                return Ok(Some(found));
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            self.listen(left)?;
+        }
+    }
+
+    /// Sends what is waiting to go, then takes in what the window server
+    /// sent, waiting for at most `patience` for something to come.
+    fn listen(&mut self, patience: Duration) -> Result<(), Error> {
+        self.queue.dispatch_pending(&mut self.offered).map_err(dispatching)?;
+        let Some(reading) = self.queue.prepare_read() else { return Ok(()) };
+        self.send_waiting()?;
+        if wait_readable(self.connection.as_fd(), patience).map_err(Error::Io)? {
+            read(reading)?;
+            self.queue.dispatch_pending(&mut self.offered).map_err(dispatching)?;
+        }
+        Ok(())
+    }
+
+    /// Sends the requests that wait in the connection's buffer.
+    fn send_waiting(&self) -> Result<(), Error> {
+        match self.connection.flush() {
+            Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            other => other.map_err(gone),
+        }
+    }
+}
+
+/// Reads what the window server sent. Nothing to read is no failure:
+/// another reader of the descriptor took it.
+fn read(reading: ReadEventsGuard) -> Result<(), Error> {
+    match reading.read() {
+        Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+        other => other.map(drop).map_err(gone),
+    }
+}

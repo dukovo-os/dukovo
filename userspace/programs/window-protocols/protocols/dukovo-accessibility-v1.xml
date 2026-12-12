@@ -27,9 +27,14 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     describes. The window server does not read it. It passes the file
     to the screen reader, which is a program of the desktop's own and
     no other program's.
+
+    Version 2 adds the update in pieces, for a window whose whole tree
+    is larger than one file may be, and the actions that carry an
+    argument. Version 1's requests and events keep their meaning, and
+    the tree's format of version 2 holds version 1's.
   </description>
 
-  <interface name="dukovo_accessibility_manager_v1" version="1">
+  <interface name="dukovo_accessibility_manager_v1" version="2">
     <description summary="gives windows an accessible object">
       The global a program binds to describe its windows.
     </description>
@@ -59,7 +64,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     </request>
   </interface>
 
-  <interface name="dukovo_accessible_v1" version="1">
+  <interface name="dukovo_accessible_v1" version="2">
     <description summary="what a toplevel's window holds">
       While a toplevel has an accessible object, its program says
       through it what the window holds, as far as the wanted event asks.
@@ -97,6 +102,22 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="press" value="1"
              summary="do what a click on the node does"/>
       <entry name="show" value="2" summary="scroll the node into sight"/>
+      <entry name="set_value" value="3" since="2"
+             summary="give the node the value the argument holds"/>
+      <entry name="increment" value="4" since="2"
+             summary="raise the node's value a step"/>
+      <entry name="decrement" value="5" since="2"
+             summary="lower the node's value a step"/>
+      <entry name="expand" value="6" since="2"
+             summary="show the node's children"/>
+      <entry name="collapse" value="7" since="2"
+             summary="fold the node's children away"/>
+      <entry name="set_selection" value="8" since="2"
+             summary="select the node's text the argument names"/>
+      <entry name="show_menu" value="9" since="2"
+             summary="open the node's context menu"/>
+      <entry name="run" value="10" since="2"
+             summary="run the node's command the argument names"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -137,6 +158,29 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         The first update after a wanted event that begins to ask for
         the tree holds the whole tree. Each later one holds the nodes
         that changed.
+
+        The update ends any update_part pieces sent before it: they and
+        its own file are the update, in their order.
+      </description>
+      <arg name="fd" type="fd"/>
+      <arg name="size" type="uint"/>
+    </request>
+
+    <request name="update_part" since="2">
+      <description summary="send a piece of an update of the tree">
+        A piece of an update that does not end it: the first size bytes
+        of the file, as for update, which follow those of the pieces
+        sent before it. The update request sends the last piece, and
+        the reader reads the pieces and that file together as one
+        update. A piece may end in the middle of a character.
+
+        A piece of more than 262144 bytes, or an update of more than
+        64 pieces, the last one too, is the too_large error: an update
+        holds 16 MiB at the most. Pieces sent while the wanted event
+        does not ask for the tree are dropped with the update they
+        begin, and so is an update one of whose files is not at least
+        size bytes long. An update sent in pieces is dropped, too,
+        while the desktop's screen reader is one that takes no pieces.
       </description>
       <arg name="fd" type="fd"/>
       <arg name="size" type="uint"/>
@@ -150,8 +194,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
         A program that sends updates faster than they are read is told
         to stop, with a value that lacks the tree, and to start again,
-        with one that has it, once they are read. It then starts over
-        with the whole tree.
+        with one that has it, once they are read: it is stopped once 64
+        updates, or more than 64 pieces of updates, wait. It then
+        starts over with the whole tree.
       </description>
       <arg name="what" type="uint" enum="wanted"/>
     </event>
@@ -165,6 +210,33 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       </description>
       <arg name="node" type="uint"/>
       <arg name="action" type="uint" enum="action"/>
+      <arg name="serial" type="uint"/>
+    </event>
+
+    <event name="act_on" since="2">
+      <description summary="the screen reader asks something of a node">
+        As act, for the actions that came with version 2, each with its
+        argument, which is UTF-8:
+
+        For set_value, the value as the node's value key says it in the
+        tree: a field's text, or a slider's number as "37.5".
+
+        For set_selection, four numbers from 0 with a space between:
+        the row and the character of the selection's anchor, then those
+        of its end, where the text cursor goes, as the caret key counts
+        them. Both the same is no selection, with the cursor there.
+
+        For run, the ID of one of the node's commands, as its commands
+        key lists them.
+
+        For the others, nothing.
+
+        A program checks the argument as it checks anything a person
+        types, and ignores what it cannot do.
+      </description>
+      <arg name="node" type="uint"/>
+      <arg name="action" type="uint" enum="action"/>
+      <arg name="argument" type="string"/>
       <arg name="serial" type="uint"/>
     </event>
   </interface>
