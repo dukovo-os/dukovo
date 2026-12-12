@@ -435,13 +435,22 @@ server (*A SCREEN SESSION*) sends the request, and *sessiond* locks it; in
 a desktop that *desktop*(1) started the key does nothing.
 
 Ctrl+Alt+T starts a terminal in the desktop, in any desktop: a screen
-session's or one *desktop*(1) started. windowd starts *terminal*(1) by its
-command name, found on the *PATH*, with *WAYLAND_DISPLAY* the whole path
-of this desktop's socket and windowd's own *XDG_RUNTIME_DIR* (the
-person's runtime folder), in a process group of its own and with the null
-device as its standard input, output and error. It
-starts none while a screen session is locked. The key reaches no program.
-windowd logs *desktop: Ctrl+Alt+T starts a terminal*, or why it could not.
+session's or one *desktop*(1) started. The key reaches no program.
+
+In a screen session windowd asks *sessiond*(8), which has *authd*(8)
+start *terminal*(1) as the person, in the person's own domain and login
+session, as it started the session's first program, and never in the
+window server's domain (*A SCREEN SESSION*). windowd logs *desktop:
+Ctrl+Alt+T asks for a terminal*, and asks nothing while the session is
+locked.
+
+In a desktop that *desktop*(1) started, windowd starts *terminal*(1)
+itself, by its command name, found on the *PATH*, with *WAYLAND_DISPLAY*
+the whole path of this desktop's socket and windowd's own
+*XDG_RUNTIME_DIR* (the person's runtime folder), in a process group of
+its own and with the null device as its standard input, output and
+error. windowd logs *desktop: Ctrl+Alt+T starts a terminal*, or why it
+could not.
 
 # THE HELP LINE
 

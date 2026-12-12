@@ -990,6 +990,9 @@ impl Authd {
                     self.screen_new_password(i, &files, ticket, new, peer, now)
                 }
                 Request::ScreenReady { number } => (self.screen_ready(&files, *number, peer), now),
+                Request::ScreenTerminal { number } => {
+                    (self.screen_terminal(&files, *number, peer), now)
+                }
                 Request::ScreenUnlock { number, password } => {
                     self.screen_unlock(&files, *number, password, peer, now)
                 }
@@ -1797,7 +1800,7 @@ impl Authd {
         let Some(password) = password else {
             if ask && let Some(at) = self.password_at(user, pane, peer) {
                 let (asker, app) = match at {
-                    Asking::Screen(session) => screens::asker_of(peer.process, session),
+                    Asking::Screen(session) => self.screens.asker_of(peer.process, session),
                     Asking::Console(_) => (String::new(), String::new()),
                 };
                 let (name, shown) = (user.name.clone(), String::new());

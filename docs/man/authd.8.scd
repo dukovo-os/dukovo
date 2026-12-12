@@ -523,6 +523,16 @@ closes the connection, but for a session (below):
 	*XDG_SESSION_ID=*_N_ and *XDG_CURRENT_DESKTOP=Dukovo*. Refused for
 	a session that is ready already. Only *sessiond* may ask.
 
+*screen-terminal* _N_
+	Starts _/system/commands/terminal_ (*terminal*(1)) in session _N_,
+	for Ctrl+Alt+T in the session's desktop, as the session's first
+	program starts: as the person, in their own domain, joined to login
+	session _N_, with the same environment and on _/devices/null_. The
+	window server does not start it: what it starts runs in the screen
+	domain. The answer is *ok* and the new process's number, and the
+	start is in the audit log. Refused for a session that is not ready
+	or is ending. Only *sessiond* may ask.
+
 *screen-unlock* _N_ _password_
 	*ok* if _password_ is the password of session _N_'s person and
 	they may sign in now, else *wrong*, *closed* or *not-now* as for

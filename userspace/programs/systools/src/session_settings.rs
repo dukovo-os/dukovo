@@ -9,10 +9,11 @@
 //! the administrator's to write with an editor, and stay as they are, with
 //! every comment, as [`settings_edit`] keeps them.
 //!
-//! sessiond(8) reads the file when it starts and authd(8) reads
-//! `auto-sign-in` at the boot, so a change takes effect after the next
-//! restart of the machine, or of sessiond, which locks every session. The
-//! command never restarts it.
+//! sessiond(8) reads the file when it starts, and `auto-sign-in` at its
+//! first start since the boot alone, so a change takes effect after the
+//! next restart of the machine, or of sessiond, which locks every session;
+//! `auto-sign-in` after the next restart of the machine. The command never
+//! restarts it.
 //!
 //! When a value does not take, `session settings` says which and why;
 //! `log sessiond` says what sessiond made of the file.

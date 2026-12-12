@@ -1,15 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Ctrl+Alt+T: a terminal in the desktop.
+//! Ctrl+Alt+T: a terminal in a desktop that `desktop` started. A screen
+//! session's window server asks sessiond instead, and authd starts the
+//! terminal as the person (`session`).
 //!
 //! The chord starts `terminal`, found on the person's PATH, with
 //! WAYLAND_DISPLAY the whole path of this desktop's socket, so that its
 //! window shows here and not in another desktop of the person's. Its
-//! XDG_RUNTIME_DIR is windowd's own, the person's runtime folder: a
-//! screen session's socket lies in a folder of root's (ADR 1121), where
-//! a program can keep nothing. Only a windowd started with none gives
-//! the socket's folder.
+//! XDG_RUNTIME_DIR is windowd's own, the person's runtime folder; only a
+//! windowd started with none gives the socket's folder.
 //! It runs in a process group of its own, so that a signal sent to
 //! windowd's group does not reach it, and has the null device for its
 //! standard input, output and error: windowd's own go where windowd's

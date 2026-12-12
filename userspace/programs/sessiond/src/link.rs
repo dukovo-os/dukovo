@@ -81,8 +81,6 @@ impl Link {
         self.line.say(&said.line());
     }
 
-    /// What the window server said that sessiond knows. The rest is
-    /// dropped, with a line in the log.
     /// Asks the window server for a picture of its first screen, of
     /// `size`, in the memory file lent with the line. Returns whether it
     /// was asked.
@@ -122,6 +120,8 @@ impl Link {
         Some((pixels, *size))
     }
 
+    /// What the window server said that sessiond knows. The rest is
+    /// dropped, with a line in the log.
     pub fn hear(&mut self, number: Number) -> Vec<Says> {
         let mut heard = Vec::new();
         for line in self.line.hear() {

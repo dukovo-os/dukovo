@@ -74,7 +74,7 @@ use crate::link::Link;
 use crate::pictures::Pictures;
 use crate::power::{Asked, Open};
 use crate::prompts::{Asked as Prompt, Key, Prompts, What};
-use crate::sessions::{Do, Layer, Locks, Number, Phase, Sessions};
+use crate::sessions::{Do, Layer, Locks, Number, Phase, Session, Sessions};
 use crate::settings::Settings;
 use crate::socket::{Arrived, Listening, Peer, Request as Asking};
 use crate::ui::{Answer as Given, Checking, Intent, Password, Speak, Ui};
@@ -461,6 +461,8 @@ impl Sessiond {
             self.ui.due(),
             self.idle(now).map(|(at, _)| at),
             self.going.map(|going| going.until),
+            // Only a picture left for the next draw leaves it dirty.
+            (self.dirty && !self.sessions.dark()).then_some(now),
             clock,
         ]
         .into_iter()
@@ -593,6 +595,10 @@ impl Sessiond {
                     self.authd.ask(request, &[], For::End(number), now);
                 }
                 Do::LeaveFor(console) => self.leave_for(console, now),
+                Do::Terminal(number) => {
+                    let request = Request::ScreenTerminal { number };
+                    self.authd.ask(request, &[], For::Terminal(number), now);
+                }
             }
         }
     }
@@ -880,6 +886,12 @@ impl Sessiond {
                         self.ui.refused(refusal, now);
                     }
                 }
+            }
+            (For::Terminal(number), Answer::Done(process)) => {
+                eprintln!("sessiond: session {number} has a new terminal: process {process}");
+            }
+            (For::Terminal(number), Answer::Refused(words)) => {
+                eprintln!("sessiond: session {number}'s terminal did not start: {words}");
             }
             (For::AskTime(number), answer) => {
                 if self.ui.checking() != Some(Checking::AskTime(number)) {
@@ -1435,14 +1447,15 @@ impl Sessiond {
                 self.confirm(number, id, answer, now);
             }
             Intent::Prompted { id: Key::Authd(id), answer } => {
-                let typed = match answer {
-                    Given::Password(password) => Prompted::Password(password.take()),
-                    Given::Chose(choice) => Prompted::Chose(choice),
-                    Given::Canceled => Prompted::Cancelled,
-                };
-                // Never what was given: only that it was.
+                // Never what was given: only that it was. A password for a
+                // prompt that is gone is wiped as it is dropped.
                 if let Some(asked) = self.prompts.take(Key::Authd(id)) {
                     eprintln!("sessiond: prompt {id} of session {} answered", asked.session);
+                    let typed = match answer {
+                        Given::Password(password) => Prompted::Password(password.take()),
+                        Given::Chose(choice) => Prompted::Chose(choice),
+                        Given::Canceled => Prompted::Cancelled,
+                    };
                     self.prompted(id, typed, now);
                 }
                 // The session's next prompt shows, or the session again.
@@ -1458,16 +1471,9 @@ impl Sessiond {
     /// session's.
     fn verify(&mut self, number: Number, id: u32, mut what: What, now: u64) {
         let Some(session) = self.sessions.get(number) else { return };
-        let refusal = if session.locked {
-            Some("The session is locked.")
-        } else if session.signing_out {
-            Some("The session is signing out.")
-        } else if self.prompts.verify_of(number).is_some() {
-            Some("Another app is confirming that it's you.")
-        } else {
-            None
-        };
-        if let Some(words) = refusal {
+        let tile = self.tiles.iter().find(|tile| tile.name == session.name);
+        let busy = self.prompts.verify_of(number).is_some();
+        if let Some(words) = unavailable(session, tile, busy) {
             eprintln!("sessiond: confirmation {id} of session {number} is unavailable: {words}");
             return self.answer_verify(number, id, Verdict::Unavailable, words);
         }
@@ -1984,6 +1990,8 @@ impl Sessiond {
                 self.pictures.of(account, side, decode::decoded)
             });
             self.pictures.done();
+            // Drawn again at the loop's next turn, with the next picture.
+            self.dirty |= self.pictures.waiting();
         }
         // Logged as it is drawn: what is put on screens that are off
         // shows only once they turn on.
@@ -2157,7 +2165,6 @@ fn to_i32(value: u32) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
 
-/// The name of the account numbered `uid`, if there is one.
 /// The words of authd's refusal `words` of a session opened with no
 /// password, for whoever asked for it.
 fn refusal_words(words: &str) -> String {
@@ -2183,6 +2190,7 @@ fn picture_size(screens: &[(i32, (u32, u32))]) -> Option<(u32, u32)> {
     (size.0 > 0 && size.1 > 0).then_some(size)
 }
 
+/// The name of the account numbered `uid`, if there is one.
 fn name_of(uid: u32) -> Option<String> {
     let users = accounts::users(&fs::read_to_string(PASSWD).unwrap_or_default());
     users.entries().find(|user| user.uid == uid).map(|user| user.name.clone())
@@ -2235,9 +2243,55 @@ impl Status {
     }
 }
 
+/// Why confirming the person of `session`, whose tile is `tile`, is
+/// unavailable, if it is: locked, signing out, or `busy` confirming
+/// already; or with no password that only the person knows, as the
+/// guest's and an account whose password is empty, where anyone at the
+/// screens would confirm. With no tile, as before authd's first answer,
+/// that is not known, and authd's check of the password still holds.
+fn unavailable(session: &Session, tile: Option<&Tile>, busy: bool) -> Option<&'static str> {
+    if session.locked {
+        Some("The session is locked.")
+    } else if session.signing_out {
+        Some("The session is signing out.")
+    } else if busy {
+        Some("Another app is confirming that it's you.")
+    } else if tile.is_some_and(|tile| tile.guest) {
+        Some("The guest has no password to confirm with.")
+    } else if tile.is_some_and(|tile| tile.open) {
+        Some("This account has no password to confirm with.")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirming_needs_a_password_only_the_person_knows() {
+        let mut sessions = Sessions::default();
+        sessions.opened(40, "ana", 0);
+        let session = sessions.get(40).unwrap().clone();
+        let tile = |guest, open| Tile {
+            name: "ana".into(),
+            full_name: String::new(),
+            picture: false,
+            signed_in: Some(40),
+            guest,
+            open,
+        };
+        assert_eq!(unavailable(&session, Some(&tile(false, false)), false), None);
+        assert_eq!(unavailable(&session, None, false), None);
+        assert!(unavailable(&session, Some(&tile(true, false)), false).is_some());
+        assert!(unavailable(&session, Some(&tile(false, true)), false).is_some());
+        assert!(unavailable(&session, Some(&tile(false, false)), true).is_some());
+        let locked = Session { locked: true, ..session.clone() };
+        assert!(unavailable(&locked, Some(&tile(false, false)), false).is_some());
+        let leaving = Session { signing_out: true, ..session };
+        assert!(unavailable(&leaving, None, false).is_some());
+    }
 
     #[test]
     fn the_picture_under_a_prompt_is_a_small_copy_of_the_first_screen() {

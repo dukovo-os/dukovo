@@ -9,7 +9,10 @@
 //! child ([`crate::decode`]), and kept with the file's stamp: a picture
 //! that is changed or removed is seen at the next draw, and one that does
 //! not decode is not tried again until it changes. Only what the last draw
-//! asked for is kept.
+//! asked for is kept, and the failures, which hold no pixels. A draw
+//! decodes one picture at most, as a decode may take the child's whole
+//! time: the rest wait for the next draw, which comes at the loop's next
+//! turn, so that keys are heard between them.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -60,6 +63,10 @@ pub struct Pictures {
     /// Each picture at each side, by the account's number and the side in
     /// pixels.
     kept: BTreeMap<(u32, u32), Kept>,
+    /// Whether the draw going on decoded its one picture.
+    decoded: bool,
+    /// Whether it asked for a picture it left for the next draw.
+    waiting: bool,
 }
 
 impl Pictures {
@@ -69,7 +76,15 @@ impl Pictures {
     }
 
     fn at(folder: &'static Path, passwd: &'static Path) -> Pictures {
-        Pictures { folder, passwd, read: None, numbers: BTreeMap::new(), kept: BTreeMap::new() }
+        Pictures {
+            folder,
+            passwd,
+            read: None,
+            numbers: BTreeMap::new(),
+            kept: BTreeMap::new(),
+            decoded: false,
+            waiting: false,
+        }
     }
 
     /// Starts a draw: what it does not ask for is let go at [`Pictures::done`].
@@ -84,11 +99,13 @@ impl Pictures {
         for kept in self.kept.values_mut() {
             kept.asked = false;
         }
+        (self.decoded, self.waiting) = (false, false);
     }
 
     /// The picture of the account `name` decoded at `side` by `side`
     /// pixels, by `decode` when it is new or changed; none when the account
-    /// has none or it does not decode.
+    /// has none or it does not decode. When the draw decoded one already,
+    /// it is none, or the picture it changed from, until the next draw.
     pub fn of(
         &mut self,
         name: &str,
@@ -100,6 +117,13 @@ impl Pictures {
         let stamp = Stamp::of(&path)?;
         let key = (number, side);
         if self.kept.get(&key).is_none_or(|kept| kept.stamp != stamp) {
+            if self.decoded {
+                self.waiting = true;
+                let kept = self.kept.get_mut(&key)?;
+                kept.asked = true;
+                return kept.pixels.clone();
+            }
+            self.decoded = true;
             let pixels = decode(&path, side).map(Arc::new);
             if pixels.is_none() {
                 eprintln!("sessiond: the picture of {name} does not decode");
@@ -111,9 +135,14 @@ impl Pictures {
         kept.pixels.clone()
     }
 
-    /// Ends a draw: lets go of what it did not ask for.
+    /// Ends a draw: lets go of the pictures it did not ask for.
     pub fn done(&mut self) {
-        self.kept.retain(|_, kept| kept.asked);
+        self.kept.retain(|_, kept| kept.asked || kept.pixels.is_none());
+    }
+
+    /// Whether the last draw left a picture for the next.
+    pub fn waiting(&self) -> bool {
+        self.waiting
     }
 }
 
@@ -153,12 +182,20 @@ mod tests {
         fs::write(folder.join("1000"), b"first").unwrap();
         assert_eq!(pictures.of("ana", 2, decode).unwrap().len(), 16);
         assert_eq!(pictures.of("ana", 2, decode).unwrap().len(), 16);
+        // One decode a draw: the other side waits for the next.
+        assert_eq!(pictures.of("ana", 3, decode), None);
+        assert!(pictures.waiting());
+        pictures.start();
         assert_eq!(pictures.of("ana", 3, decode).unwrap().len(), 36);
+        assert!(!pictures.waiting());
         assert_eq!(decoded.get(), 2);
-        // A new picture is a new file, renamed over the old one.
+        // A new picture is a new file, renamed over the old one; until it
+        // is decoded the draw has the old one.
         fs::write(folder.join("1000.new"), b"second, longer").unwrap();
         fs::rename(folder.join("1000.new"), folder.join("1000")).unwrap();
+        pictures.start();
         pictures.of("ana", 2, decode).unwrap();
+        assert_eq!(pictures.of("ana", 3, decode).unwrap().len(), 36);
         assert_eq!(decoded.get(), 3);
         fs::remove_file(folder.join("1000")).unwrap();
         assert_eq!(pictures.of("ana", 2, decode), None);
@@ -178,6 +215,13 @@ mod tests {
         assert_eq!(pictures.of("ana", 2, fail), None);
         assert_eq!(pictures.of("ana", 2, fail), None);
         assert_eq!(tries.get(), 1);
+        // Kept when a draw does not ask for it, as the sign-in hides.
+        pictures.done();
+        pictures.start();
+        pictures.done();
+        pictures.start();
+        assert_eq!(pictures.of("ana", 2, fail), None);
+        assert_eq!(tries.get(), 1);
     }
 
     #[test]
@@ -186,6 +230,8 @@ mod tests {
         let mut pictures = Pictures::at(folder, passwd);
         fs::write(folder.join("1000"), b"picture").unwrap();
         let decode = |_: &Path, side: u32| Some(vec![0; (side * side * 4) as usize]);
+        pictures.start();
+        pictures.of("ana", 2, decode);
         pictures.start();
         pictures.of("ana", 2, decode);
         pictures.of("ana", 3, decode);

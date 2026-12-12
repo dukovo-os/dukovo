@@ -7,9 +7,10 @@
 //! hostile bytes may crash, loop or want all the memory there is. sessiond
 //! never decodes one itself: [`decoded`] starts itself again with the file
 //! as standard input and a pipe for standard output, as the account
-//! `session`, and waits for at most [`WAIT`]. The child ([`child`]) reads
-//! the file, limits its own address space, decodes it with
-//! `session_screens::picture`, and writes SIDE by SIDE pixels of four
+//! `session`, and waits for at most [`WAIT`]. The child ([`child`])
+//! limits its own address space, lets go of the root of its view, so that
+//! it can open no file and reach no socket, reads the file, decodes it
+//! with `session_screens::picture`, and writes SIDE by SIDE pixels of four
 //! bytes to the pipe. A child that fails says one line on standard error,
 //! which is sessiond's own, and exits 1; the screens then draw the default
 //! picture.
@@ -21,7 +22,9 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use accounts::picture::MAX_BYTES;
+use radix_abi::{capability, startup};
 use session_screens::picture;
+use sysapi::kernel;
 
 /// How long the child has in all to decode and answer.
 const WAIT: Duration = Duration::from_secs(2);
@@ -46,6 +49,17 @@ pub fn child() -> ExitCode {
     // The limit is for the decoders: the child reads little before it.
     if let Err(err) = sysapi::process::set_limit(libc::RLIMIT_AS as _, MEMORY_LIMIT, MEMORY_LIMIT) {
         eprintln!("sessiond: cannot limit the memory of the decoder: {err}");
+        return ExitCode::FAILURE;
+    }
+    // The decoders read only what comes on standard input. The root of
+    // sessiond's view goes before they run, and with it every path: what
+    // a picture made them do could open no file and reach no socket, as
+    // authd's, where the account `session` is trusted (ADR 1127). Off
+    // Radix, for the host's tests, there is no capability to let go of.
+    if let Err(status) = capability::delete(&kernel::SYS, startup::SLOT_ROOT)
+        && cfg!(target_os = "radix")
+    {
+        eprintln!("sessiond: the decoder cannot let go of its root: status {}", status.0);
         return ExitCode::FAILURE;
     }
     match answer(io::stdin().lock(), io::stdout().lock(), side) {

@@ -1734,6 +1734,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             b"screen-new-password\x009f86\0new pw\0".to_vec(),
         ),
         (Request::ScreenReady { number: 412 }, b"screen-ready\x00412\0".to_vec()),
+        (Request::ScreenTerminal { number: 412 }, b"screen-terminal\x00412\0".to_vec()),
         (
             Request::ScreenUnlock { number: 412, password: b"pw".to_vec() },
             b"screen-unlock\x00412\0pw\0".to_vec(),

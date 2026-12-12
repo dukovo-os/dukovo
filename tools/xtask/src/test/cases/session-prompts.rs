@@ -6,9 +6,11 @@
 //! machine up as session-sign-in's does, with idle locking and the
 //! screens' timeouts off; the second boot is the test.
 //!
-//! Alice signs in at her tile. At console 1 root's `session follow`
-//! starts writing the sessions' changes to a file, and a file in alice's
-//! home has her session's first program run `elevate`. A program of a
+//! Alice signs in at her tile, and Ctrl+Alt+T opens a terminal in her
+//! session, which authd starts as her: its shell's domain is her own,
+//! people/alice, and not her window server's. At console 1 root's session
+//! follow starts writing the sessions' changes to a file, and a file in
+//! alice's home has her session's first program run `elevate`. A program of a
 //! screen session has no terminal, so authd asks sessiond for the
 //! password: back at the graphical console the prompt opens by itself
 //! over her session, and her password answers it, which the elevated
@@ -30,6 +32,7 @@
 //! sessiond's and authd's host tests cover.
 
 use super::super::*;
+use super::desktop_terminal::window_shows;
 use super::desktop_windows::CARD_AND_TABLET;
 use super::session_sign_in::{ALICE_PASSWORD, DISKS, opened, set_up};
 use super::session_switching::alice_at_console;
@@ -37,7 +40,7 @@ use super::session_switching::alice_at_console;
 /// The test.
 pub const CASE: Case = Case {
     name: "session-prompts",
-    about: "passwords asked on the secure screen and root's session commands (ADRs 1123, 1128, 1130): elevate in alice's screen session opens the prompt by itself over it, and her password answers it; a second elevate waits behind the lock screen until she unlocks; session start opens bob's session with no password and locks alice's; session end ends it; session follow writes each change",
+    about: "passwords asked on the secure screen and root's session commands (ADRs 1123, 1128, 1130): Ctrl+Alt+T in alice's screen session opens a terminal whose shell is in her own domain; elevate in alice's screen session opens the prompt by itself over it, and her password answers it; a second elevate waits behind the lock screen until she unlocks; session start opens bob's session with no password and locks alice's; session end ends it; session follow writes each change",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -64,6 +67,7 @@ fn prompts(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
     let alice = opened(vm, "alice")?;
     vm.expect(&format!("sessiond: session {alice} is in front"))?;
+    terminal(vm, alice)?;
 
     vm.press(&["ctrl-alt-f1"])?;
     alice_at_console(vm)?;
@@ -84,6 +88,23 @@ fn prompts(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}
+
+/// Ctrl+Alt+T: sessiond has authd start the terminal as alice, and its
+/// shell is in her own domain, not in her window server's.
+fn terminal(vm: &mut Vm, alice: u64) -> Result<(), String> {
+    vm.press(&["ctrl-alt-t"])?;
+    vm.expect(&format!("sessiond: session {alice} has a new terminal: process "))?;
+    window_shows(vm)?;
+    vm.type_text("logger terminal-in \"$(grep '^domain:' /processes/$$/status)\"\n")?;
+    vm.expect("alice: terminal-in domain: ")?;
+    let from = vm.cursor;
+    vm.expect("\n")?;
+    let domain = vm.log().get(from..vm.cursor).unwrap_or_default().trim_end().to_owned();
+    if domain != "people/alice" {
+        return Err(format!("the terminal's shell is in the domain {domain}, not people/alice"));
+    }
+    Ok(())
 }
 
 /// Back at the graphical console, alice's session is in front and the

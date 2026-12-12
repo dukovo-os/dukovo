@@ -17,12 +17,14 @@
 //! command's user can read, runs `user picture NAME FILE` (or `--remove`)
 //! on it, and deletes the file whatever the command did. The person's own
 //! runs in their worker as them; another account's runs as an administrator
-//! through authd, which refuses a locked session. The command checks the
+//! through authd, which refuses a locked session. Neither sees admind's
+//! own `/tmp`, so the file is in [`HELD_IN`], a folder of admind's that
+//! anyone may pass through and only root lists. The command checks the
 //! file again, and its refusal is the answer.
 
-use std::fs::OpenOptions;
+use std::fs::{DirBuilder, OpenOptions, Permissions};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, chown};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
 
 use accounts::console::Elevator;
@@ -38,6 +40,9 @@ use crate::admind::errors::{Failure, Kind};
 use crate::admind::run::{self, Ran};
 use crate::admind::sessions::random;
 use crate::admind::who::{self, Account};
+
+/// Where a picture waits for the command that reads it.
+const HELD_IN: &str = "/system/live/admind/pictures";
 
 /// The most bytes a picture has, as `user picture` takes it.
 const BYTES_MAX: u64 = accounts::picture::MAX_BYTES as u64;
@@ -151,17 +156,25 @@ fn checked(base64: &str) -> Result<Vec<u8>, Failure> {
 struct Held(PathBuf);
 
 impl Held {
-    /// Writes `bytes` to a new file in the temporary folder that only
-    /// `owner`, a user number, can read, or root alone for none.
-    fn new(bytes: &[u8], owner: Option<u32>) -> Result<Held, Failure> {
+    /// Writes `bytes` to a new file in `folder` that only `owner`, a user
+    /// number, can read, or root alone for none. The folder is made if it
+    /// is not there, mode 0711: the file's name, which is random, is not
+    /// listed to anyone but root.
+    fn new(folder: &Path, bytes: &[u8], owner: Option<u32>) -> Result<Held, Failure> {
         let internal = |why: String| {
             Failure::new(
                 Kind::Internal,
                 format!("the picture could not be kept for a moment: {why}"),
             )
         };
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o711)
+            .create(folder)
+            .and_then(|()| std::fs::set_permissions(folder, Permissions::from_mode(0o711)))
+            .map_err(|err| internal(err.to_string()))?;
         let name = format!("{:016x}", u64::from_be_bytes(random::<8>().map_err(internal)?));
-        let path = std::env::temp_dir().join(format!("admind-picture-{name}"));
+        let path = folder.join(format!("picture-{name}"));
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -223,7 +236,7 @@ pub async fn set(cx: &Context<'_>, live: &Live) -> Outcome {
     let body: Body = cx.json()?;
     let bytes = checked(&body.picture)?;
     let owner = if another { None } else { uid_of(cx, name)? };
-    let held = Held::new(&bytes, owner)?;
+    let held = Held::new(Path::new(HELD_IN), &bytes, owner)?;
     let file = held.0.to_string_lossy().into_owned();
     let argv: Vec<String> = ["user", "picture", name, &file].map(String::from).to_vec();
     run_command(cx, live, another, &argv).await?;
@@ -303,13 +316,17 @@ mod tests {
 
     #[test]
     fn the_file_a_command_reads_is_private_and_goes_when_it_is_dropped() {
-        use std::os::unix::fs::PermissionsExt;
-        let held = Held::new(&PNG_HEAD, None).unwrap();
+        let dir = folder(&[]).join("held");
+        let held = Held::new(&dir, &PNG_HEAD, None).unwrap();
         let path = held.0.clone();
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777, 0o600);
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&dir), 0o711);
+        assert_eq!(path.parent(), Some(&*dir));
+        assert_eq!(mode(&path), 0o600);
         assert_eq!(std::fs::read(&path).unwrap(), PNG_HEAD);
         drop(held);
         assert!(!path.exists());
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]

@@ -74,11 +74,15 @@ request, `name_window`.
   key or a button press to a program, never from anything a program
   sent, so no request, script or synthetic input counts. A program whose
   last request the person canceled is answered `canceled` at once for 10
-  seconds. windowd passes sessiond the app's name from its own record and
-  the reason, which is plain text of at most 200 bytes with control
-  characters shown as spaces. `within_ms` is at most 300000, and a yes
-  is kept for an app and never for a program that is not one. The program
-  never sees the password, which is typed on sessiond's screen.
+  seconds. windowd passes sessiond the app's name, from the bundle's ID
+  its runner gave for an app, and the reason, which is plain text of at
+  most 200 bytes with control characters shown as spaces. sessiond
+  answers `unavailable` while the session is locked or signing out,
+  while another confirming waits, and for the guest and an account whose
+  password is empty, which have no password that only the person knows.
+  `within_ms` is at most 300000, and a yes is kept for an app and never
+  for a program that is not one. The program never sees the password,
+  which is typed on sessiond's screen.
 
 ## Consequences
 

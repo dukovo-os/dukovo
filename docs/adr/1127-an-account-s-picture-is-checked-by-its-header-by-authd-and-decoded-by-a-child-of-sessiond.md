@@ -53,7 +53,11 @@ that sessiond can read and that only authd can write.
   its own address space to 192 MiB before it decodes: a picture of 4096
   by 4096 pixels is 64 MiB decoded, and a decoder holds the rows and the
   four-byte pixels made of them at once, so a limit near the picture's
-  size would end the child on a picture the rules allow. It checks the
+  size would end the child on a picture the rules allow. sessiond's own
+  limit, 256 MiB, holds its frames and one child, which its domain is
+  charged for. The child then lets go of the root of its view, so that
+  whatever a picture makes a decoder do opens no file and reaches no
+  socket: not authd's, which trusts the account `session`. It checks the
   size again, decodes with `png` and `zune-jpeg`, which are memory-safe
   Rust, crops the middle square, scales it by area to the side that is
   drawn, and writes SIDE by SIDE pixels of four bytes. The parent waits 2
@@ -64,7 +68,8 @@ that sessiond can read and that only authd can write.
   decoded picture for each account and side, keyed by the file's inode,
   size and time of change, so a picture that is replaced or removed shows
   at the next draw. It decodes only the tiles that show (6 at most) and
-  the panel's person, and drops what the last draw did not ask for.
+  the panel's person, one picture a draw, so that keys are heard between
+  decodes, and drops the pictures the last draw did not ask for.
 - **A picture that does not decode shows the default, once in the log.**
   The screens draw the person's initials in the circle. sessiond says
   `sessiond: the picture of NAME does not decode` once, and does not try
@@ -74,7 +79,8 @@ that sessiond can read and that only authd can write.
 
 - A decoder's bug costs the child, at most for 2 seconds and 192 MiB of
   address space, and the sign-in screen goes on. What it can read is the
-  one file it was given on its standard input.
+  one file it was given on its standard input, and it can reach nothing
+  by a path.
 - A picture that passes authd's check can still fail to decode: a header
   can be right and the data after it wrong. The person sees their initials,
   and the log says which account's picture it was.
@@ -82,7 +88,8 @@ that sessiond can read and that only authd can write.
   as anyone at the sign-in screen sees them. A picture is not a place for
   anything private.
 - The sign-in screen's draw waits for a decode that is not yet done only
-  as long as the child takes, which is at most 2 seconds for one picture.
+  as long as the child takes, which is at most 2 seconds for one picture,
+  and a draw decodes one: six tiles of slow pictures show over six draws.
 - sessiond is started again for each decode, which costs a process for
   each picture and side. With 6 tiles and one panel that is at most seven
   small processes, and only when the file changed.

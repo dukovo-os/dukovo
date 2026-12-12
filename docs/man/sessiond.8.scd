@@ -87,8 +87,9 @@ A person's picture (ADR 1127), which *user picture* (*user*(8)) sets and
 on their lock screen, in place of their initials. sessiond never
 decodes it. It starts itself again as *sessiond --decode* _side_, as the
 account *session*, with the file as standard input and a pipe for the
-pixels: the child reads at most 512 KiB, checks the picture's size again
-(4096 by 4096 pixels at most), limits its own memory to 192 MiB, decodes
+pixels: the child limits its own memory to 192 MiB and lets go of the
+root of its view, so that it can open nothing, reads at most 512 KiB,
+checks the picture's size again (4096 by 4096 pixels at most), decodes
 the PNG or JPEG, crops its middle square, scales it to _side_ pixels
 and writes it back. It has 2 seconds in all; one that crashes, fails or
 takes longer is ended, and the tile shows the initials as for a
@@ -324,6 +325,12 @@ From the window server:
 
 *lock*, *switch*, *console* _N_
 	The person asked (Super+L, Ctrl+Alt+F1 to F6).
+
+*terminal*
+	The person pressed Ctrl+Alt+T. While the session is in front and
+	unlocked, sessiond has *authd*(8) start the terminal as the person
+	(*screen-terminal*), and logs *sessiond: session* _N_ *has a new
+	terminal: process* _P_, or why it did not start.
 
 *inhibit* _ID_ _WORDS_, *uninhibit* _ID_
 	Hold idle off, or stop holding it.

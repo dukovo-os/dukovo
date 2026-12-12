@@ -321,6 +321,9 @@ pub enum Says {
     /// file, before the window server gives back the front for the
     /// prompt.
     Picture,
+    /// The person pressed Ctrl+Alt+T: authd is to start a terminal in
+    /// the session, in the person's own domain.
+    Terminal,
 }
 
 impl Says {
@@ -351,6 +354,7 @@ impl Says {
             ("sign-out", "ready") => Says::SignOutReady,
             ("sign-out", "canceled") => Says::SignOutCanceled,
             ("picture", "") => Says::Picture,
+            ("terminal", "") => Says::Terminal,
             ("verify", rest) => verify_of(rest)?,
             _ => return None,
         };
@@ -389,6 +393,7 @@ impl fmt::Display for Says {
             Says::SignOutReady => f.write_str("sign-out ready"),
             Says::SignOutCanceled => f.write_str("sign-out canceled"),
             Says::Picture => f.write_str("picture"),
+            Says::Terminal => f.write_str("terminal"),
             Says::Verify { id, bundle, within_ms, app, words } => {
                 let bundle = bundle.as_deref().unwrap_or("-");
                 let within = (*within_ms).min(WITHIN_MOST_MS);
@@ -632,6 +637,7 @@ mod tests {
             Says::SignOutReady,
             Says::SignOutCanceled,
             Says::Picture,
+            Says::Terminal,
             Says::Verify {
                 id: 9,
                 bundle: Some("org.dukovo.settings".into()),

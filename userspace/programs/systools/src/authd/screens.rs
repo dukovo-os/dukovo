@@ -99,6 +99,8 @@ pub(super) struct Screen {
     /// --screen` starts in place of the person's `at_sign_in`; empty for
     /// theirs.
     command: Vec<String>,
+    /// The terminals authd started in it for Ctrl+Alt+T that still run.
+    terminals: Vec<u64>,
 }
 
 /// A sign-in held back until its person chooses a new password (ADR
@@ -178,6 +180,17 @@ impl Screens {
     fn by_number(&mut self, number: u64) -> Option<&mut Screen> {
         self.open.iter_mut().find(|screen| screen.number == number)
     }
+
+    /// The programs a secure screen's prompt names for process `process`
+    /// of screen session `number` ([`asker_in`]).
+    pub(super) fn asker_of(&self, process: u64, number: u64) -> (String, String) {
+        let screen = self.open.iter().find(|screen| screen.number == number);
+        let first = screen.and_then(|screen| screen.first);
+        let terminals = screen.map_or(&[][..], |screen| &screen.terminals[..]);
+        asker_in(process, number, first, terminals, |at| {
+            proc::process(at).ok().map(|p| (p.name, p.parent, p.login))
+        })
+    }
 }
 
 /// Whether `peer` is sessiond: the account [`SESSION`], numbered as a
@@ -191,45 +204,54 @@ pub(super) fn is_sessiond(files: &Files, peer: Peer) -> bool {
 }
 
 /// The programs a secure screen's prompt names for process `process` of
-/// screen session `number` (ADR 1123), by the file names /processes
-/// gives, which the asker cannot choose: its own, and the app it was
-/// started in, its ancestor just below the session's first program, as
-/// the terminal a command was typed in. The app is its own when it is
-/// that program or its ancestors cannot be read; both are empty when it
-/// cannot be read itself.
-pub(super) fn asker_of(process: u64, number: u64) -> (String, String) {
-    asker_in(process, number, |at| proc::process(at).ok().map(|p| (p.name, p.parent, p.login)))
-}
-
-/// [`asker_of`], with `read` giving a process's name, parent and login
-/// session.
+/// screen session `number` (ADR 1123): its own name, and the app it was
+/// started in, as the terminal a command was typed in. A process's name
+/// in /processes is the file name the process that built it gave it,
+/// which a program of the person's may choose for what it starts, so the
+/// app is named only from a program the session itself started: one its
+/// first program `first`, `login --screen`, started (the person's
+/// `at_sign_in`, the terminal unless they set another), or one of the
+/// `terminals` authd started for Ctrl+Alt+T. The nearest such ancestor
+/// is the app; with none, as for an orphan or after authd started
+/// again, the app is empty and the prompt says "A program". Both are
+/// empty when the process cannot be read or is not of the session. The
+/// asker's own name is the one its parent gave it; the command the
+/// prompt shows is what runs. `read` gives a process's name, parent and
+/// login session.
 fn asker_in(
     process: u64,
     number: u64,
+    first: Option<u64>,
+    terminals: &[u64],
     read: impl Fn(u64) -> Option<(String, u64, u64)>,
 ) -> (String, String) {
     // Each process and its parent, up to the session's top, at most as
     // deep as any chain of programs goes.
     const DEEPEST: usize = 64;
-    let mut names = Vec::new();
+    let mut asker = None;
+    let mut app = String::new();
     let mut at = process;
-    while names.len() < DEEPEST {
+    for _ in 0..DEEPEST {
         let Some((name, parent, login)) = read(at) else { break };
         if login != number {
             break;
         }
-        names.push(name);
-        if parent == 0 || parent == at {
+        let started = terminals.contains(&at) || first == Some(parent);
+        if started {
+            app.clone_from(&name);
+        }
+        if asker.is_none() {
+            asker = Some(name);
+        }
+        if started || parent == 0 || parent == at {
             break;
         }
         at = parent;
     }
-    let app = match names.len() {
-        0 => return (String::new(), String::new()),
-        1 => names[0].clone(),
-        n => names[n - 2].clone(),
-    };
-    (names.swap_remove(0), app)
+    match asker {
+        Some(asker) => (asker, app),
+        None => (String::new(), String::new()),
+    }
 }
 
 /// The refusal of a screen request from anyone but sessiond.
@@ -664,6 +686,7 @@ impl Authd {
             ending: None,
             domain,
             command,
+            terminals: Vec::new(),
         });
         Answer::Done(number.to_string())
     }
@@ -780,6 +803,50 @@ impl Authd {
         }
         audit!("{name} unlocked screen session {number}, for process {}", peer.process);
         (Answer::Done(String::new()), now)
+    }
+
+    /// `screen-terminal`: the person in screen session `number` pressed
+    /// Ctrl+Alt+T, which its window server told sessiond: the terminal
+    /// starts as their first program does, as them, in their own domain
+    /// and joined to the session. The window server does not start it
+    /// itself: what it starts runs in the screen domain, out of the
+    /// person's limits and able to signal it (ADR 1120).
+    pub(super) fn screen_terminal(&mut self, files: &Files, number: u64, peer: Peer) -> Answer {
+        if !is_sessiond(files, peer) {
+            return not_sessiond();
+        }
+        let Some(screen) = self.screens.by_number(number) else {
+            return failed(&format!("there is no screen session {number}"));
+        };
+        if !screen.ready || screen.ending.is_some() {
+            return failed(&format!("screen session {number} is not running"));
+        }
+        let uid = screen.uid;
+        let Some(user) = files.users.entries().find(|user| user.uid == uid).cloned() else {
+            return failed(&format!("the account of screen session {number} is gone"));
+        };
+        let Some(names) = self.names else {
+            return failed("authd holds no names capability to start programs with");
+        };
+        let null = match fs::File::open("/devices/null") {
+            Ok(null) => null,
+            Err(err) => return failed(&format!("cannot open /devices/null: {err}")),
+        };
+        let groups = guest::other_groups(files, &user);
+        let domain = self.people.of(&user);
+        match signin::start_terminal(names, &user, &groups, number, null.as_fd(), domain) {
+            Ok(process) => {
+                if let Some(screen) = self.screens.by_number(number) {
+                    screen.terminals.push(process);
+                }
+                audit!(
+                    "{} started a terminal in screen session {number}: process {process}",
+                    user.name
+                );
+                Answer::Done(process.to_string())
+            }
+            Err(why) => failed(&why),
+        }
     }
 
     /// `screen-start`: opens `name`'s screen session with no password, as
@@ -991,6 +1058,7 @@ impl Authd {
                 ending: None,
                 domain: None,
                 command: Vec::new(),
+                terminals: Vec::new(),
             });
         }
         let kept: Vec<String> = self
@@ -1069,6 +1137,10 @@ impl Authd {
             self.screen_gone(number, how);
             return true;
         }
+        // A terminal of Ctrl+Alt+T ended.
+        for screen in &mut self.screens.open {
+            screen.terminals.retain(|&terminal| terminal != number);
+        }
         // Its first program ended: the person signed out.
         if let Some(screen) = self.screens.open.iter_mut().find(|s| s.first == Some(number)) {
             screen.first = None;
@@ -1099,8 +1171,6 @@ impl Authd {
         }
     }
 
-    /// Tells `event` on sessiond's `screen-events` connection: whether
-    /// there was one.
     /// Tells sessiond that person `uid`'s screen session, if they have
     /// one, is past their hours (ADR 1111), until `until` if their hours
     /// come again: it shows the time-up screen over it.
@@ -1119,6 +1189,8 @@ impl Authd {
         }
     }
 
+    /// Tells `event` on sessiond's `screen-events` connection: whether
+    /// there was one.
     pub(super) fn tell_screen_events(&mut self, event: &ScreenEvent) -> bool {
         let line = event.encode();
         let now = Instant::now();
@@ -1177,9 +1249,11 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_names_the_program_below_the_sessions_first_one() {
+    fn a_prompt_names_only_a_program_the_session_started_as_the_app() {
         // elevate 40, in a shell 30, in the terminal 20, which login 10,
-        // the session's first program, started; authd 1 is outside.
+        // the session's first program, started; authd 1 is outside, and
+        // started the terminal 60 for Ctrl+Alt+T. The orphan 70, which
+        // named itself, was left to process 1 by what started it.
         let tree = |at: u64| -> Option<(String, u64, u64)> {
             let (name, parent, login) = match at {
                 40 => ("elevate", 30, 10),
@@ -1188,20 +1262,28 @@ mod tests {
                 10 => ("login", 1, 10),
                 1 => ("authd", 0, 0),
                 50 => ("odd", 50, 10),
+                61 => ("elevate", 60, 10),
+                60 => ("terminal", 1, 10),
+                71 => ("elevate", 70, 10),
+                70 => ("Software Update", 1, 10),
                 _ => return None,
             };
             Some((name.into(), parent, login))
         };
         let named = |asker: &str, app: &str| (asker.to_string(), app.to_string());
-        assert_eq!(asker_in(40, 10, tree), named("elevate", "terminal"));
-        assert_eq!(asker_in(20, 10, tree), named("terminal", "terminal"));
-        // The first program asks for itself.
-        assert_eq!(asker_in(10, 10, tree), named("login", "login"));
+        let asker = |process, number| asker_in(process, number, Some(10), &[60], tree);
+        assert_eq!(asker(40, 10), named("elevate", "terminal"));
+        assert_eq!(asker(20, 10), named("terminal", "terminal"));
+        assert_eq!(asker(61, 10), named("elevate", "terminal"));
+        // What no program of the session's own started is no app.
+        assert_eq!(asker(71, 10), named("elevate", ""));
+        assert_eq!(asker(10, 10), named("login", ""));
+        assert_eq!(asker(50, 10), named("odd", ""));
         // Not of the session, or gone: nothing to name.
-        assert_eq!(asker_in(40, 11, tree), named("", ""));
-        assert_eq!(asker_in(99, 10, tree), named("", ""));
-        // A process that is its own parent ends the walk.
-        assert_eq!(asker_in(50, 10, tree), named("odd", "odd"));
+        assert_eq!(asker(40, 11), named("", ""));
+        assert_eq!(asker(99, 10), named("", ""));
+        // Not knowing the first program, after authd started again.
+        assert_eq!(asker_in(40, 10, None, &[], tree), named("elevate", ""));
     }
 
     #[test]
@@ -1218,6 +1300,7 @@ mod tests {
             ending: None,
             domain: None,
             command: Vec::new(),
+            terminals: Vec::new(),
         });
         assert_eq!(screens.of_login(10, 1000), Some(10));
         assert_eq!(screens.of_login(10, 1001), None);

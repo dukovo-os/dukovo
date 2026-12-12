@@ -72,6 +72,8 @@ pub enum For {
     Verify(Number, u32),
     /// More time asked at session `number`'s time-up lock.
     AskTime(Number),
+    /// A terminal for session `number`, as its person (Ctrl+Alt+T).
+    Terminal(Number),
     /// A session of the account of this name opened with no password, for
     /// root's `session start` on the connection `client`, or by itself at
     /// the boot when there is none.

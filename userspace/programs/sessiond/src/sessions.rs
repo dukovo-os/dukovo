@@ -144,6 +144,9 @@ pub enum Do {
     End(Number, bool),
     /// Have consoled show this text console, and give it the front.
     LeaveFor(u32),
+    /// Ask authd to start a terminal in the session, as its person
+    /// (`screen-terminal`).
+    Terminal(Number),
 }
 
 /// A line of a window server that came out of turn, for the log.
@@ -389,9 +392,12 @@ impl Sessions {
             }
             // What the person asks of the session in front, and of no
             // other: a window server behind hears no keys.
-            Says::Lock | Says::Switch | Says::Console(_) if !in_front => {
+            Says::Lock | Says::Switch | Says::Console(_) | Says::Terminal if !in_front => {
                 return Err(OutOfTurn("asked while not in front"));
             }
+            // In front is unlocked; a lock is taken as asked first.
+            Says::Terminal if session.locked => return Err(OutOfTurn("asked while locked")),
+            Says::Terminal => return Ok(vec![Do::Terminal(number)]),
             Says::Lock => return Ok(self.lock(number, Locks::Asked, now)),
             Says::Switch => return Ok(self.switch(now)),
             Says::Console(console) if CONSOLES.contains(&console) => {
@@ -984,9 +990,11 @@ mod tests {
     #[test]
     fn a_window_server_behind_or_locked_is_not_heard_asking() {
         let mut sessions = ana_in_front();
+        // A terminal is the session in front's, started as its person.
+        assert_eq!(sessions.said(40, Says::Terminal, 2 * S), Ok(vec![Do::Terminal(40)]));
         sessions.opened(41, "ben", 3 * S);
         sessions.said(41, Says::Up, 4 * S).unwrap();
-        for says in [Says::Lock, Says::Switch, Says::Console(2)] {
+        for says in [Says::Lock, Says::Switch, Says::Console(2), Says::Terminal] {
             assert!(sessions.said(41, says, 5 * S).is_err());
         }
         assert!(sessions.said(40, Says::Console(7), 5 * S).is_err());
@@ -995,6 +1003,7 @@ mod tests {
         assert!(sessions.said(99, Says::Up, 5 * S).is_err());
         sessions.lock(40, Locks::Asked, 6 * S);
         assert!(sessions.said(40, Says::Console(2), 6 * S).is_err());
+        assert!(sessions.said(40, Says::Terminal, 6 * S).is_err());
         // What changes nothing of the front is heard from any session.
         assert!(
             sessions.said(41, Says::Settings { lock_after: 60, lock_on_lid: false }, 7 * S).is_ok()

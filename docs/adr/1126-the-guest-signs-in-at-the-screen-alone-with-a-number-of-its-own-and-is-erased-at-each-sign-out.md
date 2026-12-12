@@ -62,7 +62,10 @@ it pleases.
   domains the session ran in, `people/guest` and its screen session's,
   with `resource_domain.stop`, which ends every process in them and below
   them at once, and waits until no process of the number is left and
-  authd has reaped its own. Only then does it rename the home into
+  authd has reaped its own, 5 seconds at most. A process that outlives
+  the stop is named in the log and keeps the old number, which reaches
+  nothing of the next guest's: the home it had is root's by then, and
+  the account takes a new number. Only then does it rename the home into
   `/users/.wiping`, root's, mode 0700, on the same volume, and start a
   child, `authd --erase`, that deletes it with the number's `/tmp` and
   runtime folder, while authd goes on answering. It drops the keyring and

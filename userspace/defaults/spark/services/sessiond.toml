@@ -35,7 +35,10 @@ restart = "always"
 # Twice the default CPU weight, as consoled's, keeps typing in the
 # password field quick while services are busy.
 cpu_weight = 200
-memory = "64M"
+# Its own frames, a 4K screen's 32 MiB and the magnifier's, and one
+# decoding child of 192 MiB at most (ADR 1127), which its domain is
+# charged for.
+memory = "256M"
 
 # What it holds beyond what every service reads (service.toml(5)).
 [permissions]

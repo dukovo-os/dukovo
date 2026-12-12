@@ -74,7 +74,10 @@ impl Times {
     /// The people whose programs are paused past their hours, each with
     /// when their hours start again.
     pub(super) fn frozen(&self) -> impl Iterator<Item = (u32, Option<i64>)> + '_ {
-        self.people.iter().filter(|(_, time)| time.frozen).map(|(&number, time)| (number, time.until))
+        self.people
+            .iter()
+            .filter(|(_, time)| time.frozen)
+            .map(|(&number, time)| (number, time.until))
     }
 }
 

@@ -968,6 +968,43 @@ pub fn start_screen(
     launch(names, user, groups, &program)
 }
 
+/// The terminal of the system (ADR 1063), which Ctrl+Alt+T starts in a
+/// screen session.
+pub const TERMINAL: &str = "/system/commands/terminal";
+
+/// Starts [`TERMINAL`] in `user`'s screen session `number`, for
+/// Ctrl+Alt+T, as [`start_screen`] starts its first program: acting for
+/// them and the groups `groups`, joined to that login session, in the
+/// domain in slot `domain` if there is one, with `null` as its 0, 1 and
+/// 2. It is started itself, with no `login` waiting for it: a first
+/// program's end signs the session out, and one that waits for each
+/// terminal would stay until then. Returns the number of its process, a
+/// child of authd's, which the session's end hangs up with the rest.
+pub fn start_terminal(
+    names: u32,
+    user: &User,
+    groups: &[u32],
+    number: u64,
+    null: BorrowedFd<'_>,
+    domain: Option<u32>,
+) -> Result<u64, String> {
+    let program = Program {
+        what: "the terminal",
+        path: TERMINAL,
+        args: &[b"terminal"],
+        folder: b"/",
+        env: screen_environment(user, number),
+        descriptors: &[(null, 0), (null, 1), (null, 2)],
+        network: true,
+        jit: true,
+        shares: None,
+        domain,
+        divides: true,
+        login: Login::Join(number),
+    };
+    launch(names, user, groups, &program)
+}
+
 /// The login session a program starts in (ADR 1121).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Login {

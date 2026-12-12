@@ -451,9 +451,16 @@ impl Session {
     }
 
     /// Ctrl+Alt+T: starts a terminal in this desktop, unless a screen
-    /// session is locked.
+    /// session is locked. A screen session's window server runs in the
+    /// screen domain, where a program it started would be out of the
+    /// person's limits and could signal it: it asks sessiond, and authd
+    /// starts the terminal as it starts the person's first program.
     fn start_terminal(&mut self) {
-        if self.screen.as_ref().is_some_and(|screen| screen.locked) {
+        if let Some(screen) = &mut self.screen {
+            if !screen.locked {
+                screen.link.say(&Says::Terminal);
+                eprintln!("desktop: Ctrl+Alt+T asks for a terminal");
+            }
             return;
         }
         let socket = self.listening.listener.local_addr().ok();

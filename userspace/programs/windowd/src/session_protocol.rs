@@ -512,16 +512,27 @@ fn name_in(status: &[u8]) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// What windowd calls the program `peer`: the file name of its process,
-/// which the program did not choose, and for want of that the bundle's
-/// ID if it is an app's. Windowd keeps no app's name from its manifest.
+/// What an app of the bundle `id` is called: the last part of the ID,
+/// as `notes` of `org.example.notes`, or the whole ID if that is empty.
+fn app_of_bundle(id: &str) -> String {
+    id.rsplit('.').next().filter(|last| !last.is_empty()).unwrap_or(id).to_owned()
+}
+
+/// What windowd calls the program `peer`. An app is named from its
+/// bundle's ID ([`app_of_bundle`]), which its runner vouched for when it
+/// connected; windowd keeps no app's name from its manifest. Any other
+/// program is named by the file name of its process, which the process
+/// that started it gave it and a program of the person's may choose: a
+/// label, and no more, on what the program asks only for itself.
 pub fn names_of(peer: &Peer) -> Names {
     let bundle = match &peer.who.kind {
         Kind::App(app) => Some(app.id.clone()),
         Kind::Own | Kind::Elevated => None,
     };
-    let status = std::fs::read(format!("/processes/{}/status", peer.who.process)).ok();
-    let app = status.as_deref().and_then(name_in).or_else(|| bundle.clone());
+    let app = bundle.as_deref().map(app_of_bundle).or_else(|| {
+        let status = std::fs::read(format!("/processes/{}/status", peer.who.process)).ok()?;
+        name_in(&status)
+    });
     Names { bundle, app: app.unwrap_or_else(|| A_PROGRAM.to_owned()) }
 }
 
@@ -1176,5 +1187,8 @@ mod tests {
         assert_eq!(name_in(status), Some("terminal".to_owned()));
         assert_eq!(name_in(b"number: 41\nname:\n"), None);
         assert_eq!(name_in(b"state: running\n"), None);
+        assert_eq!(app_of_bundle("org.example.notes"), "notes");
+        assert_eq!(app_of_bundle("notes"), "notes");
+        assert_eq!(app_of_bundle("org.example."), "org.example.");
     }
 }

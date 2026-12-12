@@ -72,6 +72,7 @@
 //! screen-session\0alice\0secret\0
 //! screen-new-password\09f86d081...\0new secret\0
 //! screen-ready\0412\0
+//! screen-terminal\0412\0
 //! screen-unlock\0412\0secret\0
 //! end-screen-session\0412\0asked\0
 //! screen-events\0
@@ -860,6 +861,13 @@ pub enum Request {
     /// The window server of screen session `number` is up and in front:
     /// authd starts the person's first program in it.
     ScreenReady {
+        /// The session.
+        number: u64,
+    },
+    /// The person in screen session `number` pressed Ctrl+Alt+T: authd
+    /// starts a terminal in it, as their own program in their own
+    /// domain, as it starts their first (sessiond's to ask).
+    ScreenTerminal {
         /// The session.
         number: u64,
     },
@@ -2184,6 +2192,10 @@ impl Request {
                 number = session.to_string();
                 vec![b"screen-ready", number.as_bytes()]
             }
+            Request::ScreenTerminal { number: session } => {
+                number = session.to_string();
+                vec![b"screen-terminal", number.as_bytes()]
+            }
             Request::ScreenUnlock { number: session, password } => {
                 number = session.to_string();
                 vec![b"screen-unlock", number.as_bytes(), password]
@@ -2684,6 +2696,9 @@ impl Request {
             [b"screen-ready", number] => {
                 Ok(Request::ScreenReady { number: text(number)?.parse().map_err(|_| malformed())? })
             }
+            [b"screen-terminal", number] => Ok(Request::ScreenTerminal {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+            }),
             [b"screen-unlock", number, password] => Ok(Request::ScreenUnlock {
                 number: text(number)?.parse().map_err(|_| malformed())?,
                 password: password.to_vec(),
@@ -2854,6 +2869,7 @@ impl Request {
             | Request::Asks
             | Request::Tiles
             | Request::ScreenReady { .. }
+            | Request::ScreenTerminal { .. }
             | Request::EndScreenSession { .. }
             | Request::ScreenEvents
             | Request::ScreenSessions { .. }
@@ -3058,6 +3074,9 @@ impl std::fmt::Debug for Request {
             Request::ScreenSession { name, .. } => write!(f, "ScreenSession {{ name: {name:?} }}"),
             Request::ScreenNewPassword { .. } => write!(f, "ScreenNewPassword"),
             Request::ScreenReady { number } => write!(f, "ScreenReady {{ number: {number} }}"),
+            Request::ScreenTerminal { number } => {
+                write!(f, "ScreenTerminal {{ number: {number} }}")
+            }
             Request::ScreenUnlock { number, .. } => {
                 write!(f, "ScreenUnlock {{ number: {number} }}")
             }
