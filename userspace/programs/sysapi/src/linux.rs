@@ -5,9 +5,10 @@
 //! small Linux system: the Linux side of the benchmarks
 //! (`tools/linux-bench`) and the disk writer (`tools/lab-writer`). They
 //! mount what they need, load the kernel modules of the machine's disks
-//! and cards, set a card's address, pin threads to CPUs, and stop the
-//! machine when they are done. The calls the benchmarks time are inlined
-//! into them, so that each costs what the system call costs, as in C.
+//! and cards, set a card's address, and stop the machine when they are
+//! done; they pin threads to CPUs with `process::set_allowed_cpus`. The
+//! calls the benchmarks time are inlined into them, so that each costs
+//! what the system call costs, as in C.
 //! [`drm`] is a graphics card's screens and [`evdev`] the input devices,
 //! for the display and input benchmarks.
 
@@ -238,45 +239,6 @@ pub fn install_seccomp_filter(program: &[u8]) -> io::Result<()> {
     if result != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(())
-}
-
-/// The CPUs the calling thread may run on, lowest first
-/// (sched_getaffinity(2)).
-///
-/// # Errors
-///
-/// What the kernel says, which it does not for the calling thread.
-pub fn allowed_cpus() -> io::Result<Vec<usize>> {
-    // SAFETY: cpu_set_t is a bit set, for which all zeros is the empty set.
-    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
-    // SAFETY: thread 0 is the caller, and `set` is a writable cpu_set_t of
-    // the size given.
-    checked(unsafe { libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &raw mut set) })?;
-    let cpus = 0..libc::CPU_SETSIZE as usize;
-    // SAFETY: CPU_ISSET reads the bit of a CPU below CPU_SETSIZE, in the set.
-    Ok(cpus.filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &set) }).collect())
-}
-
-/// Lets the calling thread run only on `cpus` (sched_setaffinity(2)).
-///
-/// # Errors
-///
-/// EINVAL for a CPU at or above CPU_SETSIZE, or a list of none the
-/// machine has.
-pub fn set_allowed_cpus(cpus: &[usize]) -> io::Result<()> {
-    // SAFETY: as in `allowed_cpus`.
-    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
-    for &cpu in cpus {
-        if cpu >= libc::CPU_SETSIZE as usize {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
-        }
-        // SAFETY: the CPU is below CPU_SETSIZE, so its bit is in the set.
-        unsafe { libc::CPU_SET(cpu, &mut set) };
-    }
-    // SAFETY: thread 0 is the caller, and `set` is a cpu_set_t of the size
-    // given, which the call only reads.
-    checked(unsafe { libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &raw const set) })?;
     Ok(())
 }
 
@@ -555,15 +517,6 @@ mod tests {
         assert_eq!(token, u64::from(reader.as_raw_fd().unsigned_abs()));
         let again = epoll_watch(&epoll, &reader, libc::EPOLLIN.cast_unsigned());
         assert_eq!(again.unwrap_err().raw_os_error(), Some(libc::EEXIST));
-    }
-
-    #[test]
-    fn the_allowed_cpus_can_be_set_again() {
-        let cpus = allowed_cpus().unwrap();
-        assert!(!cpus.is_empty());
-        set_allowed_cpus(&cpus).unwrap();
-        assert_eq!(allowed_cpus().unwrap(), cpus);
-        assert!(set_allowed_cpus(&[libc::CPU_SETSIZE as usize]).is_err());
     }
 
     #[test]

@@ -1,0 +1,429 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Commands: the named, typed verbs that are the only way an app's state
+//! changes (sections 9.1, 9.3 and 9.4 of the design, ADR 1022).
+//!
+//! A command group is an enum that `#[derive(Commands)]` makes a
+//! [`Commands`]: each variant's ID, and what its attributes say of it, as
+//! [`Attributes`]. The runtime reads those to check a command before it
+//! runs: whether `command_state` is asked at all (not for an internal
+//! command), what a client's chain may reach (`uses`), and what a reply
+//! must be (`returns`). [`Uses`] lets a component's views hold a model's
+//! commands, and [`ModelCommands`] names the model a group belongs to,
+//! so `impl Model` does not compile for a group that does not say so.
+//!
+//! [`CommandState`] is a command's answer to "can it run now", which
+//! every surface asks and shows alike.
+
+use std::any::TypeId;
+use std::fmt;
+
+use crate::Text;
+
+/// A group of commands: an enum whose variants are a component's or a
+/// model's verbs. `#[derive(Commands)]` writes it, with `Clone`, `Debug`
+/// and `PartialEq`, since controls hold commands and DukUI compares them
+/// between views.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a command group",
+    note = "derive it on the enum of commands: `#[derive(Commands)]`"
+)]
+pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
+    /// This command's ID: the group's prefix and the variant's name in
+    /// kebab case (`note.set-pinned`), unless `#[command(id = ..)]` fixes
+    /// it. Scripts, clients, the log and the commands folder name it so.
+    fn id(&self) -> &'static str;
+
+    /// What this command's attributes say of it.
+    fn attributes(&self) -> Attributes;
+}
+
+/// Lets a component's views show the commands of the group `G`, which run
+/// where `G` runs: `#[commands(uses(NoteCommand))]` on a window's
+/// commands lets its controls offer the notes model's. It adds no
+/// variant, so the window's `run` never sees a `G`. Every group uses
+/// itself.
+#[diagnostic::on_unimplemented(
+    message = "the views of `{Self}` cannot hold commands of `{G}`",
+    note = "add `uses({G})` to the group's `#[commands(..)]`"
+)]
+pub trait Uses<G: Commands>: Commands {}
+
+impl<C: Commands> Uses<C> for C {}
+
+/// A model's commands, which name their model: `#[commands(model =
+/// Library)]`. A derive cannot see the `impl Model` that uses a group, so
+/// the group says whose it is.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not say which model its commands belong to",
+    note = "add `model = ..` to the group's `#[commands(..)]`, naming the model"
+)]
+pub trait ModelCommands: Commands {
+    /// The model whose `run` takes these commands.
+    type Model: 'static;
+}
+
+/// What a command's attributes say of it (section 9.1): `#[derive(Commands)]`
+/// writes one for each variant, from `Attributes::new()` and a method for
+/// each attribute it carries, so an attribute a later version adds is a
+/// method more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Attributes {
+    /// Only the app sends it: no person, script or client reaches it, and
+    /// `command_state` is not asked.
+    pub internal: bool,
+    /// It changes only what the window shows, and records no undo step.
+    pub view: bool,
+    /// Its work never sends data out of the app.
+    pub local: bool,
+    /// A script's or client's call of it waits for the tasks it starts.
+    pub long: bool,
+    /// A person can run it, but no script or client ever can.
+    pub not_scriptable: bool,
+    /// It loses data; a client's call of it is asked about every time.
+    pub destructive: bool,
+    /// DukUI asks the person before running it.
+    pub confirm: bool,
+    /// Every script's or client's call of it is asked about, on a card
+    /// that cannot be relaxed.
+    pub always_ask: bool,
+    /// The app permissions its work relies on, by their identifiers in
+    /// [`uses`].
+    pub uses: &'static [&'static str],
+    /// The type of the value it answers with, for a command marked
+    /// `returns`.
+    pub returns: Option<Returns>,
+}
+
+/// The type a command answers with, which `cx.reply` is checked against
+/// when it runs.
+#[derive(Clone, Copy)]
+pub struct Returns {
+    id: fn() -> TypeId,
+    name: fn() -> &'static str,
+}
+
+impl Returns {
+    /// Whether a reply of type `T` is of this type.
+    #[must_use]
+    pub fn is<T: 'static>(self) -> bool {
+        (self.id)() == TypeId::of::<T>()
+    }
+
+    /// The type's name, as `std::any::type_name` gives it, for the error
+    /// a debug build panics with.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        (self.name)()
+    }
+}
+
+impl PartialEq for Returns {
+    fn eq(&self, other: &Returns) -> bool {
+        (self.id)() == (other.id)()
+    }
+}
+
+impl Eq for Returns {}
+
+impl fmt::Debug for Returns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Returns").field(&self.name()).finish()
+    }
+}
+
+impl Attributes {
+    /// A command with none of the attributes.
+    #[must_use]
+    pub const fn new() -> Attributes {
+        Attributes {
+            internal: false,
+            view: false,
+            local: false,
+            long: false,
+            not_scriptable: false,
+            destructive: false,
+            confirm: false,
+            always_ask: false,
+            uses: &[],
+            returns: None,
+        }
+    }
+
+    /// `#[command(internal)]`.
+    #[must_use]
+    pub const fn internal(mut self) -> Attributes {
+        self.internal = true;
+        self
+    }
+
+    /// `#[command(view)]`.
+    #[must_use]
+    pub const fn view(mut self) -> Attributes {
+        self.view = true;
+        self
+    }
+
+    /// `#[command(local)]`.
+    #[must_use]
+    pub const fn local(mut self) -> Attributes {
+        self.local = true;
+        self
+    }
+
+    /// `#[command(long)]`.
+    #[must_use]
+    pub const fn long(mut self) -> Attributes {
+        self.long = true;
+        self
+    }
+
+    /// `#[command(not_scriptable)]`.
+    #[must_use]
+    pub const fn not_scriptable(mut self) -> Attributes {
+        self.not_scriptable = true;
+        self
+    }
+
+    /// `#[command(destructive)]`.
+    #[must_use]
+    pub const fn destructive(mut self) -> Attributes {
+        self.destructive = true;
+        self
+    }
+
+    /// `#[command(confirm)]`.
+    #[must_use]
+    pub const fn confirm(mut self) -> Attributes {
+        self.confirm = true;
+        self
+    }
+
+    /// `#[command(always_ask)]`.
+    #[must_use]
+    pub const fn always_ask(mut self) -> Attributes {
+        self.always_ask = true;
+        self
+    }
+
+    /// `#[command(uses(..))]`, with identifiers of [`uses`], which the
+    /// derive has checked.
+    #[must_use]
+    pub const fn uses(mut self, identifiers: &'static [&'static str]) -> Attributes {
+        self.uses = identifiers;
+        self
+    }
+
+    /// `#[command(returns = T)]`.
+    #[must_use]
+    pub const fn returns<T: 'static>(mut self) -> Attributes {
+        self.returns = Some(Returns { id: TypeId::of::<T>, name: std::any::type_name::<T> });
+        self
+    }
+}
+
+impl Default for Attributes {
+    fn default() -> Attributes {
+        Attributes::new()
+    }
+}
+
+/// The app permissions a command's or a query's `uses` may name (section
+/// 9.1): every identifier the derive accepts, as the constants Rust may
+/// write in place of the strings every language shares.
+pub mod uses {
+    /// DukUI's fetch, and `dukui::outbound` for an address on the
+    /// internet.
+    pub const NETWORK_OUTBOUND: &str = "network.outbound";
+    /// DukUI's fetch from the local network, and `dukui::outbound` for a
+    /// local address.
+    pub const NETWORK_LOCAL: &str = "network.local";
+    /// The share sheet.
+    pub const SHARE: &str = "share";
+    /// Printing.
+    pub const PRINT: &str = "print";
+    /// A mail handed to the system's mail service.
+    pub const MAIL_SEND: &str = "mail.send";
+    /// A message handed to the system's message service.
+    pub const MESSAGES_SEND: &str = "messages.send";
+    /// A link opened outside the app, and a web view's loads.
+    pub const LINK_OPEN: &str = "link.open";
+    /// A camera session.
+    pub const DEVICE_CAMERA: &str = "device.camera";
+    /// A microphone session.
+    pub const DEVICE_MICROPHONE: &str = "device.microphone";
+    /// A read of the person's location.
+    pub const LOCATION: &str = "location";
+    /// A capture of the screen or of a window.
+    pub const SCREEN_CAPTURE: &str = "screen.capture";
+    /// A request to consoled to raise a program above the person's rights.
+    pub const SYSTEM_ELEVATE: &str = "system.elevate";
+
+    /// The identifiers that send data out of the app: a chain may reach
+    /// one only through a first command that names it.
+    pub const SENDING: [&str; 7] =
+        [NETWORK_OUTBOUND, NETWORK_LOCAL, SHARE, PRINT, MAIL_SEND, MESSAGES_SEND, LINK_OPEN];
+
+    /// The identifiers that send nothing by themselves, but whose every
+    /// call by a script, a client or a page is asked about, on a card that
+    /// cannot be relaxed.
+    pub const ALWAYS_ASKED: [&str; 5] =
+        [DEVICE_CAMERA, DEVICE_MICROPHONE, LOCATION, SCREEN_CAPTURE, SYSTEM_ELEVATE];
+}
+
+/// Whether a command can run now (section 9.3): available, unavailable for
+/// now with a reason, or gone for good because what it names no longer
+/// exists. Every surface asks the same function and shows the answer
+/// alike, and `run` never receives a command that is not available.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandState(State);
+
+#[derive(Clone, Debug, PartialEq)]
+enum State {
+    Available,
+    Unavailable { reason: Text, managed: bool },
+    Gone { reason: Text },
+}
+
+impl CommandState {
+    /// It can run.
+    #[must_use]
+    pub fn available() -> CommandState {
+        CommandState(State::Available)
+    }
+
+    /// It cannot run now, for `reason`: nothing is selected, the notes are
+    /// still loading.
+    #[must_use]
+    pub fn unavailable(reason: Text) -> CommandState {
+        CommandState(State::Unavailable { reason, managed: false })
+    }
+
+    /// It can never run, because what it names is gone, for `reason`. Undo
+    /// drops a step that names something deleted elsewhere, and a client
+    /// learns the item is gone rather than busy.
+    #[must_use]
+    pub fn gone(reason: Text) -> CommandState {
+        CommandState(State::Gone { reason })
+    }
+
+    /// An unavailable command that someone else turned off: the machine's
+    /// administrator, or the account's managers. Its controls show the
+    /// lock mark beside the reason. It marks only an unavailable state;
+    /// any other is returned as it is.
+    #[must_use]
+    pub fn managed(self) -> CommandState {
+        match self.0 {
+            State::Unavailable { reason, .. } => {
+                CommandState(State::Unavailable { reason, managed: true })
+            }
+            state => CommandState(state),
+        }
+    }
+
+    /// Whether it can run.
+    #[must_use]
+    pub fn is_available(&self) -> bool {
+        self.0 == State::Available
+    }
+
+    /// Whether what it names is gone for good.
+    #[must_use]
+    pub fn is_gone(&self) -> bool {
+        matches!(self.0, State::Gone { .. })
+    }
+
+    /// Whether someone else turned it off.
+    #[must_use]
+    pub fn is_managed(&self) -> bool {
+        matches!(self.0, State::Unavailable { managed: true, .. })
+    }
+
+    /// Why it cannot run, when it cannot.
+    #[must_use]
+    pub fn reason(&self) -> Option<&Text> {
+        match &self.0 {
+            State::Available => None,
+            State::Unavailable { reason, .. } | State::Gone { reason } => Some(reason),
+        }
+    }
+}
+
+/// An ID that `cx.new_id` can make: `u64`, `u128`, or a newtype of either
+/// that derives `CommandArg`. It is drawn at random from DukUI's
+/// generator, so two windows, two runs or two devices that later sync
+/// never make the same one in practice, and replay makes the same again.
+pub trait NewId: Sized {
+    /// The ID made from `bits`, 128 random bits, of which it keeps as many
+    /// as it holds.
+    fn from_random(bits: u128) -> Self;
+}
+
+impl NewId for u64 {
+    fn from_random(bits: u128) -> u64 {
+        // The low 64 of 128 random bits are as random as any 64.
+        bits as u64
+    }
+}
+
+impl NewId for u128 {
+    fn from_random(bits: u128) -> u128 {
+        bits
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Attributes, CommandState, NewId, uses};
+    use crate::Text;
+
+    #[test]
+    fn attributes_are_what_the_derive_names() {
+        let send = Attributes::new().always_ask().uses(&[uses::MAIL_SEND]);
+        assert!(send.always_ask && !send.internal && !send.view);
+        assert_eq!(send.uses, [uses::MAIL_SEND]);
+        assert_eq!(send.returns, None);
+        assert_eq!(Attributes::default(), Attributes::new());
+    }
+
+    #[test]
+    fn a_returns_type_is_checked_by_type() {
+        let returns = Attributes::new().returns::<u64>().returns.unwrap();
+        assert!(returns.is::<u64>());
+        assert!(!returns.is::<u32>());
+        assert_eq!(returns.name(), "u64");
+        assert_eq!(returns, Attributes::new().returns::<u64>().returns.unwrap());
+        assert_eq!(format!("{returns:?}"), "Returns(\"u64\")");
+    }
+
+    #[test]
+    fn the_twelve_identifiers_are_sending_or_always_asked() {
+        let mut all: Vec<&str> = uses::SENDING.iter().chain(&uses::ALWAYS_ASKED).copied().collect();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), 12);
+    }
+
+    #[test]
+    fn a_state_says_whether_and_why() {
+        let loading = Text::message("note-still-loading");
+        assert!(CommandState::available().is_available());
+        assert_eq!(CommandState::available().reason(), None);
+        let unavailable = CommandState::unavailable(loading.clone());
+        assert!(!unavailable.is_available() && !unavailable.is_gone() && !unavailable.is_managed());
+        assert_eq!(unavailable.reason(), Some(&loading));
+        assert!(unavailable.managed().is_managed());
+        let gone = CommandState::gone(Text::message("note-missing"));
+        assert!(gone.is_gone());
+        assert!(!gone.managed().is_managed(), "only an unavailable command is managed");
+    }
+
+    #[test]
+    fn an_id_keeps_the_bits_it_holds() {
+        let bits = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210_u128;
+        assert_eq!(u64::from_random(bits), 0xfedc_ba98_7654_3210);
+        assert_eq!(u128::from_random(bits), bits);
+    }
+}
