@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
 //! The crates from crates.io that the kernel and the programs' workspace
 //! build with changes of their own (ADR 0182), as the ports patch theirs
 //! (ADR 0080).

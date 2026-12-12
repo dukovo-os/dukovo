@@ -485,6 +485,13 @@ path = "userspace/programs/systools/src/storage/show.golden.json"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The pictures DukUI's renderer is expected to draw from its golden-image
+# scenes (userspace/programs/dukui/dukui-render/tests/golden.rs).
+[[annotations]]
+path = "userspace/programs/dukui/dukui-render/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # What `user show --json` prints for the account its tests build
 # (userspace/programs/systools/src/account/read.rs).
 [[annotations]]
