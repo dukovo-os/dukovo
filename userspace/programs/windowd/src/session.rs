@@ -11,6 +11,12 @@
 //! It goes on without consoled, inputd and notifyd, and asks each
 //! again when it is away (ADRs 0845 and 0849).
 //!
+//! A screen session's window server (`--serve --screen`) has no
+//! consoled loan: its holder is lent the front by sessiond, which it
+//! hears on the link (`screen_link`). It returns the front when
+//! sessiond asks, tells sessiond what the person set of locking, and
+//! sends the keys that ask for a console or for the lock.
+//!
 //! While consoled says that something reads the screens to the person,
 //! it keeps the desktop's screen reader running, and passes what the
 //! reader has said and shown in braille to consoled (ADRs 0881 and
@@ -47,7 +53,8 @@ use crate::look::Places;
 use crate::notices::{Notice, Notices};
 use crate::pointer::Pointers;
 use crate::reader::child::Child;
-use crate::settings::{self, Settings};
+use crate::screen_link::{Said, Says, ScreenLink};
+use crate::settings::{self, Locking, Settings};
 use crate::socket::Listening;
 
 /// SIGTERM, SIGHUP or SIGINT came: the desktop is to end.
@@ -69,6 +76,9 @@ pub static CHILD: Caught = Caught::new();
 /// again.
 const READER_AGAIN: &str = "The screen reader started again";
 
+/// The last text console that Ctrl+Alt+F1 to F6 ask sessiond for.
+const CONSOLES_MOST: u32 = 6;
+
 /// How many of the layer's events are read at once.
 const EVENTS: usize = 32;
 
@@ -87,6 +97,7 @@ struct Woke {
     signal: bool,
     layer: bool,
     consoled: bool,
+    link: bool,
     inputd: bool,
     program_came: bool,
     notifyd: bool,
@@ -122,6 +133,34 @@ pub struct Session {
     /// The pipe to the `desktop` that keeps this window server, until
     /// it was told that the desktop shows.
     pub says_shown: Option<OwnedFd>,
+    /// The link to sessiond, for a window server of a screen session.
+    pub screen: Option<Screen>,
+}
+
+/// A screen session's link to sessiond, and what was last said on it
+/// of locking.
+#[derive(Debug)]
+pub struct Screen {
+    /// The link.
+    pub link: ScreenLink,
+    /// What sessiond was last told of locking.
+    told: Option<Locking>,
+}
+
+impl Screen {
+    /// A screen session whose link is `link`, which has been told
+    /// nothing yet.
+    pub fn new(link: ScreenLink) -> Screen {
+        Screen { link, told: None }
+    }
+
+    /// Tells sessiond `locking` unless it was told that.
+    fn tell(&mut self, locking: Locking) {
+        if self.told != Some(locking) {
+            self.told = Some(locking);
+            self.link.say(Says::Settings(locking));
+        }
+    }
 }
 
 impl Session {
@@ -144,6 +183,7 @@ impl Session {
             match self.desktop.asked() {
                 Some(Chord::End) => return Ok(Ended::ByPerson),
                 Some(Chord::Console(console)) => self.leave_for(console)?,
+                Some(Chord::Lock) => self.ask_to_lock(),
                 None => {}
             }
             let now = time::monotonic_ns();
@@ -187,6 +227,9 @@ impl Session {
         }
         self.desktop.dress_in(dress);
         self.desktop.point_with(pointers);
+        if let Some(screen) = &mut self.screen {
+            screen.tell(settings.session);
+        }
         self.desktop.set(&settings).map_err(|err| err.to_string())
     }
 
@@ -268,8 +311,25 @@ impl Session {
         true
     }
 
-    /// Gives the screens back so that `console` shows.
+    /// Asks sessiond to lock the screen. A desktop that is not a screen
+    /// session's has nothing to lock.
+    fn ask_to_lock(&mut self) {
+        if let Some(screen) = &mut self.screen {
+            screen.link.say(Says::Lock);
+        }
+    }
+
+    /// Has `console` show. A screen session asks sessiond, which has
+    /// the front returned and shows the console; sessiond lends the
+    /// text consoles 1 to 6, and a key for another asks for nothing.
+    /// Otherwise the screens are given back to consoled.
     fn leave_for(&mut self, console: u32) -> Result<(), String> {
+        if let Some(screen) = &mut self.screen {
+            if (1..=CONSOLES_MOST).contains(&console) {
+                screen.link.say(Says::Console(console));
+            }
+            return Ok(());
+        }
         let leaves = self.borrowed.leaves_for(console);
         if leaves.map_err(|err| format!("consoled: {err}"))? {
             // A desktop that is not in front has nothing to give back.
@@ -287,6 +347,11 @@ impl Session {
         // What consoled told with its answer is there to hear already.
         let told = self.borrowed.told_early();
         let until = if told { Some(Duration::ZERO) } else { until };
+        // sessiond is waited for to take more while lines wait.
+        let link_events = match &self.screen {
+            Some(screen) if screen.link.writes() => heard | libc::POLLOUT,
+            _ => heard,
+        };
         let mut fds = vec![
             PollFd::new(self.woken.as_fd(), heard),
             PollFd::new(self.desktop.holder().file().as_fd(), heard),
@@ -294,6 +359,7 @@ impl Session {
             PollFd::optional(self.devices.inputd(), heard),
             PollFd::new(self.listening.listener.as_fd(), heard),
             PollFd::optional(self.notices.waited_on(), heard),
+            PollFd::optional(self.link_waited_on(), link_events),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
@@ -319,10 +385,33 @@ impl Session {
             inputd: spoke(&fds[3]),
             program_came: spoke(&fds[4]),
             notifyd: spoke(&fds[5]),
+            link: spoke(&fds[6]),
             devices: places(&fds[fixed..fixed + devices]),
             programs: places(&fds[fixed + devices..fixed + devices + programs]),
             apps: places(&fds[fixed + devices + programs..]),
         })
+    }
+
+    /// The link to sessiond, to wait on, if there is one that is not
+    /// hung up.
+    fn link_waited_on(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.screen.as_ref().and_then(|screen| screen.link.waited_on())
+    }
+
+    /// Hears sessiond, and returns the front when it asks.
+    fn hear_link(&mut self) {
+        let Some(screen) = &mut self.screen else { return };
+        screen.link.write();
+        for said in screen.link.hear() {
+            // `front`, `locked`, `unlocked` and `console-done` are kept
+            // as the link's state; the layer says when the front is
+            // here.
+            if let Said::GiveBack(_) = said {
+                // A desktop that is not in front has nothing to give
+                // back.
+                let _ = self.desktop.holder().give_back();
+            }
+        }
     }
 
     /// Hears what `woke` says spoke. Returns how the window server is
@@ -359,6 +448,9 @@ impl Session {
                     Told::Console(console) => self.leave_for(console)?,
                 }
             }
+        }
+        if woke.link {
+            self.hear_link();
         }
         if woke.inputd {
             self.devices.inputd_wrote(time::monotonic_ns(), &mut self.desktop);

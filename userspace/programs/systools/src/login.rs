@@ -17,6 +17,15 @@
 //! than a terminal, and with `--command` runs that command with the
 //! shell's `-c`, as Linux's sshd runs one, instead of a login shell.
 //!
+//! A graphical session has no terminal (ADR 1121): once its windowd is up,
+//! authd runs `login --screen` as the person, on the null device and in
+//! the session's login session. It starts the command `at_sign_in` names in
+//! the person's windowd.json(5), `terminal` if they set none, in a process
+//! group of its own, and waits for SIGHUP or SIGTERM, which end the
+//! session: it hangs the command up and exits. A command that cannot start
+//! is said on standard error, which the null device takes; look for it
+//! with `ps` and the session's `login:` line when no window comes up.
+//!
 //! When the account's password is to be changed at this sign-in (ADR
 //! 1115), authd adds `--change-password`: before anything else runs,
 //! login asks for the current password and a new one, twice, and has
@@ -46,17 +55,20 @@ use std::net::Shutdown;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use accounts::request::{Answer, Request};
 use accounts::wipe;
 use sysapi::fd::Standard;
+use sysapi::signal::{self, Caught};
 use sysapi::terminal;
 
 use crate::account::Input;
 use crate::args::{Arg, Args};
 use crate::reports::qr;
 use crate::util::{self, Fail, fail};
+use crate::wake::Wake;
 use crate::{authd, prompt, signin};
 
 /// How long login waits for authd to answer at all, as at boot, when
@@ -574,22 +586,150 @@ fn session(command: Option<OsString>, change_password: bool) -> Result<i32, Fail
     Err(util::failed(&shell, program.exec()))
 }
 
+/// The key of the person's windowd.json(5) that names the command a screen
+/// session starts.
+const AT_SIGN_IN: &str = "at_sign_in";
+
+/// The person's settings file, below their home folder.
+const PERSONAL_SETTINGS: &str = ".config/windowd.json";
+
+/// The command a screen session starts when the person names none.
+const DEFAULT_COMMAND: &str = "terminal";
+
+/// The end of the session: SIGHUP or SIGTERM.
+static END: Caught = Caught::new();
+
+/// A child ended.
+static CHILD: Caught = Caught::new();
+
+/// The words of the command a screen session starts, given the text of
+/// the person's windowd.json, or none if they have no file. Without the
+/// key it is [`DEFAULT_COMMAND`]; an empty list is the person's wish to
+/// start nothing. The key's words are read by the rules, and mistakes
+/// said in the words, of windowd's `settings::at_sign_in::words`, which
+/// reads the same key for a console's desktop.
+fn screen_command(text: Option<&str>) -> Result<Vec<String>, String> {
+    let default = vec![DEFAULT_COMMAND.to_string()];
+    let Some(text) = text else { return Ok(default) };
+    let root = serde_json::from_str::<serde_json::Value>(text)
+        .map_err(|err| format!("not JSON: {err}"))?;
+    let root = root.as_object().ok_or("not a JSON object")?;
+    let Some(value) = root.get(AT_SIGN_IN) else { return Ok(default) };
+    let list = value.as_array().ok_or("`at_sign_in` is not a list of a command's words")?;
+    let words = list
+        .iter()
+        .map(|word| {
+            word.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("`at_sign_in` has {word}, which is not a word of a command"))
+        })
+        .collect::<Result<Vec<String>, String>>()?;
+    match words.first() {
+        Some(program) if program.is_empty() => {
+            Err("`at_sign_in` names no program: its first word is empty".to_string())
+        }
+        _ => Ok(words),
+    }
+}
+
+/// The command the person's own windowd.json asks for, as windowd finds
+/// the file; a mistake in it is said and the default stands.
+fn personal_command() -> Vec<String> {
+    let default = vec![DEFAULT_COMMAND.to_string()];
+    let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) else {
+        return default;
+    };
+    let file = std::path::Path::new(&home).join(PERSONAL_SETTINGS);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => Some(text),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => {
+            eprintln!("login: {}: {}; starting {DEFAULT_COMMAND}", file.display(), err);
+            return default;
+        }
+    };
+    screen_command(text.as_deref()).unwrap_or_else(|why| {
+        eprintln!("login: {}: {why}; starting {DEFAULT_COMMAND}", file.display());
+        default
+    })
+}
+
+/// Starts `words` as a command in a process group of its own, so that a
+/// hang-up reaches what it started too.
+fn start_command(words: &[String]) -> Result<Option<Child>, String> {
+    let [program, arguments @ ..] = words else { return Ok(None) };
+    Command::new(program)
+        .args(arguments)
+        .process_group(0)
+        .spawn()
+        .map(Some)
+        .map_err(|err| format!("{program}: {}", util::strip_os_error(&err)))
+}
+
+/// Hangs up the process group of each of `children` that still runs.
+fn hang_up(children: &mut [Child]) {
+    for child in children {
+        if !matches!(child.try_wait(), Ok(None)) {
+            continue;
+        }
+        // The group is the child's number, as `process_group(0)` made it.
+        if let Ok(group) = sysapi::Pid::try_from(child.id()) {
+            let _ = sysapi::process::kill(-group, libc::SIGHUP);
+        }
+    }
+}
+
+/// A screen session's first process after its keeper (ADR 1121): starts
+/// a POSIX session of its own, as every first program of a sign-in does,
+/// starts the person's command, waits for the session's end and hangs it
+/// up.
+fn screen() -> Result<i32, Fail> {
+    sysapi::process::new_session().map_err(|e| util::failed(&"setsid", e))?;
+    let wake = Wake::on_each(&[&END, &CHILD]).map_err(|e| util::failed(&"a pipe", e))?;
+    for (number, caught) in [(libc::SIGHUP, &END), (libc::SIGTERM, &END), (libc::SIGCHLD, &CHILD)] {
+        signal::catch(number, caught, 0).map_err(|e| util::failed(&"a signal", e))?;
+    }
+    let mut children = Vec::new();
+    match start_command(&personal_command()) {
+        Ok(child) => children.extend(child),
+        Err(why) => eprintln!("login: cannot start {why}"),
+    }
+    while !END.is_set() {
+        wake.wait(None);
+        if CHILD.take() {
+            // Reaps the ones that ended, so that none stays a zombie for
+            // the whole session.
+            children.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+        }
+    }
+    hang_up(&mut children);
+    Ok(0)
+}
+
 /// login(1).
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let mut in_session = false;
     let mut command = None;
     let mut change = false;
+    let mut on_screen = false;
     while let Some(arg) = args.next()? {
         match arg {
+            Arg::Long(name) if name == "screen" => on_screen = true,
             Arg::Long(name) if name == "session" => in_session = true,
             Arg::Long(name) if name == "command" => command = Some(args.value()?),
             Arg::Long(name) if name == "change-password" => change = true,
             other => return Err(args.unknown(&other)),
         }
     }
+    if on_screen && (in_session || command.is_some() || change) {
+        return Err(fail("--screen takes no other option".into()));
+    }
     if (command.is_some() || change) && !in_session {
         let what = if change { "--change-password" } else { "--command" };
         return Err(fail(format!("{what} runs only in a session (--session)")));
+    }
+    if on_screen {
+        return screen();
     }
     let _ = io::stdout().flush();
     if in_session { session(command, change) } else { console() }
@@ -641,6 +781,36 @@ mod tests {
             "Press R to report this failure, Q for its support page as a QR code, or Enter to sign in."
         );
         assert_eq!(choices_line(false), "Press R to report this failure, or Enter to sign in.");
+    }
+
+    #[test]
+    fn a_screen_starts_the_terminal_unless_the_person_says_otherwise() {
+        let terminal = vec!["terminal".to_string()];
+        assert_eq!(screen_command(None), Ok(terminal.clone()));
+        assert_eq!(screen_command(Some("{}")), Ok(terminal.clone()));
+        assert_eq!(screen_command(Some(r#"{"look":{}}"#)), Ok(terminal));
+        let editor = r#"{"at_sign_in": ["/users/ada/apps/editor", "notes.txt"]}"#;
+        assert_eq!(
+            screen_command(Some(editor)),
+            Ok(vec!["/users/ada/apps/editor".to_string(), "notes.txt".to_string()])
+        );
+        assert_eq!(screen_command(Some(r#"{"at_sign_in": []}"#)), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_mistake_in_the_settings_is_told() {
+        for text in ["{", "[]", r#"{"at_sign_in": "terminal"}"#, r#"{"at_sign_in": [1]}"#] {
+            assert!(screen_command(Some(text)).is_err(), "{text}");
+        }
+        let empty = screen_command(Some(r#"{"at_sign_in": [""]}"#)).unwrap_err();
+        assert!(empty.contains("first word is empty"), "{empty}");
+    }
+
+    #[test]
+    fn an_empty_command_starts_nothing() {
+        assert!(start_command(&[]).unwrap().is_none());
+        let why = start_command(&["/no/such/program".to_string()]).unwrap_err();
+        assert!(why.starts_with("/no/such/program: "), "{why}");
     }
 
     const NOTICE: &str = "This start of Dukovo 0.16.0 failed its health check, and goes on.\n\

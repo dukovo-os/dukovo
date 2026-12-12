@@ -26,6 +26,7 @@
 //! and a session with a shell holds it in SLOT_DOMAIN with the rights
 //! [`DIVIDE`]: `linux run` and containers make their domains below it.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -36,10 +37,12 @@ use std::path::Path;
 
 use radix_abi::capability::{self, ObjectKind, Rights};
 use radix_abi::directory::{self, OpenFlags};
+use radix_abi::process::LoginKind;
 use radix_abi::{Status, names, network, process, resource_domain, startup};
 
 use accounts::User;
 
+use crate::proc;
 use crate::sys::{self, SYS};
 
 /// What a session runs first: login(1), which makes the terminal the
@@ -81,6 +84,58 @@ pub fn own_tmp(user: &User) -> io::Result<String> {
     std::os::unix::fs::chown(&path, Some(user.uid), Some(user.gid))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o1777))?;
     Ok(path)
+}
+
+/// Where each person's runtime folder is (ADR 1120): a folder for each
+/// account, named by its number, which `XDG_RUNTIME_DIR` names in every
+/// program authd starts as them. The folder is root's, mode 0755, so that
+/// each person reaches their own.
+pub const RUN: &str = "/system/live/authd/run";
+
+/// `user`'s runtime folder: theirs, mode 0700, as the XDG base directory
+/// specification asks, made in [`RUN`] if it is not there. authd removes
+/// it once their last session has ended ([`remove_runtime_folders`]).
+pub fn runtime_folder(user: &User) -> io::Result<String> {
+    fs::DirBuilder::new().recursive(true).mode(0o755).create(RUN)?;
+    fs::set_permissions(RUN, fs::Permissions::from_mode(0o755))?;
+    let path = format!("{RUN}/{}", user.uid);
+    match fs::DirBuilder::new().mode(0o700).create(&path) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
+    }
+    std::os::unix::fs::chown(&path, Some(user.uid), Some(user.gid))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+    Ok(path)
+}
+
+/// Removes the runtime folders of the accounts for which `keep` says no
+/// and no process runs, with what is in them, as their people have no
+/// session left. Says why one could not be removed in authd's log.
+pub fn remove_runtime_folders(keep: impl Fn(u32) -> bool) {
+    let Ok(entries) = fs::read_dir(RUN) else { return };
+    // Whose processes run, read once a folder may go: a session authd does
+    // not count, as a help session's or one from before it started again,
+    // still has its programs that use the folder.
+    let mut running: Option<HashSet<u32>> = None;
+    for entry in entries.flatten() {
+        let Some(number) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if keep(number) {
+            continue;
+        }
+        if running.is_none() {
+            let Ok(processes) = proc::processes() else { return };
+            running = Some(processes.iter().filter(|p| !p.zombie()).map(|p| p.user).collect());
+        }
+        if running.as_ref().is_some_and(|running| running.contains(&number)) {
+            continue;
+        }
+        if let Err(err) = fs::remove_dir_all(entry.path()) {
+            eprintln!("authd: cannot remove {}: {err}", entry.path().display());
+        }
+    }
 }
 
 /// Builds a session's view in `view`, acting for `root`'s name without
@@ -345,6 +400,7 @@ pub fn start(
         shares: None,
         domain,
         divides: true,
+        login: Login::New(LoginKind::Console),
     };
     launch(names, user, groups, &program)
 }
@@ -381,6 +437,7 @@ pub fn start_help(
         shares: None,
         domain: Some(domain),
         divides: true,
+        login: Login::New(LoginKind::Help),
     };
     launch(names, user, groups, &program)
 }
@@ -472,6 +529,7 @@ pub fn start_web_terminal(
         shares: None,
         domain,
         divides: true,
+        login: Login::New(LoginKind::Web),
     };
     launch(names, user, groups, &program)
 }
@@ -512,6 +570,7 @@ pub fn start_ssh(
         shares: None,
         domain,
         divides: true,
+        login: Login::New(LoginKind::Ssh),
     };
     launch(names, user, groups, &program)
 }
@@ -547,6 +606,7 @@ pub fn start_forwarder(
         shares: None,
         domain,
         divides: false,
+        login: Login::New(LoginKind::Ssh),
     };
     launch(names, user, groups, &program)
 }
@@ -593,6 +653,7 @@ pub fn start_job(
         shares: None,
         domain,
         divides: true,
+        login: Login::New(LoginKind::Job),
     };
     launch(names, user, groups, &program)
 }
@@ -639,6 +700,7 @@ pub fn start_share(
         shares: None,
         domain,
         divides: false,
+        login: Login::New(LoginKind::Share),
     };
     launch(names, user, groups, &program)
 }
@@ -679,6 +741,7 @@ pub fn start_console(
         shares: None,
         domain,
         divides: false,
+        login: Login::New(LoginKind::Web),
     };
     launch(names, user, groups, &program)
 }
@@ -741,6 +804,7 @@ pub fn start_nfs(
         shares: Some(folders),
         domain: None,
         divides: false,
+        login: Login::New(LoginKind::Share),
     };
     launch(names, user, groups, &program)
 }
@@ -778,8 +842,162 @@ pub fn start_console_follow(
         shares: None,
         domain,
         divides: false,
+        login: Login::New(LoginKind::Web),
     };
     launch(names, user, groups, &program)
+}
+
+/// The window server's program, which is a screen session's keeper as
+/// `windowd --keep-screen` (ADR 1120).
+pub const WINDOW_SERVER: &str = "/system/commands/windowd";
+
+/// Where the screen sessions' sockets are (ADR 1120): a folder of root's,
+/// mode 0755, for each session, named by its number.
+pub const SCREENS: &str = "/system/live/authd/screens";
+
+/// The path of the Wayland socket of screen session `number`.
+pub fn wayland_display(number: u64) -> String {
+    format!("{SCREENS}/{number}/wayland-0")
+}
+
+/// The environment of the programs of `user`'s screen session `number`:
+/// [`environment`]'s without a terminal, and what a Wayland session's
+/// programs read.
+pub fn screen_environment(user: &User, number: u64) -> Vec<String> {
+    let mut env = environment(user, "");
+    env.retain(|setting| !setting.starts_with("TERM="));
+    env.extend([
+        format!("WAYLAND_DISPLAY={}", wayland_display(number)),
+        "XDG_SESSION_TYPE=wayland".into(),
+        format!("XDG_SESSION_ID={number}"),
+        "XDG_CURRENT_DESKTOP=Dukovo".into(),
+    ]);
+    env
+}
+
+/// What the keeper of a new screen session gets, beside `/devices/null`
+/// as its 0, 1 and 2 (it says what it must in the system's log): the
+/// session's display holder as its 3 and sessiond's link as its 4. Its 5
+/// and 6 are the listening sockets `wayland-0` and `wayland-0.apps`.
+pub struct Keeper<'a> {
+    /// `/devices/null`.
+    pub null: BorrowedFd<'a>,
+    /// The display holder sessiond opened for the session.
+    pub holder: BorrowedFd<'a>,
+    /// The window server's end of the link.
+    pub link: BorrowedFd<'a>,
+    /// The slot of the domain it runs in, `people/=screen-N`.
+    pub domain: u32,
+}
+
+/// Starts the keeper of a new screen session of `user`'s, `windowd
+/// --keep-screen` (ADR 1120), acting for them and the groups `groups`,
+/// in a new login session of kind `screen`, whose number is the keeper's
+/// process number: `sockets` makes the session's listening sockets for
+/// that number before the keeper runs. Returns the number.
+pub fn start_keeper(
+    names: u32,
+    user: &User,
+    groups: &[u32],
+    keeper: &Keeper<'_>,
+    sockets: impl FnOnce(u64) -> Result<[OwnedFd; 2], String>,
+) -> Result<u64, String> {
+    let program = Program {
+        what: "the screen session's keeper",
+        path: WINDOW_SERVER,
+        args: &[b"windowd", b"--keep-screen"],
+        folder: b"/",
+        env: Vec::new(),
+        descriptors: &[
+            (keeper.null, 0),
+            (keeper.null, 1),
+            (keeper.null, 2),
+            (keeper.holder, 3),
+            (keeper.link, 4),
+        ],
+        network: false,
+        jit: false,
+        shares: None,
+        domain: Some(keeper.domain),
+        divides: false,
+        login: Login::New(LoginKind::Screen),
+    };
+    launch_then(names, user, groups, &program, |number| {
+        let [wayland, apps] = sockets(number)?;
+        Ok(Late {
+            descriptors: vec![(wayland, 5), (apps, 6)],
+            env: screen_environment(user, number),
+        })
+    })
+}
+
+/// Starts the first program of `user`'s screen session `number`, `login
+/// --screen`, acting for them and the groups `groups`, joined to that
+/// login session, in the domain in slot `domain` if there is one, with
+/// `null` as its 0, 1 and 2. Returns the number of its process, a child
+/// of authd's.
+pub fn start_screen(
+    names: u32,
+    user: &User,
+    groups: &[u32],
+    number: u64,
+    null: BorrowedFd<'_>,
+    domain: Option<u32>,
+) -> Result<u64, String> {
+    let program = Program {
+        what: "the screen session",
+        path: FIRST_PROGRAM,
+        args: &[b"login", b"--screen"],
+        folder: b"/",
+        env: screen_environment(user, number),
+        descriptors: &[(null, 0), (null, 1), (null, 2)],
+        network: true,
+        jit: true,
+        shares: None,
+        domain,
+        divides: true,
+        login: Login::Join(number),
+    };
+    launch(names, user, groups, &program)
+}
+
+/// The login session a program starts in (ADR 1121).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Login {
+    /// A new one of this kind, whose first process the program is.
+    New(LoginKind),
+    /// The one with this number, which a process runs in now.
+    Join(u64),
+}
+
+/// Puts `child`, which has not run, in the login session `login` asks
+/// for, with the logins capability: the people domain authd holds in
+/// SLOT_DOMAIN (ADR 1121), which the kernel takes as the right to set
+/// login sessions. Nothing when authd holds no domain there: what it
+/// starts is then in authd's own login session, none, as it runs in
+/// authd's own domain, which authd's log says once. Returns the login
+/// session's number, 0 for none.
+pub fn give_login(child: u32, login: Login) -> Result<u64, Status> {
+    let held = capability::info(&SYS, startup::SLOT_DOMAIN);
+    if !held.is_ok_and(|info| info.kind == ObjectKind::ResourceDomain) {
+        return Ok(0);
+    }
+    let (own, logins) = (startup::SLOT_PROCESS, startup::SLOT_DOMAIN);
+    match login {
+        Login::New(kind) => process::new_login(&SYS, own, logins, child, kind).map(|r| r.number),
+        Login::Join(number) => {
+            process::join_login(&SYS, own, logins, child, number).map(|()| number)
+        }
+    }
+}
+
+/// What [`launch_then`] adds to a program once its process is made: more
+/// descriptors, each with the number it has in the program, and more of
+/// its environment.
+#[derive(Default)]
+struct Late {
+    descriptors: Vec<(OwnedFd, u32)>,
+    env: Vec<String>,
 }
 
 /// A program to start as a person.
@@ -813,12 +1031,28 @@ struct Program<'a> {
     /// [`DIVIDE`], as a session with a shell does, for `linux run` and
     /// containers; a worker that serves one thing does not.
     divides: bool,
+    /// The login session it starts in (ADR 1121).
+    login: Login,
 }
 
 /// Starts `program` as `user`, acting for them and the groups `groups`,
 /// with the names capability in `names`, in a view of its own unless it
 /// is root's. Returns the number of its process, a child of authd's.
 fn launch(names: u32, user: &User, groups: &[u32], program: &Program) -> Result<u64, String> {
+    launch_then(names, user, groups, program, |_| Ok(Late::default()))
+}
+
+/// Starts `program` as [`launch`] does, with what `late` adds once its
+/// process is made and numbered, before its program runs: a screen
+/// session's sockets are in a folder named by its keeper's number. Every
+/// program but an NFS worker gets its person's runtime folder.
+fn launch_then(
+    names: u32,
+    user: &User,
+    groups: &[u32],
+    program: &Program,
+    late: impl FnOnce(u64) -> Result<Late, String>,
+) -> Result<u64, String> {
     let what = program.what;
     let failed = |step: &'static str| {
         move |status: Status| format!("cannot start {what}: {step}: {}", sys::status_name(status.0))
@@ -847,6 +1081,17 @@ fn launch(names: u32, user: &User, groups: &[u32], program: &Program) -> Result<
     .map_err(failed("making its process"))?;
     names::name_process(&SYS, names, child, user.uid, user.gid, &others)
         .map_err(failed("naming its process"))?;
+    give_login(child, program.login).map_err(failed("giving it its login session"))?;
+    // The child stays in the tree after its capability goes, for wait.
+    let number = process::info(&SYS, child).map_err(failed("its number"))?.number;
+    let late = late(number).map_err(|why| format!("cannot start {what}: {why}"))?;
+    let mut env = program.env.clone();
+    env.extend(late.env);
+    if program.shares.is_none() {
+        let run = runtime_folder(user)
+            .map_err(|err| format!("cannot start {what}: its runtime folder: {err}"))?;
+        env.push(format!("XDG_RUNTIME_DIR={run}"));
+    }
     // A person's root is a view with their own /tmp; root's, the tree;
     // an NFS worker's, the shares.
     let own_root = if let Some(folders) = program.shares {
@@ -871,7 +1116,9 @@ fn launch(names: u32, user: &User, groups: &[u32], program: &Program) -> Result<
     let descriptors = program
         .descriptors
         .iter()
-        .map(|&(fd, number)| (sysapi::kernel::slot_of(fd), startup::SLOT_FD_BASE + number));
+        .map(|&(fd, number)| (fd, number))
+        .chain(late.descriptors.iter().map(|(fd, number)| (fd.as_fd(), *number)))
+        .map(|(fd, number)| (sysapi::kernel::slot_of(fd), startup::SLOT_FD_BASE + number));
     for (from, to) in base.into_iter().chain(descriptors) {
         process::share(&SYS, child, from, to, Rights::ALL, 0)
             .map_err(failed("giving it its capabilities"))?;
@@ -886,10 +1133,8 @@ fn launch(names: u32, user: &User, groups: &[u32], program: &Program) -> Result<
         process::share(&SYS, child, domain, startup::SLOT_DOMAIN, DIVIDE, 0)
             .map_err(failed("giving it its domain"))?;
     }
-    let block = exec_block_in(program.folder, program.path.as_bytes(), program.args, &program.env);
+    let block = exec_block_in(program.folder, program.path.as_bytes(), program.args, &env);
     process::exec(&SYS, child, opened, &block).map_err(failed("starting its program"))?;
-    // The child stays in the tree after its capability goes, for wait.
-    let number = process::info(&SYS, child).map_err(failed("its number"))?.number;
     Ok(number)
 }
 

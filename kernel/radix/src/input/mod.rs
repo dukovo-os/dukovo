@@ -339,22 +339,38 @@ fn tick(now: u64) {
 }
 
 /// The display layer's front, attention file or raised holder changed:
-/// `front` is the holder in front and `attention` the one that has the
-/// attention file, 0 for none, and `lowered` says the holder the secure
-/// key raised is done. Called with the display layer's lock held.
-pub fn screen_changed(front: u32, attention: u32, lowered: bool) {
+/// `front` is the holder in front, `attention` the one that has the
+/// attention file and `raised` the one the secure key raised or the
+/// raise was passed to, 0 for none, and `lowered` says the raised holder
+/// is done. Called with the display layer's lock held.
+pub fn screen_changed(front: u32, attention: u32, raised: u32, lowered: bool) {
     let now = sched::now_ns();
     with_hub(|hub| {
         hub.attention_is(attention, now);
         hub.front_is(front, now);
+        hub.raised_is(raised, now);
         if lowered {
             hub.release(now);
         }
     });
 }
 
-/// The secure key's hold ends with no holder raised: there was no
-/// attention holder after all.
+/// When a device last said a key, a button, a motion or a touch, in
+/// nanoseconds on the monotonic clock; 0 if none has since boot.
+pub fn last_input_ns() -> u64 {
+    with_hub(|hub| hub.last_input_ns())
+}
+
+/// The secure key's hold is for `raised`, a holder a raise was passed to
+/// that stays raised while no holder has the attention file (ADR 1122).
+/// Called with the display layer's lock held.
+pub fn hold_for(raised: u32) {
+    let now = sched::now_ns();
+    with_hub(|hub| hub.raised_is(raised, now));
+}
+
+/// The secure key's hold ends: no holder has the attention file and none
+/// is raised. Called with the display layer's lock held.
 pub fn release() {
     let now = sched::now_ns();
     with_hub(|hub| hub.release(now));

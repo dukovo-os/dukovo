@@ -163,7 +163,7 @@ impl Authd {
                 let mut env = elevate::environment(&root, &user, "", &[], &plan.shown);
                 let tag = session.chars().take(8).collect::<String>();
                 env.push(format!("DUKOVO_CONSOLE_SESSION={tag}"));
-                let process = elevate::start(&[null, output, errors], &plan, &env, None)?;
+                let process = elevate::start(&[null, output, errors], &plan, &env, None, 0)?;
                 Ok((process, plan.shown))
             })
         } else {

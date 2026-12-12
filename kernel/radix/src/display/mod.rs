@@ -117,12 +117,12 @@ const POLLED_SLOTS: usize = 16;
 static POLLED: [Polled; POLLED_SLOTS] = [const { Polled::new() }; POLLED_SLOTS];
 /// `/devices/display`.
 static DIR: Once<KArc<FixedDir>> = Once::new();
-/// What the input hub was last told of the layer: the holder in front
-/// and the one that has the attention file, 0 for none, and whether the
-/// secure key has a holder raised. Read and written with the lock held.
+/// What the input hub was last told of the layer: the holder in front,
+/// the one that has the attention file and the one raised, 0 for none.
+/// Read and written with the lock held.
 static TOLD_FRONT: AtomicU32 = AtomicU32::new(0);
 static TOLD_ATTENTION: AtomicU32 = AtomicU32::new(0);
-static TOLD_RAISED: AtomicBool = AtomicBool::new(false);
+static TOLD_RAISED: AtomicU32 = AtomicU32::new(0);
 
 const fn kmalloc() -> Kmalloc {
     HEAP.with(Flags::MAY_SLEEP)
@@ -483,14 +483,14 @@ pub fn polled(file: &FileObject) -> &'static Polled {
 }
 
 /// Tells the input hub who is in front, who has the attention file and
-/// whether the holder the secure key raised is done, if any of it
-/// changed (`crate::input`, ADR 0706): with the lock held, so that what
-/// a holder's input files read changes in the order the front passed.
-/// Three loads and no more while nothing changed.
+/// who is raised, by the secure key or by a pass (ADR 1122), if any of
+/// it changed (`crate::input`, ADR 0706): with the lock held, so that
+/// what a holder's input files read changes in the order the front
+/// passed. Three loads and no more while nothing changed.
 fn tell_input(layer: &Layer) {
     let front = layer.front().unwrap_or(0);
     let attention = layer.attention();
-    let raised = layer.raised().is_some();
+    let raised = layer.raised().unwrap_or(0);
     let was_raised = TOLD_RAISED.load(Ordering::Relaxed);
     if TOLD_FRONT.load(Ordering::Relaxed) == front
         && TOLD_ATTENTION.load(Ordering::Relaxed) == attention
@@ -501,17 +501,26 @@ fn tell_input(layer: &Layer) {
     TOLD_FRONT.store(front, Ordering::Relaxed);
     TOLD_ATTENTION.store(attention, Ordering::Relaxed);
     TOLD_RAISED.store(raised, Ordering::Relaxed);
-    crate::input::screen_changed(front, attention, was_raised && !raised);
+    crate::input::screen_changed(front, attention, raised, was_raised != 0 && raised == 0);
 }
 
 /// The secure key was pressed, and the input hub lets nobody but the
 /// attention holder's readers hear a key from now (ADR 0708): the holder
 /// of the attention file is raised over whoever is in front and told. If
-/// no holder has the file, the hub's hold ends at once.
+/// no holder has the file, the hold is for a holder that a raise was
+/// passed to and that stays raised (ADR 1122), or ends at once when
+/// nobody is raised. The hub hears it with the layer's lock held, as it
+/// hears every change of the front.
 pub fn secure_key() {
-    if with_layer(Layer::secure_key).is_none() {
-        crate::input::release();
-    }
+    with_layer(|layer| {
+        if layer.secure_key().is_some() {
+            return;
+        }
+        match layer.raised() {
+            Some(raised) => crate::input::hold_for(raised),
+            None => crate::input::release(),
+        }
+    });
 }
 
 /// Runs `with` with the holder that the description `file` is, the lock

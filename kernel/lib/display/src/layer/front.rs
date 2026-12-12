@@ -36,13 +36,23 @@
 //! - The holder of the attention file that stands under the stack (ADR
 //!   0716, [`Layer::stand_under`]) changes nothing that shows and is
 //!   told nothing: the front comes to it as to any lender.
+//! - A holder that recalls the front ([`Layer::recall`], ADR 1122) has
+//!   its state made again as one given the front back. The holders it
+//!   took off the stack are told they were recalled, the one that was in
+//!   front first told it is in the back.
+//! - The raised holder that passes the raise to its borrower
+//!   ([`Layer::attention_pass`]) is told it is in the back, and the
+//!   borrower that it is in front and raised. A press of the key while
+//!   the passed raise stands brings the holder of the attention file
+//!   back to the front, told that its raise was taken back.
 
 use core::alloc::Allocator;
 use core::ops::Deref;
 
 use radix_abi::Status;
 use radix_abi::display::{
-    DisplayEvent, EVENT_ATTENTION, EVENT_BACK, EVENT_BORROWER_ENDED, EVENT_FRONT,
+    ATTENTION_TAKEN_BACK, DisplayEvent, EVENT_ATTENTION, EVENT_BACK, EVENT_BORROWER_ENDED,
+    EVENT_FRONT, EVENT_RECALLED,
 };
 use radix_abi::errors::Kernel;
 
@@ -152,15 +162,18 @@ where
     /// The secure key was pressed (ADR 0708): the holder of the
     /// attention file is raised over the stack, told it is in front if
     /// it was not, and told of the key, with a count of 1 if the front
-    /// passed to it and so passes back when it is done. Returns that
-    /// holder; `None` if no holder has the attention file, or the
-    /// machine ends. A key pressed again while the holder is raised
-    /// changes nothing: the holder reads it as keys.
+    /// passed to it and so passes back when it is done. A press while a
+    /// raise it passed stands takes the raise back, which the holder is
+    /// told with ATTENTION_TAKEN_BACK. Returns that holder; `None` if no
+    /// holder has the attention file, or the machine ends. A key pressed
+    /// again while the holder is raised itself changes nothing: the
+    /// holder reads it as keys.
     pub fn secure_key(&mut self) -> Option<u32> {
         if self.closing || self.attention == 0 {
             return None;
         }
         let id = self.attention;
+        let taken_back = self.stack.is_passed();
         let Ok(passed) = self.stack.raise(id) else {
             return self.stack.raised();
         };
@@ -171,19 +184,62 @@ where
             self.pass(passed, false);
         }
         let count = u64::from(passed.is_some());
-        self.post(id, DisplayEvent { kind: EVENT_ATTENTION, count, ..self.event() });
+        let cookie = if taken_back { ATTENTION_TAKEN_BACK } else { 0 };
+        self.post(id, DisplayEvent { kind: EVENT_ATTENTION, count, cookie, ..self.event() });
         Some(id)
     }
 
-    /// ATTENTION_END: holder `me`, which the secure key raised, is done.
-    /// The top of the stack has the front again, or the kernel's log.
+    /// ATTENTION_END: holder `me`, which the secure key raised or was
+    /// passed the raise, is done. The top of the stack has the front
+    /// again, or the kernel's log.
     ///
     /// # Errors
     ///
-    /// busy for a holder the key did not raise.
+    /// busy for a holder that is not raised.
     pub fn attention_end(&mut self, me: u32) -> Result<(), Status> {
         if let Some(passed) = self.stack.lower(me).map_err(|_| busy())? {
             self.pass(passed, false);
+        }
+        Ok(())
+    }
+
+    /// ATTENTION_PASS: holder `me`, which the secure key raised, passes
+    /// the raise to `to`, its borrower directly over it, which is told
+    /// it is in front and of the key (ADR 1122).
+    ///
+    /// # Errors
+    ///
+    /// not_permitted unless `me` is raised by the key itself, and
+    /// invalid_argument if `to` is not directly over `me`.
+    pub fn attention_pass(&mut self, me: u32, to: u32) -> Result<(), Status> {
+        let passed = self.stack.pass_raise(me, to).map_err(|refused| match refused {
+            Refused::NotOver => invalid(),
+            _ => Kernel::NotPermitted.status(0),
+        })?;
+        self.pass(passed, false);
+        self.post(to, DisplayEvent { kind: EVENT_ATTENTION, count: 1, ..self.event() });
+        Ok(())
+    }
+
+    /// RECALL: holder `me` takes the front back from every holder stacked
+    /// over it (ADR 1122). The one in front is told it is in the back,
+    /// each is told it was recalled, and `me`, unless it is raised and
+    /// so in front already, has its state made again.
+    ///
+    /// # Errors
+    ///
+    /// busy if no holder is stacked over `me`, and not_permitted while
+    /// another holder is raised.
+    pub fn recall(&mut self, me: u32) -> Result<(), Status> {
+        let recalled = self.stack.recall(me).map_err(|refused| match refused {
+            Refused::Raised => Kernel::NotPermitted.status(0),
+            _ => busy(),
+        })?;
+        if let Some(passed) = recalled.passed {
+            self.pass(passed, false);
+        }
+        for &holder in recalled.taken() {
+            self.post(holder, DisplayEvent { kind: EVENT_RECALLED, ..self.event() });
         }
         Ok(())
     }
@@ -330,9 +386,9 @@ where
     /// as deep as it goes.
     pub fn lend(&mut self, from: u32, to: u32) -> Result<(), Status> {
         let passed = self.stack.lend(from, to).map_err(|refused| match refused {
-            Refused::NotFront | Refused::Empty => busy(),
             Refused::Stacked => invalid(),
             Refused::Full => Kernel::TooMany.status(0),
+            _ => busy(),
         })?;
         self.pass(passed, false);
         Ok(())
@@ -355,7 +411,7 @@ where
         }
         self.stack.stand_under(me).map_err(|refused| match refused {
             Refused::Full => Kernel::TooMany.status(0),
-            Refused::NotFront | Refused::Stacked | Refused::Empty => busy(),
+            _ => busy(),
         })
     }
 

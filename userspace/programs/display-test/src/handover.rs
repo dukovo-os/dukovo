@@ -94,7 +94,7 @@ fn mode_sets(stage: &Stage) -> Outcome<Vec<u64>> {
 }
 
 /// Waits for `seat`'s event of `kind`, named `what`.
-fn told(seat: &mut Seat, kind: u32, what: &str) -> Outcome<DisplayEvent> {
+pub fn told(seat: &mut Seat, kind: u32, what: &str) -> Outcome<DisplayEvent> {
     seat.event(what, PATIENCE, |event| event.kind == kind)
 }
 

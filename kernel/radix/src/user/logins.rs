@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Login sessions (Phase 22, radix-process(2)'s `new_login` and
+//! `join_login`, ADR 1121): which sign-in each process came from.
+//!
+//! A login session is a number and a kind. Every process has one, a
+//! service's being none: a child `fork` makes and a process made for
+//! another take their maker's, and no process changes its own. Only the
+//! holder of the domain `people` names one, which is authd, as it is
+//! authd that starts people's sessions (ADR 0630): it gives the first
+//! process of a sign-in a session of its own, numbered with that
+//! process's number, which is never used again while the machine runs,
+//! and puts the other processes it starts for that sign-in in it. Either
+//! is done before the process first runs, and it never changes after,
+//! so it is read without a lock.
+//!
+//! What reads it: `/processes/<n>/status`'s `login:` line, and a Unix
+//! socket's peer report (radix-file(2)'s `socket_peer`), by which the
+//! graphical session's services tell whether a client is in the session
+//! they serve. The `login-sessions` boot test covers both calls.
+
+use radix_abi::errors::Kernel;
+use radix_abi::process::{JoinLoginArgs, LoginKind, NewLoginArgs, NewLoginResults};
+use radix_cap::{ObjectKind, Rights, SlotRef};
+
+use super::methods::{Answer, answer};
+use super::objects::{self, Object};
+use super::posix;
+use super::process::ProcessRef;
+use super::{Result, UserRef, cap_error, error};
+use crate::{caps, domains};
+
+/// A process's login session: its number, 0 for none, and its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Login {
+    pub number: u64,
+    pub kind: LoginKind,
+}
+
+impl Login {
+    /// No login session: a service's, or the kernel's own.
+    pub const NONE: Login = Login { number: 0, kind: LoginKind::None };
+
+    /// It in one word, as a process keeps it: the number above the kind's
+    /// byte. Process numbers stay far below 2^56.
+    pub const fn pack(self) -> u64 {
+        (self.number << 8) | self.kind.raw() as u64
+    }
+
+    /// What [`Login::pack`] made.
+    pub const fn unpack(word: u64) -> Login {
+        let kind = match LoginKind::from_raw(word as u8) {
+            Some(kind) => kind,
+            None => LoginKind::None,
+        };
+        Login { number: word >> 8, kind }
+    }
+}
+
+/// NEW_LOGIN: gives a process the caller made, which has not run, a login
+/// session of its own.
+#[inline(never)]
+pub fn new_login(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = NewLoginArgs::decode(args)?;
+    names_logins(user, a.logins)?;
+    let process = process_in(user, a.process)?;
+    if a.kind == LoginKind::None {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    let login = Login { number: process.number(), kind: a.kind };
+    if !process.set_login(login) {
+        return Err(error(Kernel::Busy));
+    }
+    let results = NewLoginResults { number: login.number };
+    answer(label, NewLoginResults::WORDS, results.encode())
+}
+
+/// JOIN_LOGIN: puts a process the caller made, which has not run, in a
+/// login session a live process is in.
+#[inline(never)]
+pub fn join_login(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = JoinLoginArgs::decode(args)?;
+    names_logins(user, a.logins)?;
+    let process = process_in(user, a.process)?;
+    let login = posix::live_login(a.number).ok_or(error(Kernel::InvalidArgument))?;
+    if !process.set_login(login) {
+        return Err(error(Kernel::Busy));
+    }
+    answer(label, 0, [0; 8])
+}
+
+/// Whether the caller's slot `slot` holds the domain `people` with the
+/// write right, which is what names login sessions.
+///
+/// # Errors
+///
+/// What looking the capability up gives, and not_permitted for any other
+/// domain.
+fn names_logins(user: &UserRef, slot: u32) -> Result<()> {
+    let domain =
+        caps::domain_at(SlotRef::new(user.cspace, slot), Rights::WRITE).map_err(cap_error)?;
+    if !domains::is_people(&domain) {
+        return Err(error(Kernel::NotPermitted));
+    }
+    Ok(())
+}
+
+/// The process in the caller's slot `slot`, with the control right.
+fn process_in(user: &UserRef, slot: u32) -> Result<ProcessRef> {
+    let (_, Object::Process(process)) =
+        objects::lookup(user.cspace, slot, ObjectKind::Process, Rights::CONTROL)?
+    else {
+        return Err(error(Kernel::Gone));
+    };
+    Ok(process)
+}

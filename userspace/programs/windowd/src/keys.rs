@@ -24,7 +24,8 @@
 //! maximize, restore or minimize it; with Shift and the left or the
 //! right arrow to carry it to the next screen; with Ctrl and D, F4 or
 //! an arrow for the screen's desktops. Super pressed and let go alone
-//! shows the list.
+//! shows the list. Super+L asks for the screen to lock, which only a
+//! screen session's window server acts on.
 //!
 //! The desktop's aids have keys too, which work whatever else shows:
 //! Super+Ctrl+C turns the chosen color filter on and off. Super+Plus
@@ -39,10 +40,10 @@
 
 use input::abi::{
     KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_EQUAL, KEY_ESC, KEY_F1,
-    KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_LEFT, KEY_LEFTALT,
-    KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_RIGHT,
-    KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_SCROLLLOCK, KEY_SPACE, KEY_TAB,
-    KEY_UP,
+    KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_L, KEY_LEFT,
+    KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK,
+    KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_SCROLLLOCK,
+    KEY_SPACE, KEY_TAB, KEY_UP,
 };
 use keymap::{Keymap, Sym};
 use smithay::input::keyboard::{LedState, ModifiersState};
@@ -88,11 +89,16 @@ pub enum Chord {
     Console(u32),
     /// The desktop is to end.
     End,
+    /// The screen is to lock (Super+L).
+    Lock,
 }
 
 /// What pressing the key of Linux code `code` asks of windowd while the
 /// modifiers are `held`, if it is a chord.
 pub fn chord(held: &ModifiersState, code: u16) -> Option<Chord> {
+    if code == KEY_L && held.logo && !held.ctrl && !held.alt && !held.shift {
+        return Some(Chord::Lock);
+    }
     if !held.ctrl || !held.alt || held.shift || held.logo {
         return None;
     }
@@ -342,6 +348,23 @@ mod tests {
         assert_eq!(chord(&held(true, false, false), KEY_F1), None);
         assert_eq!(chord(&held(false, true, false), KEY_F1), None);
         assert_eq!(chord(&held(true, true, true), KEY_F1), None);
+    }
+
+    #[test]
+    fn super_and_l_alone_ask_for_the_screen_to_lock() {
+        let held = |ctrl, alt, shift| ModifiersState {
+            logo: true,
+            ctrl,
+            alt,
+            shift,
+            ..ModifiersState::default()
+        };
+        assert_eq!(chord(&held(false, false, false), KEY_L), Some(Chord::Lock));
+        assert_eq!(chord(&held(true, false, false), KEY_L), None);
+        assert_eq!(chord(&held(false, true, false), KEY_L), None);
+        assert_eq!(chord(&held(false, false, true), KEY_L), None);
+        let without_super = ModifiersState::default();
+        assert_eq!(chord(&without_super, KEY_L), None);
     }
 
     #[test]

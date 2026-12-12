@@ -3232,6 +3232,32 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
             };
             answer(label, file::SocketStateResults::WORDS, results.encode())
         }
+        file::SOCKET_PEER => {
+            file::SocketPeerArgs::decode(args)?;
+            let results = match any_socket_of(found, Rights::NONE)?.1 {
+                AnySocket::Unix(socket) if !socket.is_connected() => {
+                    return Err(error(Kernel::NotConnected));
+                }
+                AnySocket::Unix(socket) => {
+                    let peer = socket.peer();
+                    file::SocketPeerResults {
+                        process: peer.process,
+                        user: peer.user,
+                        group: peer.group,
+                        login: peer.login.number,
+                        login_kind: u32::from(peer.login.kind.raw()),
+                    }
+                }
+                AnySocket::Inet(_) => file::SocketPeerResults {
+                    process: 0,
+                    user: 0,
+                    group: 0,
+                    login: 0,
+                    login_kind: 0,
+                },
+            };
+            answer(label, file::SocketPeerResults::WORDS, results.encode())
+        }
         file::BIND_ADDRESS => {
             let a = file::BindAddressArgs::decode(args)?;
             bind_address_of(user, found, a.network, || address_in(a.address))?;

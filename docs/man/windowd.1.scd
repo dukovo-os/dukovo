@@ -13,6 +13,10 @@ windowd - the window server
 
 *windowd* *--serve* _socket_,_runners_,_up_ [*--again*]
 
+*windowd* *--keep-screen*
+
+*windowd* *--serve* *--screen* _holder_,_link_,_socket_,_runners_ [*--again*]
+
 # DESCRIPTION
 
 windowd is the desktop: it shows the windows of programs on the
@@ -407,6 +411,10 @@ chords read the same keyboard. The settings turn both on, and where
 they say nothing the consoles' settings do (*windowd.json*(5),
 *KEYBOARD*).
 
+Super+L asks for the screen to lock. Only a screen session's window
+server (*A SCREEN SESSION*) sends the request, and *sessiond* locks it; in
+a desktop that *desktop*(1) started the key does nothing.
+
 With mouse keys the number pad's keys are the pointer's and reach no
 program (ADR 0893, *desktop*(1), *MOUSE KEYS*). The pointer goes as
 for a mouse that moved so far, after the speed's curve: a program that
@@ -643,6 +651,58 @@ status 75, without giving the screens back, and desktop starts another
 (*desktop*(1), *THE SESSION*). Nobody else starts windowd with
 *--serve*: without the descriptors it says so and ends.
 
+# A SCREEN SESSION
+
+The desktop of a graphical session (ADR 1120) is not started by the
+person. *authd*(8) starts it, as the person, in a domain and a login
+session that are not the person's, so that none of the person's programs
+can signal, trace or replace it (*authd*(8), SCREEN SESSIONS). authd runs
+
+```
+windowd --keep-screen
+```
+
+with the descriptors the session needs already open: _/devices/null_ as 0
+to 2, the display holder *sessiond* opened for the session as 3, the link
+to *sessiond* as 4, and the listening sockets *wayland-0* and
+*wayland-0.apps*, which authd bound in _/system/live/authd/screens/_*N*,
+as 5 and 6. It takes no other argument. This keeper binds nothing, runs no
+command and has no pipe to *desktop*: it starts the window server as
+
+```
+windowd --serve --screen HOLDER,LINK,DESKTOP,RUNNERS
+windowd --serve --screen HOLDER,LINK,DESKTOP,RUNNERS --again
+```
+
+the four numbers being the descriptors it hands down, copies of its own
+3 to 6, in the order holder, link, desktop's socket and runners' socket,
+and *--again* meaning
+as it does for *--serve*. It hands all four to each window server it
+starts, so the sockets and the link outlast one, and starts another after
+a fault as *desktop* does (*THE WINDOW SERVER'S START*). One that cannot
+stay up, more than 3 starts in 60 seconds, ends the keeper with a failure
+status, which ends the session (SES-102). *WAYLAND_DISPLAY* is the
+absolute path of the socket, and programs of the session find the desktop
+there.
+
+This window server has no loan from *consoled*(8): *sessiond* lends it the
+screens, and it says *up* on the link, not on a pipe. It speaks to
+*sessiond* in lines on the link:
+
+- It gives the front back when *sessiond* asks, and says what the person
+  set of locking (*windowd.json*(5), *session.lock_after* and
+  *session.lock_on_lid*), once it is up and each time the settings
+  change.
+- It asks for the screen to lock with Super+L, and for a text console
+  with Ctrl+Alt+F1 to F6. *sessiond* shows the console and gives the screens
+  back. Ctrl+Alt+Backspace does not end a screen session, whose person
+  signs out instead, and goes to the focused program.
+- If *sessiond* ends, the link hangs up, and the window server goes on
+  with what it has and says nothing more.
+
+*sessiond* tells the window server when the session is locked and
+unlocked; the window server hears it, and does not act on it yet.
+
 # SERVICES THAT GO AWAY
 
 The window server waits for no service (ADR 0849):
@@ -682,6 +742,11 @@ or to the window server itself:
 	End the desktop (*desktop*(1), *EXIT STATUS*).
 
 # FILES
+
+_/system/live/authd/screens/_*N*_/wayland-0_, _wayland-0.apps_
+	The sockets of a screen session, which *authd*(8) binds, as the
+	next two are in a desktop that *desktop* starts. The folder is root's,
+	and each socket is the person's, mode 0600 (*A SCREEN SESSION*).
 
 _$XDG_RUNTIME_DIR/wayland-N_
 	The socket programs connect to, in a folder that is the person's
@@ -741,5 +806,5 @@ _/system/resources/xkb_
 
 *desktop*(1), *windowd.json*(5), *windowd-theme*(5), *windowd-pointers*(5),
 *bundle*(1), *elevate*(8), *desktop-reader*(8), *dukovo-accessibility*(7),
-*consoled*(8), *inputd*(8), *notifyd*(8), *keymap*(1), *reader*(1),
+*consoled*(8), *authd*(8), *inputd*(8), *notifyd*(8), *keymap*(1), *reader*(1),
 *radix-display*(2), *radix-input*(2)

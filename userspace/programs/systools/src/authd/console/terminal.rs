@@ -175,7 +175,7 @@ fn start_admin_shell(
         .into_iter()
         .collect::<std::io::Result<_>>()
         .map_err(|err| format!("cannot give the shell its terminal: {err}"))?;
-    elevate::start(&fds, &plan, &env, None)
+    elevate::start(&fds, &plan, &env, None, 0)
 }
 
 impl Authd {

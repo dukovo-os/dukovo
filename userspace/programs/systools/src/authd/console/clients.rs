@@ -794,7 +794,7 @@ impl Authd {
         }
         let env = elevate::environment(&root, &user, "", &[], &plan.shown);
         let relay = descriptors.pop();
-        let process = match elevate::start(&descriptors, &plan, &env, None) {
+        let process = match elevate::start(&descriptors, &plan, &env, None, 0) {
             Ok(process) => process as i32,
             Err(why) => return no(why, now),
         };

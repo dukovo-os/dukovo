@@ -185,6 +185,16 @@ _/processes/_*n*_/status_
 		*refused* if it asked for such memory without it and was
 		refused; else *no*. (Since Phase 18.)
 
+	*login*
+		Its login session (ADR 1121): the session's number, which is
+		the number of the session's first process and is not used
+		again while the computer runs, and its kind, *screen*,
+		*console*, *ssh*, *web*, *job*, *share* or *help*, or *none*
+		with the number 0 for a service's process and the kernel's.
+		A child has its parent's, and no process changes its own
+		(*radix-process*(2), *new_login*). *who*(1) lists a *screen*
+		session by it. (Since Phase 22.)
+
 	*program*
 		The path of the program it runs (its interpreter, for a
 		script), from the root, as *exec* was given it. Left out when
@@ -452,6 +462,7 @@ voluntary_switches: 64
 involuntary_switches: 3
 traced: no
 jit: no
+login: 9 console
 program: /system/commands/nukesh
 directory: /home
 ```

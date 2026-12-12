@@ -82,6 +82,20 @@
 //! asks STAND_UNDER (ADR 0716): it is under every holder that is
 //! stacked, as the one it started in place of was, and the front comes
 //! to it when they give it back or end.
+//!
+//! A holder takes the front back from the holders stacked over it with
+//! RECALL (ADR 1122): they leave the stack and read EVENT_RECALLED, and
+//! come back only when they are lent the front again. A holder recalls
+//! only those over it, which it lent to or which they lent to in turn,
+//! so the front is still never taken from a holder that did not borrow
+//! it. The service that locks a graphical session recalls its window
+//! server when the server does not give the front back. The holder of
+//! _attention_ that the secure key raised may pass the raise to the
+//! holder directly over it with ATTENTION_PASS (ADR 1122): the text
+//! consoles' service passes it to the graphical session's service,
+//! whose secure screen then shows. Pressed while a passed raise stands,
+//! the key takes it back for the holder of _attention_, which reads
+//! EVENT_ATTENTION with ATTENTION_TAKEN_BACK.
 
 module display;
 
@@ -149,10 +163,11 @@ const LEND: u32 = 0x4453000b;
 /// ended, the front goes to the one it had it from, and to the kernel's
 /// log when no holder is left.
 const RETURN: u32 = 0x4453000c;
-/// The holder of _attention_ that the secure key raised says it is done
-/// (ADR 0708): the front is again the top of the stack's, and the
-/// readers of the input files that the key paused are heard again
-/// (radix-input(2)). Fails with busy for a holder the key did not raise.
+/// The holder of _attention_ that the secure key raised, or the holder it
+/// passed the raise to, says it is done (ADR 0708): the front is again
+/// the top of the stack's, and the readers of the input files that the
+/// key paused are heard again (radix-input(2)). Fails with busy for a
+/// holder that is not raised.
 const ATTENTION_END: u32 = 0x4453000d;
 /// The holder of _attention_ takes the place under every holder that is
 /// stacked (ADR 0716). Nothing that shows changes, and the caller reads
@@ -162,6 +177,25 @@ const ATTENTION_END: u32 = 0x4453000d;
 /// front is then the caller's to take with a CHANGE), and with too_many
 /// if the stack is as deep as it goes. (Since Phase 20, ADR 0716.)
 const STAND_UNDER: u32 = 0x4453000e;
+/// Takes the front back from every holder stacked over the caller: they
+/// leave the stack, each reads EVENT_RECALLED (the one in front reads
+/// EVENT_BACK first), and the caller reads EVENT_FRONT unless it is
+/// raised, and so in front already. What the screens show stays until
+/// the caller's next CHANGE. Fails with busy if no holder is stacked over
+/// the caller, and with not_permitted while another holder is raised:
+/// only the raised holder recalls then. (Since Phase 22, ADR 1122.)
+const RECALL: u32 = 0x4453000f;
+/// The holder of _attention_ that the secure key raised passes the raise
+/// to the holder whose description is in the caller's slot `argument`,
+/// which must be directly over it in the stack: that holder reads
+/// EVENT_FRONT and EVENT_ATTENTION with a `count` of 1, the readers of
+/// the input files tied to it are heard instead of the caller's, and it
+/// ends the raise with ATTENTION_END. A press of the secure key while
+/// the passed raise stands gives it back to the caller. Fails with
+/// not_permitted if the caller is not raised or was passed the raise
+/// itself, and with invalid_argument if the slot's holder is not
+/// directly over the caller. (Since Phase 22, ADR 1122.)
+const ATTENTION_PASS: u32 = 0x44530010;
 
 /// GET's part: what the thing is.
 const PART_INFO: u32 = 0;
@@ -380,8 +414,20 @@ const EVENT_OVERFLOW: u32 = 9;
 /// front before, and no other program reads a key meanwhile. An
 /// EVENT_FRONT comes before it if the holder was not in front: `count`
 /// is then 1, and ATTENTION_END passes the front back to the top of the
-/// stack. It is 0 if the holder was in front already.
+/// stack. It is 0 if the holder was in front already. `cookie` holds
+/// ATTENTION_TAKEN_BACK if the press took back a raise the holder had
+/// passed (ATTENTION_PASS).
 const EVENT_ATTENTION: u32 = 10;
+/// The holder was taken off the stack by a holder under it (RECALL).
+/// It keeps its pictures and state, as a holder not in front does, and
+/// comes to the front again only when it is lent it. (Since Phase 22,
+/// ADR 1122.)
+const EVENT_RECALLED: u32 = 11;
+/// In EVENT_ATTENTION's `cookie`: the press took back the raise that the
+/// holder of _attention_ had passed, which is so when the holder it was
+/// passed to does not end it; the holder of _attention_ shows its own
+/// menu then. (Since Phase 22, ADR 1122.)
+const ATTENTION_TAKEN_BACK: u64 = 1;
 
 /// LIST's answer for one thing.
 struct Thing {
@@ -658,7 +704,8 @@ struct DisplayEvent {
     /// EVENT_ATTENTION, 1 if the front passed to the holder and 0 if it
     /// had it.
     count: u64;
-    /// The change's cookie.
+    /// The change's cookie. For EVENT_ATTENTION, ATTENTION_TAKEN_BACK or
+    /// 0.
     cookie: u64;
     /// For EVENT_SHOWN and EVENT_BEAT: the last moment a change can be
     /// asked for and still show at the pipe's next beat.

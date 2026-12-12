@@ -47,10 +47,10 @@ use alloc::vec::Vec;
 use core::alloc::Allocator;
 
 use radix_abi::input::{
-    DEVICE_ADDED, DEVICE_REMOVED, DEVICES_LOST, EV_KEY, EVENTS_KEPT, Event, INPUT_CHANGES_KEPT,
-    INPUT_EVENTS_FIRST, INPUT_EVENTS_KEPT, InputChange, InputEvent, KEY_DELETE, KEY_KPDOT,
-    KEY_LEFTALT, KEY_LEFTCTRL, KEY_RIGHTALT, KEY_RIGHTCTRL, MOTIONS_KEPT, Motion, PRESSED,
-    RELEASED, REPEATED, SYN_DROPPED, SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
+    DEVICE_ADDED, DEVICE_REMOVED, DEVICES_LOST, EV_ABS, EV_KEY, EV_REL, EVENTS_KEPT, Event,
+    INPUT_CHANGES_KEPT, INPUT_EVENTS_FIRST, INPUT_EVENTS_KEPT, InputChange, InputEvent, KEY_DELETE,
+    KEY_KPDOT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_RIGHTALT, KEY_RIGHTCTRL, MOTIONS_KEPT, Motion,
+    PRESSED, RELEASED, REPEATED, SYN_DROPPED, SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
 };
 
 use crate::device::{About, Device, Heard, Keys, Moved};
@@ -242,10 +242,10 @@ impl<W, A: Allocator + Copy> Reader<W, A> {
 }
 
 /// Whether a reader tied to `tie` is heard while `front` is in front and,
-/// if `held`, the secure key's hold is on for the holder `attention`.
-fn hears(tie: Option<u32>, front: u32, attention: u32, held: bool) -> bool {
+/// if `held`, the secure key's hold is on for the holder `holding`.
+fn hears(tie: Option<u32>, front: u32, holding: u32, held: bool) -> bool {
     match tie {
-        _ if held => attention != 0 && tie == Some(attention),
+        _ if held => holding != 0 && tie == Some(holding),
         None => true,
         Some(holder) => holder != 0 && holder == front,
     }
@@ -325,6 +325,9 @@ pub struct Hub<W, A: Allocator + Copy> {
     attention: u32,
     /// The secure key's hold is on.
     held: bool,
+    /// The holder the attention holder passed the hold to; 0 while the
+    /// hold is the attention holder's own.
+    passed_to: u32,
     /// The Delete that began the hold, which no reader hears go up
     /// either: its device and its code.
     swallowed: Option<(u32, u16)>,
@@ -333,6 +336,10 @@ pub struct Hub<W, A: Allocator + Copy> {
     repeat: Option<Repeat>,
     /// The frame of the report being handed over ([`Hub::frame`]).
     frame: Frame,
+    /// When a device last said a key, a button, a motion or a touch, in
+    /// nanoseconds of the monotonic clock: what INPUT_LAST answers (ADR
+    /// 1122). A switch, as the lid, is no one's input.
+    last_input_ns: u64,
 }
 
 impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
@@ -346,10 +353,18 @@ impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
             front: 0,
             attention: 0,
             held: false,
+            passed_to: 0,
             swallowed: None,
             repeat: None,
             frame: Frame::new(),
+            last_input_ns: 0,
         }
+    }
+
+    /// When a device last said a key, a button, a motion or a touch, in
+    /// nanoseconds of the monotonic clock; 0 before any did.
+    pub fn last_input_ns(&self) -> u64 {
+        self.last_input_ns
     }
 
     /// Adds a device that says `about` of itself, at `now`, and returns
@@ -447,7 +462,7 @@ impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
             Source::Mouse => Queue::Motions(Ring::new_in(self.alloc)),
             Source::Control => Queue::Changes(Ring::new_in(self.alloc)),
         };
-        let heard = source == Source::Control || hears(None, self.front, self.attention, self.held);
+        let heard = source == Source::Control || hears(None, self.front, self.holding(), self.held);
         let mut reader = Reader {
             key,
             source,
@@ -489,7 +504,7 @@ impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
     /// [`Refused::Tied`] if it is tied already, [`Refused::NotThisFile`]
     /// for the control file, and [`Refused::NoReader`].
     pub fn tie(&mut self, key: usize, holder: u32, now: u64) -> Result<(), Refused> {
-        let (front, attention, held) = (self.front, self.attention, self.held);
+        let (front, holding, held) = (self.front, self.holding(), self.held);
         let down = self.down();
         let reader = self.reader_mut(key)?;
         if reader.source == Source::Control {
@@ -500,7 +515,7 @@ impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
         }
         reader.tie = Some(holder);
         reader.queue.clear();
-        reader.hear(hears(reader.tie, front, attention, held), &down);
+        reader.hear(hears(reader.tie, front, holding, held), &down);
         if let (Queue::Events(ring), false) = (&mut reader.queue, reader.heard) {
             ring.push(&[mark(now, SYN_PAUSED)], now, &EVENTS);
             reader.waker.wake();
@@ -532,7 +547,20 @@ impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
     pub fn attention_is(&mut self, holder: u32, now: u64) {
         if self.attention != holder {
             self.attention = holder;
-            self.held &= holder != 0;
+            if holder == 0 {
+                (self.held, self.passed_to) = (false, 0);
+            }
+            self.retune(now);
+        }
+    }
+
+    /// The display layer has `holder` raised from `now`, by the secure key
+    /// or by the attention holder's pass (ADR 1122): the hold is on, and
+    /// for that holder.
+    pub fn raised_is(&mut self, holder: u32, now: u64) {
+        let passed_to = if holder == self.attention { 0 } else { holder };
+        if holder != 0 && !(self.held && self.passed_to == passed_to) {
+            (self.held, self.passed_to) = (true, passed_to);
             self.retune(now);
         }
     }
@@ -540,9 +568,14 @@ impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
     /// The secure key's hold ends at `now`.
     pub fn release(&mut self, now: u64) {
         if self.held {
-            self.held = false;
+            (self.held, self.passed_to) = (false, 0);
             self.retune(now);
         }
+    }
+
+    /// The holder whose readers are heard while the hold is on.
+    fn holding(&self) -> u32 {
+        if self.passed_to != 0 { self.passed_to } else { self.attention }
     }
 
     /// Whether the secure key's hold is on.
@@ -553,11 +586,11 @@ impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
     /// Works out again who is heard, and tells each reader for which
     /// that changed.
     fn retune(&mut self, now: u64) {
-        let (front, attention, held) = (self.front, self.attention, self.held);
+        let (front, holding, held) = (self.front, self.holding(), self.held);
         let down = self.down();
         let buttons = self.devices.iter().any(|device| device.buttons() != 0);
         for reader in &mut self.readers {
-            let heard = hears(reader.tie, front, attention, held);
+            let heard = hears(reader.tie, front, holding, held);
             if reader.source == Source::Control || heard == reader.heard {
                 continue;
             }
@@ -616,6 +649,9 @@ impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
     /// front, or to [`Hub::release`] the hold if there is none after all.
     pub fn frame(&mut self, number: u32, time_ns: u64, said: &[Said]) -> bool {
         let Some(index) = self.index_of(number) else { return false };
+        if said.iter().any(|said| matches!(said.kind, EV_KEY | EV_REL | EV_ABS)) {
+            self.last_input_ns = self.last_input_ns.max(time_ns);
+        }
         let mut secure = false;
         self.frame.begin(time_ns);
         for &said in said {
@@ -630,7 +666,7 @@ impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
                 // What the report said before the key is for those who
                 // were heard until now.
                 self.send(index);
-                self.held = true;
+                (self.held, self.passed_to) = (true, 0);
                 self.swallowed = Some((number, said.code));
                 // A key held since before the hold repeats for nobody.
                 self.repeat = None;
@@ -661,10 +697,12 @@ impl<W: Wake, A: Allocator + Copy> Hub<W, A> {
     }
 
     /// Whether `said`, a key that changed, is the secure key going down
-    /// while a holder has the attention file and no hold is on.
+    /// while a holder has the attention file and no hold is on, or the
+    /// hold is one it passed.
     fn begins_hold(&self, said: Said) -> bool {
         let delete = matches!(said.code, KEY_DELETE | KEY_KPDOT) && said.value != 0;
-        delete && self.attention != 0 && !self.held && self.chord()
+        let hold_free = !self.held || self.passed_to != 0;
+        delete && self.attention != 0 && hold_free && self.chord()
     }
 
     /// Gives the readers that are heard their records of the frame,

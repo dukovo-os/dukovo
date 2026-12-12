@@ -152,11 +152,11 @@ mod tests {
         }
     }
 
-    const ROOT: Peer = Peer { process: 9, user: 0 };
+    const ROOT: Peer = Peer { process: 9, user: 0, login: 0 };
 
     #[test]
     fn only_root_changes_groups_and_hears_nothing_of_them_first() {
-        let alice = Peer { process: 9, user: 1000 };
+        let alice = Peer { process: 9, user: 1000, login: 0 };
         let refused = Answer::Refused(ROOT_ONLY.into());
         // The same words whether the group is there or not.
         for name in ["family", "nothing", "admins"] {

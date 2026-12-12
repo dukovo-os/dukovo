@@ -54,5 +54,6 @@ table and say what the area is, in two to five capitals.
 | `NET` | Networking: the layers `netcheck` checks, the network settings and the firewall | 0.16.0 |
 | `RPT` | Problem reports: report(1) and reportd(8) | 0.16.0 |
 | `SEC` | Security and health checks: the findings of `dukovo-check` | 0.16.0 |
+| `SES` | Graphical sessions: the sessions authd opens at the screen, and their desktops | 1.0.0 |
 | `UPD` | Updates of the system | 0.15.0 |
 | `WEB` | Websites: website(8) and nginx's sites | 0.16.0 |

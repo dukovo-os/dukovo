@@ -68,6 +68,15 @@
 //! ssh-help\0192.0.2.7 51234 192.0.2.1 22\0code\0KQ7RM2XW9HTP4BZE\0
 //! ssh-help\0192.0.2.7 51234 192.0.2.1 22\0key\000000020...\0000000b...\0
 //! ssh-help-ended\0k7q2mx\0
+//! tiles\0
+//! screen-session\0alice\0secret\0
+//! screen-new-password\09f86d081...\0new secret\0
+//! screen-ready\0412\0
+//! screen-unlock\0412\0secret\0
+//! end-screen-session\0412\0asked\0
+//! screen-events\0
+//! screen-sessions\0412,530\0
+//! session-of\0412\0
 //! ```
 //!
 //! The web console's requests, `console` and a verb, are in
@@ -113,6 +122,14 @@
 //! after which the connection works as a session's: authd writes
 //! [`stopped`]'s line when the command stops and [`ended`]'s when it
 //! ends, and reads [`signal`]'s and [`CONTINUE`] lines from the pipe.
+//!
+//! The screen sessions' requests (ADR 1120) are sessiond's, which runs
+//! as the account [`SESSION`](crate::SESSION), and their answers are in
+//! [`screens`](crate::screens). A `screen-session` or
+//! `screen-new-password` request comes with the session's display holder
+//! and sessiond's end of its link to the window server, and authd hands
+//! both to the session's keeper. A `screen-events` connection stays
+//! open for authd's lines.
 //!
 //! The consoles' own password prompt (ADR 0251): consoled(8) asks
 //! `prompts`, and its connection stays open for authd to write
@@ -799,6 +816,67 @@ pub enum Request {
         password: Option<Vec<u8>>,
         /// Whether the console may ask for the password.
         ask: bool,
+    },
+    /// The sign-in screen's tiles (ADR 1120), each a
+    /// [`Tile`](crate::screens::Tile): the account
+    /// [`SESSION`](crate::SESSION)'s to ask.
+    Tiles,
+    /// Opens `name`'s screen session (ADR 1120) if `password` is theirs:
+    /// the account `session`'s to ask, with two descriptors sent with its
+    /// first bytes, the session's display holder and sessiond's end of
+    /// its link to the window server. Answered `ok N`, the session's
+    /// number, or with a [`ScreenRefusal`](crate::screens::ScreenRefusal).
+    ScreenSession {
+        /// The person.
+        name: String,
+        /// The password to check.
+        password: Vec<u8>,
+    },
+    /// The new password of the person whose `screen-session` was refused
+    /// with `change-password TICKET` (ADR 1115), with the same two
+    /// descriptors: answered as `screen-session` is.
+    ScreenNewPassword {
+        /// The ticket the refusal gave.
+        ticket: Vec<u8>,
+        /// The new password.
+        new: Vec<u8>,
+    },
+    /// The window server of screen session `number` is up and in front:
+    /// authd starts the person's first program in it.
+    ScreenReady {
+        /// The session.
+        number: u64,
+    },
+    /// Unlocks screen session `number` if `password` is its person's.
+    ScreenUnlock {
+        /// The session.
+        number: u64,
+        /// The password to check.
+        password: Vec<u8>,
+    },
+    /// Ends screen session `number`: hangs up its processes, or, when
+    /// `forced`, kills them. The account `session`'s or root's to ask.
+    EndScreenSession {
+        /// The session.
+        number: u64,
+        /// Whether its processes are killed rather than hung up.
+        forced: bool,
+    },
+    /// The screen sessions' events: the connection stays open, and authd
+    /// writes it [`ScreenEvent`](crate::screens::ScreenEvent) lines.
+    ScreenEvents,
+    /// After sessiond or authd started again: which of the screen
+    /// sessions `numbers` authd still keeps.
+    ScreenSessions {
+        /// The sessions sessiond knows.
+        numbers: Vec<u64>,
+    },
+    /// Who login session `login` is (ADR 1121), as a
+    /// [`LoginReport`](crate::screens::LoginReport): root's, the account
+    /// `session`'s, and the services' that authd lists to ask.
+    SessionOf {
+        /// The login session's number.
+        login: u64,
     },
 }
 
@@ -2013,6 +2091,36 @@ impl Request {
                 fields.extend(password_fields(password, *ask));
                 fields
             }
+            Request::Tiles => vec![b"tiles"],
+            Request::ScreenSession { name, password } => {
+                vec![b"screen-session", name.as_bytes(), password]
+            }
+            Request::ScreenNewPassword { ticket, new } => {
+                hexed = [hex(ticket), String::new(), String::new()];
+                vec![b"screen-new-password", hexed[0].as_bytes(), new]
+            }
+            Request::ScreenReady { number: session } => {
+                number = session.to_string();
+                vec![b"screen-ready", number.as_bytes()]
+            }
+            Request::ScreenUnlock { number: session, password } => {
+                number = session.to_string();
+                vec![b"screen-unlock", number.as_bytes(), password]
+            }
+            Request::EndScreenSession { number: session, forced } => {
+                number = session.to_string();
+                let how: &[u8] = if *forced { b"forced" } else { b"asked" };
+                vec![b"end-screen-session", number.as_bytes(), how]
+            }
+            Request::ScreenEvents => vec![b"screen-events"],
+            Request::ScreenSessions { numbers } => {
+                joined = numbers.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+                vec![b"screen-sessions", joined.as_bytes()]
+            }
+            Request::SessionOf { login } => {
+                number = login.to_string();
+                vec![b"session-of", number.as_bytes()]
+            }
             Request::SshHelp { connection, proof: HelpProof::Key { signed, signature } } => {
                 hexed = [hex(signed), hex(signature), String::new()];
                 vec![
@@ -2464,6 +2572,42 @@ impl Request {
                 let (password, ask) = password_of(kind, password).ok_or_else(malformed)?;
                 Ok(Request::AnswerAsk { id, yes: answer == b"yes", password, ask })
             }
+            [b"tiles"] => Ok(Request::Tiles),
+            [b"screen-session", name, password] => {
+                Ok(Request::ScreenSession { name: text(name)?, password: password.to_vec() })
+            }
+            [b"screen-new-password", ticket, new] => {
+                let ticket = std::str::from_utf8(ticket).ok().and_then(unhex);
+                let ticket = ticket.filter(|t| !t.is_empty()).ok_or_else(malformed)?;
+                Ok(Request::ScreenNewPassword { ticket, new: new.to_vec() })
+            }
+            [b"screen-ready", number] => {
+                Ok(Request::ScreenReady { number: text(number)?.parse().map_err(|_| malformed())? })
+            }
+            [b"screen-unlock", number, password] => Ok(Request::ScreenUnlock {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                password: password.to_vec(),
+            }),
+            [b"end-screen-session", number, how @ (b"forced" | b"asked")] => {
+                Ok(Request::EndScreenSession {
+                    number: text(number)?.parse().map_err(|_| malformed())?,
+                    forced: how == b"forced",
+                })
+            }
+            [b"screen-events"] => Ok(Request::ScreenEvents),
+            [b"screen-sessions", numbers] => {
+                let numbers = text(numbers)?;
+                let numbers = numbers
+                    .split(',')
+                    .filter(|n| !n.is_empty())
+                    .map(str::parse)
+                    .collect::<Result<Vec<u64>, _>>()
+                    .map_err(|_| malformed())?;
+                Ok(Request::ScreenSessions { numbers })
+            }
+            [b"session-of", login] => {
+                Ok(Request::SessionOf { login: text(login)?.parse().map_err(|_| malformed())? })
+            }
             [b"help-log"] => Ok(Request::HelpLog { id: None }),
             [b"help-log", id] => Ok(Request::HelpLog { id: Some(text(id)?) }),
             [b"help-allow-elevate", password] => {
@@ -2498,7 +2642,13 @@ impl Request {
             | Request::Add { password, .. }
             | Request::Owner { password, .. }
             | Request::Session { password, .. }
+            | Request::ScreenSession { password, .. }
+            | Request::ScreenUnlock { password, .. }
             | Request::Reset { password, .. } => wipe(password),
+            Request::ScreenNewPassword { ticket, new } => {
+                wipe(ticket);
+                wipe(new);
+            }
             Request::Passwd { current, new, .. } => {
                 wipe(current);
                 wipe(new);
@@ -2579,7 +2729,13 @@ impl Request {
             | Request::SshHelp { proof: HelpProof::Key { .. }, .. }
             | Request::AskTime { .. }
             | Request::InstallCheck(_)
-            | Request::Asks => {}
+            | Request::Asks
+            | Request::Tiles
+            | Request::ScreenReady { .. }
+            | Request::EndScreenSession { .. }
+            | Request::ScreenEvents
+            | Request::ScreenSessions { .. }
+            | Request::SessionOf { .. } => {}
         }
     }
 }
@@ -2773,6 +2929,21 @@ impl std::fmt::Debug for Request {
                 };
                 write!(f, "SshHelp {{ connection: {connection:?}, proof: {proof} }}")
             }
+            Request::Tiles => write!(f, "Tiles"),
+            Request::ScreenSession { name, .. } => write!(f, "ScreenSession {{ name: {name:?} }}"),
+            Request::ScreenNewPassword { .. } => write!(f, "ScreenNewPassword"),
+            Request::ScreenReady { number } => write!(f, "ScreenReady {{ number: {number} }}"),
+            Request::ScreenUnlock { number, .. } => {
+                write!(f, "ScreenUnlock {{ number: {number} }}")
+            }
+            Request::EndScreenSession { number, forced } => {
+                write!(f, "EndScreenSession {{ number: {number}, forced: {forced} }}")
+            }
+            Request::ScreenEvents => write!(f, "ScreenEvents"),
+            Request::ScreenSessions { numbers } => {
+                write!(f, "ScreenSessions {{ numbers: {numbers:?} }}")
+            }
+            Request::SessionOf { login } => write!(f, "SessionOf {{ login: {login} }}"),
         }
     }
 }

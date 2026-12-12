@@ -45,6 +45,7 @@
 //! through its own queues, which no process could then close: [`flight`].
 //! Network sockets are `inet`'s.
 
+use crate::user::logins::Login;
 use core::any::Any;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -116,8 +117,8 @@ pub struct End {
 }
 
 /// The process at one end of a connection, as it was when the connection
-/// was made, or when its socket began to listen: what `socket_state`
-/// gives, and POSIX's SO_PEERCRED.
+/// was made, or when its socket began to listen: what `socket_state` and
+/// `socket_peer` give, and POSIX's SO_PEERCRED.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Peer {
     /// Its number.
@@ -126,16 +127,23 @@ pub struct Peer {
     pub user: u32,
     /// That user's group.
     pub group: u32,
+    /// Its login session (ADR 1121).
+    pub login: Login,
 }
 
 impl Peer {
     /// No process: what a socket gives that has none to give.
-    pub const NONE: Peer = Peer { process: 0, user: 0, group: 0 };
+    pub const NONE: Peer = Peer { process: 0, user: 0, group: 0, login: Login::NONE };
 
     /// `process` as it is now.
     pub fn of(process: &crate::user::process::ProcessObject) -> Peer {
         let identity = process.identity();
-        Peer { process: process.number(), user: identity.user, group: identity.group }
+        Peer {
+            process: process.number(),
+            user: identity.user,
+            group: identity.group,
+            login: process.login(),
+        }
     }
 }
 

@@ -12,11 +12,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use radix_abi::display::{
-    self as abi, BLOB_MODE, CARD_FIRMWARE, CARD_MIRRORS, CARD_SETS_MODES, CARD_VIRTIO,
-    EVENT_ATTENTION, EVENT_BACK, EVENT_BORROWER_ENDED, EVENT_FRONT, FORMAT_ARGB8888,
-    FORMAT_XRGB8888, KIND_CARD, KIND_PIPE, KIND_PLANE, KIND_SCREEN, PIPE_ACTIVE, PIPE_IS_ACTIVE,
-    PIPE_MODE, PLANE_CHANGED, PLANE_HOT_SPOT, PLANE_PIPE, REASON_BAD_VALUE, REASON_NOT_OFFERED,
-    REASON_SIZE, REASON_WOULD_BLANK, SCREEN_FAILED, SCREEN_PIPE, SCREEN_PLUGGED,
+    self as abi, ATTENTION_TAKEN_BACK, BLOB_MODE, CARD_FIRMWARE, CARD_MIRRORS, CARD_SETS_MODES,
+    CARD_VIRTIO, EVENT_ATTENTION, EVENT_BACK, EVENT_BORROWER_ENDED, EVENT_FRONT, EVENT_RECALLED,
+    FORMAT_ARGB8888, FORMAT_XRGB8888, KIND_CARD, KIND_PIPE, KIND_PLANE, KIND_SCREEN, PIPE_ACTIVE,
+    PIPE_IS_ACTIVE, PIPE_MODE, PLANE_CHANGED, PLANE_HOT_SPOT, PLANE_PIPE, REASON_BAD_VALUE,
+    REASON_NOT_OFFERED, REASON_SIZE, REASON_WOULD_BLANK, SCREEN_FAILED, SCREEN_PIPE,
+    SCREEN_PLUGGED,
 };
 
 use super::*;
@@ -893,6 +894,88 @@ fn holders_that_end_while_the_attention_holder_is_raised() {
     assert_eq!(rig.kinds(desktop), [EVENT_FRONT]);
     assert_eq!(rig.firmware.shown().main, Some(3));
     assert_eq!((rig.layer.attention(), rig.layer.secure_key()), (0, None));
+}
+
+#[test]
+fn a_lender_recalls_its_borrowers_and_has_its_picture_made_again() {
+    let mut rig = Rig::firmware();
+    let console = rig.in_front();
+    let desktop = rig.holder(2);
+    rig.layer.lend(console, desktop).unwrap();
+    let picture = u64::from(rig.frame(desktop, 2));
+    assert_eq!(rig.change(desktop, NOW, 0, &[(MAIN, PLANE_PICTURE, picture)]), DONE);
+    let game = rig.holder(3);
+    rig.layer.lend(desktop, game).unwrap();
+    rig.forget(&[console, desktop, game]);
+
+    // The desktop recalls the game it lent to.
+    assert_eq!(rig.layer.recall(desktop), Ok(()));
+    assert_eq!(
+        (rig.kinds(game), rig.kinds(desktop)),
+        (vec![EVENT_BACK, EVENT_RECALLED], vec![EVENT_FRONT])
+    );
+    assert_eq!(rig.firmware.shown().main, Some(2));
+    rig.layer.lend(desktop, game).unwrap();
+    rig.forget(&[console, desktop, game]);
+    // The console recalls both.
+    assert_eq!(rig.layer.recall(console), Ok(()));
+    assert_eq!(rig.layer.front(), Some(console));
+    // The game, in front, is told it is in the back first; the desktop,
+    // in the back already, only that it was recalled.
+    assert_eq!(rig.kinds(game), [EVENT_BACK, EVENT_RECALLED]);
+    assert_eq!(rig.kinds(desktop), [EVENT_RECALLED]);
+    assert_eq!(rig.kinds(console), [EVENT_FRONT]);
+    let drawn = rig.firmware.shown();
+    assert_eq!((drawn.main, drawn.whole), (Some(1), true));
+    // Nobody is over the console now, and a recalled holder draws nothing.
+    assert_eq!(rig.layer.recall(console), Err(busy()));
+    let entries = [(MAIN, PLANE_PICTURE, picture)];
+    assert_eq!(rig.change(desktop, NOW, 0, &entries), status(busy()));
+}
+
+#[test]
+fn the_console_passes_the_keys_raise_to_its_borrower_and_takes_it_back() {
+    let mut rig = Rig::firmware();
+    let console = rig.console();
+    let session = rig.holder(2);
+    rig.layer.lend(console, session).unwrap();
+    let picture = u64::from(rig.frame(session, 2));
+    assert_eq!(rig.change(session, NOW, 0, &[(MAIN, PLANE_PICTURE, picture)]), DONE);
+    let desktop = rig.holder(3);
+    rig.layer.lend(session, desktop).unwrap();
+    rig.layer.secure_key();
+    rig.forget(&[console, session, desktop]);
+
+    // Only the holder the key raised passes, and only to the holder
+    // directly over it.
+    assert_eq!(rig.layer.attention_pass(console, desktop), Err(invalid()));
+    assert_eq!(rig.layer.attention_pass(session, desktop), Err(Kernel::NotPermitted.status(0)));
+    assert_eq!(rig.layer.attention_pass(console, session), Ok(()));
+    assert_eq!((rig.layer.front(), rig.layer.raised()), (Some(session), Some(session)));
+    assert_eq!(rig.kinds(console), [EVENT_BACK]);
+    assert_eq!(rig.told(session), [(EVENT_FRONT, 0), (EVENT_ATTENTION, 1)]);
+    assert_eq!(rig.firmware.shown().main, Some(2));
+    // The holder passed the raise recalls the desktop while it stands,
+    // and keeps the front; the console under it may not.
+    assert_eq!(rig.layer.recall(console), Err(Kernel::NotPermitted.status(0)));
+    assert_eq!(rig.layer.recall(session), Ok(()));
+    assert_eq!(rig.kinds(desktop), [EVENT_RECALLED]);
+    assert!(rig.kinds(session).is_empty());
+
+    // The key again takes the raise back for the console, which is told so.
+    assert_eq!(rig.layer.secure_key(), Some(console));
+    assert_eq!(rig.layer.raised(), Some(console));
+    assert_eq!(rig.kinds(session), [EVENT_BACK]);
+    let told: Vec<_> = rig.events(console).iter().map(|e| (e.kind, e.count, e.cookie)).collect();
+    assert_eq!(told, [(EVENT_FRONT, 0, 0), (EVENT_ATTENTION, 1, ATTENTION_TAKEN_BACK)]);
+    // Taken back, the raise is the console's own: the session ends it no
+    // more, and the console recalls before it is done, as it does to show
+    // its own menu.
+    assert_eq!(rig.layer.attention_end(session), Err(busy()));
+    assert_eq!(rig.layer.recall(console), Ok(()));
+    assert_eq!(rig.kinds(session), [EVENT_RECALLED]);
+    assert_eq!(rig.layer.attention_end(console), Ok(()));
+    assert_eq!(rig.layer.front(), Some(console));
 }
 
 #[test]
