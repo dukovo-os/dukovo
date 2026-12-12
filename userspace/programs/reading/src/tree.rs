@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What a window holds, as its program says it: the updates a program
-//! pushes (dukovo-accessibility(7), ADR 0880), and the tree the screen
-//! reader keeps of them.
+//! pushes (dukovo-accessibility(7), ADRs 0880 and 1020), and the tree
+//! the screen reader keeps of them.
 //!
 //! An [`Update`] is what a program, or the window server for its own
 //! lists and menus, writes as JSON; [`Update::read`] is the one place
@@ -11,7 +11,15 @@
 //! [`Tree`] is a window's nodes after every update so far: a node an
 //! update gives takes the place of the node of that number, and a node
 //! the root no longer reaches is gone. However an update is made, a
-//! tree holds no more than [`NODES_MOST`] nodes and walking it ends.
+//! tree holds no more than [`NODES_MOST`] nodes and [`BYTES_MOST`]
+//! bytes of what they say, and walking it ends.
+//!
+//! The format's version 2 holds version 1's: each key means what it
+//! meant, and a program of either version is read the same way. What
+//! version 2 adds is for a toolkit's every widget, as DukUI's are: more
+//! roles and states, a node's description, its range, its place in a
+//! set, its actions and commands, its relations to other nodes, and a
+//! text's selection and its place in a long document.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,11 +28,29 @@ use serde::{Deserialize, Serialize};
 /// The most nodes a tree holds; an update's nodes over it are dropped.
 pub const NODES_MOST: usize = 8192;
 
+/// The most bytes of text a tree's nodes hold in all, as
+/// [`Node::weight`] counts them: twice an update of 16 MiB. A node that
+/// would take a tree over it is dropped.
+pub const BYTES_MOST: usize = 32 << 20;
+
 /// The most rows of text a node holds; more are dropped.
 pub const LINES_MOST: usize = 1024;
 
+/// The most commands a node offers, and the most nodes it names in each
+/// of its relations; more are dropped.
+pub const NAMED_MOST: usize = 256;
+
+/// The most bytes a command's ID or name has; a command with more is
+/// dropped. The reader names a command by its ID in one Wayland
+/// message, which a long one would make larger than a message may be.
+pub const COMMAND_TEXT_MOST: usize = 256;
+
 /// What a node is, which says how it is read. A role this version does
 /// not know is read by the node's name alone.
+///
+/// Version 1's roles come first. Where version 2 has a word of its own
+/// for what one of them is, as `check` is a check box, version 1's word
+/// stays the role's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Role {
@@ -74,6 +100,78 @@ pub enum Role {
     Progress,
     /// A value set by sliding.
     Slider,
+    /// A dialog that tells of something wrong and asks what to do.
+    AlertDialog,
+    /// A row of commands, as a command bar.
+    Toolbar,
+    /// A window's menu bar.
+    MenuBar,
+    /// A bar that says how things stand, at a window's foot.
+    StatusBar,
+    /// A way to move between a window's places, as a breadcrumb.
+    Navigation,
+    /// A row of a menu that is checked or not.
+    CheckMenuItem,
+    /// A row of a menu that is one choice of several.
+    RadioMenuItem,
+    /// Words that head what follows them, at a [`Node::level`].
+    Heading,
+    /// A button that stays pressed or not.
+    ToggleButton,
+    /// A button that opens a menu or a popup.
+    PopupButton,
+    /// A switch that is on or off.
+    Switch,
+    /// The choices of which one is chosen, as radios.
+    RadioGroup,
+    /// A choice of several shown one at a time, which opens a list.
+    ComboBox,
+    /// A number set by steps, with buttons up and down.
+    SpinButton,
+    /// A measure within a range, as a disk's fullness.
+    Meter,
+    /// A line to type a search into.
+    SearchField,
+    /// A line to type a password into: always protected.
+    PasswordField,
+    /// A field for a date.
+    DateField,
+    /// A field for a time of day.
+    TimeField,
+    /// Text that is read and not typed into, as a page.
+    Document,
+    /// Items in rows and columns.
+    Grid,
+    /// One item of a grid.
+    GridCell,
+    /// A table.
+    Table,
+    /// A row of a table, or of a tree with columns.
+    Row,
+    /// A cell of a table's row.
+    Cell,
+    /// The heading of a table's column.
+    ColumnHeader,
+    /// The heading of a table's row.
+    RowHeader,
+    /// Items that hold items, folded and unfolded.
+    Tree,
+    /// One item of a tree, at a [`Node::level`].
+    TreeItem,
+    /// The page a tab shows.
+    TabPanel,
+    /// A chart, read by its series and points.
+    Chart,
+    /// A video.
+    Video,
+    /// A web page in the window.
+    WebView,
+    /// Words that show while the pointer is on something.
+    Tooltip,
+    /// A picture a program draws itself, with its description.
+    Canvas,
+    /// A picture the graphics card draws, with its description.
+    GpuView,
     /// A role of a later version.
     #[default]
     #[serde(other)]
@@ -108,14 +206,166 @@ pub enum State {
     /// A terminal whose program names what it shows (ADR 0325): what it
     /// draws is not read by its changes.
     NamesItself,
+    /// A check that is neither checked nor not, as one for several
+    /// things of which some are checked.
+    Mixed,
+    /// A toggle button that is pressed.
+    Pressed,
+    /// It must be filled in.
+    Required,
+    /// What it holds can be read and not changed.
+    ReadOnly,
+    /// A field of several lines.
+    Multiline,
+    /// A dialog that keeps the rest of its window from being used.
+    Modal,
+    /// A link that was followed.
+    Visited,
+    /// It opens a menu or a popup.
+    HasPopup,
+    /// More than one of its items can be selected.
+    Multiselectable,
+    /// It is read as one thing, with what is within it: a row of a list
+    /// whose parts are not reached one by one.
+    ReadAsOne,
     /// A state of a later version.
     #[serde(other)]
     Unknown,
 }
 
-/// One thing a window holds.
+/// A thing a node can be asked to do: the `act` and `act_on` events
+/// (dukovo_accessibility_v1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Action {
+    /// Take the keyboard.
+    Focus,
+    /// Do what a click does.
+    Press,
+    /// Scroll into sight.
+    Show,
+    /// Take a value the reader gives.
+    SetValue,
+    /// Raise its value a step.
+    Increment,
+    /// Lower its value a step.
+    Decrement,
+    /// Show its children.
+    Expand,
+    /// Fold its children away.
+    Collapse,
+    /// Select some of its text.
+    SetSelection,
+    /// Open its context menu.
+    ShowMenu,
+    /// An action of a later version.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where a node's value is in its range: a slider's, a meter's, a
+/// progress bar's or a scroll bar's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Range {
+    /// The least the value can be.
+    pub min: f64,
+    /// The most the value can be.
+    pub max: f64,
+    /// How far a step takes it, if it moves by steps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    /// The value, if it is known: a progress bar that does not know how
+    /// far it has come has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now: Option<f64>,
+}
+
+/// A command a node offers beside its own action, as the commands of
+/// its context menu: the `run` action runs one by its ID.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
+pub struct Command {
+    /// What the program knows it by.
+    pub id: String,
+    /// What it is called, as its menu shows it.
+    pub name: String,
+}
+
+/// The nodes a node names in each way it has to do with them, each by
+/// its number.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Relations {
+    /// Those whose text names it, as a form's label.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labeled_by: Vec<u32>,
+    /// Those whose text says more of it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub described_by: Vec<u32>,
+    /// Those it changes, as a tab its page.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<u32>,
+    /// Those that hold more of it, as a footnote.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<u32>,
+    /// Those that say what is wrong with what it holds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub error_message: Vec<u32>,
+    /// Those to read after it, where that is not the order of the tree.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub flows_to: Vec<u32>,
+}
+
+impl Relations {
+    /// Whether it names no node.
+    pub fn is_empty(&self) -> bool {
+        self.lists().iter().all(|list| list.is_empty())
+    }
+
+    /// Each relation's list.
+    fn lists(&self) -> [&Vec<u32>; 6] {
+        [
+            &self.labeled_by,
+            &self.described_by,
+            &self.controls,
+            &self.details,
+            &self.error_message,
+            &self.flows_to,
+        ]
+    }
+
+    /// Keeps each list to [`NAMED_MOST`] nodes.
+    fn cut(&mut self) {
+        for list in [
+            &mut self.labeled_by,
+            &mut self.described_by,
+            &mut self.controls,
+            &mut self.details,
+            &mut self.error_message,
+            &mut self.flows_to,
+        ] {
+            list.truncate(NAMED_MOST);
+        }
+    }
+}
+
+/// How a node that changes by itself is heard when it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Live {
+    /// When what is being said is done.
+    Polite,
+    /// At once, over what was being said.
+    Assertive,
+    /// A way of a later version, heard as polite.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One thing a window holds.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "kebab-case")]
 pub struct Node {
     /// The number its program knows it by.
     pub id: u32,
@@ -149,6 +399,68 @@ pub struct Node {
     /// as a stream with its line ends.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub wrote: String,
+    /// What more there is to know of it, said after its name: a list
+    /// row's other texts.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// For a field that is empty: what it shows in its place.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub placeholder: String,
+    /// Why it cannot be used now, or why what it holds is not accepted.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    /// A heading's level, from 1, or how deep an item of a tree is,
+    /// from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<u32>,
+    /// Where its value is in its range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<Range>,
+    /// Its place among the items of its set, from 1, and how many those
+    /// are, where its siblings in the tree are not all of them, as for
+    /// a long list of which the rows in view are sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set: Option<[u32; 2]>,
+    /// For a list, a grid, a table or a tree: how many items or rows it
+    /// holds in all, of which its children may be some.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// For a grid or a table: how many columns it has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u32>,
+    /// For a cell or a row: its row, and its column, from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell: Option<[u32; 2]>,
+    /// What it can be asked to do beside taking the keyboard and being
+    /// scrolled into sight, which every node can.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<Action>,
+    /// The commands it offers, in the order its menu has them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<Command>,
+    /// The other nodes it has to do with.
+    #[serde(skip_serializing_if = "Relations::is_empty")]
+    pub relations: Relations,
+    /// How it is heard when it changes by itself: none for a node that
+    /// is not heard so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live: Option<Live>,
+    /// The language of its text, as a BCP 47 tag, where it is not its
+    /// window's.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub language: String,
+    /// For text: where its selection begins and ends, each as the row
+    /// and the character in it, as [`Node::caret`] counts them. The end
+    /// is where the text cursor is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<[u32; 4]>,
+    /// For a long text of which the rows near its view are sent: the
+    /// row of the whole text that its first line is, from 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_line: Option<u32>,
+    /// For such a text: how many rows the whole text has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_count: Option<u32>,
 }
 
 impl Node {
@@ -159,8 +471,40 @@ impl Node {
 
     /// What of the node is said when the keyboard comes to it: a node
     /// given anew with these as they were has nothing new to say.
-    fn spoken(&self) -> (Role, &str, &str, &[State]) {
-        (self.role, &self.name, &self.value, &self.states)
+    fn spoken(&self) -> (Role, &str, &str, Option<f64>, &[State]) {
+        let now = self.range.and_then(|range| range.now);
+        (self.role, &self.name, &self.value, now, &self.states)
+    }
+
+    /// How many bytes of the reader's memory the node takes, near
+    /// enough: its text, and four for each number it names.
+    pub fn weight(&self) -> usize {
+        let texts = [
+            &self.name,
+            &self.value,
+            &self.hint,
+            &self.description,
+            &self.placeholder,
+            &self.reason,
+            &self.language,
+        ];
+        let lines = self.lines.iter().map(String::len).sum::<usize>();
+        let commands = self.commands.iter().map(|command| command.id.len() + command.name.len());
+        let named = self.relations.lists().iter().map(|list| list.len()).sum::<usize>();
+        texts.iter().map(|text| text.len()).sum::<usize>()
+            + lines
+            + commands.sum::<usize>()
+            + 4 * (self.children.len() + named)
+    }
+
+    /// Keeps what the node holds within what a tree keeps of one.
+    fn cut(&mut self) {
+        self.lines.truncate(LINES_MOST);
+        self.commands.retain(|command| {
+            command.id.len() <= COMMAND_TEXT_MOST && command.name.len() <= COMMAND_TEXT_MOST
+        });
+        self.commands.truncate(NAMED_MOST);
+        self.relations.cut();
     }
 }
 
@@ -178,7 +522,7 @@ pub struct Say {
 
 /// What a program pushes: the nodes that changed, and what else is to
 /// be said.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Update {
     /// The number of the tree's root.
@@ -229,6 +573,8 @@ pub struct Tree {
     root: Option<u32>,
     focus: Option<u32>,
     nodes: HashMap<u32, Node>,
+    /// The [`Node::weight`] of all of them.
+    bytes: usize,
 }
 
 impl Tree {
@@ -242,23 +588,37 @@ impl Tree {
         changed.focus = focus != self.focus;
         self.focus = focus;
         for mut node in update.nodes {
-            if !self.nodes.contains_key(&node.id) && self.nodes.len() >= NODES_MOST {
+            let id = node.id;
+            let was = self.nodes.get(&id).map(Node::weight);
+            if was.is_none() && self.nodes.len() >= NODES_MOST {
                 continue;
             }
-            let id = node.id;
-            node.lines.truncate(LINES_MOST);
+            node.cut();
             let wrote = std::mem::take(&mut node.wrote);
-            if !wrote.is_empty() {
-                changed.wrote.push((node.id, wrote));
+            let bytes = self.bytes - was.unwrap_or(0) + node.weight();
+            if bytes > BYTES_MOST {
+                continue;
             }
-            let before = self.nodes.insert(node.id, node);
+            if !wrote.is_empty() {
+                changed.wrote.push((id, wrote));
+            }
+            self.bytes = bytes;
+            let before = self.nodes.insert(id, node);
             if Some(id) == self.focus {
                 let now = self.nodes.get(&id);
                 changed.focus |= before.as_ref().map(Node::spoken) != now.map(Node::spoken);
             }
         }
         let reached: HashSet<u32> = self.order().into_iter().collect();
-        self.nodes.retain(|id, _| reached.contains(id));
+        let mut dropped = 0;
+        self.nodes.retain(|id, node| {
+            let reachable = reached.contains(id);
+            if !reachable {
+                dropped += node.weight();
+            }
+            reachable
+        });
+        self.bytes -= dropped;
         changed
     }
 
@@ -417,6 +777,137 @@ mod tests {
         nodes.extend(children.iter().map(|&id| node(id, Role::Item, "", &[])));
         tree.apply(Update { root: Some(1), nodes, ..Update::default() });
         assert_eq!(tree.order().len(), NODES_MOST);
+    }
+
+    #[test]
+    fn version_2s_keys_are_read_as_they_were_written() {
+        let read = Update::read(
+            br#"{"root":1,"focus":3,"nodes":[
+              {"id":1,"role":"window","name":"Tasks","children":[2,3,4]},
+              {"id":2,"role":"heading","name":"Today","level":2},
+              {"id":3,"role":"slider","name":"Volume","value":"40%",
+               "range":{"min":0,"max":100,"step":5,"now":40},
+               "actions":["increment","decrement","set-value"],
+               "relations":{"labeled-by":[2],"error-message":[4]},
+               "states":["required","read-as-one"],"language":"fr-CA"},
+              {"id":4,"role":"list","count":1000000,"children":[5],
+               "states":["multiselectable"]},
+              {"id":5,"role":"item","name":"Pin","set":[37,1000000],
+               "commands":[{"id":"task.pin","name":"Pin"}],"live":"polite",
+               "description":"Due Friday","reason":"","first-line":4,
+               "line-count":90,"selection":[0,2,0,5]}]}"#,
+        )
+        .unwrap();
+        let slider = &read.nodes[2];
+        assert_eq!(
+            slider.range,
+            Some(Range { min: 0.0, max: 100.0, step: Some(5.0), now: Some(40.0) })
+        );
+        assert_eq!(slider.actions, [Action::Increment, Action::Decrement, Action::SetValue]);
+        assert_eq!(slider.relations.labeled_by, [2]);
+        assert_eq!(slider.relations.error_message, [4]);
+        assert_eq!(slider.states, [State::Required, State::ReadAsOne]);
+        let item = &read.nodes[4];
+        assert_eq!(
+            (item.set, item.first_line, item.line_count),
+            (Some([37, 1_000_000]), Some(4), Some(90))
+        );
+        assert_eq!(item.commands[0], Command { id: "task.pin".into(), name: "Pin".into() });
+        assert_eq!((item.live, item.selection), (Some(Live::Polite), Some([0, 2, 0, 5])));
+        assert_eq!((read.nodes[1].role, read.nodes[1].level), (Role::Heading, Some(2)));
+        assert_eq!(read.nodes[3].count, Some(1_000_000));
+        assert_eq!(Update::read(&read.written()), Some(read.clone()));
+        let text = String::from_utf8(read.written()).unwrap();
+        for key in [r#""first-line":4"#, r#""labeled-by":[2]"#, r#""error-message":[4]"#] {
+            assert!(text.contains(key), "{key} in {text}");
+        }
+        let roles = [Role::AlertDialog, Role::GpuView, Role::CheckMenuItem];
+        let words = serde_json::to_string(&roles).unwrap();
+        assert_eq!(words, r#"["alert-dialog","gpu-view","check-menu-item"]"#);
+    }
+
+    #[test]
+    fn an_action_or_a_way_of_being_heard_of_a_later_version_is_read_as_unknown() {
+        let read = Update::read(
+            br#"{"nodes":[{"id":1,"actions":["press","fold-in-half"],"live":"urgent"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(read.nodes[0].actions, [Action::Press, Action::Unknown]);
+        assert_eq!(read.nodes[0].live, Some(Live::Unknown));
+    }
+
+    #[test]
+    fn a_tree_keeps_no_more_text_or_names_than_it_may() {
+        let mut tree = Tree::default();
+        let mut big = node(2, Role::Label, "", &[]);
+        big.name = "a".repeat(BYTES_MOST);
+        let commands =
+            (0..NAMED_MOST + 9).map(|at| Command { id: at.to_string(), name: String::new() });
+        let mut named = node(3, Role::Button, "Save", &[]);
+        named.commands = commands.collect();
+        named.relations.controls = vec![1; NAMED_MOST + 1];
+        let root = node(1, Role::Window, "Notes", &[2, 3]);
+        tree.apply(Update { root: Some(1), nodes: vec![root, big, named], ..Update::default() });
+        // The label would take the tree over what it may hold.
+        assert_eq!(tree.order(), [1, 3]);
+        let named = tree.node(3).unwrap();
+        assert_eq!(
+            (named.commands.len(), named.relations.controls.len()),
+            (NAMED_MOST, NAMED_MOST)
+        );
+        // A node given anew is weighed in the place of the one before.
+        let mut smaller = node(2, Role::Label, "", &[]);
+        smaller.name = "a".repeat(BYTES_MOST / 2);
+        tree.apply(Update { nodes: vec![smaller.clone()], ..Update::default() });
+        assert_eq!(tree.order(), [1, 2, 3]);
+        tree.apply(Update { nodes: vec![smaller], ..Update::default() });
+        assert!(tree.node(2).is_some());
+        assert_eq!(tree.bytes, tree.nodes.values().map(Node::weight).sum::<usize>());
+    }
+
+    #[test]
+    fn a_command_with_a_long_id_or_name_is_dropped_and_the_others_stay() {
+        let command = |id: &str, name: &str| Command { id: id.into(), name: name.into() };
+        let longest = "a".repeat(COMMAND_TEXT_MOST);
+        let too_long = "a".repeat(COMMAND_TEXT_MOST + 1);
+        let mut menu = node(1, Role::Window, "Notes", &[]);
+        menu.commands = vec![
+            command("task.pin", "Pin"),
+            command(&too_long, "Long ID"),
+            command("long.name", &too_long),
+            command(&longest, &longest),
+        ];
+        let mut tree = Tree::default();
+        tree.apply(Update { root: Some(1), nodes: vec![menu], ..Update::default() });
+        let kept = &tree.node(1).unwrap().commands;
+        assert_eq!(kept, &[command("task.pin", "Pin"), command(&longest, &longest)]);
+    }
+
+    #[test]
+    fn the_weight_of_a_tree_follows_the_nodes_added_replaced_and_dropped() {
+        let weighed =
+            |tree: &Tree| (tree.bytes, tree.nodes.values().map(Node::weight).sum::<usize>());
+        let mut tree = Tree::default();
+        tree.apply(window());
+        let (kept, summed) = weighed(&tree);
+        assert_eq!(kept, summed);
+        assert!(kept > 0);
+        // A node replaced by a heavier one, and the label dropped with
+        // the root's children it no longer names.
+        let mut heavier = node(3, Role::Button, "Save", &[]);
+        heavier.description = "d".repeat(100);
+        let root = node(1, Role::Window, "Notes", &[3, 4]);
+        tree.apply(Update { nodes: vec![root, heavier], ..Update::default() });
+        assert!(tree.node(2).is_none());
+        let (kept, summed) = weighed(&tree);
+        assert_eq!(kept, summed);
+        // Everything given but the root is dropped with its children.
+        tree.apply(Update { nodes: vec![node(1, Role::Window, "", &[])], ..Update::default() });
+        assert_eq!(tree.nodes.len(), 1);
+        assert_eq!(
+            weighed(&tree),
+            (tree.node(1).unwrap().weight(), tree.node(1).unwrap().weight())
+        );
     }
 
     #[test]

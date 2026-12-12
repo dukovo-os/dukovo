@@ -3,7 +3,10 @@
 
 //! What windowd draws its own things with (windowd(1), LOOKS): the
 //! theme the person's settings name, in the scheme and the window
-//! colour they chose, and the letters of the fonts it names.
+//! color they chose, and the letters of the fonts it names. The
+//! tokens of the theme's `app` tables, resolved for the scheme, are
+//! part of it: they are what every program is told it looks like
+//! ([`crate::appearance`], ADR 1024).
 //!
 //! A theme is a file (windowd-theme(5), ADR 0870). The one called
 //! `dukovo` is built in. A file of the name the settings give, the
@@ -16,9 +19,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::{fs, io};
 
+use dukui_tokens::Resolved;
 use window_frame::Theme;
 use window_frame::letters::{Fixed, Fonts, Letters};
-use window_frame::theme::{self, Chosen, Scheme, Source};
+use window_frame::theme::{self, Chosen, Scheme, Size, Source};
 
 use crate::settings::{BUILT_IN, Looks};
 
@@ -76,6 +80,16 @@ pub struct Dress {
     pub theme: Theme,
     /// The letters.
     pub letters: Rc<dyn Letters>,
+    /// What every program draws with, resolved for the scheme.
+    pub tokens: Resolved,
+    /// What the person chose of the window color: the name they gave
+    /// it, or the theme's for the color it was designed in.
+    pub color_name: String,
+    /// The window color as it is drawn with, its intensity, and
+    /// whether the frames are of glass.
+    pub chosen: Chosen,
+    /// How large the bars, the menus and the words are.
+    pub size: Size,
     /// The fonts the letters were asked of: no family for the
     /// consoles' letters that stand in before any were.
     named: theme::Fonts,
@@ -89,6 +103,10 @@ impl Default for Dress {
             scheme: Scheme::Dark,
             theme: Theme::basic(),
             letters: Rc::new(Fixed::new()),
+            tokens: Resolved::built_in().clone(),
+            color_name: Source::built_in().designed_name(),
+            chosen: Source::built_in().first(),
+            size: Size::Normal,
             named: theme::Fonts { family: String::new(), fallback: Vec::new() },
         }
     }
@@ -100,6 +118,10 @@ impl PartialEq for Dress {
     fn eq(&self, other: &Dress) -> bool {
         self.scheme == other.scheme
             && self.theme == other.theme
+            && self.tokens == other.tokens
+            && self.color_name == other.color_name
+            && self.chosen == other.chosen
+            && self.size == other.size
             && Rc::ptr_eq(&self.letters, &other.letters)
     }
 }
@@ -158,7 +180,13 @@ impl Dress {
             ));
         }
         let chosen = source.chosen(looks.scheme, looks.colour.as_deref(), looks.intensity);
-        let chosen = Chosen { glass: looks.glass, ..chosen };
+        // Reduced transparency leaves no frame translucent.
+        let chosen = Chosen { glass: looks.glass && !looks.opaque, ..chosen };
+        let color_name = match looks.colour.as_deref().filter(|name| source.colour(name).is_some())
+        {
+            Some(name) => name.to_owned(),
+            None => source.designed_name(),
+        };
         let named = source.fonts();
         let letters = if named == self.named {
             Rc::clone(&self.letters)
@@ -172,7 +200,11 @@ impl Dress {
             }
         };
         let theme = source.theme(chosen).sized(looks.size);
-        (Dress { scheme: looks.scheme, theme, letters, named }, wrong)
+        let tokens = source.app_tokens(looks.scheme);
+        let size = looks.size;
+        let dress =
+            Dress { scheme: looks.scheme, theme, letters, tokens, color_name, chosen, size, named };
+        (dress, wrong)
     }
 }
 

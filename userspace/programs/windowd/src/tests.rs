@@ -6,10 +6,12 @@
 //! desktop told of each thing as `main` tells it.
 
 mod again;
+mod appearance;
 mod checked;
 mod clipboard;
 mod desks;
 mod direct;
+mod dukui;
 mod feedback;
 mod full;
 mod glass;
@@ -20,6 +22,7 @@ mod laid;
 mod locked;
 mod managed;
 mod notices;
+mod paced;
 mod pointers;
 mod reader;
 mod rig;
@@ -27,6 +30,13 @@ mod screens;
 mod seeing;
 mod shared;
 mod snap;
+mod suspended;
+#[cfg(feature = "test-input")]
+mod test_input;
+// The test driver is used only by the tests of the test input, which a
+// windowd without the feature has none of.
+#[cfg(not(feature = "test-input"))]
+use dukui_driver as _;
 mod typing;
 mod who;
 mod zoomed;

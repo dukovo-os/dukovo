@@ -277,6 +277,128 @@ below = 6
 shadow-rows = 3
 shadow = "#0000004D"
 
+# What DukUI draws every app with (appendix B of its design): the spec's
+# colors for the dark scheme, whose keys are token names written as paths,
+# so `button.fill.1` is the key `1` of `fill` of `button`. [light.app] and
+# [high-contrast.app] hold what differs, and are laid over these key by key.
+# A color is "#RRGGBB" or "#RRGGBBAA"; a size is in logical pixels. Series
+# colors and the code editor's are drawn on the mockup canvas and have none.
+[app]
+# The colors of the spec's Foundations that every app names.
+text = "#E8F0FA"
+muted = "#A2B5CC"
+instruction = "#9CD0FF"
+category = "#7FD69A"
+link = "#84C0FF"
+link-hover = "#B0D7FF"
+accent = "#6CB2FF"
+on-accent = "#06121F"
+focus = "#8FD0FF"
+ok = "#7FD69A"
+warn = "#F0C26E"
+bad = "#FF9C92"
+ok-soft = "#12301F"
+warn-soft = "#33270F"
+bad-soft = "#3A1A1C"
+
+# Grounds and borders.
+background = "#101A28"
+page = "#0A101A"
+pane = "#152238"
+area = "#131F31"
+area-border = "#263852"
+sunken = "#0B131F"
+border = "#263852"
+control = "#6F88A8"
+
+# A button at rest: a fill of four stops and its border. Then under the pointer,
+# and pressed.
+button.fill.1 = "#3A5677"
+button.fill.2 = "#24405F"
+button.fill.3 = "#172E4A"
+button.fill.4 = "#1E3A5B"
+button.border = "#48709E"
+button.hover.1 = "#3F6DA0"
+button.hover.2 = "#2F5F94"
+button.hover.3 = "#1F4C80"
+button.hover.4 = "#2A5C96"
+button.hover.border = "#7DBBFF"
+button.pressed.1 = "#1B3A60"
+button.pressed.2 = "#163254"
+button.pressed.3 = "#102845"
+button.pressed.4 = "#183B63"
+button.pressed.border = "#9CD0FF"
+
+# An item of a list, a tree or a menu under the pointer, and a selected one.
+item.hover.1 = "#1C314F"
+item.hover.2 = "#172943"
+item.hover.border = "#3A6597"
+item.selected.1 = "#2C5C93"
+item.selected.2 = "#1F4677"
+item.selected.border = "#5C9BE0"
+
+# Fields, tooltips, the command bar and progress bars.
+field.border-top = "#7894BA"
+field.border = "#6380A8"
+tooltip.fill.1 = "#1E3048"
+tooltip.fill.2 = "#142238"
+command-bar.1 = "#1E3048"
+command-bar.2 = "#142238"
+command-bar.border = "#2A3E5A"
+progress.1 = "#B5F5B0"
+progress.2 = "#3FCB4A"
+progress.3 = "#1E9A2B"
+progress.track = "#0B131F"
+
+# The shadow of a dialog and of a menu: layers, the lowest first.
+elevation.dialog = [
+    { dx = 0, dy = 2, blur = 6, spread = 0, color = "#00000080" },
+    { dx = 0, dy = 14, blur = 34, spread = 0, color = "#00000099" },
+    { dx = 0, dy = 0, blur = 0, spread = 1, color = "#78AAE614" },
+]
+
+# How much wider a line is drawn in high contrast, in pixels.
+high-contrast.line = 0
+
+# The spacing grid: 11 px for dialog margins and between unrelated controls,
+# 7 px between related controls and between buttons, 5 px from a label to its
+# control and 18 px to indent a dependent option. The 3 px and 16 px are
+# read from the spec's mockups.
+space.tight = 3
+space.label = 5
+space.related = 7
+space.unrelated = 11
+space.margin = 11
+space.section = 16
+space.indent = 18
+
+# Corners, in pixels: fields 2, buttons and highlights 3, taskbar buttons and
+# balloons 4, menus and dialogs 5, windows 7.
+corner.field = 2
+corner.button = 3
+corner.balloon = 4
+corner.menu = 5
+corner.window = 7
+
+# Control sizes: 24 px tall, buttons at least 75 px wide, check boxes and radios
+# in 17 px rows, progress bars 15 px.
+control-size.height = 24
+control-size.button-width = 75
+control-size.row = 17
+control-size.progress = 15
+
+# Motion, in milliseconds: hover glows, menus and windows, and the one
+# easing curve, as the x and y of the two inner points of a cubic Bezier.
+motion.short = 100
+motion.medium = 160
+motion.long = 240
+motion.ease = [0.2, 0.0, 0.0, 1.0]
+
+# The families of text, in the order they are tried.
+font.ui = ["Noto Sans", "Open Sans", "system-ui", "sans-serif"]
+font.mono = ["JetBrains Mono", "Noto Sans Mono", "ui-monospace", "monospace"]
+font.brand = ["Sora", "Noto Sans", "system-ui", "sans-serif"]
+
 # ---------------------------------------------------------------------
 # Frames of glass (ADR 0879): what differs from the frames above when
 # a person chooses Glass. A frame of glass is a tint, the `fill` of
@@ -351,6 +473,79 @@ ground = "#C3CEDB"
 content-ring = "#839EC4"
 content-line = "#273A55"
 button-line = "#5F7391"
+
+[light.app]
+# The colors of the spec's Foundations that every app names.
+text = "#1B1F24"
+muted = "#4E5966"
+instruction = "#173E7A"
+category = "#1B6A2E"
+link = "#0E59AD"
+link-hover = "#236FC4"
+accent = "#1C62B0"
+on-accent = "#FFFFFF"
+focus = "#1C62B0"
+ok = "#1D6A31"
+warn = "#7C5009"
+bad = "#B0281F"
+ok-soft = "#E2F3E6"
+warn-soft = "#FBF0D9"
+bad-soft = "#FBE3E0"
+
+# Grounds and borders.
+background = "#FFFFFF"
+page = "#F2F5F9"
+pane = "#F5F8FC"
+area = "#EFF2F6"
+area-border = "#DAE1E9"
+sunken = "#ECF1F6"
+border = "#D4DDE7"
+control = "#6B7989"
+
+# A button at rest: a fill of four stops and its border. Then under the pointer,
+# and pressed.
+button.fill.1 = "#FDFEFF"
+button.fill.2 = "#EEF1F5"
+button.fill.3 = "#DFE4EB"
+button.fill.4 = "#E9EDF2"
+button.border = "#8996A5"
+button.hover.1 = "#F3FAFF"
+button.hover.2 = "#DCEFFC"
+button.hover.3 = "#C2E4FB"
+button.hover.4 = "#ADD9F6"
+button.hover.border = "#3D7DB5"
+button.pressed.1 = "#E4F2FB"
+button.pressed.2 = "#C6E3F5"
+button.pressed.3 = "#9ACDEB"
+button.pressed.4 = "#6BB0D8"
+button.pressed.border = "#2B5E8C"
+
+# An item of a list, a tree or a menu under the pointer, and a selected one.
+item.hover.1 = "#F6FAFE"
+item.hover.2 = "#E9F2FC"
+item.hover.border = "#B9D4F2"
+item.selected.1 = "#E7F1FC"
+item.selected.2 = "#CEE2F8"
+item.selected.border = "#7FA7D9"
+
+# Fields, tooltips, the command bar and progress bars.
+field.border-top = "#8C99A8"
+field.border = "#A3AFBD"
+tooltip.fill.1 = "#FFFFFF"
+tooltip.fill.2 = "#E7EDF4"
+command-bar.1 = "#F9FBFE"
+command-bar.2 = "#E6EEF7"
+command-bar.border = "#C3D1E1"
+progress.1 = "#DDF7DB"
+progress.2 = "#3CC23F"
+progress.3 = "#22A52A"
+progress.track = "#E6E9EE"
+
+# The shadow of a dialog and of a menu: layers, the lowest first.
+elevation.dialog = [
+    { dx = 0, dy = 2, blur = 6, spread = 0, color = "#1428461F" },
+    { dx = 0, dy = 14, blur = 34, spread = 0, color = "#14284624" },
+]
 
 [light.active]
 fill = { top = "#DEE6F0", knee = [41, "#AEC0D9"], bottom = "#A0B5D2" }
@@ -521,6 +716,79 @@ ground = "#000000"
 content-ring = "#000000"
 content-line = "#FFFFFF"
 button-line = "#FFFFFF"
+
+[high-contrast.app]
+# The colors of the spec's Foundations that every app names.
+text = "#FFFFFF"
+muted = "#FFFFFF"
+instruction = "#FFFFFF"
+category = "#7CFF9B"
+link = "#FFD166"
+link-hover = "#FFE6A6"
+accent = "#FFD166"
+on-accent = "#000000"
+focus = "#00E5FF"
+ok = "#7CFF9B"
+warn = "#FFB86B"
+bad = "#FF8C8C"
+ok-soft = "#000000"
+warn-soft = "#000000"
+bad-soft = "#000000"
+
+# Grounds and borders.
+background = "#000000"
+page = "#000000"
+pane = "#000000"
+area = "#000000"
+area-border = "#FFFFFF"
+sunken = "#000000"
+border = "#FFFFFF"
+control = "#FFFFFF"
+
+# A button at rest: a fill of four stops and its border. Then under the pointer,
+# and pressed.
+button.fill.1 = "#000000"
+button.fill.2 = "#000000"
+button.fill.3 = "#000000"
+button.fill.4 = "#000000"
+button.border = "#FFFFFF"
+button.hover.1 = "#1A1400"
+button.hover.2 = "#1A1400"
+button.hover.3 = "#1A1400"
+button.hover.4 = "#1A1400"
+button.hover.border = "#FFD166"
+button.pressed.1 = "#FFD166"
+button.pressed.2 = "#FFD166"
+button.pressed.3 = "#FFD166"
+button.pressed.4 = "#FFD166"
+button.pressed.border = "#FFD166"
+
+# An item of a list, a tree or a menu under the pointer, and a selected one.
+item.hover.1 = "#000000"
+item.hover.2 = "#000000"
+item.hover.border = "#FFD166"
+item.selected.1 = "#FFD166"
+item.selected.2 = "#FFD166"
+item.selected.border = "#FFD166"
+
+# Fields, tooltips, the command bar and progress bars.
+field.border-top = "#FFFFFF"
+field.border = "#FFFFFF"
+tooltip.fill.1 = "#000000"
+tooltip.fill.2 = "#000000"
+command-bar.1 = "#000000"
+command-bar.2 = "#000000"
+command-bar.border = "#FFFFFF"
+progress.1 = "#7CFF9B"
+progress.2 = "#7CFF9B"
+progress.3 = "#7CFF9B"
+progress.track = "#000000"
+
+# The shadow of a dialog and of a menu: layers, the lowest first.
+elevation.dialog = []
+
+# How much wider a line is drawn in high contrast, in pixels.
+high-contrast.line = 1
 
 [high-contrast.active]
 fill = { top = "#000000", knee = [41, "#000000"], bottom = "#000000" }

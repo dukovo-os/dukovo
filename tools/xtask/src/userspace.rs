@@ -576,8 +576,17 @@ pub fn sqlite_env(sysroot: &Path) -> [(&'static str, PathBuf); 3] {
 ///
 /// If the libraries cannot be read, or the old builds taken away.
 pub fn forget_stale_std(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<()> {
+    forget_stale_std_in(ctx, toolchain, &ctx.target.join("programs"))
+}
+
+/// [`forget_stale_std`] for the programs built into `dir`, a target
+/// directory of their own.
+///
+/// # Errors
+///
+/// If the libraries cannot be read, or the old builds taken away.
+pub fn forget_stale_std_in(ctx: &Ctx, toolchain: &ports::Toolchain, dir: &Path) -> Result<()> {
     let sums = std_sums(ctx, toolchain)?;
-    let dir = ctx.target.join("programs");
     let seen = dir.join("rust-std.sha256");
     if std::fs::read_to_string(&seen).ok().as_deref() == Some(sums.as_str()) {
         return Ok(());
@@ -587,7 +596,7 @@ pub fn forget_stale_std(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<()> {
         step("Rust's standard library was built again: building its programs afresh");
         std::fs::remove_dir_all(&built).context(|| format!("removing {}", built.display()))?;
     }
-    process::create_dir(&dir)?;
+    process::create_dir(dir)?;
     ports::write_file(&seen, &sums)
 }
 
@@ -618,6 +627,11 @@ fn std_sums(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<String> {
 /// The workspace of programs on Rust's standard library.
 pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 
+/// Features that only test images build, each with its package: the
+/// package's host tests and Clippy run again with the feature on, so
+/// that code no release image holds is checked all the same (ADR 1039).
+pub const TEST_FEATURES: &[(&str, &str)] = &[("windowd", "test-input")];
+
 /// The programs on Rust's standard library whose unit tests run on the
 /// host: what they test does not need Radix.
 pub const HOST_TESTED: &[&str] = &[
@@ -634,6 +648,10 @@ pub const HOST_TESTED: &[&str] = &[
     "display-test",
     "dkv",
     "dukovo-install",
+    "dukui-driver",
+    "dukui-platform",
+    "dukui-test",
+    "dukui-tokens",
     "game-kit",
     "git-https-test",
     "input",

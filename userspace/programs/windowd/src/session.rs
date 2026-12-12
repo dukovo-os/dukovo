@@ -337,6 +337,7 @@ impl Session {
             let own = self.personal.as_deref().and_then(|file| fs::read_to_string(file).ok());
             sign_in.lay(&mut settings, own.as_deref());
         }
+        settings.locale = settings.locale.following(&|name| std::env::var(name).ok());
         let (dress, more) = self.desktop.dress().as_set(&settings.look, &self.places);
         wrong.extend(more);
         let (pointers, more) =

@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_frame_clock_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="when a window's frames must arrive">
+    A program that draws once for each refresh of the screen, as it
+    does while something moves, wants each frame to arrive just in
+    time: early enough for the window server to put it in the next
+    refresh, and late enough to show the newest input. wp_presentation
+    says when frames showed and how long a refresh is. This protocol
+    says the rest: how long before a refresh the window server must
+    have a commit to show it then, which changes with what the window
+    server composes, and which screen a window that spans two follows.
+
+    A program's deadline for a frame is the refresh it is to show at,
+    less the lead. The program starts building the frame early enough
+    that its own building and drawing end before that deadline.
+  </description>
+
+  <interface name="dukovo_frame_clock_manager_v1" version="1">
+    <description summary="gives windows a frame clock">
+      The global a program binds to learn when its windows' frames must
+      arrive.
+    </description>
+
+    <enum name="error">
+      <entry name="already" value="0"
+             summary="the surface has a frame clock already"/>
+      <entry name="role" value="1"
+             summary="the surface is not an xdg_toplevel's"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        The frame clocks made with the manager stay as they are.
+      </description>
+    </request>
+
+    <request name="get_frame_clock">
+      <description summary="make the frame clock of a window">
+        Makes the frame clock of the window whose xdg_toplevel the
+        surface has. A surface with no xdg_toplevel's role yet is the
+        role error, and a second frame clock while the first is alive
+        is the already error.
+
+        The window server answers with the events of the frame clock,
+        once the window shows on a screen.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_frame_clock_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="dukovo_frame_clock_v1" version="1">
+    <description summary="when one window's frames must arrive">
+      The window server sends each event when the window first shows on
+      a screen, and again whenever its value changes. A done event ends
+      each batch. When the surface is destroyed, the object does
+      nothing more.
+    </description>
+
+    <enum name="flags" bitfield="true">
+      <description summary="how the screen refreshes">
+        A bit this version does not name is one of a later version,
+        which a program leaves alone.
+      </description>
+      <entry name="variable" value="1"
+             summary="the screen refreshes when a frame is ready"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the frame clock">
+        The window server tells nothing more.
+      </description>
+    </request>
+
+    <event name="output">
+      <description summary="the screen the window follows">
+        The screen most of the window is on, whose refreshes it follows,
+        as each wl_output the program bound for it names it. A program
+        that bound none for that screen is not sent this event, and
+        follows the timing event alone.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+    </event>
+
+    <event name="timing">
+      <description summary="the refresh and the lead">
+        The refresh of the screen the window follows, in nanoseconds, or
+        0 while it is not known; for a screen whose refresh is variable,
+        the shortest it refreshes in.
+
+        The lead is how long before a refresh the window server must
+        have a commit for it to show at that refresh: the time the
+        screen needs before a refresh, and the time the window server
+        took to compose its slowest recent frames. A commit that
+        arrives later shows at the refresh after. The window server
+        sends the lead again when it changes by a quarter of a
+        millisecond or more, so that a program is not woken at each
+        frame for it.
+
+        On a screen whose refresh is variable, the screen refreshes as
+        soon as a frame is ready, at the shortest refresh from the last
+        at the soonest, and the lead is still how long before that the
+        commit must arrive.
+      </description>
+      <arg name="refresh_ns" type="uint"/>
+      <arg name="lead_ns" type="uint"/>
+      <arg name="flags" type="uint" enum="flags"/>
+    </event>
+
+    <event name="done">
+      <description summary="the events of a change were sent">
+        What the program has heard since the last done is whole.
+      </description>
+    </event>
+  </interface>
+</protocol>

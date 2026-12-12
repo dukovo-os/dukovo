@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-platform"
+description = "DukUI's platform: what an app's windows are given and give back, through windowd's Wayland protocols or, for tests, through none, and the UI thread's event loop that waits for all of it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2.191"
+sysapi = { path = "../../sysapi" }
+wayland-client = "0.31.14"
+# The protocols windowd offers beside xdg-shell: scaling, presentation
+# feedback, one-color buffers, input times and pointer shapes.
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
+# The protocols of Dukovo's own: the look and the frame clock.
+window-protocols = { path = "../../window-protocols" }
+xkbcommon = { version = "0.8.0", default-features = false }
+
+[lints]
+workspace = true

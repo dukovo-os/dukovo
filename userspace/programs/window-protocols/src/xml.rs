@@ -99,6 +99,7 @@ fn messages(messages: &[MessageDesc]) -> Vec<Message> {
         let arg = |kind: &ArgumentType| match kind {
             ArgumentType::Int => ("int".to_owned(), None),
             ArgumentType::Uint => ("uint".to_owned(), None),
+            ArgumentType::Fixed => ("fixed".to_owned(), None),
             ArgumentType::NewId => {
                 let made = message.child_interface.expect("a new object of no interface");
                 ("new_id".to_owned(), Some(made.name.to_owned()))

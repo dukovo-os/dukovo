@@ -1,0 +1,300 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A test program's side of `dukovo_test_input_v1` (ADR 1039): the
+//! windows the window server told of, and the input it is asked for.
+
+use std::os::fd::OwnedFd;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use wayland_backend::client::{Backend, ObjectData, ObjectId};
+use wayland_backend::protocol::{Argument, Message};
+
+use super::{Global, NotSent, bind_with, request, string, text};
+use crate::test_input::{Axis, TEST_INPUT, event, request as asks};
+
+/// A window the window server told of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowSaid {
+    /// The number the test input knows the window by.
+    pub number: u32,
+    /// The window's app ID.
+    pub app_id: String,
+    /// The window's title.
+    pub title: String,
+}
+
+/// What the window server last said of the windows, as of the last
+/// `done`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowsSaid {
+    /// The windows that are mapped, in the order the window server
+    /// first told of them.
+    pub windows: Vec<WindowSaid>,
+    /// The number of the window that has the keyboard, or 0 for none.
+    pub active: u32,
+    /// How many batches of events ended in `done`.
+    pub batches: u32,
+}
+
+/// One event of a batch, until the `done` that ends it.
+#[derive(Debug)]
+enum Change {
+    Window(WindowSaid),
+    Closed(u32),
+    Active(u32),
+}
+
+/// What the object heard: what is whole, and the events of the batch
+/// that is not whole yet. The events of an object come wherever the
+/// connection is read, so they are kept behind a lock for the program
+/// to look at.
+#[derive(Debug, Default)]
+struct Sees(Mutex<Seen>);
+
+#[derive(Debug, Default)]
+struct Seen {
+    said: WindowsSaid,
+    batch: Vec<Change>,
+}
+
+impl Seen {
+    /// Takes the batch in: the program has all of one change.
+    fn settle(&mut self) {
+        let said = &mut self.said;
+        for change in self.batch.drain(..) {
+            match change {
+                Change::Window(window) => {
+                    match said.windows.iter_mut().find(|known| known.number == window.number) {
+                        Some(known) => *known = window,
+                        None => said.windows.push(window),
+                    }
+                }
+                Change::Closed(number) => said.windows.retain(|known| known.number != number),
+                Change::Active(number) => said.active = number,
+            }
+        }
+        said.batches = said.batches.wrapping_add(1);
+    }
+}
+
+impl ObjectData for Sees {
+    fn event(
+        self: Arc<Self>,
+        _backend: &Backend,
+        event: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData>> {
+        let change = match (event.opcode, &event.args[..]) {
+            (
+                event::WINDOW,
+                [Argument::Uint(number), Argument::Str(Some(app_id)), Argument::Str(Some(title))],
+            ) => Change::Window(WindowSaid {
+                number: *number,
+                app_id: string(app_id),
+                title: string(title),
+            }),
+            (event::CLOSED, [Argument::Uint(number)]) => Change::Closed(*number),
+            (event::ACTIVE, [Argument::Uint(number)]) => Change::Active(*number),
+            (event::DONE, []) => {
+                self.0.lock().unwrap_or_else(PoisonError::into_inner).settle();
+                return None;
+            }
+            _ => return None,
+        };
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).batch.push(change);
+        None
+    }
+
+    fn destroyed(&self, _object: ObjectId) {}
+}
+
+/// The test input object: through it a test presses keys, moves the
+/// pointer and learns of the windows.
+#[derive(Debug)]
+pub struct TestInput {
+    backend: Backend,
+    object: ObjectId,
+    sees: Arc<Sees>,
+}
+
+impl TestInput {
+    /// Binds the test input from the global `global` of `registry`,
+    /// which only the window server of a test image offers.
+    ///
+    /// # Errors
+    ///
+    /// When the registry is gone.
+    pub fn bind(
+        backend: &Backend,
+        registry: &ObjectId,
+        global: Global,
+    ) -> Result<TestInput, NotSent> {
+        let sees = Arc::new(Sees::default());
+        let object = bind_with(backend, registry, global, &TEST_INPUT, sees.clone())?;
+        Ok(TestInput { backend: backend.clone(), object, sees })
+    }
+
+    /// What the window server said of the windows, as of the last batch
+    /// it ended with `done`.
+    pub fn said(&self) -> WindowsSaid {
+        self.sees.0.lock().unwrap_or_else(PoisonError::into_inner).said.clone()
+    }
+
+    /// Sends the request `opcode` with `args`.
+    fn ask(
+        &self,
+        opcode: u16,
+        args: impl IntoIterator<Item = Argument<ObjectId, std::os::fd::RawFd>>,
+    ) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, opcode, args, None, None).map(|_| ())
+    }
+
+    /// Presses (`pressed`) or releases the key of the evdev code `code`.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn key(&self, code: u32, pressed: bool) -> Result<(), NotSent> {
+        self.key_numbered(code, pressed.into())
+    }
+
+    /// Sends the key request with `pressed` as it is: a number that is
+    /// neither 0 nor 1, or a code above 65535, is the protocol's
+    /// `invalid` error, which ends the connection.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn key_numbered(&self, code: u32, pressed: u32) -> Result<(), NotSent> {
+        self.ask(asks::KEY, [Argument::Uint(code), Argument::Uint(pressed)])
+    }
+
+    /// Types `typed` with the person's layout.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone. A character the layout has no key for
+    /// ends the connection, with the protocol's `untypable` error.
+    pub fn type_text(&self, typed: &str) -> Result<(), NotSent> {
+        self.ask(asks::TYPE_TEXT, [text(typed)])
+    }
+
+    /// Moves the pointer to (`x`, `y`) in logical pixels.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn pointer_to(&self, x: f64, y: f64) -> Result<(), NotSent> {
+        // Wayland's fixed point has 8 bits after the point; a number
+        // beyond its 24 bits before it is held to the last that fits.
+        let fixed =
+            |value: f64| Argument::Fixed((value * 256.0).round().clamp(-2.0e9, 2.0e9) as i32);
+        self.ask(asks::POINTER_TO, [fixed(x), fixed(y)])
+    }
+
+    /// Presses (`pressed`) or releases the pointer's button of the evdev
+    /// code `code`.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn button(&self, code: u32, pressed: bool) -> Result<(), NotSent> {
+        self.button_numbered(code, pressed.into())
+    }
+
+    /// Sends the button request with `pressed` as it is: a number that
+    /// is neither 0 nor 1, or a code above 65535, is the protocol's
+    /// `invalid` error, which ends the connection.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn button_numbered(&self, code: u32, pressed: u32) -> Result<(), NotSent> {
+        self.ask(asks::BUTTON, [Argument::Uint(code), Argument::Uint(pressed)])
+    }
+
+    /// Turns the wheel of `axis` by `clicks`.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn scroll(&self, axis: Axis, clicks: i32) -> Result<(), NotSent> {
+        self.scroll_numbered(axis as u32, clicks)
+    }
+
+    /// Turns the wheel of the axis numbered `axis`: a number that is
+    /// none of [`Axis`] is the protocol's `bad_axis` error, which ends
+    /// the connection.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn scroll_numbered(&self, axis: u32, clicks: i32) -> Result<(), NotSent> {
+        self.ask(asks::SCROLL, [Argument::Uint(axis), Argument::Int(clicks)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CString;
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
+
+    fn window(number: u32, app_id: &str, title: &str) -> Message<ObjectId, OwnedFd> {
+        let words = |words: &str| Argument::Str(Some(Box::new(CString::new(words).unwrap())));
+        let args = [Argument::Uint(number), words(app_id), words(title)];
+        Message {
+            sender_id: ObjectId::null(),
+            opcode: event::WINDOW,
+            args: args.into_iter().collect(),
+        }
+    }
+
+    fn plain(opcode: u16, args: &[u32]) -> Message<ObjectId, OwnedFd> {
+        let args = args.iter().map(|number| Argument::Uint(*number));
+        Message { sender_id: ObjectId::null(), opcode, args: args.collect() }
+    }
+
+    /// What the object says after it heard `events`, on a connection
+    /// nothing answers.
+    fn heard(events: Vec<Message<ObjectId, OwnedFd>>) -> WindowsSaid {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let backend = Backend::connect(ours).unwrap();
+        let sees = Arc::new(Sees::default());
+        for event in events {
+            assert!(sees.clone().event(&backend, event).is_none());
+        }
+        sees.0.lock().unwrap().said.clone()
+    }
+
+    #[test]
+    fn the_windows_are_whole_at_the_done_that_ends_a_batch() {
+        assert_eq!(heard(vec![window(1, "a", "A")]), WindowsSaid::default());
+        let said =
+            heard(vec![window(1, "a", "A"), plain(event::ACTIVE, &[1]), plain(event::DONE, &[])]);
+        let expected = WindowSaid { number: 1, app_id: "a".into(), title: "A".into() };
+        assert_eq!((said.windows, said.active, said.batches), (vec![expected], 1, 1));
+    }
+
+    #[test]
+    fn a_window_that_is_told_again_is_renamed_and_a_closed_one_is_gone() {
+        let said = heard(vec![
+            window(1, "a", "A"),
+            window(2, "b", "B"),
+            plain(event::DONE, &[]),
+            window(1, "a", "A, changed"),
+            plain(event::CLOSED, &[2]),
+            plain(event::ACTIVE, &[0]),
+            plain(event::DONE, &[]),
+        ]);
+        let expected = WindowSaid { number: 1, app_id: "a".into(), title: "A, changed".into() };
+        assert_eq!((said.windows, said.active, said.batches), (vec![expected], 0, 2));
+    }
+
+    #[test]
+    fn an_event_of_a_later_version_is_left_alone() {
+        let said = heard(vec![plain(77, &[1]), plain(event::DONE, &[])]);
+        assert_eq!((said.windows.len(), said.batches), (0, 1));
+    }
+}

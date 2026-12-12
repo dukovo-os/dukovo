@@ -28,7 +28,7 @@
 pub mod child;
 pub mod own;
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
@@ -43,7 +43,7 @@ use smithay::reexports::wayland_server::backend::{
 };
 use smithay::utils::{Logical, Point, Rectangle};
 use sysapi::memory::MemoryFile;
-use window_protocols::accessibility::wanted;
+use window_protocols::accessibility::{Action, wanted};
 pub use window_protocols::reader::Typed as Went;
 use window_protocols::reader::{self as protocol, HELD_SHIFT, HOW_NOW, Kind, READER};
 use window_protocols::reader::{event, request};
@@ -88,8 +88,10 @@ struct Known {
 #[derive(Debug)]
 pub struct Reader {
     display: DisplayHandle,
-    /// The reader's object, while it has bound the global.
+    /// The reader's object, while it has bound the global, and the
+    /// version it is spoken in.
     object: Option<ObjectId>,
+    version: u32,
     known: Vec<Known>,
     /// The number the last window was given.
     last: u32,
@@ -187,6 +189,7 @@ impl Reader {
         Reader {
             display: display.clone(),
             object: None,
+            version: 1,
             known: Vec::new(),
             last: 0,
             keyboard: None,
@@ -251,6 +254,29 @@ impl Reader {
         let _ = self.display.backend_handle().send_event(event);
     }
 
+    /// Whether the reader takes updates in pieces and actions with an
+    /// argument: it speaks version 2.
+    pub fn takes_parts(&self) -> bool {
+        self.version >= protocol::PARTS_SINCE
+    }
+
+    /// Tells the reader that the program of the window `number`
+    /// describes it in `version` of `dukovo_accessible_v1`, if the
+    /// reader hears of versions.
+    pub fn speaks(&self, number: u32, version: u32) {
+        if self.takes_parts() {
+            self.send(event::SPEAKS, [Argument::Uint(number), Argument::Uint(version)]);
+        }
+    }
+
+    /// Passes the piece of an update in the first `size` bytes of
+    /// `file` on to the reader, as a piece of the next update of the
+    /// window `number`.
+    pub fn pass_part(&self, number: u32, file: &OwnedFd, size: u32) {
+        let args = [Argument::Uint(number), Argument::Fd(file.as_raw_fd()), Argument::Uint(size)];
+        self.send(event::TREE_PART, args);
+    }
+
     /// Passes the update in the first `size` bytes of `file` on to the
     /// reader as the update of `serial` of the window `number`.
     pub fn pass(&self, number: u32, file: &OwnedFd, size: u32, serial: u32) {
@@ -312,11 +338,11 @@ impl Reader {
         Some(Rectangle::new(framed.geometry_at() + area.loc, area.size))
     }
 
-    /// The reader's object `object` is bound: it is told of everything
-    /// when the desktop is next settled.
-    fn bound(&mut self, object: ObjectId) {
+    /// The reader's object `object` of `version` is bound: it is told
+    /// of everything when the desktop is next settled.
+    fn bound(&mut self, object: ObjectId, version: u32) {
         self.unbound();
-        self.object = Some(object);
+        (self.object, self.version) = (Some(object), version);
     }
 
     /// No reader listens any more: no program is asked for its tree,
@@ -391,9 +417,21 @@ impl Reader {
                 request::ACT,
                 &[Argument::Uint(number), Argument::Uint(node), Argument::Uint(action)],
             ) => {
-                if let Some(known) = self.known.iter().find(|known| known.number == number) {
-                    Accessible::of(&known.window).act(&self.display, node, action);
-                }
+                // The actions with an argument come by `act_on`.
+                let action = Action::of(action).filter(|action| !action.has_argument());
+                self.act(number, node, action, c"");
+            }
+            (
+                request::ACT_ON,
+                [
+                    Argument::Uint(number),
+                    Argument::Uint(node),
+                    Argument::Uint(action),
+                    Argument::Str(Some(argument)),
+                ],
+            ) => {
+                let action = Action::of(*action).filter(|action| action.has_argument());
+                self.act(*number, *node, action, argument);
             }
             (
                 request::MARK,
@@ -417,6 +455,15 @@ impl Reader {
             _ => {}
         }
         false
+    }
+
+    /// Asks the program of the window `number` to do `action`, if it is
+    /// one, with the node `node`, and `argument`.
+    fn act(&self, number: u32, node: u32, action: Option<Action>, argument: &CStr) {
+        let Some(action) = action else { return };
+        if let Some(known) = self.known.iter().find(|known| known.number == number) {
+            Accessible::of(&known.window).act(&self.display, node, action, argument);
+        }
     }
 
     /// Tells the reader of the windows of `windows` it was not told
@@ -481,6 +528,10 @@ impl Reader {
                     let number = self.last;
                     tell(self, number);
                     let window = framed.window.clone();
+                    // Before the program is asked for its tree.
+                    if let Some(version) = Accessible::of(&window).speaks() {
+                        self.speaks(number, version);
+                    }
                     Accessible::of(&window).want(&self.display, wanted::TREE | self.spot());
                     self.known.push(Known { number, window, title, program, shape });
                 }
@@ -576,7 +627,7 @@ impl GlobalHandler<Shell> for Global {
 
     fn bind(
         self: Arc<Self>,
-        _handle: &Handle,
+        handle: &Handle,
         shell: &mut Shell,
         _client: ClientId,
         _global: GlobalId,
@@ -584,7 +635,8 @@ impl GlobalHandler<Shell> for Global {
     ) -> Arc<dyn ObjectData<Shell>> {
         // The reader binds once. Were it to bind again, the newer
         // object is the one that hears.
-        shell.reader.bound(object);
+        let version = handle.object_info(object.clone()).map_or(1, |info| info.version);
+        shell.reader.bound(object, version);
         shell.changed.windows = true;
         self
     }

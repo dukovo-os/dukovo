@@ -17,7 +17,7 @@
 //! desktop's turned on or off ([`Choice`]), and what `desktop
 //! --at-sign-in` keeps ([`at_sign_in`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::fs;
 use std::io::{self, Write};
@@ -29,6 +29,7 @@ use aids::settings::Access;
 use serde_json::{Map, Value};
 use window_frame::theme::{self, Chosen, Scheme};
 use window_pointers::Colour;
+use window_protocols::look::{Measurement, Temperature};
 
 use crate::magnify::{self, LENS_BUILT, LENS_LEAST, PERCENT_LEAST, PERCENT_MOST};
 use crate::mouse_keys;
@@ -180,6 +181,40 @@ pub struct Looks {
     pub glass: bool,
     /// How large the bars, the menus and the words are (ADR 0888).
     pub size: theme::Size,
+    /// Whether the frames are never of glass, and the programs are
+    /// told that translucent surfaces are solid (ADR 1024).
+    pub opaque: bool,
+    /// The person's desktop style.
+    pub style: Style,
+}
+
+/// The desktop styles (dukui design, section 15.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    /// The default: the taskbar at the bottom.
+    #[default]
+    Horizon,
+    /// The taskbar at the top.
+    Zenith,
+    /// Windows tiled.
+    Quadrant,
+    /// The menus across the top of the screen.
+    Meridian,
+}
+
+impl Style {
+    /// The word for each of the four, as the settings file has them.
+    pub const WORDS: [(&str, Style); 4] = [
+        ("horizon", Style::Horizon),
+        ("zenith", Style::Zenith),
+        ("quadrant", Style::Quadrant),
+        ("meridian", Style::Meridian),
+    ];
+
+    /// The style's word, which the programs are told it by.
+    pub fn word(self) -> &'static str {
+        Style::WORDS.iter().find(|(_, style)| *style == self).map_or("horizon", |(word, _)| word)
+    }
 }
 
 impl Default for Looks {
@@ -192,7 +227,114 @@ impl Default for Looks {
             still: false,
             glass: false,
             size: theme::Size::Normal,
+            opaque: false,
+            style: Style::Horizon,
         }
+    }
+}
+
+/// What the person has set of their languages, formats and units
+/// (ADR 1024), which every program is told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Locale {
+    /// The languages the person prefers, as BCP 47 tags, the first
+    /// they prefer most. Without any, those of the session they signed
+    /// in to ([`Locale::following`]).
+    pub languages: Vec<String>,
+    /// The locale whose number and date formats the person chose, as a
+    /// BCP 47 tag. Without one, the session's.
+    pub formats: Option<String>,
+    /// The system of measurement.
+    pub measurement: Measurement,
+    /// The temperature scale.
+    pub temperature: Temperature,
+    /// The language the person chose for an application, by its ID,
+    /// which is that program's first.
+    pub apps: BTreeMap<String, String>,
+}
+
+impl Default for Locale {
+    fn default() -> Locale {
+        Locale {
+            languages: Vec::new(),
+            formats: None,
+            measurement: Measurement::Metric,
+            temperature: Temperature::Celsius,
+            apps: BTreeMap::new(),
+        }
+    }
+}
+
+/// The language the desktop is in where no setting and no session says
+/// otherwise: the one the installer speaks.
+pub const LANGUAGE_BUILT: &str = "en-US";
+
+/// The longest a BCP 47 tag may be, which RFC 5646 recommends for
+/// storage.
+const TAG_MOST: usize = 35;
+
+/// Whether `tag` is a BCP 47 tag as far as windowd looks: ASCII letters
+/// and digits in parts of up to eight, joined by hyphens, the first all
+/// letters.
+fn is_tag(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    let first = parts.next().is_some_and(|part| {
+        (2..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphabetic())
+    });
+    let rest = parts.all(|part| {
+        (1..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    });
+    first && rest && tag.len() <= TAG_MOST
+}
+
+/// The tag of the POSIX locale name `name` (`en_US.UTF-8@euro` is
+/// `en-US`): none for the C locale, which says nothing of a language.
+fn tag_of_locale(name: &str) -> Option<String> {
+    let base = name.split(['.', '@']).next().unwrap_or_default();
+    let tag = base.replace('_', "-");
+    (!matches!(tag.as_str(), "" | "C" | "POSIX") && is_tag(&tag)).then_some(tag)
+}
+
+impl Locale {
+    /// The locale with what the person left out as the session they
+    /// signed in to has it: `get` reads its environment. Their
+    /// languages are `LANGUAGE`'s, then the locale of `LC_ALL`,
+    /// `LC_MESSAGES` and `LANG`; their formats `LC_ALL`, `LC_TIME`,
+    /// `LC_NUMERIC` or `LANG`. The C locale is no language: where that
+    /// is all there is, the languages are [`LANGUAGE_BUILT`].
+    #[must_use]
+    pub fn following(mut self, get: &dyn Fn(&str) -> Option<String>) -> Locale {
+        let first_of = |names: &[&str]| {
+            names.iter().filter_map(|name| get(name)).find_map(|value| tag_of_locale(&value))
+        };
+        if self.languages.is_empty() {
+            let listed = get("LANGUAGE").unwrap_or_default();
+            let listed = listed.split(':').filter_map(tag_of_locale);
+            let own = first_of(&["LC_ALL", "LC_MESSAGES", "LANG"]);
+            let mut languages: Vec<String> = Vec::new();
+            for tag in listed.chain(own) {
+                if !languages.contains(&tag) {
+                    languages.push(tag);
+                }
+            }
+            if languages.is_empty() {
+                languages.push(LANGUAGE_BUILT.to_owned());
+            }
+            self.languages = languages;
+        }
+        if self.formats.is_none() {
+            let formats = first_of(&["LC_ALL", "LC_TIME", "LC_NUMERIC", "LANG"]);
+            self.formats = Some(formats.unwrap_or_else(|| self.languages[0].clone()));
+        }
+        self
+    }
+
+    /// The languages the program of the application `app` is told: the
+    /// one the person chose for it first, if they did.
+    pub fn languages_of(&self, app: Option<&str>) -> Vec<String> {
+        let own = app.and_then(|app| self.apps.get(app));
+        let others = self.languages.iter().filter(|tag| Some(*tag) != own);
+        own.into_iter().chain(others).cloned().collect()
     }
 }
 
@@ -427,6 +569,8 @@ pub struct Settings {
     pub notifications: Notifications,
     /// What is set of how the desktop looks.
     pub look: Looks,
+    /// What is set of the person's languages, formats and units.
+    pub locale: Locale,
     /// What is set of how the pointer looks.
     pub pointer: PointerLooks,
     /// Whether a box shows around what the screen reader reads
@@ -453,6 +597,7 @@ impl Default for Settings {
             screens: ScreensSet::default(),
             notifications: Notifications::default(),
             look: Looks::default(),
+            locale: Locale::default(),
             pointer: PointerLooks::default(),
             reader_mark: true,
             colors: Colors::default(),
@@ -575,6 +720,37 @@ impl Reading<'_> {
             );
         }
         size
+    }
+
+    /// `value`, which is to be a list of BCP 47 tags.
+    fn tags(&mut self, key: &str, value: &Value) -> Option<Vec<String>> {
+        let Some(list) = value.as_array() else {
+            self.complain(key, format_args!("is {value}, not a list of BCP 47 tags"));
+            return None;
+        };
+        let mut tags = Vec::new();
+        for entry in list {
+            match entry.as_str().filter(|tag| is_tag(tag)) {
+                Some(tag) => tags.push(tag.to_owned()),
+                None => self.complain(key, format_args!("has {entry}, which is not a BCP 47 tag")),
+            }
+        }
+        Some(tags)
+    }
+
+    /// `value`, which is to be an object of applications' IDs and the
+    /// tag of the language chosen for each, which is laid over `apps`.
+    fn app_languages(&mut self, key: &str, value: &Value, apps: &mut BTreeMap<String, String>) {
+        let Some(chosen) = self.object(key, value) else { return };
+        for (app, tag) in chosen {
+            match tag.as_str().filter(|tag| is_tag(tag)) {
+                Some(tag) => {
+                    apps.insert(app.clone(), tag.to_owned());
+                }
+                None => self
+                    .complain(&format!("{key}.{app}"), format_args!("is {tag}, not a BCP 47 tag")),
+            }
+        }
     }
 
     /// `value`, which is to be a list of applications' names.
@@ -840,6 +1016,48 @@ impl Settings {
                             format_args!("is {value}, not \"full\" or \"reduced\""),
                         ),
                     },
+                    "look.transparency" => match value.as_str() {
+                        Some("full") => self.look.opaque = false,
+                        Some("reduced") => self.look.opaque = true,
+                        _ => reading.complain(
+                            &key,
+                            format_args!("is {value}, not \"full\" or \"reduced\""),
+                        ),
+                    },
+                    "look.style" => {
+                        if let Some(style) = reading.word(&key, value, &Style::WORDS) {
+                            self.look.style = style;
+                        }
+                    }
+                    "locale.languages" => {
+                        let tags = reading.tags(&key, value);
+                        self.locale.languages =
+                            tags.unwrap_or_else(|| self.locale.languages.clone());
+                    }
+                    "locale.formats" => match value.as_str().filter(|tag| is_tag(tag)) {
+                        Some(tag) => self.locale.formats = Some(tag.to_owned()),
+                        None => {
+                            reading.complain(&key, format_args!("is {value}, not a BCP 47 tag"));
+                        }
+                    },
+                    "locale.measurement" => {
+                        let words = [
+                            ("metric", Measurement::Metric),
+                            ("us", Measurement::Us),
+                            ("uk", Measurement::Uk),
+                        ];
+                        let system = reading.word(&key, value, &words);
+                        self.locale.measurement = system.unwrap_or(self.locale.measurement);
+                    }
+                    "locale.temperature" => {
+                        let words = [
+                            ("celsius", Temperature::Celsius),
+                            ("fahrenheit", Temperature::Fahrenheit),
+                        ];
+                        let scale = reading.word(&key, value, &words);
+                        self.locale.temperature = scale.unwrap_or(self.locale.temperature);
+                    }
+                    "locale.apps" => reading.app_languages(&key, value, &mut self.locale.apps),
                     _ => reading.complain(&key, "is not a setting windowd knows"),
                 }
             }
@@ -1503,6 +1721,7 @@ mod tests {
             still: true,
             glass: true,
             size: theme::Size::Largest,
+            ..Looks::default()
         };
         assert_eq!(settings.look, set);
         let (settings, wrong) =
@@ -1535,6 +1754,129 @@ mod tests {
             ..Looks::default()
         };
         assert_eq!(settings.look, kept);
+    }
+
+    #[test]
+    fn transparency_and_the_desktop_style_are_the_persons_to_set() {
+        let (settings, wrong) =
+            laid(&[r#"{"look": {"transparency": "reduced", "style": "meridian"}}"#]);
+        assert_eq!(wrong, Vec::<String>::new());
+        assert_eq!((settings.look.opaque, settings.look.style), (true, Style::Meridian));
+        assert_eq!(settings.look.style.word(), "meridian");
+        let (settings, wrong) = laid(&[
+            r#"{"look": {"transparency": "reduced", "style": "zenith"}}"#,
+            r#"{"look": {"transparency": "none", "style": "dock"}}"#,
+        ]);
+        assert_eq!(
+            wrong,
+            [
+                "personal: `look.style` is \"dock\", not \"horizon\", \"zenith\", \"quadrant\" or \
+                 \"meridian\"",
+                "personal: `look.transparency` is \"none\", not \"full\" or \"reduced\"",
+            ]
+        );
+        assert_eq!((settings.look.opaque, settings.look.style), (true, Style::Zenith));
+        assert_eq!(Looks::default().style.word(), "horizon");
+    }
+
+    #[test]
+    fn the_locale_is_metric_and_celsius_with_no_language_of_its_own_unless_the_person_says_so() {
+        let (settings, wrong) = laid(&["{}"]);
+        assert_eq!((&settings.locale, wrong), (&Locale::default(), vec![]));
+        let (settings, wrong) = laid(&[
+            r#"{"locale": {"languages": ["de-AT", "en"], "formats": "de-DE", "measurement": "uk",
+                "temperature": "fahrenheit", "apps": {"org.example.notes": "fr"}}}"#,
+            r#"{"locale": {"apps": {"org.example.mail": "pt-BR"}, "measurement": "us"}}"#,
+        ]);
+        assert_eq!(wrong, Vec::<String>::new());
+        let locale = settings.locale;
+        assert_eq!(locale.languages, ["de-AT", "en"]);
+        assert_eq!(locale.formats.as_deref(), Some("de-DE"));
+        assert_eq!(
+            (locale.measurement, locale.temperature),
+            (Measurement::Us, Temperature::Fahrenheit)
+        );
+        assert_eq!(locale.apps.len(), 2);
+        // The language chosen for an application is that program's first.
+        assert_eq!(locale.languages_of(Some("org.example.notes")), ["fr", "de-AT", "en"]);
+        assert_eq!(locale.languages_of(Some("org.example.mail")), ["pt-BR", "de-AT", "en"]);
+        assert_eq!(locale.languages_of(Some("org.example.other")), ["de-AT", "en"]);
+        assert_eq!(locale.languages_of(None), ["de-AT", "en"]);
+    }
+
+    #[test]
+    fn a_locale_key_that_is_wrong_is_named() {
+        let (settings, wrong) = laid(&[
+            r#"{"locale": {"languages": ["de-AT"], "measurement": "uk", "temperature": "kelvin"}}"#,
+            r#"{"locale": {"languages": ["de_AT", 7, "en"], "formats": "not a tag",
+                "measurement": "imperial",
+                "apps": {"org.example.notes": "fr!", "org.example.mail": "fr"}}}"#,
+        ]);
+        assert_eq!(
+            wrong,
+            [
+                "system: `locale.temperature` is \"kelvin\", not \"celsius\" or \"fahrenheit\"",
+                "personal: `locale.apps.org.example.notes` is \"fr!\", not a BCP 47 tag",
+                "personal: `locale.formats` is \"not a tag\", not a BCP 47 tag",
+                "personal: `locale.languages` has \"de_AT\", which is not a BCP 47 tag",
+                "personal: `locale.languages` has 7, which is not a BCP 47 tag",
+                "personal: `locale.measurement` is \"imperial\", not \"metric\", \"us\" or \"uk\"",
+            ]
+        );
+        // What was wrong leaves what was set before it.
+        assert_eq!(settings.locale.measurement, Measurement::Uk);
+        assert_eq!(settings.locale.languages, ["en"]);
+        assert_eq!(settings.locale.apps["org.example.mail"], "fr");
+        let (settings, wrong) = laid(&[r#"{"locale": {"languages": "de", "apps": []}}"#]);
+        assert_eq!(
+            wrong,
+            [
+                "system: `locale.apps` is not an object",
+                "system: `locale.languages` is \"de\", not a list of BCP 47 tags",
+            ]
+        );
+        assert_eq!(settings.locale, Locale::default());
+    }
+
+    #[test]
+    fn what_the_person_left_out_is_the_sessions_languages_and_formats() {
+        let session = |settings: &'static [(&str, &str)]| {
+            move |name: &str| {
+                settings.iter().find(|(set, _)| *set == name).map(|(_, value)| (*value).to_owned())
+            }
+        };
+        let follow =
+            |settings: &'static [(&str, &str)]| Locale::default().following(&session(settings));
+        // The C locale that every sign-in has says nothing of a language.
+        let plain = follow(&[("LANG", "C.UTF-8")]);
+        assert_eq!(
+            (plain.languages, plain.formats.as_deref()),
+            (vec![LANGUAGE_BUILT.to_owned()], Some("en-US"))
+        );
+        assert_eq!(follow(&[]).languages, ["en-US"]);
+        let german = follow(&[("LANG", "de_DE.UTF-8"), ("LC_TIME", "en_GB.UTF-8")]);
+        assert_eq!(
+            (german.languages.as_slice(), german.formats.as_deref()),
+            (&["de-DE".to_owned()][..], Some("en-GB"))
+        );
+        // LANGUAGE lists, and the first of LC_ALL, LC_MESSAGES and LANG follows.
+        let listed = follow(&[
+            ("LANGUAGE", "fr:de_CH:fr"),
+            ("LC_MESSAGES", "fr_FR@euro"),
+            ("LANG", "nl_NL"),
+        ]);
+        assert_eq!(listed.languages, ["fr", "de-CH", "fr-FR"]);
+        assert_eq!(listed.formats.as_deref(), Some("nl-NL"));
+        // What the person set is not replaced.
+        let own = Locale {
+            languages: vec!["ja".into()],
+            formats: Some("ja-JP".into()),
+            ..Locale::default()
+        };
+        let kept = own.clone().following(&session(&[("LANG", "de_DE.UTF-8")]));
+        assert_eq!(kept, own);
+        // A name that is no tag is left out.
+        assert_eq!(follow(&[("LANG", "../x")]).languages, ["en-US"]);
     }
 
     #[test]

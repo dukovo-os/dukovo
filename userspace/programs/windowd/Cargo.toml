@@ -10,11 +10,21 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The protocol that lets a test press keys, move the pointer and list
+# the windows, and a windowd that starts itself, not the installed one,
+# as the window server of a desktop. Test images' windowd has it; no
+# release image's does (ADR 1039).
+test-input = []
+
 [dependencies]
 # Sticky keys and slow keys by the consoles' rules, and the consoles'
 # accessibility.toml(5) for what a person has not set here (ADR 0889).
 aids = { path = "../aids" }
 display = { path = "../display" }
+# The tokens every app draws with, which windowd resolves and tells
+# every program (ADR 1024).
+dukui-tokens = { path = "../dukui/dukui-tokens" }
 input = { path = "../input" }
 keymap = { path = "../keymap" }
 libc = "0.2.191"
@@ -47,6 +57,12 @@ window-protocols = { path = "../window-protocols" }
 desktop-reader = { path = "../desktop-reader" }
 # The patterns the test program's window shows, pixel for pixel.
 display-pattern = { path = "../display-pattern" }
+# The test driver itself, which the tests of the test input use as a
+# test program does (ADR 1039).
+dukui-driver = { path = "../dukui/dukui-driver" }
+# DukUI's Wayland platform, which a test connects to the desktop as an
+# app does.
+dukui-platform = { path = "../dukui/dukui-platform" }
 # The display layer itself, which the tests draw through with stand-in
 # cards, so that the kernel's own code checks what windowd asks for.
 radix-display = { path = "../../../kernel/lib/display" }

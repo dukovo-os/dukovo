@@ -1661,6 +1661,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-driver"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "input",
+ "sysapi",
+ "wayland-client",
+ "window-protocols",
+]
+
+[[package]]
+name = "dukui-platform"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "sysapi",
+ "wayland-client",
+ "wayland-protocols",
+ "window-protocols",
+ "xkbcommon",
+]
+
+[[package]]
+name = "dukui-test"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui-driver",
+ "dukui-platform",
+]
+
+[[package]]
+name = "dukui-tokens"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6915,6 +6952,7 @@ name = "window-frame"
 version = "1.0.0-alpha.1"
 dependencies = [
  "cosmic-text",
+ "dukui-tokens",
  "radix-fbcon",
  "serde",
  "toml 0.9.12+spec-1.1.0",
@@ -6961,6 +6999,9 @@ dependencies = [
  "desktop-reader",
  "display",
  "display-pattern",
+ "dukui-driver",
+ "dukui-platform",
+ "dukui-tokens",
  "input",
  "keymap",
  "libc",

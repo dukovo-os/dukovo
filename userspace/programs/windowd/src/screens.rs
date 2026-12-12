@@ -71,11 +71,12 @@ use crate::settings::screens::{ScreensSet, Turn, Zoom};
 use crate::shell::Shell;
 use window_frame::Colour;
 use window_frame::filter::{Filter, Part};
+use window_protocols::frame_clock::Timing;
 
 use crate::tearing;
 use direct::{Direct, Fit};
 use feedback::Waiting;
-use pace::Pace;
+use pace::{Pace, period_ns};
 
 /// The colour of the desktop where no window is in the theme that is
 /// built in, as it is designed, a dark blue grey: red, green and blue.
@@ -819,7 +820,9 @@ where
                     // The next frame waits for no beat either.
                     screen.pace.reset();
                 } else {
-                    screen.pace.shown(event.deadline_ns);
+                    let next = period_ns(screen.on.mode.refresh_mhz)
+                        .map(|period| event.time_ns.saturating_add(period));
+                    screen.pace.shown(event.deadline_ns, next);
                 }
                 Told::Shown(screen.output.clone(), event.time_ns)
             }
@@ -855,6 +858,20 @@ where
     /// What the screens show changed: each is due a frame.
     pub fn stale(&mut self) {
         self.shown.iter_mut().for_each(|screen| screen.pace.stale());
+    }
+
+    /// When each screen's frames must arrive, as the frame clock tells
+    /// programs (`crate::frame_clock`): its refresh, and its lead. No
+    /// screen of windowd's refreshes when a frame is ready, so no flag
+    /// is set.
+    pub fn timings(&self) -> Vec<(Output, Timing)> {
+        let timing = |screen: &Screen<L>| Timing {
+            refresh_ns: period_ns(screen.on.mode.refresh_mhz)
+                .map_or(0, |period| u32::try_from(period).unwrap_or(u32::MAX)),
+            lead_ns: u32::try_from(screen.pace.lead_ns()).unwrap_or(u32::MAX),
+            flags: 0,
+        };
+        self.shown.iter().map(|screen| (screen.output.clone(), timing(screen))).collect()
     }
 
     /// When the next frame is to be drawn, on the monotonic clock, if

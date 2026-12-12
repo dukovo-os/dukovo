@@ -1,0 +1,509 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The platform on windowd: windows through xdg-shell, frames in
+//! shared memory or as one color, and the protocols of windowd's that
+//! come with them (section 35.2 of the design).
+//!
+//! [`Wayland`] binds what windowd offers in one round trip. What it
+//! needs of it is `wl_compositor`, `wl_shm` and `xdg_wm_base`; the
+//! rest it uses where it is offered, and where it is not the window
+//! does without: no viewporter or fractional scale is a window of
+//! scale 1, no `wp_presentation` is no [`Event::Presented`], and so on.
+//!
+//! The connection's events are taken in object by object and kept, as
+//! what they mean to the app ([`Event`]), in the order they came;
+//! nothing here decides anything for the app. Where an event is told
+//! out of that order is said where it is: the look and a window's frame
+//! timing come from objects of `window-protocols` that hear on their
+//! own, and are told after the events read with them.
+//!
+//! The parts: `window` (a window's objects, scale and frames),
+//! `buffers` (its two buffers), `seat` (the keyboard) and `pointer`.
+//! When a window shows nothing or the wrong thing, look
+//! at the protocol messages first: `WAYLAND_DEBUG=1` prints them.
+
+mod buffers;
+mod pointer;
+mod seat;
+mod window;
+
+use std::collections::{BTreeMap, VecDeque};
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
+
+use wayland_client::backend::{ReadEventsGuard, WaylandError};
+use wayland_client::protocol::{
+    wl_buffer, wl_compositor, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
+};
+use wayland_client::{
+    Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
+};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
+};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1;
+use wayland_protocols::wp::input_timestamps::zv1::client::zwp_input_timestamps_manager_v1;
+use wayland_protocols::wp::presentation_time::client::wp_presentation;
+use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1;
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+use wayland_protocols::xdg::shell::client::xdg_wm_base;
+use window_protocols::client::{Global, Look as LookObject};
+use window_protocols::look::{self, reduce};
+
+use self::pointer::Pointer;
+use self::seat::{Device, Keyboard};
+use self::window::Window;
+use crate::{
+    CursorShape, Event, Frame, FrameTiming, Interest, Look, Platform, PlatformError, Scheme,
+    WindowId, WindowOptions,
+};
+
+/// The platform of an app whose windows are windowd's.
+#[derive(Debug)]
+pub struct Wayland {
+    connection: Connection,
+    queue: EventQueue<Told>,
+    told: Told,
+    /// The right to read the connection, taken by [`Platform::prepare`]
+    /// for [`Platform::ready`] to read with or let go.
+    reading: Option<ReadEventsGuard>,
+    /// The number the next window is given.
+    next_window: u32,
+}
+
+/// What the window server offers, and what the app is to be told of
+/// what it said.
+#[derive(Debug, Default)]
+struct Told {
+    registry: Option<wl_registry::WlRegistry>,
+    compositor: Option<wl_compositor::WlCompositor>,
+    shm: Option<wl_shm::WlShm>,
+    shell: Option<xdg_wm_base::XdgWmBase>,
+    seat: Option<wl_seat::WlSeat>,
+    viewporter: Option<wp_viewporter::WpViewporter>,
+    fractions: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
+    single_pixels: Option<wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1>,
+    presentation: Option<wp_presentation::WpPresentation>,
+    /// The clock its times are of, once it said.
+    presentation_clock: Option<u32>,
+    input_times: Option<zwp_input_timestamps_manager_v1::ZwpInputTimestampsManagerV1>,
+    cursor_shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+    /// The number and version of the globals of Dukovo's own that a
+    /// window asks for its object of.
+    frame_clocks: Option<Global>,
+    /// The look, bound when the window server offered it, and how many
+    /// of its batches were taken as events.
+    look: Option<LookObject>,
+    looked: u32,
+    windows: BTreeMap<WindowId, Window>,
+    keyboard: Keyboard,
+    pointer: Pointer,
+    events: VecDeque<Event>,
+}
+
+/// The window server is gone, as the connection says.
+fn gone(error: WaylandError) -> PlatformError {
+    use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    match error {
+        WaylandError::Io(error)
+            if matches!(
+                error.kind(),
+                BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof
+            ) =>
+        {
+            PlatformError::Gone
+        }
+        WaylandError::Io(error) => PlatformError::Io(error),
+        WaylandError::Protocol(_) => PlatformError::Gone,
+    }
+}
+
+fn dispatching(error: DispatchError) -> PlatformError {
+    match error {
+        DispatchError::Backend(error) => gone(error),
+        DispatchError::BadMessage { .. } => PlatformError::Gone,
+    }
+}
+
+impl Wayland {
+    /// Connects to the window server the environment names
+    /// (`WAYLAND_DISPLAY`) and binds what it offers.
+    ///
+    /// # Errors
+    ///
+    /// When there is no window server to connect to, or it lacks what
+    /// a window needs.
+    pub fn connect() -> Result<Wayland, PlatformError> {
+        let connection = Connection::connect_to_env().map_err(|_| PlatformError::Gone)?;
+        Wayland::start(connection)
+    }
+
+    /// Takes the window server on the other end of `stream`: the
+    /// connection a test makes without an environment.
+    ///
+    /// # Errors
+    ///
+    /// When the window server lacks what a window needs.
+    pub fn from_socket(stream: UnixStream) -> Result<Wayland, PlatformError> {
+        let connection = Connection::from_socket(stream).map_err(|_| PlatformError::Gone)?;
+        Wayland::start(connection)
+    }
+
+    /// Asks the window server what it offers, binds that in the one
+    /// round trip, and checks it offers what a window needs.
+    fn start(connection: Connection) -> Result<Wayland, PlatformError> {
+        let mut queue = connection.new_event_queue();
+        let registry = connection.display().get_registry(&queue.handle(), ());
+        let mut told = Told { registry: Some(registry), ..Told::default() };
+        queue.roundtrip(&mut told).map_err(dispatching)?;
+        told.windowing()?;
+        Ok(Wayland { connection, queue, told, reading: None, next_window: 1 })
+    }
+
+    /// Sends what the app asked of the window server. Returns whether
+    /// all of it went: with the connection full, the rest goes when it
+    /// can be written.
+    fn flush(&self) -> Result<bool, PlatformError> {
+        match self.queue.flush() {
+            Ok(()) => Ok(true),
+            Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(error) => Err(gone(error)),
+        }
+    }
+
+    /// Tells of the look and of the frames' timing when the objects
+    /// that hear them took in a batch.
+    fn gather(&mut self) -> Result<(), PlatformError> {
+        let told = &mut self.told;
+        // What an object heard is taken only once it heard another
+        // batch, which is seldom: this runs after every wait.
+        if let Some(object) = told.look.as_ref().filter(|object| object.batches() != told.looked) {
+            let said = object.said();
+            told.looked = said.batches;
+            let tokens = tokens_or_built_in(object.tokens());
+            told.events.push_back(Event::Look(look_of(&said, tokens)));
+        }
+        for (window, shown) in &mut told.windows {
+            let Some(clock) = shown.clock.as_ref().filter(|clock| clock.batches() != shown.timed)
+            else {
+                continue;
+            };
+            let said = clock.said();
+            shown.timed = said.batches;
+            if let Some(timing) = said.timing {
+                let timing = FrameTiming {
+                    refresh: (timing.refresh_ns != 0)
+                        .then(|| Duration::from_nanos(timing.refresh_ns.into())),
+                    lead: Duration::from_nanos(timing.lead_ns.into()),
+                    variable: said.variable(),
+                };
+                told.events.push_back(Event::Timing { window: *window, timing });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The table of tokens that came, or the empty one, which has every
+/// token's built-in value, when there is none or its file cannot be
+/// read: a program draws with what it has built in then
+/// (dukovo-look(7)), and keeps running.
+fn tokens_or_built_in(read: io::Result<Option<Vec<u8>>>) -> Vec<u8> {
+    read.ok().flatten().unwrap_or_default()
+}
+
+/// The look as the app has it, with the table of tokens that came with
+/// it.
+fn look_of(said: &window_protocols::client::LookSaid, tokens: Vec<u8>) -> Look {
+    Look {
+        tokens,
+        scheme: match said.scheme {
+            look::Scheme::Dark => Scheme::Dark,
+            look::Scheme::Light => Scheme::Light,
+            look::Scheme::HighContrast => Scheme::HighContrast,
+        },
+        text_size: said.text_size,
+        reduce_motion: said.reduce & reduce::MOTION != 0,
+        reduce_transparency: said.reduce & reduce::TRANSPARENCY != 0,
+        languages: said.languages.clone(),
+        formats: said.formats.clone(),
+    }
+}
+
+impl Platform for Wayland {
+    fn prepare(&mut self) -> Result<Interest, PlatformError> {
+        self.reading = None;
+        let reading = loop {
+            self.queue.dispatch_pending(&mut self.told).map_err(dispatching)?;
+            // A queue that holds events cannot be read until they are
+            // dispatched.
+            if let Some(reading) = self.queue.prepare_read() {
+                break reading;
+            }
+        };
+        self.gather()?;
+        let sent = self.flush()?;
+        if !self.told.events.is_empty() {
+            return Ok(Interest::Nothing);
+        }
+        self.reading = Some(reading);
+        Ok(if sent { Interest::Read } else { Interest::ReadWrite })
+    }
+
+    fn fd(&self) -> Option<BorrowedFd<'_>> {
+        Some(self.connection.as_fd())
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.told.keyboard.due()
+    }
+
+    fn ready(&mut self, readable: bool, writable: bool) -> Result<(), PlatformError> {
+        if writable {
+            self.flush()?;
+        }
+        let reading = self.reading.take();
+        if readable && let Some(reading) = reading {
+            match reading.read() {
+                Ok(_) => {}
+                Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(gone(error)),
+            }
+        }
+        self.queue.dispatch_pending(&mut self.told).map_err(dispatching)?;
+        self.gather()?;
+        self.told.repeat_key(Instant::now());
+        Ok(())
+    }
+
+    fn events(&mut self) -> Vec<Event> {
+        self.told.events.drain(..).collect()
+    }
+
+    fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError> {
+        let window = WindowId(self.next_window);
+        let (handle, backend) = (self.queue.handle(), self.connection.backend());
+        self.told.open_window(window, options, &handle, &backend)?;
+        self.next_window += 1;
+        Ok(window)
+    }
+
+    fn close(&mut self, window: WindowId) {
+        if self.told.keyboard.focus == Some(window) {
+            self.told.keyboard.left();
+        }
+        if self.told.pointer.over == Some(window) {
+            self.told.pointer.over = None;
+        }
+        self.told.windows.remove(&window);
+    }
+
+    fn set_title(&mut self, window: WindowId, title: &str) -> Result<(), PlatformError> {
+        self.told.retitle(window, title)
+    }
+
+    fn set_cursor(&mut self, window: WindowId, shape: CursorShape) -> Result<(), PlatformError> {
+        self.told.reshape(window, shape)
+    }
+
+    fn present(&mut self, window: WindowId, frame: &Frame<'_>) -> Result<bool, PlatformError> {
+        self.told.present_frame(window, frame, &self.queue.handle())
+    }
+}
+
+impl Told {
+    /// What a window needs of the window server.
+    fn windowing(
+        &self,
+    ) -> Result<
+        (&wl_compositor::WlCompositor, &xdg_wm_base::XdgWmBase, &wl_shm::WlShm),
+        PlatformError,
+    > {
+        let compositor = self.compositor.as_ref().ok_or(PlatformError::Lacks("wl_compositor"))?;
+        let shell = self.shell.as_ref().ok_or(PlatformError::Lacks("xdg_wm_base"))?;
+        let shm = self.shm.as_ref().ok_or(PlatformError::Lacks("wl_shm"))?;
+        Ok((compositor, shell, shm))
+    }
+
+    /// Takes the keyboard in use or lets it go as the seat has one.
+    fn follow_keyboard(&mut self, has: bool, handle: &QueueHandle<Told>) {
+        let Some(seat) = self.seat.clone() else { return };
+        if has && self.keyboard.object.is_none() {
+            let keyboard = seat.get_keyboard(handle, ());
+            let times = self.input_times.as_ref();
+            self.keyboard.times = times
+                .map(|times| times.get_keyboard_timestamps(&keyboard, handle, Device::Keyboard));
+            self.keyboard.object = Some(keyboard);
+        } else if !has && let Some(keyboard) = self.keyboard.object.take() {
+            self.lose_keyboard();
+            if let Some(times) = self.keyboard.times.take() {
+                times.destroy();
+            }
+            if keyboard.version() >= 3 {
+                keyboard.release();
+            }
+        }
+    }
+
+    /// Takes the pointer in use or lets it go as the seat has one.
+    fn follow_pointer(&mut self, has: bool, handle: &QueueHandle<Told>) {
+        let Some(seat) = self.seat.clone() else { return };
+        if has && self.pointer.object.is_none() {
+            let pointer = seat.get_pointer(handle, ());
+            let times = self.input_times.as_ref();
+            self.pointer.times =
+                times.map(|times| times.get_pointer_timestamps(&pointer, handle, Device::Pointer));
+            let shapes = self.cursor_shapes.as_ref();
+            self.pointer.device = shapes.map(|shapes| shapes.get_pointer(&pointer, handle, ()));
+            self.pointer.object = Some(pointer);
+        } else if !has && let Some(pointer) = self.pointer.object.take() {
+            self.pointer.over = None;
+            if let Some(times) = self.pointer.times.take() {
+                times.destroy();
+            }
+            if let Some(device) = self.pointer.device.take() {
+                device.destroy();
+            }
+            if pointer.version() >= 3 {
+                pointer.release();
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for Told {
+    fn event(
+        told: &mut Told,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        (): &(),
+        connection: &Connection,
+        handle: &QueueHandle<Told>,
+    ) {
+        let wl_registry::Event::Global { name, interface, version } = event else { return };
+        match interface.as_str() {
+            "wl_compositor" => {
+                told.compositor = Some(registry.bind(name, version.min(6), handle, ()));
+            }
+            "wl_shm" => told.shm = Some(registry.bind(name, 1, handle, ())),
+            // Version 6 has `suspended`.
+            "xdg_wm_base" => told.shell = Some(registry.bind(name, version.min(6), handle, ())),
+            // Version 8 has `axis_value120`.
+            "wl_seat" => told.seat = Some(registry.bind(name, version.min(8), handle, ())),
+            "wp_viewporter" => told.viewporter = Some(registry.bind(name, 1, handle, ())),
+            "wp_fractional_scale_manager_v1" => {
+                told.fractions = Some(registry.bind(name, 1, handle, ()));
+            }
+            "wp_single_pixel_buffer_manager_v1" => {
+                told.single_pixels = Some(registry.bind(name, 1, handle, ()));
+            }
+            "wp_presentation" => told.presentation = Some(registry.bind(name, 1, handle, ())),
+            "zwp_input_timestamps_manager_v1" => {
+                told.input_times = Some(registry.bind(name, 1, handle, ()));
+            }
+            "wp_cursor_shape_manager_v1" => {
+                told.cursor_shapes = Some(registry.bind(name, 1, handle, ()));
+            }
+            "dukovo_frame_clock_manager_v1" => told.frame_clocks = Some((name, version)),
+            // A connection that is gone is found when it is read: a
+            // look that could not be asked for is not a failure of its
+            // own.
+            "dukovo_look_v1" => {
+                let global = (name, version);
+                told.look = LookObject::bind(&connection.backend(), &registry.id(), global).ok();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for Told {
+    fn event(
+        told: &mut Told,
+        _seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        (): &(),
+        _connection: &Connection,
+        handle: &QueueHandle<Told>,
+    ) {
+        let wl_seat::Event::Capabilities { capabilities: WEnum::Value(has) } = event else {
+            return;
+        };
+        told.follow_keyboard(has.contains(wl_seat::Capability::Keyboard), handle);
+        told.follow_pointer(has.contains(wl_seat::Capability::Pointer), handle);
+    }
+}
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Told {
+    fn event(
+        _told: &mut Told,
+        shell: &xdg_wm_base::XdgWmBase,
+        event: xdg_wm_base::Event,
+        (): &(),
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            shell.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<wp_presentation::WpPresentation, ()> for Told {
+    fn event(
+        told: &mut Told,
+        _presentation: &wp_presentation::WpPresentation,
+        event: wp_presentation::Event,
+        (): &(),
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        if let wp_presentation::Event::ClockId { clk_id } = event {
+            told.presentation_clock = Some(clk_id);
+        }
+    }
+}
+
+impl Dispatch<wl_surface::WlSurface, WindowId> for Told {
+    fn event(
+        _told: &mut Told,
+        _surface: &wl_surface::WlSurface,
+        _event: wl_surface::Event,
+        _window: &WindowId,
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        // Which screens the surface is on: the scale comes on its own.
+    }
+}
+
+delegate_noop!(Told: wl_compositor::WlCompositor);
+delegate_noop!(Told: ignore wl_shm::WlShm);
+delegate_noop!(Told: wl_shm_pool::WlShmPool);
+delegate_noop!(Told: ignore wl_buffer::WlBuffer);
+delegate_noop!(Told: wp_viewporter::WpViewporter);
+delegate_noop!(Told: wp_viewport::WpViewport);
+delegate_noop!(Told: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
+delegate_noop!(Told: wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1);
+delegate_noop!(Told: zwp_input_timestamps_manager_v1::ZwpInputTimestampsManagerV1);
+delegate_noop!(Told: wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+delegate_noop!(Told: wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tokens_file_that_cannot_be_read_leaves_the_built_in_tokens() {
+        let unreadable = Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        assert_eq!(tokens_or_built_in(unreadable), Vec::<u8>::new());
+        assert_eq!(tokens_or_built_in(Ok(None)), Vec::<u8>::new());
+        assert_eq!(
+            tokens_or_built_in(Ok(Some(b"dukovo-tokens 1\n".to_vec()))),
+            b"dukovo-tokens 1\n"
+        );
+    }
+}

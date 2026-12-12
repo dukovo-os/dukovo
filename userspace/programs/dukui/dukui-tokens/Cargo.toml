@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-tokens"
+description = "DukUI's design tokens: the app tables of a theme file (windowd-theme(5)) read and named, resolved for a scheme, and written and read again in the compact form windowd gives every app (dukovo-look(7))"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The app tables of a theme file, and the built-in theme itself.
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+
+[lints]
+workspace = true
