@@ -16,6 +16,11 @@
 //! `pause`, `resume` and `ps` ask the keeper to freeze and thaw the
 //! domain and to list its processes ([`top`]); `state` and `list` ask it
 //! whether the domain is frozen, which they show as `paused`.
+//! `checkpoint` makes and opens the image and work folders and asks the
+//! keeper to write the container there, then deletes it unless asked to
+//! leave it running; `restore` builds a container as `create` does and
+//! asks its keeper to make the processes again from the image
+//! ([`checkpoint`](super::checkpoint)).
 //!
 //! Besides `state.json` and `lock`, the state folder holds the copy of
 //! `config.json` that `start`, `exec` and `delete` read again, the
@@ -33,7 +38,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -41,13 +46,15 @@ use std::process::ExitStatus;
 use std::time::{Duration, Instant, SystemTime};
 
 use socket2::{Domain, SockAddr, Socket, Type};
+use sysapi::dir::Dir;
 
 use super::assemble::layout::{self, Entry, Kind, Look, Source};
+use super::checkpoint::image;
 use super::assemble::{self, Held, Input, Kernel};
 use super::cli::{self, Command, Global, LayerCommand, ListFormat, LogFormat, PsFormat};
 use super::config::{BlockIo, Cpu, Memory, Pids, Resources};
 use super::cpuset::Machine;
-use super::keeper::{self, ExecRequest, Request};
+use super::keeper::{self, CheckpointRequest, ExecRequest, Request, RestoreRequest};
 use super::plan::{self, Ids, Plan, ProcessPlan, clean};
 use super::state::{
     self, Container, Lock, NOT_EXIST, NOT_PAUSED, NOT_RUNNING, PAUSED, Shown, State, Status,
@@ -213,6 +220,8 @@ impl Context {
                 let container = Container::new(&self.root, id)?;
                 keeper::run(container.dir(), *linuxd, mounts)
             }
+            Command::Checkpoint(options) => self.checkpoint(options).map(|()| 0),
+            Command::Restore(options) => self.restore(options),
             Command::Refused { command, reason } => Err(fail(format!("{command}: {reason}"))),
         }
     }
@@ -220,10 +229,24 @@ impl Context {
     /// `create`, and `run`'s first half: process 1's machine number.
     /// `detached` is `create`'s, which returns before the container ends.
     fn create(&self, options: &cli::Create, detached: bool) -> Result<u64, Fail> {
-        let container = Container::new(&self.root, &options.id)?;
+        let building = Building {
+            id: &options.id,
+            bundle: options.bundle.as_deref(),
+            pid_file: options.pid_file.as_deref(),
+            console_socket: options.console_socket.as_deref(),
+            detached,
+        };
+        self.make(&building, Birth::Made { preserve_fds: options.preserve_fds })
+    }
+
+    /// Builds the container `building` names, its process 1 as `birth`
+    /// says, and removes what was made if that fails: process 1's machine
+    /// number.
+    fn make(&self, building: &Building<'_>, birth: Birth<'_>) -> Result<u64, Fail> {
+        let container = Container::new(&self.root, building.id)?;
         container.create()?;
         let lock = container.lock()?;
-        match self.build(options, detached, &container, &lock) {
+        match self.build(building, birth, &container, &lock) {
             Ok(pid) => Ok(pid),
             Err(failure) => {
                 // What was made goes with the keeper, if it was started.
@@ -236,13 +259,14 @@ impl Context {
 
     fn build(
         &self,
-        options: &cli::Create,
-        detached: bool,
+        options: &Building<'_>,
+        birth: Birth<'_>,
         container: &Container,
         lock: &Lock,
     ) -> Result<u64, Fail> {
         let dir = container.dir();
-        let bundle = bundle_path(options.bundle.as_deref())?;
+        let detached = options.detached;
+        let bundle = bundle_path(options.bundle)?;
         let text = fs::read(Path::new(&bundle).join(CONFIG))
             .map_err(|error| fail(format!("{bundle}/{CONFIG}: {}", strip_os_error(&error))))?;
         let plan = plan::from_json(&text, own_ids()).map_err(|error| fail(error.to_string()))?;
@@ -258,13 +282,17 @@ impl Context {
             | plan::Network::Host
             | plan::Network::Join(_) => network::Prefixes::default(),
         };
-        check_console(plan.process.terminal, options.console_socket.as_deref(), detached)?;
+        check_console(plan.process.terminal, options.console_socket, detached)?;
         if plan.process.terminal && !detached {
-            return Err(fail(
-                "hull run cannot give process 1 a terminal: create the container with \
-                 --console-socket and start it"
+            return Err(fail(match birth {
+                Birth::Made { .. } => "hull run cannot give process 1 a terminal: create the \
+                                       container with --console-socket and start it"
                     .into(),
-            ));
+                Birth::Restored { .. } => "hull restore cannot give process 1 a terminal \
+                                           without --detach: restore with --detach and \
+                                           --console-socket"
+                    .into(),
+            }));
         }
         let rootfs = rootfs_path(&plan.root, &bundle);
         let disk = Disk { rootfs: PathBuf::from(&rootfs) };
@@ -275,7 +303,7 @@ impl Context {
         seccomp::program(plan.seccomp.as_ref()).map_err(fail)?;
         let mut state = State {
             oci_version: plan.oci_version.clone(),
-            id: options.id.clone(),
+            id: options.id.to_string(),
             pid: 0,
             status: Status::Creating,
             bundle: bundle.clone(),
@@ -296,7 +324,10 @@ impl Context {
         write_file(&dir.join(keeper::PROGRAM), &program_text)?;
         // Process 1's descriptors first, before anything opened here can
         // take a free number among them.
-        let preserved = exec::preserved(options.preserve_fds);
+        let preserved = match birth {
+            Birth::Made { preserve_fds } => exec::preserved(preserve_fds),
+            Birth::Restored { .. } => Vec::new(),
+        };
         let terminal = if plan.process.terminal {
             Some(sysapi::terminal::open_pty(None).map_err(|e| failed("a terminal", &e))?)
         } else {
@@ -316,7 +347,7 @@ impl Context {
         let root = self.root.to_string_lossy();
         let mounts_text = mounts.to_string_lossy();
         let input = Input {
-            id: &options.id,
+            id: options.id,
             plan: &plan,
             layout: &layout,
             linuxd_root: &linuxd_root,
@@ -334,11 +365,27 @@ impl Context {
         let (fds, numbers) =
             exec::descriptors(terminal.as_ref().map(|pty| &pty.terminal), &preserved);
         let alive = || Kernel::alive(built.keeper);
-        let pid = keeper::first(dir, &numbers, &fds, &alive)
-            .map_err(|why| fail(format!("making process 1: {why}")))?;
+        let pid = match birth {
+            Birth::Made { .. } => keeper::first(dir, &numbers, &fds, &alive)
+                .map_err(|why| fail(format!("making process 1: {why}")))?,
+            Birth::Restored { options: asked, chain, work } => {
+                let (image, parents) = chain.split_first().ok_or_else(|| fail("no image".into()))?;
+                let mut sent = vec![image.as_fd(), work.as_fd()];
+                sent.extend(fds.iter().copied());
+                sent.extend(parents.iter().map(AsFd::as_fd));
+                let request = RestoreRequest {
+                    frozen: asked.frozen,
+                    tcp_established: asked.tcp_established,
+                    file_locks: asked.file_locks,
+                    parents: parents.len(),
+                };
+                keeper::restore(dir, request, &sent, &alive)
+                    .map_err(|why| fail(format!("restoring the container: {why}")))?
+            }
+        };
         drop(fds);
         drop(preserved);
-        if let (Some(pty), Some(socket)) = (&terminal, &options.console_socket) {
+        if let (Some(pty), Some(socket)) = (&terminal, options.console_socket) {
             send_console(socket, &pty.master, &pty.path)?;
         }
         state.pid = u32::try_from(pid).map_err(|_| fail("process 1's number".into()))?;
@@ -346,18 +393,32 @@ impl Context {
             u32::try_from(built.keeper).map_err(|_| fail("the keeper's number".into()))?;
         // The hooks of `create` run once the container is made, steps 3
         // to 5 of runtime-spec's lifecycle, after step 2 has made it
-        // `created`; runc gives them `creating`.
-        state.status = Status::Created;
+        // `created`; runc gives them `creating`. A restored container
+        // runs: runc runs `prestart` and `createRuntime` alone for it, as
+        // CRIU sets up its namespaces.
+        let hooks = match birth {
+            Birth::Made { .. } => {
+                state.status = Status::Created;
+                vec![
+                    ("prestart", &plan.hooks.prestart),
+                    ("createRuntime", &plan.hooks.create_runtime),
+                    ("createContainer", &plan.hooks.create_container),
+                ]
+            }
+            Birth::Restored { .. } => {
+                state.status = Status::Running;
+                vec![
+                    ("prestart", &plan.hooks.prestart),
+                    ("createRuntime", &plan.hooks.create_runtime),
+                ]
+            }
+        };
         let shown = state::state_json(&state.shown(true))?;
-        for (kind, list) in [
-            ("prestart", &plan.hooks.prestart),
-            ("createRuntime", &plan.hooks.create_runtime),
-            ("createContainer", &plan.hooks.create_container),
-        ] {
+        for (kind, list) in hooks {
             hooks::run(kind, list, &shown).map_err(fail)?;
         }
         container.write(lock, &state)?;
-        write_pid_file(options.pid_file.as_deref(), pid)?;
+        write_pid_file(options.pid_file, pid)?;
         if self.systemd_cgroup {
             self.log.warn("--systemd-cgroup is ignored: a resource domain has no systemd slice");
         }
@@ -662,6 +723,87 @@ impl Context {
         Ok(())
     }
 
+    /// `checkpoint`: the keeper writes the container to the image folder,
+    /// which this makes and opens, as runc has CRIU write it, and unless
+    /// `--leave-running` or `--pre-dump` stops it; the container is then
+    /// deleted, as runc destroys a checkpointed container.
+    fn checkpoint(&self, options: &cli::Checkpoint) -> Result<(), Fail> {
+        let container = Container::new(&self.root, &options.id)?;
+        let lock = container.lock()?;
+        let state = container.read()?;
+        let status = self.shown(&state).status;
+        if !matches!(status, Status::Running | Status::Paused) {
+            return Err(fail(format!("Container cannot be checkpointed in {status} state")));
+        }
+        let image = make_folder(&options.image_path)?;
+        let work = make_folder(&options.work_path)?;
+        let parent = match &options.parent_path {
+            None => None,
+            Some(path) if Path::new(path).is_absolute() => {
+                return Err(fail("--parent-path must be relative".into()));
+            }
+            Some(path) => {
+                let real = Path::new(&options.image_path).join(path);
+                let opened = Dir::open(&real.to_string_lossy()).map_err(|error| {
+                    fail(format!(
+                        "invalid --parent-path: {}: {}",
+                        real.display(),
+                        strip_os_error(&error)
+                    ))
+                })?;
+                Some(opened)
+            }
+        };
+        let request = CheckpointRequest {
+            options: image::Options {
+                leave_running: options.leave_running,
+                tcp_established: options.tcp_established,
+                file_locks: options.file_locks,
+                pre_dump: options.pre_dump,
+            },
+            parent: options.parent_path.clone(),
+        };
+        let mut fds = vec![image.as_fd(), work.as_fd()];
+        fds.extend(parent.as_ref().map(AsFd::as_fd));
+        keeper::checkpoint(container.dir(), &request, &fds)
+            .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))?;
+        if options.leave_running || options.pre_dump {
+            return Ok(());
+        }
+        drop(lock);
+        self.delete(&options.id, true)
+    }
+
+    /// `restore`: builds the container from the bundle as `create` does,
+    /// and has the keeper make its processes again from the image. With
+    /// `--detach` it returns once they run; without, it waits for process
+    /// 1 as `run` does, and deletes the container after it.
+    fn restore(&self, options: &cli::Restore) -> Result<i32, Fail> {
+        // The image is read before anything is made: one that cannot be
+        // read refuses the restore at once.
+        let chain = image_chain(&options.image_path)?;
+        let work = make_folder(&options.work_path)?;
+        if !options.detach {
+            sysapi::signal::block(&PASSED_ON).map_err(|e| failed("its signals", &e))?;
+            sysapi::process::become_subreaper().map_err(|e| failed("adopting process 1", &e))?;
+        }
+        let building = Building {
+            id: &options.id,
+            bundle: options.bundle.as_deref(),
+            pid_file: options.pid_file.as_deref(),
+            console_socket: options.console_socket.as_deref(),
+            detached: options.detach,
+        };
+        let pid = self.make(&building, Birth::Restored { options, chain: &chain, work: &work })?;
+        if options.detach {
+            return Ok(0);
+        }
+        let code = wait_passing_on(pid);
+        let _ = sysapi::signal::unblock(&PASSED_ON);
+        self.delete(&options.id, true)?;
+        code
+    }
+
     /// `run`: `create`, `start`, a wait for process 1 with the signals
     /// passed on, and `delete`: process 1's exit status.
     fn run_container(&self, options: &cli::Create) -> Result<i32, Fail> {
@@ -677,6 +819,67 @@ impl Context {
         self.delete(&options.id, true)?;
         code
     }
+}
+
+/// What `build` takes of `create`'s and `restore`'s options.
+struct Building<'a> {
+    id: &'a str,
+    bundle: Option<&'a str>,
+    pid_file: Option<&'a str>,
+    console_socket: Option<&'a str>,
+    /// Whether Hull returns before the container ends: `create`, and
+    /// `restore --detach`.
+    detached: bool,
+}
+
+/// How the process 1 of a container `build` builds comes to be.
+#[derive(Clone, Copy)]
+enum Birth<'a> {
+    /// The keeper makes it from `config.json`'s process, to run at
+    /// `start`, with this process's descriptors 3 and on up to
+    /// `--preserve-fds` (`create`).
+    Made { preserve_fds: u32 },
+    /// The keeper makes the container's processes again from the image
+    /// whose folder is the first of `chain`, its parents' after it
+    /// (`restore`).
+    Restored { options: &'a cli::Restore, chain: &'a [Dir], work: &'a Dir },
+}
+
+/// Makes the folder `path` for the person alone, as runc makes CRIU's,
+/// if it is not there, and opens it.
+fn make_folder(path: &str) -> Result<Dir, Fail> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .map_err(|error| failed(path, &error))?;
+    Dir::open(path).map_err(|error| failed(path, &error))
+}
+
+/// The folders of the image at `path` and of each parent image it names,
+/// nearest first: each parent's path is relative to its child's folder,
+/// as `--parent-path` gives it. The keeper reads and checks them whole.
+fn image_chain(path: &str) -> Result<Vec<Dir>, Fail> {
+    let opened = |path: &Path| {
+        let text = path.to_string_lossy();
+        Dir::open(&text).map_err(|error| failed(&text, &error))
+    };
+    let mut at = PathBuf::from(path);
+    let mut chain = vec![opened(&at)?];
+    while let Some(dir) = chain.last() {
+        let header = image::read_header(dir)
+            .map_err(|why| fail(format!("{}: {why}", at.display())))?;
+        let Some(parent) = header.parent else { break };
+        if chain.len() > image::CHAIN_MAX {
+            return Err(fail(format!(
+                "{path}: the image's parent images go on past {}",
+                image::CHAIN_MAX
+            )));
+        }
+        at = at.join(parent);
+        chain.push(opened(&at)?);
+    }
+    Ok(chain)
 }
 
 /// Refuses CPUs and memory nodes the machine does not have, in Docker's

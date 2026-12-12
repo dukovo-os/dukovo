@@ -1378,6 +1378,17 @@ fn set_up(
     descriptors: &[(u32, u32)],
 ) -> Result<(u64, u64), String> {
     sys.join(child, joined.numbers)?;
+    join_spaces(sys, child, joined)?;
+    prepare(sys, child, process, filter)?;
+    give_objects(sys, child, joined, descriptors)?;
+    // Read before the exec, while the process cannot have ended.
+    let machine = sys.number(child)?;
+    let local = sys.local_number(joined.numbers, machine)?;
+    Ok((local, machine))
+}
+
+/// Puts `child` in the container's spaces but its number space.
+fn join_spaces(sys: &mut dyn System, child: u32, joined: &Joined) -> Result<(), String> {
     sys.join(child, joined.users)?;
     if let Some(host) = joined.host {
         sys.join(child, host)?;
@@ -1394,7 +1405,18 @@ fn set_up(
         sys.close(given);
         joined?;
     }
-    prepare(sys, child, process, filter)?;
+    Ok(())
+}
+
+/// Gives `child` what every process of the container has: the view as its
+/// root, linuxd's endpoint, the network and the JIT capability, and
+/// `descriptors`, the keeper's slots and the numbers they become.
+fn give_objects(
+    sys: &mut dyn System,
+    child: u32,
+    joined: &Joined,
+    descriptors: &[(u32, u32)],
+) -> Result<(), String> {
     let mut shares = vec![
         (joined.view, startup::SLOT_ROOT, Rights::ALL),
         (startup::SLOT_RANDOM, startup::SLOT_RANDOM, Rights::ALL),
@@ -1409,11 +1431,21 @@ fn set_up(
     if joined.network.is_none() {
         sys.give_network(child)?;
     }
-    sys.give_jit(child)?;
-    // Read before the exec, while the process cannot have ended.
-    let machine = sys.number(child)?;
-    let local = sys.local_number(joined.numbers, machine)?;
-    Ok((local, machine))
+    sys.give_jit(child)
+}
+
+/// Sets up `child`, which a restore made in the container's domain, as
+/// [`make_process`] sets up a process, but for what its record gives it
+/// (radix-process(2)'s `restore`): its number, which it joins the number
+/// space at, its seccomp filters, credentials and limits, and its
+/// descriptors, which the restore gives it after.
+///
+/// # Errors
+///
+/// The step that failed.
+pub fn restore_base(sys: &mut dyn System, child: u32, joined: &Joined) -> Result<(), String> {
+    join_spaces(sys, child, joined)?;
+    give_objects(sys, child, joined, &[])
 }
 
 /// Starts `process` in a running container, as the keeper does for
@@ -1446,4 +1478,4 @@ pub fn program_of(process: &ProcessPlan) -> Program {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

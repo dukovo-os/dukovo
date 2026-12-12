@@ -7,8 +7,12 @@
 //! Hull takes the options runc takes where Podman and conmon read them,
 //! so that a runtime name in `containers.conf` is all Podman needs. An
 //! option or command Hull does not have fails with the usage lines, as
-//! the other tools do. `checkpoint` and `restore` parse, and come back as
-//! [`Command::Refused`] with the reason to print.
+//! the other tools do. `checkpoint` and `restore` take runc's options as
+//! Podman passes them; those Dukovo has no use for are taken and do
+//! nothing, and those Hull cannot honor come back as [`Command::Refused`]
+//! with a sentence that says why. `checkpoint --help` prints the usage
+//! lines and succeeds, as Podman asks to learn whether a runtime
+//! checkpoints.
 //! `--systemd-cgroup` is read and flagged in [`Global::systemd_cgroup`]
 //! for the caller to log that it is ignored: a domain has no systemd
 //! slice.
@@ -49,6 +53,13 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
   spec [--rootless] [--bundle DIR]
   run [create's options] ID
   events --stats [--interval DURATION] ID
+  checkpoint [--image-path DIR] [--work-path DIR] [--parent-path DIR]
+             [--leave-running] [--pre-dump] [--tcp-established] [--file-locks]
+             [--manage-cgroups-mode MODE] [--auto-dedup] [--tcp-skip-in-flight] ID
+  restore [--image-path DIR] [--work-path DIR] [--bundle DIR] [--detach]
+          [--pid-file FILE] [--console-socket SOCK] [--tcp-established]
+          [--file-locks] [--frozen] [--manage-cgroups-mode MODE] [--auto-dedup]
+          [--no-subreaper] [--no-pivot] [--lsm-profile P] [--lsm-mount-context C] ID
   image unpack LAYOUT[:TAG] DIR
   image flaws IMAGE|FOLDER [--json] [--refresh] [--osv FILE]
   layer create DIR [--parent PARENT]
@@ -64,15 +75,33 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
   network publish ID [ADDRESS:]HOST CONTAINER[/PROTO]
   network unpublish ID HOST[/PROTO]";
 
-/// Why `checkpoint` and `restore` fail.
-pub const NOT_YET: &str = "Hull cannot checkpoint or restore a container yet";
-
 /// Why `events` without `--stats` fails.
 pub const STATS_ONLY: &str = "Hull gives a container's statistics only: use events --stats";
 
-/// The commands that parse and are refused, with the reason in
-/// [`NOT_YET`].
-const REFUSED: [&str; 2] = ["checkpoint", "restore"];
+/// The options of runc's `checkpoint` and `restore` that Hull refuses, each
+/// with why.
+pub const REFUSED_OPTIONS: [(&str, &str); 7] = [
+    (
+        "ext-unix-sk",
+        "--ext-unix-sk: a checkpoint carries no Unix socket whose other end is outside the \
+         container",
+    ),
+    (
+        "shell-job",
+        "--shell-job: a container's terminal is one Hull makes, never the shell's own",
+    ),
+    (
+        "lazy-pages",
+        "--lazy-pages: every page is in the image, as no page server serves them later",
+    ),
+    ("page-server", "--page-server: the pages go to the image folder alone"),
+    ("status-fd", "--status-fd: no page server waits to be told the image is ready"),
+    ("empty-ns", "--empty-ns: every namespace of the container goes in the image"),
+    (
+        "tcp-close",
+        "--tcp-close: a restore makes each established connection again, or refuses the image",
+    ),
+];
 
 /// A command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -156,6 +185,62 @@ pub struct Create {
     pub preserve_fds: u32,
     /// The container's ID.
     pub id: String,
+}
+
+/// What `checkpoint` takes.
+#[derive(Debug, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // runc's own switches
+pub struct Checkpoint {
+    /// The container's ID.
+    pub id: String,
+    /// `--image-path`: the image folder, `./checkpoint` if not given.
+    pub image_path: String,
+    /// `--work-path`: where `dump.log` and `stats-dump` go, the image
+    /// folder if not given.
+    pub work_path: String,
+    /// `--parent-path`: the pre-dump this image's unchanged pages are in,
+    /// relative to the image folder.
+    pub parent_path: Option<String>,
+    /// `--leave-running`.
+    pub leave_running: bool,
+    /// `--pre-dump`: the memory alone, the container left running.
+    pub pre_dump: bool,
+    /// `--tcp-established`.
+    pub tcp_established: bool,
+    /// `--file-locks`.
+    pub file_locks: bool,
+}
+
+/// What `restore` takes.
+#[derive(Debug, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // runc's own switches
+pub struct Restore {
+    /// The container's ID.
+    pub id: String,
+    /// `--image-path`, `./checkpoint` if not given.
+    pub image_path: String,
+    /// `--work-path`: where `restore.log` and `stats-restore` go, the
+    /// image folder if not given.
+    pub work_path: String,
+    /// `--bundle`: the folder with `config.json`; `None` is the current
+    /// folder.
+    pub bundle: Option<String>,
+    /// `--detach`: return once the container runs. Without it, `restore`
+    /// waits for process 1 and deletes the container after it, as `run`
+    /// does.
+    pub detach: bool,
+    /// `--pid-file`: where to write process 1's machine number.
+    pub pid_file: Option<String>,
+    /// `--console-socket`: the socket that receives the new terminal's
+    /// leader.
+    pub console_socket: Option<String>,
+    /// `--tcp-established`.
+    pub tcp_established: bool,
+    /// `--file-locks`.
+    pub file_locks: bool,
+    /// `--frozen`, Dukovo's own: the container stays frozen, its network
+    /// sockets made at `resume`.
+    pub frozen: bool,
 }
 
 /// `--user UID[:GID]` of `exec`.
@@ -384,6 +469,10 @@ pub enum Command {
     },
     /// `features`.
     Features,
+    /// `checkpoint`.
+    Checkpoint(Checkpoint),
+    /// `restore`.
+    Restore(Restore),
     /// `events --stats`: one line of the container's statistics.
     Stats {
         /// The container's ID.
@@ -433,11 +522,11 @@ pub enum Command {
         /// The container's ID.
         id: String,
     },
-    /// A command runc has and Hull does not yet.
+    /// A command, or an option of one, that runc has and Hull refuses.
     Refused {
         /// Its name.
         command: String,
-        /// What to say, [`NOT_YET`].
+        /// What to say.
         reason: &'static str,
     },
 }
@@ -508,9 +597,8 @@ fn command(word: &str, args: &mut Args) -> Result<Command, Fail> {
         "layer" => layer(args).map(Command::Layer),
         "network" => network(args).map(Command::Network),
         "keeper" => keeper(args),
-        refused if REFUSED.contains(&refused) => {
-            Ok(Command::Refused { command: refused.to_string(), reason: NOT_YET })
-        }
+        "checkpoint" => checkpoint(args),
+        "restore" => restore(args),
         other => Err(usage(format!("{other} is no command of hull\n{USAGE}"))),
     }
 }
@@ -600,6 +688,124 @@ fn create(args: &mut Args) -> Result<Create, Fail> {
     }
     create.id = one_id(operands)?;
     Ok(create)
+}
+
+/// The image folder runc's `--image-path` defaults to.
+pub const IMAGE_PATH: &str = "./checkpoint";
+
+/// What `checkpoint` and `restore` do with one of runc's options they
+/// share: taken and set in `flags`, taken with no effect, or refused with
+/// its sentence. `None` for one of neither.
+fn shared_option(
+    args: &mut Args,
+    long: &str,
+    paths: &mut (String, String),
+    flags: &mut (bool, bool),
+) -> Result<Option<Result<(), &'static str>>, Fail> {
+    match long {
+        "image-path" => paths.0 = args.text()?,
+        "work-path" => paths.1 = args.text()?,
+        "tcp-established" => flags.0 = true,
+        "file-locks" => flags.1 = true,
+        // Dukovo has no cgroups to manage; runc's four modes are taken.
+        "manage-cgroups-mode" => {
+            let mode = args.text()?;
+            if !["soft", "full", "strict", "ignore"].contains(&mode.as_str()) {
+                return Err(wrong(&format!("invalid manage-cgroups-mode value '{mode}'")));
+            }
+        }
+        // Pages are written once already.
+        "auto-dedup" => {}
+        _ => {
+            let refused = REFUSED_OPTIONS.iter().find(|(name, _)| *name == long);
+            return Ok(refused.map(|(_, why)| Err(*why)));
+        }
+    }
+    Ok(Some(Ok(())))
+}
+
+/// The image and work folders: the work folder the image's unless given.
+fn folders((image, work): (String, String)) -> (String, String) {
+    let image = if image.is_empty() { IMAGE_PATH.to_string() } else { image };
+    let work = if work.is_empty() { image.clone() } else { work };
+    (image, work)
+}
+
+/// `checkpoint`'s options and its ID.
+fn checkpoint(args: &mut Args) -> Result<Command, Fail> {
+    let mut checkpoint = Checkpoint::default();
+    let mut paths = (String::new(), String::new());
+    let mut flags = (false, false);
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Short('h') => return Ok(Command::Help),
+            Arg::Long(long) => match long.as_str() {
+                "help" => return Ok(Command::Help),
+                "leave-running" => checkpoint.leave_running = true,
+                "pre-dump" => checkpoint.pre_dump = true,
+                "parent-path" => checkpoint.parent_path = Some(args.text()?),
+                // Half-open connections are not carried at all.
+                "tcp-skip-in-flight" => {}
+                other => match shared_option(args, other, &mut paths, &mut flags)? {
+                    Some(Ok(())) => {}
+                    Some(Err(reason)) => {
+                        return Ok(Command::Refused { command: "checkpoint".into(), reason });
+                    }
+                    None => return Err(mistake(args, &Arg::Long(long))),
+                },
+            },
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    checkpoint.id = one_id(operands)?;
+    (checkpoint.image_path, checkpoint.work_path) = folders(paths);
+    (checkpoint.tcp_established, checkpoint.file_locks) = flags;
+    Ok(Command::Checkpoint(checkpoint))
+}
+
+/// `restore`'s options and its ID.
+fn restore(args: &mut Args) -> Result<Command, Fail> {
+    let mut restore = Restore::default();
+    let mut paths = (String::new(), String::new());
+    let mut flags = (false, false);
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Short('h') => return Ok(Command::Help),
+            Arg::Short('b') => restore.bundle = Some(args.text()?),
+            Arg::Short('d') => restore.detach = true,
+            Arg::Long(long) => match long.as_str() {
+                "help" => return Ok(Command::Help),
+                "bundle" => restore.bundle = Some(args.text()?),
+                "detach" => restore.detach = true,
+                "pid-file" => restore.pid_file = Some(args.text()?),
+                "console-socket" => restore.console_socket = Some(args.text()?),
+                "frozen" => restore.frozen = true,
+                // A keeper is every container's subreaper, and a view has
+                // no root to pivot.
+                "no-subreaper" | "no-pivot" => {}
+                // Dukovo has no LSM labels.
+                "lsm-profile" | "lsm-mount-context" => {
+                    args.text()?;
+                }
+                other => match shared_option(args, other, &mut paths, &mut flags)? {
+                    Some(Ok(())) => {}
+                    Some(Err(reason)) => {
+                        return Ok(Command::Refused { command: "restore".into(), reason });
+                    }
+                    None => return Err(mistake(args, &Arg::Long(long))),
+                },
+            },
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    restore.id = one_id(operands)?;
+    (restore.image_path, restore.work_path) = folders(paths);
+    (restore.tcp_established, restore.file_locks) = flags;
+    Ok(Command::Restore(restore))
 }
 
 /// `kill [--all] ID [SIGNAL]`.
@@ -1461,15 +1667,148 @@ mod tests {
     }
 
     #[test]
-    fn the_commands_hull_lacks_parse_to_a_refusal_with_the_reason() {
-        for name in ["checkpoint", "restore"] {
-            assert_eq!(
-                command(&[name, "--whatever", "web"]),
-                Command::Refused { command: name.into(), reason: NOT_YET },
-                "{name}"
-            );
+    fn checkpoint_takes_runcs_options_with_its_defaults() {
+        assert_eq!(
+            command(&["checkpoint", "web"]),
+            Command::Checkpoint(Checkpoint {
+                id: "web".into(),
+                image_path: "./checkpoint".into(),
+                work_path: "./checkpoint".into(),
+                ..Checkpoint::default()
+            })
+        );
+        let podman = [
+            "checkpoint",
+            "--image-path",
+            "/c/checkpoint",
+            "--work-path=/c",
+            "--leave-running",
+            "--tcp-established",
+            "--file-locks",
+            "--manage-cgroups-mode",
+            "soft",
+            "--auto-dedup",
+            "--tcp-skip-in-flight",
+            "web",
+        ];
+        assert_eq!(
+            command(&podman),
+            Command::Checkpoint(Checkpoint {
+                id: "web".into(),
+                image_path: "/c/checkpoint".into(),
+                work_path: "/c".into(),
+                parent_path: None,
+                leave_running: true,
+                pre_dump: false,
+                tcp_established: true,
+                file_locks: true,
+            })
+        );
+        let pre = command(&["checkpoint", "--pre-dump", "--image-path", "p2", "--parent-path", "../p1", "web"]);
+        let Command::Checkpoint(pre) = pre else { panic!("{pre:?}") };
+        assert!(pre.pre_dump);
+        assert_eq!((pre.image_path.as_str(), pre.work_path.as_str()), ("p2", "p2"));
+        assert_eq!(pre.parent_path.as_deref(), Some("../p1"));
+        assert!(parsed(&["checkpoint", "--manage-cgroups-mode", "most", "web"]).is_err());
+        assert!(parsed(&["checkpoint"]).is_err());
+        assert!(parsed(&["checkpoint", "--link-remap", "web"]).is_err());
+    }
+
+    #[test]
+    fn checkpoint_help_succeeds_as_podman_asks_it() {
+        assert_eq!(command(&["checkpoint", "--help"]), Command::Help);
+        assert_eq!(command(&["checkpoint", "-h"]), Command::Help);
+        assert_eq!(command(&["restore", "--help"]), Command::Help);
+        assert!(USAGE.contains("  checkpoint ["));
+        assert!(USAGE.contains("  restore ["));
+    }
+
+    #[test]
+    fn restore_takes_runcs_options_and_frozen() {
+        assert_eq!(
+            command(&["restore", "web"]),
+            Command::Restore(Restore {
+                id: "web".into(),
+                image_path: "./checkpoint".into(),
+                work_path: "./checkpoint".into(),
+                ..Restore::default()
+            })
+        );
+        let podman = [
+            "restore",
+            "--image-path",
+            "/c/checkpoint",
+            "--work-path",
+            "/c",
+            "-b",
+            "/c/bundle",
+            "-d",
+            "--pid-file",
+            "/c/pid",
+            "--console-socket",
+            "/c/console",
+            "--tcp-established",
+            "--file-locks",
+            "--frozen",
+            "--manage-cgroups-mode=soft",
+            "--no-subreaper",
+            "--no-pivot",
+            "--lsm-profile",
+            "label",
+            "--lsm-mount-context",
+            "context",
+            "--auto-dedup",
+            "web",
+        ];
+        assert_eq!(
+            command(&podman),
+            Command::Restore(Restore {
+                id: "web".into(),
+                image_path: "/c/checkpoint".into(),
+                work_path: "/c".into(),
+                bundle: Some("/c/bundle".into()),
+                detach: true,
+                pid_file: Some("/c/pid".into()),
+                console_socket: Some("/c/console".into()),
+                tcp_established: true,
+                file_locks: true,
+                frozen: true,
+            })
+        );
+        assert!(parsed(&["restore", "--leave-running", "web"]).is_err());
+        assert!(parsed(&["restore", "a", "b"]).is_err());
+    }
+
+    #[test]
+    fn each_refused_option_says_why_in_its_own_sentence() {
+        let valued = ["page-server", "status-fd", "empty-ns"];
+        for (name, why) in REFUSED_OPTIONS {
+            assert!(why.starts_with(&format!("--{name}: ")), "{why}");
+            for verb in ["checkpoint", "restore"] {
+                let option = format!("--{name}");
+                let mut line = vec![verb, option.as_str()];
+                if valued.contains(&name) {
+                    line.push("value");
+                }
+                line.push("web");
+                assert_eq!(
+                    command(&line),
+                    Command::Refused { command: verb.into(), reason: why },
+                    "{line:?}"
+                );
+            }
         }
-        assert_eq!(NOT_YET, "Hull cannot checkpoint or restore a container yet");
+    }
+
+    #[test]
+    fn the_pod_probe_is_not_answered_as_runc_answers_it() {
+        // Podman restores into a pod only when the runtime's restore says
+        // "flag needs an argument" to a bare --lsm-mount-context (change
+        // 10): Hull's own words refuse it instead.
+        let Err(failure) = parsed(&["restore", "--lsm-mount-context"]) else {
+            panic!("the probe parsed");
+        };
+        assert!(!failure.message.contains("flag needs an argument"), "{}", failure.message);
     }
 
     #[test]

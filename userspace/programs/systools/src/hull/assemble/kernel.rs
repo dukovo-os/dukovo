@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::Duration;
 
 use radix_abi::capability::{self, ObjectKind, Rights};
@@ -64,7 +64,7 @@ fn protocol(kind: Protocol) -> SpaceProtocol {
 }
 
 /// `what` failed with `status`, in the kernel's name for it.
-fn failed(what: &str) -> impl Fn(Status) -> Failed + '_ {
+pub(crate) fn failed(what: &str) -> impl Fn(Status) -> Failed + '_ {
     move |status| format!("{what}: {}", status_name(status.0))
 }
 
@@ -76,7 +76,7 @@ impl Kernel {
 
     /// Runs `call` with a new descriptor's slot, and keeps what it put
     /// there.
-    fn make(
+    pub(crate) fn make(
         &mut self,
         what: &str,
         call: impl FnMut(u32) -> Result<(), Status>,
@@ -86,10 +86,15 @@ impl Kernel {
     }
 
     /// Keeps the capability of a descriptor: its slot.
-    fn hold(&mut self, fd: OwnedFd) -> u32 {
+    pub(crate) fn hold(&mut self, fd: OwnedFd) -> u32 {
         let slot = slot_of(&fd);
         self.held.insert(slot, fd);
         slot
+    }
+
+    /// The descriptor of the capability in `slot`, which it holds.
+    pub(crate) fn held(&self, slot: u32) -> Option<BorrowedFd<'_>> {
+        self.held.get(&slot).map(AsFd::as_fd)
     }
 
     /// Takes the capability in `slot` out of what the kernel holds, as a
@@ -214,7 +219,7 @@ impl Kernel {
 }
 
 /// A path as `directory open` takes it: relative to the capability.
-fn relative(path: &str) -> &[u8] {
+pub(crate) fn relative(path: &str) -> &[u8] {
     path.trim_start_matches('/').as_bytes()
 }
 

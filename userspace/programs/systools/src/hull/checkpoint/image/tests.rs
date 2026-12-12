@@ -1,0 +1,152 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The image reader against images a fake checkpoint wrote, each file
+//! changed byte by byte: never a panic, and every failure names its file.
+
+use std::fs;
+use std::path::Path;
+
+use super::*;
+use crate::hull::checkpoint::tests::small_image;
+
+fn open(path: &Path) -> Dir {
+    Dir::open(path.to_str().unwrap()).unwrap()
+}
+
+/// The next number of a xorshift generator, so that a failure comes back
+/// the same each run.
+fn next(seed: &mut u64) -> u64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed
+}
+
+/// Whether `why` starts with the name of an image's file.
+fn names_a_file(why: &str) -> bool {
+    let file = why.split(':').next().unwrap_or_default();
+    [".json", ".rec", ".img"].iter().any(|end| file.ends_with(end)) && !file.contains(' ')
+}
+
+#[test]
+fn an_image_reads_back_whole() {
+    let dir = small_image("image-whole");
+    let image = Image::read(&open(&dir)).unwrap();
+    assert_eq!(image.header.format, FORMAT);
+    assert_eq!(image.processes.len(), 1);
+    assert_eq!(image.processes[0].threads.len(), 1);
+    assert_eq!(image.processes[0].memory.regions.len(), 2);
+    assert_eq!(image.files.len(), 1);
+    assert_eq!(image.files[0].holders, [Holder { process: 1, fd: 3 }]);
+    assert!(image.process(1).is_some() && image.process(2).is_none());
+}
+
+#[test]
+fn no_byte_truncated_grown_or_flipped_panics_the_reader() {
+    let source = small_image("image-fuzz");
+    let work = source.with_file_name(format!(
+        "{}-work",
+        source.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).unwrap();
+    let mut names: Vec<String> = fs::read_dir(&source)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    for name in &names {
+        fs::copy(source.join(name), work.join(name)).unwrap();
+    }
+    let dir = open(&work);
+    Image::read(&dir).unwrap();
+    let mut seed = 0x5eed_cafe_u64;
+    let read = names.iter().filter(|name| name.ends_with(".json") || name.ends_with(".rec"));
+    let mut tried = 0;
+    for name in read {
+        let original = fs::read(source.join(name)).unwrap();
+        for at in 0..original.len() {
+            let truncated = original[..at].to_vec();
+            let mut grown = original.clone();
+            grown.insert(at, next(&mut seed).to_le_bytes()[0]);
+            let mut flipped = original.clone();
+            flipped[at] ^= 1 << (next(&mut seed) % 8);
+            for bytes in [truncated, grown, flipped] {
+                fs::write(work.join(name), &bytes).unwrap();
+                if let Err(why) = Image::read(&dir) {
+                    assert!(names_a_file(&why), "{name} changed at {at}: {why}");
+                }
+                tried += 1;
+            }
+        }
+        fs::write(work.join(name), &original).unwrap();
+    }
+    assert!(tried > 3000, "{tried}");
+}
+
+#[test]
+fn a_pages_file_shorter_than_its_runs_is_refused() {
+    let dir = small_image("image-short-pages");
+    let pages = dir.join(pages_name(1));
+    let bytes = fs::read(&pages).unwrap();
+    fs::write(&pages, &bytes[..bytes.len() - PAGE_SIZE as usize]).unwrap();
+    let why = Image::read(&open(&dir)).unwrap_err();
+    assert!(why.starts_with("memory-1.json: the run at"), "{why}");
+    fs::write(&pages, &bytes[..bytes.len() - 1]).unwrap();
+    let why = Image::read(&open(&dir)).unwrap_err();
+    assert!(why.ends_with("are not whole pages"), "{why}");
+}
+
+#[test]
+fn a_newer_format_is_refused_by_its_number() {
+    let dir = small_image("image-newer");
+    let path = dir.join(HEADER);
+    let mut header: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    header["format"] = 2.into();
+    header["lazy"] = true.into();
+    fs::write(&path, serde_json::to_vec(&header).unwrap()).unwrap();
+    assert_eq!(
+        Image::read(&open(&dir)).unwrap_err(),
+        "hull.json: the image is of format 2, which a newer Hull writes; this one reads format 1"
+    );
+    header["format"] = 0.into();
+    header.as_object_mut().unwrap().remove("lazy");
+    fs::write(&path, serde_json::to_vec(&header).unwrap()).unwrap();
+    assert_eq!(Image::read(&open(&dir)).unwrap_err(), "hull.json: format 0 is no format");
+}
+
+#[test]
+fn a_tree_out_of_order_is_refused() {
+    let entry = |pid: u32, parent: u32| ProcessEntry { pid, parent, threads: vec![pid], machine: 9 };
+    assert!(check_tree(&[entry(1, 0), entry(2, 1), entry(3, 2)]).is_ok());
+    assert_eq!(
+        check_tree(&[entry(1, 0), entry(3, 2), entry(2, 1)]).unwrap_err(),
+        "process 3's parent 2 does not come before it"
+    );
+    assert_eq!(
+        check_tree(&[entry(1, 0), entry(4, 0)]).unwrap_err(),
+        "process 4's parent is outside the container"
+    );
+    assert_eq!(check_tree(&[entry(2, 0)]).unwrap_err(), "process 2's parent is outside the container");
+    assert_eq!(
+        check_tree(&[entry(1, 0), entry(1, 0)]).unwrap_err(),
+        "process 1 is not a number a process may have, or is twice"
+    );
+}
+
+#[test]
+fn a_parent_is_a_pre_dump_of_the_same_container() {
+    let dir = small_image("image-parent");
+    let mut header = read_header(&open(&dir)).unwrap();
+    assert_eq!(
+        check_parent("checkpoint-test", &header).unwrap_err(),
+        "the parent image is no pre-dump"
+    );
+    header.options.pre_dump = true;
+    assert!(check_parent("checkpoint-test", &header).is_ok());
+    assert_eq!(
+        check_parent("other", &header).unwrap_err(),
+        "the parent image is of container checkpoint-test, and this one other"
+    );
+}

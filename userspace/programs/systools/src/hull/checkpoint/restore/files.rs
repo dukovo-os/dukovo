@@ -1,0 +1,603 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The open files of a restore. Each open file description of the image
+//! is made with the ordinary call that makes one of its kind, in a slot of
+//! the keeper's, then given what its record says beyond that (radix-file
+//! (2)'s `restore`), then given to every descriptor that held it.
+//!
+//! A pipe is made once for both its ends; connected Unix sockets as a
+//! pair; a listening one bound to its name, with a socket connected to it
+//! for each connection it had not yet accepted, which becomes the
+//! connecting process's, or is closed if that process had closed it; a
+//! datagram socket bound to its name, and connected after every one is.
+//! A file of a filesystem is opened again by its path in the container's
+//! view, a deleted one made again from its content, nameless; a terminal's
+//! master is opened on the container's own `ptmx` and takes its number
+//! back as it is restored, and only then is its other side opened. The
+//! files in flight in a socket's queues are restored before the sockets
+//! that carry them, and passed to them in the order the record lists
+//! them. The event queues' watches are added last.
+//!
+//! A file the checkpoint marked as one of process 1's standard
+//! descriptors, whose other end was outside the container, is the new
+//! runtime's descriptor of that number, given as it is.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+
+use radix_abi::address_space::PAGE_SIZE;
+use radix_abi::capability::Rights;
+use radix_abi::startup::SLOT_FD_BASE;
+use radix_checkpoint::file::{FileKind, FileRecord, Phase, QueueWatch, Way};
+
+use super::Request;
+use crate::hull::checkpoint::image::{self, Connection, Image, Mapping, OpenFile, Source};
+use crate::hull::checkpoint::log::Log;
+use crate::hull::checkpoint::{Calls, Make, Pair};
+use crate::util::strip_os_error;
+
+/// The files of a restore under way.
+pub struct Files<'a> {
+    image: &'a Image,
+    stdio: [u32; 3],
+    frozen: bool,
+    /// `files.img`, and the image's folder.
+    data: Option<OwnedFd>,
+    folder: &'a sysapi::dir::Dir,
+    /// The keeper's slot of each file made, by token.
+    made: BTreeMap<u64, u32>,
+    /// The memory file of each token of shared pages.
+    memory: BTreeMap<u64, u32>,
+}
+
+impl<'a> Files<'a> {
+    /// The files of `request`'s image, with its `files.img` open.
+    ///
+    /// # Errors
+    ///
+    /// When `files.img` cannot be opened.
+    pub fn new(request: &Request<'a>) -> Result<Files<'a>, String> {
+        let folders: &'a [sysapi::dir::Dir] = request.folders;
+        let folder = folders.first().ok_or("the image's folder is not open")?;
+        let data = folder
+            .open_at(image::FILES_DATA, false)
+            .map_err(|error| format!("{}: {}", image::FILES_DATA, strip_os_error(&error)))?;
+        Ok(Files {
+            image: request.image,
+            stdio: request.stdio,
+            frozen: request.frozen,
+            data: Some(data),
+            folder,
+            made: BTreeMap::new(),
+            memory: BTreeMap::new(),
+        })
+    }
+
+    /// `files.img`.
+    fn data(&self) -> BorrowedFd<'_> {
+        // Opened in `new`, and taken only by `make_all` at its end.
+        self.data.as_ref().map(AsFd::as_fd).unwrap_or_else(|| unreachable!("files.img is open"))
+    }
+
+    /// The memory file of the shared pages `token`.
+    #[must_use]
+    pub fn memory_file(&self, token: u64) -> Option<u32> {
+        self.memory.get(&token).copied()
+    }
+
+    /// Makes the memory files, which processes map: those a process held,
+    /// filled with their content and sealed, and those only a mapping
+    /// kept, filled with the pages the image has of them.
+    ///
+    /// # Errors
+    ///
+    /// The file that could not be made.
+    pub fn make_memory_files(&mut self, calls: &mut dyn Calls) -> Result<(), String> {
+        for file in &self.image.files {
+            let record = image::file_record(file)?;
+            let Some(memory) = record.memory.filter(|_| record.kind == FileKind::MemoryFile) else {
+                continue;
+            };
+            let named = |why: String| format!("{}: the memory file {:#x}: {why}", image::FILES, file.token);
+            let slot = calls.make(&Make::MemoryFile { name: record.name.to_vec() }).map_err(named)?;
+            if let Some(content) = file.content {
+                calls.write_file(slot, 0, self.data(), (content.offset, content.size)).map_err(named)?;
+            }
+            calls.set_size(slot, memory.size).map_err(named)?;
+            if memory.seals != 0 {
+                calls.seal(slot, memory.seals).map_err(named)?;
+            }
+            self.made.insert(file.token, slot);
+            self.memory.insert(memory.pages, slot);
+        }
+        for process in &self.image.processes {
+            for region in &process.memory.regions {
+                if region.kind != Mapping::MemoryFile || self.memory.contains_key(&region.token) {
+                    continue;
+                }
+                let slot = self.unheld_memory_file(calls, region).map_err(|why| {
+                    format!("{} at {:#x}: {why}", image::memory_name(process.entry.pid), region.start)
+                })?;
+                self.memory.insert(region.token, slot);
+            }
+        }
+        Ok(())
+    }
+
+    /// A memory file no process holds, which `region`, its first mapping,
+    /// maps: its pages written where the mapping has them.
+    fn unheld_memory_file(
+        &self,
+        calls: &mut dyn Calls,
+        region: &image::Region,
+    ) -> Result<u32, String> {
+        let name = region.path.as_deref().unwrap_or_default();
+        let name = name.strip_prefix("/memfd:").unwrap_or(name);
+        let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+        let slot = calls.make(&Make::MemoryFile { name: name.as_bytes().to_vec() })?;
+        let pages_name = image::shared_name(region.token);
+        let pages = self
+            .folder
+            .open_at(&pages_name, false)
+            .map_err(|error| format!("{pages_name}: {}", strip_os_error(&error)))?;
+        for run in &region.runs {
+            let Source::Image { at } = run.from else { continue };
+            let file_at = region.offset + (run.address - region.start);
+            let extent = (at * PAGE_SIZE, run.pages * PAGE_SIZE);
+            calls.write_file(slot, file_at, pages.as_fd(), extent)?;
+        }
+        calls.set_size(slot, region.offset + region.size())?;
+        Ok(slot)
+    }
+
+    /// Makes the System V semaphore sets.
+    ///
+    /// # Errors
+    ///
+    /// The object the kernel refused.
+    pub fn make_ipc(&self, calls: &mut dyn Calls) -> Result<(), String> {
+        for (index, object) in self.image.ipc.iter().enumerate() {
+            let offset = object.data.map_or(0, |data| data.offset);
+            calls
+                .ipc_restore(&object.record, self.data(), offset)
+                .map_err(|why| format!("{}: object {index}: {why}", image::IPC))?;
+        }
+        Ok(())
+    }
+
+    /// Makes every other file, restores each, gives each to its holders in
+    /// `processes`, the keeper's slots of the processes by number, and adds
+    /// the event queues' watches: what waits for `resume`.
+    ///
+    /// # Errors
+    ///
+    /// The file that could not be made, named by its token.
+    pub fn make_all(
+        mut self,
+        calls: &mut dyn Calls,
+        processes: &BTreeMap<u32, u32>,
+        log: &mut Log,
+    ) -> Result<Deferred, String> {
+        let image = self.image;
+        let records: Vec<FileRecord<'_>> =
+            image.files.iter().map(image::file_record).collect::<Result<_, _>>()?;
+        let sockets: BTreeMap<u64, &Connection> =
+            image.sockets.iter().map(|socket| (socket.token, socket)).collect();
+        for file in &image.files {
+            if let Some(n) = file.stdio {
+                let slot = self.stdio.get(n as usize).copied().ok_or("no standard descriptor")?;
+                self.made.insert(file.token, slot);
+            }
+        }
+        self.make_pipes(calls, &records)?;
+        self.make_unix_sockets(calls, &records)?;
+        let mut deferred = Deferred::default();
+        for (file, record) in image.files.iter().zip(&records) {
+            if self.made.contains_key(&file.token) || is_slave(record) {
+                continue;
+            }
+            let named = |why: String| format!("{}: the file {:#x}: {why}", image::FILES, file.token);
+            if record.kind == FileKind::Inet {
+                let socket = sockets.get(&file.token).ok_or_else(|| named("no socket record".into()))?;
+                if self.frozen {
+                    deferred.sockets.push(Waiting::of(file, socket, processes)?);
+                    continue;
+                }
+                let slot = make_inet(calls, file, socket, self.data()).map_err(named)?;
+                self.made.insert(file.token, slot);
+                continue;
+            }
+            let slot = self.make_one(calls, file, record).map_err(named)?;
+            self.made.insert(file.token, slot);
+        }
+        let waiting: BTreeSet<u64> = deferred.sockets.iter().map(|socket| socket.token).collect();
+        self.restore_each(calls, &records, &waiting)?;
+        for (file, record) in image.files.iter().zip(&records) {
+            if waiting.contains(&file.token) {
+                continue;
+            }
+            give(calls, file, record.status.rights, self.made[&file.token], processes)?;
+        }
+        for (file, record) in image.files.iter().zip(&records) {
+            if record.kind != FileKind::EventQueue {
+                continue;
+            }
+            let queue = self.made[&file.token];
+            for watch in record.queue_watches() {
+                let target = match watch.target {
+                    0 => None,
+                    token if waiting.contains(&token) => {
+                        deferred.watches.push((queue, watch));
+                        continue;
+                    }
+                    token => Some(*self.made.get(&token).ok_or_else(|| {
+                        format!("{}: the event queue {:#x} watches a file it lacks", image::FILES, file.token)
+                    })?),
+                };
+                calls.queue_add(queue, target, &watch).map_err(|why| {
+                    format!("{}: the event queue {:#x}: {why}", image::FILES, file.token)
+                })?;
+            }
+        }
+        log.line(format_args!(
+            "made {} open files; {} network sockets wait for resume",
+            self.made.len(),
+            deferred.sockets.len()
+        ));
+        deferred.data = self.data.take();
+        Ok(deferred)
+    }
+
+    /// Makes each pipe, once for both its ends.
+    fn make_pipes(&mut self, calls: &mut dyn Calls, records: &[FileRecord<'_>]) -> Result<(), String> {
+        let mut ends: BTreeMap<u64, (Option<u64>, Option<u64>)> = BTreeMap::new();
+        for (file, record) in self.image.files.iter().zip(records) {
+            let (FileKind::Pipe, Some(pipe)) = (record.kind, record.pipe) else { continue };
+            if file.stdio.is_some() {
+                continue;
+            }
+            let pair = ends.entry(pipe.token).or_default();
+            let end = if pipe.way == Way::Writes { &mut pair.1 } else { &mut pair.0 };
+            if end.replace(file.token).is_some() || pipe.way == Way::Both {
+                return Err(format!(
+                    "{}: the pipe {:#x} has an end as two open files, which no call makes",
+                    image::FILES,
+                    pipe.token
+                ));
+            }
+        }
+        for (pipe, (reads, writes)) in ends {
+            let (read, write) = calls
+                .make_pair(Pair::Pipe)
+                .map_err(|why| format!("{}: the pipe {pipe:#x}: {why}", image::FILES))?;
+            match (reads, writes) {
+                (Some(reads), Some(writes)) => {
+                    self.made.insert(reads, read);
+                    self.made.insert(writes, write);
+                }
+                _ => {
+                    return Err(format!(
+                        "{}: the pipe {pipe:#x} has one end in the container and the other \
+                         outside it",
+                        image::FILES
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes the Unix sockets: the listening ones and the connections they
+    /// had not accepted, the connected pairs, the datagram sockets, then
+    /// the rest.
+    fn make_unix_sockets(
+        &mut self,
+        calls: &mut dyn Calls,
+        records: &[FileRecord<'_>],
+    ) -> Result<(), String> {
+        let files = &self.image.files;
+        let unix: Vec<(&OpenFile, &FileRecord<'_>)> = files
+            .iter()
+            .zip(records)
+            .filter(|(file, record)| record.kind == FileKind::UnixSocket && file.stdio.is_none())
+            .collect();
+        let by_rx: BTreeMap<u64, u64> = unix
+            .iter()
+            .filter_map(|(file, record)| record.stream.map(|stream| (stream.rx, file.token)))
+            .collect();
+        let by_inbox: BTreeMap<u64, (u64, &[u8])> = unix
+            .iter()
+            .filter_map(|(file, r)| r.datagram.map(|d| (d.inbox, (file.token, r.name))))
+            .collect();
+        for &(file, record) in &unix {
+            let Some(state) = record.socket.filter(|state| state.phase == Phase::Listening) else {
+                continue;
+            };
+            let named = |why: String| format!("{}: the socket {:#x}: {why}", image::FILES, file.token);
+            if record.name.is_empty() {
+                return Err(named("it listens with no name".into()));
+            }
+            let kind = state.kind;
+            let slot = calls.make(&Make::Socket { kind }).map_err(named)?;
+            self.made.insert(file.token, slot);
+            calls.bind(slot, record.name).map_err(named)?;
+            let backlog = u32::try_from(state.backlog).unwrap_or(u32::MAX);
+            calls.listen(slot, backlog).map_err(named)?;
+            for waiting in record.waiting() {
+                let client = calls.make(&Make::Socket { kind }).map_err(named)?;
+                calls.connect(client, record.name).map_err(named)?;
+                match by_rx.get(&waiting.tx) {
+                    Some(&token) if !self.made.contains_key(&token) => {
+                        self.made.insert(token, client);
+                    }
+                    // The process that connected has closed its end.
+                    _ => calls.system().close(client),
+                }
+            }
+        }
+        for &(file, record) in &unix {
+            if self.made.contains_key(&file.token) {
+                continue;
+            }
+            let named = |why: String| format!("{}: the socket {:#x}: {why}", image::FILES, file.token);
+            let Some(state) = record.socket else { return Err(named("no socket state".into())) };
+            let peer = if let Some(stream) = record.stream {
+                by_rx.get(&stream.tx).copied()
+            } else if let Some(datagram) = record.datagram {
+                by_inbox.get(&datagram.peer).map(|&(token, _)| token).filter(|token| {
+                    let back = records.iter().find(|r| r.token == *token);
+                    back.and_then(|r| r.datagram).is_some_and(|theirs| theirs.peer == datagram.inbox)
+                })
+            } else {
+                None
+            };
+            if let Some(peer) = peer.filter(|peer| !self.made.contains_key(peer) && *peer != file.token)
+            {
+                let (ours, theirs) =
+                    calls.make_pair(Pair::Sockets { kind: state.kind }).map_err(named)?;
+                self.made.insert(file.token, ours);
+                self.made.insert(peer, theirs);
+                continue;
+            }
+            if state.phase == Phase::Connected && record.stream.is_some() {
+                return Err(named("its other end is not in the image".into()));
+            }
+            let slot = calls.make(&Make::Socket { kind: state.kind }).map_err(named)?;
+            self.made.insert(file.token, slot);
+            if !record.name.is_empty() {
+                calls.bind(slot, record.name).map_err(named)?;
+            }
+        }
+        // A datagram socket connects once every one it may connect to is
+        // bound.
+        for &(file, record) in &unix {
+            let Some(datagram) = record.datagram.filter(|datagram| datagram.peer != 0) else {
+                continue;
+            };
+            let paired = by_inbox.get(&datagram.peer).is_some_and(|&(token, _)| {
+                records.iter().any(|r| r.token == token && r.datagram.is_some_and(|d| d.peer == datagram.inbox))
+            });
+            if paired {
+                continue;
+            }
+            let name = by_inbox.get(&datagram.peer).map_or(record.peer_name, |&(_, name)| name);
+            let named = |why: String| format!("{}: the socket {:#x}: {why}", image::FILES, file.token);
+            if name.is_empty() {
+                return Err(named("it is connected to a socket with no name".into()));
+            }
+            calls.connect(self.made[&file.token], name).map_err(named)?;
+        }
+        Ok(())
+    }
+
+    /// Makes a file of any other kind but a terminal's other side, which
+    /// is opened as it is restored.
+    fn make_one(
+        &self,
+        calls: &mut dyn Calls,
+        file: &OpenFile,
+        record: &FileRecord<'_>,
+    ) -> Result<u32, String> {
+        let rights = record.status.rights;
+        let path = || record.path.map(<[u8]>::to_vec).ok_or("its path is not in its record");
+        let how = match record.kind {
+            FileKind::File if file.content.is_some() => Make::Ghost { path: path()?, rights },
+            FileKind::File | FileKind::Fifo | FileKind::Terminal => {
+                Make::Open { path: path()?, rights, directory: false }
+            }
+            FileKind::Directory => Make::Open { path: path()?, rights, directory: true },
+            FileKind::Counter => {
+                let counter = record.counter.ok_or("no counter in its record")?;
+                Make::Counter { semaphore: counter.semaphore }
+            }
+            FileKind::TimerFile => {
+                let timer = record.timer.ok_or("no timer in its record")?;
+                Make::Timer { clock: timer.clock.raw() }
+            }
+            FileKind::SignalFile => Make::Signals { mask: record.signals.unwrap_or_default() },
+            FileKind::ProcessFile => {
+                let target = record.process.ok_or("no process in its record")?;
+                if target.number == 0 {
+                    return Err("a process file of a process outside the container".into());
+                }
+                Make::ProcessFile { machine: calls.machine_of(target.number)? }
+            }
+            FileKind::WatchFile => Make::Watches,
+            FileKind::EventQueue => Make::Queue,
+            FileKind::Pipe | FileKind::UnixSocket | FileKind::MemoryFile | FileKind::Inet => {
+                return Err("its kind is made elsewhere, and was not".into());
+            }
+        };
+        let slot = calls.make(&how)?;
+        if let Some(content) = file.content {
+            calls.write_file(slot, 0, self.data(), (content.offset, content.size))?;
+        }
+        for watch in record.watches() {
+            calls.watch_add(slot, watch.path, watch.mask)?;
+        }
+        Ok(slot)
+    }
+
+    /// Restores each file made: those only in flight first, as the sockets
+    /// that carry them take them; a terminal's master before its other
+    /// side, which is opened then.
+    fn restore_each(
+        &mut self,
+        calls: &mut dyn Calls,
+        records: &[FileRecord<'_>],
+        waiting: &BTreeSet<u64>,
+    ) -> Result<(), String> {
+        let files = &self.image.files;
+        let mut order: Vec<usize> = (0..files.len()).collect();
+        order.sort_by_key(|&index| (!files[index].holders.is_empty(), is_slave(&records[index])));
+        for index in order {
+            let (file, record) = (&files[index], &records[index]);
+            let skip = file.stdio.is_some() || record.kind == FileKind::Inet;
+            if skip || waiting.contains(&file.token) {
+                continue;
+            }
+            let named = |why: String| format!("{}: the file {:#x}: {why}", image::FILES, file.token);
+            if is_slave(record) {
+                let path = record.path.ok_or_else(|| named("no path".into()))?.to_vec();
+                let open = Make::Open { path, rights: record.status.rights, directory: false };
+                let slot = calls.make(&open).map_err(named)?;
+                self.made.insert(file.token, slot);
+            }
+            let mut passed = Vec::new();
+            for flight in record.flights() {
+                for (token, _) in flight.files() {
+                    let slot = self.made.get(&token).ok_or_else(|| {
+                        named(format!("the file {token:#x} in flight on it is not made, or waits"))
+                    })?;
+                    passed.push(*slot);
+                }
+            }
+            let offset = file.data.map_or(0, |data| data.offset);
+            calls
+                .restore_file(self.made[&file.token], &file.record, (self.data(), offset), &passed)
+                .map_err(named)?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether `record` is of a terminal's other side, which its master's
+/// restore numbers.
+fn is_slave(record: &FileRecord<'_>) -> bool {
+    record.kind == FileKind::Terminal && record.terminal.is_some_and(|terminal| !terminal.master)
+}
+
+/// Gives the file in the keeper's slot `slot` to each descriptor that held
+/// `file`, with the rights it held it with.
+fn give(
+    calls: &mut dyn Calls,
+    file: &OpenFile,
+    rights: u64,
+    slot: u32,
+    processes: &BTreeMap<u32, u32>,
+) -> Result<(), String> {
+    for holder in &file.holders {
+        let process = processes.get(&holder.process).ok_or("a holder that is not made")?;
+        let to = SLOT_FD_BASE + holder.fd;
+        calls.system().share(*process, slot, to, Rights(rights)).map_err(|why| {
+            format!("descriptor {} of process {}: {why}", holder.fd, holder.process)
+        })?;
+    }
+    Ok(())
+}
+
+/// Makes a network socket from its records: the socket of the container's
+/// network space from its socket record (radix-network-space(2)'s
+/// `restore_socket`), then the open file it is given its file record
+/// (radix-file(2)'s `restore`), each with its bytes in `files.img`.
+///
+/// # Errors
+///
+/// The kernel's refusal of either.
+pub fn make_inet(
+    calls: &mut dyn Calls,
+    file: &OpenFile,
+    socket: &Connection,
+    data: BorrowedFd<'_>,
+) -> Result<u32, String> {
+    let offset = socket.data.map_or(0, |data| data.offset);
+    let slot = calls.restore_socket(&socket.record, data, offset)?;
+    let own = file.data.map_or(0, |data| data.offset);
+    calls.restore_file(slot, &file.record, (data, own), &[])?;
+    Ok(slot)
+}
+
+/// A network socket a `--frozen` restore leaves for `resume`, with what it
+/// is to be given to.
+#[derive(Debug)]
+struct Waiting {
+    token: u64,
+    file: OpenFile,
+    socket: Connection,
+    /// The keeper's slot of each process that holds it, with the
+    /// descriptor and the rights.
+    holders: Vec<(u32, u32, u64)>,
+}
+
+impl Waiting {
+    fn of(
+        file: &OpenFile,
+        socket: &Connection,
+        processes: &BTreeMap<u32, u32>,
+    ) -> Result<Waiting, String> {
+        let rights = image::file_record(file)?.status.rights;
+        let holders = file
+            .holders
+            .iter()
+            .map(|holder| {
+                let process = processes.get(&holder.process).copied();
+                process.map(|slot| (slot, holder.fd, rights)).ok_or("a holder that is not made")
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Waiting { token: file.token, file: file.clone(), socket: socket.clone(), holders })
+    }
+}
+
+/// What a `--frozen` restore leaves for `resume`: the network sockets,
+/// which a space Podman has not yet put on its network could not bind,
+/// and the event queues' watches of them.
+#[derive(Debug, Default)]
+pub struct Deferred {
+    /// `files.img`, which holds their bytes.
+    data: Option<OwnedFd>,
+    sockets: Vec<Waiting>,
+    /// The keeper's slot of each event queue, and its watch of one of them.
+    watches: Vec<(u32, QueueWatch)>,
+}
+
+impl Deferred {
+    /// Whether nothing waits.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.sockets.is_empty()
+    }
+
+    /// Makes the network sockets, gives them to their descriptors, and adds
+    /// the watches of them.
+    ///
+    /// # Errors
+    ///
+    /// The socket that could not be made.
+    pub fn make(self, calls: &mut dyn Calls) -> Result<(), String> {
+        let Some(data) = &self.data else { return Ok(()) };
+        let mut made = BTreeMap::new();
+        for waiting in &self.sockets {
+            let named = |why: String| format!("{}: the socket {:#x}: {why}", image::SOCKETS, waiting.token);
+            let slot = make_inet(calls, &waiting.file, &waiting.socket, data.as_fd()).map_err(named)?;
+            for &(process, fd, rights) in &waiting.holders {
+                calls.system().share(process, slot, SLOT_FD_BASE + fd, Rights(rights)).map_err(named)?;
+            }
+            made.insert(waiting.token, slot);
+        }
+        for (queue, watch) in &self.watches {
+            calls.queue_add(*queue, made.get(&watch.target).copied(), watch)?;
+        }
+        Ok(())
+    }
+}

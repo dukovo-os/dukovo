@@ -95,6 +95,7 @@ radix-bitlocker = { path = "../../../kernel/fs/bitlocker", features = ["keys"] }
 # (radix-bpf, ADR 0623), over the Linux call numbers of the kernel's Linux
 # table.
 radix-bpf = { path = "../../../kernel/lib/bpf" }
+radix-checkpoint = { path = "../../../kernel/lib/checkpoint" }
 radix-linux = { path = "../../../kernel/lib/linux" }
 # subvolume(8)'s send and receive: Linux's send streams, made from the
 # kernel's comparison of two snapshots and read back, by the kernel's own

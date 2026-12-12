@@ -1,0 +1,922 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Checkpoint and restore against a fake kernel that records each call in
+//! words, through the fake system of `assemble`'s tests, which makes the
+//! objects: the order of the calls, every refusal, the image written and
+//! read back, and the stats files.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::os::fd::BorrowedFd;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use radix_abi::address_space::PAGE_SIZE;
+use radix_abi::checkpoint::{PageRun, PageRunKind, RecordKind, RegionKind};
+use radix_abi::startup::SLOT_FD_BASE;
+use radix_checkpoint::Writer;
+use radix_checkpoint::check::{FS_BASE, REGISTERS, RIP, RSP};
+use radix_checkpoint::file::{
+    Counter, FileKind, FileRecord, Lock, NodeState, PipeEnd, QueueWatch, Status, Way,
+};
+use radix_checkpoint::process::{Numbers, write_numbers};
+use radix_checkpoint::tags;
+use sysapi::dir::Dir;
+
+use super::image::{self, Clocks, Folder, Image, Options};
+use super::log::{self, Log};
+use super::restore::{self, Restored};
+use super::save::{self, Done};
+use super::stats;
+use super::{Area, Calls, Described, Make, Map, Pair, Saved};
+use crate::hull::assemble::tests::Fake as System;
+use crate::hull::assemble::{Failed, Joined};
+
+/// The keeper's slot of process 1, which it made.
+const FIRST: u32 = 900;
+/// The keeper's own process, process 1's parent at a restore.
+const KEEPER: u32 = 901;
+/// The keeper's slots of the new runtime's standard descriptors.
+const STDIO: [u32; 3] = [910, 911, 912];
+/// Where the fake's programs are mapped.
+const TEXT: u64 = 0x40_0000;
+const HEAP: u64 = 0x80_0000;
+/// The SHA-256 the fake's `digest` gives every file.
+const DIGEST: &str = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed";
+
+/// A record of `kind` with what `write` writes.
+fn record(kind: RecordKind, write: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
+    let mut buf = vec![0u8; radix_checkpoint::MAX];
+    let mut writer = Writer::new(&mut buf, kind);
+    write(&mut writer);
+    let len = writer.finish().unwrap();
+    buf.truncate(len);
+    buf
+}
+
+fn process_record(pid: u32, parent: u32) -> Vec<u8> {
+    record(RecordKind::Process, |writer| {
+        write_numbers(writer, &Numbers { pid, parent, group: pid, session: 1 });
+    })
+}
+
+fn thread_record(tid: u32) -> Vec<u8> {
+    record(RecordKind::Thread, |writer| {
+        writer.u64(tags::thread::NUMBER, u64::from(tid));
+        let mut registers: [u64; REGISTERS] = std::array::from_fn(|at| at as u64);
+        registers[RIP] = TEXT + 0x1000;
+        registers[RSP] = 0x7fff_0000;
+        registers[FS_BASE] = 0x7000_0000;
+        writer.words(tags::thread::REGISTERS, &registers);
+    })
+}
+
+/// A file record of `token` and `kind`, read and write, with what `more`
+/// writes.
+fn file_record(token: u64, kind: FileKind, more: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
+    record(RecordKind::File, |writer| {
+        writer.u64(tags::file::TOKEN, token);
+        writer.u64(tags::file::KIND, kind.raw());
+        Status { flags: 0, rights: 3 }.write(writer);
+        more(writer);
+    })
+}
+
+/// A file of the machine's at `path`, which has `links` names.
+fn plain_file(token: u64, path: &[u8], links: u64) -> Vec<u8> {
+    file_record(token, FileKind::File, |writer| {
+        writer.bytes(tags::file::PATH, path);
+        NodeState { kind: 1, size: 4, links, number: 7 }.write(writer);
+    })
+}
+
+fn pipe_end(token: u64, pipe: u64, way: Way) -> Vec<u8> {
+    file_record(token, FileKind::Pipe, |writer| {
+        PipeEnd { token: pipe, way, size: 65_536, bytes: 0 }.write(writer);
+    })
+}
+
+fn counter(token: u64) -> Vec<u8> {
+    file_record(token, FileKind::Counter, |writer| {
+        Counter { value: 3, semaphore: false }.write(writer);
+    })
+}
+
+/// A process of the fake container.
+#[derive(Debug, Clone)]
+struct Proc {
+    pid: u32,
+    machine: u64,
+    parent: u32,
+    threads: Vec<u32>,
+    /// Its descriptors, and the record of the file each holds.
+    files: Vec<(u32, Vec<u8>)>,
+    areas: Vec<Area>,
+    /// The kernel's refusal of it.
+    refused: Option<&'static str>,
+}
+
+impl Proc {
+    /// Process `pid`, a child of `parent`, with one thread, a program and
+    /// a heap.
+    fn new(pid: u32, parent: u32) -> Proc {
+        Proc {
+            pid,
+            machine: 4000 + u64::from(pid),
+            parent,
+            threads: vec![pid],
+            files: Vec::new(),
+            areas: vec![
+                area(TEXT, 2, RegionKind::PrivateFile, b"/bin/app"),
+                area(HEAP, 3, RegionKind::PrivateAnonymous, b""),
+            ],
+            refused: None,
+        }
+    }
+}
+
+/// A mapping of `pages` pages at `start`.
+fn area(start: u64, pages: u64, kind: RegionKind, path: &[u8]) -> Area {
+    Area {
+        start,
+        end: start + pages * PAGE_SIZE,
+        rights: 3,
+        offset: 0,
+        token: start,
+        kind: kind as u32,
+        flags: 0,
+        path: path.to_vec(),
+        name: Vec::new(),
+    }
+}
+
+/// A kernel that records each call in the words of the fake system of
+/// `assemble`'s tests, which makes the objects.
+struct Fake {
+    system: System,
+    processes: Vec<Proc>,
+    /// Whether `pause` froze the domain already.
+    paused: bool,
+    /// Whether a freeze holds every thread.
+    freezes: bool,
+    /// How many threads do not settle.
+    unsettled: u32,
+    /// The process each slot the fake gave holds, by number.
+    slots: BTreeMap<u32, u32>,
+    /// The process of each space, by number.
+    spaces: BTreeMap<u32, u32>,
+    /// The threads a restore made, by process slot.
+    made_threads: BTreeMap<u32, u64>,
+}
+
+impl Fake {
+    fn new(processes: Vec<Proc>) -> Fake {
+        Fake {
+            system: System::new(),
+            processes,
+            paused: false,
+            freezes: true,
+            unsettled: 0,
+            slots: BTreeMap::from([(FIRST, 1)]),
+            spaces: BTreeMap::new(),
+            made_threads: BTreeMap::new(),
+        }
+    }
+
+    fn call(&mut self, words: String) -> Result<(), Failed> {
+        self.system.call(words)
+    }
+
+    /// The process in slot `slot`.
+    fn process(&self, slot: u32) -> &Proc {
+        let pid = self.slots[&slot];
+        self.processes.iter().find(|process| process.pid == pid).unwrap()
+    }
+
+    fn calls(&self) -> &[String] {
+        &self.system.calls
+    }
+
+    fn at(&self, start: &str) -> usize {
+        self.system.at(start)
+    }
+
+    fn has(&self, start: &str) -> bool {
+        self.system.has(start)
+    }
+
+    /// The index of the first call that starts with `start` after call
+    /// `after`.
+    fn after(&self, after: usize, start: &str) -> usize {
+        after
+            + 1
+            + self.calls()[after + 1..]
+                .iter()
+                .position(|call| call.starts_with(start))
+                .unwrap_or_else(|| panic!("no call {start} after {after}: {:#?}", self.calls()))
+    }
+}
+
+impl Calls for Fake {
+    fn system(&mut self) -> &mut dyn crate::hull::assemble::System {
+        &mut self.system
+    }
+
+    fn frozen(&mut self) -> Result<bool, Failed> {
+        self.call("frozen".into())?;
+        Ok(self.paused)
+    }
+    fn freeze(&mut self) -> Result<bool, Failed> {
+        self.call("freeze".into())?;
+        Ok(self.freezes)
+    }
+    fn thaw(&mut self) -> Result<(), Failed> {
+        self.call("thaw".into())
+    }
+    fn settle(&mut self, wait: Duration) -> Result<(bool, u32), Failed> {
+        self.call(format!("settle {}", wait.as_secs()))?;
+        Ok((self.unsettled == 0, self.unsettled))
+    }
+    fn set_quiet(&mut self, quiet: bool) -> Result<(), Failed> {
+        self.call(format!("set_quiet {quiet}"))
+    }
+    fn stop(&mut self) {
+        let _ = self.call("stop".into());
+    }
+
+    fn numbers(&mut self) -> Result<Vec<(u32, u64)>, Failed> {
+        self.call("numbers".into())?;
+        let mut numbers: Vec<(u32, u64)> = self.processes.iter().map(|p| (p.pid, p.machine)).collect();
+        numbers.sort_unstable();
+        Ok(numbers)
+    }
+    fn process_of(&mut self, machine: u64) -> Result<u32, Failed> {
+        let slot = self.system.make(format!("process_of {machine}"))?;
+        let pid = self.processes.iter().find(|p| p.machine == machine).ok_or("gone")?.pid;
+        self.slots.insert(slot, pid);
+        Ok(slot)
+    }
+    fn machine_of(&mut self, number: u32) -> Result<u64, Failed> {
+        self.call(format!("machine_of {number}"))?;
+        Ok(4000 + u64::from(number))
+    }
+    fn clock_offsets(&mut self) -> Result<(i64, i64), Failed> {
+        self.call("clock_offsets".into())?;
+        Ok((-100, 50))
+    }
+    fn set_clock_offsets(&mut self, monotonic_ns: i64, boottime_ns: i64) -> Result<(), Failed> {
+        self.call(format!("set_clock_offsets {monotonic_ns} {boottime_ns}"))
+    }
+    fn clocks(&mut self) -> Result<Clocks, Failed> {
+        self.call("clocks".into())?;
+        Ok(Clocks { monotonic_ns: 1_000, boottime_ns: 2_000, realtime_ns: 3_000_000_000 })
+    }
+    fn setting(&mut self, name: &str) -> Result<String, Failed> {
+        self.call(format!("setting {name}"))?;
+        Ok("1\n".into())
+    }
+    fn set_setting(&mut self, name: &str, value: &str) -> Result<(), Failed> {
+        self.call(format!("set_setting {name} {value}"))
+    }
+
+    fn save(&mut self, process: u32) -> Result<Saved, Failed> {
+        let found = self.process(process).clone();
+        self.call(format!("save {}", found.pid))?;
+        Ok(match found.refused {
+            Some(why) => Saved::Refused(why),
+            None => Saved::Record(process_record(found.pid, found.parent)),
+        })
+    }
+    fn save_thread(&mut self, process: u32, index: u32) -> Result<Option<Saved>, Failed> {
+        let found = self.process(process).clone();
+        self.call(format!("save_thread {} {index}", found.pid))?;
+        let tid = found.threads.get(index as usize);
+        Ok(tid.map(|&tid| Saved::Record(thread_record(tid))))
+    }
+    fn descriptors(&mut self, process: u32) -> Result<Vec<u32>, Failed> {
+        let found = self.process(process).clone();
+        self.call(format!("descriptors {}", found.pid))?;
+        Ok(found.files.iter().map(|(fd, _)| *fd).collect())
+    }
+    fn describe(
+        &mut self,
+        process: u32,
+        slot: u32,
+        _data: BorrowedFd<'_>,
+        offset: u64,
+    ) -> Result<Described, Failed> {
+        let found = self.process(process).clone();
+        let fd = slot - SLOT_FD_BASE;
+        self.call(format!("describe {} {fd} at {offset}", found.pid))?;
+        let (_, record) = found.files.iter().find(|(n, _)| *n == fd).ok_or("no such file")?;
+        let data_size = FileRecord::read(record).unwrap().data_size().unwrap();
+        Ok(Described::File { record: record.clone(), data_size })
+    }
+    fn content(&mut self, process: u32, slot: u32, max: u64) -> Result<Option<Vec<u8>>, Failed> {
+        let pid = self.process(process).pid;
+        self.call(format!("content {pid} {} {max}", slot - SLOT_FD_BASE))?;
+        Ok(Some(b"gone".to_vec()))
+    }
+    fn ipc_records(&mut self) -> Result<Vec<Vec<u8>>, Failed> {
+        self.call("ipc_records".into())?;
+        Ok(Vec::new())
+    }
+    fn digest(&mut self, path: &[u8]) -> Result<String, Failed> {
+        self.call(format!("digest {}", String::from_utf8_lossy(path)))?;
+        Ok(DIGEST.into())
+    }
+
+    fn space_of(&mut self, process: u32) -> Result<u32, Failed> {
+        let space = self.system.make(format!("space_of {process}"))?;
+        if let Some(&pid) = self.slots.get(&process) {
+            self.spaces.insert(space, pid);
+        }
+        Ok(space)
+    }
+    fn regions(&mut self, space: u32) -> Result<Vec<Area>, Failed> {
+        let pid = self.spaces[&space];
+        self.call(format!("regions {pid}"))?;
+        Ok(self.processes.iter().find(|p| p.pid == pid).unwrap().areas.clone())
+    }
+    fn save_pages(
+        &mut self,
+        space: u32,
+        range: (u64, u64),
+        file: BorrowedFd<'_>,
+        offset: u64,
+        written_only: bool,
+    ) -> Result<Vec<PageRun>, Failed> {
+        let pid = self.spaces[&space];
+        let (start, size) = range;
+        self.call(format!("save_pages {pid} {start:#x} {size:#x} {written_only}"))?;
+        let pages = size / PAGE_SIZE;
+        let run = |kind: PageRunKind| PageRun {
+            address: start,
+            pages,
+            from_process: 0,
+            from_address: 0,
+            kind: kind as u32,
+            reserved: 0,
+        };
+        if written_only {
+            return Ok(vec![run(PageRunKind::Unchanged)]);
+        }
+        let file = File::from(file.try_clone_to_owned().unwrap());
+        let fill = u8::try_from(pid).unwrap();
+        file.write_all_at(&vec![fill; usize::try_from(size).unwrap()], offset).unwrap();
+        Ok(vec![run(PageRunKind::Written)])
+    }
+    fn track_writes(&mut self, space: u32) -> Result<(), Failed> {
+        let pid = self.spaces[&space];
+        self.call(format!("track_writes {pid}"))
+    }
+
+    fn restore(
+        &mut self,
+        process: u32,
+        record: &[u8],
+        parent: u32,
+        base_filter: &[u8],
+    ) -> Result<(), Failed> {
+        let pid = radix_checkpoint::process::ProcessRecord::read(record).unwrap().numbers.pid;
+        self.slots.insert(process, pid);
+        self.call(format!("restore {pid} in {process} parent {parent} filter {}", base_filter.len()))
+    }
+    fn restore_thread(&mut self, process: u32, record: &[u8]) -> Result<u64, Failed> {
+        let tid = radix_checkpoint::thread::ThreadRecord::read(record).unwrap().number;
+        self.call(format!("restore_thread {} {tid}", self.slots[&process]))?;
+        *self.made_threads.entry(process).or_default() += 1;
+        Ok(u64::from(tid))
+    }
+    fn map(&mut self, space: u32, map: &Map) -> Result<(), Failed> {
+        self.call(format!("map {space} {map:?}"))
+    }
+    fn map_vdso(
+        &mut self,
+        space: u32,
+        at: u64,
+        build_id: &[u8],
+        entries: u32,
+    ) -> Result<bool, Failed> {
+        self.call(format!("map_vdso {space} {at:#x} {} {entries}", build_id.len()))?;
+        Ok(false)
+    }
+    fn load_pages(
+        &mut self,
+        space: u32,
+        at: u64,
+        _file: BorrowedFd<'_>,
+        offset: u64,
+        pages: u64,
+    ) -> Result<(), Failed> {
+        self.call(format!("load_pages {space} {at:#x} from {offset} {pages}"))
+    }
+    fn share_pages(
+        &mut self,
+        space: u32,
+        from: (u32, u64),
+        at: u64,
+        pages: u64,
+    ) -> Result<(), Failed> {
+        self.call(format!("share_pages {space} {at:#x} from {} {:#x} {pages}", from.0, from.1))
+    }
+
+    fn make(&mut self, how: &Make) -> Result<u32, Failed> {
+        let words = match how {
+            Make::Open { path, .. } => format!("open {}", String::from_utf8_lossy(path)),
+            Make::Ghost { path, .. } => format!("ghost {}", String::from_utf8_lossy(path)),
+            other => format!("{other:?}"),
+        };
+        self.system.make(format!("make {words}"))
+    }
+    fn make_pair(&mut self, pair: Pair) -> Result<(u32, u32), Failed> {
+        let first = self.system.make(format!("make_pair {pair:?}"))?;
+        let second = self.system.make(format!("make_pair {pair:?} other"))?;
+        Ok((first, second))
+    }
+    fn bind(&mut self, socket: u32, path: &[u8]) -> Result<(), Failed> {
+        self.call(format!("bind {socket} {}", String::from_utf8_lossy(path)))
+    }
+    fn listen(&mut self, socket: u32, backlog: u32) -> Result<(), Failed> {
+        self.call(format!("listen {socket} {backlog}"))
+    }
+    fn connect(&mut self, socket: u32, path: &[u8]) -> Result<(), Failed> {
+        self.call(format!("connect {socket} {}", String::from_utf8_lossy(path)))
+    }
+    fn write_file(
+        &mut self,
+        file: u32,
+        at: u64,
+        _from: BorrowedFd<'_>,
+        extent: (u64, u64),
+    ) -> Result<(), Failed> {
+        self.call(format!("write_file {file} {at} {} {}", extent.0, extent.1))
+    }
+    fn set_size(&mut self, file: u32, size: u64) -> Result<(), Failed> {
+        self.call(format!("set_size {file} {size}"))
+    }
+    fn seal(&mut self, file: u32, seals: u32) -> Result<(), Failed> {
+        self.call(format!("seal {file} {seals}"))
+    }
+    fn watch_add(&mut self, file: u32, path: &[u8], mask: u32) -> Result<(), Failed> {
+        self.call(format!("watch_add {file} {} {mask}", String::from_utf8_lossy(path)))
+    }
+    fn restore_file(
+        &mut self,
+        file: u32,
+        record: &[u8],
+        data: (BorrowedFd<'_>, u64),
+        passed: &[u32],
+    ) -> Result<(), Failed> {
+        let token = FileRecord::read(record).unwrap().token;
+        self.call(format!("restore_file {file} {token:#x} at {} passing {passed:?}", data.1))
+    }
+    fn restore_socket(
+        &mut self,
+        record: &[u8],
+        _data: BorrowedFd<'_>,
+        offset: u64,
+    ) -> Result<u32, Failed> {
+        self.system.make(format!("restore_socket {} at {offset}", record.len()))
+    }
+    fn ipc_restore(
+        &mut self,
+        record: &[u8],
+        _data: BorrowedFd<'_>,
+        offset: u64,
+    ) -> Result<(), Failed> {
+        self.call(format!("ipc_restore {} at {offset}", record.len()))
+    }
+    fn queue_add(
+        &mut self,
+        queue: u32,
+        target: Option<u32>,
+        watch: &QueueWatch,
+    ) -> Result<(), Failed> {
+        self.call(format!("queue_add {queue} {target:?} {}", watch.ident))
+    }
+}
+
+/// A new empty folder for a test.
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("hull-checkpoint-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn open(path: &Path) -> Dir {
+    Dir::open(path.to_str().unwrap()).unwrap()
+}
+
+/// A container of process 1, its child 2 with a counter, a file and a
+/// pipe to 1, and 3, a child of 2, with two threads.
+fn container() -> Vec<Proc> {
+    let mut first = Proc::new(1, 0);
+    first.files = vec![(0, pipe_end(0x21, 0x20, Way::Reads)), (4, plain_file(0x30, b"/etc/hosts", 1))];
+    let mut second = Proc::new(2, 1);
+    second.files = vec![(3, pipe_end(0x22, 0x20, Way::Writes)), (5, counter(0x40))];
+    let mut third = Proc::new(3, 2);
+    third.threads = vec![3, 8];
+    third.files = vec![(5, counter(0x40))];
+    // The numbers list them out of tree order.
+    vec![third, first, second]
+}
+
+/// A checkpoint request of the container `checkpoint-test`.
+fn request(options: Options) -> save::Request<'static> {
+    save::Request {
+        id: "checkpoint-test",
+        options,
+        parent: None,
+        first: (FIRST, 4001),
+        own_space: true,
+        own_ipc: true,
+    }
+}
+
+/// Checkpoints `fake` with `request` to a new folder `name`: the result,
+/// and the folder.
+fn checkpoint(fake: &mut Fake, request: &save::Request<'_>, name: &str) -> (Result<Done, String>, PathBuf) {
+    let dir = folder(name);
+    let image = Folder::new(open(&dir));
+    let work = Folder::new(open(&dir));
+    (save::checkpoint(fake, request, &image, &work), dir)
+}
+
+#[test]
+fn a_checkpoint_freezes_settles_and_quiets_before_it_saves_then_stops() {
+    let mut fake = Fake::new(container());
+    let (done, _) = checkpoint(&mut fake, &request(Options::default()), "order");
+    let done = done.unwrap();
+    assert!(done.stopped);
+    let frozen = fake.at("freeze");
+    let settled = fake.after(frozen, "settle 5");
+    let quiet = fake.after(settled, "set_quiet true");
+    let saved = fake.after(quiet, "save ");
+    let described = fake.after(saved, "describe ");
+    let memory = fake.after(described, "save_pages ");
+    let stopped = fake.after(memory, "stop");
+    assert!(stopped == fake.calls().len() - 1, "{:#?}", fake.calls());
+    // Stopped with the space quiet, so no peer hears of it; never thawed.
+    assert!(!fake.has("thaw") && !fake.has("set_quiet false"), "{:#?}", fake.calls());
+    // Process 1 is the keeper's own; the rest come from their numbers.
+    assert_eq!(fake.system.all("process_of").len(), 2);
+    assert!(!fake.has("track_writes"));
+    assert_eq!(done.stats.pages_written, 3 * 5);
+    assert_eq!(done.stats.pages_scanned, 3 * 5);
+}
+
+#[test]
+fn leave_running_lets_the_space_speak_and_thaws() {
+    let mut fake = Fake::new(container());
+    let options = Options { leave_running: true, ..Options::default() };
+    let (done, _) = checkpoint(&mut fake, &request(options), "leave");
+    assert!(!done.unwrap().stopped);
+    let spoke = fake.at("set_quiet false");
+    fake.after(spoke, "thaw");
+    assert!(!fake.has("stop"));
+}
+
+#[test]
+fn a_paused_container_is_left_frozen() {
+    let mut fake = Fake::new(container());
+    fake.paused = true;
+    let options = Options { leave_running: true, ..Options::default() };
+    let (done, _) = checkpoint(&mut fake, &request(options), "paused");
+    done.unwrap();
+    assert!(!fake.has("freeze") && !fake.has("thaw"), "{:#?}", fake.calls());
+    assert!(fake.has("settle"));
+}
+
+#[test]
+fn threads_that_do_not_settle_are_counted_and_the_container_thawed() {
+    let mut fake = Fake::new(container());
+    fake.unsettled = 3;
+    let (done, dir) = checkpoint(&mut fake, &request(Options::default()), "unsettled");
+    assert_eq!(
+        done.unwrap_err(),
+        "3 of the container's threads did not settle within 5 s"
+    );
+    assert!(fake.has("thaw") && !fake.has("save ") && !fake.has("stop"));
+    assert!(!fake.has("set_quiet"), "{:#?}", fake.calls());
+    let log = std::fs::read_to_string(dir.join(log::DUMP)).unwrap();
+    assert!(log.contains("did not settle"), "{log}");
+}
+
+#[test]
+fn a_freeze_that_does_not_hold_thaws_and_says_so() {
+    let mut fake = Fake::new(container());
+    fake.freezes = false;
+    let (done, _) = checkpoint(&mut fake, &request(Options::default()), "unfrozen");
+    assert_eq!(
+        done.unwrap_err(),
+        "could not freeze the container's processes within 10 s"
+    );
+    assert!(fake.has("thaw") && !fake.has("settle"));
+}
+
+#[test]
+fn each_refusal_names_what_and_leaves_the_container_running() {
+    let cases: [(&str, fn(&mut Vec<Proc>), &str); 6] = [
+        ("exec", |p| p.push(Proc::new(9, 0)), "process 9 was started by `hull exec`"),
+        ("traced", |p| p[2].refused = Some("it is traced"), "process 2: it is traced"),
+        (
+            "lock",
+            |p| {
+                let locked = file_record(0x50, FileKind::File, |writer| {
+                    writer.bytes(tags::file::PATH, b"/data/db");
+                    NodeState { kind: 1, size: 4, links: 1, number: 9 }.write(writer);
+                    Lock { process: 0, whole: true, exclusive: true, start: 0, end: u64::MAX }
+                        .write(writer);
+                });
+                p[1].files.push((7, locked));
+            },
+            "descriptor 7 of process 1: it holds a lock: checkpoint with --file-locks",
+        ),
+        (
+            "outside",
+            |p| p[0].files.push((6, pipe_end(0x60, 0x61, Way::Writes))),
+            "descriptor 6 of process 3: a pipe whose other end is outside the container",
+        ),
+        (
+            "device",
+            |p| p[1].areas.push(area(0x100_0000, 1, RegionKind::Other, b"")),
+            "process 1 maps frames, a ring or a device at 0x1000000",
+        ),
+        (
+            "segment",
+            |p| p[2].areas.push(area(0x100_0000, 1, RegionKind::Segment, b"")),
+            "process 2 maps a System V segment at 0x1000000",
+        ),
+    ];
+    for (name, change, said) in cases {
+        let mut processes = container();
+        change(&mut processes);
+        let mut fake = Fake::new(processes);
+        let (done, _) = checkpoint(&mut fake, &request(Options::default()), name);
+        let why = done.unwrap_err();
+        assert!(why.starts_with(said), "{name}: {why}");
+        assert!(fake.has("thaw") && fake.has("set_quiet false"), "{name}: {:#?}", fake.calls());
+        assert!(!fake.has("stop"), "{name}");
+    }
+}
+
+#[test]
+fn a_pre_dump_writes_memory_alone_tracks_writes_and_goes_on() {
+    let mut fake = Fake::new(container());
+    let options = Options { pre_dump: true, ..Options::default() };
+    let (done, dir) = checkpoint(&mut fake, &request(options), "pre-dump");
+    assert!(!done.unwrap().stopped);
+    assert!(!fake.has("save_thread") && !fake.has("describe") && !fake.has("set_quiet"));
+    assert_eq!(fake.system.all("track_writes").len(), 3);
+    assert!(fake.has("thaw") && !fake.has("stop"));
+    let image = Image::read(&open(&dir)).unwrap();
+    assert!(image.header.options.pre_dump && image.files.is_empty());
+    assert!(!dir.join(image::process_name(1)).exists());
+}
+
+#[test]
+fn a_checkpoint_with_a_parent_writes_only_what_changed() {
+    let mut fake = Fake::new(container());
+    let options = Options { pre_dump: true, ..Options::default() };
+    let (done, dir) = checkpoint(&mut fake, &request(options), "parent");
+    done.unwrap();
+    let parent = Image::read(&open(&dir)).unwrap();
+    let mut fake = Fake::new(container());
+    // Process 3 is another process of the same number now.
+    fake.processes[0].machine = 7003;
+    let mut asked = request(Options::default());
+    asked.parent = Some(("../parent", &parent));
+    let (done, child) = checkpoint(&mut fake, &asked, "child");
+    let done = done.unwrap();
+    assert_eq!(done.stats.pages_skipped_parent, 2 * 5);
+    assert_eq!(done.stats.pages_written, 5);
+    assert!(fake.has("save_pages 3 0x400000 0x2000 false"), "{:#?}", fake.calls());
+    assert!(fake.has("save_pages 1 0x400000 0x2000 true"));
+    let image = Image::read(&open(&child)).unwrap();
+    assert_eq!(image.header.parent.as_deref(), Some("../parent"));
+
+    // A full image is no parent.
+    let mut asked = request(Options::default());
+    let full = Image::read(&open(&child)).unwrap();
+    asked.parent = Some(("../full", &full));
+    let (done, _) = checkpoint(&mut Fake::new(container()), &asked, "not-parent");
+    assert_eq!(done.unwrap_err(), "--parent-path ../full: the parent image is no pre-dump");
+}
+
+#[test]
+fn the_image_reads_back_as_written_with_the_stats_and_log() {
+    let mut fake = Fake::new(container());
+    let (done, dir) = checkpoint(&mut fake, &request(Options::default()), "image");
+    let done = done.unwrap();
+    let image = Image::read(&open(&dir)).unwrap();
+    let header = &image.header;
+    assert_eq!(header.id, "checkpoint-test");
+    let order: Vec<(u32, u32)> = header.processes.iter().map(|p| (p.pid, p.parent)).collect();
+    assert_eq!(order, [(1, 0), (2, 1), (3, 2)]);
+    assert_eq!(header.processes[2].threads, [3, 8]);
+    // The container's clocks are the machine's moved by its offsets.
+    assert_eq!((header.clocks.monotonic_ns, header.clocks.boottime_ns), (900, 2_050));
+    assert_eq!(header.settings.len(), image::SETTINGS.len());
+    assert_eq!(image.mapped["/bin/app"], DIGEST);
+    // The counter two processes hold is one open file, held twice.
+    let counter = image.files.iter().find(|file| file.token == 0x40).unwrap();
+    assert_eq!(counter.holders.len(), 2);
+    // The pipe is whole inside the container: no standard descriptor.
+    assert!(image.files.iter().all(|file| file.stdio.is_none()));
+    let pages = std::fs::read(dir.join(image::pages_name(3))).unwrap();
+    assert_eq!(pages.len() as u64, 5 * PAGE_SIZE);
+    assert!(pages.iter().all(|&byte| byte == 3));
+    let dump = std::fs::read(dir.join(stats::DUMP)).unwrap();
+    assert_eq!(dump[..8], [0x40, 0x59, 0x10, 0x55, 0x06, 0x33, 0x09, 0x57]);
+    assert_eq!(dump, done.stats.bytes());
+    let log = std::fs::read_to_string(dir.join(log::DUMP)).unwrap();
+    assert!(log.contains("stopped the container"), "{log}");
+}
+
+#[test]
+fn an_outside_end_held_as_process_1s_standard_descriptor_is_carried_as_it() {
+    let mut processes = container();
+    processes[1].files.push((1, pipe_end(0x70, 0x71, Way::Writes)));
+    let mut fake = Fake::new(processes);
+    let (done, dir) = checkpoint(&mut fake, &request(Options::default()), "stdio");
+    done.unwrap();
+    let image = Image::read(&open(&dir)).unwrap();
+    let out = image.files.iter().find(|file| file.token == 0x70).unwrap();
+    assert_eq!(out.stdio, Some(1));
+}
+
+/// The folder `name` with an image of a container of process 1 alone,
+/// which holds a counter: the image the reader's tests change.
+pub(super) fn small_image(name: &str) -> PathBuf {
+    let mut first = Proc::new(1, 0);
+    first.files = vec![(3, counter(0x40))];
+    let mut fake = Fake::new(vec![first]);
+    let (done, dir) = checkpoint(&mut fake, &request(Options::default()), name);
+    done.unwrap();
+    dir
+}
+
+/// What each process is put in at a restore.
+fn joined() -> Joined {
+    Joined {
+        domain: 10,
+        view: 11,
+        numbers: 12,
+        users: 13,
+        host: None,
+        network: Some(14),
+        ipc: None,
+        cgroup: None,
+        endpoint: 15,
+    }
+}
+
+/// An image of [`container`], in a new folder `name`.
+fn image_of(name: &str, processes: Vec<Proc>) -> (Image, Dir) {
+    let mut fake = Fake::new(processes);
+    let (done, dir) = checkpoint(&mut fake, &request(Options::default()), name);
+    done.unwrap();
+    (Image::read(&open(&dir)).unwrap(), open(&dir))
+}
+
+/// Restores `image` from `dir` with `frozen`, and a fake with nothing
+/// made.
+fn restore_image(
+    image: &Image,
+    dir: Dir,
+    frozen: bool,
+    failing: Option<&'static str>,
+) -> (Result<Restored, String>, Fake) {
+    let mut fake = Fake::new(Vec::new());
+    fake.system.failing = failing;
+    let joined = joined();
+    let folders = [dir];
+    let request = restore::Request {
+        image,
+        folders: &folders,
+        parents: &[],
+        joined: &joined,
+        base_filter: b"filter",
+        keeper: KEEPER,
+        stdio: STDIO,
+        frozen,
+        own_space: true,
+        own_ipc: true,
+        tcp_established: false,
+        file_locks: false,
+    };
+    let restored = restore::restore(&mut fake, &request, &mut Log::none());
+    (restored, fake)
+}
+
+#[test]
+fn a_restore_makes_parents_first_memory_before_threads_and_files_last() {
+    let (image, dir) = image_of("restore", container());
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    let restored = restored.unwrap();
+    let frozen = fake.at("freeze");
+    let quiet = fake.after(frozen, "set_quiet true");
+    let clocks = fake.after(quiet, "set_clock_offsets");
+    let first = fake.after(clocks, "restore 1 in");
+    let filtered = &fake.calls()[first];
+    assert!(filtered.ends_with(&format!("parent {KEEPER} filter 6")), "{filtered}");
+    let mapped = fake.after(first, "map ");
+    let loaded = fake.after(mapped, "load_pages");
+    let thread = fake.after(loaded, "restore_thread");
+    let second = fake.after(thread, "restore 2 in");
+    let third = fake.after(second, "restore 3 in");
+    let pipe = fake.after(third, "make_pair Pipe");
+    let file = fake.after(pipe, "restore_file");
+    let given = fake.after(file, "share ");
+    let spoke = fake.after(given, "set_quiet false");
+    let thawed = fake.after(spoke, "thaw");
+    assert_eq!(thawed, fake.calls().len() - 1, "{:#?}", fake.calls());
+    // Process 2's parent is the process 1 just made.
+    let parent_slot = fake.calls()[first].split(' ').nth(3).unwrap().to_string();
+    assert!(fake.calls()[second].contains(&format!("parent {parent_slot} ")));
+    assert_eq!(fake.system.all("restore_thread").len(), 4);
+    assert_eq!(restored.first.local, 1);
+    assert_eq!(restored.others.len(), 2);
+    assert!(restored.deferred.is_empty());
+    assert!(restored.stats.restore_time >= restored.stats.forking_time);
+    // The counter two processes held is made once and given to both.
+    assert_eq!(fake.system.all("make Counter").len(), 1);
+    assert!(fake.has("make open /etc/hosts"));
+}
+
+#[test]
+fn a_frozen_restore_stays_frozen_and_quiet() {
+    let (image, dir) = image_of("frozen", container());
+    let (restored, fake) = restore_image(&image, dir, true, None);
+    restored.unwrap();
+    assert!(fake.has("set_quiet true"));
+    assert!(!fake.has("thaw") && !fake.has("set_quiet false"), "{:#?}", fake.calls());
+}
+
+#[test]
+fn a_restore_that_fails_stops_the_domain_and_names_the_record() {
+    let (image, dir) = image_of("fails", container());
+    let (restored, fake) = restore_image(&image, dir, false, Some("restore_thread"));
+    assert_eq!(restored.unwrap_err(), "thread-1-1.rec: restore_thread: refused");
+    assert_eq!(fake.calls().last().unwrap(), "stop");
+    assert!(!fake.has("thaw"));
+}
+
+#[test]
+fn a_restore_refuses_what_it_was_not_asked_to_take() {
+    let (image, dir) = image_of("pre-dump-restore", container());
+    let mut pre_dump = image.clone();
+    pre_dump.header.options.pre_dump = true;
+    let (restored, fake) = restore_image(&pre_dump, dir, false, None);
+    assert_eq!(restored.unwrap_err(), "the image is a pre-dump, which holds memory alone");
+    assert!(!fake.has("freeze"));
+
+    let mut locked = image;
+    locked.files.push(image::OpenFile {
+        token: 0x51,
+        record: file_record(0x51, FileKind::File, |writer| {
+            writer.bytes(tags::file::PATH, b"/data/db");
+            Lock { process: 0, whole: true, exclusive: false, start: 0, end: u64::MAX }
+                .write(writer);
+        }),
+        data: None,
+        content: None,
+        holders: Vec::new(),
+        stdio: None,
+    });
+    let dir = open(&folder("pre-dump-restore"));
+    let (restored, _) = restore_image(&locked, dir, false, None);
+    assert_eq!(restored.unwrap_err(), "the image holds a lock: restore with --file-locks");
+}
+
+#[test]
+fn a_deleted_file_is_carried_whole_and_made_without_a_name() {
+    let mut processes = container();
+    processes[1].files.push((8, plain_file(0x80, b"/tmp/scratch", 0)));
+    let (image, dir) = image_of("deleted", processes);
+    let file = image.files.iter().find(|file| file.token == 0x80).unwrap();
+    assert_eq!(file.content.map(|content| content.size), Some(4));
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    restored.unwrap();
+    let ghost = fake.at("make ghost /tmp/scratch");
+    fake.after(ghost, "write_file");
+}
+
+#[test]
+fn the_stats_files_are_criu_s() {
+    let dump = stats::Dump { frozen_time: 5, pages_written: 9, ..stats::Dump::default() }.bytes();
+    let restore = stats::Restore { pages_restored: 9, ..stats::Restore::default() }.bytes();
+    for bytes in [&dump, &restore] {
+        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), stats::IMAGE_MAGIC);
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), stats::STATS_MAGIC);
+        let size = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        assert_eq!(size as usize, bytes.len() - 12);
+    }
+    // StatsEntry's dump is field 1, its restore field 2, each a message.
+    assert_eq!(dump[12], 1 << 3 | 2);
+    assert_eq!(restore[12], 2 << 3 | 2);
+}

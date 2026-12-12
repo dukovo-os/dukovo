@@ -59,7 +59,20 @@
 //!   (`stats::Figures`), which `events --stats` prints as runc's line;
 //! - `address`: it answers `ok` and where its space is on each segment as
 //!   a JSON list, or `ok` alone for a container on the person's own
-//!   network or on none, which `state` shows.
+//!   network or on none, which `state` shows;
+//! - `checkpoint {"options": O, "parent": P}`: it writes the container to
+//!   the image folder that comes with the record, with `dump.log` and
+//!   `stats-dump` in the work folder after it, and with `--parent-path`
+//!   P the parent image's folder last (`checkpoint::save`). Unless O
+//!   leaves it running, the container is stopped then and the keeper
+//!   ends, as runc destroys a checkpointed container;
+//! - `restore {"frozen": F, "parents": N, ...}`: in place of `first`, it
+//!   makes the container again from the image folder that comes with the
+//!   record (`checkpoint::restore`), with `restore.log` and
+//!   `stats-restore` in the work folder after it, process 1's three
+//!   standard descriptors, and the N parent images' folders, nearest
+//!   first, and answers `ok LOCAL MACHINE` of process 1. With F the
+//!   container stays frozen, its network sockets waiting for `resume`.
 //!
 //! It answers `ok`, or `error` and why, and answers only the person it
 //! runs for (`socket_state`'s user). It starts linuxd again when it ends,
@@ -78,6 +91,7 @@ use std::time::{Duration, Instant};
 use socket2::{Domain, SockAddr, Socket, Type};
 use sysapi::net::FDS_MAX;
 
+use super::checkpoint::image::{CHAIN_MAX, Options};
 use super::config::Process;
 use super::cpuset::Requested;
 use super::network::{Join, Unpublish};
@@ -94,6 +108,9 @@ pub const RESTARTS: usize = 5;
 /// How long a command waits for the keeper's answer: `start` and `exec`
 /// wait for an exec, which reads the program from the root filesystem.
 const ANSWER_TIME: Duration = Duration::from_secs(30);
+/// How long `checkpoint` and `restore` wait for theirs: the keeper writes
+/// or reads the whole of the container's memory.
+const IMAGE_TIME: Duration = Duration::from_secs(600);
 /// How long the keeper waits for each record of a request.
 const REQUEST_TIME: Duration = Duration::from_secs(5);
 /// The longest record: one fills a sequenced packet socket's pipe, 64
@@ -143,6 +160,10 @@ pub enum Request {
     Frozen,
     /// The container's processes.
     Top,
+    /// Write the container to an image.
+    Checkpoint(CheckpointRequest),
+    /// Make the container again from an image, in place of `First`.
+    Restore(RestoreRequest),
 }
 
 /// What `exec` asks the keeper to start: the process, and the number in
@@ -152,6 +173,45 @@ pub enum Request {
 pub struct ExecRequest {
     pub process: Process,
     pub descriptors: Vec<u32>,
+}
+
+/// What `checkpoint` asks of the keeper. The image folder and the work
+/// folder come with it, and the parent image's folder with `parent`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointRequest {
+    pub options: Options,
+    /// `--parent-path`, as given.
+    pub parent: Option<String>,
+}
+
+/// What `restore` asks of the keeper. The image folder, the work folder
+/// and process 1's three standard descriptors come with it, then the
+/// folders of `parents` parent images, nearest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreRequest {
+    /// `--frozen`.
+    pub frozen: bool,
+    /// `--tcp-established`.
+    pub tcp_established: bool,
+    /// `--file-locks`.
+    pub file_locks: bool,
+    pub parents: usize,
+}
+
+impl CheckpointRequest {
+    /// How many folders come with it.
+    fn folders(&self) -> usize {
+        2 + usize::from(self.parent.is_some())
+    }
+}
+
+impl RestoreRequest {
+    /// How many descriptors come with it.
+    fn descriptors(&self) -> usize {
+        5 + self.parents
+    }
 }
 
 impl Request {
@@ -181,6 +241,8 @@ impl Request {
             Request::Resume => "resume".into(),
             Request::Frozen => "frozen".into(),
             Request::Top => "top".into(),
+            Request::Checkpoint(asked) => format!("checkpoint {}", serde_json::to_string(asked)?),
+            Request::Restore(asked) => format!("restore {}", serde_json::to_string(asked)?),
         })
     }
 
@@ -226,6 +288,17 @@ impl Request {
             ("resume", "") => Ok(Request::Resume),
             ("frozen", "") => Ok(Request::Frozen),
             ("top", "") => Ok(Request::Top),
+            ("checkpoint", asked) => serde_json::from_str(asked)
+                .map(Request::Checkpoint)
+                .map_err(|error| format!("no checkpoint to write: {error}")),
+            ("restore", asked) => match serde_json::from_str::<RestoreRequest>(asked) {
+                Ok(restore) if restore.parents <= CHAIN_MAX => Ok(Request::Restore(restore)),
+                Ok(restore) => Err(format!(
+                    "a restore with {} parent images, where {CHAIN_MAX} is the most",
+                    restore.parents
+                )),
+                Err(error) => Err(format!("no image to restore: {error}")),
+            },
             _ => Err(format!("no request: {line}")),
         }
     }
@@ -250,6 +323,8 @@ impl Request {
             Request::Resume => "resume",
             Request::Frozen => "frozen",
             Request::Top => "top",
+            Request::Checkpoint(_) => "checkpoint",
+            Request::Restore(_) => "restore",
         }
     }
 }
@@ -368,7 +443,16 @@ fn connect(dir: &Path) -> Option<UnixStream> {
 ///
 /// `None` when the keeper ended first, or `Some` of its refusal.
 fn answer_of(stream: &UnixStream) -> Result<String, Option<String>> {
-    match sysapi::poll::wait_readable(stream, ANSWER_TIME) {
+    answer_within(stream, ANSWER_TIME)
+}
+
+/// The next record from the keeper, within `time`.
+///
+/// # Errors
+///
+/// As [`answer_of`].
+fn answer_within(stream: &UnixStream, time: Duration) -> Result<String, Option<String>> {
+    match sysapi::poll::wait_readable(stream, time) {
         Ok(true) => {}
         Ok(false) => return Err(Some("the keeper did not answer".into())),
         Err(error) => return Err(Some(format!("the keeper's answer: {error}"))),
@@ -451,24 +535,83 @@ pub fn first(
     fds: &[BorrowedFd<'_>],
     alive: &dyn Fn() -> bool,
 ) -> Result<u64, String> {
+    let request = Request::First(numbers.to_vec());
+    let said = ask_new(dir, &request, fds, alive, ANSWER_TIME)
+        .map_err(|why| why.unwrap_or_else(|| "the keeper ended making process 1".into()))?;
+    machine_of(&said).ok_or_else(|| format!("the keeper answered ok {said:?}"))
+}
+
+/// Asks the keeper of the container in `dir`, which `restore` has just
+/// started, to make the container again from the image whose folder is
+/// the first of `fds`, as [`RestoreRequest`] lists them: process 1's
+/// machine number.
+///
+/// # Errors
+///
+/// As [`first`].
+pub fn restore(
+    dir: &Path,
+    request: RestoreRequest,
+    fds: &[BorrowedFd<'_>],
+    alive: &dyn Fn() -> bool,
+) -> Result<u64, String> {
+    let said = ask_new(dir, &Request::Restore(request), fds, alive, IMAGE_TIME)
+        .map_err(|why| why.unwrap_or_else(|| "the keeper ended restoring the container".into()))?;
+    machine_of(&said).ok_or_else(|| format!("the keeper answered ok {said:?}"))
+}
+
+/// Asks the keeper of the container in `dir` to write it to the image
+/// folder that is the first of `fds`, as [`CheckpointRequest`] lists them.
+///
+/// # Errors
+///
+/// `None` when no keeper answers, or `Some` of why it did not.
+pub fn checkpoint(
+    dir: &Path,
+    request: &CheckpointRequest,
+    fds: &[BorrowedFd<'_>],
+) -> Result<(), Option<String>> {
+    let stream = connect(dir).ok_or(None)?;
+    let line = Request::Checkpoint(request.clone())
+        .line()
+        .map_err(|error| Some(format!("asking the keeper: {error}")))?;
+    send_request(&stream, &line, fds)
+        .map_err(|error| Some(format!("asking the keeper: {error}")))?;
+    answer_within(&stream, IMAGE_TIME).map(drop)
+}
+
+/// Asks `request` with `fds` of the keeper of the container in `dir`,
+/// which has just been started: it waits for the keeper's socket while
+/// `alive` says the keeper runs, [`ANSWER_TIME`] at most, then `time`
+/// for the answer.
+///
+/// # Errors
+///
+/// As [`ask`], and when the keeper did not start.
+fn ask_new(
+    dir: &Path,
+    request: &Request,
+    fds: &[BorrowedFd<'_>],
+    alive: &dyn Fn() -> bool,
+    time: Duration,
+) -> Result<String, Option<String>> {
     let deadline = Instant::now() + ANSWER_TIME;
     let stream = loop {
         if let Some(stream) = connect(dir) {
             break stream;
         }
         if !alive() {
-            return Err("the keeper ended as it started".into());
+            return Err(Some("the keeper ended as it started".into()));
         }
         if Instant::now() >= deadline {
-            return Err("the keeper did not start".into());
+            return Err(Some("the keeper did not start".into()));
         }
         std::thread::sleep(LISTEN_LOOK);
     };
-    let line = Request::First(numbers.to_vec()).line().map_err(|error| error.to_string())?;
-    send_request(&stream, &line, fds).map_err(|error| format!("asking the keeper: {error}"))?;
-    let said = answer_of(&stream)
-        .map_err(|why| why.unwrap_or_else(|| "the keeper ended making process 1".into()))?;
-    machine_of(&said).ok_or_else(|| format!("the keeper answered ok {said:?}"))
+    let line = request.line().map_err(|error| Some(error.to_string()))?;
+    send_request(&stream, &line, fds)
+        .map_err(|error| Some(format!("asking the keeper: {error}")))?;
+    answer_within(&stream, time)
 }
 
 /// The machine number in the keeper's `LOCAL MACHINE`.
@@ -607,6 +750,8 @@ fn request_of(stream: &UnixStream) -> Result<(Request, Vec<OwnedFd>), String> {
     let wanted = match &request {
         Request::First(numbers) => numbers.len(),
         Request::Exec(exec) => exec.descriptors.len(),
+        Request::Checkpoint(checkpoint) => checkpoint.folders(),
+        Request::Restore(restore) => restore.descriptors(),
         _ => 0,
     };
     fds.truncate(wanted);
@@ -654,6 +799,7 @@ pub use running::run;
 /// The keeper itself, which only Dukovo runs: its kernel calls fail on
 /// the host.
 mod running {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::io;
     use std::net::{Ipv4Addr, SocketAddr};
@@ -666,19 +812,24 @@ mod running {
     use radix_abi::capability::{self, Rights};
     use radix_abi::{file, resource_domain, startup};
     use socket2::Socket;
+    use sysapi::dir::Dir;
     use sysapi::kernel::new_descriptor;
     use sysapi::poll::{PollFd, poll};
     use sysapi::space::{Space, Udp};
 
     use super::{
-        BATCH_BYTES, ExecRequest, FREEZE_TIME, PROGRAM, Request, Restarts, answer, connection,
-        listen, request_of, socket,
+        BATCH_BYTES, CheckpointRequest, ExecRequest, FREEZE_TIME, PROGRAM, Request, Restarts,
+        RestoreRequest, answer, connection, listen, request_of, socket,
     };
     use crate::hull::assemble::{
         self, Daemon, Joined, KEEPER_CGROUP, KEEPER_CONNECTION, KEEPER_ENDPOINT, KEEPER_FS_ROOT,
         KEEPER_IPC, KEEPER_LINUXD, KEEPER_LINUXD_ROOT, KEEPER_SPACE, KEEPER_VIEW, Kernel, Made,
         Program, Spaces, System,
     };
+    use crate::hull::checkpoint::image::{self, Folder, Image};
+    use crate::hull::checkpoint::log::{self, Log};
+    use crate::hull::checkpoint::restore::{self, Deferred};
+    use crate::hull::checkpoint::{Calls, Keeping, save, stats as checkpoint_stats};
     use crate::hull::commands::{CONFIG, own_ids};
     use crate::hull::lease::{self, Change, Lessee, Wire};
     use crate::hull::network::{self, Join, Unpublish};
@@ -745,9 +896,23 @@ mod running {
         /// The DHCP clients of its places, once it has started in a
         /// network space of its own.
         leases: Option<Leases>,
+        /// What a restore with `--frozen` left for `resume`.
+        thawing: Option<Thawing>,
         /// The descriptors linuxd is started from, kept open.
         _held: Vec<OwnedFd>,
         done: bool,
+    }
+
+    /// What a restore with `--frozen` leaves for `resume` to do before it
+    /// thaws the container.
+    struct Thawing {
+        /// The network sockets to make, and give to the processes.
+        deferred: Deferred,
+        /// The keeper's slots of the processes but process 1, which the
+        /// sockets are given to.
+        others: BTreeMap<u32, u32>,
+        /// Whether the network space is quiet, to be let speak.
+        quiet: bool,
     }
 
     /// The port a DHCP server listens on, and a client's.
@@ -1063,6 +1228,7 @@ mod running {
             cgroup,
             sessions: Vec::new(),
             leases: None,
+            thawing: None,
             _held: fds,
             done: false,
         };
@@ -1205,9 +1371,15 @@ mod running {
                 Request::Address => self.address(),
                 Request::Stats => self.stats(),
                 Request::Pause => Keeper::pause().map(|()| String::new()),
-                Request::Resume => Keeper::resume().map(|()| String::new()),
+                Request::Resume => self.resume().map(|()| String::new()),
                 Request::Frozen => Keeper::frozen(),
                 Request::Top => return self.top(&stream),
+                Request::Checkpoint(ref asked) => {
+                    self.checkpoint(asked, fds).map(|()| String::new())
+                }
+                Request::Restore(asked) => self
+                    .restore(asked, fds)
+                    .map(|made| format!("{} {}", made.local, made.machine)),
             };
             if let Err(why) = &result {
                 eprintln!("hull keeper: {}: {why}", request.word());
@@ -1330,11 +1502,156 @@ mod running {
             ))
         }
 
-        /// Thaws the domain.
-        fn resume() -> Result<(), String> {
+        /// Thaws the domain: after a restore with `--frozen`, once the
+        /// network sockets are made and the space may speak, and its DHCP
+        /// clients have started.
+        fn resume(&mut self) -> Result<(), String> {
+            if let Some(thawing) = self.thawing.take() {
+                let mut calls = Keeping { kernel: &mut self.kernel, view: self.view.as_fd() };
+                let made = thawing.deferred.make(&mut calls);
+                let spoke = if thawing.quiet { calls.set_quiet(false) } else { Ok(()) };
+                self.let_go(&thawing.others);
+                if let Err(why) = made.and(spoke) {
+                    // What was made of it cannot go on: it ends as a
+                    // restore that failed does.
+                    self.stop();
+                    return Err(why);
+                }
+                let leases = Leases::of(&self.plan()?, &self.id())?;
+                self.leases = leases;
+                if let Some(leases) = &mut self.leases {
+                    leases.adopt(&mut self.kernel, false)?;
+                }
+            }
             resource_domain::set_frozen(&SYS, startup::SLOT_DOMAIN, false, 0)
                 .map(drop)
                 .map_err(|status| format!("thawing: {}", status_name(status.0)))
+        }
+
+        /// Closes the keeper's slots of restored processes.
+        fn let_go(&mut self, others: &BTreeMap<u32, u32>) {
+            for &slot in others.values() {
+                self.kernel.close(slot);
+            }
+        }
+
+        /// Writes the container to the folders `fds` brings, as `asked`
+        /// says: the image's, the work folder, and the parent image's with
+        /// `--parent-path`. A checkpoint that stops the container ends
+        /// the keeper.
+        fn checkpoint(
+            &mut self,
+            asked: &CheckpointRequest,
+            fds: Vec<OwnedFd>,
+        ) -> Result<(), String> {
+            let first = self.first.filter(|_| self.started).ok_or(NOT_RUNNING)?;
+            if self.thawing.is_some() {
+                return Err("the container was restored with --frozen: resume it first".into());
+            }
+            let plan = self.plan()?;
+            let mut folders = fds.into_iter().map(Dir::from);
+            let (Some(image), Some(work)) = (folders.next(), folders.next()) else {
+                return Err("the image and work folders did not come".into());
+            };
+            let parent = match (&asked.parent, folders.next()) {
+                (Some(path), Some(dir)) => {
+                    let read =
+                        Image::read(&dir).map_err(|why| format!("--parent-path {path}: {why}"))?;
+                    Some((path.as_str(), read))
+                }
+                (None, None) => None,
+                _ => return Err("the parent image's folder did not come".into()),
+            };
+            let id = self.id();
+            let request = save::Request {
+                id: &id,
+                options: asked.options,
+                parent: parent.as_ref().map(|(path, read)| (*path, read)),
+                first: (first.slot, first.machine),
+                own_space: network::changeable(&plan.network).is_ok(),
+                own_ipc: plan.namespaces.ipc == Membership::New,
+            };
+            let mut calls = Keeping { kernel: &mut self.kernel, view: self.view.as_fd() };
+            let done =
+                save::checkpoint(&mut calls, &request, &Folder::new(image), &Folder::new(work))?;
+            if done.stopped {
+                eprintln!("hull keeper: checkpointed the container, and stopped it");
+                self.done = true;
+            } else {
+                eprintln!("hull keeper: checkpointed the container, which goes on");
+            }
+            Ok(())
+        }
+
+        /// Makes the container again, in place of `first`, from the image
+        /// `fds` brings with the work folder, process 1's standard
+        /// descriptors and the parent images' folders: process 1.
+        fn restore(&mut self, asked: RestoreRequest, fds: Vec<OwnedFd>) -> Result<Made, String> {
+            if self.first.is_some() {
+                return Err("process 1 has been made already".into());
+            }
+            let plan = self.plan()?;
+            let filter = seccomp::program(plan.seccomp.as_ref())?;
+            let mut fds = fds.into_iter();
+            let mut next = || fds.next().ok_or("the restore's descriptors did not come");
+            let folder = Dir::from(next()?);
+            let work = Folder::new(Dir::from(next()?));
+            let stdio = [next()?, next()?, next()?];
+            let mut folders = vec![folder];
+            folders.extend(fds.map(Dir::from));
+            let mut log = Log::to(work.create(log::RESTORE)?);
+            let (image, parents) = read_chain(&folders).inspect_err(|why| log.line(why))?;
+            let own_space = network::changeable(&plan.network).is_ok();
+            if !asked.frozen {
+                // The places' addresses come before the sockets bound to
+                // them.
+                self.leases = Leases::of(&plan, &self.id())?;
+                if let Some(leases) = &mut self.leases {
+                    leases.adopt(&mut self.kernel, true)?;
+                }
+            }
+            let joined = self.joined(&plan);
+            let request = restore::Request {
+                image: &image,
+                folders: &folders,
+                parents: &parents,
+                joined: &joined,
+                base_filter: filter.as_deref().unwrap_or_default(),
+                keeper: startup::SLOT_PROCESS,
+                stdio: stdio.each_ref().map(sysapi::kernel::slot_of),
+                frozen: asked.frozen,
+                own_space,
+                own_ipc: plan.namespaces.ipc == Membership::New,
+                tcp_established: asked.tcp_established,
+                file_locks: asked.file_locks,
+            };
+            let mut calls = Keeping { kernel: &mut self.kernel, view: self.view.as_fd() };
+            let restored = restore::restore(&mut calls, &request, &mut log)?;
+            // The processes hold their own.
+            drop(stdio);
+            if let Err(why) = work.write(checkpoint_stats::RESTORE, &restored.stats.bytes()) {
+                eprintln!("hull keeper: restore: {why}");
+            }
+            let first = restored.first;
+            self.first = Some(first);
+            self.started = true;
+            self.first_end = Kernel::process_file(first.machine).ok();
+            let thawing = Thawing {
+                deferred: restored.deferred,
+                others: restored.others,
+                quiet: asked.frozen && own_space,
+            };
+            if asked.frozen {
+                self.thawing = Some(thawing);
+            } else {
+                self.let_go(&thawing.others);
+            }
+            eprintln!(
+                "hull keeper: restored the container; process 1 is {}{}",
+                first.machine,
+                if asked.frozen { ", frozen" } else { "" }
+            );
+            Ok(first)
         }
 
         /// `yes` when a freeze applies to the domain, else `no`.
@@ -1531,6 +1848,27 @@ mod running {
         }
     }
 
+    /// The image in the first of `folders` and its parents' in the rest,
+    /// each read and checked, the parents as the image's.
+    fn read_chain(folders: &[Dir]) -> Result<(Image, Vec<Image>), String> {
+        let (folder, rest) = folders.split_first().ok_or("no image folder came")?;
+        let image = Image::read(folder)?;
+        let mut parents = Vec::with_capacity(rest.len());
+        let mut named = image.header.parent.clone();
+        for (depth, folder) in rest.iter().enumerate() {
+            let name = named.take().ok_or("more parent images came than the image names")?;
+            let said = |why: String| format!("parent image {} ({name}): {why}", depth + 1);
+            let parent = Image::read(folder).map_err(said)?;
+            image::check_parent(&image.header.id, &parent.header).map_err(said)?;
+            named.clone_from(&parent.header.parent);
+            parents.push(parent);
+        }
+        if named.is_some() {
+            return Err("the image names more parent images than came".into());
+        }
+        Ok((image, parents))
+    }
+
     /// Gives place `index` the address `change` says, or none.
     fn set_address(kernel: &mut Kernel, index: u32, change: &Change) -> Result<(), String> {
         let lease = match *change {
@@ -1628,6 +1966,17 @@ mod tests {
             Request::Resume,
             Request::Frozen,
             Request::Top,
+            Request::Checkpoint(CheckpointRequest {
+                options: Options { leave_running: true, pre_dump: true, ..Options::default() },
+                parent: Some("../parent".into()),
+            }),
+            Request::Checkpoint(CheckpointRequest { options: Options::default(), parent: None }),
+            Request::Restore(RestoreRequest {
+                frozen: true,
+                tcp_established: true,
+                file_locks: false,
+                parents: 2,
+            }),
         ] {
             assert_eq!(Request::parse(&request.line().unwrap()).unwrap(), request);
         }
@@ -1664,6 +2013,12 @@ mod tests {
         assert!(exec.ends_with(r#""descriptors":[0]}"#), "{exec}");
         assert!(Request::parse("kill TERM").is_err());
         assert!(Request::parse("exec {}").is_err());
+        assert!(Request::parse("checkpoint {}").is_err());
+        let restore = r#"{"frozen":false,"tcp_established":false,"file_locks":false,"parents":17}"#;
+        assert_eq!(
+            Request::parse(&format!("restore {restore}")).unwrap_err(),
+            "a restore with 17 parent images, where 16 is the most"
+        );
         assert!(Request::parse("view").is_err());
         assert!(Request::parse("dance").is_err());
     }
@@ -1821,6 +2176,29 @@ mod tests {
         sysapi::net::send_with_fds(&ours, MORE_FDS, &[]).unwrap();
         let refused = request_of(&keepers).unwrap_err();
         assert_eq!(refused, "the exec named 2 descriptors and sent 1");
+    }
+
+    #[test]
+    fn a_checkpoint_and_a_restore_bring_as_many_descriptors_as_they_say() {
+        let (read, write) = sysapi::fd::pipe().unwrap();
+        let restore = RestoreRequest {
+            frozen: false,
+            tcp_established: false,
+            file_locks: false,
+            parents: 1,
+        };
+        let checkpoint = CheckpointRequest {
+            options: Options::default(),
+            parent: Some("../parent".into()),
+        };
+        for (request, count) in [(Request::Restore(restore), 6), (Request::Checkpoint(checkpoint), 3)]
+        {
+            let (ours, keepers) = pair();
+            let fds = vec![read.as_fd(), write.as_fd()].repeat(count / 2 + 1);
+            send_request(&ours, &request.line().unwrap(), &fds[..count]).unwrap();
+            let (asked, got) = request_of(&keepers).unwrap();
+            assert_eq!((asked, got.len()), (request, count));
+        }
     }
 
     #[test]

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The plan-to-calls mapping of `create`, against a fake system that
-//! records each call in words and makes objects in slots from 1000.
+//! records each call in words and makes objects in slots from 1000, which
+//! the checkpoint's tests make their processes with too.
 
 use std::collections::BTreeSet;
 
@@ -18,11 +19,11 @@ use crate::hull::plan::{Ids, from_json};
 
 /// A system that records what it is asked.
 #[derive(Default)]
-struct Fake {
-    calls: Vec<String>,
+pub(crate) struct Fake {
+    pub(crate) calls: Vec<String>,
     next: u32,
     /// The call, by its first word, that fails.
-    failing: Option<&'static str>,
+    pub(crate) failing: Option<&'static str>,
     /// The paths `open_program` finds.
     programs: BTreeSet<String>,
     /// The places a space has, which `places` says.
@@ -38,17 +39,17 @@ struct Fake {
 }
 
 impl Fake {
-    fn new() -> Fake {
+    pub(crate) fn new() -> Fake {
         Fake { next: 1000, ..Fake::default() }
     }
 
-    fn call(&mut self, words: String) -> Result<(), Failed> {
+    pub(crate) fn call(&mut self, words: String) -> Result<(), Failed> {
         let name = words.split(' ').next().unwrap_or_default().to_string();
         self.calls.push(words);
         if self.failing == Some(name.as_str()) { Err(format!("{name}: refused")) } else { Ok(()) }
     }
 
-    fn make(&mut self, words: impl std::fmt::Display) -> Result<u32, Failed> {
+    pub(crate) fn make(&mut self, words: impl std::fmt::Display) -> Result<u32, Failed> {
         let slot = self.next;
         self.next += 1;
         self.call(format!("{words} -> {slot}"))?;
@@ -56,19 +57,19 @@ impl Fake {
     }
 
     /// The calls that start with `start`.
-    fn all(&self, start: &str) -> Vec<&String> {
+    pub(crate) fn all(&self, start: &str) -> Vec<&String> {
         self.calls.iter().filter(|call| call.starts_with(start)).collect()
     }
 
     /// The index of the first call that starts with `start`.
-    fn at(&self, start: &str) -> usize {
+    pub(crate) fn at(&self, start: &str) -> usize {
         self.calls
             .iter()
             .position(|call| call.starts_with(start))
             .unwrap_or_else(|| panic!("no call {start}: {:#?}", self.calls))
     }
 
-    fn has(&self, start: &str) -> bool {
+    pub(crate) fn has(&self, start: &str) -> bool {
         self.calls.iter().any(|call| call.starts_with(start))
     }
 
