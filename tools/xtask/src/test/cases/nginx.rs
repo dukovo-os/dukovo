@@ -91,7 +91,9 @@ fn nginx(vm: &mut Vm, case: &Case) -> Result<(), String> {
         // The line goes on past the screen's edge.
         "installed org.nginx.nginx 1.30.6, for everyone; its service nginx starts once",
     ])?;
-    vm.expect_anywhere("authd: made the account nginx (100) of a service of org.nginx.nginx")?;
+    // The first service number, 100, is the account `session` of sessiond,
+    // which authd makes at its first start.
+    vm.expect_anywhere("authd: made the account nginx (101) of a service of org.nginx.nginx")?;
     // bundled made the folder it reads; enabled, it starts.
     answer_prompt(
         vm,

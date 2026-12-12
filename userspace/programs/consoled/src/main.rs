@@ -83,8 +83,8 @@ use std::time::Instant;
 use aids::SlowKeys;
 use aids::settings::{self as access, Access, Size};
 use braille::Braille;
-use display::loan::Told;
 use display::loan::reader::{Named, Readers, Typed as BrailleKey};
+use display::loan::{Power, Told};
 use graphical::{Graphical, KeyStep};
 use keymap::Keymap;
 use keys::{Action, Keyboard};
@@ -460,6 +460,15 @@ impl Consoled {
         self.screen.invalidate();
     }
 
+    /// The person chose console `index`, with consoled's keys, a braille
+    /// display's, or the keys of the borrower that has the screens.
+    fn chose(&mut self, index: usize) {
+        if self.graphical.is_none_or(|graphical| graphical.index != index) {
+            self.chose_text_console();
+        }
+        self.switch(index);
+    }
+
     /// The person chose a text console: consoled draws, and the
     /// graphical console is lent only when it is chosen.
     fn chose_text_console(&mut self) {
@@ -502,10 +511,11 @@ impl Consoled {
 
     /// sessiond ended, as its loan's hang-up says: the layer tells a
     /// lender nothing of a holder over its borrower, so consoled takes
-    /// the front back from whatever stands over it and shows console 1.
-    /// A new sessiond that asks has the console at once.
+    /// the front back from whatever stands over it. A person at the
+    /// graphical console sees console 1 until a new sessiond asks, which
+    /// then has the console at once; a person at a text console stays.
     fn sessiond_ended(&mut self) {
-        eprintln!("consoled: sessiond ended; the graphical console is shown again when it asks");
+        eprintln!("consoled: sessiond ended");
         match self.screen.recall() {
             Ok(()) => {}
             // Nobody stands over consoled: its end was told, and waited
@@ -513,10 +523,11 @@ impl Consoled {
             Err(err) if err.raw_os_error() == Some(libc::EBUSY) => {}
             Err(err) => eprintln!("consoled: cannot take the screens back: {err}"),
         }
-        if let Some(graphical) = self.graphical.as_mut() {
-            graphical.lost();
+        // Console 1 shows until a new sessiond asks, if the graphical
+        // console was the one the person was at; a text console stays.
+        if self.graphical.as_mut().is_none_or(Graphical::lost) {
+            self.switch(0);
         }
-        self.switch(0);
     }
 
     /// Takes in what the desktop that stands in a console wrote: the
@@ -533,14 +544,32 @@ impl Consoled {
                 self.reader.relay(speech);
             }
         }
-        if heard.left && own.is_some() && own == self.graphical.map(|graphical| graphical.index) {
+        let graphical = own.is_some() && own == self.graphical.map(|graphical| graphical.index);
+        if heard.left && graphical {
             self.sessiond_ended();
             return;
+        }
+        // Only sessiond, which checks who may, shows its console or
+        // powers the machine off from the graphical sign-in; another
+        // borrower's line of either is passed over.
+        if graphical && heard.show {
+            self.show_graphical();
+        }
+        match heard.power.filter(|_| graphical) {
+            Some(Power::Off) => {
+                eprintln!("consoled: the graphical sign-in powers off the machine");
+                run(POWEROFF);
+            }
+            Some(Power::Restart) => {
+                eprintln!("consoled: the graphical sign-in restarts the machine");
+                run(REBOOT);
+            }
+            None => {}
         }
         if let Some(console) = heard.console.filter(|&console| Some(console) != own)
             && !heard.left
         {
-            self.switch(console);
+            self.chose(console);
         }
     }
 
@@ -643,12 +672,7 @@ impl Consoled {
                 console.term.reset_view();
                 console.type_keys(&bytes);
             }
-            Action::Switch(index) => {
-                if self.graphical.is_none_or(|graphical| graphical.index != index) {
-                    self.chose_text_console();
-                }
-                self.switch(index);
-            }
+            Action::Switch(index) => self.chose(index),
             Action::Page(direction) => {
                 let half = (self.screen.rows() / 2).max(1) as isize;
                 self.consoles[self.active].term.scroll_view(direction * half);
@@ -698,10 +722,7 @@ impl Consoled {
                     self.lender.pass(Told::Console(console));
                 }
             }
-            braille::Input::Switch(number) => {
-                self.chose_text_console();
-                self.switch(number - 1);
-            }
+            braille::Input::Switch(number) => self.chose(number - 1),
         }
     }
 

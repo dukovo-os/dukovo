@@ -20,13 +20,16 @@
 //! admind` would. The install log names what either one turned on or
 //! off; the lab tests install/with-reader, a Minimal install, and
 //! install/erase-disk, a Server one, check admind on the installed disk.
+//!
+//! A Desktop install also turns the graphical sign-in on, sessiond, and
+//! starts consoled for it: [`set_graphical_sign_in`].
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use manifest::{feature, service};
 
-use crate::answers::Answers;
+use crate::answers::{Answers, Profile};
 use crate::log::Log;
 use crate::settings::{self, Target};
 
@@ -42,6 +45,16 @@ const SETTINGS_SERVICES: &str = "spark/services";
 
 /// The service of Dukovo Admin, the web console.
 const WEB_CONSOLE: &str = "admind";
+
+/// The service of the graphical sign-in.
+const SIGN_IN: &str = "sessiond";
+
+/// The service of the consoles, which lends the screen to the sign-in.
+const CONSOLES: &str = "consoled";
+
+/// The console consoled puts the graphical sign-in on: the one after
+/// the six text consoles, which Alt+F1 to Alt+F6 reach.
+const SIGN_IN_CONSOLE: &str = "7";
 
 /// A feature the release offers.
 #[derive(Clone, Debug)]
@@ -145,7 +158,7 @@ pub fn turn_on(answers: &Answers, target: &Target, log: &mut Log) -> Result<(), 
     for offered in &chosen {
         for name in &offered.feature.services {
             let (text, from) = release_service(target, name)?;
-            write_service(target, name, &text, &from, true)?;
+            write_service(target, name, &service::with_enabled(&text, true), &from)?;
         }
         log.note(&format!(
             "feature {}: {} turned on",
@@ -172,9 +185,61 @@ pub fn set_web_console(answers: &Answers, target: &Target, log: &mut Log) -> Res
     if release.enabled == on {
         return Ok(());
     }
-    write_service(target, WEB_CONSOLE, &text, &from, on)?;
+    write_service(target, WEB_CONSOLE, &service::with_enabled(&text, on), &from)?;
     log.note(&format!("web console: {WEB_CONSOLE} turned {}", if on { "on" } else { "off" }));
     Ok(())
+}
+
+/// Turns the graphical sign-in on in the new system's settings when the
+/// answers' edition is Desktop: sessiond enabled, and consoled started
+/// with `--graphical` and [`SIGN_IN_CONSOLE`], so that the sign-in is
+/// the first screen and the text consoles are the others. Server and
+/// the rest keep the release's own files.
+///
+/// # Errors
+///
+/// If sessiond's or consoled's file is not in the slot or does not read,
+/// or a file cannot be written.
+pub fn set_graphical_sign_in(
+    answers: &Answers,
+    target: &Target,
+    log: &mut Log,
+) -> Result<(), String> {
+    if answers.profile != Profile::Desktop {
+        return Ok(());
+    }
+    let (text, from) = release_service(target, SIGN_IN)?;
+    write_service(target, SIGN_IN, &service::with_enabled(&text, true), &from)?;
+    let (text, from) = release_service(target, CONSOLES)?;
+    let text = with_arguments(&text, &["--graphical", SIGN_IN_CONSOLE]);
+    write_service(target, CONSOLES, &text, &from)?;
+    log.note(&format!(
+        "graphical sign-in: {SIGN_IN} turned on, {CONSOLES} started with --graphical {SIGN_IN_CONSOLE}"
+    ));
+    Ok(())
+}
+
+/// `text`, a service file, with its `arguments` line saying `words`, or
+/// one added after its `program` line.
+fn with_arguments(text: &str, words: &[&str]) -> String {
+    let quoted: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
+    let line = format!("arguments = [{}]", quoted.join(", "));
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    // The top-level keys are those before the first table.
+    let top = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
+    let key_of = |l: &str| l.split_once('=').map(|(key, _)| key.trim().to_owned());
+    if let Some(at) = lines[..top].iter().position(|l| key_of(l).as_deref() == Some("arguments")) {
+        lines[at] = line;
+    } else {
+        let at = lines[..top]
+            .iter()
+            .position(|l| key_of(l).as_deref() == Some("program"))
+            .map_or(0, |at| at + 1);
+        lines.insert(at, line);
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
 }
 
 /// The text of service `name`'s file in the new slot, and its path.
@@ -186,22 +251,15 @@ fn release_service(target: &Target, name: &str) -> Result<(String, PathBuf), Str
 }
 
 /// Writes service `name`'s file `text`, read from `from`, into the new
-/// system's settings with `enabled` set to `on`, which Spark keeps over
-/// the release's at the first boot.
-fn write_service(
-    target: &Target,
-    name: &str,
-    text: &str,
-    from: &Path,
-    on: bool,
-) -> Result<(), String> {
-    let text = service::with_enabled(text, on);
+/// system's settings, which Spark keeps over the release's at the first
+/// boot.
+fn write_service(target: &Target, name: &str, text: &str, from: &Path) -> Result<(), String> {
     // The file Spark will read must still read, with its new setting.
-    service::from_toml(&text).map_err(|err| format!("{}: {err}", from.display()))?;
+    service::from_toml(text).map_err(|err| format!("{}: {err}", from.display()))?;
     let dir = target.settings.join(SETTINGS_SERVICES);
     settings::make_dir(&target.settings.join("spark"), 0o755)?;
     settings::make_dir(&dir, 0o755)?;
-    settings::write_file(&dir.join(format!("{name}.toml")), &text, 0o644)
+    settings::write_file(&dir.join(format!("{name}.toml")), text, 0o644)
 }
 
 #[cfg(test)]
@@ -320,5 +378,58 @@ mod tests {
         let err = set_web_console(&on, &target, &mut log).unwrap_err();
         assert!(err.contains("admind.toml"), "{err}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_desktop_install_turns_the_graphical_sign_in_on() {
+        let dir = std::env::temp_dir().join(format!("features-sign-in-{}", std::process::id()));
+        let slot = dir.join("slot");
+        fs::create_dir_all(slot.join(SERVICES)).unwrap();
+        let sessiond = "service_version = 1\nprogram = \"/system/commands/sessiond\"\nenabled = \
+                        false\n";
+        let consoled = "service_version = 1\nprogram = \"/system/commands/consoled\"\n\n[limits]\n\
+                        memory = \"none\"\n";
+        fs::write(slot.join(SERVICES).join("sessiond.toml"), sessiond).unwrap();
+        fs::write(slot.join(SERVICES).join("consoled.toml"), consoled).unwrap();
+        let settings = dir.join("settings");
+        let state = dir.join("state");
+        fs::create_dir_all(&settings).unwrap();
+        let target = Target { slot: &slot, settings: &settings, state: &state };
+        let mut log = Log::create(&dir.join("install.log"), false).unwrap();
+        let written = |name: &str| settings.join(SETTINGS_SERVICES).join(format!("{name}.toml"));
+
+        // Server keeps the release's files.
+        set_graphical_sign_in(&adding(&[]), &target, &mut log).unwrap();
+        assert!(!written("sessiond").exists());
+        assert!(!written("consoled").exists());
+
+        let desktop = Answers { profile: Profile::Desktop, ..adding(&[]) };
+        set_graphical_sign_in(&desktop, &target, &mut log).unwrap();
+        let text = fs::read_to_string(written("sessiond")).unwrap();
+        assert!(service::from_toml(&text).unwrap().enabled, "{text}");
+        let text = fs::read_to_string(written("consoled")).unwrap();
+        let consoles = service::from_toml(&text).unwrap();
+        assert_eq!(consoles.arguments, ["--graphical", "7"], "{text}");
+        assert!(text.contains("[limits]"), "{text}");
+        let logged = fs::read_to_string(dir.join("install.log")).unwrap();
+        assert!(logged.contains("graphical sign-in: sessiond turned on"), "{logged}");
+
+        // A release without sessiond is refused, naming the file.
+        fs::remove_file(slot.join(SERVICES).join("sessiond.toml")).unwrap();
+        let err = set_graphical_sign_in(&desktop, &target, &mut log).unwrap_err();
+        assert!(err.contains("sessiond.toml"), "{err}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn arguments_replace_or_follow_the_program() {
+        let words = ["--graphical", "7"];
+        let added = with_arguments("program = \"/p\"\n[limits]\narguments = 1\n", &words);
+        assert_eq!(
+            added,
+            "program = \"/p\"\narguments = [\"--graphical\", \"7\"]\n[limits]\narguments = 1\n"
+        );
+        let replaced = with_arguments("arguments = [\"-x\"]\nprogram = \"/p\"\n", &words);
+        assert_eq!(replaced, "arguments = [\"--graphical\", \"7\"]\nprogram = \"/p\"\n");
     }
 }

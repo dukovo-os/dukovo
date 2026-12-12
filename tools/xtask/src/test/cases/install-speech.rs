@@ -10,8 +10,9 @@
 //! change the consoles at once, as consoled's log shows. Each page is then answered by keys,
 //! and each field is said as the focus reaches it, but a password's
 //! characters never are: only "star". The second boot is from the disk
-//! alone, whose consoles start with the text larger, sticky keys on and
-//! the screen reader speaking, from the settings the install wrote.
+//! alone, which starts at the graphical sign-in, as a Desktop install
+//! does, and whose consoles start with the text larger, sticky keys on
+//! and the screen reader speaking, from the settings the install wrote.
 
 use super::super::*;
 use super::install_uefi::{INSTALL_DISKS, wait_for_screen};
@@ -212,6 +213,11 @@ fn installed(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         return Err("the installed system's screen reader started for a kernel flag".into());
     }
     vm.expect_anywhere("consoled: the screen reader is listening")?;
+    // A Desktop install starts at the graphical sign-in (ADR 1137), with
+    // alice's panel alone; Ctrl+Alt+F1 shows the first text console,
+    // which has the settings the install wrote.
+    vm.expect_anywhere("sessiond: the screens show the panel of alice")?;
+    vm.press(&["ctrl-alt-f1"])?;
     vm.expect_screen(&[&format!("{RELEASE} {VERSION}")])?;
     answer_prompt(vm, "Name:", "alice")?;
     answer_prompt(vm, "Password:", PASSWORD)?;

@@ -624,6 +624,12 @@ fn beat_thread(card: usize) {
     }
 }
 
+/// The group whose members may open `control`, and read the input
+/// layer's control file, besides root: `display`, which authd(8) makes
+/// with this number, as `accounts::DISPLAY_GROUP`, for sessiond's account
+/// (ADR 1120).
+pub const GROUP: u32 = 13;
+
 /// The node of `control` or of `attention`.
 pub struct DisplayNode {
     id: u64,
@@ -631,9 +637,17 @@ pub struct DisplayNode {
 }
 
 impl Node for DisplayNode {
-    // Root's alone: a service is given the file by its service file.
+    // `control` is root's and the display group's, whose one member is
+    // sessiond's account: a service that runs as an account opens what
+    // that account may (ADR 1120). `attention`, which the secure key
+    // raises, is root's alone. A service is given either file by its
+    // service file.
     fn access(&self) -> Access {
-        Access { owner: 0, group: 0, mode: 0o600 }
+        if self.attention {
+            Access { owner: 0, group: 0, mode: 0o600 }
+        } else {
+            Access { owner: 0, group: GROUP, mode: 0o660 }
+        }
     }
 
     fn stat(&self) -> Stat {
