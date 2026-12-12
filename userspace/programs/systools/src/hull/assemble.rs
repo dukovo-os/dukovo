@@ -288,6 +288,9 @@ pub trait System: Spaces {
     fn create_process(&mut self) -> Result<u32, Failed>;
     /// `resource_domain create_process`.
     fn create_process_in(&mut self, domain: u32) -> Result<u32, Failed>;
+    /// `resource_domain set_server`: `child` is the domain's server, which
+    /// a freeze never holds (ADR 0953).
+    fn set_server(&mut self, domain: u32, child: u32) -> Result<(), Failed>;
     /// `process join`.
     fn join(&mut self, child: u32, what: u32) -> Result<(), Failed>;
     /// `process exec_filter`.
@@ -668,8 +671,9 @@ pub struct Daemon {
 }
 
 /// Starts linuxd for a container (`linuxd serve --container`, linuxd(8)),
-/// in its domain, with the objects in the slots it looks in: its machine
-/// number.
+/// in its domain, with the objects in the slots it looks in, as the
+/// domain's server, which `pause` and checkpoint leave running to answer
+/// the calls the container's threads wait on: its machine number.
 ///
 /// # Errors
 ///
@@ -706,6 +710,7 @@ pub fn start_linuxd(sys: &mut dyn System, daemon: &Daemon, again: bool) -> Resul
     ];
     let block = crate::signin::exec_block_in(b"/", LINUXD.as_bytes(), &args, &env);
     sys.exec(child, daemon.program, &block)?;
+    sys.set_server(daemon.domain, child)?;
     let number = sys.number(child)?;
     sys.close(child);
     Ok(number)

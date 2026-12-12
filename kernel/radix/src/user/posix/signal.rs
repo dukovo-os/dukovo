@@ -55,6 +55,10 @@ use crate::user::methods::{Answer, answer};
 use crate::user::process::{Ending, ProcessObject, ProcessRef};
 use crate::user::{EXIT_FAULT, EXIT_STOPPED, Result, UserRef, UserThread, error, exit_current};
 
+/// The wait a thread stopped for job control shows, which settle (ADR
+/// 0953) counts as settled: the thread is on its way back to user mode.
+pub(crate) const STOPPED: &str = "stopped";
+
 /// A thread's own signal state.
 pub struct ThreadSignals {
     /// The signals it blocks.
@@ -761,7 +765,7 @@ pub fn deliver(me: &ThreadRef, user: &UserRef) -> bool {
         match step {
             Step::Next => {}
             Step::Park => {
-                wait::wait_until(stop_key(process), "stopped", || {
+                wait::wait_until(stop_key(process), STOPPED, || {
                     !process.stopped.load(Ordering::Acquire) || me.should_stop()
                 });
             }

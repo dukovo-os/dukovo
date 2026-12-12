@@ -529,6 +529,11 @@ impl ProcessObject {
         result
     }
 
+    /// The domain its threads run in.
+    pub fn domain(&self) -> &DomainRef {
+        self.account.domain()
+    }
+
     /// Its number: its machine number, unique since boot, which the
     /// native methods take and give.
     pub fn number(&self) -> u64 {
@@ -1573,6 +1578,9 @@ impl ProcessObject {
         if let Some(last) = last {
             sched::leave_domain(last);
         }
+        // As its domain's server, if it was (ADR 0953): the domain may
+        // have another, as Hull starts linuxd again.
+        self.account.domain().end_server(self.number);
         let (code, notify) = {
             let mut state = self.state.lock();
             state.phase = ProcessState::Exited;

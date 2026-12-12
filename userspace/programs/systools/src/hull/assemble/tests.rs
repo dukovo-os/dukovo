@@ -274,6 +274,9 @@ impl System for Fake {
     fn create_process_in(&mut self, domain: u32) -> Result<u32, Failed> {
         self.make(format!("create_process_in {domain}"))
     }
+    fn set_server(&mut self, domain: u32, child: u32) -> Result<(), Failed> {
+        self.call(format!("set_server {domain} {child}"))
+    }
     fn join(&mut self, child: u32, what: u32) -> Result<(), Failed> {
         self.call(format!("join {child} {what}"))
     }
@@ -795,6 +798,10 @@ fn linuxd_starts_in_the_domain_with_its_slots_before_the_view_is_built() {
     let exec = fake.at(&format!("exec {linuxd} 72 linuxd serve --container"));
     assert!(fake.calls[exec].contains("LINUXD_MOUNTS=/system/state/hull/1000/x/mounts"));
     assert!(fake.calls[exec].contains("LINUXD_OOM_SCORE_ADJ=0"));
+    // The domain's server, which a pause leaves running (ADR 0953).
+    let made = &fake.calls[fake.at("create_process_in")];
+    let domain = made.split_whitespace().nth(1).unwrap();
+    assert!(fake.at(&format!("set_server {domain} {linuxd}")) > exec);
     let fs_root = fake.made("serve_fuse 70");
     assert!(fake.at(&format!("open {fs_root} proc")) > exec);
     assert!(fake.has(&format!("share {linuxd} 70 {} ", startup::SLOT_FD_BASE + 3)));

@@ -580,6 +580,10 @@ impl System for Kernel {
         })
     }
 
+    fn set_server(&mut self, domain: u32, child: u32) -> Result<(), Failed> {
+        resource_domain::set_server(&SYS, domain, child).map_err(failed("making linuxd its server"))
+    }
+
     fn join(&mut self, child: u32, what: u32) -> Result<(), Failed> {
         process::join(&SYS, startup::SLOT_PROCESS, child, what).map_err(failed("joining it"))
     }

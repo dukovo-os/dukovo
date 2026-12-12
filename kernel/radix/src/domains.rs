@@ -329,6 +329,11 @@ pub struct Domain {
     /// [`THROTTLED`], its quota spent. Threads held wait on its address
     /// ([`Domain::hold_key`]).
     hold: AtomicU8,
+    /// The machine number of its server (ADR 0953), 0 for none: the one
+    /// process of it that no freeze holds, as a container's linuxd, which
+    /// answers the calls its other threads wait on. Numbers are unique
+    /// since boot, so one that has ended matches no thread.
+    server: AtomicU64,
     /// Its CPU settings, and its quota with what is left of it (ADR 0940).
     cpu: SpinLock<Cpu>,
     /// Whether it has a quota, as `cpu` says: read at every switch to one
@@ -870,32 +875,36 @@ impl Domain {
 
     /// Whether its threads are held back from user mode now: it or a
     /// domain above it is frozen (ADR 0941), or throttled for its quota
-    /// with the period not yet over (ADR 0940). At most [`MAX_DEPTH`]
-    /// loads more than the domain's own, for each new thread and each way
-    /// back to user mode that finds the thread held; a throttled domain
-    /// whose period has ended is refilled here.
-    pub fn holds_thread(&self) -> bool {
+    /// with the period not yet over (ADR 0940). A server's threads
+    /// (`frozen_too` false, ADR 0953) are held by a throttle alone. At
+    /// most [`MAX_DEPTH`] loads more than the domain's own, for each new
+    /// thread and each way back to user mode that finds the thread held;
+    /// a throttled domain whose period has ended is refilled here.
+    pub fn holds_thread(&self, frozen_too: bool) -> bool {
         self.chain().any(|domain| {
             let hold = domain.hold.load(Ordering::Acquire);
-            hold & FROZEN != 0 || (hold & THROTTLED != 0 && domain.still_throttled())
+            (frozen_too && hold & FROZEN != 0)
+                || (hold & THROTTLED != 0 && domain.still_throttled())
         })
     }
 
-    /// Whether it or a domain above it is marked frozen or throttled: the
-    /// marks alone, with no refill, for a parked thread's wait to look at
+    /// Whether it or a domain above it is marked frozen (unless
+    /// `frozen_too` is false) or throttled: the marks alone, with no
+    /// refill, for a parked thread's wait to look at
     /// (`user::hold::park`), which may only read.
-    pub fn marks_hold(&self) -> bool {
-        self.chain().any(|domain| domain.hold.load(Ordering::Acquire) & (FROZEN | THROTTLED) != 0)
+    pub fn marks_hold(&self, frozen_too: bool) -> bool {
+        let marks = if frozen_too { FROZEN | THROTTLED } else { THROTTLED };
+        self.chain().any(|domain| domain.hold.load(Ordering::Acquire) & marks != 0)
     }
 
     /// When the hold of its threads may end by itself: the earliest end of
     /// a period of a throttled domain of its chain, or `None` while one is
-    /// frozen, as only a thaw ends that.
-    pub fn hold_deadline(&self) -> Option<u64> {
+    /// frozen (unless `frozen_too` is false), as only a thaw ends that.
+    pub fn hold_deadline(&self, frozen_too: bool) -> Option<u64> {
         let mut deadline = None;
         for domain in self.chain() {
             let hold = domain.hold.load(Ordering::Acquire);
-            if hold & FROZEN != 0 {
+            if frozen_too && hold & FROZEN != 0 {
                 return None;
             }
             if hold & THROTTLED != 0 {
@@ -1027,6 +1036,27 @@ impl Domain {
             self.hold.fetch_and(!FROZEN, Ordering::AcqRel)
         };
         before & FROZEN != 0
+    }
+
+    /// The machine number of its server (ADR 0953), 0 for none.
+    pub fn server(&self) -> u64 {
+        self.server.load(Ordering::Acquire)
+    }
+
+    /// Makes the process numbered `number` its server, which no freeze
+    /// holds (ADR 0953). Returns whether it is: false if it has another,
+    /// which stays until that one ends ([`Domain::end_server`]).
+    pub(crate) fn set_server(&self, number: u64) -> bool {
+        match self.server.compare_exchange(0, number, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => true,
+            Err(server) => server == number,
+        }
+    }
+
+    /// Takes away the process numbered `number` as its server, if it is,
+    /// as that process ends.
+    pub(crate) fn end_server(&self, number: u64) {
+        let _ = self.server.compare_exchange(number, 0, Ordering::AcqRel, Ordering::Relaxed);
     }
 
     /// What its held threads wait on (`sched::wait`): a thaw, or a quota
@@ -1204,6 +1234,7 @@ fn new_domain(
         io_weight: AtomicU32::new(IO_WEIGHT_DEFAULT),
         io_rates: SpinLock::new([None; 4]),
         hold: AtomicU8::new(0),
+        server: AtomicU64::new(0),
         cpu: SpinLock::new(Cpu { settings: CpuSettings::new(), bandwidth: Bandwidth::default() }),
         capped: AtomicBool::new(false),
         idle: AtomicBool::new(false),

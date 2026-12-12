@@ -54,6 +54,8 @@ pub const MODELS: &[(&str, &str)] = &[
     ("kernel/radix/tla/Narrowing.tla", "NarrowingSpaces.cfg"),
     ("kernel/radix/tla/Hold.tla", "Hold.cfg"),
     ("kernel/radix/tla/Hold.tla", "HoldThrottle.cfg"),
+    ("kernel/radix/tla/Settle.tla", "Settle.cfg"),
+    ("kernel/radix/tla/Settle.tla", "SettleEnds.cfg"),
     ("userspace/programs/slots/tla/SlotState.tla", "SlotState.cfg"),
     ("kernel/lib/display/tla/Front.tla", "Front.cfg"),
 ];
