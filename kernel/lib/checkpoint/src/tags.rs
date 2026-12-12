@@ -222,9 +222,6 @@ pub mod socket {
     pub const REPEATED: [u32; 1] = [WAITING];
 }
 
-/// Whether records of `kind` have a field `tag`. The kinds whose fields
-/// are not listed yet have none.
-
 /// An open file's fields (radix-process(2)'s `describe`, radix-file(2)'s
 /// `restore`). Which fields a record has follows from its kind
 /// ([`crate::file::FileKind`]); bulk contents (the bytes a queue holds)
@@ -421,9 +418,7 @@ pub mod ipc {
     pub const REPEATED: [u32; 1] = [UNDO];
 }
 
-/// Whether records of `kind` have a field `tag`. A connection's record
-/// (`Socket`) has no fields listed yet: radix-network-space(2)'s
-/// `restore_socket` reads it (ADR 0958).
+/// Whether records of `kind` have a field `tag`.
 pub fn known(kind: RecordKind, tag: u32) -> bool {
     match kind {
         RecordKind::Process => process::ALL.contains(&tag),
