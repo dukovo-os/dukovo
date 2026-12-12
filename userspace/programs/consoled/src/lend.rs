@@ -148,7 +148,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use display::loan::reader::{Readers, Rows, Screen as TextScreen, Speech};
-use display::loan::{self, ASK_MAX, Answer, Ask, Asked, LINE_MAX, Stands, Told};
+use display::loan::{self, ASK_MAX, Answer, Ask, Asked, LINE_MAX, Power, Stands, Told};
 pub use display::loan::{SOCKET, STANDS};
 use sysapi::{Pid, kernel, net, users};
 
@@ -236,6 +236,10 @@ const SPEECH_MOST: usize = 64;
 pub struct Heard {
     /// The index of the console it last asked for.
     pub console: Option<usize>,
+    /// It asked for its own console to show ([`Ask::Show`]).
+    pub show: bool,
+    /// It asked for the machine to power off or restart ([`Ask::Power`]).
+    pub power: Option<Power>,
     /// It closed the connection, or wrote what is no line of its: it is
     /// heard no more.
     pub left: bool,
@@ -434,6 +438,8 @@ impl Lender {
                                         heard.console = Some(console as usize - 1);
                                     }
                                     Ask::Speech(speech) => self.speech.push(speech),
+                                    Ask::Show => heard.show = true,
+                                    Ask::Power(power) => heard.power = Some(power),
                                     Ask::Braille(shape) => loan.rows.start(shape),
                                     Ask::Row(text) => match loan.rows.row(&text) {
                                         Ok(Some(screen)) => loan.braille = Some(screen),
@@ -816,10 +822,13 @@ mod tests {
         borrower.write_all(b"cons").unwrap();
         assert_eq!(lender.hear(), Heard::default());
         borrower.write_all(b"ole 3\nconsole 1\ncon").unwrap();
-        assert_eq!(lender.hear(), Heard { console: Some(0), left: false });
+        assert_eq!(lender.hear(), Heard { console: Some(0), ..Heard::default() });
         borrower.write_all(b"sole 12\n").unwrap();
-        assert_eq!(lender.hear(), Heard { console: Some(11), left: false });
+        assert_eq!(lender.hear(), Heard { console: Some(11), ..Heard::default() });
         assert_eq!(lender.stands_in(), Some(1));
+        borrower.write_all(b"show\npower restart\n").unwrap();
+        let asked = Heard { show: true, power: Some(Power::Restart), ..Heard::default() };
+        assert_eq!(lender.hear(), asked);
         // What is no line of a borrower's: it is heard no more.
         borrower.write_all(b"prompt none\n").unwrap();
         assert!(lender.hear().left);
@@ -880,7 +889,7 @@ mod tests {
         // The screen shows once its last row is there.
         assert_eq!(lender.braille(), None);
         borrower.write_all(b"row # \nstop\nfaster\nslower\nconsole 2\n").unwrap();
-        assert_eq!(lender.hear(), Heard { console: Some(1), left: false });
+        assert_eq!(lender.hear(), Heard { console: Some(1), ..Heard::default() });
         assert_eq!(lender.take_speech(), [Speech::Stop, Speech::Faster, Speech::Slower]);
         let screen = lender.braille().expect("the screen is whole");
         assert_eq!((screen.shape.x, screen.shape.y), (2, 1));

@@ -530,6 +530,20 @@ first (*RECALL*), so that an unlocked desktop is never one key away while
 *sessiond* is not running. On the text consoles the key shows consoled's
 menu as before.
 
+*sessiond* has the screens as any borrower does, on the connection it
+asked for them on (*LENDING THE SCREENS*), and on it consoled takes three
+more lines from it, and from the graphical borrower only:
+
+*show*
+	Shows the graphical console, as the key of console _n_ does.
+	*desktop*(1) at a text console asks it for the person (*sessiond*(8),
+	*THE SOCKET*).
+
+*power off*, *power restart*
+	Runs *poweroff*(8) or *reboot*(8) as consoled's own menu does.
+	*sessiond* checks the policy and the administrator's password
+	first (*session.toml*(5), *power-at-sign-in*); consoled does not.
+
 When *sessiond* ends, its loan's hang-up tells consoled, which takes the
 screens back from whatever stands over them, shows console 1, and lends the
 graphical console to the next *sessiond* that asks.
@@ -745,7 +759,7 @@ _/system/live/consoled/stands_
 
 *login*(1), *authd*(8), *admind*(8), *elevate*(8), *spark*(8), *reboot*(8),
 *keymap*(1), *keymap*(5), *welcome.toml*(5), *accessibility.toml*(5),
-*prompt.toml*(5), *desktop*(1), *nukesh*(1), *dmesg*(1),
+*prompt.toml*(5), *sessiond*(8), *session.toml*(5), *desktop*(1), *nukesh*(1), *dmesg*(1),
 *notifyd*(8), *notify-send*(1), *readerd*(8), *reader*(1), *brailled*(8), *inputd*(8),
 *braille*(1), *brltty*(1), *dukovo-boot*(7),
 *radix-display*(2), *radix-input*(2), *radix-files*(7),

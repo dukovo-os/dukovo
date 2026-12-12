@@ -607,6 +607,60 @@ fn make_home(user: &User) -> Result<String, String> {
     Ok(String::new())
 }
 
+/// The home of sessiond's account: its state folder, where it keeps
+/// what the accessibility menu has on (sessiond(8)).
+const SESSION_HOME: &str = "/system/state/sessiond";
+
+/// Makes the account sessiond runs as, [`accounts::SESSION`], when it is
+/// missing: a service's account that no password opens, whose home is
+/// sessiond's state folder, made too and the account's alone. The screen
+/// requests are that account's to ask (ADR 1120). Returns the account's
+/// number when it was made now.
+fn make_session_account() -> Result<Option<u32>, String> {
+    let Files { mut users, mut groups, mut passwords, .. } = Files::read()?;
+    let existing = users.entries().find(|u| u.name == accounts::SESSION).cloned();
+    let made = match existing {
+        Some(user) => (user, false),
+        None => {
+            let retired = read_text(accounts::RETIRED)
+                .map_err(|err| format!("cannot read {}: {err}", accounts::RETIRED))?;
+            let user = accounts::add_service(
+                &mut users,
+                &mut groups,
+                accounts::SESSION,
+                "The graphical sign-in",
+                SESSION_HOME,
+                &accounts::retired(&retired),
+                None,
+            )?;
+            // Disabled: no password opens it, ever.
+            passwords.retain_entries(|p| p.name != accounts::SESSION);
+            let mut password = Password { name: accounts::SESSION.into(), hash: String::new() };
+            password.set_disabled(true);
+            passwords.push(password);
+            replace(accounts::PASSWORDS, &passwords.text(), 0o600)
+                .and_then(|()| replace(accounts::GROUP, &groups.text(), 0o644))
+                .and_then(|()| replace(accounts::PASSWD, &users.text(), 0o644))?;
+            (user, true)
+        }
+    };
+    let (user, new) = made;
+    if user.home != SESSION_HOME || !user.is_service() {
+        return Err(format!(
+            "there is an account {} that is not sessiond's: sessiond cannot start",
+            accounts::SESSION
+        ));
+    }
+    let home = Path::new(SESSION_HOME);
+    let failed =
+        |err: io::Error| format!("cannot make {}: {}", home.display(), util::strip_os_error(&err));
+    match fs::DirBuilder::new().mode(0o700).create(home) {
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        other => other.and_then(|()| give(home, &user, 0o700)).map_err(failed)?,
+    }
+    Ok(new.then_some(user.uid))
+}
+
 impl Authd {
     fn accept(&mut self, now: Instant) {
         while self.clients.len() < CLIENTS_MAX {
@@ -4101,6 +4155,17 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     fs::set_permissions(accounts::SOCKET, fs::Permissions::from_mode(0o666))
         .map_err(|e| util::failed(&accounts::SOCKET, e))?;
     listener.set_nonblocking(true).map_err(|e| util::failed(&accounts::SOCKET, e))?;
+    // sessiond starts as its own account, which authd makes the first
+    // time (sessiond(8)); not in Rescue, which runs no sign-in screen.
+    if !rescue::is_rescue() {
+        match make_session_account() {
+            Ok(Some(number)) => {
+                audit!("made the account {} ({number}) of sessiond", accounts::SESSION);
+            }
+            Ok(None) => {}
+            Err(why) => eprintln!("authd: sessiond's account {}: {why}", accounts::SESSION),
+        }
+    }
     // An account with no home gets one: one `ob image --user` made, as
     // every file in an image is root's, or one whose home went. Not in
     // Rescue, whose accounts are the installed system's (ADR 0540).

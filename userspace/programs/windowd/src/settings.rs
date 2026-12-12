@@ -877,6 +877,46 @@ impl Settings {
     }
 }
 
+/// What was on at the sign-in, as sessiond says on the link of a screen
+/// session (ADR 1120): the aids of the sign-in's accessibility menu that
+/// the window server has a switch for. The screen reader's is the
+/// desktop's own, which `Session` wants.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SignIn {
+    /// `sticky-keys`.
+    pub sticky_keys: bool,
+    /// `magnifier`.
+    pub magnifier: bool,
+    /// `high-contrast`.
+    pub high_contrast: bool,
+    /// `larger-text`.
+    pub larger_text: bool,
+}
+
+impl SignIn {
+    /// Turns on in `settings` what was on at the sign-in, except what
+    /// the person's own settings file, whose text is `personal`, sets
+    /// itself: what a person set is theirs, whatever the sign-in had.
+    pub fn lay(self, settings: &mut Settings, personal: Option<&str>) {
+        let root = personal.and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let sets = |group: &str, key: &str| {
+            root.as_ref().and_then(|root| root.get(group)?.get(key)).is_some()
+        };
+        if self.sticky_keys && !sets("keyboard", "sticky_keys") {
+            settings.keys.sticky = Some(true);
+        }
+        if self.magnifier && !sets("magnifier", "on") {
+            settings.magnifier.on = true;
+        }
+        if self.high_contrast && !sets("look", "theme") {
+            settings.look.scheme = Scheme::HighContrast;
+        }
+        if self.larger_text && !sets("look", "size") {
+            settings.look.size = theme::Size::Larger;
+        }
+    }
+}
+
 /// The person's settings file, if the environment says where their
 /// home folder is.
 pub fn personal() -> Option<PathBuf> {
@@ -1044,6 +1084,38 @@ mod tests {
             wrong.extend(settings.lay(["system", "personal"][index], text));
         }
         (settings, wrong)
+    }
+
+    #[test]
+    fn what_was_on_at_the_sign_in_is_on_unless_the_person_s_own_file_sets_it() {
+        let everything =
+            SignIn { sticky_keys: true, magnifier: true, high_contrast: true, larger_text: true };
+        let mut settings = Settings::default();
+        everything.lay(&mut settings, None);
+        assert_eq!(settings.keys.sticky, Some(true));
+        assert!(settings.magnifier.on);
+        assert_eq!(settings.look.scheme, Scheme::HighContrast);
+        assert_eq!(settings.look.size, theme::Size::Larger);
+        // Each key the person's file sets is theirs: no more is said of
+        // it than that it is set, whatever it is set to.
+        let own = r#"{ "keyboard": { "sticky_keys": false }, "magnifier": { "on": false },
+                       "look": { "theme": "light", "size": "normal" } }"#;
+        let mut settings = Settings::default();
+        everything.lay(&mut settings, Some(own));
+        assert_eq!(settings.keys.sticky, None);
+        assert!(!settings.magnifier.on);
+        assert_eq!(settings.look.scheme, Scheme::Dark);
+        assert_eq!(settings.look.size, theme::Size::Normal);
+        // A file that sets other keys of the groups leaves these open.
+        let other = r#"{ "magnifier": { "percent": 300 }, "look": { "color": "duke" } }"#;
+        let mut settings = Settings::default();
+        everything.lay(&mut settings, Some(other));
+        assert!(settings.magnifier.on);
+        assert_eq!(settings.look.scheme, Scheme::HighContrast);
+        // What was not on at the sign-in changes nothing.
+        let mut settings = Settings::default();
+        SignIn::default().lay(&mut settings, None);
+        assert_eq!(settings, Settings::default());
     }
 
     #[test]

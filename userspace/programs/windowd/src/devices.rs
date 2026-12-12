@@ -33,13 +33,13 @@ use input::kind::Kinds;
 use input::service::{DEVICE, GONE, Inbox, REFUSED, REFUSED_FULL, Record, SOCKET};
 use input::{Control, Device};
 use radix_abi::capability::Rights;
+use screen_loan::Retry;
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use sysapi::{fd, kernel, net};
 
 use crate::desktop::Desktop;
 use crate::link::Link;
-use crate::retry::Retry;
 use decode::{Heard, Report};
 
 /// How many events of a device are read at once.

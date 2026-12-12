@@ -251,6 +251,8 @@ service-bundle 96
 service-update 147
 services 23
 services-at-rest 80
+session-sign-in 200
+session-switching 330
 signin 115
 smap 11
 smb 21

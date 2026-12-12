@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "session-screens"
+description = "The screens of the graphical sign-in: the people, a person's panel, the lock, secure and power screens, drawn as the window server draws its own, and the password field whose text never leaves it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+window-frame = { path = "../window-frame" }
+
+[lints]
+workspace = true

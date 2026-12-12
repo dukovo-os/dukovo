@@ -10,7 +10,7 @@
 
 [workspace]
 resolver = "3"
-members = ["accounts", "acl", "aids", "audio", "authenticode", "catalog-repo", "consoled", "desktop-reader", "disk", "display", "display-pattern", "display-test", "dkv", "fuse-test", "game-kit", "git-https-test", "input", "inputd", "installer", "kerberos", "keymap", "linuxd", "manifest", "meander", "monitoring-test", "mosaic", "netproto", "netservices-test", "nfs", "nfsd", "nukesh", "reading", "report-test", "rubble", "screen-check", "slots", "smb", "smbd", "spark-api", "sqlite-test", "sshd", "std-test", "suits", "sysapi", "system-release", "systools", "terminal", "tls-test", "tuf", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd", "zappers"]
+members = ["accounts", "acl", "aids", "audio", "authenticode", "catalog-repo", "consoled", "desktop-reader", "disk", "display", "display-pattern", "display-test", "dkv", "fuse-test", "game-kit", "git-https-test", "input", "inputd", "installer", "kerberos", "keymap", "linuxd", "manifest", "meander", "monitoring-test", "mosaic", "netproto", "netservices-test", "nfs", "nfsd", "nukesh", "reading", "report-test", "rubble", "screen-check", "screen-loan", "session-screens", "sessiond", "slots", "smb", "smbd", "spark-api", "sqlite-test", "sshd", "std-test", "suits", "sysapi", "system-release", "systools", "terminal", "tls-test", "tuf", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd", "zappers"]
 
 [workspace.package]
 # Keep in step with the root Cargo.toml (a unit test of ob checks it).

@@ -937,7 +937,9 @@ The password of alice was reset from the startup-trouble menu on Sat Oct 31 12:4
 A screen session is a person's graphical session (ADR 1120). *sessiond*
 draws the sign-in, lock and secure screens, and sends authd the requests
 above; it runs as the account *session*, numbered as a service's (100 to
-999), whose name no other account may take. For *screen-session* authd
+999), whose name no other account may take. authd makes the account when it
+starts, if it is missing: a service account, its home
+_/system/state/sessiond_ and no password. For *screen-session* authd
 checks the password and the account as for any sign-in, including the
 sign-in rules of managed accounts (MANAGED ACCOUNTS) and the end date and
 the mark to change the password (ACCOUNTS THAT END), and opens the

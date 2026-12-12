@@ -1,0 +1,232 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What the machine sets for sessiond: session.toml(5), the secure key
+//! of prompt.toml(5), and the look of the machine's windowd.json(5),
+//! which the sign-in screen takes (section 7.8 of the design).
+//!
+//! A mistake in a file costs its key alone, which keeps its default and
+//! is said once in the log; a key sessiond does not know is said too,
+//! and left in the file.
+
+use display::screen_link::Look;
+use serde_json::Value;
+
+use crate::idle::Machine;
+use crate::power::AtSignIn;
+
+/// session.toml(5).
+pub const SESSION: &str = "/system/settings/session.toml";
+
+/// prompt.toml(5).
+pub const PROMPT: &str = "/system/settings/console/prompt.toml";
+
+/// The machine's windowd.json(5).
+pub const WINDOWD: &str = "/system/settings/windowd.json";
+
+/// The longest a time in session.toml may be, in seconds: a day.
+const SECONDS_MOST: i64 = 86_400;
+
+/// What the machine sets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// Whether the sign-in shows the people as tiles (`show-people`).
+    pub show_people: bool,
+    /// Who may shut down and restart at the sign-in.
+    pub power_at_sign_in: AtSignIn,
+    /// The idle times.
+    pub idle: Machine,
+    /// Whether the secure key must be pressed before a password is
+    /// typed (`secure-key = "required"`).
+    pub secure_key_required: bool,
+    /// How the sign-in screen looks.
+    pub look: Look,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            show_people: true,
+            power_at_sign_in: AtSignIn::Anyone,
+            idle: Machine::default(),
+            secure_key_required: false,
+            look: Look {
+                scheme: "dark".into(),
+                color: None,
+                intensity: None,
+                size: "normal".into(),
+            },
+        }
+    }
+}
+
+impl Settings {
+    /// The settings in the files, with what was wrong in them.
+    pub fn read() -> (Settings, Vec<String>) {
+        let text = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+        Settings::of(&text(SESSION), &text(PROMPT), &text(WINDOWD))
+    }
+
+    /// The settings in the texts of the three files.
+    pub fn of(session: &str, prompt: &str, windowd: &str) -> (Settings, Vec<String>) {
+        let mut settings = Settings::default();
+        let mut problems = Vec::new();
+        settings.session(session, &mut problems);
+        settings.prompt(prompt, &mut problems);
+        settings.windowd(windowd, &mut problems);
+        (settings, problems)
+    }
+
+    fn session(&mut self, text: &str, problems: &mut Vec<String>) {
+        let table: toml::Table = match text.parse() {
+            Ok(table) => table,
+            Err(err) => {
+                problems.push(format!("{SESSION}: {}", err.to_string().trim().replace('\n', " ")));
+                return;
+            }
+        };
+        let seconds = |key: &str, value: &toml::Value, problems: &mut Vec<String>| match value
+            .as_integer()
+            .filter(|s| (1..=SECONDS_MOST).contains(s))
+        {
+            Some(seconds) => u32::try_from(seconds).ok(),
+            None => {
+                problems.push(format!("{SESSION}: {key}: not seconds from 1 to {SECONDS_MOST}"));
+                None
+            }
+        };
+        for (key, value) in &table {
+            match key.as_str() {
+                "show-people" => match value.as_bool() {
+                    Some(show) => self.show_people = show,
+                    None => problems.push(format!("{SESSION}: show-people: not true or false")),
+                },
+                "power-at-sign-in" => match value.as_str() {
+                    Some("anyone") => self.power_at_sign_in = AtSignIn::Anyone,
+                    Some("administrators") => self.power_at_sign_in = AtSignIn::Administrators,
+                    _ => problems.push(format!(
+                        "{SESSION}: power-at-sign-in: not \"anyone\" or \"administrators\""
+                    )),
+                },
+                "lock-after-most" => self.idle.lock_after_most = seconds(key, value, problems),
+                "screen-off" => {
+                    if let Some(s) = seconds(key, value, problems) {
+                        self.idle.screen_off = s;
+                    }
+                }
+                "sign-in-screen-off" => {
+                    if let Some(s) = seconds(key, value, problems) {
+                        self.idle.sign_in_screen_off = s;
+                    }
+                }
+                // Read by the battery (L2b) and by authd at the boot
+                // (`session auto`): known, and not sessiond's here.
+                "screen-off-on-battery" | "auto-sign-in" => {}
+                other => problems.push(format!("{SESSION}: {other}: no such key")),
+            }
+        }
+    }
+
+    fn prompt(&mut self, text: &str, problems: &mut Vec<String>) {
+        // consoled says what else is wrong in the file.
+        let Ok(table) = text.parse::<toml::Table>() else { return };
+        match table.get("secure-key").map(toml::Value::as_str) {
+            Some(Some("required")) => self.secure_key_required = true,
+            Some(Some("optional")) | None => {}
+            Some(_) => {
+                problems.push(format!("{PROMPT}: secure-key: not \"optional\" or \"required\""));
+            }
+        }
+    }
+
+    fn windowd(&mut self, text: &str, problems: &mut Vec<String>) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let Ok(Value::Object(file)) = serde_json::from_str::<Value>(text) else {
+            problems.push(format!("{WINDOWD}: not a JSON object: the sign-in looks as built in"));
+            return;
+        };
+        let Some(Value::Object(look)) = file.get("look") else { return };
+        // windowd says what is wrong in its own file: a value it would
+        // not take keeps the default here too.
+        if let Some(scheme) = look.get("theme").and_then(Value::as_str)
+            && ["dark", "light", "high-contrast"].contains(&scheme)
+        {
+            scheme.clone_into(&mut self.look.scheme);
+        }
+        if let Some(color) = look.get("color").and_then(Value::as_str) {
+            let named = !color.is_empty()
+                && color.len() <= 32
+                && color.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            let written = color.len() == 7
+                && color.starts_with('#')
+                && color[1..].bytes().all(|b| b.is_ascii_hexdigit());
+            if named || written {
+                self.look.color = Some(color.to_owned());
+            }
+        }
+        if let Some(intensity) = look.get("intensity").and_then(Value::as_u64)
+            && (15..=85).contains(&intensity)
+        {
+            self.look.intensity = u8::try_from(intensity).ok();
+        }
+        if let Some(size) = look.get("size").and_then(Value::as_str)
+            && ["normal", "larger", "largest"].contains(&size)
+        {
+            size.clone_into(&mut self.look.size);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_files_are_the_defaults() {
+        assert_eq!(Settings::of("", "", ""), (Settings::default(), Vec::new()));
+        let defaults = Settings::default();
+        assert!(defaults.show_people);
+        assert_eq!(defaults.idle.screen_off, 600);
+        assert_eq!(defaults.idle.sign_in_screen_off, 60);
+        assert_eq!(defaults.idle.lock_after_most, None);
+    }
+
+    #[test]
+    fn each_key_is_read_and_a_mistake_costs_that_key_alone() {
+        let session = "show-people = false\npower-at-sign-in = \"administrators\"\n\
+                       lock-after-most = 900\nscreen-off = 0\nsign-in-screen-off = 30\n\
+                       screen-off-on-battery = 300\nwallpaper = \"x\"\n";
+        let (settings, problems) = Settings::of(session, "secure-key = \"required\"\n", "");
+        assert!(!settings.show_people);
+        assert_eq!(settings.power_at_sign_in, AtSignIn::Administrators);
+        assert_eq!(settings.idle.lock_after_most, Some(900));
+        assert_eq!(settings.idle.screen_off, 600);
+        assert_eq!(settings.idle.sign_in_screen_off, 30);
+        assert!(settings.secure_key_required);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("screen-off: not seconds"), "{problems:?}");
+        assert!(problems[1].contains("wallpaper: no such key"), "{problems:?}");
+        let (settings, problems) = Settings::of("show-people = ", "", "");
+        assert!(settings.show_people);
+        assert_eq!(problems.len(), 1);
+    }
+
+    #[test]
+    fn the_sign_in_takes_the_machine_s_look() {
+        let windowd = r#"{"look": {"name": "plum", "theme": "light", "color": "duke",
+                          "intensity": 60, "size": "larger"}, "session": {"lock_after": 60}}"#;
+        let (settings, problems) = Settings::of("", "", windowd);
+        assert!(problems.is_empty());
+        let look = &settings.look;
+        assert_eq!(
+            (look.scheme.as_str(), look.color.as_deref(), look.intensity, look.size.as_str()),
+            ("light", Some("duke"), Some(60), "larger")
+        );
+        let odd = r#"{"look": {"theme": "dusk", "color": "no such!", "intensity": 90}}"#;
+        let (settings, _) = Settings::of("", "", odd);
+        assert_eq!(settings.look, Settings::default().look);
+        assert_eq!(Settings::of("", "", "[1]").1.len(), 1);
+    }
+}

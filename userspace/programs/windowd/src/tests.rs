@@ -17,6 +17,7 @@ mod held;
 mod inputd;
 mod kept;
 mod laid;
+mod locked;
 mod managed;
 mod notices;
 mod pointers;

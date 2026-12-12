@@ -124,6 +124,34 @@ pub enum Ask {
     Braille(Shape),
     /// The next row of the text screen that started.
     Row(String),
+    /// The borrower's console is to show now, as when the person chose
+    /// it: the graphical sign-in asks when `desktop` is typed at a text
+    /// console (ADR 1137). consoled takes it from the graphical
+    /// console's borrower alone.
+    Show,
+    /// The machine is to power off or restart, from the graphical
+    /// sign-in's power button. consoled takes it from the graphical
+    /// console's borrower alone, which has checked who may (sessiond(8)).
+    Power(Power),
+}
+
+/// What [`Ask::Power`] asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Power {
+    /// The machine powers off.
+    Off,
+    /// The machine restarts.
+    Restart,
+}
+
+impl Power {
+    /// Its word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Power::Off => "off",
+            Power::Restart => "restart",
+        }
+    }
 }
 
 impl Ask {
@@ -137,6 +165,8 @@ impl Ask {
                 let row: String = text.chars().take(reader::COLUMNS_MAX as usize).collect();
                 format!("row {}\n", row.replace(char::is_control, " "))
             }
+            Ask::Show => "show\n".to_owned(),
+            Ask::Power(power) => format!("power {}\n", power.word()),
         }
     }
 
@@ -144,6 +174,12 @@ impl Ask {
     /// borrower may send.
     pub fn parse(line: &str) -> Option<Ask> {
         let line = line.strip_suffix('\n').unwrap_or(line);
+        match line {
+            "show" => return Some(Ask::Show),
+            "power off" => return Some(Ask::Power(Power::Off)),
+            "power restart" => return Some(Ask::Power(Power::Restart)),
+            _ => {}
+        }
         if let Some(number) = line.strip_prefix("console ") {
             return console(number).map(Ask::Console);
         }
@@ -321,6 +357,9 @@ mod tests {
             Ask::Braille(Shape { columns: 400, rows: 100, x: 399, y: 99 }),
             Ask::Row("  # ls -l ".to_owned()),
             Ask::Row("é".repeat(400)),
+            Ask::Show,
+            Ask::Power(Power::Off),
+            Ask::Power(Power::Restart),
         ];
         for ask in asks {
             let line = ask.line();
@@ -333,6 +372,9 @@ mod tests {
         // An empty row has its blank still.
         assert_eq!(Ask::parse("row \n"), Some(Ask::Row(String::new())));
         assert_eq!(Ask::parse("row\n"), None);
+        for line in ["power\n", "power halt\n", "show 7\n", "power off now\n"] {
+            assert_eq!(Ask::parse(line), None, "{line:?}");
+        }
     }
 
     #[test]

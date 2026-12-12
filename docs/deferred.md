@@ -553,6 +553,9 @@ These come from finished work; the releases themselves are in the
 | Attestation of many machines from one console (Phase 21 attests one) | Needs Fleet | Phase 41 |
 | A card maker's own PKCS#11 module for cards that are not PIV (Phase 21) | PIV covers the common cards and keys | A need |
 | Unlocking an encrypted root and signing in on a graphical screen (Phase 21 asks on the console) | Needs the lock screen | Phase 22 |
+| Step S2b of the sign-in: `session start`, `session auto` and SES-104, `session guest`, the keyring prompt, `follow`, `updated`, pictures, a person's keyboard-layout line, the Sign in button of an account with an empty password, and the sign-out sheet (windowd answers `sign-out ready` at once now) | Phase 22a builds sessiond in two steps (ADR 1123) | Step S2b |
+| Dimming, the lid, the battery and brightness at the sign-in screens: `screen-off-on-battery` is read and ignored, and `lock_on_lid` is kept and used by nothing | They need the battery and backlight code of the laptop steps | Step L2b |
+| Muting the sound of the sessions behind a session in front (ADR 1125, ADR 1130) | The kernel's audio has one player for each output and programs write the OSS files directly, so audiod has no streams to mute | An audio mixer in the kernel's audio, or audiod taking over the writes |
 
 ## Waiting on a port, an upstream or a description
 
@@ -841,6 +844,7 @@ machine asks for them.
 | `*:read` as an API token's scope, as an AI client has it: a token that reads every area names `*`, which also changes them | admin(8) |
 | The banner of a change that is being tried naming the AI client that asked for it: the journal's row and the task do, and the Security page's script is at its size budget | ADR 0690 |
 | What only a screen reader is told (`.sr-only`) held inside the scrolling box of every page, as the AI clients page holds its own: on a page whose table has such a caption below the window's end, the Overview at 1280 by 800 for one, the document is taller than its window and scrolls into nothing. One rule on the shell's page box does it for all pages, and moves what each page's menus and popovers are placed against, so each page is looked at first | Lab test `web-console/clients` |
+| The `show` request of sessiond's socket checking that the asker's console is the one in front, not only that the asker is in a console login session: consoled does not say which console shows, and a person at another console can ask for no more than the graphical console | ADR 1137 |
 
 ### Not scheduled
 

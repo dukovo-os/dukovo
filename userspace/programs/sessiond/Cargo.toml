@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "sessiond"
+description = "The graphical sign-in: draws the sign-in, lock and secure screens, opens and unlocks each person's screen session through authd, and decides which one is in front"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+accounts = { path = "../accounts" }
+# Sticky keys by the consoles' rules (ADR 0889).
+aids = { path = "../aids" }
+display = { path = "../display" }
+input = { path = "../input" }
+keymap = { path = "../keymap" }
+libc = "0.2.191"
+radix-abi = { path = "../../../kernel/abi" }
+screen-loan = { path = "../screen-loan" }
+serde_json = "1.0.140"
+session-screens = { path = "../session-screens" }
+sysapi = { path = "../sysapi" }
+toml = { version = "0.9", default-features = false, features = ["parse"] }
+window-frame = { path = "../window-frame" }
+window-pointers = { path = "../window-pointers" }
+
+[lints]
+workspace = true

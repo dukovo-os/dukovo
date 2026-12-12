@@ -16,6 +16,8 @@
 //!   when the program borrows the screens.
 //! - [`apps`] is the lines a bundle's runner and the window server say
 //!   to each other when the runner brings its app's socket.
+//! - [`screen_link`] is the lines sessiond(8) and the window server of a
+//!   screen session say to each other on their link.
 //!
 //! Nothing here opens a file or makes a system call of its own, so its
 //! tests run on the build machine, where they check each record against
@@ -28,6 +30,7 @@
 pub mod apps;
 pub mod loan;
 pub mod outputs;
+pub mod screen_link;
 pub mod wire;
 
 #[cfg(test)]

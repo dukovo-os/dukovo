@@ -152,6 +152,9 @@ pub struct Shell {
     /// The popups that have the keyboard and the pointer, with the
     /// surface of the window they are of.
     grabbed: Option<(WlSurface, PopupGrab<Shell>)>,
+    /// Whether every toplevel is told that it is `suspended`
+    /// ([`Shell::suspend`]), which a toplevel that comes is too.
+    suspended: bool,
     /// The windows a program has asked for and not yet drawn.
     waiting: Vec<Window>,
     /// The window the person works in: the one with the keyboard.
@@ -230,6 +233,7 @@ impl Shell {
             display: display.clone(),
             popups: PopupManager::default(),
             grabbed: None,
+            suspended: false,
             waiting: Vec::new(),
             active: None,
             seat,
@@ -305,6 +309,44 @@ impl Shell {
         bar.sent(wanted, serial);
         drop(bar);
         self.windows.bar_told(window, grows);
+    }
+
+    /// Has every xdg toplevel have the `suspended` state, or not: the
+    /// toplevels that are there are configured anew, and those that
+    /// come are born with it. A program of version 5 or less of
+    /// xdg_toplevel is told nothing of it (Smithay leaves the state out
+    /// of its configures).
+    ///
+    /// This is the one place that says a window is not seen: the screen
+    /// session's lock sets it (`Desktop::lock`), and so does whatever
+    /// else hides every window from the person.
+    pub fn suspend(&mut self, on: bool) {
+        self.suspended = on;
+        for toplevel in self.xdg.toplevel_surfaces() {
+            toplevel.with_pending_state(|state| {
+                if on {
+                    state.states.set(State::Suspended);
+                } else {
+                    state.states.unset(State::Suspended);
+                }
+            });
+            // A window with no configure yet has its first when its
+            // program commits, with the state it has now.
+            if toplevel.is_initial_configure_sent() {
+                toplevel.send_pending_configure();
+            }
+        }
+    }
+
+    /// For each xdg toplevel that is there, whether it is told that it
+    /// is suspended.
+    #[cfg(test)]
+    pub fn suspended_toplevels(&self) -> Vec<bool> {
+        let told = |toplevel: &ToplevelSurface| {
+            toplevel.with_pending_state(|state| state.states.contains(State::Suspended))
+                && !toplevel.has_pending_changes()
+        };
+        self.xdg.toplevel_surfaces().iter().map(told).collect()
     }
 
     /// Settles whose every window's title bar is: the person's
@@ -683,6 +725,11 @@ impl XdgShellHandler for Shell {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        if self.suspended {
+            surface.with_pending_state(|state| {
+                state.states.set(State::Suspended);
+            });
+        }
         self.waiting.push(Window::new_wayland_window(surface));
     }
 

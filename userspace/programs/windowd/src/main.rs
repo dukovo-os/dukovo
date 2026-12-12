@@ -10,6 +10,10 @@
 //! `windowd --serve`, the window server, which it starts again if that
 //! one ends without the person having ended the desktop.
 //!
+//! Where sessiond runs, `desktop` only asks it to show the graphical
+//! sign-in (`handoff`, ADR 1137); `desktop --here` keeps the session as
+//! above.
+//!
 //! `desktop --at-sign-in` keeps the command a person's desktop starts
 //! with when they sign in at a console, and `desktop --signed-in`,
 //! which their sign-in shell runs there, starts it (ADR 0850).
@@ -31,7 +35,6 @@
 mod access;
 mod apps;
 mod banners;
-mod borrowed;
 mod came_up;
 mod clients;
 mod clipboard;
@@ -39,6 +42,7 @@ mod constraints;
 mod curve;
 mod desktop;
 mod devices;
+mod handoff;
 mod keeper;
 mod key_aids;
 mod keys;
@@ -56,7 +60,6 @@ mod picture;
 mod places;
 mod pointer;
 mod reader;
-mod retry;
 mod scene;
 mod screen_link;
 mod screens;
@@ -79,12 +82,12 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixListener;
+use std::path::Path;
 use std::process::ExitCode;
 
 use display::Holder;
 use sysapi::{fd, process, signal, time};
 
-use borrowed::Borrowed;
 use desktop::Desktop;
 use devices::Devices;
 use link::Card;
@@ -92,21 +95,26 @@ use look::Places;
 use notices::Notices;
 use reader::child::Child;
 use screen_link::{Says, ScreenLink};
+use screen_loan::{Borrowed, Unlent};
 use session::{AGAIN, CHILD, END, Ended, RELOAD, Screen, Session};
 use socket::Listening;
 
 const USAGE: &str = "\
 usage: desktop [COMMAND [ARGUMENT]...]
+       desktop --here [COMMAND [ARGUMENT]...]
        desktop --at-sign-in [COMMAND [ARGUMENT]... | off]
        desktop --signed-in
 Shows the desktop on the screens, and in it the windows of COMMAND and
 of the programs it starts. The desktop ends when COMMAND does, and with
 Ctrl+Alt+Backspace. Ctrl+Alt+F1 to F12 show a console; the desktop's own
 shows the desktop again.
+Where sessiond runs (the graphical sign-in), desktop asks it to show the
+sign-in on the screen and ends; with --here, it stands in this console
+as it does where sessiond does not run.
 With --at-sign-in, has the desktop start with COMMAND whenever you sign
 in at a console, or not start (off), or says which of the two is set.
 With --signed-in, starts it as you set it, as your shell does when you
-sign in at a console.";
+sign in at a console, and starts nothing where sessiond runs.";
 
 /// What `--at-sign-in` is given to keep no command.
 const OFF: &str = "off";
@@ -118,8 +126,11 @@ const CONSOLE: &str = "XDG_VTNR";
 /// What the program was started to do.
 #[derive(Debug, PartialEq, Eq)]
 enum Asked {
-    /// To keep a desktop that starts this command, if it names one.
-    Desktop(Vec<OsString>),
+    /// To keep a desktop that starts this command, if it names one;
+    /// where sessiond runs, to have it show the graphical sign-in
+    /// instead, unless `here` says to stand in this console
+    /// (`--here`, ADR 1137).
+    Desktop { command: Vec<OsString>, here: bool },
     /// To serve a desktop that `desktop` keeps, with the descriptors of
     /// these numbers: its socket, the runners' socket, and the pipe to
     /// say on that it is up and that it shows. `again` if it is not the
@@ -218,6 +229,10 @@ fn asked(arguments: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
                 Some(_) => Err(format!("`--keep-screen` takes nothing after it\n{USAGE}")),
             };
         }
+        Some("--here") => {
+            drop(arguments.next());
+            return Ok(Asked::Desktop { command: command_of(arguments)?, here: true });
+        }
         Some("--at-sign-in") => return at_sign_in_asked(arguments.skip(1).collect()),
         Some("--signed-in") => {
             return match arguments.nth(1) {
@@ -225,15 +240,23 @@ fn asked(arguments: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
                 Some(_) => Err(format!("`--signed-in` takes nothing after it\n{USAGE}")),
             };
         }
-        // A command may be named after `--`, as one that starts with a
-        // dash is.
+        _ => {}
+    }
+    Ok(Asked::Desktop { command: command_of(arguments)?, here: false })
+}
+
+/// The command in `arguments`, which may be named after `--`, as one
+/// that starts with a dash is.
+fn command_of(arguments: impl IntoIterator<Item = OsString>) -> Result<Vec<OsString>, String> {
+    let mut arguments = arguments.into_iter().peekable();
+    match arguments.peek().and_then(|first| first.to_str()) {
         Some("--") => drop(arguments.next()),
         Some(option) if option.starts_with('-') => {
             return Err(format!("unknown option `{option}`\n{USAGE}"));
         }
         _ => {}
     }
-    Ok(Asked::Desktop(arguments.collect()))
+    Ok(arguments.collect())
 }
 
 /// Has the signals that end the window server, the one that has it
@@ -308,13 +331,18 @@ fn serve_on(
     let woken = catch_signals().map_err(|err| format!("the signals could not be caught: {err}"))?;
     let (borrowed, holder, says_up, screen) = match lent {
         Lent::ByConsoled { says_up } => {
-            let (borrowed, holder) = Borrowed::ask()?;
+            let (borrowed, holder) = Borrowed::ask("desktop").map_err(|unlent| match unlent {
+                Unlent::Refused => "the desktop is started by root, or from the console that \
+                                    shows on the screens"
+                    .to_owned(),
+                unlent => unlent.words(),
+            })?;
             (borrowed, holder, Some(says_up), None)
         }
         Lent::BySessiond { holder, link } => {
             let link =
                 ScreenLink::new(link).map_err(|err| format!("the link to sessiond: {err}"))?;
-            (Borrowed::none(), holder, None, Some(Screen::new(link)))
+            (Borrowed::none(), holder, None, Some(Screen::new(link, !again)))
         }
     };
     let card = Card::new(holder).map_err(|err| format!("the display layer: {err}"))?;
@@ -344,7 +372,7 @@ fn serve_on(
     // there to be told. The pipe is kept for the word that the first
     // frame shows.
     if let Some(screen) = &mut session.screen {
-        screen.link.say(Says::Up);
+        screen.link.say(&Says::Up);
     }
     if let Some(says_up) = says_up {
         let _ = fd::write(&says_up, keeper::UP);
@@ -391,13 +419,18 @@ fn at_a_console(console: Option<&str>) -> bool {
 
 /// Starts the desktop as the person set it to start at sign-in, and
 /// keeps it to its end. Away from a console's session, in a desktop,
-/// and for a person who set no command, nothing is started and nothing
-/// said: every sign-in shell on a console runs this.
+/// where sessiond runs, and for a person who set no command, nothing is
+/// started and nothing said: every sign-in shell on a console runs this.
 ///
 /// A person who set a command is told in a line when it is not
 /// started, and has their prompt: on a start without the desktop, and
 /// after a sign-in at which the desktop did not come up (ADR 0891).
 fn signed_in() -> Result<ExitCode, String> {
+    // The person's graphical session starts their command, where
+    // sessiond runs (ADR 1137).
+    if handoff::runs(Path::new(handoff::SOCKET)) {
+        return Ok(ExitCode::SUCCESS);
+    }
     let console = std::env::var(CONSOLE).ok();
     let in_a_desktop = std::env::var_os("WAYLAND_DISPLAY").is_some();
     let starts = at_a_console(console.as_deref()) && !in_a_desktop;
@@ -425,7 +458,14 @@ fn signed_in() -> Result<ExitCode, String> {
 fn main() -> ExitCode {
     log::keep_faults();
     let ran = asked(std::env::args_os().skip(1)).and_then(|asked| match asked {
-        Asked::Desktop(command) => keeper::run(command, false),
+        Asked::Desktop { command, here } => {
+            let socket = Path::new(handoff::SOCKET);
+            if !here && handoff::runs(socket) {
+                handoff::run(socket)
+            } else {
+                keeper::run(command, false)
+            }
+        }
         // Why a window server cannot go on is kept, as why one ended is.
         Asked::Serve { handed, again } => serve(handed, again).inspect_err(|why| log::keep(why)),
         Asked::ServeScreen { handed, again } => {
@@ -455,8 +495,11 @@ mod arguments {
 
     #[test]
     fn a_command_is_every_argument_and_may_follow_two_dashes() {
-        assert_eq!(asked_with(&[]), Ok(Asked::Desktop(vec![])));
-        let command = |words: &[&str]| Asked::Desktop(words.iter().map(OsString::from).collect());
+        assert_eq!(asked_with(&[]), Ok(Asked::Desktop { command: vec![], here: false }));
+        let command = |words: &[&str]| Asked::Desktop {
+            command: words.iter().map(OsString::from).collect(),
+            here: false,
+        };
         assert_eq!(asked_with(&["sh", "-c", "exit 3"]), Ok(command(&["sh", "-c", "exit 3"])));
         assert_eq!(asked_with(&["--", "-odd", "--serve"]), Ok(command(&["-odd", "--serve"])));
         assert_eq!(asked_with(&["sh", "--help"]), Ok(command(&["sh", "--help"])));
@@ -464,6 +507,22 @@ mod arguments {
         assert!(matches!(asked_with(&["--help"]), Ok(Asked::Say(text)) if text == USAGE));
         assert!(matches!(asked_with(&["--version"]), Ok(Asked::Say(text))
             if text.starts_with("desktop (Dukovo) ")));
+    }
+
+    #[test]
+    fn here_keeps_the_desktop_in_this_console_with_the_command_after_it() {
+        let here = |words: &[&str]| {
+            Ok(Asked::Desktop { command: words.iter().map(OsString::from).collect(), here: true })
+        };
+        assert_eq!(asked_with(&["--here"]), here(&[]));
+        assert_eq!(asked_with(&["--here", "sh", "-c", "exit 3"]), here(&["sh", "-c", "exit 3"]));
+        assert_eq!(asked_with(&["--here", "--", "-odd"]), here(&["-odd"]));
+        assert!(asked_with(&["--here", "--nothing"]).unwrap_err().starts_with("unknown option"));
+        // Only the first word is the option: a command's own is its.
+        assert_eq!(
+            asked_with(&["sh", "--here"]),
+            Ok(Asked::Desktop { command: vec!["sh".into(), "--here".into()], here: false })
+        );
     }
 
     #[test]

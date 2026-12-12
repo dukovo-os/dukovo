@@ -421,6 +421,26 @@ where
         self.locks = true;
     }
 
+    /// Has the screen session be locked or not, as sessiond says: every
+    /// toplevel is told that it is suspended (the same state the frame
+    /// clock of DukUI's windows is to use, [`Shell::suspend`]) and no
+    /// banner shows, those that came wait until the unlock.
+    pub fn lock(&mut self, locked: bool, now_ns: u64) {
+        self.shell.suspend(locked);
+        let dress = self.shell.windows.dress().clone();
+        if self.banners.lock(&dress, locked, now_ns) {
+            self.shell.changed.windows = true;
+        }
+        self.settle();
+    }
+
+    /// Whether each toplevel is told that it is suspended
+    /// ([`Shell::suspended_toplevels`]).
+    #[cfg(test)]
+    pub fn suspended_toplevels(&self) -> Vec<bool> {
+        self.shell.suspended_toplevels()
+    }
+
     /// Keeps where the windows their programs name are in `file`, and
     /// shows those that were there before where the file has them
     /// ([`crate::places`]). `again_at` is the time on the monotonic
