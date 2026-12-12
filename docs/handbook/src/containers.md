@@ -743,20 +743,27 @@ podman container restore --import web.tar.gz
 ```
 
 `podman container checkpoint` stops the container unless you give
-`--leave-running`. `--pre-checkpoint` and `--with-previous` write most of
-the memory while the container runs, so that a move stops it only for a
-short last dump. `--tcp-established` and `--file-locks` carry the
-connections and file locks the container holds; without them a container
-that holds either is refused, with a message that names it. Without
-Podman, `hull checkpoint` and `hull restore` take runc's options, and
-hull(1) has them and the image's layout.
+`--leave-running`. `--pre-checkpoint` writes most of the memory ahead,
+freezing the container only while it writes and then letting it run on,
+and a later checkpoint `--with-previous` writes only the pages written
+since, so that a move stops the container only for a short last dump.
+`--tcp-established` and `--file-locks` carry the connections and file
+locks the container holds; without them a container that holds either is
+refused, with a message that names it. Without Podman, `hull checkpoint`
+and `hull restore` take most of runc's options; hull(1) lists which it
+takes, which it takes and ignores, which it refuses, and the image's
+layout.
 
 An image holds the container's whole memory, so it is private to you
 (mode 0700), and you should restore only images you trust. What is
 refused (a debugged process, a process that holds a window or a device,
-raw sockets, a running `exec`) is named in the message and listed in
-hull(1). The addresses and routes a container's programs added to its
-network are not carried: Podman makes the network again.
+raw sockets, a process `podman exec` started, a System V shared memory
+segment no process attaches) is named in the message and listed in
+hull(1). The files in `/dev/shm` and other `tmpfs` mounts are not carried:
+a restore makes those filesystems empty, and a container with a file open
+or mapped there does not restore. The addresses and routes a container's
+programs added to its network are not carried: Podman makes the network
+again.
 
 ## Limits
 
@@ -791,8 +798,9 @@ fields of `linux.resources` that Hull takes:
   killer off, RDMA, network classes and priorities, and `linux.resources.unified`.
 - **A time namespace.** Only a restore moves a container's clocks.
   **SELinux and AppArmor labels,** which Dukovo has no counterpart of.
-- **Lazy pages and page servers,** `--ext-unix-sk`, `--shell-job` and the
-  other checkpoint options hull(1) lists as refused.
+- **Lazy pages and page servers,** `--ext-unix-sk`, `--shell-job`,
+  `--tcp-close` and the other checkpoint and restore options hull(1)
+  lists as refused.
 - **Logs in the journal.** `hull-monitor` keeps a container's log in a
   file; the `journald` driver is refused until Dukovo has a journal for it.
 - **Linux bundles with services.** A bundle of Linux programs may not
