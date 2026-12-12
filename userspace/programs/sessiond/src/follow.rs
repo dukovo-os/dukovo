@@ -24,15 +24,18 @@ pub struct Followers {
 }
 
 impl Followers {
+    /// Why another follower is refused, if it is: there are [`MOST`].
+    pub fn refusal(&self) -> Option<String> {
+        (self.streams.len() >= MOST)
+            .then(|| format!("sessiond has {MOST} followers, the most it takes"))
+    }
+
     /// Takes `stream` as a follower and tells it `ok` and `lines`, how
-    /// the sessions stand.
-    ///
-    /// # Errors
-    ///
-    /// The words to refuse it with when there are too many.
-    pub fn add(&mut self, stream: UnixStream, lines: &[String]) -> Result<(), String> {
-        if self.streams.len() >= MOST {
-            return Err(format!("sessiond has {MOST} followers, the most it takes"));
+    /// the sessions stand; when there are too many already, it is let go
+    /// ([`Followers::refusal`] says so first).
+    pub fn add(&mut self, stream: UnixStream, lines: &[String]) {
+        if self.refusal().is_some() {
+            return;
         }
         let mut stream = Some(stream);
         let first = std::iter::once("ok").chain(lines.iter().map(String::as_str));
@@ -40,7 +43,6 @@ impl Followers {
             stream = stream.filter(|stream| told(stream, line));
         }
         self.streams.extend(stream);
-        Ok(())
     }
 
     /// Tells every follower `line`.
@@ -88,7 +90,7 @@ mod tests {
         let mut followers = Followers::default();
         let (ours, theirs) = UnixStream::pair().unwrap();
         ours.set_nonblocking(true).unwrap();
-        followers.add(ours, &["unlocked 4".into(), "front 4".into()]).unwrap();
+        followers.add(ours, &["unlocked 4".into(), "front 4".into()]);
         followers.tell("locked 4");
         let mut reader = BufReader::new(theirs);
         assert_eq!(lines(&mut reader, 4), ["ok", "unlocked 4", "front 4", "locked 4"]);
@@ -99,7 +101,7 @@ mod tests {
         let mut followers = Followers::default();
         let (ours, theirs) = UnixStream::pair().unwrap();
         ours.set_nonblocking(true).unwrap();
-        followers.add(ours, &[]).unwrap();
+        followers.add(ours, &[]);
         drop(theirs);
         followers.tell("ended 4");
         assert_eq!(followers.len(), 0);
@@ -110,7 +112,7 @@ mod tests {
         let mut followers = Followers::default();
         let (ours, _theirs) = UnixStream::pair().unwrap();
         ours.set_nonblocking(true).unwrap();
-        followers.add(ours, &[]).unwrap();
+        followers.add(ours, &[]);
         let long = "x".repeat(4096);
         for _ in 0..10_000 {
             followers.tell(&long);
@@ -126,11 +128,14 @@ mod tests {
         let mut followers = Followers::default();
         let mut kept = Vec::new();
         for _ in 0..MOST {
+            assert_eq!(followers.refusal(), None);
             let (ours, theirs) = UnixStream::pair().unwrap();
-            followers.add(ours, &[]).unwrap();
+            followers.add(ours, &[]);
             kept.push(theirs);
         }
+        assert!(followers.refusal().is_some());
         let (ours, _theirs) = UnixStream::pair().unwrap();
-        assert!(followers.add(ours, &[]).is_err());
+        followers.add(ours, &[]);
+        assert_eq!(followers.len(), MOST);
     }
 }

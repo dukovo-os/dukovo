@@ -399,6 +399,13 @@ request stays for the next window and *bundle list --json* says when a
 window passed without it. Each request is taken away when its update is
 installed, has failed, is held, or waits for a yes that was not given.
 
+After it installs an update of a bundle that was installed, bundled
+tells *sessiond*(8) *updated* _ID_ _VERSION_ on its socket, so that
+the running copies of the app on the screens hear of the new version
+(ADR 1128). It waits 1 second at most, says in its log when *sessiond*
+did not take it, and says nothing when *sessiond* does not run. A first
+install says nothing.
+
 bundled writes each install, update, going back, removal, hold and
 release, waiting update and failed one to _history_. A person is shown
 their own bundles' events and everyone's; root is shown all.

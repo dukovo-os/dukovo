@@ -1112,15 +1112,16 @@ impl Sessiond {
             Asking::Start { name, command } => {
                 return self.start_session(name, command, Some(id), now);
             }
-            Asking::Follow => {
-                if let Some(stream) = self.requests.take_stream(id) {
-                    let lines = self.standing();
-                    if let Err(why) = self.followers.add(stream, &lines) {
-                        eprintln!("sessiond: refused process {}: {why}", peer.process);
+            Asking::Follow => match self.followers.refusal() {
+                Some(why) => Answer::Refused(why),
+                None => {
+                    if let Some(stream) = self.requests.take_stream(id) {
+                        let lines = self.standing();
+                        self.followers.add(stream, &lines);
                     }
+                    return None;
                 }
-                return None;
-            }
+            },
             Asking::Updated { app, version } => {
                 eprintln!("sessiond: {app} is updated to {version}");
                 for link in self.links.values_mut() {

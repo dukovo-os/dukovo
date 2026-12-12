@@ -527,7 +527,30 @@ closes the connection, but for a session (below):
 	*ok* if _password_ is the password of session _N_'s person and
 	they may sign in now, else *wrong*, *closed* or *not-now* as for
 	*screen-session*. A guest session's is *ok* with any password, as
-	its lock is a curtain. Only *sessiond* may ask.
+	its lock is a curtain. A session that opened with no password
+	(*screen-start*) has its keyring opened by its first unlock with
+	the password; a keyring that is open stays as it is. Only *sessiond*
+	may ask.
+
+*screen-start* _name_ *auto*|*asked* [_words_...]
+	Opens _name_'s screen session as *screen-session* does, but with no
+	password, for *session start* and the automatic sign-in
+	(*session.toml*(5), *auto-sign-in*). It is *auto* for the
+	automatic sign-in and *asked* for root's request; the words after it
+	replace the account's first program. The checks of a sign-in hold
+	but the password: a person's account, not the guest's, enabled, not
+	ended, inside its hours, allowed at the screen, and not one that
+	must choose a new password. *auto* is refused for an
+	administrator's account, checked at each boot since an account may
+	have become one (SES-104). The keyring stays closed until the first
+	unlock. The answer is that of *screen-session*, and each start is in
+	the audit log. Only *sessiond* may ask.
+
+*ask-time-for* _name_ _minutes_ _password_
+	A managed person's request for _minutes_ more past their hours
+	(1 to 240), made at the time-up
+	lock of their screen session with their own password, as *ask-time*
+	does from them (ADR 1111). Only *sessiond* may ask.
 
 *end-screen-session* _N_ *asked*|*forced*
 	Ends session _N_: with *asked* its processes are hung up, with
@@ -540,9 +563,12 @@ closes the connection, but for a session (below):
 	Keeps the connection open for lines about the sessions:
 	*ended* _N_ _how_, with _how_ *signed-out*, *forced* or *keeper*
 	(its keeper ended, SES-102); *guest-wiping*, as the guest's last
-	session is being erased and the guest cannot sign in; and
-	*guest-ready*, once it may again, or went off or on, when the
-	tiles are to be asked again (GUEST). A guest session ended as authd
+	session is being erased and the guest cannot sign in;
+	*frozen* _N_ _until_ and *thawed* _N_, as a managed person's programs
+	are paused at the end of their hours, until the Unix time _until_,
+	and run again (ADR 1111); and *guest-ready*, once the guest may
+	sign in again, or went off or on, when the tiles are to be asked
+	again (GUEST). A guest session ended as authd
 	started is told as *ended* _N_ *forced* on the first such
 	connection. A later one takes over. Only *sessiond* may ask.
 

@@ -95,6 +95,45 @@ takes longer is ended, and the tile shows the initials as for a
 person with no picture. A part of a picture that is transparent shows the
 circle's color.
 
+sessiond keeps each decoded picture for each account and side, keyed by
+the file's inode, size and time of change, so a picture that was
+replaced or removed shows at the next draw. Tiles draw at 112 points
+and the panel at 144. It decodes only the tiles that show (6 at most)
+and the panel's person. A picture that does not decode is said once in
+the log, *sessiond: the picture of* _NAME_ *does not decode*, and is not
+tried again until the file changes.
+
+# THE AUTOMATIC SIGN-IN
+
+With *auto-sign-in* in _/system/settings/session.toml_
+(*session.toml*(5)), sessiond opens that account's session by itself at
+its first start after each boot, with no password, and says *sessiond:
+signs* _NAME_ *in by itself*. It marks the first start with
+_/system/live/sessiond/booted_; a start after sessiond ended opens
+nothing. *authd* checks the account again (*screen-start*): an
+administrator's is refused (SES-104), and so are the guest, a disabled
+or ended account, one outside its managed hours and one that must choose
+a new password. The log then says *sessiond: cannot sign* _NAME_ *in by
+itself:* and the words, or *sessiond:* _NAME_*'s session did not start:*
+and the words, and the sign-in screen shows as usual. The session's
+keyring stays closed until its first unlock with the password.
+
+# THE TIME-UP LOCK
+
+When a managed person's hours end, *authd* freezes their programs and
+tells sessiond (*frozen* _N_ _UNTIL_ on *screen-events*). sessiond locks
+the session at once and says *sessiond: session* _N_ *of* _NAME_ *is
+past its hours, locked*. The lock looks like any other until the
+person's right password is typed. Then the panel says *Time is up. Your
+programs are paused, not closed.*, when they can use the computer again,
+and offers Ask for more time and Switch user. Ask for more time sends
+*authd* *ask-time-for* with the password typed at that lock, which
+sessiond keeps only while that page shows and wipes with it, and the
+panel says the time was asked for. When a manager gives more time, or
+the next window starts, *authd* thaws the programs (*thawed* _N_),
+sessiond says *sessiond: session* _N_ *has time again*, and the lock
+screen is the ordinary one.
+
 # LOCKING
 
 A session locks when:
@@ -131,7 +170,8 @@ are open, the ninth sign-in is refused with SES-101.
 
 The sound of the sessions behind is not muted: the audio of Radix has
 one player for each output, and programs write to the OSS files
-directly, so *audiod*(8) has no streams to mute.
+directly, so *audiod*(8) has no streams to mute. What a service needs
+to do it when it can is the *follow* request (*THE SOCKET*, ADR 1130).
 
 From a session, Ctrl+Alt+F1 to F6 shows a text console. The window
 server sends *console* _N_ on the link, sessiond takes the front back,
@@ -177,7 +217,8 @@ canceled* if the person cancels. sessiond then sends *authd*
 *end-screen-session*. *authd* ends the processes of the session, and
 sessiond shows the tiles. *session end* _N_ and the end of an account
 send *sign-out forced*, after which the session ends whatever is open.
-The window server answers *sign-out ready* at once for now.
+A window that holds unsaved work makes the window server show its
+sign-out sheet and wait for the person (ADR 1129).
 
 # THE POWER BUTTON
 
@@ -199,8 +240,9 @@ looks at who is signed in:
   Shut down and Cancel.
 - With other people signed in, the screen says how many and that they
   may lose work, and asks for an administrator's password: the person's
-  own if they are one. Their sessions end forced and then the machine
-  powers off or restarts.
+  own if they are one. The machine then powers off or restarts, and
+  their sessions end with it: shutting down stops their programs, and no
+  sheet shows for them (ADR 1129).
 
 sessiond asks *consoled* to run the command, on the connection of its
 loan (*power off*, *power restart*): *consoled* runs them as its own menu
@@ -310,13 +352,33 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 *end* _N_
 	Root. Ends session _N_ as forced.
 
+*start* _NAME_
+	Root. Opens _NAME_'s session with no password, as *session start*
+	does (*session*(1)); the words of a command that replaces the
+	account's first program follow, each after a tab. *authd* checks the
+	account as for the automatic sign-in, except that an administrator's
+	may start. The answer is the session's number, and comes when *authd*
+	has opened it. Refused while another session is being opened.
+
+*follow*
+	Root. Keeps the connection. After *ok* sessiond says a line for each
+	open session, *unlocked* _N_ or *locked* _N_, then *front* _N_ for the
+	one in front, and then *front* _N_, *locked* _N_, *unlocked* _N_ and
+	*ended* _N_ as they happen. At most 8 connections follow. One that
+	does not take a line at once is let go, and may ask again.
+
+*updated* _APP_ _VERSION_
+	Root, as *bundled*(8) after an update. Tells each session's window
+	server, which tells the running copies of the app, and says
+	*sessiond:* _APP_ *is updated to* _VERSION_ in the log.
+
 *show*
 	A program in a login session of a console. Asks *consoled* to
 	show the graphical console. *desktop*(1) sends it. sessiond checks
 	only that the asker is in a console login session, not that its
 	console is the one in front.
 
-*session*(1) is the command for these.
+*session*(1) is the command for these, and *bundled*(8) sends *updated*.
 
 # AFTER SESSIOND STARTS AGAIN
 
@@ -344,6 +406,10 @@ front to the new window server when it says *up*. If the keeper ends,
 the session ends and the sign-in says SES-102.
 
 # FILES
+
+_/system/live/sessiond/booted_
+	Made by the first start of sessiond after a boot, to tell a later
+	start from it (*THE AUTOMATIC SIGN-IN*).
 
 _/system/settings/session.toml_
 	The machine's settings (*session.toml*(5)).
@@ -376,6 +442,6 @@ _/system/state/pictures/_number
 
 # SEE ALSO
 
-*session*(1), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
+*session*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
 *windowd*(1), *desktop*(1), *consoled*(8), *authd*(8), *login*(1),
-*radix-display*(2), *radix-input*(2), SES-101, SES-102
+*radix-display*(2), *radix-input*(2), SES-101, SES-102, SES-104
