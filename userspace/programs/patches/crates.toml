@@ -26,3 +26,12 @@ name = "vello_cpu"
 version = "0.5.0"
 sha256 = "4ae9fbd409e3130cedb84ba0ffbd473e41d2031698520faa053bcafd2bfe4fe5"
 license = "Apache-2.0 OR MIT"
+
+# The Wayland compositor library windowd is built on. The patch maps
+# clients' wl_shm pools read-only, so that a client may seal its buffers
+# against other writers and draw straight into them (ADR 1079).
+[[crate]]
+name = "smithay"
+version = "0.7.0"
+sha256 = "740cea6927892bc182d5bf70c8f79806c8bc9f68f2fb96e55a30be171b63af98"
+license = "MIT"

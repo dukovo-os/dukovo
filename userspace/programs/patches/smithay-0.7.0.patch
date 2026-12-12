@@ -1,0 +1,32 @@
+SPDX-FileCopyrightText: the Smithay authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+wl_shm pools are mapped read-only. A client may then seal its memory
+against other writers (F_SEAL_FUTURE_WRITE) and draw into its own mapping
+while the compositor reads (ADR 1079), and the compositor never writes
+into a client's memory. Nothing in windowd writes into a pool, so
+`with_buffer_contents_mut` goes unused.
+
+diff -ruN a/src/wayland/shm/pool.rs b/src/wayland/shm/pool.rs
+--- a/src/wayland/shm/pool.rs
++++ b/src/wayland/shm/pool.rs
+@@ -259,12 +259,17 @@
+ }
+ 
+ /// A simple wrapper with some default arguments for `nix::mman::mmap`.
++///
++/// Pools are mapped read-only, so that a client may seal its
++/// memory against other writers (`F_SEAL_FUTURE_WRITE`) and draw into it
++/// while the server reads, and so that the server never writes into a
++/// client's memory.
+ unsafe fn map(fd: BorrowedFd<'_>, size: NonZeroUsize) -> Result<*mut u8, ()> {
+     let ret = unsafe {
+         mm::mmap(
+             ptr::null_mut(),
+             size.into(),
+-            mm::ProtFlags::READ | mm::ProtFlags::WRITE,
++            mm::ProtFlags::READ,
+             mm::MapFlags::SHARED,
+             fd,
+             0,
