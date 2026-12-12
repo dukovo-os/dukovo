@@ -13,10 +13,13 @@
 //! made. Then each process, parents first: made in the domain with the
 //! objects every process of the container has and the bounds its record
 //! must lie within (`assemble::restore_base`), and given its record
-//! (radix-process(2)'s `restore`). The System V objects come next, as a
-//! set's undo entries name living processes, by the machine numbers they
-//! have now ([`ipc`]); then each process's mappings and pages, a segment
-//! attached again, and its threads, the one numbered as the process first.
+//! (radix-process(2)'s `restore`). Once every process is made, the new
+//! linuxd adopts the netlink sockets ([`super::linuxd`]): it finds the
+//! machine's number of the process that made each then, and no file is
+//! open on one yet. The System V objects come next, as a set's undo
+//! entries name living processes, by the machine numbers they have now
+//! ([`ipc`]); then each process's mappings and pages, a segment attached
+//! again, and its threads, the one numbered as the process first.
 //! The other files come after, as a terminal needs its session and a
 //! process file its process; then each is given to every descriptor that
 //! held it, and the event queues' watches are added last, once every file
@@ -43,6 +46,7 @@ use radix_checkpoint::socket::SocketRecord;
 use sysapi::dir::Dir;
 
 use super::image::{self, Image, Mapping, Process, Region, Run, Source};
+use super::linuxd;
 use super::log::Log;
 use super::stats::Restore;
 use super::{Calls, Make, Map, micros};
@@ -83,6 +87,11 @@ pub struct Request<'a> {
     pub tcp_established: bool,
     /// `--file-locks`: the image's locks are taken.
     pub file_locks: bool,
+    /// The keeper's slot of its end of the new linuxd's control socket.
+    pub linuxd: u32,
+    /// The keeper's slot of linuxd's filesystem's root, beneath which a
+    /// netlink socket's file is opened.
+    pub linuxd_root: u32,
 }
 
 /// A restored container.
@@ -197,6 +206,8 @@ impl Restoring<'_, '_> {
         for process in &image.processes {
             self.make_process(process)?;
         }
+        linuxd::adopt(self.calls.system(), self.request.linuxd, &image.linuxd)
+            .map_err(|why| format!("{}: {why}", image::LINUXD))?;
         if self.request.own_ipc {
             self.segments = files.make_ipc(self.calls, &self.machines)?;
         }

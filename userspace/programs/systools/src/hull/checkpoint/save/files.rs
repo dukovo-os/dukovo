@@ -9,10 +9,11 @@
 //! What each record cannot carry alone is refused here, before the memory
 //! is written: an established TCP connection without `--tcp-established`,
 //! a lock without `--file-locks`, a deleted file larger than
-//! [`CONTENT_MAX`], a file whose path the kernel did not keep, a Unix
-//! socket named by no absolute path, a socket in flight that carries files
-//! in flight itself, and a pipe, socket or terminal whose other end is
-//! outside the container, but for process 1's standard descriptors.
+//! [`CONTENT_MAX`], a file whose path the kernel did not keep but a
+//! netlink socket's, which linuxd's state names, a Unix socket named by no
+//! absolute path, a socket in flight that carries files in flight itself,
+//! and a pipe, socket or terminal whose other end is outside the
+//! container, but for process 1's standard descriptors.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::AsFd;
@@ -29,6 +30,7 @@ use crate::hull::checkpoint::image::{
     CONTENT_MAX, Connection, Extent, FILES, Files, Folder, Holder, MEMORY_FILE_MAX, OpenFile,
     SOCKETS, Sockets, record_error,
 };
+use crate::hull::checkpoint::linuxd::{self, NODE_BASE};
 use crate::hull::checkpoint::log::Log;
 use crate::hull::checkpoint::save::Request;
 use crate::hull::checkpoint::{Calls, Described};
@@ -56,7 +58,8 @@ impl Walked {
 }
 
 /// Describes the open files of `found`'s processes, their bytes in
-/// `data`.
+/// `data`, with `linuxd` the state of linuxd's netlink sockets, which the
+/// files on them are joined to.
 ///
 /// # Errors
 ///
@@ -64,11 +67,13 @@ impl Walked {
 pub fn walk(
     calls: &mut dyn Calls,
     request: &Request<'_>,
+    linuxd: &linuxd::State,
     data: &mut Data,
     found: &[Found],
     log: &mut Log,
 ) -> Result<Walked, String> {
-    let mut walk = Walk { calls, request, data, walked: Walked::default(), seen: BTreeMap::new() };
+    let walked = Walked::default();
+    let mut walk = Walk { calls, request, linuxd, data, walked, seen: BTreeMap::new() };
     for process in found.iter().filter(|process| process.space.is_some()) {
         for fd in walk.calls.descriptors(process.slot)? {
             let slot = SLOT_FD_BASE.checked_add(fd).ok_or("a descriptor past the last slot")?;
@@ -87,6 +92,7 @@ pub fn walk(
 struct Walk<'a, 'b> {
     calls: &'a mut dyn Calls,
     request: &'a Request<'b>,
+    linuxd: &'a linuxd::State,
     data: &'a mut Data,
     walked: Walked,
     /// The place in `walked.files` of each token seen.
@@ -182,7 +188,11 @@ impl Walk<'_, '_> {
             return Err("it holds a lock: checkpoint with --file-locks".into());
         }
         let by_path = matches!(record.kind, FileKind::File | FileKind::Directory | FileKind::Fifo);
-        if by_path && record.path.is_none_or(|path| path.first() != Some(&b'/')) {
+        let netlink = self.linuxd.socket_of(record).is_some();
+        if by_path && !netlink && record.path.is_none_or(|path| path.first() != Some(&b'/')) {
+            if record.node.is_some_and(|node| node.number >= NODE_BASE) {
+                return Err("a netlink socket that linuxd does not hold".into());
+            }
             return Err("its path was too long for the kernel to keep".into());
         }
         if record.kind == FileKind::UnixSocket

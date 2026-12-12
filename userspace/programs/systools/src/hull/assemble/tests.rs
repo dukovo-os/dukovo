@@ -36,11 +36,18 @@ pub(crate) struct Fake {
     /// `cpu_cap` and `cpu_sets` say.
     cap: CpuCap,
     sets: (Vec<u8>, u64),
+    /// The state linuxd describes, as JSON.
+    pub(crate) linuxd_state: serde_json::Value,
+    /// Why linuxd refuses an `adopt`, if it does.
+    pub(crate) adopt_refusal: Option<&'static str>,
+    /// The states linuxd was asked to adopt.
+    pub(crate) adopted: Vec<serde_json::Value>,
 }
 
 impl Fake {
     pub(crate) fn new() -> Fake {
-        Fake { next: 1000, ..Fake::default() }
+        let linuxd_state = serde_json::json!({"version": 1, "netlink": {"last": 0, "sockets": {}}});
+        Fake { next: 1000, linuxd_state, ..Fake::default() }
     }
 
     pub(crate) fn call(&mut self, words: String) -> Result<(), Failed> {
@@ -332,6 +339,24 @@ impl System for Fake {
     }
     fn stop(&mut self, domain: u32) {
         self.calls.push(format!("stop {domain}"));
+    }
+    fn socket_pair(&mut self) -> Result<(u32, u32), Failed> {
+        Ok((self.make("socket_pair")?, self.make("socket_pair other")?))
+    }
+    fn ask_linuxd(&mut self, control: u32, request: &[u8]) -> Result<Vec<u8>, Failed> {
+        let request: serde_json::Value = serde_json::from_slice(request).unwrap();
+        let kind = request["request"].as_str().unwrap();
+        self.call(format!("ask_linuxd {control} {kind}"))?;
+        let answer = if kind == "describe" {
+            serde_json::json!({"ok": true, "state": self.linuxd_state})
+        } else {
+            self.adopted.push(request["state"].clone());
+            match self.adopt_refusal {
+                Some(why) => serde_json::json!({"ok": false, "error": why}),
+                None => serde_json::json!({"ok": true}),
+            }
+        };
+        Ok(answer.to_string().into_bytes())
     }
 }
 
@@ -825,6 +850,47 @@ fn linuxd_starts_in_the_domain_with_its_slots_before_the_view_is_built() {
     let root = fake.made("make_view");
     assert!(fake.has(&format!("attach {root} processes {processes}")));
     assert_eq!(built.linuxd, u64::from(linuxd) + 5000);
+}
+
+#[test]
+fn linuxd_has_one_end_of_its_control_socket_as_its_5_and_the_keeper_the_other() {
+    let (result, fake) = assembled(&plan(), None);
+    result.unwrap();
+    let (linuxd, keeper) = (linuxd_of(&fake), fake.made("create_process ->"));
+    let given = fake.made("socket_pair ->");
+    let kept = fake.made("socket_pair other");
+    let all = Rights::ALL.bits();
+    let fd = |n: u32| startup::SLOT_FD_BASE + n;
+    assert!(fake.has(&format!("share {linuxd} {given} {} {all}", fd(5))));
+    assert!(fake.has(&format!("share {keeper} {kept} {} {all}", fd(KEEPER_CONTROL))));
+    // Once linuxd holds its end, the starter's would only keep it open.
+    let exec = fake.at(&format!("exec {linuxd} "));
+    assert!(fake.at(&format!("close {given}")) > exec);
+    assert!(!fake.has(&format!("close {kept}")));
+}
+
+#[test]
+fn a_linuxd_that_cannot_be_started_goes_with_both_ends_of_its_control_socket() {
+    let mut fake = Fake::new();
+    fake.failing = Some("exec");
+    let daemon = Daemon {
+        domain: 1,
+        numbers: 2,
+        users: 3,
+        host: 4,
+        endpoint: 5,
+        connection: 6,
+        fs_root: 7,
+        root: 8,
+        program: 9,
+        stdio: [10, 11, 11],
+        mounts_file: "/mounts".into(),
+        oom_score_adj: 0,
+    };
+    assert_eq!(start_linuxd(&mut fake, &daemon, true).unwrap_err(), "exec: refused");
+    let given = fake.made("socket_pair ->");
+    let kept = fake.made("socket_pair other");
+    assert!(fake.has(&format!("close {given}")) && fake.has(&format!("close {kept}")));
 }
 
 #[test]

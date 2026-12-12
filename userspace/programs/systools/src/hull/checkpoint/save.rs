@@ -8,11 +8,12 @@
 //! that every thread waits on its way back to user mode with no call half
 //! done; the network space is quieted, so that no frame comes or goes
 //! while the sockets are read. Then each process's record, its threads'
-//! and its mappings are read, and the System V objects', with every
-//! refusal the kernel or Hull makes, before anything large is written;
-//! then the open files ([`files`]), the memory ([`memory`]), the System V
-//! objects, the network settings and the clocks, and `hull.json` last, so
-//! that an image without it is one that was not finished.
+//! and its mappings are read, linuxd's state ([`super::linuxd`]) and the
+//! System V objects', with every refusal the kernel or Hull makes, before
+//! anything large is written; then the open files ([`files`]), the memory
+//! ([`memory`]), the System V objects, linuxd's state, the network
+//! settings and the clocks, and `hull.json` last, so that an image without
+//! it is one that was not finished.
 //!
 //! The processes are written parents first, in the order a restore makes
 //! them: the kernel names, for pages a fork left shared, the space that
@@ -48,6 +49,7 @@ use super::image::{
     self, Clocks, Cpu, FILES_DATA, FORMAT, Folder, HEADER, Header, Image, IpcObject, Mapping,
     Options, ProcessEntry, Region, SETTINGS, Setting, Vdso, record_error,
 };
+use super::linuxd;
 use super::log::{self, Log};
 use super::stats::{self, Dump};
 use super::{Area, Calls, SETTLE_TIME, Saved, micros};
@@ -75,6 +77,8 @@ pub struct Request<'a> {
     /// Whether it has an IPC namespace of its own, whose System V objects
     /// go in the image.
     pub own_ipc: bool,
+    /// The keeper's slot of its end of linuxd's control socket.
+    pub linuxd: u32,
 }
 
 /// What a checkpoint did.
@@ -298,12 +302,21 @@ impl Walk<'_, '_> {
                 pages.write(self, process)?;
             }
         } else {
+            // The container is settled: no program makes or closes a
+            // socket while linuxd says what it holds.
+            let linuxd = linuxd::describe(self.calls.system(), self.request.linuxd)
+                .map_err(|why| format!("linuxd's state: {why}"))?;
+            self.log.line(format_args!(
+                "linuxd holds {} netlink sockets",
+                linuxd.netlink.sockets.len()
+            ));
             let mut ipc = self.ipc(&found)?;
             for process in &found {
                 self.write_records(process)?;
             }
             let mut data = Data::create(self.image)?;
-            let walked = files::walk(self.calls, self.request, &mut data, &found, self.log)?;
+            let walked =
+                files::walk(self.calls, self.request, &linuxd, &mut data, &found, self.log)?;
             began = Instant::now();
             let segments = memory::Segments { data: &mut data, ipc: &mut ipc };
             let mut pages = memory::Pages::new(&found, &walked.memory_files, Some(segments));
@@ -313,6 +326,7 @@ impl Walk<'_, '_> {
             data.finish()?;
             walked.write(self.image)?;
             self.image.json(image::IPC, &image::Ipc { objects: ipc.objects })?;
+            self.image.json(image::LINUXD, &linuxd)?;
             self.write_mapped(&found)?;
         }
         self.stats.memdump_time = micros(began.elapsed());

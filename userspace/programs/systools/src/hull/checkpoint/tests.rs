@@ -28,6 +28,7 @@ use radix_checkpoint::thread::Seccomp;
 use sysapi::dir::Dir;
 
 use super::image::{self, Clocks, Folder, Image, Mapping, Options};
+use super::linuxd;
 use super::log::{self, Log};
 use super::restore::{self, Restored};
 use super::save::{self, Done};
@@ -42,6 +43,10 @@ const FIRST: u32 = 900;
 const KEEPER: u32 = 901;
 /// The keeper's slots of the new runtime's standard descriptors.
 const STDIO: [u32; 3] = [910, 911, 912];
+/// The keeper's slots of its end of linuxd's control socket, and of
+/// linuxd's filesystem's root.
+const CONTROL: u32 = 920;
+const LINUXD_ROOT: u32 = 921;
 /// Where the fake's programs are mapped.
 const TEXT: u64 = 0x40_0000;
 const HEAP: u64 = 0x80_0000;
@@ -101,6 +106,26 @@ fn pipe_end(token: u64, pipe: u64, way: Way) -> Vec<u8> {
     file_record(token, FileKind::Pipe, |writer| {
         PipeEnd { token: pipe, way, size: 65_536, bytes: 0 }.write(writer);
     })
+}
+
+/// The file of linuxd's netlink socket `id`, which linuxd opened beneath
+/// its root, by no path the kernel keeps.
+fn netlink_file(token: u64, id: u64) -> Vec<u8> {
+    file_record(token, FileKind::File, |writer| {
+        NodeState { kind: 1, size: 0, links: 1, number: linuxd::NODE_BASE + id }.write(writer);
+    })
+}
+
+/// linuxd's state with netlink socket `id`, the last it made, which
+/// process 1 made and which has an answer queued, as linuxd describes it.
+fn netlink_state(id: u64) -> serde_json::Value {
+    let socket = serde_json::json!({
+        "kind": 3, "portid": 0, "bound": false, "groups": 0, "sndbuf": 212_992,
+        "rcvbuf": 212_992, "pass_cred": false, "options": 0, "queue": ["1400000003000200"],
+        "dump": null, "max_receive": 0, "overrun": false,
+        "origin": {"process": 1, "space": {"control": false}}
+    });
+    serde_json::json!({"version": 1, "netlink": {"last": id, "sockets": {id.to_string(): socket}}})
 }
 
 fn counter(token: u64) -> Vec<u8> {
@@ -555,6 +580,7 @@ fn request(options: Options) -> save::Request<'static> {
         first: (FIRST, 4001),
         own_space: true,
         own_ipc: true,
+        linuxd: CONTROL,
     }
 }
 
@@ -776,11 +802,13 @@ fn an_outside_end_held_as_process_1s_standard_descriptor_is_carried_as_it() {
 }
 
 /// The folder `name` with an image of a container of process 1 alone,
-/// which holds a counter: the image the reader's tests change.
+/// which holds a counter and netlink socket 1: the image the reader's tests
+/// change.
 pub(super) fn small_image(name: &str) -> PathBuf {
     let mut first = Proc::new(1, 0);
-    first.files = vec![(3, counter(0x40))];
+    first.files = vec![(3, counter(0x40)), (4, netlink_file(0x50, 1))];
     let mut fake = Fake::new(vec![first]);
+    fake.system.linuxd_state = netlink_state(1);
     let (done, dir) = checkpoint(&mut fake, &request(Options::default()), name);
     done.unwrap();
     dir
@@ -819,6 +847,17 @@ fn restore_image(
 ) -> (Result<Restored, String>, Fake) {
     let mut fake = Fake::new(Vec::new());
     fake.system.failing = failing;
+    restore_by(image, dir, frozen, fake)
+}
+
+/// Restores `image` from `dir` with `frozen` by `fake`, made ready
+/// beforehand.
+fn restore_by(
+    image: &Image,
+    dir: Dir,
+    frozen: bool,
+    mut fake: Fake,
+) -> (Result<Restored, String>, Fake) {
     let joined = joined();
     let plan = crate::hull::assemble::tests::plan();
     let folders = [dir];
@@ -836,6 +875,8 @@ fn restore_image(
         own_ipc: true,
         tcp_established: false,
         file_locks: false,
+        linuxd: CONTROL,
+        linuxd_root: LINUXD_ROOT,
     };
     let restored = restore::restore(&mut fake, &request, &mut Log::none());
     (restored, fake)
@@ -1028,6 +1069,78 @@ fn a_deleted_file_is_carried_whole_and_made_without_a_name() {
     restored.unwrap();
     let ghost = fake.at("make ghost /tmp/scratch");
     fake.after(ghost, "write_file");
+}
+
+#[test]
+fn linuxd_describes_its_sockets_once_the_container_is_settled_and_the_image_keeps_them() {
+    let mut processes = container();
+    processes[1].files.push((6, netlink_file(0x90, 4)));
+    let mut fake = Fake::new(processes);
+    fake.system.linuxd_state = netlink_state(4);
+    let (done, dir) = checkpoint(&mut fake, &request(Options::default()), "linuxd");
+    done.unwrap();
+    let settled = fake.at("settle 5");
+    let described = fake.after(settled, &format!("ask_linuxd {CONTROL} describe"));
+    fake.after(described, "describe 1 ");
+    assert_eq!(fake.system.all("ask_linuxd").len(), 1);
+    let image = Image::read(&open(&dir)).unwrap();
+    assert_eq!(serde_json::to_value(&image.linuxd).unwrap(), netlink_state(4));
+    // The file is joined to the socket by its node number, not refused
+    // for the path the kernel did not keep.
+    let file = image.files.iter().find(|file| file.token == 0x90).unwrap();
+    assert_eq!(image.linuxd.socket_of(&image::file_record(file).unwrap()), Some(4));
+}
+
+#[test]
+fn a_netlink_socket_linuxd_does_not_hold_is_refused_before_anything_is_written() {
+    let mut processes = container();
+    processes[1].files.push((6, netlink_file(0x90, 4)));
+    let mut fake = Fake::new(processes);
+    let (done, _) = checkpoint(&mut fake, &request(Options::default()), "linuxd-lacks");
+    let why = done.unwrap_err();
+    assert_eq!(why, "descriptor 6 of process 1: a netlink socket that linuxd does not hold");
+    assert!(!fake.has("save_pages") && fake.has("thaw"), "{:#?}", fake.calls());
+}
+
+#[test]
+fn linuxd_adopts_the_sockets_once_the_processes_are_made_before_their_files() {
+    let mut processes = container();
+    processes[1].files.push((6, netlink_file(0x90, 4)));
+    let mut fake = Fake::new(processes);
+    fake.system.linuxd_state = netlink_state(4);
+    let (done, dir) = checkpoint(&mut fake, &request(Options::default()), "linuxd-adopt");
+    done.unwrap();
+    let image = Image::read(&open(&dir)).unwrap();
+    let (restored, fake) = restore_image(&image, open(&dir), false, None);
+    restored.unwrap();
+    // linuxd names a socket's process by its number in the container,
+    // which it finds the machine's number of as it adopts: every process
+    // is made first, and no thread runs or file is opened before.
+    let last = fake.at("restore 3 in");
+    let adopted = fake.after(last, &format!("ask_linuxd {CONTROL} adopt"));
+    let thread = fake.after(adopted, "restore_thread");
+    let opened = fake.after(thread, &format!("open {LINUXD_ROOT} .netlink/4 "));
+    assert_eq!(fake.system.adopted, [netlink_state(4)]);
+    // The file opened is restored as the image has it and given to
+    // process 1's descriptor 6.
+    let slot = fake.calls()[opened].rsplit(' ').next().unwrap().to_string();
+    let restored = fake.after(opened, &format!("restore_file {slot} 0x90 "));
+    let process = fake.calls()[fake.at("restore 1 in")].split(' ').nth(3).unwrap().to_string();
+    fake.after(restored, &format!("share {process} {slot} {} ", SLOT_FD_BASE + 6));
+}
+
+#[test]
+fn a_refused_adopt_fails_the_restore_before_any_thread_or_file_is_made() {
+    let (image, dir) = image_of("linuxd-refused", container());
+    let mut fake = Fake::new(Vec::new());
+    fake.system.adopt_refusal = Some("this linuxd has made netlink sockets already");
+    let (restored, fake) = restore_by(&image, dir, false, fake);
+    assert_eq!(
+        restored.unwrap_err(),
+        "linuxd.json: linuxd refused: this linuxd has made netlink sockets already"
+    );
+    assert_eq!(fake.calls().last().unwrap(), "stop");
+    assert!(!fake.has("restore_thread") && !fake.has("make ") && !fake.has("thaw"));
 }
 
 #[test]

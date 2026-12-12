@@ -4,9 +4,11 @@
 //! The real [`System`]: each method one call of radix-process(2),
 //! radix-directory(2), radix-capability(2), radix-resource-domain(2),
 //! radix-network(2) or radix-network-space(2), through `radix_abi`'s
-//! wrappers. Every place Hull attaches is locked, so that no process of
-//! the container, privileged or not, detaches a mask or a read-only
-//! place (ADR 0639).
+//! wrappers, but linuxd's control socket, a Unix stream pair whose
+//! requests wait at most [`LINUXD_WAIT`] for each part of their answer.
+//! Every place Hull attaches is locked, so that no process of the
+//! container, privileged or not, detaches a mask or a read-only place (ADR
+//! 0639).
 //!
 //! Every object made is put in the slot of a new descriptor
 //! (`sysapi::kernel::new_descriptor`), owned here until [`System::close`]
@@ -17,8 +19,10 @@
 //! of `tests.rs`.
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use radix_abi::capability::{self, ObjectKind, Rights};
@@ -32,6 +36,7 @@ use radix_abi::{Status, number_space, startup};
 use sysapi::kernel::{io_error, new_descriptor, slot_of};
 
 use super::{Failed, GIVEN, READ_ONLY, Spaces, System};
+use crate::deadline::Deadline;
 use crate::hull::network::Prefixes;
 use crate::hull::places::{self, Link, PlaceSpec, Route, SegmentSpec};
 use crate::hull::plan::{CpuCap, Protocol, Publish};
@@ -54,6 +59,14 @@ const STATUS_MAX: u64 = 1 << 16;
 /// The bytes of a CPU mask that `resource_domain cpus` is given room for:
 /// the buffer radix-process(2)'s `affinity` callers use.
 const MASK_BYTES: usize = 512;
+
+/// How long linuxd has to take a request, and to give each part of its
+/// answer: its control thread answers at once, as it waits on no program.
+const LINUXD_WAIT: Duration = Duration::from_secs(10);
+
+/// The longest answer read from linuxd: the longest request it takes, as
+/// the state it describes is the state it adopts.
+const LINUXD_ANSWER_MAX: u64 = 1 << 27;
 
 /// What a published port carries, as the kernel names it.
 fn protocol(kind: Protocol) -> SpaceProtocol {
@@ -659,5 +672,34 @@ impl System for Kernel {
     fn stop(&mut self, domain: u32) {
         // Nothing may be running in it yet.
         let _ = resource_domain::stop(&SYS, domain);
+    }
+
+    fn socket_pair(&mut self) -> Result<(u32, u32), Failed> {
+        let (one, other) = UnixStream::pair()
+            .map_err(|error| format!("linuxd's control socket: {}", strip_os_error(&error)))?;
+        Ok((self.hold(one.into()), self.hold(other.into())))
+    }
+
+    fn ask_linuxd(&mut self, control: u32, request: &[u8]) -> Result<Vec<u8>, Failed> {
+        let failed =
+            |error: std::io::Error| format!("linuxd's control socket: {}", strip_os_error(&error));
+        let held = self.held(control).ok_or("linuxd's control socket is not open")?;
+        let stream = UnixStream::from(held.try_clone_to_owned().map_err(failed)?);
+        let mut timed = Deadline::each(&stream, LINUXD_WAIT).map_err(failed)?;
+        timed.write_all(&[request, b"\n"].concat()).map_err(failed)?;
+        let mut answer = Vec::new();
+        BufReader::new(timed)
+            .take(LINUXD_ANSWER_MAX + 1)
+            .read_until(b'\n', &mut answer)
+            .map_err(failed)?;
+        if answer.ends_with(b"\n") {
+            answer.pop();
+            return Ok(answer);
+        }
+        Err(if answer.len() as u64 > LINUXD_ANSWER_MAX {
+            format!("linuxd's answer is longer than {LINUXD_ANSWER_MAX} bytes")
+        } else {
+            "linuxd closed its control socket before it answered".into()
+        })
     }
 }

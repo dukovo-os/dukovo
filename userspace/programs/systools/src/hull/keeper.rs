@@ -822,9 +822,9 @@ mod running {
         RestoreRequest, answer, connection, listen, request_of, socket,
     };
     use crate::hull::assemble::{
-        self, Daemon, Joined, KEEPER_CGROUP, KEEPER_CONNECTION, KEEPER_ENDPOINT, KEEPER_FS_ROOT,
-        KEEPER_IPC, KEEPER_LINUXD, KEEPER_LINUXD_ROOT, KEEPER_SPACE, KEEPER_VIEW, Kernel, Made,
-        Program, Spaces, System,
+        self, Daemon, Joined, KEEPER_CGROUP, KEEPER_CONNECTION, KEEPER_CONTROL, KEEPER_ENDPOINT,
+        KEEPER_FS_ROOT, KEEPER_IPC, KEEPER_LINUXD, KEEPER_LINUXD_ROOT, KEEPER_SPACE, KEEPER_VIEW,
+        Kernel, Made, Program, Spaces, System,
     };
     use crate::hull::checkpoint::image::{self, Folder, Image};
     use crate::hull::checkpoint::log::{self, Log};
@@ -843,6 +843,8 @@ mod running {
 
     /// How long the keeper waits between looks when nothing happens.
     const TICK: Duration = Duration::from_secs(1);
+    /// Why a checkpoint or a restore cannot reach linuxd's state.
+    const LINUXD_GONE: &str = "linuxd has ended and was not started again";
     /// How long the keeper, ending, waits for each `exec`'s process to
     /// end with the domain.
     const EXEC_END: Duration = Duration::from_secs(5);
@@ -880,6 +882,9 @@ mod running {
         /// linuxd's number now, and the file that says it ended.
         linuxd: u64,
         linuxd_end: Option<OwnedFd>,
+        /// The slot of the keeper's end of linuxd's control socket: none
+        /// once linuxd has ended and was not started again.
+        control: Option<u32>,
         restarts: Restarts,
         /// Process 1, once `create` has asked for it, and once it runs
         /// the file that says it ended.
@@ -1209,7 +1214,10 @@ mod running {
         let namespaces = plan_in(dir).map_err(fail)?.namespaces;
         let ipc = held_file(KEEPER_IPC, namespaces.ipc)?;
         let cgroup = held_file(KEEPER_CGROUP, namespaces.cgroup)?;
-        let kernel = Kernel::new();
+        let control = sysapi::fd::handed_down(KEEPER_CONTROL.cast_signed())
+            .map_err(|error| fail(format!("descriptor {KEEPER_CONTROL}: {error}")))?;
+        let mut kernel = Kernel::new();
+        let control = Some(kernel.hold(control));
         let path = socket(dir);
         let listener =
             listen(&path).map_err(|error| fail(format!("{}: {error}", path.display())))?;
@@ -1219,6 +1227,7 @@ mod running {
             daemon,
             linuxd,
             linuxd_end: Kernel::process_file(linuxd).ok(),
+            control,
             restarts: Restarts::default(),
             first: None,
             first_end: None,
@@ -1306,6 +1315,9 @@ mod running {
         /// linuxd ended: it is started again unless it has too often.
         fn linuxd_ended(&mut self) {
             self.linuxd_end = None;
+            if let Some(control) = self.control.take() {
+                self.kernel.close(control);
+            }
             // The linuxd a keeper started is its child, to be waited for.
             if let Ok(pid) = libc::pid_t::try_from(self.linuxd) {
                 let _ = sysapi::process::try_wait(pid);
@@ -1319,10 +1331,12 @@ mod running {
                 return;
             }
             match assemble::start_linuxd(&mut self.kernel, &self.daemon, true) {
-                Ok(number) => {
+                Ok(started) => {
+                    let number = started.number;
                     eprintln!("hull keeper: linuxd ended; started it again as {number}");
                     self.linuxd = number;
                     self.linuxd_end = Kernel::process_file(number).ok();
+                    self.control = Some(started.control);
                 }
                 Err(why) => eprintln!("hull keeper: linuxd ended, and starting it again: {why}"),
             }
@@ -1570,6 +1584,7 @@ mod running {
                 first: (first.slot, first.machine),
                 own_space: network::changeable(&plan.network).is_ok(),
                 own_ipc: plan.namespaces.ipc == Membership::New,
+                linuxd: self.control.ok_or(LINUXD_GONE)?,
             };
             let mut calls = Keeping { kernel: &mut self.kernel, view: self.view.as_fd() };
             let done =
@@ -1625,6 +1640,8 @@ mod running {
                 own_ipc: plan.namespaces.ipc == Membership::New,
                 tcp_established: asked.tcp_established,
                 file_locks: asked.file_locks,
+                linuxd: self.control.ok_or(LINUXD_GONE)?,
+                linuxd_root: self.daemon.fs_root,
             };
             let mut calls = Keeping { kernel: &mut self.kernel, view: self.view.as_fd() };
             let restored = restore::restore(&mut calls, &request, &mut log)?;
