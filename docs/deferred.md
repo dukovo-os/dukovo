@@ -563,8 +563,8 @@ These come from finished work; the releases themselves are in the
 ### DukUI
 
 The UI kit is built over many pull requests, each piece with its first
-user (ADR 1021). These are what its first pull request left for later,
-and the gaps its design's review rounds left to phases after Phase 25.
+user (ADR 1021). These are what its pull requests left for later, and
+the gaps its design's review rounds left to phases after Phase 25.
 
 | Item | Why it waits | Waits on |
 | --- | --- | --- |
@@ -575,6 +575,11 @@ and the gaps its design's review rounds left to phases after Phase 25.
 | Touch and pen events in windowd's test input (ADR 1039) | windowd takes no touch or pen input yet | Touch and pen input in windowd |
 | Timers of the kit's event loop wake to the millisecond: `poll(2)` in sysapi takes milliseconds, rounded up, though the kernel's poll keeps nanoseconds | A frame planned to the lead (ADR 1078) can wake up to a millisecond late until a poll with a finer timeout is in sysapi | DukUI's frames pull request (2f) |
 | The `variable` flag of `dukovo_frame_clock_v1` (ADR 1078) | windowd drives no screen with a variable refresh | Variable refresh in the display layer |
+| A model checker (`loom`) run over the pools' queues and a frame's shared counter (ADR 1028) | The queues are plain lists under one lock, which stress tests drive from many threads at once; `loom` and its crates are not in the tree | Lock-free queues in the pools, if DukUI's speed gate pull request (7) shows the lock costs |
+| A frame's width counted in cores rather than CPUs (ADR 1028) | Radix tells a program nothing of which CPUs share a core, so DukUI counts the CPUs the app may use | A topology call in sysapi |
+| The debug lines that compare a pool job's CPU time with its wall time, on Dukovo | Radix has no clock of a thread's CPU time yet; the lines run on Linux hosts | A thread clock in Radix |
+| A mark on a model's key ends when the key is removed (ADR 1047) | No call tells the runtime that a key is gone, so a mark lasts as long as its model or component | DukUI's consent pull request (6b), the first to refuse on marks |
+| Making a pool thread again after the system refused to make one | A refused thread is logged, and its job waits for the next job pushed | DukUI's speed gate pull request (7), whose load tests would show the stall |
 | `SourceMap`'s `block_at_line` and `lines_of`, and the code editor's `.on_scroll(..)` with its line number, in the eight languages besides Rust (DukUI design, known gap 1) | Written with the editors | Phase 28 |
 | The Swift and Zig projections checked by a compiler; a spelling may change (known gaps 2 and 3) | Neither toolchain is ported yet | The Swift and Zig toolchain ports |
 | `Decimal`'s maker takes 64-bit units in C, C++ and Go, so a larger value is made by parsing (known gap 4) | Those languages have no 128-bit integer in their standards | Phase 24, if a native 128-bit type is adopted |
