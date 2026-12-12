@@ -76,6 +76,8 @@ pub mod request {
     pub const UNTYPABLE: u32 = 0;
     /// The error `bad_axis`.
     pub const BAD_AXIS: u32 = 1;
+    /// The error `invalid`.
+    pub const INVALID: u32 = 2;
 }
 
 /// The numbers of the object's events.
@@ -122,6 +124,7 @@ mod tests {
         let entries = [
             ("error.untypable", request::UNTYPABLE),
             ("error.bad_axis", request::BAD_AXIS),
+            ("error.invalid", request::INVALID),
             ("axis.vertical", Axis::Vertical as u32),
             ("axis.horizontal", Axis::Horizontal as u32),
         ];

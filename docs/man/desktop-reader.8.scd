@@ -76,7 +76,10 @@ description after the value, and a reason after *unavailable*
 (*dukovo-accessibility*(7), *WHAT IS SAID*). A thing marked as read as
 one is said with the words of what is within it, which Tab steps over.
 A program's update that comes in pieces is read when its last piece
-comes.
+comes. The reader keeps at most 16 MiB of the pieces of a window's
+update that is unfinished, and 64 MiB of those of all the windows; an
+update that would take it over, or of which a piece cannot be read, is
+dropped whole.
 
 # KEYS
 

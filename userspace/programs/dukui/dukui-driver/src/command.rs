@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use input::abi::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
-use window_protocols::client::WindowsSaid;
+use window_protocols::client::{NotSent, TestInput, WindowsSaid};
 use window_protocols::test_input::Axis;
 
 use crate::driver::{Driver, Error};
@@ -101,8 +101,9 @@ impl Command {
                 Ok(Command::Wait { app_id: (*app_id).to_owned(), patience: PATIENCE })
             }
             ["wait", app_id, seconds] => {
-                let patience =
-                    Duration::from_secs_f64(number::<f64>(seconds, "the seconds")?.max(0.0));
+                let patience = number::<f64>(seconds, "the seconds")?.max(0.0);
+                let patience = Duration::try_from_secs_f64(patience)
+                    .map_err(|_| format!("`{seconds}` is more seconds than a wait can last"))?;
                 Ok(Command::Wait { app_id: (*app_id).to_owned(), patience })
             }
             ["keys"] => Err("`keys` needs at least one key".to_owned()),
@@ -168,7 +169,7 @@ pub fn window_lines(said: &WindowsSaid) -> Vec<String> {
 /// When `name` is no name of a window: it is empty or has a `/` in it.
 pub fn socket_of(name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || name.contains(['/', '\0']) || name == "." || name == ".." {
-        return Err(format!("`{name}` is not the name of a window"));
+        return Err(format!("`{name}` is not a name for a window: it is empty or has a `/` in it"));
     }
     let folder = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -182,7 +183,7 @@ pub fn socket_of(name: &str) -> Result<PathBuf, String> {
 /// # Errors
 ///
 /// When the name is none, or no window listens at its socket.
-pub fn tell(name: &str, line: &str) -> Result<(), String> {
+fn tell(name: &str, line: &str) -> Result<(), String> {
     let place = socket_of(name)?;
     let said = |why: io::Error| {
         format!("no `dukui-test` window called {name} listens at {}: {why}", place.display())
@@ -191,36 +192,46 @@ pub fn tell(name: &str, line: &str) -> Result<(), String> {
     socket.write_all(format!("{line}\n").as_bytes()).map_err(said)
 }
 
-/// Does `command` through `driver`, and writes what it says to `out`.
+/// Does `command`, and writes what it says to `out`. Every command but
+/// `tell` connects to the window server first.
 ///
 /// # Errors
 ///
 /// Why the command could not be done, in words for the person who ran
 /// it.
-pub fn run(driver: &mut Driver, command: Command, out: &mut impl Write) -> Result<(), String> {
-    let input = driver.input();
-    let sent = match command {
+pub fn run(command: Command, out: &mut impl Write) -> Result<(), String> {
+    let connect = || Driver::connect().map_err(|why| why.to_string());
+    match command {
+        Command::Tell { name, line } => tell(&name, &line),
         Command::Windows => {
-            let lines = window_lines(&driver.said());
-            return lines
-                .iter()
-                .try_for_each(|line| writeln!(out, "{line}"))
-                .map_err(|e| e.to_string());
+            let lines = window_lines(&connect()?.said());
+            lines.iter().try_for_each(|line| writeln!(out, "{line}")).map_err(|e| e.to_string())
         }
-        Command::Wait { app_id, patience } => return wait(driver, &app_id, patience, out),
-        Command::Tell { name, line } => return tell(&name, &line),
-        Command::Keys(chords) => chords
-            .iter()
-            .flat_map(Chord::events)
-            .try_for_each(|(code, down)| input.key(code.into(), down)),
-        Command::Type(text) => input.type_text(&text),
-        Command::Pointer { x, y } => input.pointer_to(x, y),
-        Command::Click(button) => input
-            .button(button.code().into(), true)
-            .and_then(|()| input.button(button.code().into(), false)),
-        Command::Scroll { axis, clicks } => input.scroll(axis, clicks),
-    };
-    sent.map_err(|why| Error::from(why).to_string())?;
+        Command::Wait { app_id, patience } => wait(&mut connect()?, &app_id, patience, out),
+        Command::Keys(chords) => send(connect()?, |input| {
+            chords
+                .iter()
+                .flat_map(Chord::events)
+                .try_for_each(|(code, down)| input.key(code.into(), down))
+        }),
+        Command::Type(text) => send(connect()?, |input| input.type_text(&text)),
+        Command::Pointer { x, y } => send(connect()?, |input| input.pointer_to(x, y)),
+        Command::Click(button) => send(connect()?, |input| {
+            input
+                .button(button.code().into(), true)
+                .and_then(|()| input.button(button.code().into(), false))
+        }),
+        Command::Scroll { axis, clicks } => send(connect()?, |input| input.scroll(axis, clicks)),
+    }
+}
+
+/// Sends what `how` has the test input send, and has the window server
+/// answer for it.
+fn send(
+    mut driver: Driver,
+    how: impl FnOnce(&TestInput) -> Result<(), NotSent>,
+) -> Result<(), String> {
+    how(driver.input()).map_err(|why| Error::from(why).to_string())?;
     driver.finish().map_err(|why| why.to_string())
 }
 
@@ -267,6 +278,18 @@ mod tests {
         };
         assert_eq!(patience, Duration::from_millis(2500));
         assert!(parsed("wait a soon").unwrap_err().contains("`soon` is not a number"));
+    }
+
+    #[test]
+    fn a_wait_that_no_time_can_hold_is_refused_and_does_not_panic() {
+        for seconds in ["inf", "1e30", "1.8446744073709552e19"] {
+            let refused = parsed(&format!("wait a {seconds}")).unwrap_err();
+            assert!(refused.contains(&format!("`{seconds}` is more seconds")), "{refused}");
+        }
+        let Ok(Command::Wait { patience, .. }) = parsed("wait a -3") else { panic!("not a wait") };
+        assert_eq!(patience, Duration::ZERO);
+        let Ok(Command::Wait { patience, .. }) = parsed("wait a nan") else { panic!("not a wait") };
+        assert_eq!(patience, Duration::ZERO);
     }
 
     #[test]

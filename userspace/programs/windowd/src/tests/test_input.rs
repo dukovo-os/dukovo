@@ -29,6 +29,9 @@ use crate::keys::Chord;
 /// What a test asks the driver to do, in the driver's thread.
 type Job = Box<dyn FnOnce(&mut Driver) + Send>;
 
+/// What a test has the driver ask of the test input.
+type Ask = fn(&Driver);
+
 /// A test program that drives the desktop: a thread with the driver.
 struct Tester {
     jobs: Sender<Job>,
@@ -191,6 +194,20 @@ fn text_with_a_character_no_key_types_types_none_of_it_and_ends_the_connection()
 }
 
 #[test]
+fn what_a_test_asked_after_its_text_was_untypable_is_not_done() {
+    let (mut world, program, tester) = with_window();
+    let refused = send(&mut world, &tester, |driver| {
+        driver.input().type_text("é").unwrap();
+        for down in [true, false] {
+            driver.input().key(u32::from(KEY_A), down).unwrap();
+        }
+    });
+    assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
+    world.tap(KEY_TAB);
+    assert_eq!(keys(&mut world, &program, KEY_TAB), [key(KEY_TAB, true), key(KEY_TAB, false)]);
+}
+
+#[test]
 fn the_pointer_goes_where_it_is_told_and_its_buttons_and_wheels_reach_the_window_under_it() {
     let (mut world, program, tester) = with_window();
     let (left, top) = middle((320, 200));
@@ -270,6 +287,55 @@ fn a_driver_is_told_of_the_mapped_windows_when_it_binds_and_of_each_change_after
 }
 
 #[test]
+fn a_wheel_turned_by_more_clicks_than_fit_turns_as_far_as_fits_either_way() {
+    let (mut world, program, tester) = with_window();
+    send(&mut world, &tester, |driver| {
+        driver.input().scroll(Axis::Vertical, i32::MIN).unwrap();
+        driver.input().scroll(Axis::Vertical, i32::MAX).unwrap();
+        driver.input().scroll(Axis::Horizontal, i32::MIN).unwrap();
+        driver.input().scroll(Axis::Horizontal, i32::MAX).unwrap();
+    })
+    .unwrap();
+    let told = world.heard(
+        &program,
+        |heard| matches!(heard, Heard::Wheel { horizontal: true, turned } if *turned > 0),
+    );
+    let ours: Vec<&Heard> =
+        told.iter().filter(|heard| matches!(heard, Heard::Wheel { .. })).collect();
+    // A window is told of a wheel as of a mouse's: down and right are
+    // positive.
+    let most = i32::MAX / 120 * 120;
+    assert_eq!(
+        ours,
+        [
+            &Heard::Wheel { horizontal: false, turned: most },
+            &Heard::Wheel { horizontal: false, turned: -most },
+            &Heard::Wheel { horizontal: true, turned: -most },
+            &Heard::Wheel { horizontal: true, turned: most },
+        ]
+    );
+}
+
+#[test]
+fn a_key_or_button_no_device_sends_ends_the_connection_as_invalid() {
+    let sends: [(&str, Ask); 4] = [
+        ("a key above the codes", |driver| driver.input().key(0x1_0000, true).unwrap()),
+        ("a key with a state of 2", |driver| driver.input().key_numbered(30, 2).unwrap()),
+        ("a button above the codes", |driver| driver.input().button(0x1_0000, true).unwrap()),
+        ("a button with a state of 2", |driver| driver.input().button_numbered(272, 2).unwrap()),
+    ];
+    for (what, send_it) in sends {
+        let (mut world, program, tester) = with_window();
+        let refused = send(&mut world, &tester, send_it);
+        let Err(Error::Refused(why)) = refused else { panic!("{what}: not refused: {refused:?}") };
+        assert!(why.contains("evdev"), "{what}: {why}");
+        // Nothing of it reached the window: the next key is the first it hears.
+        world.tap(KEY_TAB);
+        assert_eq!(keys(&mut world, &program, KEY_TAB), [key(KEY_TAB, true), key(KEY_TAB, false)]);
+    }
+}
+
+#[test]
 fn a_scroll_of_an_axis_that_is_neither_ends_the_connection() {
     let (mut world, _program, tester) = with_window();
     let refused = send(&mut world, &tester, |driver| driver.input().scroll_numbered(2, 1).unwrap());
@@ -278,7 +344,7 @@ fn a_scroll_of_an_axis_that_is_neither_ends_the_connection() {
 }
 
 #[test]
-fn a_program_of_the_person_that_binds_twice_has_each_object_told_of_the_windows() {
+fn a_second_driver_is_told_of_the_windows_that_are_there_and_the_first_still_hears() {
     let (mut world, _program, tester) = with_window();
     let other = start(&mut world);
     let said = drive(&mut world, &other, |driver| driver.said());

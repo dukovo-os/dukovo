@@ -63,9 +63,9 @@ and polls no timer.
 
 # EXIT STATUS
 
-0 when the window was closed; 1 when it could not open or the window
-server went away; the usage is the standard error's for a mistake in
-the command line.
+0 when the window was closed; 1 when it could not open, the window
+server went away, or the command line is wrong, in which case the usage
+is said on the standard error.
 
 # ENVIRONMENT
 

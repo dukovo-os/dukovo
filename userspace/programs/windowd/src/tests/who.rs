@@ -249,9 +249,9 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
         let mut wanted: Vec<&str> =
             EVERY.into_iter().filter(|name| watches || *name != WATCHING).collect();
         // The window server of a test image offers its person's own
-        // programs the test input, which no program in a sandbox has
-        // (ADR 1039).
-        if cfg!(feature = "test-input") && !matches!(kind, Kind::App(_)) {
+        // programs the test input, which neither a program in a sandbox
+        // nor root's has (ADR 1039).
+        if cfg!(feature = "test-input") && kind == Kind::Own {
             wanted.push("dukovo_test_input_v1");
         }
         wanted.sort_unstable();

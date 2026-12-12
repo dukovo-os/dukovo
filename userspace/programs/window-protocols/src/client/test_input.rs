@@ -155,7 +155,18 @@ impl TestInput {
     ///
     /// When the object is gone.
     pub fn key(&self, code: u32, pressed: bool) -> Result<(), NotSent> {
-        self.ask(asks::KEY, [Argument::Uint(code), Argument::Uint(pressed.into())])
+        self.key_numbered(code, pressed.into())
+    }
+
+    /// Sends the key request with `pressed` as it is: a number that is
+    /// neither 0 nor 1, or a code above 65535, is the protocol's
+    /// `invalid` error, which ends the connection.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn key_numbered(&self, code: u32, pressed: u32) -> Result<(), NotSent> {
+        self.ask(asks::KEY, [Argument::Uint(code), Argument::Uint(pressed)])
     }
 
     /// Types `typed` with the person's layout.
@@ -188,7 +199,18 @@ impl TestInput {
     ///
     /// When the object is gone.
     pub fn button(&self, code: u32, pressed: bool) -> Result<(), NotSent> {
-        self.ask(asks::BUTTON, [Argument::Uint(code), Argument::Uint(pressed.into())])
+        self.button_numbered(code, pressed.into())
+    }
+
+    /// Sends the button request with `pressed` as it is: a number that
+    /// is neither 0 nor 1, or a code above 65535, is the protocol's
+    /// `invalid` error, which ends the connection.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn button_numbered(&self, code: u32, pressed: u32) -> Result<(), NotSent> {
+        self.ask(asks::BUTTON, [Argument::Uint(code), Argument::Uint(pressed)])
     }
 
     /// Turns the wheel of `axis` by `clicks`.
@@ -209,15 +231,6 @@ impl TestInput {
     /// When the object is gone.
     pub fn scroll_numbered(&self, axis: u32, clicks: i32) -> Result<(), NotSent> {
         self.ask(asks::SCROLL, [Argument::Uint(axis), Argument::Int(clicks)])
-    }
-
-    /// Stops hearing of the windows.
-    ///
-    /// # Errors
-    ///
-    /// When the object is gone.
-    pub fn stop(self) -> Result<(), NotSent> {
-        self.ask(asks::DESTROY, [])
     }
 }
 

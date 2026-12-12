@@ -40,6 +40,11 @@ pub const LINES_MOST: usize = 1024;
 /// of its relations; more are dropped.
 pub const NAMED_MOST: usize = 256;
 
+/// The most bytes a command's ID or name has; a command with more is
+/// dropped. The reader names a command by its ID in one Wayland
+/// message, which a long one would make larger than a message may be.
+pub const COMMAND_TEXT_MOST: usize = 256;
+
 /// What a node is, which says how it is read. A role this version does
 /// not know is read by the node's name alone.
 ///
@@ -294,7 +299,7 @@ pub struct Command {
 pub struct Relations {
     /// Those whose text names it, as a form's label.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub labelled_by: Vec<u32>,
+    pub labeled_by: Vec<u32>,
     /// Those whose text says more of it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub described_by: Vec<u32>,
@@ -321,7 +326,7 @@ impl Relations {
     /// Each relation's list.
     fn lists(&self) -> [&Vec<u32>; 6] {
         [
-            &self.labelled_by,
+            &self.labeled_by,
             &self.described_by,
             &self.controls,
             &self.details,
@@ -333,7 +338,7 @@ impl Relations {
     /// Keeps each list to [`NAMED_MOST`] nodes.
     fn cut(&mut self) {
         for list in [
-            &mut self.labelled_by,
+            &mut self.labeled_by,
             &mut self.described_by,
             &mut self.controls,
             &mut self.details,
@@ -495,6 +500,9 @@ impl Node {
     /// Keeps what the node holds within what a tree keeps of one.
     fn cut(&mut self) {
         self.lines.truncate(LINES_MOST);
+        self.commands.retain(|command| {
+            command.id.len() <= COMMAND_TEXT_MOST && command.name.len() <= COMMAND_TEXT_MOST
+        });
         self.commands.truncate(NAMED_MOST);
         self.relations.cut();
     }
@@ -602,8 +610,15 @@ impl Tree {
             }
         }
         let reached: HashSet<u32> = self.order().into_iter().collect();
-        self.nodes.retain(|id, _| reached.contains(id));
-        self.bytes = self.nodes.values().map(Node::weight).sum();
+        let mut dropped = 0;
+        self.nodes.retain(|id, node| {
+            let reachable = reached.contains(id);
+            if !reachable {
+                dropped += node.weight();
+            }
+            reachable
+        });
+        self.bytes -= dropped;
         changed
     }
 
@@ -773,7 +788,7 @@ mod tests {
               {"id":3,"role":"slider","name":"Volume","value":"40%",
                "range":{"min":0,"max":100,"step":5,"now":40},
                "actions":["increment","decrement","set-value"],
-               "relations":{"labelled-by":[2],"error-message":[4]},
+               "relations":{"labeled-by":[2],"error-message":[4]},
                "states":["required","read-as-one"],"language":"fr-CA"},
               {"id":4,"role":"list","count":1000000,"children":[5],
                "states":["multiselectable"]},
@@ -789,7 +804,7 @@ mod tests {
             Some(Range { min: 0.0, max: 100.0, step: Some(5.0), now: Some(40.0) })
         );
         assert_eq!(slider.actions, [Action::Increment, Action::Decrement, Action::SetValue]);
-        assert_eq!(slider.relations.labelled_by, [2]);
+        assert_eq!(slider.relations.labeled_by, [2]);
         assert_eq!(slider.relations.error_message, [4]);
         assert_eq!(slider.states, [State::Required, State::ReadAsOne]);
         let item = &read.nodes[4];
@@ -803,7 +818,7 @@ mod tests {
         assert_eq!(read.nodes[3].count, Some(1_000_000));
         assert_eq!(Update::read(&read.written()), Some(read.clone()));
         let text = String::from_utf8(read.written()).unwrap();
-        for key in [r#""first-line":4"#, r#""labelled-by":[2]"#, r#""error-message":[4]"#] {
+        for key in [r#""first-line":4"#, r#""labeled-by":[2]"#, r#""error-message":[4]"#] {
             assert!(text.contains(key), "{key} in {text}");
         }
         let roles = [Role::AlertDialog, Role::GpuView, Role::CheckMenuItem];
@@ -848,6 +863,51 @@ mod tests {
         tree.apply(Update { nodes: vec![smaller], ..Update::default() });
         assert!(tree.node(2).is_some());
         assert_eq!(tree.bytes, tree.nodes.values().map(Node::weight).sum::<usize>());
+    }
+
+    #[test]
+    fn a_command_with_a_long_id_or_name_is_dropped_and_the_others_stay() {
+        let command = |id: &str, name: &str| Command { id: id.into(), name: name.into() };
+        let longest = "a".repeat(COMMAND_TEXT_MOST);
+        let too_long = "a".repeat(COMMAND_TEXT_MOST + 1);
+        let mut menu = node(1, Role::Window, "Notes", &[]);
+        menu.commands = vec![
+            command("task.pin", "Pin"),
+            command(&too_long, "Long ID"),
+            command("long.name", &too_long),
+            command(&longest, &longest),
+        ];
+        let mut tree = Tree::default();
+        tree.apply(Update { root: Some(1), nodes: vec![menu], ..Update::default() });
+        let kept = &tree.node(1).unwrap().commands;
+        assert_eq!(kept, &[command("task.pin", "Pin"), command(&longest, &longest)]);
+    }
+
+    #[test]
+    fn the_weight_of_a_tree_follows_the_nodes_added_replaced_and_dropped() {
+        let weighed =
+            |tree: &Tree| (tree.bytes, tree.nodes.values().map(Node::weight).sum::<usize>());
+        let mut tree = Tree::default();
+        tree.apply(window());
+        let (kept, summed) = weighed(&tree);
+        assert_eq!(kept, summed);
+        assert!(kept > 0);
+        // A node replaced by a heavier one, and the label dropped with
+        // the root's children it no longer names.
+        let mut heavier = node(3, Role::Button, "Save", &[]);
+        heavier.description = "d".repeat(100);
+        let root = node(1, Role::Window, "Notes", &[3, 4]);
+        tree.apply(Update { nodes: vec![root, heavier], ..Update::default() });
+        assert!(tree.node(2).is_none());
+        let (kept, summed) = weighed(&tree);
+        assert_eq!(kept, summed);
+        // Everything given but the root is dropped with its children.
+        tree.apply(Update { nodes: vec![node(1, Role::Window, "", &[])], ..Update::default() });
+        assert_eq!(tree.nodes.len(), 1);
+        assert_eq!(
+            weighed(&tree),
+            (tree.node(1).unwrap().weight(), tree.node(1).unwrap().weight())
+        );
     }
 
     #[test]

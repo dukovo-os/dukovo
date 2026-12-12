@@ -13,11 +13,12 @@ use radix_abi::input::{
     KEY_A, KEY_C, KEY_COMPOSE, KEY_DOWN, KEY_E, KEY_ENTER, KEY_EQUAL, KEY_F, KEY_H, KEY_L, KEY_M,
     KEY_MINUS, KEY_N, KEY_PAGEUP, KEY_RIGHT, KEY_T, KEY_TAB, KEY_UP,
 };
+use reading::tree::Tree;
 use reading::{SETTLE, Typed, Voice};
 use window_protocols::accessibility::{Action, PIECES_MOST, UPDATE_MOST};
 use window_protocols::reader::Kind;
 
-use crate::desk::Desk;
+use crate::desk::{Desk, PENDING_MOST};
 use crate::update_in;
 use crate::wire::Out;
 
@@ -137,7 +138,7 @@ impl World {
     /// The update `json` of the tree of `window` comes.
     fn update(&mut self, window: u32, json: &str) {
         self.serial += 1;
-        self.desk.tree_update(window, self.serial, json.as_bytes(), self.now, &mut self.asks);
+        self.desk.tree_update(window, self.serial, Some(json.as_bytes()), self.now, &mut self.asks);
         self.settle();
     }
 
@@ -619,12 +620,13 @@ fn an_update_that_is_not_there_whole_is_read_as_nothing() {
     let memory = sysapi::memory::MemoryFile::new().and_then(sysapi::memory::MemoryFile::into_fd);
     let mut file = File::from(memory.unwrap());
     file.write_all(b"{\"root\":1}").unwrap();
-    assert_eq!(update_in(&file, 10), b"{\"root\":1}");
-    assert_eq!(update_in(&file, 6), b"{\"root");
+    assert_eq!(update_in(&file, 10).as_deref(), Some(&b"{\"root\":1}"[..]));
+    assert_eq!(update_in(&file, 6).as_deref(), Some(&b"{\"root"[..]));
     // Said to be longer than the file is, and than any may be.
-    assert_eq!(update_in(&file, 11), b"");
-    assert_eq!(update_in(&file, UPDATE_MOST + 1), b"");
-    assert_eq!(update_in(&file, 0), b"");
+    assert_eq!(update_in(&file, 11), None);
+    assert_eq!(update_in(&file, UPDATE_MOST + 1), None);
+    // An update of no bytes is there whole.
+    assert_eq!(update_in(&file, 0), Some(Vec::new()));
 }
 
 #[test]
@@ -633,7 +635,7 @@ fn a_file_with_no_length_is_not_waited_on() {
     // long as its program liked.
     let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
     let file = File::from(std::os::fd::OwnedFd::from(ours));
-    assert_eq!(update_in(&file, 10), b"");
+    assert_eq!(update_in(&file, 10), None);
 }
 
 /// A window of version 2 with a slider that has the keyboard, a tree
@@ -717,6 +719,51 @@ fn pieces_past_what_a_program_may_send_are_dropped_with_their_update() {
     assert_eq!(world.asked(), [Did::Read(1, 3)]);
     world.update(1, r#"{"focus":3}"#);
     assert_eq!(world.said(), [say("Keep a copy, check box, not checked")]);
+}
+
+#[test]
+fn an_update_whose_last_piece_could_not_be_read_is_dropped_with_the_pieces_before_it() {
+    let mut world = World::with_window("Save");
+    // The pieces make an update of their own, which is not applied
+    // for the want of its last piece.
+    world.part(1, DIALOG.as_bytes());
+    world.serial += 1;
+    world.desk.tree_update(1, world.serial, None, world.now, &mut world.asks);
+    world.settle();
+    assert_eq!(world.asked(), [Did::Read(1, 1)]);
+    world.key(KEY_F);
+    assert_eq!(world.said(), [now("Save, editor, window")]);
+    // The next update stands alone.
+    world.update(1, DIALOG);
+    assert_eq!(world.asked()[..2], [Did::Read(1, 2), say("OK, button")]);
+}
+
+#[test]
+fn the_pieces_kept_for_all_the_windows_together_are_bounded() {
+    let mut world = World::new();
+    for id in 1..=5 {
+        world.window(id, "Save", Kind::Own);
+    }
+    // Four windows hold what each may, a little short of it so that
+    // their last pieces fit.
+    let held = vec![b' '; PENDING_MOST - 1024];
+    for id in 1..=4 {
+        world.part(id, &held);
+    }
+    // The fifth window's piece would take them over what they may hold
+    // in all: it is dropped with its update, and answered all the same.
+    world.part(5, &vec![b' '; 8 * 1024]);
+    world.update(5, DIALOG);
+    assert_eq!(world.asked(), [Did::Read(5, 1)]);
+    assert!(world.desk.tree(5).and_then(Tree::root).is_none());
+    // The other four are whole: the first is read.
+    world.update(1, DIALOG);
+    assert!(world.desk.tree(1).and_then(Tree::root).is_some());
+    // What the first held is free again, and the fifth's next update,
+    // in pieces, is read.
+    world.part(5, &DIALOG.as_bytes()[..40]);
+    world.update(5, &DIALOG[40..]);
+    assert!(world.desk.tree(5).and_then(Tree::root).is_some());
 }
 
 #[test]
@@ -825,7 +872,9 @@ fn the_keys_of_version_2_are_not_available_in_a_window_of_version_1() {
 #[test]
 fn the_window_s_own_things_take_none_of_the_keys_of_version_2() {
     let mut world = World::with_window("Notes");
-    world.speaks(0, 2);
+    // A window that describes itself in version 2 does not give the
+    // window server's own things the keys, which have no version.
+    world.speaks(1, 2);
     world.desk.keyboard(0);
     world.update(
         0,

@@ -160,7 +160,7 @@ impl Platform for Headless {
 
     fn present(&mut self, window: WindowId, frame: &Frame<'_>) -> Result<bool, PlatformError> {
         let whole = (frame.width as usize).checked_mul(frame.height as usize);
-        if whole != Some(frame.pixels.len()) {
+        if frame.width == 0 || frame.height == 0 || whole != Some(frame.pixels.len()) {
             let why = "the frame's pixels are not as many as its size says";
             return Err(PlatformError::Io(io::Error::new(io::ErrorKind::InvalidInput, why)));
         }
@@ -277,6 +277,17 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_of_no_pixels_is_refused_as_the_window_server_would_refuse_it() {
+        let mut platform = Headless::default();
+        let window = platform.open(&options()).unwrap();
+        for (width, height) in [(0, 0), (0, 2), (2, 0)] {
+            let empty = Frame { number: 1, width, height, pixels: &[], damage: &[] };
+            assert!(matches!(platform.present(window, &empty), Err(PlatformError::Io(_))));
+        }
+        assert_eq!(platform.shown(window), None);
+    }
+
+    #[test]
     fn a_title_and_a_cursor_are_kept_and_read_back() {
         let mut platform = Headless::default();
         let window = platform.open(&options()).unwrap();
@@ -315,7 +326,7 @@ mod tests {
     fn the_loop_does_not_wait_for_a_platform_that_holds_events_and_has_no_descriptor() {
         let mut waits = EventLoop::new().unwrap();
         let mut platform = Headless::default();
-        let window = platform.open(&options()).unwrap();
+        platform.open(&options()).unwrap();
         assert_eq!(platform.fd().map(|_| ()), None);
         assert_eq!(platform.deadline(), None);
         waits.wait_with(&mut platform, &mut []).unwrap();
@@ -324,6 +335,5 @@ mod tests {
         let waker = waits.waker();
         waker.wake();
         assert!(waits.wait_with(&mut platform, &mut []).unwrap().woken);
-        let _ = window;
     }
 }

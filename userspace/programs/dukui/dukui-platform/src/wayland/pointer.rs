@@ -115,7 +115,8 @@ pub(super) struct Pointer {
     /// input timestamps.
     pub(super) time: Option<Duration>,
     scroll: Scroll,
-    /// When the scroll started, as its first axis event said.
+    /// The time of the last axis event of the frame in progress: the one
+    /// the frame's scroll event carries.
     scrolled: Duration,
     /// The object the seat made, and what sets its shape, while the
     /// seat has a pointer.

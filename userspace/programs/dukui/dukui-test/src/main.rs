@@ -40,8 +40,8 @@ fn name_of(words: &[String]) -> Result<String, String> {
 
 /// Opens the window `name` and runs until it closes.
 fn run(name: &str) -> Result<(), String> {
-    let mut platform = Wayland::connect().map_err(|why| format!("no window: {why}"))?;
     let mut listening = Listening::start(name)?;
+    let mut platform = Wayland::connect().map_err(|why| format!("no window: {why}"))?;
     let mut waits = EventLoop::new().map_err(|why| format!("the event loop: {why}"))?;
     let mut window = TestWindow::open(&mut platform, name).map_err(|why| why.to_string())?;
     while !window.over() {
@@ -67,13 +67,7 @@ fn run(name: &str) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
-    let name = name_of(&words).and_then(|name| {
-        if socket::valid(&name) {
-            return Ok(name);
-        }
-        Err(format!("`{name}` is not a name for a window: it is empty or has a `/` in it"))
-    });
-    match name.and_then(|name| run(&name)) {
+    match name_of(&words).and_then(|name| run(&name)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("dukui-test: {why}");

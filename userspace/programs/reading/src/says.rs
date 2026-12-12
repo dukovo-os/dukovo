@@ -255,16 +255,21 @@ fn own_words(tree: &Tree, node: &Node) -> Vec<String> {
 }
 
 /// The words of the node `id`, and for a node read as one, of the
-/// nodes within it: each is said once, whatever the tree does.
-fn said(tree: &Tree, id: u32, seen: &mut HashSet<u32>) -> Vec<String> {
-    let Some(node) = tree.node(id) else { return Vec::new() };
-    seen.insert(id);
-    let mut words = own_words(tree, node);
-    if node.is(State::ReadAsOne) {
-        for &child in &node.children {
-            if !seen.contains(&child) {
-                words.extend(said(tree, child, seen));
-            }
+/// nodes within it: each is said once, whatever the tree does. The nodes
+/// are walked with a stack of their own, as [`Tree::order`] walks them,
+/// for a program may nest them as deep as the tree holds nodes.
+fn said(tree: &Tree, id: u32) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut seen = HashSet::new();
+    let mut next = vec![id];
+    while let Some(id) = next.pop() {
+        let Some(node) = tree.node(id) else { continue };
+        if !seen.insert(id) {
+            continue;
+        }
+        words.extend(own_words(tree, node));
+        if node.is(State::ReadAsOne) {
+            next.extend(node.children.iter().rev());
         }
     }
     words
@@ -273,7 +278,7 @@ fn said(tree: &Tree, id: u32, seen: &mut HashSet<u32>) -> Vec<String> {
 /// What is said of the node `id` of `tree`, or nothing for a node that
 /// is not there.
 pub fn of(tree: &Tree, id: u32) -> String {
-    said(tree, id, &mut HashSet::new()).join(", ")
+    said(tree, id).join(", ")
 }
 
 /// The rows a braille display shows of the node `id` of `tree`, and
@@ -572,6 +577,34 @@ mod tests {
         assert_eq!(of(&tree, 3), "a.txt, 1 of 2, selected");
         assert_eq!(of(&tree, 4), "b.txt, 2 of 2");
         assert_eq!(of(&tree, 6), "c.txt, 1 of 1");
+    }
+
+    #[test]
+    fn nodes_read_as_one_and_nested_as_deep_as_a_tree_goes_are_said_without_recursion() {
+        let mut tree = Tree::default();
+        let last = u32::try_from(crate::tree::NODES_MOST).unwrap();
+        let nodes = (1..=last)
+            .map(|id| Node {
+                id,
+                role: Role::Label,
+                name: format!("n{id}"),
+                states: vec![State::ReadAsOne],
+                children: if id < last { vec![id + 1] } else { Vec::new() },
+                ..Node::default()
+            })
+            .collect();
+        tree.apply(Update { root: Some(1), nodes, ..Update::default() });
+        assert_eq!(tree.order().len(), crate::tree::NODES_MOST);
+        // A stack too small for that many calls of a function that
+        // recurses.
+        let said = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(move || of(&tree, 1))
+            .unwrap()
+            .join()
+            .unwrap();
+        let wanted: Vec<String> = (1..=last).map(|id| format!("n{id}")).collect();
+        assert_eq!(said, wanted.join(", "));
     }
 
     #[test]

@@ -99,6 +99,13 @@ pub(super) fn points_of(pixels: u32, scale: f64) -> u32 {
     (f64::from(pixels) / scale).round() as u32
 }
 
+/// A side of a viewport's destination for a side of `pixels` at `scale`.
+/// The protocol takes no destination below 1, which a 1-pixel frame at a
+/// scale of 3 or more would round to.
+fn destination_side(pixels: u32, scale: f64) -> i32 {
+    signed(points_of(pixels, scale)).max(1)
+}
+
 /// The color a frame is all of, as its pixel, if it is of one.
 fn one_color(pixels: &[u32]) -> Option<u32> {
     let (first, rest) = pixels.split_first()?;
@@ -246,7 +253,7 @@ impl Told {
         if let Some(viewport) = &window.viewport {
             let scale = window.scale();
             viewport
-                .set_destination(signed(points_of(width, scale)), signed(points_of(height, scale)));
+                .set_destination(destination_side(width, scale), destination_side(height, scale));
         }
         window.surface.attach(Some(&buffer), 0, 0);
         if one_pixel {
@@ -448,6 +455,15 @@ mod tests {
                 assert_eq!(points_of(pixels, scale), points, "{points} at {scale}");
             }
         }
+    }
+
+    #[test]
+    fn a_viewport_destination_is_never_below_one() {
+        assert_eq!(destination_side(1, 3.0), 1);
+        assert_eq!(destination_side(1, 2.5), 1);
+        assert_eq!(destination_side(0, 1.0), 1);
+        assert_eq!(destination_side(960, 1.5), 640);
+        assert_eq!(destination_side(u32::MAX, 1.0), i32::MAX);
     }
 
     #[test]

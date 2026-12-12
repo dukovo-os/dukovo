@@ -33,6 +33,7 @@ use std::time::Instant;
 use display::loan::reader::Screen;
 use reading::tree::{Node, Role, Say, State, Tree, Update};
 use reading::{Reading, Typed, says};
+use window_protocols::accessibility::accessible::PARTS_SINCE;
 use window_protocols::accessibility::{PIECES_MOST, UPDATE_MOST};
 use window_protocols::reader::{Kind, OWN};
 
@@ -47,11 +48,11 @@ const UNTITLED: &str = "Window";
 
 /// The most bytes of pieces of one update a window keeps while the
 /// update's last piece is yet to come: what a program may send in all.
-const PENDING_MOST: usize = UPDATE_MOST as usize * PIECES_MOST as usize;
+pub(crate) const PENDING_MOST: usize = UPDATE_MOST as usize * PIECES_MOST as usize;
 
-/// The first version of `dukovo_accessible_v1` that has the actions
-/// with an argument, and the commands the reader runs.
-const ACTS_SINCE: u32 = 2;
+/// The most bytes of such pieces the windows keep in all: an update
+/// that would take them over it is dropped, as one that is torn is.
+const PENDING_ALL_MOST: usize = 4 * PENDING_MOST;
 
 /// A window the reader was told of.
 #[derive(Debug)]
@@ -259,18 +260,23 @@ impl Desk {
     /// Whether the program of `window` describes it in a version that
     /// takes the actions with an argument.
     pub(crate) fn takes_acts(&self, window: u32) -> bool {
-        self.windows.get(&window).is_some_and(|window| window.version >= ACTS_SINCE)
+        self.windows.get(&window).is_some_and(|window| window.version >= PARTS_SINCE)
     }
 
     /// A piece of the next update of the tree of `window` came, in
     /// `bytes`, or `None` for one that could not be read whole: the
     /// update's last piece follows it. The pieces of a window the
     /// reader was not told of are dropped, and so are those of an
-    /// update that is longer than a program may send or has a piece
-    /// that was not read, with the update.
+    /// update that is longer than a program may send, that has a piece
+    /// that was not read, or that would take the pieces of all the
+    /// windows over [`PENDING_ALL_MOST`], with the update.
     pub fn tree_part(&mut self, window: u32, bytes: Option<&[u8]>) {
+        let kept: usize = self.windows.values().map(|window| window.pending.len()).sum();
         let Some(window) = self.windows.get_mut(&window) else { return };
-        let too_long = bytes.is_some_and(|bytes| window.pending.len() + bytes.len() > PENDING_MOST);
+        let too_long = bytes.is_some_and(|bytes| {
+            window.pending.len() + bytes.len() > PENDING_MOST
+                || kept + bytes.len() > PENDING_ALL_MOST
+        });
         let Some(bytes) = bytes.filter(|_| !window.overflowed && !too_long) else {
             window.pending = Vec::new();
             window.overflowed = true;
@@ -309,12 +315,13 @@ impl Desk {
 
     /// An update of the tree of `window` came, in `bytes`, with the
     /// serial `serial`, at `now`: `bytes` hold its last piece, after
-    /// those [`Desk::tree_part`] kept.
+    /// those [`Desk::tree_part`] kept, or are `None` for a last piece
+    /// that could not be read whole, which drops the update.
     pub fn tree_update(
         &mut self,
         window: u32,
         serial: u32,
-        bytes: &[u8],
+        bytes: Option<&[u8]>,
         now: Instant,
         out: &mut impl Out,
     ) {
@@ -377,12 +384,13 @@ impl Desk {
     /// The update of `window` that its pieces and its last piece `last`
     /// make, if they make one a program may send, and take the pieces
     /// kept.
-    fn whole(&mut self, window: u32, last: &[u8]) -> Option<Update> {
+    fn whole(&mut self, window: u32, last: Option<&[u8]>) -> Option<Update> {
         let Some(held) = self.windows.get_mut(&window) else {
-            return Update::read(last);
+            return Update::read(last?);
         };
         let overflowed = std::mem::take(&mut held.overflowed);
         let mut bytes = std::mem::take(&mut held.pending);
+        let last = last?;
         if overflowed || bytes.len() + last.len() > PENDING_MOST {
             return None;
         }

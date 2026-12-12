@@ -250,16 +250,20 @@ roles and states of version 2 follow below.
 	What the node takes beside the keyboard and being scrolled into
 	sight, which every node can: a list of *press*, *set-value*,
 	*increment*, *decrement*, *expand*, *collapse*, *set-selection* and
-	*show-menu*. The reader asks only what a node lists.
+	*show-menu*. The reader's keys that raise or lower a value, expand
+	or fold a node and open its menu ask only what the node lists;
+	*Enter* presses any node, and the reader runs a command from the
+	node's *commands*, whatever *actions* lists.
 
 *commands*
 	The commands the node offers, in the order of its menu, as a list of
 	objects with an *id* the program knows the command by and a *name*.
-	The action *run* runs one by its *id*. At most 256 are kept.
+	The action *run* runs one by its *id*. At most 256 are kept, and a
+	command whose *id* or *name* is longer than 256 bytes is dropped.
 
 *relations*
 	The other nodes it has to do with, each a list of numbers:
-	*labelled-by*, *described-by*, *controls*, *details*,
+	*labeled-by*, *described-by*, *controls*, *details*,
 	*error-message* and *flows-to*. At most 256 are kept of each.
 
 *live*

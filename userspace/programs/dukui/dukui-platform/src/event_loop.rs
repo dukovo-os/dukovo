@@ -16,6 +16,7 @@
 //! is never early and at most a millisecond late.
 
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
@@ -36,8 +37,25 @@ impl Waker {
     /// [`Woke::woken`]. Never blocks, and never fails where it matters:
     /// a pipe that is full or gone has a loop that wakes or is gone.
     pub fn wake(&self) {
-        let _ = sysapi::fd::write(self.end.as_fd(), &[1]);
+        loop {
+            match sysapi::fd::write(self.end.as_fd(), &[1]) {
+                // A signal came before the byte went in: nothing woke
+                // the loop yet.
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                // A full pipe (EAGAIN) holds bytes the loop has yet to
+                // read, so it wakes anyway; a pipe with no reader (EPIPE)
+                // has no loop to wake.
+                Ok(_) | Err(_) => return,
+            }
+        }
     }
+}
+
+/// `fds` with nothing in it and no borrow, in the room it had. Collecting
+/// through an iterator that takes nothing reuses the list's memory, as
+/// the standard library does for a source and a result of one size.
+fn emptied(fds: Vec<PollFd<'_>>) -> Vec<PollFd<'static>> {
+    fds.into_iter().map_while(|_| None).collect()
 }
 
 /// A timer of the loop's, by the number it was given.
@@ -88,16 +106,32 @@ pub struct Woke {
 }
 
 /// The UI thread's loop: its wake-up pipe and its timers.
-#[derive(Debug)]
 pub struct EventLoop {
     /// The pipe's end the loop reads.
     woken: OwnedFd,
     waker: Waker,
+    /// The list of descriptors each wait hands to poll, kept empty
+    /// between waits for its room.
+    fds: Vec<PollFd<'static>>,
     /// The timers, by deadline, and each one's deadline by its number.
     timers: BTreeSet<(Instant, Timer)>,
     deadlines: HashMap<Timer, Instant>,
     /// The number the next timer is given.
     next: u64,
+}
+
+impl fmt::Debug for EventLoop {
+    /// Leaves out the list of descriptors, which is empty between waits
+    /// and has no `Debug` of its own.
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("EventLoop")
+            .field("woken", &self.woken)
+            .field("waker", &self.waker)
+            .field("timers", &self.timers)
+            .field("deadlines", &self.deadlines)
+            .field("next", &self.next)
+            .finish_non_exhaustive()
+    }
 }
 
 impl EventLoop {
@@ -111,7 +145,14 @@ impl EventLoop {
         sysapi::fd::set_nonblocking(&woken, true)?;
         sysapi::fd::set_nonblocking(&end, true)?;
         let waker = Waker { end: Arc::new(end) };
-        Ok(EventLoop { woken, waker, timers: BTreeSet::new(), deadlines: HashMap::new(), next: 0 })
+        Ok(EventLoop {
+            woken,
+            waker,
+            fds: Vec::new(),
+            timers: BTreeSet::new(),
+            deadlines: HashMap::new(),
+            next: 0,
+        })
     }
 
     /// What wakes the loop from another thread.
@@ -196,7 +237,8 @@ impl EventLoop {
         let timeout = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
         let read_write = libc::POLLIN | libc::POLLOUT;
         let events = |write: bool| if write { read_write } else { libc::POLLIN };
-        let mut fds = Vec::with_capacity(sources.len() + 2);
+        let mut fds = std::mem::take(&mut self.fds);
+        fds.reserve(sources.len() + 2);
         fds.push(PollFd::new(self.woken.as_fd(), libc::POLLIN));
         let platform = first.map(|(fd, interest)| (fd, interest == Interest::ReadWrite));
         fds.push(PollFd::optional(
@@ -221,7 +263,7 @@ impl EventLoop {
         }
         let first = found(&fds[1]);
         let woken = found(&fds[0]).0;
-        drop(fds);
+        self.fds = emptied(fds);
         if woken {
             self.drain();
         }
@@ -302,6 +344,19 @@ mod tests {
         assert!(waits.wait(&mut [], None).unwrap().woken);
         let until = Some(Instant::now() + Duration::from_millis(10));
         assert_eq!(waits.wait(&mut [], until).unwrap(), Woke::default());
+    }
+
+    #[test]
+    fn the_list_of_descriptors_keeps_its_room_between_waits() {
+        let mut waits = EventLoop::new().unwrap();
+        let (read, write) = sysapi::fd::pipe().unwrap();
+        let soon = || Some(Instant::now() + Duration::from_millis(1));
+        let mut sources = [Source::read(read.as_fd()), Source::read_write(write.as_fd())];
+        waits.wait(&mut sources, soon()).unwrap();
+        let room = waits.fds.capacity();
+        assert!(room >= 4 && waits.fds.is_empty());
+        waits.wait(&mut sources, soon()).unwrap();
+        assert_eq!(waits.fds.capacity(), room);
     }
 
     #[test]

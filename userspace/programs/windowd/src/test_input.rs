@@ -22,7 +22,7 @@
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::fd::{OwnedFd, RawFd};
 use std::sync::Arc;
 
@@ -34,7 +34,7 @@ use smithay::reexports::wayland_server::backend::{
 };
 use window_protocols::test_input::{Axis, TEST_INPUT, TEXT_MOST, event, request};
 
-use crate::clients::Peer;
+use crate::clients::{Kind, Peer};
 use crate::shell::{Shell, app_of};
 use crate::windows::Windows;
 
@@ -104,6 +104,22 @@ fn text(text: &str) -> Argument<ObjectId, RawFd> {
     Argument::Str(Some(Box::new(CString::new(whole).unwrap_or_default())))
 }
 
+/// The evdev code and the state of a key or a button, if `code` is a
+/// code and `pressed` is 0 or 1.
+fn code_and_state(code: u32, pressed: u32) -> Option<(u16, bool)> {
+    let code = u16::try_from(code).ok()?;
+    match pressed {
+        0 => Some((code, false)),
+        1 => Some((code, true)),
+        _ => None,
+    }
+}
+
+/// Ends the connection of `object`'s test with the error `invalid`.
+fn invalid(handle: &Handle, object: ObjectId, said: &CStr) {
+    handle.post_error(object, request::INVALID, said.to_owned());
+}
+
 impl TestInput {
     /// What windowd keeps for the tests that drive the desktop on
     /// `display`: none is bound yet.
@@ -162,6 +178,11 @@ impl TestInput {
     /// the keyboard, and tells each test what changed since the last
     /// time: every window to a test that was told nothing yet.
     pub fn settle(&mut self, windows: &Windows, active: Option<&Window>) {
+        // With no test bound there is no one to tell, and the first to
+        // bind is told of every window then.
+        if self.objects.is_empty() {
+            return;
+        }
         let all = windows.by_use();
         let (there, gone): (Vec<Known>, Vec<Known>) = core::mem::take(&mut self.known)
             .into_iter()
@@ -218,7 +239,15 @@ impl TestInput {
         let object = request.sender_id.clone();
         let input = match (request.opcode, &request.args[..]) {
             (request::KEY, &[Argument::Uint(code), Argument::Uint(pressed)]) => {
-                u16::try_from(code).ok().map(|code| Input::Key { code, pressed: pressed != 0 })
+                let Some((code, pressed)) = code_and_state(code, pressed) else {
+                    invalid(
+                        handle,
+                        object,
+                        c"the code of a key is an evdev code, and pressed 0 or 1",
+                    );
+                    return;
+                };
+                Some(Input::Key { code, pressed })
             }
             (request::TYPE_TEXT, [Argument::Str(Some(typed))]) => {
                 Some(Input::Text(typed.to_string_lossy().into_owned()))
@@ -227,7 +256,15 @@ impl TestInput {
                 Some(Input::Pointer { x: f64::from(x) / 256.0, y: f64::from(y) / 256.0 })
             }
             (request::BUTTON, &[Argument::Uint(code), Argument::Uint(pressed)]) => {
-                u16::try_from(code).ok().map(|code| Input::Button { code, pressed: pressed != 0 })
+                let Some((code, pressed)) = code_and_state(code, pressed) else {
+                    invalid(
+                        handle,
+                        object,
+                        c"the code of a button is an evdev code, and pressed 0 or 1",
+                    );
+                    return;
+                };
+                Some(Input::Button { code, pressed })
             }
             (request::SCROLL, &[Argument::Uint(axis), Argument::Int(clicks)]) => {
                 let Some(axis) = Axis::of(axis) else {
@@ -266,9 +303,11 @@ pub fn settle(shell: &mut Shell) {
 
 impl GlobalHandler<Shell> for Global {
     fn can_view(&self, _client: ClientId, data: &Arc<dyn ClientData>, _global: GlobalId) -> bool {
-        // A bundle's program in its sandbox is no test: it is offered
-        // what any app is, and no way to press keys for the person.
-        data.downcast_ref::<Peer>().is_some_and(|peer| peer.app().is_none())
+        // Only the person's own programs are tests. A bundle's program in
+        // its sandbox and root's in the person's desktop are offered what
+        // any program of their kind is, and no way to press keys for the
+        // person (ADR 1039).
+        data.downcast_ref::<Peer>().is_some_and(|peer| peer.who.kind == Kind::Own)
     }
 
     fn bind(

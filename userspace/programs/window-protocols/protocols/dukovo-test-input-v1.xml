@@ -40,6 +40,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="the person's layout has no key for a character"/>
       <entry name="bad_axis" value="1"
              summary="a scroll names an axis that is neither"/>
+      <entry name="invalid" value="2"
+             summary="a key or button has a code or a state no device sends"/>
     </enum>
 
     <enum name="axis">
@@ -60,8 +62,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <request name="key">
       <description summary="press or release a key of the keyboard">
         A key of a keyboard goes down (pressed is 1) or up (pressed is
-        0). The code is an evdev key code, such as KEY_A, 30. The time
-        of the event is the window server's own.
+        0). The code is an evdev key code, such as KEY_A, 30. A code
+        above 65535 or a state that is neither 0 nor 1 is the invalid
+        error. The time of the event is the window server's own.
       </description>
       <arg name="code" type="uint"/>
       <arg name="pressed" type="uint"/>
@@ -91,7 +94,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <request name="button">
       <description summary="press or release a button of the pointer">
         A button goes down (pressed is 1) or up (pressed is 0). The code
-        is an evdev button code, such as BTN_LEFT, 272.
+        is an evdev button code, such as BTN_LEFT, 272. A code above
+        65535 or a state that is neither 0 nor 1 is the invalid error.
       </description>
       <arg name="code" type="uint"/>
       <arg name="pressed" type="uint"/>

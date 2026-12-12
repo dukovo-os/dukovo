@@ -182,7 +182,7 @@ impl Wayland {
             let said = object.said();
             if said.batches != told.looked {
                 told.looked = said.batches;
-                let tokens = object.tokens()?.unwrap_or_default();
+                let tokens = tokens_or_built_in(object.tokens());
                 told.events.push_back(Event::Look(look_of(&said, tokens)));
             }
         }
@@ -207,6 +207,14 @@ impl Wayland {
         }
         Ok(())
     }
+}
+
+/// The table of tokens that came, or the empty one, which has every
+/// token's built-in value, when there is none or its file cannot be
+/// read: a program draws with what it has built in then
+/// (dukovo-look(7)), and keeps running.
+fn tokens_or_built_in(read: io::Result<Option<Vec<u8>>>) -> Vec<u8> {
+    read.ok().flatten().unwrap_or_default()
 }
 
 /// The look as the app has it, with the table of tokens that came with
@@ -485,3 +493,19 @@ delegate_noop!(Told: wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManag
 delegate_noop!(Told: zwp_input_timestamps_manager_v1::ZwpInputTimestampsManagerV1);
 delegate_noop!(Told: wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
 delegate_noop!(Told: wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tokens_file_that_cannot_be_read_leaves_the_built_in_tokens() {
+        let unreadable = Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        assert_eq!(tokens_or_built_in(unreadable), Vec::<u8>::new());
+        assert_eq!(tokens_or_built_in(Ok(None)), Vec::<u8>::new());
+        assert_eq!(
+            tokens_or_built_in(Ok(Some(b"dukovo-tokens 1\n".to_vec()))),
+            b"dukovo-tokens 1\n"
+        );
+    }
+}

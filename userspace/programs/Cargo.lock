@@ -1679,6 +1679,7 @@ dependencies = [
 name = "dukui-test"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "dukui-driver",
  "dukui-platform",
 ]
 

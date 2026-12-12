@@ -17,6 +17,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 
+use dukui_driver::command::socket_of;
 use dukui_platform::{EventLoop, Platform, PlatformError, Source};
 
 use crate::told::Told;
@@ -24,21 +25,6 @@ use crate::told::Told;
 /// How long a line is at the most: a connection that sends more is
 /// let go of.
 const LINE_MOST: usize = 4096;
-
-/// Whether `name` can name a window: it names a file of the socket's
-/// folder.
-pub fn valid(name: &str) -> bool {
-    !name.is_empty() && !name.contains(['/', '\0']) && name != "." && name != ".."
-}
-
-/// Where the socket of the window `name` is.
-fn place(name: &str) -> PathBuf {
-    let folder = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|folder| folder.is_absolute())
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    folder.join("dukui-test").join(name)
-}
 
 /// A connection that was handed to the socket, and the part of a line
 /// it has sent.
@@ -116,7 +102,7 @@ impl Listening {
     /// When another window of the name listens, or the socket cannot be
     /// made.
     pub fn start(name: &str) -> Result<Listening, String> {
-        let path = place(name);
+        let path = socket_of(name)?;
         let folder = path.parent().map_or_default(PathBuf::from);
         let made = DirBuilder::new().recursive(true).mode(0o700).create(&folder);
         made.map_err(|why| format!("the folder {} of the sockets: {why}", folder.display()))?;
@@ -206,14 +192,6 @@ mod tests {
         let (ours, theirs) = UnixStream::pair().unwrap();
         ours.set_nonblocking(true).unwrap();
         (Peer { stream: ours, line: Vec::new(), closed: false }, theirs)
-    }
-
-    #[test]
-    fn a_name_that_leaves_the_folder_is_no_name() {
-        assert!(valid("one"));
-        for name in ["", "a/b", "..", ".", "a\0b"] {
-            assert!(!valid(name), "{name:?}");
-        }
     }
 
     #[test]

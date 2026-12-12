@@ -93,12 +93,15 @@ It connects to the socket that *WAYLAND_DISPLAY* names in
 # KEYS
 
 A key is named as Linux names it (*radix-input*(2)) without *KEY_* and
-in lowercase: *a*, *7*, *enter*, *tab*, *space*, *esc*, *backspace*,
-*delete*, *home*, *end*, *pageup*, *pagedown*, *up*, *down*, *left*,
-*right*, *f1* to *f12*, *minus*, *equal*, *comma*, *dot*, *slash* and so
-on, and *leftctrl*, *rightctrl*, *leftshift*, *rightshift*, *leftalt*,
-*rightalt*, *leftmeta* and *rightmeta*. Letters are named by the key,
-and Shift is a key of its own: *keys A* is no key.
+in lowercase, though a name is read in any case: *Enter* and *CTRL+S*
+are *enter* and *ctrl+s*. The names are *a*, *7*, *enter*, *tab*,
+*space*, *esc*, *backspace*, *delete*, *home*, *end*, *pageup*,
+*pagedown*, *up*, *down*, *left*, *right*, *f1* to *f12*, *minus*,
+*equal*, *comma*, *dot*, *slash* and so on, and *leftctrl*,
+*rightctrl*, *leftshift*, *rightshift*, *leftalt*, *rightalt*,
+*leftmeta* and *rightmeta*. Letters are named by the key, and Shift is
+a key of its own: *keys A* presses the key *a*, with no Shift, and
+*keys shift+a* is the capital.
 
 A chord joins modifiers and a key with *+*: *ctrl+s*, *alt+shift+tab*.
 The modifiers are pressed in the order written, the key goes down and

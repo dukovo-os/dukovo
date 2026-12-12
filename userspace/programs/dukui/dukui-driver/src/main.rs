@@ -9,8 +9,7 @@
 use std::io::stdout;
 use std::process::ExitCode;
 
-use dukui_driver::command::tell;
-use dukui_driver::{Command, Driver, run};
+use dukui_driver::{Command, run};
 
 const USAGE: &str = "\
 usage: dukui-driver windows
@@ -35,14 +34,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let done = match command {
-        // A window that is told a line is no business of the window
-        // server's.
-        Command::Tell { name, line } => tell(&name, &line),
-        command => Driver::connect()
-            .map_err(|why| why.to_string())
-            .and_then(|mut driver| run(&mut driver, command, &mut stdout().lock())),
-    };
+    let done = run(command, &mut stdout().lock());
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
