@@ -806,7 +806,7 @@ fn linuxd_starts_in_the_domain_with_its_slots_before_the_view_is_built() {
     // The domain's server, which a pause leaves running (ADR 0953).
     let made = &fake.calls[fake.at("create_process_in")];
     let domain = made.split_whitespace().nth(1).unwrap();
-    assert!(fake.at(&format!("set_server {domain} {linuxd}")) > exec);
+    assert!(fake.at(&format!("set_server {domain} {linuxd}")) < exec);
     let fs_root = fake.made("serve_fuse 70");
     assert!(fake.at(&format!("open {fs_root} proc")) > exec);
     assert!(fake.has(&format!("share {linuxd} 70 {} ", startup::SLOT_FD_BASE + 3)));

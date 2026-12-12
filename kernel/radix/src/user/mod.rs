@@ -496,7 +496,9 @@ fn returning_interrupted(me: &ThreadRef) {
         exit_current(user.clone(), EXIT_STOPPED, Ending::Stop);
     }
     loop {
-        if me.is_held() {
+        // A settle mark a thaw left behind is taken away there too, or the
+        // way back would find the flags set on every pass.
+        if me.is_held() || me.settles() {
             hold::park(me);
         }
         let handler = posix::signal::deliver(me, user);

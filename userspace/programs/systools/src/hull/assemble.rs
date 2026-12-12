@@ -712,8 +712,9 @@ pub fn start_linuxd(sys: &mut dyn System, daemon: &Daemon, again: bool) -> Resul
         "PATH=/system/commands".into(),
     ];
     let block = crate::signin::exec_block_in(b"/", LINUXD.as_bytes(), &args, &env);
-    sys.exec(child, daemon.program, &block)?;
+    // Before it runs, so that no pause between can hold it.
     sys.set_server(daemon.domain, child)?;
+    sys.exec(child, daemon.program, &block)?;
     let number = sys.number(child)?;
     sys.close(child);
     Ok(number)
