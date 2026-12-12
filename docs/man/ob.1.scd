@@ -167,13 +167,13 @@ _target/userspace/_).
 
 	A port whose recipe has *[python]* is the bundle of a Python
 	application, built on the wheels of *wheels*, which are built on
-	the other ports (see *PYTHON PACKAGES*, ADR 0936): on a new tree,
-	run *ports --no-python-apps*, then *wheels*, then *ports*. Without
-	the wheels, such a port fails, naming each project whose wheel is
-	not built. *ports* and *catalog sign* are the only commands that
-	build these ports: *build*, *test*, *image*, *lab* and the others
-	that build the ports on their way leave them out, and a boot test
-	that installs one takes the bundle *ports* packed last.
+	the other ports (see *PYTHON PACKAGES*, ADR 0936): *ports* builds
+	the other ports, then the wheels, each only when what it is built
+	from changed, then these (ADR 1118). *ports* and *catalog sign* are
+	the only commands that build these ports: *build*, *test*, *image*,
+	*lab* and the others that build the ports on their way leave them
+	out, and a boot test that installs one takes the bundle *ports*
+	packed last.
 
 	*--rebuild* _name_
 		Build this port even if nothing changed; repeat the option for
@@ -3691,9 +3691,8 @@ address as the download location.
 A port whose recipe has *[python]* (see *PORTS*) is the bundle of a Python
 application, and *ob* installs the packages it runs on into the bundle's
 _lib/python<line>/site-packages_ before the port's _build.sh_ runs (ADR
-0934). The wheels it uses are those of *ob wheels*, so run *wheels* after
-the python ports and before this port: *ports --no-python-apps*, then
-*wheels*, then *ports* (ADR 0936). *ob*
+0934). The wheels it uses are those of *ob wheels*, which *ports* builds
+after the other ports and before this one (ADRs 0936 and 1118). *ob*
 
 - reads the lock and keeps the lines whose environment markers hold on
   Radix: *sys_platform* is _radix_, *os_name* _posix_, *platform_machine*

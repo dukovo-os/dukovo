@@ -2275,9 +2275,9 @@ pub fn fetch_source(ctx: &Ctx, recipe: &Recipe) -> Result<Option<PathBuf>> {
 /// needs one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PythonApps {
-    /// Built with the others, as `./ob ports` and `./ob catalog sign` build
-    /// them: one whose wheels are not built fails, saying to run `./ob
-    /// wheels` first.
+    /// Built with the others, on the wheels that
+    /// [`build_and_pack_with_wheels`] builds before them: one whose wheels
+    /// are not built fails, saying to run `./ob wheels` first.
     Built,
     /// Left out, with every port that needs one: nothing of theirs is
     /// fetched, built, packed or removed. `./ob ports --no-python-apps`, and
@@ -2298,6 +2298,21 @@ pub fn build_all(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
 /// ports the catalog carries into out/bundles (ADR 0370).
 pub fn build_and_pack(ctx: &Ctx, rebuild: &[String], apps: PythonApps) -> Result<Ports> {
     build_ports(ctx, rebuild, true, apps)
+}
+
+/// Builds every port that changed and packs the catalog's bundles, the
+/// Python applications' too, as `./ob ports` and `./ob catalog sign` do:
+/// the other ports, then the wheels on them, each built again only when
+/// what it is built from changed, then those ports on the wheels (ADRs
+/// 0936 and 1118). Each port `rebuild` names is built again in the step
+/// that builds it.
+pub fn build_and_pack_with_wheels(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
+    let apps = left_out(&recipes(ctx)?, PythonApps::LeftOut);
+    let (later, first): (Vec<String>, Vec<String>) =
+        rebuild.iter().cloned().partition(|name| apps.contains(name));
+    build_and_pack(ctx, &first, PythonApps::LeftOut)?;
+    crate::wheels::build_all(ctx, &[])?;
+    build_and_pack(ctx, &later, PythonApps::Built)
 }
 
 fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool, apps: PythonApps) -> Result<Ports> {

@@ -276,10 +276,10 @@ A port whose recipe has a [bundle] table is the catalog's, not the
 image's: its build.sh installs into $PORT_BUNDLE, and ob packs that into a
 signed out/bundles/<id>-<version>.dkv with its manifest, SBOM and licenses
 (ADR 0370). A port whose recipe has a [python] table is a Python
-application's bundle, whose packages come from the wheels `./ob wheels`
-builds on the other ports (ADRs 0934 and 0936): run `./ob ports
---no-python-apps`, then `./ob wheels`, then `./ob ports`. No other command
-that builds the ports builds these.
+application's bundle, whose packages come from the wheels built on the
+other ports (ADRs 0934, 0936 and 1118): `./ob ports` builds the other
+ports, then the wheels, each only when what it is built from changed, then
+these. No other command that builds the ports builds these.
 
 `outdated` lists the ports whose upstream has released a newer version than
 the tag the recipe pins: a port pinned to a git tag is asked in its own
@@ -1468,7 +1468,11 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
             let apps = python_apps(&mut args);
             args.finish()?;
             userspace::install_headers(&ctx)?;
-            ports::build_and_pack(&ctx, &rebuild, apps).map(|_| ())
+            match apps {
+                ports::PythonApps::Built => ports::build_and_pack_with_wheels(&ctx, &rebuild),
+                ports::PythonApps::LeftOut => ports::build_and_pack(&ctx, &rebuild, apps),
+            }
+            .map(|_| ())
         }
         "boot" => speech::command(&ctx, &mut args),
         "wheels" => wheels::run(&ctx, &mut args),

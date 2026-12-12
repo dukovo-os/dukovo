@@ -114,15 +114,9 @@ pub fn command(ctx: &Ctx, args: Vec<String>) -> Result<()> {
         None => Vec::new(),
     };
     if signing && packs_first(&args) {
-        use crate::ports::PythonApps;
         crate::userspace::install_headers(ctx)?;
-        // The wheels signed are this tree's too, each built again only
-        // when what it is built from changed. They are built on the other
-        // ports, and the ports of Python applications on them (ADR 0936):
-        // those ports, then the wheels, then these, and everything packed.
-        crate::ports::build_and_pack(ctx, &[], PythonApps::LeftOut)?;
-        crate::wheels::build_all(ctx, &[])?;
-        let ports = crate::ports::build_and_pack(ctx, &[], PythonApps::Built)?;
+        // The wheels signed are this tree's too, built with the ports.
+        let ports = crate::ports::build_and_pack_with_wheels(ctx, &[])?;
         if let Some(next) = &next {
             crate::bundles::pack_next_builds(ctx, &ports, &planned, &next.reason)?;
         }

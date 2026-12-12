@@ -602,8 +602,9 @@ pub fn prepare(
             problems.join("\n  ")
         ))
         .hint(if built.is_empty() {
-            "out/wheels holds no wheel for this line: run `./ob wheels` first, then this \
-             again; `./ob ports --no-python-apps` builds the other ports without it (ADR 0936)"
+            "out/wheels holds no wheel for this line: `./ob ports` builds the wheels before \
+             this port; `./ob ports --no-python-apps` builds the other ports without it \
+             (ADR 1118)"
         } else {
             "a compiled project needs a recipe in wheels/ at the version the lock pins; \
              `replace` and `leave-out` in [python] change what the lock asks for"
