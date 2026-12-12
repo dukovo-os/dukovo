@@ -35,6 +35,7 @@ mod element;
 mod ids;
 mod key;
 mod keys;
+pub mod layout;
 mod log;
 mod model;
 mod origin;
@@ -43,8 +44,10 @@ pub mod par;
 mod part;
 mod pool;
 mod reconcile;
+pub mod render;
 mod rng;
 mod runtime;
+pub mod style;
 mod subscription;
 pub mod task;
 #[cfg(test)]

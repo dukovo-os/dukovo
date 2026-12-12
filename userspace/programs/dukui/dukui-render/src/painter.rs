@@ -18,7 +18,7 @@ use vello_common::kurbo::{self, BezPath, PathEl};
 use vello_common::peniko::{self, Extend, Fill as FillRule};
 
 use crate::color::Color;
-use crate::geometry::{Path, Point, Rect, Shape, Transform, Vec2};
+use crate::geometry::{Path, Point, Rect, Shape, Transform, Vector};
 use crate::gradient::{Gradient, Kind};
 use crate::scene::{BlendMode, Brush, Fill, Geometry, GroupKind, Scene, Shadow as SceneShadow};
 use crate::stroke::{self, StrokeStyle};
@@ -79,7 +79,7 @@ impl Mask {
 /// A shadow as CSS `box-shadow` draws it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
-    offset: Vec2,
+    offset: Vector,
     blur: f64,
     color: Color,
 }
@@ -88,7 +88,7 @@ impl Shadow {
     /// A shadow of a shape moved by `offset`, blurred over `blur` logical
     /// pixels (twice the Gaussian's standard deviation) and drawn in `color`.
     #[must_use]
-    pub const fn new(offset: Vec2, blur: f64, color: Color) -> Self {
+    pub const fn new(offset: Vector, blur: f64, color: Color) -> Self {
         Self { offset, blur, color }
     }
 }

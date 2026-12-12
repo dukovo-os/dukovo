@@ -10,7 +10,7 @@
 //! line one logical pixel wide is exactly one device pixel at scale 1 and
 //! two at scale 2.
 
-use super::{Point, Rect, Size, Vec2};
+use super::{Point, Rect, Size, Vector};
 
 /// The whole device pixel nearest to `logical` at `scale`; halves go up, so
 /// shifting a place by a whole device pixel shifts its snapped place the same.
@@ -33,19 +33,19 @@ impl Point {
     }
 }
 
-impl Vec2 {
+impl Vector {
     /// The offset in whole device pixels, which is what a scroll offset is
     /// (section 35.5).
     #[must_use]
-    pub fn to_device(self, scale: f64) -> Vec2 {
-        Vec2::new(device_pixel(self.x, scale), device_pixel(self.y, scale))
+    pub fn to_device(self, scale: f64) -> Vector {
+        Vector::new(device_pixel(self.x, scale), device_pixel(self.y, scale))
     }
 
     /// The nearest offset of a whole number of device pixels, in logical pixels.
     #[must_use]
-    pub fn snapped(self, scale: f64) -> Vec2 {
+    pub fn snapped(self, scale: f64) -> Vector {
         let device = self.to_device(scale);
-        Vec2::new(device.x / scale, device.y / scale)
+        Vector::new(device.x / scale, device.y / scale)
     }
 }
 
@@ -138,8 +138,8 @@ mod tests {
     #[test]
     fn a_point_and_an_offset_snap_to_whole_device_pixels() {
         assert_eq!(Point::new(1.1, 2.9).to_device(1.5), Point::new(2.0, 4.0));
-        assert_eq!(Vec2::new(0.4, -0.4).to_device(2.0), Vec2::new(1.0, -1.0));
-        assert_eq!(Vec2::new(10.3, 0.0).snapped(1.0), Vec2::new(10.0, 0.0));
+        assert_eq!(Vector::new(0.4, -0.4).to_device(2.0), Vector::new(1.0, -1.0));
+        assert_eq!(Vector::new(10.3, 0.0).snapped(1.0), Vector::new(10.0, 0.0));
         assert_eq!(Point::new(0.9, 0.0).snapped(2.0), Point::new(1.0, 0.0));
     }
 

@@ -3,7 +3,7 @@
 
 //! The affine transform that `transform(transform, f)` applies to what `f` draws.
 
-use super::{Point, Vec2};
+use super::{Point, Vector};
 
 /// A move, scale, turn or skew of the plane, kept as six numbers.
 ///
@@ -29,7 +29,7 @@ impl Transform {
 
     /// A move by `by`.
     #[must_use]
-    pub const fn translate(by: Vec2) -> Self {
+    pub const fn translate(by: Vector) -> Self {
         Self { coefficients: [1.0, 0.0, 0.0, 1.0, by.x, by.y] }
     }
 
@@ -73,9 +73,9 @@ impl Transform {
     /// What `vector` becomes. A distance has no place, so the move in the
     /// transform does not touch it.
     #[must_use]
-    pub fn apply_vector(&self, vector: Vec2) -> Vec2 {
+    pub fn apply_vector(&self, vector: Vector) -> Vector {
         let [a, b, c, d, _, _] = self.coefficients;
-        Vec2::new(a * vector.x + c * vector.y, b * vector.x + d * vector.y)
+        Vector::new(a * vector.x + c * vector.y, b * vector.x + d * vector.y)
     }
 
     /// The transform that undoes this one, or `None` when it flattens the
@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn then_does_the_first_transform_first() {
-        let t = Transform::scale(2.0).then(&Transform::translate(Vec2::new(10.0, 0.0)));
+        let t = Transform::scale(2.0).then(&Transform::translate(Vector::new(10.0, 0.0)));
         assert_eq!(t.apply(Point::new(1.0, 1.0)), Point::new(12.0, 2.0));
     }
 
@@ -136,7 +136,7 @@ mod tests {
     fn the_inverse_of_a_transform_takes_its_points_back() {
         let t = Transform::rotate(0.7)
             .then(&Transform::scale(1.5))
-            .then(&Transform::translate(Vec2::new(-4.0, 9.0)));
+            .then(&Transform::translate(Vector::new(-4.0, 9.0)));
         let back = t.inverse().expect("a turn, a scale and a move can be undone");
         for p in [Point::new(0.0, 0.0), Point::new(12.5, -3.0), Point::new(-100.0, 77.0)] {
             assert!(near(back.apply(t.apply(p)), p));
@@ -150,13 +150,13 @@ mod tests {
 
     #[test]
     fn a_distance_ignores_the_move() {
-        let t = Transform::translate(Vec2::new(5.0, 5.0)).then(&Transform::scale(2.0));
-        assert_eq!(t.apply_vector(Vec2::new(1.0, 2.0)), Vec2::new(2.0, 4.0));
+        let t = Transform::translate(Vector::new(5.0, 5.0)).then(&Transform::scale(2.0));
+        assert_eq!(t.apply_vector(Vector::new(1.0, 2.0)), Vector::new(2.0, 4.0));
     }
 
     #[test]
     fn the_renderer_gets_the_same_six_numbers() {
-        let t = Transform::rotate(0.3).then(&Transform::translate(Vec2::new(1.0, 2.0)));
+        let t = Transform::rotate(0.3).then(&Transform::translate(Vector::new(1.0, 2.0)));
         let p = Point::new(7.0, -1.0);
         let k = t.to_kurbo() * kurbo::Point::new(p.x, p.y);
         assert!(near(t.apply(p), Point::new(k.x, k.y)));

@@ -20,6 +20,8 @@ testing = []
 futures-core = "0.3.34"
 # Parsing a URL's scheme, host and port; no type of it is in DukUI's API.
 http = "1.4.0"
+# The pixels: the scene, the painter and the tile renderer (PR 2b).
+dukui-render = { path = "../dukui-render" }
 # The instant a command runs at, read and printed as RFC 3339.
 jiff = { version = "0.2.43", default-features = false, features = ["std"] }
 sysapi = { path = "../../sysapi" }

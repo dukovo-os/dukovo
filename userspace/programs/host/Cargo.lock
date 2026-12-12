@@ -1674,6 +1674,7 @@ dependencies = [
 name = "dukui"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "dukui-render",
  "futures-core",
  "http",
  "jiff",

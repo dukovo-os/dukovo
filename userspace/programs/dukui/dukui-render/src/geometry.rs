@@ -33,7 +33,7 @@ pub struct Point {
 
 /// A distance in logical pixels: how far, and which way.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Vec2 {
+pub struct Vector {
     /// To the right.
     pub x: f64,
     /// Down.
@@ -66,7 +66,7 @@ impl Point {
     }
 }
 
-impl Vec2 {
+impl Vector {
     /// The distance `x` to the right and `y` down.
     #[must_use]
     pub const fn new(x: f64, y: f64) -> Self {
@@ -82,27 +82,27 @@ impl Size {
     }
 }
 
-impl Add<Vec2> for Point {
+impl Add<Vector> for Point {
     type Output = Point;
 
-    fn add(self, by: Vec2) -> Point {
+    fn add(self, by: Vector) -> Point {
         Point::new(self.x + by.x, self.y + by.y)
     }
 }
 
-impl Sub<Vec2> for Point {
+impl Sub<Vector> for Point {
     type Output = Point;
 
-    fn sub(self, by: Vec2) -> Point {
+    fn sub(self, by: Vector) -> Point {
         Point::new(self.x - by.x, self.y - by.y)
     }
 }
 
 impl Sub for Point {
-    type Output = Vec2;
+    type Output = Vector;
 
-    fn sub(self, other: Point) -> Vec2 {
-        Vec2::new(self.x - other.x, self.y - other.y)
+    fn sub(self, other: Point) -> Vector {
+        Vector::new(self.x - other.x, self.y - other.y)
     }
 }
 
@@ -114,35 +114,35 @@ impl Mul<f64> for Point {
     }
 }
 
-impl Add for Vec2 {
-    type Output = Vec2;
+impl Add for Vector {
+    type Output = Vector;
 
-    fn add(self, other: Vec2) -> Vec2 {
-        Vec2::new(self.x + other.x, self.y + other.y)
+    fn add(self, other: Vector) -> Vector {
+        Vector::new(self.x + other.x, self.y + other.y)
     }
 }
 
-impl Sub for Vec2 {
-    type Output = Vec2;
+impl Sub for Vector {
+    type Output = Vector;
 
-    fn sub(self, other: Vec2) -> Vec2 {
-        Vec2::new(self.x - other.x, self.y - other.y)
+    fn sub(self, other: Vector) -> Vector {
+        Vector::new(self.x - other.x, self.y - other.y)
     }
 }
 
-impl Neg for Vec2 {
-    type Output = Vec2;
+impl Neg for Vector {
+    type Output = Vector;
 
-    fn neg(self) -> Vec2 {
-        Vec2::new(-self.x, -self.y)
+    fn neg(self) -> Vector {
+        Vector::new(-self.x, -self.y)
     }
 }
 
-impl Mul<f64> for Vec2 {
-    type Output = Vec2;
+impl Mul<f64> for Vector {
+    type Output = Vector;
 
-    fn mul(self, factor: f64) -> Vec2 {
-        Vec2::new(self.x * factor, self.y * factor)
+    fn mul(self, factor: f64) -> Vector {
+        Vector::new(self.x * factor, self.y * factor)
     }
 }
 
@@ -308,11 +308,11 @@ mod tests {
 
     #[test]
     fn points_and_vectors_add_and_subtract_as_they_should() {
-        let p = Point::new(1.0, 2.0) + Vec2::new(3.0, 4.0);
+        let p = Point::new(1.0, 2.0) + Vector::new(3.0, 4.0);
         assert_eq!(p, Point::new(4.0, 6.0));
-        assert_eq!(p - Point::new(1.0, 2.0), Vec2::new(3.0, 4.0));
-        assert_eq!(p - Vec2::new(3.0, 4.0), Point::new(1.0, 2.0));
-        assert_eq!(-Vec2::new(1.0, -2.0) * 2.0, Vec2::new(-2.0, 4.0));
+        assert_eq!(p - Point::new(1.0, 2.0), Vector::new(3.0, 4.0));
+        assert_eq!(p - Vector::new(3.0, 4.0), Point::new(1.0, 2.0));
+        assert_eq!(-Vector::new(1.0, -2.0) * 2.0, Vector::new(-2.0, 4.0));
         assert_eq!(Size::new(2.0, 3.0) * 2.0, Size::new(4.0, 6.0));
         assert_eq!(Point::new(2.0, 3.0) * 0.5, Point::new(1.0, 1.5));
     }

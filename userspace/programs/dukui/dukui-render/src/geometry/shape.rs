@@ -5,7 +5,7 @@
 //! `stroke` and `clip` take, each as the path it outlines.
 
 use super::arc::{ArcOnEllipse, svg_arc};
-use super::{Point, Rect, Vec2};
+use super::{Point, Rect, Vector};
 use core::f64::consts::FRAC_PI_2;
 
 /// One step of a path, in logical pixels.
@@ -126,7 +126,7 @@ impl Path {
     /// no current point the path starts at `to`.
     pub fn arc_to(
         &mut self,
-        radii: Vec2,
+        radii: Vector,
         rotation: f64,
         large_arc: bool,
         clockwise: bool,
@@ -346,7 +346,7 @@ mod tests {
         let start = Point::new(10.0, 0.0);
         let end = Point::new(0.0, 10.0);
         path.move_to(start);
-        path.arc_to(Vec2::new(10.0, 10.0), 0.0, false, true, end);
+        path.arc_to(Vector::new(10.0, 10.0), 0.0, false, true, end);
         assert_eq!(path.current_point(), Some(end));
         assert!(worst_miss(&path, Point::new(0.0, 0.0), 10.0) < 1e-5);
     }
@@ -355,7 +355,7 @@ mod tests {
     fn the_large_arc_goes_the_long_way_round() {
         let mut path = Path::new();
         path.move_to(Point::new(10.0, 0.0));
-        path.arc_to(Vec2::new(10.0, 10.0), 0.0, true, true, Point::new(0.0, 10.0));
+        path.arc_to(Vector::new(10.0, 10.0), 0.0, true, true, Point::new(0.0, 10.0));
         // Three quarters of a circle about (10, 10), 30 degrees a piece.
         assert_eq!(path.elements.len(), 1 + 9);
         assert!(worst_miss(&path, Point::new(10.0, 10.0), 10.0) < 1e-5);
@@ -365,7 +365,7 @@ mod tests {
     fn radii_too_small_to_reach_the_end_grow_to_a_half_circle() {
         let mut path = Path::new();
         path.move_to(Point::new(-10.0, 0.0));
-        path.arc_to(Vec2::new(1.0, 1.0), 0.0, false, true, Point::new(10.0, 0.0));
+        path.arc_to(Vector::new(1.0, 1.0), 0.0, false, true, Point::new(10.0, 0.0));
         assert!(worst_miss(&path, Point::new(0.0, 0.0), 10.0) < 1e-5);
     }
 
@@ -373,14 +373,14 @@ mod tests {
     fn a_zero_radius_arc_is_a_straight_line() {
         let mut path = Path::new();
         path.move_to(Point::new(0.0, 0.0));
-        path.arc_to(Vec2::new(0.0, 5.0), 0.0, false, true, Point::new(3.0, 4.0));
+        path.arc_to(Vector::new(0.0, 5.0), 0.0, false, true, Point::new(3.0, 4.0));
         assert_eq!(path.elements[1], PathElement::Line(Point::new(3.0, 4.0)));
     }
 
     #[test]
     fn an_arc_with_no_current_point_starts_the_path_at_its_end() {
         let mut path = Path::new();
-        path.arc_to(Vec2::new(5.0, 5.0), 0.0, false, true, Point::new(1.0, 2.0));
+        path.arc_to(Vector::new(5.0, 5.0), 0.0, false, true, Point::new(1.0, 2.0));
         assert_eq!(path.elements, [PathElement::Move(Point::new(1.0, 2.0))]);
     }
 
@@ -389,7 +389,7 @@ mod tests {
         let mut path = Path::new();
         let end = Point::new(20.0, 5.0);
         path.move_to(Point::new(0.0, 0.0));
-        path.arc_to(Vec2::new(30.0, 8.0), PI / 6.0, false, false, end);
+        path.arc_to(Vector::new(30.0, 8.0), PI / 6.0, false, false, end);
         assert_eq!(path.current_point(), Some(end));
     }
 

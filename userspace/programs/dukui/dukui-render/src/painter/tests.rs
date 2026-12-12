@@ -51,7 +51,7 @@ fn a_translated_rect_stays_a_rect_and_a_rotated_one_becomes_a_path() {
     let mut scene = Scene::new(1.0);
     let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 100.0, 100.0));
     let square = rect(0.0, 0.0, 10.0, 10.0);
-    painter.transform(Transform::translate(Vec2::new(5.0, 6.0)), |p| p.fill(&square, RED));
+    painter.transform(Transform::translate(Vector::new(5.0, 6.0)), |p| p.fill(&square, RED));
     painter.transform(Transform::rotate(0.5), |p| p.fill(&square, RED));
     let items = scene.items();
     let Geometry::Rect(moved) = &fill_of(&items[0]).geometry else { panic!("a rectangle") };
@@ -93,7 +93,7 @@ fn nested_clip_transform_and_opacity_restore_the_transform_and_balance_the_group
     let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 100.0, 100.0));
     let square = rect(0.0, 0.0, 10.0, 10.0);
     painter.clip(&rect(0.0, 0.0, 50.0, 50.0), |p| {
-        p.transform(Transform::translate(Vec2::new(20.0, 0.0)), |p| {
+        p.transform(Transform::translate(Vector::new(20.0, 0.0)), |p| {
             p.opacity(0.5, |p| {
                 p.fill(&square, RED);
                 assert_eq!(p.visible(), rect(-20.0, 0.0, 100.0, 100.0));
@@ -186,7 +186,7 @@ fn a_gradient_fills_from_one_stop_to_the_other() {
         [(0.0, Color::srgb(1.0, 0.0, 0.0)), (1.0, Color::srgb(0.0, 0.0, 1.0))],
     )
     .interpolate(ColorSpace::Srgb);
-    painter.transform(Transform::translate(Vec2::new(0.0, 0.0)), |p| {
+    painter.transform(Transform::translate(Vector::new(0.0, 0.0)), |p| {
         p.fill(&rect(0.0, 0.0, 16.0, 16.0), gradient);
     });
     let data = drawn(&scene, 16);
@@ -201,7 +201,7 @@ fn a_shadow_darkens_outside_the_rect_up_to_about_three_deviations() {
     let mut scene = Scene::new(1.0);
     let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 120.0, 120.0));
     // A blur of 8 is a standard deviation of 4, so the shadow ends near 12 beyond the rect.
-    let shadow = Shadow::new(Vec2::new(0.0, 0.0), 8.0, BLACK);
+    let shadow = Shadow::new(Vector::new(0.0, 0.0), 8.0, BLACK);
     painter.shadow(&rect(40.0, 40.0, 40.0, 40.0), &shadow);
     let data = drawn(&scene, 120);
     assert_eq!(pixel(&data, 120, 60, 60)[3], 255);
@@ -215,7 +215,7 @@ fn a_shadow_darkens_outside_the_rect_up_to_about_three_deviations() {
 fn a_shadow_moves_by_its_offset_in_the_painters_space() {
     let mut scene = Scene::new(2.0);
     let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 60.0, 60.0));
-    painter.shadow(&rect(10.0, 10.0, 10.0, 10.0), &Shadow::new(Vec2::new(10.0, 0.0), 0.0, BLACK));
+    painter.shadow(&rect(10.0, 10.0, 10.0, 10.0), &Shadow::new(Vector::new(10.0, 0.0), 0.0, BLACK));
     let data = drawn(&scene, 120);
     assert_eq!(pixel(&data, 120, 25, 30)[3], 0);
     assert_eq!(pixel(&data, 120, 45, 30)[3], 255);
