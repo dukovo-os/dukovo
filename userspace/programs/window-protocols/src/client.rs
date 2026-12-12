@@ -1086,6 +1086,10 @@ pub struct ClockSaid {
     /// How many `show_canceled` events came (version 2), counted as
     /// `hinted` is.
     pub canceled: u32,
+    /// Whether the last of `about_to_show` and `show_canceled` to come
+    /// was `about_to_show`: a show is foretold and has not been
+    /// canceled.
+    pub foretold: bool,
     /// How many batches of events ended in `done`.
     pub batches: u32,
 }
@@ -1127,9 +1131,13 @@ impl ObjectData for Paces {
             (clock::SCREEN_SIZE, &[Argument::Uint(width), Argument::Uint(height)]) => {
                 paced.screen = Some((width, height));
             }
-            (clock::ABOUT_TO_SHOW, []) => paced.said.hinted = paced.said.hinted.wrapping_add(1),
+            (clock::ABOUT_TO_SHOW, []) => {
+                paced.said.hinted = paced.said.hinted.wrapping_add(1);
+                paced.said.foretold = true;
+            }
             (clock::SHOW_CANCELED, []) => {
                 paced.said.canceled = paced.said.canceled.wrapping_add(1);
+                paced.said.foretold = false;
             }
             (clock::DONE, []) => {
                 if let Some(output) = paced.output.take() {
@@ -1200,6 +1208,14 @@ impl FrameClock {
         self.paces.0.lock().unwrap_or_else(PoisonError::into_inner).said.batches
     }
 
+    /// A count that changes whenever a batch ends or a hint comes: what
+    /// a program compares to know that [`FrameClock::said`] has news,
+    /// without copying it.
+    pub fn heard(&self) -> u32 {
+        let said = &self.paces.0.lock().unwrap_or_else(PoisonError::into_inner).said;
+        said.batches.wrapping_add(said.hinted).wrapping_add(said.canceled)
+    }
+
     /// The version of the manager the clock was made with: the later
     /// of the one the window server offers and the one this program
     /// speaks. From [`frame_clock::clock::SINCE_HINTS`] the window
@@ -1266,6 +1282,9 @@ mod tests {
         let size = event(clock::SCREEN_SIZE, [3840, 2160].map(Argument::Uint));
         let said = heard(vec![hint, canceled, event(clock::ABOUT_TO_SHOW, []), size]);
         assert_eq!((said.hinted, said.canceled, said.screen, said.batches), (2, 1, None, 0));
+        assert!(said.foretold);
+        let canceled = event(clock::SHOW_CANCELED, []);
+        assert!(!heard(vec![event(clock::ABOUT_TO_SHOW, []), canceled]).foretold);
         let size = event(clock::SCREEN_SIZE, [3840, 2160].map(Argument::Uint));
         let said = heard(vec![size, done(), done()]);
         assert_eq!((said.screen, said.batches), (Some((3840, 2160)), 2));

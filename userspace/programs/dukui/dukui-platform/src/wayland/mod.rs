@@ -15,16 +15,17 @@
 //! what they mean to the app ([`Event`]), in the order they came;
 //! nothing here decides anything for the app. Where an event is told
 //! out of that order is said where it is: the look and a window's frame
-//! timing come from objects of `window-protocols` that hear on their
-//! own, and are told after the events read with them.
+//! timing and hints come from objects of `window-protocols` that hear on
+//! their own, and are told after the events read with them.
 //!
-//! The parts: `window` (a window's objects, scale and frames),
-//! `buffers` (its two buffers), `seat` (the keyboard) and `pointer`.
-//! When a window shows nothing or the wrong thing, look
-//! at the protocol messages first: `WAYLAND_DEBUG=1` prints them.
+//! The parts: `window` (a window's objects and scale), `present` (its
+//! buffers and commits, on the render thread's own event queue once the
+//! render thread takes them), `seat` (the keyboard) and `pointer`. When
+//! a window shows nothing or the wrong thing, look at the protocol
+//! messages first: `WAYLAND_DEBUG=1` prints them.
 
-mod buffers;
 mod pointer;
+mod present;
 mod seat;
 mod window;
 
@@ -32,12 +33,11 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
-use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
-};
+use wayland_client::protocol::{wl_compositor, wl_registry, wl_seat, wl_shm, wl_surface};
 use wayland_client::{
     Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
 };
@@ -51,15 +51,20 @@ use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buff
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::xdg_wm_base;
 use window_protocols::client::{Global, Look as LookObject};
+use window_protocols::frame_clock::clock;
 use window_protocols::look::{self, reduce};
 
 use self::pointer::Pointer;
+use self::present::{Doors, Offered, WaylandPresenter};
 use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::{
-    CursorShape, Event, Frame, FrameTiming, Interest, Look, Platform, PlatformError, Scheme,
-    Subpixel, WindowId, WindowOptions,
+    CursorShape, Event, Frame, FrameTiming, Interest, Look, Platform, PlatformError, Presenter,
+    Scheme, Subpixel, WindowId, WindowOptions,
 };
+
+/// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
+const MONOTONIC: u32 = 1;
 
 /// The platform of an app whose windows are windowd's.
 #[derive(Debug)]
@@ -72,6 +77,9 @@ pub struct Wayland {
     reading: Option<ReadEventsGuard>,
     /// The number the next window is given.
     next_window: u32,
+    /// The presenter, while the UI thread presents: until a render
+    /// thread takes it ([`Platform::presenter`]).
+    presenter: Option<WaylandPresenter>,
 }
 
 /// What the window server offers, and what the app is to be told of
@@ -99,6 +107,11 @@ struct Told {
     look: Option<LookObject>,
     looked: u32,
     windows: BTreeMap<WindowId, Window>,
+    /// Where the presenter finds the windows' surfaces.
+    doors: Doors,
+    /// The UI thread presents, so a configure is acknowledged as it
+    /// comes, and the next frame presented is drawn for it.
+    presenting: bool,
     keyboard: Keyboard,
     pointer: Pointer,
     events: VecDeque<Event>,
@@ -157,10 +170,26 @@ impl Wayland {
     fn start(connection: Connection) -> Result<Wayland, PlatformError> {
         let mut queue = connection.new_event_queue();
         let registry = connection.display().get_registry(&queue.handle(), ());
-        let mut told = Told { registry: Some(registry), ..Told::default() };
+        let mut told = Told { registry: Some(registry), presenting: true, ..Told::default() };
         queue.roundtrip(&mut told).map_err(dispatching)?;
-        told.windowing()?;
-        Ok(Wayland { connection, queue, told, reading: None, next_window: 1 })
+        let (_, _, shm) = told.windowing()?;
+        let shm = shm.clone();
+        // The presentation's clock is said in answer to its binding.
+        if told.presentation.is_some() {
+            queue.roundtrip(&mut told).map_err(dispatching)?;
+        }
+        let offered = Offered {
+            shm,
+            single_pixels: told.single_pixels.clone(),
+            presentation: told
+                .presentation
+                .clone()
+                .filter(|_| told.presentation_clock == Some(MONOTONIC)),
+            sealing: told.frame_clocks.is_some_and(|(_, version)| version >= clock::SINCE_HINTS),
+        };
+        let presenter = WaylandPresenter::new(&connection, Arc::clone(&told.doors), offered);
+        let presenter = Some(presenter);
+        Ok(Wayland { connection, queue, told, reading: None, next_window: 1, presenter })
     }
 
     /// Sends what the app asked of the window server. Returns whether
@@ -174,10 +203,15 @@ impl Wayland {
         }
     }
 
-    /// Tells of the look and of the frames' timing when the objects
-    /// that hear them took in a batch.
+    /// Tells of the look, of the frames' timing and of hints when the
+    /// objects that hear them heard news, and, while the UI thread
+    /// presents, of what the presenter heard.
     fn gather(&mut self) -> Result<(), PlatformError> {
         let told = &mut self.told;
+        if let Some(presenter) = &mut self.presenter {
+            presenter.dispatch()?;
+            told.events.extend(presenter.events());
+        }
         // What an object heard is taken only once it heard another
         // batch, which is seldom: this runs after every wait.
         if let Some(object) = told.look.as_ref().filter(|object| object.batches() != told.looked) {
@@ -187,20 +221,30 @@ impl Wayland {
             told.events.push_back(Event::Look(look_of(&said, tokens)));
         }
         for (window, shown) in &mut told.windows {
-            let Some(clock) = shown.clock.as_ref().filter(|clock| clock.batches() != shown.timed)
+            let Some(clock) = shown.clock.as_ref().filter(|clock| clock.heard() != shown.heard)
             else {
                 continue;
             };
             let said = clock.said();
-            shown.timed = said.batches;
-            if let Some(timing) = said.timing {
+            shown.heard = said.batches.wrapping_add(said.hinted).wrapping_add(said.canceled);
+            if said.batches != shown.timed
+                && let Some(timing) = said.timing
+            {
                 let timing = FrameTiming {
                     refresh: (timing.refresh_ns != 0)
                         .then(|| Duration::from_nanos(timing.refresh_ns.into())),
                     lead: Duration::from_nanos(timing.lead_ns.into()),
                     variable: said.variable(),
+                    screen: said.screen,
                 };
                 told.events.push_back(Event::Timing { window: *window, timing });
+            }
+            shown.timed = said.batches;
+            // Of hints that came together, the last one says.
+            if (said.hinted, said.canceled) != shown.hints {
+                shown.hints = (said.hinted, said.canceled);
+                let hint = if said.foretold { Event::AboutToShow } else { Event::ShowCanceled };
+                told.events.push_back(hint(*window));
             }
         }
         Ok(())
@@ -308,13 +352,16 @@ impl Platform for Wayland {
     }
 
     fn close(&mut self, window: WindowId) {
+        if let Some(presenter) = &mut self.presenter {
+            presenter.forget(window);
+        }
         if self.told.keyboard.focus == Some(window) {
             self.told.keyboard.left();
         }
         if self.told.pointer.over == Some(window) {
             self.told.pointer.over = None;
         }
-        self.told.windows.remove(&window);
+        self.told.close_window(window);
     }
 
     fn set_title(&mut self, window: WindowId, title: &str) -> Result<(), PlatformError> {
@@ -326,7 +373,14 @@ impl Platform for Wayland {
     }
 
     fn present(&mut self, window: WindowId, frame: &Frame<'_>) -> Result<bool, PlatformError> {
-        self.told.present_frame(window, frame, &self.queue.handle())
+        let presenter = self.presenter.as_mut().ok_or(PlatformError::PresenterTaken)?;
+        self.told.present_frame(window, frame, presenter)
+    }
+
+    fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
+        let presenter = self.presenter.take().ok_or(PlatformError::PresenterTaken)?;
+        self.told.presenting = false;
+        Ok(Box::new(presenter))
     }
 }
 
@@ -498,8 +552,6 @@ impl Dispatch<wl_surface::WlSurface, WindowId> for Told {
 
 delegate_noop!(Told: wl_compositor::WlCompositor);
 delegate_noop!(Told: ignore wl_shm::WlShm);
-delegate_noop!(Told: wl_shm_pool::WlShmPool);
-delegate_noop!(Told: ignore wl_buffer::WlBuffer);
 delegate_noop!(Told: wp_viewporter::WpViewporter);
 delegate_noop!(Told: wp_viewport::WpViewport);
 delegate_noop!(Told: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);

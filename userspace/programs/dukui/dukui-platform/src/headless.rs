@@ -10,12 +10,21 @@
 //! screen's refresh. What the window server would tell the app, a test
 //! pushes with [`Headless::push`]. Nothing here reads a clock or starts
 //! a thread, so a test of an app is the same each time it runs.
+//!
+//! Its presenter keeps buffers in memory by the same rules as on windowd
+//! (`crate::ledger`), so a test counts the buffers a render thread makes
+//! and holds. The screen holds the buffer it shows until another frame
+//! shows at a tick, and lets go then.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::ops::Range;
 use std::os::fd::BorrowedFd;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::ledger::{Choice, Ledger, MOST, Shape};
+use crate::present::{Canvas, Commit, Held, PIXEL, Presenter};
 use crate::{
     CursorShape, Event, Frame, Interest, Platform, PlatformError, Rect, WindowId, WindowOptions,
     WindowState,
@@ -41,9 +50,126 @@ pub struct Shown {
 struct Screenless {
     title: String,
     cursor: CursorShape,
+}
+
+/// A window's frames as the screen has them.
+#[derive(Debug, Default)]
+struct Glass {
     shown: Option<Shown>,
-    /// The number of the frame that shows at the next tick.
-    waiting: Option<u64>,
+    /// The number of the frame that shows at the next tick, and the
+    /// buffer it is in: none for one of one color or one handed over
+    /// whole.
+    waiting: Option<(u64, Option<usize>)>,
+    /// The buffer the screen shows, which it holds.
+    showing: Option<usize>,
+    ledger: Ledger,
+    /// The buffers' memory, by slot: empty where none is made.
+    buffers: [Vec<u8>; MOST],
+    reserve: Option<(u32, u32)>,
+    lent: Option<usize>,
+    spare: Option<usize>,
+    /// A canvas was refused for want of a buffer, so a release is told.
+    starved: bool,
+    /// The configures the presenter was told were taken, in turn.
+    acknowledged: Vec<u32>,
+}
+
+impl Glass {
+    /// Drops the buffers the screen does not hold.
+    fn drop_free(&mut self) {
+        for slot in self.ledger.free() {
+            self.buffers[slot] = Vec::new();
+            self.ledger.dropped(slot);
+        }
+        self.spare = None;
+    }
+
+    /// Takes out the memory of the buffer of `slot`, of `shape`, with
+    /// that of the newest frame's buffer to catch up from, for the
+    /// presenter to lend: a canvas cannot borrow from behind the lock.
+    fn lend_out(&mut self, window: WindowId, slot: usize, shape: Shape) -> Out {
+        let last = self.ledger.last_for(slot, &shape);
+        Out {
+            window,
+            slot,
+            shape,
+            behind: self.ledger.behind(slot),
+            pixels: std::mem::take(&mut self.buffers[slot]),
+            last: last.map(|last| (last, std::mem::take(&mut self.buffers[last]))),
+        }
+    }
+
+    /// Takes the buffer `choice` names for a frame of `shape`.
+    fn take(&mut self, choice: Choice, shape: Shape) -> Option<usize> {
+        let slot = match choice {
+            Choice::Use(slot) => return Some(slot),
+            Choice::Wait => return None,
+            Choice::Recut(slot) => slot,
+            Choice::Make(slot) => {
+                self.ledger.dropped(slot);
+                self.buffers[slot] = vec![0; shape.memory];
+                slot
+            }
+        };
+        self.ledger.shaped(slot, shape);
+        Some(slot)
+    }
+
+    /// Has `shown`, in the buffer `slot`, show at the next tick, in place
+    /// of a frame that never showed. Returns the number of that frame.
+    fn hand_over(&mut self, shown: Shown, slot: Option<usize>) -> Option<u64> {
+        let replaced = self.waiting.replace((shown.number, slot));
+        self.shown = Some(shown);
+        let (number, buffer) = replaced?;
+        // The screen lets go at once of a buffer it never showed.
+        if let Some(buffer) = buffer.filter(|buffer| Some(*buffer) != slot) {
+            self.ledger.released(buffer);
+        }
+        Some(number)
+    }
+}
+
+/// The memory of a buffer the presenter lent, and of the one it catches
+/// up from, until it is put back.
+#[derive(Debug)]
+struct Out {
+    window: WindowId,
+    slot: usize,
+    shape: Shape,
+    behind: Range<u32>,
+    pixels: Vec<u8>,
+    last: Option<(usize, Vec<u8>)>,
+}
+
+impl Out {
+    fn canvas(&mut self) -> Canvas<'_> {
+        let bytes = self.shape.bytes();
+        Canvas {
+            width: self.shape.size.0,
+            height: self.shape.size.1,
+            stride: self.shape.stride,
+            pixels: &mut self.pixels[..bytes],
+            behind: self.behind.clone(),
+            last: self.last.as_ref().map(|(_, last)| &last[..bytes]),
+            direct: true,
+        }
+    }
+}
+
+/// What the platform and its presenter share: the screen.
+#[derive(Debug, Default)]
+struct Screen {
+    windows: BTreeMap<WindowId, Glass>,
+    /// What the screen tells of frames, for whoever presents.
+    told: VecDeque<Event>,
+}
+
+fn locked(screen: &Mutex<Screen>) -> MutexGuard<'_, Screen> {
+    screen.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn refused(why: &str) -> PlatformError {
+    PlatformError::Io(io::Error::new(io::ErrorKind::InvalidInput, why.to_owned()))
 }
 
 /// The platform with no screen.
@@ -51,6 +177,9 @@ struct Screenless {
 pub struct Headless {
     windows: BTreeMap<WindowId, Screenless>,
     events: VecDeque<Event>,
+    screen: Arc<Mutex<Screen>>,
+    /// A render thread took the presenter.
+    taken: bool,
     scale: f64,
     next_window: u32,
 }
@@ -66,7 +195,14 @@ impl Headless {
     /// A platform whose windows are configured at `scale` pixels to a
     /// point.
     pub fn with_scale(scale: f64) -> Headless {
-        Headless { windows: BTreeMap::new(), events: VecDeque::new(), scale, next_window: 1 }
+        Headless {
+            windows: BTreeMap::new(),
+            events: VecDeque::new(),
+            screen: Arc::default(),
+            taken: false,
+            scale,
+            next_window: 1,
+        }
     }
 
     /// Has the app be told `event`, after what it was told already.
@@ -75,21 +211,35 @@ impl Headless {
     }
 
     /// The screen refreshes at `time` on the monotonic clock: each
-    /// frame handed over since the last refresh shows, and the app is
-    /// told that it did.
+    /// frame handed over since the last refresh shows, the app is told
+    /// that it did, and the buffer shown before is let go.
     pub fn tick(&mut self, time: Duration) {
-        for (window, screenless) in &mut self.windows {
-            if let Some(frame) = screenless.waiting.take() {
-                let window = *window;
-                self.events.push_back(Event::Presented { window, frame, time, refresh: None });
+        let mut screen = locked(&self.screen);
+        let Screen { windows, told } = &mut *screen;
+        for (window, glass) in windows {
+            let Some((frame, buffer)) = glass.waiting.take() else { continue };
+            let window = *window;
+            told.push_back(Event::Presented { window, frame, time, refresh: None });
+            let before = std::mem::replace(&mut glass.showing, buffer);
+            if let Some(before) = before.filter(|before| Some(*before) != buffer) {
+                glass.ledger.released(before);
+                if std::mem::take(&mut glass.starved) {
+                    told.push_back(Event::Free(window));
+                }
             }
         }
     }
 
     /// The last frame the window was handed, which is what its screen
     /// shows from the next tick.
-    pub fn shown(&self, window: WindowId) -> Option<&Shown> {
-        self.windows.get(&window)?.shown.as_ref()
+    pub fn shown(&self, window: WindowId) -> Option<Shown> {
+        locked(&self.screen).windows.get(&window)?.shown.clone()
+    }
+
+    /// The configures the presenter was told the window took, in turn.
+    pub fn acknowledged(&self, window: WindowId) -> Vec<u32> {
+        let screen = locked(&self.screen);
+        screen.windows.get(&window).map_or_else(Vec::new, |glass| glass.acknowledged.clone())
     }
 
     /// The window's title, if it is open.
@@ -109,6 +259,9 @@ impl Headless {
 
 impl Platform for Headless {
     fn prepare(&mut self) -> Result<Interest, PlatformError> {
+        if !self.taken {
+            self.events.append(&mut locked(&self.screen).told);
+        }
         Ok(if self.events.is_empty() { Interest::Read } else { Interest::Nothing })
     }
 
@@ -125,27 +278,28 @@ impl Platform for Headless {
     }
 
     fn events(&mut self) -> Vec<Event> {
+        if !self.taken {
+            self.events.append(&mut locked(&self.screen).told);
+        }
         self.events.drain(..).collect()
     }
 
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError> {
         let window = WindowId(self.next_window);
         self.next_window += 1;
-        let screenless = Screenless {
-            title: options.title.clone(),
-            cursor: CursorShape::default(),
-            shown: None,
-            waiting: None,
-        };
+        let screenless =
+            Screenless { title: options.title.clone(), cursor: CursorShape::default() };
         self.windows.insert(window, screenless);
+        locked(&self.screen).windows.insert(window, Glass::default());
         let state = WindowState { active: true, ..WindowState::default() };
         let (size, scale) = (Some(options.size), self.scale);
-        self.events.push_back(Event::Configure { window, size, state, scale });
+        self.events.push_back(Event::Configure { window, size, state, scale, serial: None });
         Ok(window)
     }
 
     fn close(&mut self, window: WindowId) {
         self.windows.remove(&window);
+        locked(&self.screen).windows.remove(&window);
     }
 
     fn set_title(&mut self, window: WindowId, title: &str) -> Result<(), PlatformError> {
@@ -159,25 +313,240 @@ impl Platform for Headless {
     }
 
     fn present(&mut self, window: WindowId, frame: &Frame<'_>) -> Result<bool, PlatformError> {
+        if self.taken {
+            return Err(PlatformError::PresenterTaken);
+        }
         let whole = (frame.width as usize).checked_mul(frame.height as usize);
         if frame.width == 0 || frame.height == 0 || whole != Some(frame.pixels.len()) {
-            let why = "the frame's pixels are not as many as its size says";
-            return Err(PlatformError::Io(io::Error::new(io::ErrorKind::InvalidInput, why)));
+            return Err(refused("the frame's pixels are not as many as its size says"));
         }
-        let screenless = self.window_mut(window)?;
-        // A frame that never showed is replaced by this one.
-        let replaced = screenless.waiting.replace(frame.number);
-        screenless.shown = Some(Shown {
+        let mut screen = locked(&self.screen);
+        let glass = screen.windows.get_mut(&window).ok_or(PlatformError::NoWindow(window))?;
+        let shown = Shown {
             number: frame.number,
             width: frame.width,
             height: frame.height,
             pixels: frame.pixels.to_vec(),
             damage: frame.damage.to_vec(),
-        });
-        if let Some(number) = replaced {
-            self.events.push_back(Event::Discarded { window, frame: number });
+        };
+        if let Some(number) = glass.hand_over(shown, None) {
+            screen.told.push_back(Event::Discarded { window, frame: number });
         }
         Ok(true)
+    }
+
+    fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
+        if std::mem::replace(&mut self.taken, true) {
+            return Err(PlatformError::PresenterTaken);
+        }
+        Ok(Box::new(HeadlessPresenter { screen: Arc::clone(&self.screen), out: None }))
+    }
+}
+
+/// The presenter of the platform with no screen.
+#[derive(Debug)]
+struct HeadlessPresenter {
+    screen: Arc<Mutex<Screen>>,
+    /// What the last canvas lent.
+    out: Option<Out>,
+}
+
+impl HeadlessPresenter {
+    /// Runs `work` on the screen and the window `window` on it.
+    fn with<T>(
+        &self,
+        window: WindowId,
+        work: impl FnOnce(&mut Glass, &mut VecDeque<Event>) -> Result<T, PlatformError>,
+    ) -> Result<T, PlatformError> {
+        let mut screen = locked(&self.screen);
+        let Screen { windows, told } = &mut *screen;
+        let glass = windows.get_mut(&window).ok_or(PlatformError::NoWindow(window))?;
+        work(glass, told)
+    }
+
+    /// Puts back what the last canvas lent.
+    fn put_back(&mut self) {
+        let Some(out) = self.out.take() else { return };
+        let _ = self.with(out.window, |glass, _| {
+            glass.buffers[out.slot] = out.pixels;
+            if let Some((last, memory)) = out.last {
+                glass.buffers[last] = memory;
+            }
+            Ok(())
+        });
+    }
+}
+
+/// The pixels of the rows of `bytes`, `stride` apart, `size` pixels.
+fn words(bytes: &[u8], stride: usize, size: (u32, u32)) -> Vec<u32> {
+    let width = size.0 as usize * PIXEL;
+    let rows = bytes.chunks(stride).take(size.1 as usize);
+    rows.flat_map(|row| {
+        row[..width].as_chunks::<PIXEL>().0.iter().map(|pixel| u32::from_ne_bytes(*pixel))
+    })
+    .collect()
+}
+
+impl Presenter for HeadlessPresenter {
+    fn prepare(&mut self) -> Result<Interest, PlatformError> {
+        let told = locked(&self.screen).told.is_empty();
+        Ok(if told { Interest::Read } else { Interest::Nothing })
+    }
+
+    fn fd(&self) -> Option<BorrowedFd<'_>> {
+        None
+    }
+
+    fn ready(&mut self, _readable: bool, _writable: bool) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
+    fn events(&mut self) -> Vec<Event> {
+        locked(&self.screen).told.drain(..).collect()
+    }
+
+    fn canvas(
+        &mut self,
+        window: WindowId,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<Canvas<'_>>, PlatformError> {
+        if width == 0 || height == 0 {
+            return Err(refused("a frame has no pixels"));
+        }
+        self.put_back();
+        let out = self.with(window, |glass, _| {
+            let shape = Shape::of((width, height), glass.reserve);
+            let Some(slot) = glass.take(glass.ledger.choose(&shape), shape) else {
+                glass.starved = true;
+                return Ok(None);
+            };
+            glass.lent = Some(slot);
+            Ok(Some(glass.lend_out(window, slot, shape)))
+        })?;
+        Ok(out.map(|out| self.out.insert(out).canvas()))
+    }
+
+    fn commit(&mut self, window: WindowId, commit: &Commit<'_>) -> Result<(), PlatformError> {
+        self.put_back();
+        self.with(window, |glass, told| {
+            let slot = glass.lent.take().ok_or_else(|| refused("no canvas was given to commit"))?;
+            let shape = glass.ledger.shape(slot).ok_or_else(|| refused("the buffer is gone"))?;
+            glass.ledger.send(slot, commit.damage);
+            if let Some(serial) = commit.configure {
+                glass.acknowledged.push(serial);
+            }
+            let shown = Shown {
+                number: commit.number,
+                width: shape.size.0,
+                height: shape.size.1,
+                pixels: words(&glass.buffers[slot], shape.stride, shape.size),
+                damage: commit.damage.to_vec(),
+            };
+            if let Some(number) = glass.hand_over(shown, Some(slot)) {
+                told.push_back(Event::Discarded { window, frame: number });
+            }
+            Ok(())
+        })
+    }
+
+    fn commit_color(
+        &mut self,
+        window: WindowId,
+        argb: u32,
+        size: (u32, u32),
+        commit: &Commit<'_>,
+    ) -> Result<bool, PlatformError> {
+        self.put_back();
+        self.with(window, |glass, told| {
+            glass.lent = None;
+            glass.ledger.sent_elsewhere();
+            if let Some(serial) = commit.configure {
+                glass.acknowledged.push(serial);
+            }
+            let pixels = vec![argb; size.0 as usize * size.1 as usize];
+            let shown = Shown {
+                number: commit.number,
+                width: size.0,
+                height: size.1,
+                pixels,
+                damage: commit.damage.to_vec(),
+            };
+            if let Some(number) = glass.hand_over(shown, None) {
+                told.push_back(Event::Discarded { window, frame: number });
+            }
+            Ok(true)
+        })
+    }
+
+    fn configured(&mut self, window: WindowId, serial: u32) -> Result<(), PlatformError> {
+        self.with(window, |glass, _| {
+            glass.acknowledged.push(serial);
+            Ok(())
+        })
+    }
+
+    fn spare(&mut self, window: WindowId) -> Result<Option<Canvas<'_>>, PlatformError> {
+        self.put_back();
+        let out = self.with(window, |glass, _| {
+            let ledger = &glass.ledger;
+            let Some(shape) = ledger.newest().and_then(|slot| ledger.shape(slot)) else {
+                return Ok(None);
+            };
+            if ledger.free().iter().any(|slot| ledger.shape(*slot) == Some(shape)) {
+                return Ok(None);
+            }
+            let Some(slot) = glass.take(glass.ledger.choose(&shape), shape) else {
+                return Ok(None);
+            };
+            glass.spare = Some(slot);
+            Ok(Some(glass.lend_out(window, slot, shape)))
+        })?;
+        Ok(out.map(|out| self.out.insert(out).canvas()))
+    }
+
+    fn caught_up(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        self.put_back();
+        self.with(window, |glass, _| {
+            if let Some(slot) = glass.spare.take() {
+                glass.ledger.caught_up(slot);
+            }
+            Ok(())
+        })
+    }
+
+    fn free_spare(&mut self, window: WindowId) {
+        self.put_back();
+        let _ = self.with(window, |glass, _| {
+            glass.drop_free();
+            Ok(())
+        });
+    }
+
+    fn trim(&mut self, window: WindowId) {
+        self.free_spare(window);
+    }
+
+    fn reserve(&mut self, window: WindowId, screen: Option<(u32, u32)>) {
+        let _ = self.with(window, |glass, _| {
+            glass.reserve = screen;
+            Ok(())
+        });
+    }
+
+    fn held(&self, window: WindowId) -> Held {
+        let screen = locked(&self.screen);
+        let Some(glass) = screen.windows.get(&window) else { return Held::default() };
+        let (buffers, bytes) = glass.ledger.made();
+        Held { buffers, bytes, picture: false }
+    }
+
+    fn forget(&mut self, window: WindowId) {
+        self.put_back();
+        let _ = self.with(window, |glass, _| {
+            *glass = Glass::default();
+            Ok(())
+        });
     }
 }
 
@@ -205,7 +574,10 @@ mod tests {
         let window = platform.open(&options()).unwrap();
         let state = WindowState { active: true, ..WindowState::default() };
         let size = Some(Size { width: 320, height: 200 });
-        assert_eq!(platform.events(), [Event::Configure { window, size, state, scale: 1.0 }]);
+        assert_eq!(
+            platform.events(),
+            [Event::Configure { window, size, state, scale: 1.0, serial: None }]
+        );
         assert!(platform.events().is_empty());
         let scaled = Headless::with_scale(1.5).open_and_events();
         assert!(matches!(scaled[..], [Event::Configure { scale, .. }] if scale == 1.5));
@@ -335,5 +707,90 @@ mod tests {
         let waker = waits.waker();
         waker.wake();
         assert!(waits.wait_with(&mut platform, &mut []).unwrap().woken);
+    }
+
+    /// Draws `color` into every row of `canvas` the frame draws, and
+    /// catches up the rest.
+    fn draw(canvas: &mut Canvas<'_>, color: u32, rows: std::ops::Range<u32>) {
+        assert!(canvas.catch_up(rows.clone()));
+        let width = canvas.width as usize * PIXEL;
+        for row in rows {
+            let at = row as usize * canvas.stride;
+            for pixel in canvas.pixels[at..at + width].as_chunks_mut::<PIXEL>().0 {
+                *pixel = color.to_ne_bytes();
+            }
+        }
+    }
+
+    fn commit(number: u64, damage: &[Rect]) -> Commit<'_> {
+        Commit { number, damage, configure: None, scale: 1.0 }
+    }
+
+    #[test]
+    fn a_render_thread_draws_into_buffers_the_screen_holds_until_another_frame_shows() {
+        let mut platform = Headless::default();
+        let window = platform.open(&options()).unwrap();
+        platform.events();
+        let mut presenter = platform.presenter().unwrap();
+        assert!(matches!(platform.presenter(), Err(PlatformError::PresenterTaken)));
+        let whole = frame(1, &[0; 4], &[]);
+        assert!(matches!(platform.present(window, &whole), Err(PlatformError::PresenterTaken)));
+        let mut canvas = presenter.canvas(window, 2, 2).unwrap().unwrap();
+        assert_eq!((canvas.behind.clone(), canvas.last), (0..2, None));
+        draw(&mut canvas, 5, 0..2);
+        presenter.commit(window, &commit(1, &[])).unwrap();
+        platform.tick(Duration::from_millis(16));
+        // The second frame changes a row and copies the other from the
+        // shown frame; the third is drawn while the second waits to show,
+        // so a third buffer is made, and the second never shows.
+        let row = [Rect { x: 0, y: 1, width: 2, height: 1 }];
+        for (number, color) in [(2, 6), (3, 7)] {
+            let mut canvas = presenter.canvas(window, 2, 2).unwrap().unwrap();
+            assert_eq!(canvas.behind, 0..2);
+            draw(&mut canvas, color, 1..2);
+            presenter.commit(window, &commit(number, &row)).unwrap();
+        }
+        assert_eq!(presenter.held(window).buffers, 3);
+        assert_eq!(platform.shown(window).unwrap().pixels, [5, 5, 7, 7]);
+        platform.tick(Duration::from_millis(33));
+        let (first, third) = (Duration::from_millis(16), Duration::from_millis(33));
+        assert_eq!(
+            presenter.events(),
+            [
+                Event::Presented { window, frame: 1, time: first, refresh: None },
+                Event::Discarded { window, frame: 2 },
+                Event::Presented { window, frame: 3, time: third, refresh: None },
+            ]
+        );
+        assert!(platform.events().is_empty(), "the render thread is told");
+        // The buffer the second frame was in is behind by the row the
+        // third changed; the first frame's, let go, by that row too.
+        let canvas = presenter.canvas(window, 2, 2).unwrap().unwrap();
+        assert_eq!(canvas.behind, 1..2);
+    }
+
+    #[test]
+    fn a_spare_is_caught_up_from_the_shown_frame_and_freed_with_every_free_buffer() {
+        let mut platform = Headless::default();
+        let window = platform.open(&options()).unwrap();
+        let mut presenter = platform.presenter().unwrap();
+        assert!(presenter.spare(window).unwrap().is_none(), "nothing shows yet");
+        let mut canvas = presenter.canvas(window, 2, 2).unwrap().unwrap();
+        draw(&mut canvas, 4, 0..2);
+        presenter.commit(window, &commit(1, &[])).unwrap();
+        platform.tick(Duration::from_millis(16));
+        presenter.trim(window);
+        assert_eq!(presenter.held(window).buffers, 1);
+        let mut spare = presenter.spare(window).unwrap().unwrap();
+        assert_eq!(spare.behind, 0..2);
+        assert!(spare.catch_up(0..0));
+        assert_eq!(spare.pixels[..8], [4_u32, 4].map(u32::to_ne_bytes).concat());
+        presenter.caught_up(window).unwrap();
+        assert!(presenter.spare(window).unwrap().is_none(), "the spare is free and whole");
+        assert_eq!(presenter.canvas(window, 2, 2).unwrap().unwrap().behind, 0..0);
+        presenter.free_spare(window);
+        assert_eq!(presenter.held(window), Held { buffers: 1, bytes: 4096, picture: false });
+        presenter.configured(window, 7).unwrap();
+        assert_eq!(platform.acknowledged(window), [7]);
     }
 }
