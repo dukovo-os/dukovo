@@ -27,6 +27,11 @@ const BAYER: [[u8; 8]; 8] = [
     [63, 31, 55, 23, 61, 29, 53, 21],
 ];
 
+/// The ordered-dither threshold (0 to 63) of column `x` and row `y` of a layer.
+pub(crate) fn threshold(x: usize, y: usize) -> u8 {
+    BAYER[y % 8][x % 8]
+}
+
 /// The least deviation that blurs; below it a box of one pixel is the identity.
 const LEAST_SIGMA: f64 = 0.5;
 

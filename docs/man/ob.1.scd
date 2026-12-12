@@ -666,7 +666,8 @@ _target/userspace/_).
 	*fuzz* runs the cargo-fuzz targets of the update path's parsers and
 	verifiers (ADR 0536), of the boot manager's readers (ADR 0960), of
 	Secure Boot's signatures (ADR 0966), of linuxd's netlink requests
-	(ADR 0621) and of Hull's seccomp profiles (ADR 0637), in
+	(ADR 0621), of Hull's seccomp profiles (ADR 0637) and of DukUI's
+	pictures (ADR 1051), in
 	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
 	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
 	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
@@ -674,8 +675,9 @@ _target/userspace/_).
 	*startup-image* (a startup image's sections and the start request),
 	*authenticode-parse* (a signed PE file's hash and signatures, a
 	certificate, and the signature lists of Secure Boot's key variables),
-	*linuxd-netlink* (linuxd's netlink request parser) and
-	*seccomp-profile* (Hull's seccomp profile compiler).
+	*linuxd-netlink* (linuxd's netlink request parser),
+	*seccomp-profile* (Hull's seccomp profile compiler) and
+	*color-profile* (the ICC profile of a DukUI picture, converted to sRGB).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads

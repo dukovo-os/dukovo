@@ -14,12 +14,14 @@ use std::sync::Arc;
 use std::vec::Vec;
 
 use vello_common::color::{AlphaColor, ColorSpaceTag, Srgb};
-use vello_common::kurbo::{self, BezPath, PathEl};
-use vello_common::peniko::{self, Extend, Fill as FillRule};
+use vello_common::kurbo::{self, Affine, BezPath, PathEl};
+use vello_common::paint::{self, ImageSource};
+use vello_common::peniko::{self, Extend, Fill as FillRule, ImageQuality, ImageSampler};
 
 use crate::color::Color;
 use crate::geometry::{Path, Point, Rect, Shape, Transform, Vector};
 use crate::gradient::{Gradient, Kind};
+use crate::image::Image;
 use crate::scene::{BlendMode, Brush, Fill, Geometry, GroupKind, Scene, Shadow as SceneShadow};
 use crate::stroke::{self, StrokeStyle};
 
@@ -35,6 +37,9 @@ pub enum Paint {
     Color(Color),
     /// Colors that change along a line or out from a point.
     Gradient(Gradient),
+    /// A picture at its natural size, its top left corner at the painter's
+    /// origin; its edge pixels continue beyond it.
+    Image(Image),
 }
 
 impl From<Color> for Paint {
@@ -49,6 +54,12 @@ impl From<Gradient> for Paint {
     }
 }
 
+impl From<Image> for Paint {
+    fn from(image: Image) -> Self {
+        Self::Image(image)
+    }
+}
+
 /// The coverage a layer is cut to: what is drawn shows only where the mask
 /// does.
 #[derive(Clone, Debug)]
@@ -60,6 +71,7 @@ pub struct Mask {
 enum MaskSource {
     Shape(Path),
     Gradient(Gradient),
+    Image(Image, Rect),
 }
 
 impl Mask {
@@ -73,6 +85,12 @@ impl Mask {
     #[must_use]
     pub fn gradient(gradient: Gradient) -> Self {
         Self { source: MaskSource::Gradient(gradient) }
+    }
+
+    /// The alpha of `image` stretched over `rect`.
+    #[must_use]
+    pub fn image(image: &Image, rect: Rect) -> Self {
+        Self { source: MaskSource::Image(image.clone(), rect) }
     }
 }
 
@@ -157,6 +175,16 @@ impl<'a> Painter<'a> {
             return;
         };
         let geometry = geometry(&shape.to_path(), &self.device());
+        self.scene.fill(Fill { geometry, rule: FillRule::NonZero, brush });
+    }
+
+    /// Draws `image` stretched over `rect`.
+    pub fn image(&mut self, image: &Image, rect: Rect) {
+        if !(rect.size.width > 0.0 && rect.size.height > 0.0) {
+            return;
+        }
+        let geometry = geometry(&rect.to_path(), &self.device());
+        let brush = self.image_brush(image, Some(rect));
         self.scene.fill(Fill { geometry, rule: FillRule::NonZero, brush });
     }
 
@@ -258,6 +286,7 @@ impl<'a> Painter<'a> {
     fn brush(&self, paint: &Paint) -> Option<Brush> {
         match paint {
             Paint::Color(color) => Some(Brush::Solid(standard(*color))),
+            Paint::Image(image) => Some(self.image_brush(image, None)),
             Paint::Gradient(gradient) => {
                 let stops: Vec<(f32, AlphaColor<Srgb>)> = gradient
                     .ramp()
@@ -290,12 +319,37 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// The brush that paints `image` over `rect`, or at its natural size at
+    /// the origin where `rect` is `None`, sampled as finely as the scale needs.
+    fn image_brush(&self, image: &Image, rect: Option<Rect>) -> Brush {
+        let pixmap = image.pixmap();
+        let placement = rect.map_or(Affine::IDENTITY, |rect| {
+            let stretch = Affine::scale_non_uniform(
+                rect.size.width / f64::from(pixmap.width()),
+                rect.size.height / f64::from(pixmap.height()),
+            );
+            Affine::translate((rect.left(), rect.top())) * stretch
+        });
+        let to_device = self.device().to_kurbo() * placement;
+        let sampler = ImageSampler {
+            x_extend: Extend::Pad,
+            y_extend: Extend::Pad,
+            quality: sampling(&to_device),
+            alpha: 1.0,
+        };
+        let image = paint::Image { image: ImageSource::Pixmap(pixmap), sampler };
+        Brush::Image(image, to_device)
+    }
+
     /// The fill a layer's mask records: a shape's coverage in white, or a
     /// gradient over everything in view.
     fn mask_fill(&self, mask: &Mask) -> Option<Fill> {
         let white = Brush::Solid(AlphaColor::WHITE);
         let (geometry, brush) = match &mask.source {
             MaskSource::Shape(path) => (geometry(path, &self.device()), white),
+            MaskSource::Image(image, rect) => {
+                (geometry(&rect.to_path(), &self.device()), self.image_brush(image, Some(*rect)))
+            }
             MaskSource::Gradient(gradient) => {
                 let scale = self.scene.scale();
                 let visible = kurbo::Rect::new(
@@ -309,6 +363,18 @@ impl<'a> Painter<'a> {
         };
         Some(Fill { geometry, rule: FillRule::NonZero, brush })
     }
+}
+
+/// The filtering a picture needs under `to_device`, which takes its pixels
+/// to device pixels: none for a move by whole pixels, a wider kernel where
+/// the picture shrinks by more than half, and bilinear otherwise.
+fn sampling(to_device: &Affine) -> ImageQuality {
+    let [a, b, c, d, e, f] = to_device.as_coeffs();
+    if a == 1.0 && d == 1.0 && b == 0.0 && c == 0.0 && e == e.round() && f == f.round() {
+        return ImageQuality::Low;
+    }
+    let (across, down) = ((a * a + b * b).sqrt(), (c * c + d * d).sqrt());
+    if across < 0.5 || down < 0.5 { ImageQuality::High } else { ImageQuality::Medium }
 }
 
 /// `fraction` held from 0 to 1, where not a number is 0.

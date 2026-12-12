@@ -285,3 +285,98 @@ fn a_gradient_mask_fades_a_layer() {
     let (start, end) = (pixel(&data, 32, 1, 4)[3], pixel(&data, 32, 30, 4)[3]);
     assert!(start > 230 && end < 25, "{start} to {end}");
 }
+
+fn picture(side: u16, pixels: &[[u8; 4]]) -> Image {
+    Image::new(side, side, pixels.concat(), crate::image::Alpha::Premultiplied).unwrap()
+}
+
+fn quadrants() -> Image {
+    picture(2, &[[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [90, 90, 0, 90]])
+}
+
+fn flat(side: u16, color: [u8; 4]) -> Image {
+    picture(side, &vec![color; usize::from(side) * usize::from(side)])
+}
+
+#[test]
+fn a_picture_at_a_whole_pixel_place_and_its_own_size_gives_its_pixels_back() {
+    let pixels: Vec<[u8; 4]> = (0..16u8).map(|i| [i * 9, i * 3, i, i * 9 + 100]).collect();
+    let image = picture(4, &pixels);
+    let mut scene = Scene::new(1.0);
+    Painter::new(&mut scene, rect(0.0, 0.0, 16.0, 16.0)).image(&image, rect(5.0, 3.0, 4.0, 4.0));
+    let data = drawn(&scene, 16);
+    for (i, expected) in pixels.iter().enumerate() {
+        assert_eq!(&pixel(&data, 16, 5 + i % 4, 3 + i / 4), expected, "pixel {i}");
+    }
+    assert_eq!(pixel(&data, 16, 4, 3), [0; 4]);
+    assert_eq!(pixel(&data, 16, 9, 3), [0; 4]);
+}
+
+#[test]
+fn a_stretched_picture_covers_its_rect_with_its_colors() {
+    let mut scene = Scene::new(1.0);
+    Painter::new(&mut scene, rect(0.0, 0.0, 32.0, 32.0))
+        .image(&quadrants(), rect(0.0, 0.0, 32.0, 32.0));
+    let data = drawn(&scene, 32);
+    assert_eq!(pixel(&data, 32, 2, 2), [255, 0, 0, 255]);
+    assert_eq!(pixel(&data, 32, 29, 2), [0, 255, 0, 255]);
+    assert_eq!(pixel(&data, 32, 2, 29), [0, 0, 255, 255]);
+    assert_eq!(pixel(&data, 32, 29, 29), [90, 90, 0, 90]);
+}
+
+#[test]
+fn scaling_a_flat_picture_up_or_down_changes_only_its_size() {
+    let color = [40, 120, 200, 255];
+    for (side, device) in [(8.0, 32.0), (40.0, 4.0), (8.0, 11.5)] {
+        let mut scene = Scene::new(1.0);
+        let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 48.0, 48.0));
+        painter.image(&flat(side as u16, color), rect(0.0, 0.0, device, device));
+        let data = drawn(&scene, 48);
+        for (x, y) in [(0, 0), (1, 1), (device as usize - 2, device as usize / 2)] {
+            let found = pixel(&data, 48, x, y);
+            assert!(
+                found.iter().zip(color).all(|(f, c)| f.abs_diff(c) <= 1),
+                "{found:?} at {x},{y}"
+            );
+        }
+        assert_eq!(pixel(&data, 48, device as usize + 2, 0), [0; 4]);
+    }
+}
+
+#[test]
+fn an_image_paint_places_the_picture_at_its_natural_size_and_pads_its_edges() {
+    let mut scene = Scene::new(1.0);
+    let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 16.0, 16.0));
+    painter.fill(&rect(0.0, 0.0, 6.0, 6.0), quadrants());
+    let data = drawn(&scene, 16);
+    assert_eq!(pixel(&data, 16, 0, 0), [255, 0, 0, 255]);
+    assert_eq!(pixel(&data, 16, 1, 0), [0, 255, 0, 255]);
+    assert_eq!(pixel(&data, 16, 5, 0), [0, 255, 0, 255]);
+    assert_eq!(pixel(&data, 16, 0, 5), [0, 0, 255, 255]);
+    assert_eq!(pixel(&data, 16, 5, 5), [90, 90, 0, 90]);
+}
+
+#[test]
+fn an_image_mask_cuts_a_layer_to_the_pictures_alpha() {
+    let halves =
+        Image::new(2, 1, [[0, 0, 0, 255], [0, 0, 0, 0]].concat(), crate::image::Alpha::Straight)
+            .unwrap();
+    let mut scene = Scene::new(1.0);
+    let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 16.0, 8.0));
+    let mask = Mask::image(&halves, rect(0.0, 0.0, 16.0, 8.0));
+    painter.layer(1.0, Some(mask), |p| p.fill(&rect(0.0, 0.0, 16.0, 8.0), RED));
+    let data = drawn(&scene, 16);
+    assert_eq!(pixel(&data, 16, 2, 4), [255, 0, 0, 255]);
+    assert_eq!(pixel(&data, 16, 13, 4), [0; 4]);
+}
+
+#[test]
+fn a_picture_is_sampled_as_finely_as_its_mapping_needs() {
+    let low = |a: f64, d: f64, e: f64| sampling(&Affine::new([a, 0.0, 0.0, d, e, 2.0]));
+    assert_eq!(low(1.0, 1.0, 5.0), ImageQuality::Low);
+    assert_eq!(low(1.0, 1.0, 5.5), ImageQuality::Medium);
+    assert_eq!(low(2.0, 2.0, 0.0), ImageQuality::Medium);
+    assert_eq!(low(0.5, 0.5, 0.0), ImageQuality::Medium);
+    assert_eq!(low(0.49, 1.0, 0.0), ImageQuality::High);
+    assert_eq!(low(1.0, 0.25, 0.0), ImageQuality::High);
+}

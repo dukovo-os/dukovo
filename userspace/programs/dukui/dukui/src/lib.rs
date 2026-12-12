@@ -34,6 +34,7 @@ mod cx;
 mod element;
 pub mod gpu;
 mod ids;
+pub mod image;
 mod key;
 mod keys;
 pub mod layout;
