@@ -1666,6 +1666,10 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "libc",
  "sysapi",
+ "wayland-client",
+ "wayland-protocols",
+ "window-protocols",
+ "xkbcommon",
 ]
 
 [[package]]
@@ -6941,6 +6945,7 @@ dependencies = [
  "desktop-reader",
  "display",
  "display-pattern",
+ "dukui-platform",
  "dukui-tokens",
  "input",
  "keymap",

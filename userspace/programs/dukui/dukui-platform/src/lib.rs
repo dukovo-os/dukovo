@@ -19,7 +19,9 @@
 #![forbid(unsafe_code)]
 
 pub mod event_loop;
+pub mod headless;
 pub mod keys;
+pub mod wayland;
 
 use std::fmt;
 use std::io;
@@ -27,7 +29,9 @@ use std::os::fd::BorrowedFd;
 use std::time::{Duration, Instant};
 
 pub use event_loop::{EventLoop, Source, Timer, Waker, Woke};
+pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
+pub use wayland::Wayland;
 
 /// A window of the app's, by the number its platform gave it, which is
 /// not given again while the platform lasts.
@@ -42,6 +46,16 @@ pub struct Size {
     pub width: u32,
     /// How tall.
     pub height: u32,
+}
+
+impl Size {
+    /// The size in pixels at `scale` pixels to a point: each side
+    /// rounds to the nearest pixel, as `wp_fractional_scale_v1` has it,
+    /// which is the size a frame for a window of this size has.
+    pub fn pixels(self, scale: f64) -> Size {
+        let side = |points: u32| (f64::from(points) * scale).round() as u32;
+        Size { width: side(self.width), height: side(self.height) }
+    }
 }
 
 /// A rectangle of a window's pixels: what changed of a frame.

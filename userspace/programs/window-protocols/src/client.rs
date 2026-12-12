@@ -7,7 +7,8 @@
 //! (`dukovo_session_v1`, ADR 0729), and saying what a window holds
 //! (`dukovo_accessibility_v1`, ADR 0880). The screen reader's side of
 //! its own protocol is here too (`dukovo_reader_v1`, ADR 0881), and so
-//! is hearing the person's look (`dukovo_look_v1`, ADR 1024).
+//! are hearing the person's look (`dukovo_look_v1`, ADR 1024) and when
+//! a window's frames must arrive (`dukovo_frame_clock_v1`, ADR 1078).
 //!
 //! The protocols are spoken from this crate's tables, by the numbers of
 //! their requests and events, with no code written by a tool: this is
@@ -27,6 +28,7 @@ use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Interface, Message};
 
 use crate::accessibility::{self, Action, Spot, accessible, wanted};
+use crate::frame_clock::{self, Timing, clock, flags};
 use crate::look::{self, LOOK, Measurement, Renderer, TOKENS_MOST, Temperature};
 use crate::reader::{self, HELD_SHIFT, HOW_AFTER, HOW_NOW, Kind, Typed, event, request as asks};
 use crate::session;
@@ -1009,5 +1011,182 @@ impl Look {
     /// When the object is gone.
     pub fn stop(self) -> Result<(), NotSent> {
         request(&self.backend, &self.object, look::object::DESTROY, [], None, None).map(|_| ())
+    }
+}
+
+/// What the window server last said of a window's frame clock, as of
+/// the last `done`: what it has not said yet is none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClockSaid {
+    /// The screen the window follows, as the program's own `wl_output`
+    /// for it names it; none while the window server has not said, and
+    /// for a screen the program bound no `wl_output` for.
+    pub output: Option<ObjectId>,
+    /// How the screen refreshes and how long before that a commit must
+    /// arrive.
+    pub timing: Option<Timing>,
+    /// How many batches of events ended in `done`.
+    pub batches: u32,
+}
+
+impl ClockSaid {
+    /// Whether the screen refreshes when a frame is ready.
+    pub fn variable(&self) -> bool {
+        self.timing.is_some_and(|timing| timing.flags & flags::VARIABLE != 0)
+    }
+}
+
+/// What the frame clock object heard, behind a lock for the program to
+/// look at: what is whole, and the events of the batch that is not
+/// whole yet.
+#[derive(Debug, Default)]
+struct Paces(Mutex<Paced>);
+
+#[derive(Debug, Default)]
+struct Paced {
+    said: ClockSaid,
+    output: Option<ObjectId>,
+    timing: Option<Timing>,
+}
+
+impl ObjectData for Paces {
+    fn event(
+        self: Arc<Self>,
+        _backend: &Backend,
+        event: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData>> {
+        let mut paced = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match (event.opcode, &event.args[..]) {
+            (clock::OUTPUT, [Argument::Object(output)]) => paced.output = Some(output.clone()),
+            (
+                clock::TIMING,
+                &[Argument::Uint(refresh_ns), Argument::Uint(lead_ns), Argument::Uint(flags)],
+            ) => paced.timing = Some(Timing { refresh_ns, lead_ns, flags }),
+            (clock::DONE, []) => {
+                if let Some(output) = paced.output.take() {
+                    paced.said.output = Some(output);
+                }
+                if let Some(timing) = paced.timing.take() {
+                    paced.said.timing = Some(timing);
+                }
+                paced.said.batches = paced.said.batches.wrapping_add(1);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn destroyed(&self, _object: ObjectId) {}
+}
+
+/// A window's frame clock: through it a program hears when the window's
+/// frames must arrive (`protocols/dukovo-frame-clock-v1.xml`).
+#[derive(Debug)]
+pub struct FrameClock {
+    backend: Backend,
+    object: ObjectId,
+    paces: Arc<Paces>,
+}
+
+impl FrameClock {
+    /// Makes the frame clock of the window whose `wl_surface` is
+    /// `surface`, which has its `xdg_toplevel` already, with a manager
+    /// bound from the global `global` of `registry` and let go again:
+    /// the object outlives it.
+    ///
+    /// # Errors
+    ///
+    /// When the registry or the surface is gone.
+    pub fn of(
+        backend: &Backend,
+        registry: &ObjectId,
+        global: Global,
+        surface: &ObjectId,
+    ) -> Result<FrameClock, NotSent> {
+        let manager = bind(backend, registry, global, &frame_clock::MANAGER)?;
+        let paces = Arc::new(Paces::default());
+        let get = [Argument::NewId(ObjectId::null()), Argument::Object(surface.clone())];
+        let makes = Some(paces.clone() as Arc<dyn ObjectData>);
+        let get_frame_clock = frame_clock::manager::GET_FRAME_CLOCK;
+        let object = request(backend, &manager, get_frame_clock, get, makes, None)?;
+        request(backend, &manager, frame_clock::manager::DESTROY, [], None, None)?;
+        Ok(FrameClock { backend: backend.clone(), object, paces })
+    }
+
+    /// What the window server said of the clock, as of the last batch
+    /// it ended with `done`.
+    pub fn said(&self) -> ClockSaid {
+        self.paces.0.lock().unwrap_or_else(PoisonError::into_inner).said.clone()
+    }
+
+    /// Stops hearing of the window's frames.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn stop(self) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, clock::DESTROY, [], None, None).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
+
+    type Event = Message<ObjectId, OwnedFd>;
+
+    fn event(opcode: u16, args: impl IntoIterator<Item = Argument<ObjectId, OwnedFd>>) -> Event {
+        Message { sender_id: ObjectId::null(), opcode, args: args.into_iter().collect() }
+    }
+
+    fn timing(refresh_ns: u32, lead_ns: u32, flags: u32) -> Event {
+        event(clock::TIMING, [refresh_ns, lead_ns, flags].map(Argument::Uint))
+    }
+
+    fn done() -> Event {
+        event(clock::DONE, [])
+    }
+
+    /// What a frame clock says after it heard `events`, on a connection
+    /// nothing answers.
+    fn heard(events: Vec<Event>) -> ClockSaid {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let backend = Backend::connect(ours).unwrap();
+        let paces = Arc::new(Paces::default());
+        for event in events {
+            assert!(paces.clone().event(&backend, event).is_none());
+        }
+        paces.0.lock().unwrap().said.clone()
+    }
+
+    #[test]
+    fn a_frame_clock_is_whole_at_the_done_that_ends_a_batch() {
+        assert_eq!(heard(vec![timing(16_666_667, 3_000_000, 0)]), ClockSaid::default());
+        let said = heard(vec![timing(16_666_667, 3_000_000, 0), done()]);
+        let expected = Timing { refresh_ns: 16_666_667, lead_ns: 3_000_000, flags: 0 };
+        assert_eq!((said.timing, said.batches, said.variable()), (Some(expected), 1, false));
+    }
+
+    #[test]
+    fn a_later_batch_changes_what_it_says_and_a_batch_without_timing_keeps_it() {
+        let said = heard(vec![
+            timing(16_666_667, 3_000_000, 0),
+            done(),
+            timing(6_944_444, 2_500_000, flags::VARIABLE),
+            done(),
+            done(),
+        ]);
+        let expected = Timing { refresh_ns: 6_944_444, lead_ns: 2_500_000, flags: flags::VARIABLE };
+        assert_eq!((said.timing, said.batches, said.variable()), (Some(expected), 3, true));
+    }
+
+    #[test]
+    fn the_output_is_kept_with_its_batch_and_an_event_of_a_later_version_is_left_alone() {
+        let output = event(clock::OUTPUT, [Argument::Object(ObjectId::null())]);
+        let later = event(77, [Argument::Uint(1)]);
+        let said = heard(vec![later, output, done()]);
+        assert_eq!((said.output, said.timing, said.batches), (Some(ObjectId::null()), None, 1));
     }
 }

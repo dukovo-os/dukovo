@@ -49,6 +49,9 @@ window-protocols = { path = "../window-protocols" }
 desktop-reader = { path = "../desktop-reader" }
 # The patterns the test program's window shows, pixel for pixel.
 display-pattern = { path = "../display-pattern" }
+# DukUI's Wayland platform, which a test connects to the desktop as an
+# app does.
+dukui-platform = { path = "../dukui/dukui-platform" }
 # The display layer itself, which the tests draw through with stand-in
 # cards, so that the kernel's own code checks what windowd asks for.
 radix-display = { path = "../../../kernel/lib/display" }

@@ -11,6 +11,7 @@ mod checked;
 mod clipboard;
 mod desks;
 mod direct;
+mod dukui;
 mod feedback;
 mod full;
 mod glass;
