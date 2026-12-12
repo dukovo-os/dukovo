@@ -407,8 +407,8 @@ jobs:
   # DukUI's renderer on the other hosts and processors (ADR 1029): its
   # unit tests and golden images on macOS, on Windows and on AArch64 Linux
   # under QEMU, each on the scalar path, which must give the golden
-  # images' bytes, and on every SIMD path the machine has, which must stay
-  # within a step a channel of it. The patched vello crates are made once
+  # images' bytes, and on the best SIMD path the machine has, which must
+  # stay within a step a channel of it. The patched vello crates are made once
   # where ./ob runs and handed to the others.
   render-crates:
     name: Renderer's patched crates

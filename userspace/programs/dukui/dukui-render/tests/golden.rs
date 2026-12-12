@@ -4,8 +4,9 @@
 //! Golden images (section 40.2): scenes drawn through the public painter
 //! on the scalar path, compared byte for byte with the PNG files beside
 //! this test, at each scale a display has, by one thread and by eight.
-//! Every processor and every host draws the same bytes; the SIMD paths a
-//! machine has are held within one step a channel of the scalar path.
+//! Every processor and every host draws the same bytes; the best SIMD
+//! path a machine has is held within one step a channel of the scalar
+//! path.
 //!
 //! `DUKUI_BLESS=1 cargo test --test golden` writes the images again; a
 //! changed image is reviewed as any other change is. A failure leaves
@@ -389,7 +390,7 @@ fn scenes_match_their_golden_images() {
 }
 
 #[test]
-fn the_machines_simd_paths_stay_within_a_step_of_the_scalar_path() {
+fn the_machines_simd_path_stays_within_a_step_of_the_scalar_path() {
     let (scalar, simd) = (Renderer::with_level(Level::fallback()), Renderer::new());
     for (name, draw, _) in SCENES {
         let (_, _, expected) = drawn(draw, 1.25, &scalar, &CallingThread);
