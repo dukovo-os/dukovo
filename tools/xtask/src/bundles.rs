@@ -445,7 +445,7 @@ pub fn sign_test_feed(ctx: &Ctx, folder: &Path, files: &[PathBuf]) -> Result<()>
     signing_key(ctx)?;
     let key =
         std::env::var_os(KEY_VARIABLE).map_or_else(|| dir(ctx).join("build.key"), PathBuf::from);
-    let mut build = crate::userspace::host_cargo_of(ctx, "build", &["systools"]);
+    let mut build = crate::userspace::host_cargo_of(ctx, "build", &["systools"])?;
     build.args(["--bin", "systools"]);
     process::run(ctx, &mut build)?;
     let program = ctx.target.join("programs-host/debug/systools");

@@ -1707,6 +1707,7 @@ dependencies = [
 name = "dukui-render"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "arrayvec",
  "fearless_simd",
  "kurbo",
  "libm",

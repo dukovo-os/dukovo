@@ -1410,8 +1410,9 @@ jobs:
           path: .cache/tuf-conformance
           key: tuf-conformance-${{ hashFiles('tools/xtask/src/tuf.rs') }}
 
-      # The kernel takes the crates it patches from kernel/patched (ADR 0182).
-      - name: Patch the kernel's crates
+      # The kernel and the programs take the crates they patch from
+      # kernel/patched and userspace/programs/patched (ADR 0182).
+      - name: Patch the crates
         run: ./ob crates
 
       - name: cargo deny (build tool)

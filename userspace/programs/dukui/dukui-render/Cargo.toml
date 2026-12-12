@@ -31,6 +31,9 @@ skrifa = { version = "0.50.0", default-features = false, features = ["libm"] }
 # Pictures' ICC profiles and CICP tags, without its processor-specific paths.
 moxcms = { version = "0.9.3", default-features = false }
 libm = "0.2.16"
+# The fixed-capacity vectors of the stroker's root finders, as in kurbo. Its `std`
+# feature stays off: with it on, kurbo's own float calls resolve to `std`.
+arrayvec = { version = "0.7.9", default-features = false }
 
 [lints]
 workspace = true

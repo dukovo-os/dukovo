@@ -646,7 +646,7 @@ const USER_PROGRAMS: [Program; 5] = [
 /// dev-dependencies never reach the image, so only normal edges count.
 fn rust_crates(ctx: &Ctx, program: &Program) -> Result<Vec<Package>> {
     if program.workspace == "kernel" {
-        patched::ensure(ctx)?;
+        patched::ensure(ctx, &patched::KERNEL)?;
     }
     let mut cmd = process::cargo(ctx);
     let manifest = format!("{}/Cargo.toml", program.workspace);
@@ -690,7 +690,6 @@ fn listed_packages(
     own: Option<&Path>,
 ) -> Result<Vec<Package>> {
     let commit = git_commit(ctx);
-    let kernel_patched = ctx.root.join(patched::DIR);
     let mut seen = BTreeSet::new();
     let mut packages = Vec::new();
     for line in text.lines() {
@@ -732,8 +731,14 @@ fn listed_packages(
                 packages.push(patched);
                 continue;
             }
-            Source::Path(path) if path.starts_with(&kernel_patched) => {
-                let crates = patched::crates(ctx)?;
+            Source::Path(path)
+                if patched::SETS.iter().any(|set| path.starts_with(ctx.root.join(set.dir))) =>
+            {
+                let set = patched::SETS
+                    .iter()
+                    .find(|set| path.starts_with(ctx.root.join(set.dir)))
+                    .expect("checked above");
+                let crates = patched::crates(ctx, set)?;
                 let Some(krate) = crates
                     .iter()
                     .find(|krate| krate.name == package.name && krate.version == package.version)
@@ -743,13 +748,13 @@ fn listed_packages(
                         package.name,
                         package.version,
                         path.display(),
-                        patched::LIST
+                        set.list
                     );
                 };
                 if krate.license != package.license {
                     crate::bail!(
                         "{} gives {} {} the license {}, but its Cargo.toml says {}",
-                        patched::LIST,
+                        set.list,
                         package.name,
                         package.version,
                         krate.license,
@@ -759,7 +764,7 @@ fn listed_packages(
                 package.sha256 = Some(krate.sha256.clone());
                 package.download = crate_download(&package.name, &package.version);
                 package.comment =
-                    "A crate from crates.io, patched by kernel/patches of Dukovo.".into();
+                    format!("A crate from crates.io, patched by {} of Dukovo.", set.patches);
                 package.notices = notice_files(&path);
             }
             Source::Path(path) => {
@@ -858,7 +863,7 @@ fn std_packages(ctx: &Ctx, ports: &Ports) -> Result<Vec<Package>> {
     let lock = read_lock(&ctx.root.join("userspace/programs/Cargo.lock"))?;
     let mut packages: Vec<Package> = Vec::new();
     for (_, program) in userspace::STD_ARCHIVE {
-        let mut cmd = userspace::std_cargo(ctx, "tree", toolchain);
+        let mut cmd = userspace::std_cargo(ctx, "tree", toolchain)?;
         cmd.args(["-p", program]);
         let what = format!("the program {program}");
         for package in tree_packages(ctx, &what, &mut cmd, &lock, Some(ports))? {
