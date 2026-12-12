@@ -15,13 +15,13 @@
 //! session. All through, sessiond's log says which session is in front,
 //! locked or unlocked.
 //!
-//! From console 1, sessiond, consoled and authd are restarted in turn.
-//! After sessiond restarts, console 1 stays in front, each window server
+//! From console 1, sessiond and then consoled are restarted. After
+//! sessiond restarts, console 1 stays in front, each window server
 //! connects again and sessiond takes the session back, locked (the lines
-//! saying `took back`). After consoled and authd restart the sessions
-//! stay, which `session list` says, and authd takes them back from the
-//! kernel. Alice unlocks hers at her tile, and `session end` ends both
-//! sessions (`ended: forced`).
+//! saying `took back`). After consoled restarts the sessions stay, as the
+//! command `session list` says. Alice unlocks hers at her tile, the
+//! command `session end` ends bob's (`ended: forced`), and after authd
+//! restarts it takes alice's back from the kernel.
 //!
 //! Not checked here: the ninth sign-in's refusal with SES-101, which
 //! takes nine accounts with their passwords for little more than the
@@ -30,7 +30,10 @@
 //! that stops answering, a keeper that dies and a sessiond that hangs
 //! are left to sessiond's and consoled's unit tests: a name grants no
 //! signal (ADR 0214), so no program this test can run, root's included,
-//! may stop or kill a screen session's processes or sessiond.
+//! may stop or kill a screen session's processes or sessiond. Nor is a
+//! session that authd took back after its restart ended here: authd
+//! may not signal its processes, which are no longer below it
+//! (docs/deferred.md).
 
 use super::super::*;
 use super::desktop_windows::CARD_AND_TABLET;
@@ -39,7 +42,7 @@ use super::session_sign_in::{ALICE_PASSWORD, BOB_PASSWORD, DISKS, opened, set_up
 /// The test.
 pub const CASE: Case = Case {
     name: "session-switching",
-    about: "two people at the graphical sign-in (ADRs 1120 to 1125): alice and bob sign in at their tiles; Switch user on the lock screen and on the secure screen shows the tiles, and a tile of a signed-in person shows their lock screen, which Escape leaves and their password unlocks; sessiond, consoled and authd restarted in turn keep the sessions, which sessiond takes back locked; alice unlocks hers at her tile, and session end ends both",
+    about: "two people at the graphical sign-in (ADRs 1120 to 1125): alice and bob sign in at their tiles; Switch user on the lock screen and on the secure screen shows the tiles, and a tile of a signed-in person shows their lock screen, which Escape leaves and their password unlocks; sessiond and consoled restarted in turn keep the sessions, which sessiond takes back locked; alice unlocks hers at her tile, session end ends bob's, and authd restarted takes alice's back",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -106,7 +109,9 @@ fn switches(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     alice_at_console(vm)?;
     unlock(vm)?;
     restarts(vm, alice, bob)?;
-    unlocked_and_ended(vm, alice, bob)?;
+    unlocked(vm, alice)?;
+    ended(vm, bob)?;
+    authd_restarted(vm, alice)?;
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
@@ -181,8 +186,8 @@ fn back_at_console_1(vm: &mut Vm) -> Result<(), String> {
     }
 }
 
-/// sessiond, consoled and authd restart in turn, from console 1, and
-/// the two sessions are there, locked, after each.
+/// sessiond and then consoled restart, from console 1, and the two
+/// sessions are there, locked, after each.
 fn restarts(vm: &mut Vm, alice: u64, bob: u64) -> Result<(), String> {
     let (one, other) = ((alice, "alice"), (bob, "bob"));
     answer_prompt(vm, "$", "clear; elevate service sessiond restart; echo \"restarted $?\"")?;
@@ -197,22 +202,12 @@ fn restarts(vm: &mut Vm, alice: u64, bob: u64) -> Result<(), String> {
     vm.expect_first(&["consoles; tty1 is shown", "consoles; a program has the screens"])?;
     back_at_console_1(vm)?;
     alice_at_console(vm)?;
-    both_locked(vm)?;
-
-    // Not waited for: authd ends the command that asks for its restart.
-    answer_prompt(vm, "$", "clear; elevate service authd restart --no-wait")?;
-    let kept =
-        |(number, name): (u64, &str)| format!("authd: took back screen session {number} of {name}");
-    let first = vm.expect_first(&[&kept(one), &kept(other)])?;
-    vm.expect(&kept(if first == 0 { other } else { one }))?;
-    alice_at_console(vm)?;
     both_locked(vm)
 }
 
 /// Alice unlocks her session at the tiles, where sessiond shows it
-/// locked since it took it back, and `session end` at console 1 ends
-/// both sessions.
-fn unlocked_and_ended(vm: &mut Vm, alice: u64, bob: u64) -> Result<(), String> {
+/// locked since it took it back, and goes back to console 1.
+fn unlocked(vm: &mut Vm, alice: u64) -> Result<(), String> {
     vm.press(&["alt-f7"])?;
     // The typed command stays on console 1's screen until the graphical
     // console is in front. After sessiond restarted nobody is chosen,
@@ -223,19 +218,36 @@ fn unlocked_and_ended(vm: &mut Vm, alice: u64, bob: u64) -> Result<(), String> {
     vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
     vm.expect(&format!("sessiond: session {alice} is unlocked"))?;
     vm.expect(&format!("sessiond: session {alice} is in front"))?;
-
     vm.press(&["ctrl-alt-f1"])?;
     alice_at_console(vm)?;
-    unlock(vm)?;
-    for number in [alice, bob] {
-        answer_prompt(vm, "$", &format!("clear; elevate session end {number}; echo \"ended $?\""))?;
-        vm.expect(&format!("sessiond: session {number} ended: forced"))?;
-        vm.expect_screen(&["ended 0"])?;
-    }
-    answer_prompt(
-        vm,
-        "$",
-        "clear; echo \"left $(elevate session list | grep -c -E 'alice|bob')\"",
-    )?;
+    unlock(vm)
+}
+
+/// `session end` at console 1 ends bob's session.
+fn ended(vm: &mut Vm, bob: u64) -> Result<(), String> {
+    answer_prompt(vm, "$", &format!("clear; elevate session end {bob}; echo \"ended $?\""))?;
+    vm.expect(&format!("sessiond: session {bob} ended: forced"))?;
+    vm.expect_screen(&["ended 0"])?;
+    answer_prompt(vm, "$", "clear; echo \"left $(elevate session list | grep -c bob)\"")?;
     vm.expect_screen(&["left 0"])
+}
+
+/// authd restarts, from console 1, and takes alice's session back from
+/// the kernel; `session list` still has it.
+fn authd_restarted(vm: &mut Vm, alice: u64) -> Result<(), String> {
+    // Not waited for: authd ends the command that asks for its restart.
+    answer_prompt(vm, "$", "clear; elevate service authd restart --no-wait")?;
+    // The new authd asks for elevate's password at the consoles once
+    // consoled has connected again, which it tries every 5 seconds;
+    // before that elevate asks in the terminal.
+    let lines = [
+        format!("authd: took back screen session {alice} of alice"),
+        "consoled: asking for passwords on the consoles for authd".to_string(),
+    ];
+    let first = vm.expect_first(&[&lines[0], &lines[1]])?;
+    vm.expect(&lines[1 - first])?;
+    alice_at_console(vm)?;
+    unlock(vm)?;
+    answer_prompt(vm, "$", "clear; echo \"kept $(elevate session list | grep -c alice)\"")?;
+    vm.expect_screen(&["kept 1"])
 }
