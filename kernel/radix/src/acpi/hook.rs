@@ -91,6 +91,12 @@ impl Node for Hook {
         Ok(0)
     }
 
+    /// It holds nothing, so a cut to nothing, as a shell's `>` asks, is
+    /// done at once, as on Linux's sysfs.
+    fn set_size(&self, size: u64) -> Result<()> {
+        if size == 0 { Ok(()) } else { Err(Error::NotSupported) }
+    }
+
     fn write(&self, _offset: u64, data: &dyn In) -> Result<usize> {
         let len = data.len();
         // A line's end is allowed after the path, as `echo` writes it.

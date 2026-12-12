@@ -22,7 +22,9 @@
 //!   them;
 //! - `/kernel/test/acpi-method`, the root's, in a kernel started with
 //!   `selftest=acpi-method` only: the path of an AML method written to it
-//!   is run ([`crate::acpi::hook`]);
+//!   is run ([`crate::acpi::hook`]). Such a kernel's sysfs is not
+//!   read-only, which would refuse the write; its other files and its
+//!   directories refuse changes themselves;
 //! - `/kernel/settings/<name>`: each of the kernel's settings' value
 //!   ([`crate::settings`], ADR 0476);
 //! - `/kernel/block/<name>/size` (in 512-byte sectors) and `ro` (0 or 1),
@@ -250,8 +252,7 @@ pub fn set_command_line(line: &'static str) {
 #[inline(never)]
 pub fn make() -> Result<FsRef> {
     if let Some(root) = ROOT.get() {
-        let root: NodeRef = root.clone();
-        return SyntheticFs::make(FsKind::Sys, root);
+        return filesystem(root.clone());
     }
     let root = FixedDir::new(next_id())?;
     root.add("version", Generated::from_fn(next_id(), version)?)?;
@@ -354,8 +355,17 @@ pub fn make() -> Result<FsRef> {
         Ok(root) => root.clone(),
         Err(root) => root,
     };
-    let root: NodeRef = root;
-    SyntheticFs::make(FsKind::Sys, root)
+    filesystem(root)
+}
+
+/// The filesystem of the tree at `root`: read-only, but in a kernel with
+/// a test hook, which is written to.
+fn filesystem(root: NodeRef) -> Result<FsRef> {
+    if crate::acpi::hook::allowed() {
+        SyntheticFs::written(FsKind::Sys, root)
+    } else {
+        SyntheticFs::make(FsKind::Sys, root)
+    }
 }
 
 /// `/kernel/bus/i2c/devices`: the SMBus adapter, and the memory modules'
