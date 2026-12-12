@@ -188,7 +188,8 @@ pub mod thread {
 }
 
 /// A network socket's fields: a TCP connection, a listening TCP socket or
-/// a UDP socket of a network space (radix-network-space(2)'s
+/// a UDP socket of a network space (radix-process(2)'s `describe`, after
+/// the socket's file record, and radix-network-space(2)'s
 /// `restore_socket`, ADR 0958). An endpoint is four `u64`s: the version
 /// of its address (0 for any, 4 or 6), the address's first and last 64
 /// bits, read in network order, and its port. The bytes a connection has

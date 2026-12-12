@@ -1206,10 +1206,26 @@ interface process = 0x000a version 19 {
     /// SLOT_FD_BASE, and a capability to anything but a file, a directory
     /// or an event queue, is refused with native_object; a kind of file no
     /// record carries with file_kind. As `save`, on a process of a frozen,
-    /// settled domain. (Since version 19, ADR 0957.)
+    /// settled domain.
+    ///
+    /// A TCP or UDP socket's file record is followed in `record`, at the
+    /// length its header gives, by its socket record (radix-checkpoint(2)'s
+    /// `socket` kind), from which radix-network-space(2)'s `restore_socket`
+    /// makes the socket again: `size` counts both, which are at most
+    /// RECORD_MAX together (no_room otherwise), and the bytes the socket's
+    /// connections have to read and to send follow the file record's own
+    /// in `data`, `data_size` counting them all. A TCP connection is read
+    /// only while its network space is quiet (radix-network-space(2)'s
+    /// `set_quiet`), as are those waiting for a listening socket's
+    /// `accept`: busy otherwise. A network socket no socket record carries
+    /// is refused with file_kind: a ping socket, one of no network space, a
+    /// TCP socket neither listening nor connected, a connection being made,
+    /// ended or reset, one out through the machine's own stacks, and a
+    /// listening socket with such a connection waiting.
+    /// (Since version 19, ADRs 0957 and 0958.)
     method describe = 84 (slot: u32, record: out bytes, data: slot, offset: u64)
         -> (size: u64, data_size: u64, refused: CheckpointRefusal)
-        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, busy,
                 bad_address, no_memory, no_room];
     /// Copies the capability in this process's slot `from` to the caller's
     /// slot `to`, so that a keeper reads a memory file or a deleted file

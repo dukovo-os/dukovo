@@ -393,7 +393,8 @@ pub fn restore(node: &NodeRef, saved: &Saved) -> Result<(), Status> {
     } else {
         (TimerSetFlags::NONE, saved.left_ns)
     };
-    // Only a wall-clock time is absolute here, which no number space moves.
+    // `value` is relative, or a time of day read from the machine's clock,
+    // which no number space moves.
     set(node, flags, value, saved.interval_ns, ClockOffsets::NONE)?;
     {
         let mut state = file.state.lock();

@@ -668,4 +668,5 @@ fn every_tag_is_known_once_and_below_64() {
     assert!(!repeats(RecordKind::File, file::PIPE));
     assert!(repeats(RecordKind::Ipc, ipc::UNDO));
     assert!(repeats(RecordKind::Socket, socket::WAITING));
+    assert!(!repeats(RecordKind::Socket, socket::CONNECTION));
 }
