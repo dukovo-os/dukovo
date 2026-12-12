@@ -164,6 +164,110 @@ pub trait ModelCommands: Commands {
     type Model: 'static;
 }
 
+/// A group whose commands a value control can send with a new value
+/// (section 10.1): `#[derive(Commands)]` writes it for every `V`, so a
+/// command's value field may be spelled as the enum likes. A control
+/// keeps the command `make` gave it and sends `command.with_value(value)`
+/// when the person changes the value; a custom widget does the same.
+pub trait SetsValue<V>: Commands {
+    /// This command with `value` in its value field, and every other field
+    /// as it was.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, if the command has no value field or `V` is not
+    /// its type, naming both: `make` fixed `V` to that type when the view
+    /// was built, so only a custom widget that passes another type gets
+    /// here. A release build logs it and keeps the command as it was.
+    #[must_use]
+    fn with_value(self, value: V) -> Self;
+}
+
+/// `value` as the type `F` of `command`'s value field, for the
+/// `with_value` that `#[derive(Commands)]` writes: `None`, after the
+/// debug build's panic or the release build's log line, when it is of
+/// another type.
+#[doc(hidden)]
+pub fn fill_value<V: 'static, F: 'static>(value: V, command: &str) -> Option<F> {
+    match (Box::new(value) as Box<dyn Any>).downcast::<F>() {
+        Ok(value) => Some(*value),
+        Err(_) => {
+            crate::log::bug(format_args!(
+                "{command} takes `{}` as its value, and was given `{}`",
+                std::any::type_name::<F>(),
+                std::any::type_name::<V>()
+            ));
+            None
+        }
+    }
+}
+
+/// What a field of an internal command must be, for the `Clone`, `Debug`
+/// and `PartialEq` that `#[derive(Commands)]` writes: a value that is none
+/// of these travels in [`Carried`](crate::Carried). The error names the
+/// field:
+///
+/// ```compile_fail,E0277
+/// struct Handle;
+///
+/// #[derive(dukui::Commands)]
+/// enum NoteCommand {
+///     #[command(internal)]
+///     Opened(Handle),
+/// }
+/// ```
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not `Clone`, `Debug` and `PartialEq`, which a command's fields are. \
+               Wrap the field in `Carried`.",
+    label = "wrap this in `Carried`"
+)]
+pub trait CommandField: Clone + fmt::Debug + PartialEq {}
+
+impl<T: Clone + fmt::Debug + PartialEq> CommandField for T {}
+
+/// A field's clone, for the `Clone` that `#[derive(Commands)]` writes.
+#[doc(hidden)]
+pub fn clone_field<T: CommandField>(field: &T) -> T {
+    field.clone()
+}
+
+/// A field as `Debug`, for the `Debug` that `#[derive(Commands)]` writes.
+#[doc(hidden)]
+pub fn debug_field<T: CommandField>(field: &T) -> &dyn fmt::Debug {
+    field
+}
+
+/// Whether two fields are equal, for the `PartialEq` that
+/// `#[derive(Commands)]` writes.
+#[doc(hidden)]
+pub fn eq_field<T: CommandField>(left: &T, right: &T) -> bool {
+    left == right
+}
+
+/// The debug build's panic, or the release build's log line, for
+/// `with_value` on `command`, which has no value field.
+#[doc(hidden)]
+pub fn no_value_field(command: &str) {
+    crate::log::bug(format_args!(
+        "{command} has no value field, so no control can send it with a value"
+    ));
+}
+
+/// A number, which `#[command(range = ..)]` can bound.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a number, so `range` cannot bound it",
+    note = "`range` goes on a command whose value is an integer or a float"
+)]
+pub trait Number {}
+
+macro_rules! numbers {
+    ($($kind:ty),*) => {$(impl Number for $kind {})*};
+}
+
+numbers!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128, f32, f64);
+
 /// What a command's attributes say of it (section 9.1): `#[derive(Commands)]`
 /// writes one for each variant, from `Attributes::new()` and a method for
 /// each attribute it carries, so an attribute a later version adds is a
@@ -195,6 +299,16 @@ pub struct Attributes {
     /// The type of the value it answers with, for a command marked
     /// `returns`.
     pub returns: Option<Returns>,
+    /// Undo keeps each of its steps apart, even when a run of them
+    /// differs only in the value.
+    pub no_merge: bool,
+    /// A page in the component's web views may send it.
+    pub bridge: bool,
+    /// Anyone at the machine may run it from the lock screen.
+    pub while_locked: bool,
+    /// The ID of the standard command it handles (`edit.delete`), whose
+    /// label, icon and shortcut it takes.
+    pub standard: Option<&'static str>,
 }
 
 /// The type a command answers with, which `cx.reply` is checked against
@@ -253,6 +367,10 @@ impl Attributes {
             always_ask: false,
             uses: &[],
             returns: None,
+            no_merge: false,
+            bridge: false,
+            while_locked: false,
+            standard: None,
         }
     }
 
@@ -317,6 +435,34 @@ impl Attributes {
     #[must_use]
     pub const fn uses(mut self, identifiers: &'static [&'static str]) -> Attributes {
         self.uses = identifiers;
+        self
+    }
+
+    /// `#[command(no_merge)]`.
+    #[must_use]
+    pub const fn no_merge(mut self) -> Attributes {
+        self.no_merge = true;
+        self
+    }
+
+    /// `#[command(bridge)]`.
+    #[must_use]
+    pub const fn bridge(mut self) -> Attributes {
+        self.bridge = true;
+        self
+    }
+
+    /// `#[command(while_locked)]`.
+    #[must_use]
+    pub const fn while_locked(mut self) -> Attributes {
+        self.while_locked = true;
+        self
+    }
+
+    /// `#[command(standard = ..)]`, with the standard command's ID.
+    #[must_use]
+    pub const fn standard(mut self, id: &'static str) -> Attributes {
+        self.standard = Some(id);
         self
     }
 

@@ -94,6 +94,24 @@ pub fn with_workers<T>(workers: usize, work: impl FnOnce() -> T) -> T {
     crate::pool::with_workers(workers, work)
 }
 
+/// Runs the rest of this test, on this thread, as an app built against
+/// DukUI `version` (`"0.2"`) would run, so a test shows the behavior before
+/// a gated change (section 40.3).
+///
+/// # Panics
+///
+/// If `version` is not `major.minor`.
+pub fn set_built_against(version: &str) {
+    let version = version.parse().unwrap_or_else(|why| panic!("{why}"));
+    crate::gates::BUILT_AGAINST.with(|slot| slot.set(Some(version)));
+}
+
+/// Makes `system::supports(feature)` answer `value` for the rest of this
+/// test, on this thread, so a test shows both answers.
+pub fn set_supports(feature: crate::system::Feature, value: bool) {
+    crate::system::TEST_ANSWERS.with(|answers| answers.borrow_mut().set(feature, value));
+}
+
 fn fixed_clock() -> DateTime {
     CLOCK.parse().expect("the test clock is an RFC 3339 instant")
 }

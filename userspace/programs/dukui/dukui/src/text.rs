@@ -169,6 +169,63 @@ impl From<u64> for Arg {
 
 /// The reason a sender's `.then` gets when the command it sent ended
 /// without the answer it expects: a bug a debug build panics on.
+/// A value `t!` and `#[derive(Reason)]` take as a message's argument: a
+/// number, the person's data (`String`, `&str`), a [`Text`], or any
+/// [`Reason`] by reference, whose sentence goes in whole (section 25.5).
+#[doc(hidden)]
+pub trait TextArg {
+    /// The argument.
+    fn into_arg(self) -> Arg;
+}
+
+impl TextArg for Text {
+    fn into_arg(self) -> Arg {
+        Arg::Text(self)
+    }
+}
+
+impl TextArg for String {
+    fn into_arg(self) -> Arg {
+        Arg::from(self)
+    }
+}
+
+impl TextArg for &String {
+    fn into_arg(self) -> Arg {
+        Arg::from(self)
+    }
+}
+
+impl TextArg for &str {
+    fn into_arg(self) -> Arg {
+        Arg::from(self)
+    }
+}
+
+impl<R: Reason + ?Sized> TextArg for &R {
+    fn into_arg(self) -> Arg {
+        Arg::Text(self.reason())
+    }
+}
+
+macro_rules! number_text_args {
+    ($($kind:ty),*) => {$(
+        impl TextArg for $kind {
+            fn into_arg(self) -> Arg {
+                Arg::from(self)
+            }
+        }
+
+        impl TextArg for &$kind {
+            fn into_arg(self) -> Arg {
+                Arg::from(*self)
+            }
+        }
+    )*};
+}
+
+number_text_args!(i8, i16, i32, i64, u8, u16, u32, u64, usize, f32, f64);
+
 pub(crate) fn no_answer() -> Text {
     Text::message("dukui-no-answer")
 }

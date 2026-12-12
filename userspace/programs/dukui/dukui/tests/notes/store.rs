@@ -7,17 +7,11 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use dukui::{DateTime, NewId, Reason, Text};
+use dukui::{CommandArg, DateTime, Reason};
 
 /// A note's identifier, drawn at random by `cx.new_id()`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, CommandArg)]
 pub struct NoteId(pub u64);
-
-impl NewId for NoteId {
-    fn from_random(bits: u128) -> NoteId {
-        NoteId(u64::from_random(bits))
-    }
-}
 
 /// One note.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,19 +31,12 @@ impl Note {
 }
 
 /// Why a read or a write of the notes failed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Reason)]
 pub enum StoreError {
+    #[reason("note-error-disk-full")]
     DiskFull,
+    #[reason("note-error-unreadable")]
     Unreadable,
-}
-
-impl Reason for StoreError {
-    fn reason(&self) -> Text {
-        match self {
-            StoreError::DiskFull => Text::message("note-error-disk-full"),
-            StoreError::Unreadable => Text::message("note-error-unreadable"),
-        }
-    }
 }
 
 /// What the in-memory store holds, shared by its clones.

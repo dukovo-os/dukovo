@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The names DukUI keeps for itself (dukui-reserved(7), ADR 1059). The
+# derives refuse a command group that takes one of these prefixes, the
+# commands folder's check refuses a file that does, and a name added here
+# in a later minor version only warns in an app that already has it.
+
+format = 1
+
+# Command group prefixes: the standard groups (section 9.6 of the design)
+# and the groups planned for later.
+prefixes = [
+    "app", "code", "dukui", "edit", "file", "format", "game", "media", "navigate",
+    "object", "share", "view", "voice", "web", "window",
+]
+
+# The URI schemes actionsd serves for apps, each followed by an app's
+# prefix: `dukovo://<prefix>/`, `skill://<prefix>/`, and `ui://<prefix>/`
+# for MCP Apps.
+schemes = ["dukovo", "skill", "ui"]
+
+# The beginnings of names an app may not give its own: Fluent message
+# IDs, protocol interfaces, environment variables, and stored models and
+# files in the app's data folder.
+message-ids = "dukui-"
+interfaces = "dukovo_"
+environment = "DUKUI_"
+stored = "dukui-"
+wit-package = "dukovo:dukui"
+
+# The standard commands, by group (section 9.6). Each is `<group>.<name>`
+# in kebab case, and `#[command(standard = <Name>)]` names one.
+[standard]
+app = ["Quit", "NewWindow", "Close", "Preferences", "About", "Help", "ShowShortcuts", "Restart"]
+file = [
+    "New", "Open", "OpenRecent", "Save", "SaveAs", "MoveTo", "Revert", "Import", "Export", "Print",
+    "Share",
+]
+edit = [
+    "Undo", "Redo", "Cut", "Copy", "Paste", "PasteAsText", "Delete", "Duplicate", "SelectAll",
+    "SelectNone", "Find", "FindNext", "FindPrevious", "Replace", "Rename", "EmojiAndSymbols",
+]
+view = [
+    "ZoomIn", "ZoomOut", "ZoomReset", "Refresh", "StopLoading", "FullScreen", "PictureInPicture",
+    "ToggleSidebar",
+]
+navigate = ["Back", "Forward", "Up", "Home"]
+object = ["Properties"]
+window = [
+    "Minimize", "Maximize", "CloseAll", "NewTab", "ShowNextTab", "ShowPreviousTab",
+    "MoveTabToNewWindow", "MergeAllWindows",
+]
+format = [
+    "Bold", "Italic", "Underline", "Strikethrough", "Code", "Link", "TextColor", "Style", "Heading",
+    "List", "Quote", "CodeBlock", "Indent", "Outdent", "ClearFormatting",
+]
+code = [
+    "GoToLine", "GoToDefinition", "ShowCompletions", "ToggleComment", "Fold", "Unfold", "FoldAll",
+    "UnfoldAll", "AddCursorAbove", "AddCursorBelow", "AddNextMatch",
+]
+media = [
+    "Play", "Pause", "PlayPause", "Stop", "Next", "Previous", "Seek", "SkipForward", "SkipBack",
+    "SetVolume", "SetRate", "SetMuted", "SetLoop", "SetShuffle", "SetShuffleOrder", "SetPauseAtEnd",
+    "SetCaptions", "SetAudioTrack", "SetQueue", "InsertInQueue", "MoveInQueue", "RemoveFromQueue",
+    "PlayItem", "SetEffect", "ChooseOutput",
+]
