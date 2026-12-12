@@ -548,26 +548,23 @@ fn a_window_is_configured_at_the_screen_s_scale_and_its_frame_at_that_scale_is_s
 }
 
 #[test]
-fn the_frame_clock_is_told_where_the_desktop_offers_it() {
+fn the_frame_clock_tells_the_window_s_refresh_and_lead() {
     let mut world = World::one_screen();
-    let probe = world.program();
-    let offered = world.ask(&probe, |client| client.offered());
-    let offers = offered.iter().any(|global| global == "dukovo_frame_clock_manager_v1");
     let app = start(&mut world);
-    let timings = ask(&mut world, &app, move |pump| {
+    let timed = |event: &Event| matches!(event, Event::Timing { .. });
+    let told = ask(&mut world, &app, move |pump| {
         let (window, _) = pump.open("Notes");
-        pump.show(window, SIZE, 7, 1);
-        if offers {
-            return pump.until(|event| matches!(event, Event::Timing { .. }));
+        // The timing may come with the first frame, or after it.
+        let mut told = pump.show(window, SIZE, 7, 1);
+        if !told.iter().any(timed) {
+            told.extend(pump.until(timed));
         }
-        pump.send();
-        pump.told.iter().filter(|event| matches!(event, Event::Timing { .. })).cloned().collect()
+        told
     });
-    if offers {
-        let Some(Event::Timing { timing, .. }) = timings.last() else { panic!("{timings:?}") };
-        assert!(timing.refresh.is_some_and(|refresh| refresh > Duration::ZERO), "{timing:?}");
-    } else {
-        // What the desktop does not offer is not told.
-        assert_eq!(timings, []);
-    }
+    let Some(Event::Timing { timing, .. }) = told.iter().find(|event| timed(event)) else {
+        panic!("{told:?}")
+    };
+    assert_eq!(timing.refresh, Some(Duration::from_nanos(16_666_667)), "{timing:?}");
+    assert!(timing.lead >= Duration::from_micros(500), "{timing:?}");
+    assert!(!timing.variable, "{timing:?}");
 }

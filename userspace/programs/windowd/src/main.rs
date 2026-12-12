@@ -34,6 +34,7 @@ mod constraints;
 mod curve;
 mod desktop;
 mod devices;
+mod frame_clock;
 mod keeper;
 mod key_aids;
 mod keys;

@@ -53,6 +53,7 @@ use crate::banners::Banners;
 use crate::clients::{Clients, Who};
 use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
+use crate::frame_clock;
 use crate::key_aids::KeyAids;
 use crate::keys::{self, Aid, Ask, Chord};
 use crate::link::Link;
@@ -868,6 +869,10 @@ where
         // and the frames drawn anew, whose pixels are what hides what
         // lies under them.
         self.shell.settle_suspended(self.screens.front());
+        // After the windows are placed, and with the lead of the frames
+        // drawn so far.
+        let timings = self.screens.timings();
+        frame_clock::settle(&self.shell.windows, &self.display.handle(), &timings);
         self.constrain();
         // What the steps above sent, as the first flush.
         let _ = self.display.flush_clients();

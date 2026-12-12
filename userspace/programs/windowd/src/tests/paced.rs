@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! When a window's frames must arrive (`dukovo_frame_clock_v1`, ADR
+//! 1078, dukovo-frame-clock(7)): a window's clock names the screen most
+//! of the window is on, that screen's refresh and the lead, and names
+//! the other screen once the window moves there.
+
+use window_test::Paced;
+
+use super::full::asks;
+use super::{Program, World};
+
+/// A refresh of 60 times a second, as the test card's screens have.
+const PERIOD_NS: u32 = 16_666_667;
+
+/// What `program` heard of its window's frame clock.
+fn heard(world: &mut World, program: &Program) -> Paced {
+    world.ask(program, |client| client.frame_clock_said().unwrap())
+}
+
+#[test]
+fn a_window_s_clock_names_its_screen_its_refresh_and_the_lead() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, (320, 200), 7);
+    world.ask(&program, |client| client.hear_frame_clock().unwrap());
+    world.settle();
+    let paced = heard(&mut world, &program);
+    assert_eq!(paced.screen.as_deref(), Some("virtio0/0"));
+    let timing = paced.timing.unwrap();
+    assert_eq!(timing.refresh_ns, PERIOD_NS);
+    // At least the half millisecond windowd plans to draw in beyond
+    // the longest of its last frames, and less than a refresh.
+    assert!((500_000..PERIOD_NS).contains(&timing.lead_ns), "{timing:?}");
+    assert_eq!(timing.flags, 0);
+}
+
+#[test]
+fn a_clock_asked_for_before_the_window_shows_is_told_once_it_does() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.ask(&program, |client| {
+        client.open(window_test::Open::default()).unwrap();
+        client.hear_frame_clock().unwrap();
+    });
+    world.settle();
+    assert_eq!(heard(&mut world, &program), Paced::default());
+    world.show(&program, (320, 200), 7);
+    world.settle();
+    let paced = heard(&mut world, &program);
+    assert_eq!((paced.screen.as_deref(), paced.batches), (Some("virtio0/0"), 1));
+}
+
+#[test]
+fn a_window_that_moves_to_another_screen_is_told_that_screen() {
+    let mut world = World::new(&[Some((1024, 768)), Some((800, 600))], false);
+    let program = world.program();
+    world.show(&program, (320, 200), 7);
+    world.ask(&program, |client| client.hear_frame_clock().unwrap());
+    world.settle();
+    let before = heard(&mut world, &program);
+    assert_eq!(before.screen.as_deref(), Some("virtio0/0"));
+    assert_eq!(asks(&mut world, &program, true, Some("virtio0/1")), (800, 600));
+    world.show(&program, (800, 600), 8);
+    world.settle();
+    let after = heard(&mut world, &program);
+    assert_eq!(after.screen.as_deref(), Some("virtio0/1"));
+    assert!(after.batches > before.batches, "{before:?} {after:?}");
+}
+
+#[test]
+fn a_second_clock_for_a_window_ends_the_program() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, (320, 200), 7);
+    let second = world.ask(&program, |client| {
+        client.hear_frame_clock().unwrap();
+        client.hear_frame_clock()
+    });
+    let why = second.unwrap_err();
+    assert!(why.contains("frame clock already"), "{why}");
+}

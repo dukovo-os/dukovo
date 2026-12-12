@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The program hears when its window's frames must arrive
+//! (`dukovo_frame_clock_v1`, dukovo-frame-clock(7)), and keeps what it
+//! heard.
+
+use wayland_client::Proxy;
+use window_protocols::client::FrameClock;
+
+use crate::{Client, Outcome};
+
+pub use window_protocols::frame_clock::Timing;
+
+/// What the window server last said of the window's frame clock, as of
+/// the last batch that ended in `done`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Paced {
+    /// The name of the screen the window follows, as the `wl_output`
+    /// the event named says it; none while the window server has not
+    /// said.
+    pub screen: Option<String>,
+    /// The screen's refresh and the lead, once said.
+    pub timing: Option<Timing>,
+    /// How many batches ended in `done`.
+    pub batches: u32,
+}
+
+impl Client {
+    /// Asks for the frame clock of the window, which every program may.
+    ///
+    /// # Errors
+    ///
+    /// When there is no window, the window server does not offer frame
+    /// clocks, or is gone: asking for a second clock of the window is
+    /// the protocol's error, which ends the connection.
+    pub fn hear_frame_clock(&mut self) -> Outcome {
+        let backend = self.connection.backend();
+        let (Some(registry), Some(global)) = (&self.told.registry, self.told.clocks) else {
+            return Err("the window server offers no frame clock".into());
+        };
+        let surface = self.window()?.surface.id();
+        let clock = FrameClock::of(&backend, &registry.id(), global, &surface)?;
+        if let Some(window) = &mut self.window {
+            window.clock = Some(clock);
+        }
+        self.sent()
+    }
+
+    /// What the window server said of the window's frame clock, once
+    /// the program has all it sent.
+    ///
+    /// # Errors
+    ///
+    /// When the window has no frame clock, or the window server is
+    /// gone.
+    pub fn frame_clock_said(&mut self) -> Outcome<Paced> {
+        self.caught_up()?;
+        let clock = self.window()?.clock.as_ref().ok_or("the window has no frame clock")?;
+        let said = clock.said();
+        let screen = said.output.and_then(|output| {
+            let (global, _) = self.told.outputs.iter().find(|(_, bound)| bound.id() == output)?;
+            let (_, screen) = self.told.screens.iter().find(|(name, _)| name == global)?;
+            Some(screen.name.clone())
+        });
+        Ok(Paced { screen, timing: said.timing, batches: said.batches })
+    }
+}

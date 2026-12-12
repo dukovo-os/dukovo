@@ -16,6 +16,7 @@
 mod appearance;
 mod clipboard;
 mod described;
+mod paced;
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -67,6 +68,7 @@ use window_protocols::client;
 pub use appearance::{LookSaid, WindowColor};
 pub use clipboard::KINDS;
 pub use described::ReaderTold;
+pub use paced::{Paced, Timing};
 pub use window_protocols::accessibility::{Action, Spot};
 pub use window_protocols::client::Asked;
 pub use window_protocols::client::{BarSaid, ToneSaid};
@@ -268,6 +270,8 @@ struct Told {
     reads: Option<client::Global>,
     /// The global that tells a program the person's look.
     looks: Option<client::Global>,
+    /// The global that gives a window its frame clock.
+    clocks: Option<client::Global>,
     /// The number of the global that names windows.
     names: Option<u32>,
     decorations: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
@@ -350,6 +354,8 @@ struct Window {
     /// The window's accessible object, while the program says what
     /// the window holds.
     accessible: Option<client::Accessible>,
+    /// The window's frame clock, once the program asked for it.
+    clock: Option<client::FrameClock>,
     /// The buffer that shows, and its pixels' file.
     shown: Option<(wl_buffer::WlBuffer, File)>,
     /// The width and height of the buffer that shows, or of the area
@@ -589,6 +595,7 @@ impl Client {
             decoration: None,
             bar: None,
             accessible: None,
+            clock: None,
             shown: None,
             size: (0, 0),
             color: None,
@@ -1720,6 +1727,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "dukovo_accessibility_manager_v1" => told.describes = Some((name, version)),
                 "dukovo_reader_v1" => told.reads = Some((name, version)),
                 "dukovo_look_v1" => told.looks = Some((name, version)),
+                "dukovo_frame_clock_manager_v1" => told.clocks = Some((name, version)),
                 "zwp_input_timestamps_manager_v1" => {
                     told.times = Some(registry.bind(name, 1, handle, ()));
                 }

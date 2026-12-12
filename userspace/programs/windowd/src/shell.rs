@@ -99,6 +99,7 @@ use crate::appearance::{self, Appearance};
 use crate::clients::{self, Kind, Peer};
 use crate::clipboard::Clipboard;
 use crate::constraints::{self, Held};
+use crate::frame_clock;
 use crate::manager::Asked;
 use crate::places::{self, Key, Places};
 use crate::reader::{self, Reader};
@@ -162,6 +163,9 @@ pub struct Shell {
     _reader: GlobalId,
     /// Kept for as long as programs may hear of the person's look.
     _look: GlobalId,
+    /// Kept for as long as programs may ask when their windows' frames
+    /// must arrive.
+    _frame_clocks: GlobalId,
     /// Kept for as long as tests may drive the desktop's input (ADR
     /// 1039).
     #[cfg(feature = "test-input")]
@@ -248,6 +252,7 @@ impl Shell {
             _accessibility: access::offer(display),
             _reader: reader::offer(display),
             _look: appearance::offer(display),
+            _frame_clocks: frame_clock::offer(display),
             #[cfg(feature = "test-input")]
             _test_input: test_input::offer(display),
             appearance: Appearance::new(display),
