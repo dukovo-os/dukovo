@@ -634,6 +634,11 @@ dukovo-check userspace/programs/systools/src/elevate.rs userspace/programs/systo
 dukovo-check userspace/programs/systools/src/snap.rs userspace/programs/systools/src/alerts/command.rs
 dukovo-check userspace/programs/systools/src/timed.rs userspace/programs/systools/src/sysupdate/checked.rs
 dukovo-check userspace/programs/sshd/
+dukui-window userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
+dukui-window userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+dukui-window kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+dukui-window kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ userspace/programs/window-frame/
+dukui-window tools/xtask/src/userspace.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 dukui-reader-v2 userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/jetbrains-mono/ tools/xtask/src/userspace.rs
 dukui-reader-v2 userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/consoled/ userspace/programs/window-protocols/
 dukui-reader-v2 userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/

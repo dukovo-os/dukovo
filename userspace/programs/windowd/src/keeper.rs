@@ -54,6 +54,7 @@ use crate::log;
 use crate::socket::{Place, Sockets};
 
 /// The window server, as `desktop` starts it.
+#[cfg(not(feature = "test-input"))]
 const SERVER: &str = "/system/commands/windowd";
 
 /// The exit status of a window server that asks to be started again.
@@ -485,6 +486,20 @@ fn keep(keeper: &mut Keeper, mut woken: &File) -> Result<u8, String> {
     }
 }
 
+/// The program that serves the desktop: the installed windowd.
+#[cfg(not(feature = "test-input"))]
+fn server() -> Result<PathBuf, String> {
+    Ok(SERVER.into())
+}
+
+/// The program that serves the desktop: this one, as it was started, so
+/// that a test image's windowd, which runs from wherever the test
+/// carries it, starts itself and not the installed one (ADR 1039).
+#[cfg(feature = "test-input")]
+fn server() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|err| format!("the window server's own path: {err}"))
+}
+
 /// Runs a desktop that starts `command` in it, if that names a program,
 /// to its end; `at_sign_in` if the person's sign-in starts it, and not
 /// the person by hand. Returns the exit status: the command's if the
@@ -500,7 +515,7 @@ pub fn run(command: Vec<OsString>, at_sign_in: bool) -> Result<ExitCode, String>
         .map_err(|err| format!("the socket for the programs: {err}"))?;
     let woken = catch_signals().map_err(|err| format!("the signals could not be caught: {err}"))?;
     let came_up = CameUp::new(crate::came_up::note(), at_sign_in);
-    let mut keeper = Keeper::new(sockets, command, SERVER.into(), came_up);
+    let mut keeper = Keeper::new(sockets, command, server()?, came_up);
     let kept = keep(&mut keeper, &woken);
     keeper.over();
     kept.map(ExitCode::from)

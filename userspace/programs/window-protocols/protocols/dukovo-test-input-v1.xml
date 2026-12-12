@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_test_input_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="input and the window list, for tests">
+    A test drives the desktop from outside the programs it tests: it
+    presses keys, moves the pointer, clicks and turns the wheel, and it
+    learns which windows exist and which has the keyboard. The input
+    goes through the same calls a keyboard or a mouse of the machine
+    makes, so the desktop's shortcuts, its choice of the window that has
+    the keyboard and its rules for the pointer apply to it as they do to
+    a person's.
+
+    Only a window server built for test images offers this global. A
+    window server of a release image has no code for it (ADR 1039).
+
+    Each window is known by a number the window server gives it for as
+    long as it lives. The numbers are the test input's own: they say
+    nothing to any other protocol.
+  </description>
+
+  <interface name="dukovo_test_input_v1" version="1">
+    <description summary="input and windows, for a test">
+      The global a test program binds. A program that binds it more than
+      once has each object told of the windows and sends input of its
+      own.
+    </description>
+
+    <enum name="error">
+      <entry name="untypable" value="0"
+             summary="the person's layout has no key for a character"/>
+      <entry name="bad_axis" value="1"
+             summary="a scroll names an axis that is neither"/>
+    </enum>
+
+    <enum name="axis">
+      <description summary="which wheel turns">
+        The axes of a scroll request.
+      </description>
+      <entry name="vertical" value="0" summary="the wheel that scrolls up and down"/>
+      <entry name="horizontal" value="1" summary="the wheel that scrolls left and right"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop driving the desktop">
+        The window server sends nothing more to the object. Keys and
+        buttons the object pressed and did not release stay pressed.
+      </description>
+    </request>
+
+    <request name="key">
+      <description summary="press or release a key of the keyboard">
+        A key of a keyboard goes down (pressed is 1) or up (pressed is
+        0). The code is an evdev key code, such as KEY_A, 30. The time
+        of the event is the window server's own.
+      </description>
+      <arg name="code" type="uint"/>
+      <arg name="pressed" type="uint"/>
+    </request>
+
+    <request name="type_text">
+      <description summary="type text with the person's layout">
+        Each character of the text is typed: its key goes down and up,
+        with Shift held where the person's layout needs it for that
+        character, and with AltGr where it needs that. A character no
+        key of the layout types is the untypable error, and none of the
+        text is typed.
+      </description>
+      <arg name="text" type="string"/>
+    </request>
+
+    <request name="pointer_to">
+      <description summary="move the pointer">
+        The pointer goes to a place of the desktop, in logical pixels
+        from the top left corner of the first screen, or as near it as
+        the screens reach.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+
+    <request name="button">
+      <description summary="press or release a button of the pointer">
+        A button goes down (pressed is 1) or up (pressed is 0). The code
+        is an evdev button code, such as BTN_LEFT, 272.
+      </description>
+      <arg name="code" type="uint"/>
+      <arg name="pressed" type="uint"/>
+    </request>
+
+    <request name="scroll">
+      <description summary="turn a wheel">
+        The wheel of the axis turns by a number of clicks. A positive
+        number of vertical clicks scrolls up, away from the person, and
+        a positive number of horizontal clicks scrolls right. An axis
+        that is not one of the axis enum is the bad_axis error.
+      </description>
+      <arg name="axis" type="uint" enum="axis"/>
+      <arg name="clicks" type="int"/>
+    </request>
+
+    <event name="window">
+      <description summary="a window is there">
+        A toplevel window maps, or its app ID or its title changed.
+        The app ID is the one the window's program gave, or its bundle's
+        ID for an app. Either may be empty, and each is cut to 512
+        bytes.
+      </description>
+      <arg name="number" type="uint"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+    </event>
+
+    <event name="closed">
+      <description summary="a window is gone">
+        The window of the number is gone, and the number is not given
+        to another.
+      </description>
+      <arg name="number" type="uint"/>
+    </event>
+
+    <event name="active">
+      <description summary="which window has the keyboard">
+        The window of the number has the keyboard, or none does, if the
+        number is 0.
+      </description>
+      <arg name="number" type="uint"/>
+    </event>
+
+    <event name="done">
+      <description summary="what was sent is whole">
+        Ends a batch of events. The first batch, sent when the object is
+        bound, lists every toplevel that is mapped. A later batch
+        follows each change of the windows.
+      </description>
+    </event>
+  </interface>
+</protocol>

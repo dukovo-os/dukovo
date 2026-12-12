@@ -14,6 +14,9 @@
 //! ([`crate::manager`]): what it does not keep reaches the program
 //! whose surface is under the pointer, or which has the keyboard.
 
+#[cfg(feature = "test-input")]
+mod driven;
+
 use std::io;
 use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixStream;
@@ -67,6 +70,8 @@ use crate::screens::{Failed, Magnifier, Pointing, Screens, Told};
 use crate::settings::screens::ScreensSet;
 use crate::settings::{Choice, Colors, Keys, Magnifying, Settings};
 use crate::shell::Shell;
+#[cfg(feature = "test-input")]
+use crate::test_input;
 use crate::windows::Under;
 use window_frame::filter::{self, Filter};
 
@@ -807,6 +812,8 @@ where
     /// `wrote` names.
     pub fn programs_wrote(&mut self, wrote: impl IntoIterator<Item = usize>) {
         self.clients.hear(&mut self.display, &mut self.shell, wrote);
+        #[cfg(feature = "test-input")]
+        self.drive();
         self.settle();
     }
 
@@ -828,6 +835,8 @@ where
             }
         }
         self.manager.check(&mut self.shell);
+        #[cfg(feature = "test-input")]
+        test_input::settle(&mut self.shell);
         let (listens, views) = (self.shell.reader.listens(), self.screens.views());
         if listens || views {
             let own = Own::of(self.manager.showing(), &self.banners, &self.shell.windows);

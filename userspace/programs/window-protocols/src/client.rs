@@ -9,6 +9,8 @@
 //! its own protocol is here too (`dukovo_reader_v1`, ADR 0881), and so
 //! are hearing the person's look (`dukovo_look_v1`, ADR 1024) and when
 //! a window's frames must arrive (`dukovo_frame_clock_v1`, ADR 1078).
+//! A test program's side of `dukovo_test_input_v1` (ADR 1039) is in
+//! `client/test_input.rs`.
 //!
 //! The protocols are spoken from this crate's tables, by the numbers of
 //! their requests and events, with no code written by a tool: this is
@@ -33,6 +35,10 @@ use crate::look::{self, LOOK, Measurement, Renderer, TOKENS_MOST, Temperature};
 use crate::reader::{self, HELD_SHIFT, HOW_AFTER, HOW_NOW, Kind, Typed, event, request as asks};
 use crate::session;
 use crate::title_bar::{self, Mode, Scheme, bar};
+
+mod test_input;
+
+pub use test_input::{TestInput, WindowSaid, WindowsSaid};
 
 /// The number of `wl_registry.bind` among the registry's requests.
 pub const BIND: u16 = 0;

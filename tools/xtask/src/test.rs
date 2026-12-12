@@ -618,6 +618,12 @@ const GAMES_FILES: u8 = 63;
 /// desktop's three later games alone ([`cases::desktop_more_games::make_disk`]).
 const MORE_GAMES_FILES: u8 = 64;
 
+/// [`Disk::fat`] for a FAT32 disk that holds the test programs of the
+/// `dukui-window` test, which `ob` builds for it: a window server with test
+/// input, the test driver, the test window and a script
+/// ([`cases::dukui_window::make_disk`]).
+const DUKUI_FILES: u8 = 65;
+
 /// [`Disk::fat`] for a disk of zeros, sparse on the host, that a test makes
 /// a Btrfs on and fills, which the host then checks with `btrfs check`
 /// ([`btrfs_checked`]): `dirty-limit`'s, larger than the machine's memory.
@@ -1508,6 +1514,13 @@ const fn fat_disk(kib: u64, fat: u8, label: &'static str, table: Table, bus: Bus
 /// `/volumes/<disk>`.
 const fn bundle_files_disk(kib: u64, label: &'static str) -> Disk {
     Disk { fat: BUNDLE_FILES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
+}
+
+/// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding the test
+/// programs of the `dukui-window` test ([`DUKUI_FILES`]), which Spark mounts
+/// at `/volumes/<disk>`.
+const fn dukui_files_disk(kib: u64, label: &'static str) -> Disk {
+    Disk { fat: DUKUI_FILES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
 }
 
 /// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding the Go
@@ -6126,6 +6139,11 @@ fn make_disks(
         }
         if disk.fat == CONTAINER_ARCHIVES {
             cases::containers_podman::make_archives_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_FILES {
+            cases::dukui_window::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

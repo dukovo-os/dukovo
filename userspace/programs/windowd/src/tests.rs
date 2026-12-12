@@ -29,6 +29,8 @@ mod seeing;
 mod shared;
 mod snap;
 mod suspended;
+#[cfg(feature = "test-input")]
+mod test_input;
 mod typing;
 mod who;
 mod zoomed;

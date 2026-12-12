@@ -1,0 +1,354 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The commands of the driver's command line, and what each does.
+
+use std::io::{self, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use input::abi::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
+use window_protocols::client::WindowsSaid;
+use window_protocols::test_input::Axis;
+
+use crate::driver::{Driver, Error};
+use crate::keys::{self, Chord};
+
+/// How long `wait` waits if it is given no time.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The pointer's buttons `click` knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    /// The left button, which is the primary one.
+    Left,
+    /// The right button.
+    Right,
+    /// The middle button, the wheel's.
+    Middle,
+}
+
+impl Button {
+    /// The evdev code of the button.
+    pub const fn code(self) -> u16 {
+        match self {
+            Button::Left => BTN_LEFT,
+            Button::Right => BTN_RIGHT,
+            Button::Middle => BTN_MIDDLE,
+        }
+    }
+}
+
+/// What the driver is asked to do.
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    /// Say each window, and which has the keyboard.
+    Windows,
+    /// Wait for a window of the app, and say its number.
+    Wait {
+        /// The app ID the window has.
+        app_id: String,
+        /// How long to wait for it.
+        patience: Duration,
+    },
+    /// Press each chord in turn.
+    Keys(Vec<Chord>),
+    /// Type the text with the person's layout.
+    Type(String),
+    /// Move the pointer to a place of the desktop.
+    Pointer {
+        /// Logical pixels from the left edge of the first screen.
+        x: f64,
+        /// Logical pixels from its top edge.
+        y: f64,
+    },
+    /// Press and release a button.
+    Click(Button),
+    /// Turn a wheel by clicks.
+    Scroll {
+        /// The wheel.
+        axis: Axis,
+        /// How many clicks, up or to the right if positive.
+        clicks: i32,
+    },
+    /// Send a line to the command socket of a `dukui-test` window.
+    Tell {
+        /// The window's name.
+        name: String,
+        /// The line, which is the words after the name joined by spaces.
+        line: String,
+    },
+}
+
+/// The number `word` is, for the argument named `what`.
+fn number<T: std::str::FromStr>(word: &str, what: &str) -> Result<T, String> {
+    word.parse().map_err(|_| format!("`{word}` is not a number for {what}"))
+}
+
+impl Command {
+    /// The command `words` ask for, the program's own name left out.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with the words, for the person who typed them.
+    pub fn parse(words: &[String]) -> Result<Command, String> {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            [] => Err("no command".to_owned()),
+            ["windows"] => Ok(Command::Windows),
+            ["wait", app_id] => {
+                Ok(Command::Wait { app_id: (*app_id).to_owned(), patience: PATIENCE })
+            }
+            ["wait", app_id, seconds] => {
+                let patience =
+                    Duration::from_secs_f64(number::<f64>(seconds, "the seconds")?.max(0.0));
+                Ok(Command::Wait { app_id: (*app_id).to_owned(), patience })
+            }
+            ["keys"] => Err("`keys` needs at least one key".to_owned()),
+            ["keys", chords @ ..] => {
+                let chords = chords.iter().map(|chord| keys::chord(chord));
+                Ok(Command::Keys(chords.collect::<Result<_, _>>()?))
+            }
+            ["type"] => Err("`type` needs the text to type".to_owned()),
+            ["type", text @ ..] => Ok(Command::Type(text.join(" "))),
+            ["pointer", x, y] => Ok(Command::Pointer {
+                x: number(x, "the pointer's x")?,
+                y: number(y, "the pointer's y")?,
+            }),
+            ["click"] => Ok(Command::Click(Button::Left)),
+            ["click", button] => Ok(Command::Click(match *button {
+                "left" => Button::Left,
+                "right" => Button::Right,
+                "middle" => Button::Middle,
+                other => return Err(format!("`{other}` is not a button: left, right or middle")),
+            })),
+            ["scroll", direction] => scroll(direction, "1"),
+            ["scroll", direction, clicks] => scroll(direction, clicks),
+            ["tell", name, line @ ..] if !line.is_empty() => {
+                Ok(Command::Tell { name: (*name).to_owned(), line: line.join(" ") })
+            }
+            ["tell", ..] => Err("`tell` needs a window's name and a line".to_owned()),
+            [other, ..] => Err(format!("`{other}` is not a command, or lacks its arguments")),
+        }
+    }
+}
+
+/// The scroll of `direction` by `clicks`: up and right turn a wheel the
+/// positive way.
+fn scroll(direction: &str, clicks: &str) -> Result<Command, String> {
+    let clicks: i32 = number(clicks, "the clicks")?;
+    let (axis, sign) = match direction {
+        "up" => (Axis::Vertical, 1),
+        "down" => (Axis::Vertical, -1),
+        "right" => (Axis::Horizontal, 1),
+        "left" => (Axis::Horizontal, -1),
+        other => return Err(format!("`{other}` is not a direction: up, down, left or right")),
+    };
+    Ok(Command::Scroll { axis, clicks: clicks.saturating_mul(sign) })
+}
+
+/// The lines `windows` says of `said`: a number, the app ID and the
+/// title for each window, `*` before the one with the keyboard. An app
+/// ID of none is `-`, so that the columns hold.
+pub fn window_lines(said: &WindowsSaid) -> Vec<String> {
+    let line = |window: &window_protocols::client::WindowSaid| {
+        let mark = if window.number == said.active { "*" } else { " " };
+        let app_id = if window.app_id.is_empty() { "-" } else { window.app_id.as_str() };
+        format!("{mark} {} {app_id} {}", window.number, window.title)
+    };
+    said.windows.iter().map(line).collect()
+}
+
+/// Where the command socket of the `dukui-test` window called `name`
+/// is: in the folder XDG_RUNTIME_DIR names, or in /tmp without it.
+///
+/// # Errors
+///
+/// When `name` is no name of a window: it is empty or has a `/` in it.
+pub fn socket_of(name: &str) -> Result<PathBuf, String> {
+    if name.is_empty() || name.contains(['/', '\0']) || name == "." || name == ".." {
+        return Err(format!("`{name}` is not the name of a window"));
+    }
+    let folder = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute())
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    Ok(folder.join("dukui-test").join(name))
+}
+
+/// Writes `line` to the command socket of the window called `name`.
+///
+/// # Errors
+///
+/// When the name is none, or no window listens at its socket.
+pub fn tell(name: &str, line: &str) -> Result<(), String> {
+    let place = socket_of(name)?;
+    let said = |why: io::Error| {
+        format!("no `dukui-test` window called {name} listens at {}: {why}", place.display())
+    };
+    let mut socket = UnixStream::connect(&place).map_err(said)?;
+    socket.write_all(format!("{line}\n").as_bytes()).map_err(said)
+}
+
+/// Does `command` through `driver`, and writes what it says to `out`.
+///
+/// # Errors
+///
+/// Why the command could not be done, in words for the person who ran
+/// it.
+pub fn run(driver: &mut Driver, command: Command, out: &mut impl Write) -> Result<(), String> {
+    let input = driver.input();
+    let sent = match command {
+        Command::Windows => {
+            let lines = window_lines(&driver.said());
+            return lines
+                .iter()
+                .try_for_each(|line| writeln!(out, "{line}"))
+                .map_err(|e| e.to_string());
+        }
+        Command::Wait { app_id, patience } => return wait(driver, &app_id, patience, out),
+        Command::Tell { name, line } => return tell(&name, &line),
+        Command::Keys(chords) => chords
+            .iter()
+            .flat_map(Chord::events)
+            .try_for_each(|(code, down)| input.key(code.into(), down)),
+        Command::Type(text) => input.type_text(&text),
+        Command::Pointer { x, y } => input.pointer_to(x, y),
+        Command::Click(button) => input
+            .button(button.code().into(), true)
+            .and_then(|()| input.button(button.code().into(), false)),
+        Command::Scroll { axis, clicks } => input.scroll(axis, clicks),
+    };
+    sent.map_err(|why| Error::from(why).to_string())?;
+    driver.finish().map_err(|why| why.to_string())
+}
+
+/// Waits for a window of the app `app_id` for `patience`, and says its
+/// number.
+fn wait(
+    driver: &mut Driver,
+    app_id: &str,
+    patience: Duration,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let of_app = |said: &WindowsSaid| {
+        said.windows.iter().find(|window| window.app_id == app_id).map(|window| window.number)
+    };
+    let found = driver.wait_for(patience, of_app).map_err(|why| why.to_string())?;
+    let number = found.ok_or_else(|| {
+        format!("no window of {app_id} showed within {} seconds", patience.as_secs_f64())
+    })?;
+    writeln!(out, "{number}").map_err(|why| why.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use window_protocols::client::WindowSaid;
+
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    fn parsed(line: &str) -> Result<Command, String> {
+        Command::parse(&words(line))
+    }
+
+    #[test]
+    fn wait_has_ten_seconds_unless_it_is_given_others() {
+        let Ok(Command::Wait { app_id, patience }) = parsed("wait org.example.Notes") else {
+            panic!("not a wait");
+        };
+        assert_eq!((app_id.as_str(), patience), ("org.example.Notes", Duration::from_secs(10)));
+        let Ok(Command::Wait { patience, .. }) = parsed("wait org.example.Notes 2.5") else {
+            panic!("not a wait");
+        };
+        assert_eq!(patience, Duration::from_millis(2500));
+        assert!(parsed("wait a soon").unwrap_err().contains("`soon` is not a number"));
+    }
+
+    #[test]
+    fn keys_are_chords_in_the_order_given() {
+        let Ok(Command::Keys(chords)) = parsed("keys a ctrl+s enter") else { panic!("not keys") };
+        let keys: Vec<u16> = chords.iter().map(|chord| chord.key).collect();
+        assert_eq!(keys, [input::abi::KEY_A, input::abi::KEY_S, input::abi::KEY_ENTER]);
+        assert_eq!(chords[1].modifiers, [input::abi::KEY_LEFTCTRL]);
+        assert!(parsed("keys").is_err());
+        assert!(parsed("keys a nokey").unwrap_err().contains("`nokey`"));
+    }
+
+    #[test]
+    fn typed_words_are_one_text_with_single_spaces() {
+        assert_eq!(
+            parsed("type hello big world").unwrap(),
+            Command::Type("hello big world".into())
+        );
+        assert!(parsed("type").is_err());
+    }
+
+    #[test]
+    fn the_pointer_takes_two_numbers_and_click_a_button_that_is_left_for_none() {
+        assert_eq!(parsed("pointer 10 20.5").unwrap(), Command::Pointer { x: 10.0, y: 20.5 });
+        assert!(parsed("pointer 10").is_err());
+        assert!(parsed("pointer ten 10").unwrap_err().contains("`ten`"));
+        assert_eq!(parsed("click").unwrap(), Command::Click(Button::Left));
+        assert_eq!(parsed("click middle").unwrap(), Command::Click(Button::Middle));
+        assert!(parsed("click back").unwrap_err().contains("left, right or middle"));
+    }
+
+    #[test]
+    fn a_scroll_up_or_to_the_right_turns_the_wheel_the_positive_way() {
+        let scrolled = |line| match parsed(line) {
+            Ok(Command::Scroll { axis, clicks }) => (axis, clicks),
+            other => panic!("not a scroll: {other:?}"),
+        };
+        assert_eq!(scrolled("scroll up"), (Axis::Vertical, 1));
+        assert_eq!(scrolled("scroll down 3"), (Axis::Vertical, -3));
+        assert_eq!(scrolled("scroll right 2"), (Axis::Horizontal, 2));
+        assert_eq!(scrolled("scroll left"), (Axis::Horizontal, -1));
+        assert!(parsed("scroll sideways").unwrap_err().contains("up, down, left or right"));
+    }
+
+    #[test]
+    fn tell_joins_the_rest_of_the_words_into_one_line() {
+        let told = Command::Tell { name: "one".into(), line: "color 2266aa".into() };
+        assert_eq!(parsed("tell one color 2266aa").unwrap(), told);
+        assert!(parsed("tell one").is_err());
+    }
+
+    #[test]
+    fn a_word_that_is_no_command_is_named() {
+        assert!(parsed("dance").unwrap_err().contains("`dance`"));
+        assert!(Command::parse(&[]).is_err());
+    }
+
+    #[test]
+    fn windows_are_said_with_a_star_before_the_one_with_the_keyboard() {
+        let window = |number, app_id: &str, title: &str| WindowSaid {
+            number,
+            app_id: app_id.into(),
+            title: title.into(),
+        };
+        let said = WindowsSaid {
+            windows: vec![
+                window(1, "org.dukovo.DukuiTest", "DukUI test one"),
+                window(2, "", "Plain"),
+            ],
+            active: 2,
+            batches: 1,
+        };
+        assert_eq!(window_lines(&said), ["  1 org.dukovo.DukuiTest DukUI test one", "* 2 - Plain"]);
+    }
+
+    #[test]
+    fn a_window_s_socket_is_in_the_runtime_folder_and_a_name_cannot_leave_it() {
+        let place = socket_of("one").unwrap();
+        assert_eq!(place.file_name().unwrap(), "one");
+        assert_eq!(place.parent().unwrap().file_name().unwrap(), "dukui-test");
+        for name in ["", "a/b", "..", "."] {
+            assert!(socket_of(name).is_err(), "{name}");
+        }
+    }
+}

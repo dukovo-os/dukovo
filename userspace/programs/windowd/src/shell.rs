@@ -106,6 +106,8 @@ use crate::settings::TitleBars;
 use crate::shm::Files;
 use crate::stamps::Stamps;
 use crate::tearing;
+#[cfg(feature = "test-input")]
+use crate::test_input::{self, TestInput};
 use crate::titlebar::{self, TitleBar, Tone};
 use crate::windows::resize::answered;
 use crate::windows::{Desk, Known, Windows, elevated};
@@ -160,6 +162,10 @@ pub struct Shell {
     _reader: GlobalId,
     /// Kept for as long as programs may hear of the person's look.
     _look: GlobalId,
+    /// Kept for as long as tests may drive the desktop's input (ADR
+    /// 1039).
+    #[cfg(feature = "test-input")]
+    _test_input: GlobalId,
     /// Where events of windowd's own protocols are sent from.
     display: DisplayHandle,
     popups: PopupManager,
@@ -199,6 +205,9 @@ pub struct Shell {
     pub reader: Reader,
     /// What every program is told of the person's look.
     pub appearance: Appearance,
+    /// What the tests that drive the desktop asked for, and were told.
+    #[cfg(feature = "test-input")]
+    pub test_input: TestInput,
     /// What changed.
     pub changed: Changed,
     /// The lock lights the keyboards are to show, when they changed.
@@ -239,7 +248,11 @@ impl Shell {
             _accessibility: access::offer(display),
             _reader: reader::offer(display),
             _look: appearance::offer(display),
+            #[cfg(feature = "test-input")]
+            _test_input: test_input::offer(display),
             appearance: Appearance::new(display),
+            #[cfg(feature = "test-input")]
+            test_input: TestInput::new(display),
             reader: Reader::new(display),
             stamps: Stamps::offer(display),
             files: Files::default(),

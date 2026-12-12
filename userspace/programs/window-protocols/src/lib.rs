@@ -26,6 +26,7 @@ pub mod frame_clock;
 pub mod look;
 pub mod reader;
 pub mod session;
+pub mod test_input;
 pub mod title_bar;
 #[cfg(test)]
 mod xml;

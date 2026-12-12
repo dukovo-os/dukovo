@@ -61,6 +61,8 @@ mod shm;
 mod socket;
 mod stamps;
 mod tearing;
+#[cfg(feature = "test-input")]
+mod test_input;
 mod tips;
 mod titlebar;
 mod windows;

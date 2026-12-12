@@ -1661,6 +1661,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-driver"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "input",
+ "sysapi",
+ "wayland-client",
+ "window-protocols",
+]
+
+[[package]]
 name = "dukui-platform"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1670,6 +1680,13 @@ dependencies = [
  "wayland-protocols",
  "window-protocols",
  "xkbcommon",
+]
+
+[[package]]
+name = "dukui-test"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui-platform",
 ]
 
 [[package]]
@@ -6945,6 +6962,7 @@ dependencies = [
  "desktop-reader",
  "display",
  "display-pattern",
+ "dukui-driver",
  "dukui-platform",
  "dukui-tokens",
  "input",

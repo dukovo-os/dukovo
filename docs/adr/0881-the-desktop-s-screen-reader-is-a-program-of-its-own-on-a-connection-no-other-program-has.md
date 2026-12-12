@@ -94,3 +94,6 @@ person does. What it parses, it parses for all of that.
 - A person who wants another screen reader than Dukovo's cannot
   choose one yet. That is a cost, logged in `docs/deferred.md` with
   the interface it waits for.
+- A windowd built for test images, with the feature `test-input`, also
+  serves the test driver, and a release windowd has no code for it
+  ([1039](1039-the-test-driver-and-windowd-s-test-input-exist-only-in-test-images.md)).
