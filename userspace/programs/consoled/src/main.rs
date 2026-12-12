@@ -460,6 +460,15 @@ impl Consoled {
         self.screen.invalidate();
     }
 
+    /// The person chose console `index`, with consoled's keys, a braille
+    /// display's, or the keys of the borrower that has the screens.
+    fn chose(&mut self, index: usize) {
+        if self.graphical.is_none_or(|graphical| graphical.index != index) {
+            self.chose_text_console();
+        }
+        self.switch(index);
+    }
+
     /// The person chose a text console: consoled draws, and the
     /// graphical console is lent only when it is chosen.
     fn chose_text_console(&mut self) {
@@ -560,7 +569,7 @@ impl Consoled {
         if let Some(console) = heard.console.filter(|&console| Some(console) != own)
             && !heard.left
         {
-            self.switch(console);
+            self.chose(console);
         }
     }
 
@@ -663,12 +672,7 @@ impl Consoled {
                 console.term.reset_view();
                 console.type_keys(&bytes);
             }
-            Action::Switch(index) => {
-                if self.graphical.is_none_or(|graphical| graphical.index != index) {
-                    self.chose_text_console();
-                }
-                self.switch(index);
-            }
+            Action::Switch(index) => self.chose(index),
             Action::Page(direction) => {
                 let half = (self.screen.rows() / 2).max(1) as isize;
                 self.consoles[self.active].term.scroll_view(direction * half);
@@ -718,10 +722,7 @@ impl Consoled {
                     self.lender.pass(Told::Console(console));
                 }
             }
-            braille::Input::Switch(number) => {
-                self.chose_text_console();
-                self.switch(number - 1);
-            }
+            braille::Input::Switch(number) => self.chose(number - 1),
         }
     }
 

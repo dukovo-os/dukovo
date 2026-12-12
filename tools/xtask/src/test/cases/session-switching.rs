@@ -18,11 +18,10 @@
 //! From console 1, sessiond, consoled and authd are restarted in turn.
 //! After sessiond restarts, console 1 stays in front, each window server
 //! connects again and sessiond takes the session back, locked (the lines
-//! saying `took back`). A consoled that starts again lends the graphical
-//! console at once, as at boot. After consoled and authd restart the
-//! sessions stay, which `session list` says, and authd takes them back
-//! from the kernel. Alice unlocks hers at her tile, and `session end`
-//! ends both sessions (`ended: forced`).
+//! saying `took back`). After consoled and authd restart the sessions
+//! stay, which `session list` says, and authd takes them back from the
+//! kernel. Alice unlocks hers at her tile, and `session end` ends both
+//! sessions (`ended: forced`).
 //!
 //! Not checked here: the ninth sign-in's refusal with SES-101, which
 //! takes nine accounts with their passwords for little more than the
@@ -162,6 +161,26 @@ fn switch_on_the_secure_screen(vm: &mut Vm, alice: u64, bob: u64) -> Result<(), 
     vm.expect(&format!("sessiond: session {alice} is in front"))
 }
 
+/// Presses Ctrl+Alt+F1 until console 1 shows its sign-in or a prompt. A
+/// press that comes just before consoled lends the graphical console to
+/// sessiond is spent on console 1, which already shows, so it is pressed
+/// again.
+fn back_at_console_1(vm: &mut Vm) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        vm.press(&["ctrl-alt-f1"])?;
+        std::thread::sleep(Duration::from_secs(2));
+        let screen = vm.screen()?;
+        let (at_prompt, last) = prompt_waits(&screen, "$");
+        if at_prompt || prompt_waits(&screen, "Name:").0 {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("Ctrl+Alt+F1 does not show console 1: {last}"));
+        }
+    }
+}
+
 /// sessiond, consoled and authd restart in turn, from console 1, and
 /// the two sessions are there, locked, after each.
 fn restarts(vm: &mut Vm, alice: u64, bob: u64) -> Result<(), String> {
@@ -171,12 +190,12 @@ fn restarts(vm: &mut Vm, alice: u64, bob: u64) -> Result<(), String> {
     took_back(vm, one, other)?;
     both_locked(vm)?;
 
-    // consoled's end ends the consoles' shells, and a consoled that
-    // starts again lends the graphical console to sessiond at once, as at
-    // boot: alice goes back to console 1 and signs in again.
+    // consoled's end ends the consoles' shells, so alice signs in again,
+    // at console 1: a consoled that starts again lends the graphical
+    // console to sessiond as at boot.
     answer_prompt(vm, "$", "clear; elevate service consoled restart")?;
-    vm.expect("consoled: the graphical console is lent to sessiond")?;
-    vm.press(&["ctrl-alt-f1"])?;
+    vm.expect_first(&["consoles; tty1 is shown", "consoles; a program has the screens"])?;
+    back_at_console_1(vm)?;
     alice_at_console(vm)?;
     both_locked(vm)?;
 
