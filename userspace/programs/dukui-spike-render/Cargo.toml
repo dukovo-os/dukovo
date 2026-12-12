@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The renderer spike of DukUI's design (section 45.1, row S): throwaway
+# code that measures the candidate renderers on the machines of section
+# 44.1, never merged. Its findings go into ADRs 1051 and 1079.
+
+[package]
+name = "dukui-spike-render"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Both of vello_cpu's pipelines: the 8-bit one for speed and the float
+# one, which the design asks the cost of (section 36.3).
+vello_cpu = { version = "0.5", features = ["f32_pipeline"] }
+vello_common = "0.5"
+# The scalar level, so the spike can compare SIMD paths' pixels with it
+# (fact 2 of section 49).
+fearless_simd = { version = "1.3", features = ["force_support_fallback"] }
+tiny-skia = "0.12"
+skrifa = "0.50"
+half = "2.7"
+sysapi = { path = "../sysapi" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# A memfd and FALLOC_FL_PUNCH_HOLE through safe calls, which only Linux
+# has here.
+rustix = { version = "1", features = ["fs"] }
+
+
+[lints]
+workspace = true

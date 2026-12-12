@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The spikes DukUI's design runs before its first code merges (design
+# section 45.1, row S): the renderer and its copies, and the CPU pool on
+# Radix's scheduler. Throwaway programs on a branch of their own; this
+# test only runs them and keeps what they print, each result a `SPIKE`
+# line of JSON, for the reports behind ADRs 1028, 1051 and 1079.
+about = "DukUI's renderer and pools spikes print their measurements"
+time = "90m"
+only_by_name = true
+# A scene may compute for a minute or more before its line.
+stall = "15m"
+
+# The base clock for every row, as the other performance tests hold it.
+[[step]]
+run = "tune set benchmark"
+root = true
+expect = "the profile is benchmark"
+
+# What the screen is: the firmware's mode decides whether the 4K rows
+# also had a screen of 3840 by 2160 behind them.
+[[step]]
+run = "cat /kernel/class/display/state; echo display-state-read"
+expect = "display-state-read"
+
+[[step]]
+run = "/system/tests/posix/dukui-spike-render all --samples /tmp/dukui-spike-samples"
+expect = "SPIKE done"
+
+# The pools as root, which may raise a thread's class, and as the lab's
+# ordinary account, which an app runs as and which may only lower it.
+[[step]]
+run = "/system/tests/posix/dukui-spike-pools all"
+root = true
+expect = "SPIKE done"
+
+[[step]]
+run = "/system/tests/posix/dukui-spike-pools all"
+expect = "SPIKE done"
+
+[[step]]
+run = "tune set balanced"
+root = true
+expect = "the profile is balanced"

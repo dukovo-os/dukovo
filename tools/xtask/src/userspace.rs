@@ -163,6 +163,8 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/terminal", "terminal"),
     ("system/commands/windowd", "windowd"),
     ("system/tests/posix/display-test", "display-test"),
+    ("system/tests/posix/dukui-spike-pools", "dukui-spike-pools"),
+    ("system/tests/posix/dukui-spike-render", "dukui-spike-render"),
     ("system/tests/posix/fuse-test", "fuse-test"),
     ("system/tests/posix/git-https-test", "git-https-test"),
     ("system/tests/posix/monitoring-test", "monitoring-test"),

@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The pools spike for DukUI 23a (design sections 38.2 and 38.3, facts 8
+# and 23 of section 49): a prototype of the CPU pool, and what Radix's
+# scheduler gives it. Throwaway code; its report is what lands.
+
+[package]
+name = "dukui-spike-pools"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[dependencies]
+crossbeam-deque = "=0.8.8"
+libc = "0.2.191"
+sysapi = { path = "../sysapi" }
+
+
+[lints]
+workspace = true
