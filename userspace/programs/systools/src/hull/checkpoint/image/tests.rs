@@ -37,8 +37,10 @@ fn an_image_reads_back_whole() {
     assert_eq!(image.processes.len(), 1);
     assert_eq!(image.processes[0].threads.len(), 1);
     assert_eq!(image.processes[0].memory.regions.len(), 2);
-    assert_eq!(image.files.len(), 1);
+    assert_eq!(image.files.len(), 2);
     assert_eq!(image.files[0].holders, [Holder { process: 1, fd: 3 }]);
+    let netlink = file_record(&image.files[1]).unwrap();
+    assert_eq!(image.linuxd.socket_of(&netlink), Some(1));
     assert!(image.process(1).is_some() && image.process(2).is_none());
 }
 

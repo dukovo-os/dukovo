@@ -21,8 +21,10 @@
 //! them, and `files.img` holds their queues' bytes, the content of deleted
 //! and memory files and each System V segment's bytes, whole. `sockets.json`
 //! holds the network sockets' records, `ipc.json` the System V objects',
-//! `mapped.json` the SHA-256 of each file a mapping maps, and `stats-dump`
-//! the times, as CRIU writes them (`stats.rs`).
+//! `linuxd.json` linuxd's netlink sockets, which the files on them are
+//! joined to by node number ([`linuxd`]), `mapped.json` the SHA-256 of each
+//! file a mapping maps, and `stats-dump` the times, as CRIU writes them
+//! (`stats.rs`).
 //!
 //! An image is untrusted input. [`Image::read`] reads each file with a
 //! bound on its size, checks each number against what it must agree with,
@@ -48,6 +50,7 @@ use radix_checkpoint::{MAX, RecordError};
 use serde::{Deserialize, Serialize};
 use sysapi::dir::Dir;
 
+use super::linuxd;
 use crate::util::strip_os_error;
 
 /// The format this Hull writes, and the newest it reads.
@@ -66,6 +69,8 @@ pub const SOCKETS: &str = "sockets.json";
 pub const IPC: &str = "ipc.json";
 /// The SHA-256 of each file a mapping maps.
 pub const MAPPED: &str = "mapped.json";
+/// linuxd's state.
+pub const LINUXD: &str = "linuxd.json";
 
 /// The most pre-dump images a chain may hold behind its last image.
 pub const CHAIN_MAX: usize = 16;
@@ -611,6 +616,8 @@ pub struct Image {
     pub sockets: Vec<Connection>,
     pub ipc: Vec<IpcObject>,
     pub mapped: BTreeMap<String, String>,
+    /// linuxd's state: one without sockets in a pre-dump.
+    pub linuxd: linuxd::State,
 }
 
 /// The words a record reader's refusal is said in.
@@ -802,6 +809,7 @@ impl Image {
             sockets: Vec::new(),
             ipc: Vec::new(),
             mapped: BTreeMap::new(),
+            linuxd: linuxd::State::default(),
         };
         if full {
             image.read_rest(dir, &pids)?;
@@ -810,7 +818,7 @@ impl Image {
     }
 
     /// The files of a full image beyond the processes': files, sockets,
-    /// System V objects and the mapped files' digests.
+    /// System V objects, the mapped files' digests and linuxd's state.
     fn read_rest(&mut self, dir: &Dir, pids: &BTreeSet<u32>) -> Result<(), String> {
         let data_len = file_size(dir, FILES_DATA)?;
         let files: Files = read_json(dir, FILES)?;
@@ -822,10 +830,13 @@ impl Image {
         check_segments(&self.processes, &segments)?;
         let mapped: Mapped = read_json(dir, MAPPED)?;
         check_mapped(&mapped).map_err(|why| format!("{MAPPED}: {why}"))?;
+        let linuxd: linuxd::State = read_json(dir, LINUXD)?;
+        linuxd.check().map_err(|why| format!("{LINUXD}: {why}"))?;
         self.files = files.files;
         self.sockets = sockets.sockets;
         self.ipc = ipc.objects;
         self.mapped = mapped.files;
+        self.linuxd = linuxd;
         Ok(())
     }
 

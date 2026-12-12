@@ -132,6 +132,10 @@ pub const KEEPER_LINUXD: u32 = 7;
 /// when the container has one.
 pub const KEEPER_IPC: u32 = 8;
 pub const KEEPER_CGROUP: u32 = 9;
+/// The keeper's descriptor of its end of linuxd's control socket, which it
+/// asks for linuxd's state at a checkpoint and gives it back through at a
+/// restore.
+pub const KEEPER_CONTROL: u32 = 10;
 
 /// The metric of the default route of a container's place `eth0` on a
 /// network of Hull's own; `ethN`'s is N more, as the kernel's
@@ -202,9 +206,9 @@ pub trait Spaces {
     fn close(&mut self, slot: u32);
 }
 
-/// The kernel calls `create`, the keeper and `exec` make. Each that makes
-/// an object returns the slot it put it in, which stays the caller's until
-/// [`Spaces::close`].
+/// The kernel calls `create`, the keeper and `exec` make, and the
+/// keeper's requests to linuxd. Each that makes an object returns the
+/// slot it put it in, which stays the caller's until [`Spaces::close`].
 pub trait System: Spaces {
     /// `resource_domain create` below `parent`, with every right.
     fn create_domain(
@@ -328,6 +332,13 @@ pub trait System: Spaces {
     fn exec(&mut self, child: u32, program: u32, block: &[u8]) -> Result<(), Failed>;
     /// `resource_domain stop`: ends what a failed `create` started.
     fn stop(&mut self, domain: u32);
+    /// A connected pair of Unix stream sockets (socketpair(2)): linuxd's
+    /// control socket, and the end the keeper keeps.
+    fn socket_pair(&mut self) -> Result<(u32, u32), Failed>;
+    /// Sends `request`, one line of JSON, on linuxd's control socket in
+    /// slot `control`, and reads the answer line (linuxd(8)): without its
+    /// newline.
+    fn ask_linuxd(&mut self, control: u32, request: &[u8]) -> Result<Vec<u8>, Failed>;
 }
 
 /// What `create` opened before the assembly, by slot.
@@ -679,15 +690,49 @@ pub struct Daemon {
     pub oom_score_adj: i32,
 }
 
+/// A linuxd started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Linuxd {
+    /// Its machine number.
+    pub number: u64,
+    /// The slot of the starter's end of its control socket, which the
+    /// keeper asks for linuxd's state at a checkpoint and gives it back
+    /// through at a restore.
+    pub control: u32,
+}
+
 /// Starts linuxd for a container (`linuxd serve --container`, linuxd(8)),
-/// in its domain, with the objects in the slots it looks in, as the
-/// domain's server, which `pause` and checkpoint leave running to answer
-/// the calls the container's threads wait on: its machine number.
+/// in its domain, with the objects in the slots it looks in and one end
+/// of a socket pair as its control socket, as the domain's server, which
+/// `pause` and checkpoint leave running to answer the calls the
+/// container's threads wait on.
 ///
 /// # Errors
 ///
 /// The step that failed.
-pub fn start_linuxd(sys: &mut dyn System, daemon: &Daemon, again: bool) -> Result<u64, String> {
+pub fn start_linuxd(sys: &mut dyn System, daemon: &Daemon, again: bool) -> Result<Linuxd, String> {
+    let (given, control) = sys.socket_pair()?;
+    let started = run_linuxd(sys, daemon, again, given);
+    // linuxd holds its own end now, and the starter's would keep it open
+    // after the keeper closes the other.
+    sys.close(given);
+    match started {
+        Ok(number) => Ok(Linuxd { number, control }),
+        Err(why) => {
+            sys.close(control);
+            Err(why)
+        }
+    }
+}
+
+/// Makes linuxd's process with its objects and `control` as its
+/// descriptor 5, and runs it: its machine number.
+fn run_linuxd(
+    sys: &mut dyn System,
+    daemon: &Daemon,
+    again: bool,
+    control: u32,
+) -> Result<u64, String> {
     let child = sys.create_process_in(daemon.domain)?;
     let fd = |n: u32| startup::SLOT_FD_BASE + n;
     let mut shares = vec![
@@ -696,6 +741,7 @@ pub fn start_linuxd(sys: &mut dyn System, daemon: &Daemon, again: bool) -> Resul
         (startup::SLOT_LOG, startup::SLOT_LOG, Rights::ALL),
         (daemon.connection, fd(3), Rights::ALL),
         (daemon.fs_root, fd(4), Rights::ALL),
+        (control, fd(5), Rights::ALL),
         (daemon.endpoint, startup::SLOT_LINUX, Rights::RECEIVE),
         (daemon.numbers, startup::SLOT_NUMBERS, Rights::READ),
         (daemon.users, startup::SLOT_USERS, Rights::READ),
@@ -1048,7 +1094,7 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     let linuxd = start_linuxd(sys, &daemon, false)?;
     let view = build_view(sys, input, &o, processes)?;
     let keeper = start_keeper(sys, input, &o, &daemon, view, linuxd)?;
-    Ok(Built { keeper, linuxd })
+    Ok(Built { keeper, linuxd: linuxd.number })
 }
 
 /// Where each kind of [`Source`] is opened from.
@@ -1187,7 +1233,7 @@ fn start_keeper(
     o: &Objects,
     daemon: &Daemon,
     view: u32,
-    linuxd: u64,
+    linuxd: Linuxd,
 ) -> Result<u64, String> {
     let child = sys.create_process()?;
     let held = input.held;
@@ -1206,6 +1252,7 @@ fn start_keeper(
         (view, fd(KEEPER_VIEW), Rights::ALL),
         (daemon.root, fd(KEEPER_LINUXD_ROOT), Rights::ALL),
         (held.linuxd, fd(KEEPER_LINUXD), Rights::ALL),
+        (linuxd.control, fd(KEEPER_CONTROL), Rights::ALL),
     ];
     if let Some(space) = o.space {
         shares.push((space, KEEPER_SPACE, Rights::ALL));
@@ -1227,7 +1274,7 @@ fn start_keeper(
     // segments through for `hull network connect`, when it is not.
     sys.give_network(child)?;
     sys.give_jit(child)?;
-    let args = keeper_args(input.root, input.id, linuxd, &daemon.mounts_file);
+    let args = keeper_args(input.root, input.id, linuxd.number, &daemon.mounts_file);
     let args: Vec<&[u8]> = args.iter().map(String::as_bytes).collect();
     let env = ["PATH=/system/commands".to_string()];
     let block = crate::signin::exec_block_in(b"/", HULL.as_bytes(), &args, &env);

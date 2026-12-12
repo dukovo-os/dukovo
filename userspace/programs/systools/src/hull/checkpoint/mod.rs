@@ -13,7 +13,9 @@
 //! radix-process(2), radix-address-space(2), radix-resource-domain(2) and
 //! the other pages, and the host tests with a fake that records them, so
 //! that the order of the calls and every refusal is tested without a
-//! kernel.
+//! kernel. linuxd's netlink sockets, which no kernel record holds, are
+//! asked of linuxd and given back to the new one through its control
+//! socket ([`linuxd`]).
 //!
 //! [`stats`] writes the times and counts CRIU writes as `stats-dump` and
 //! `stats-restore`, which Podman's `--print-stats` reads, and [`log`] the
@@ -33,6 +35,7 @@
 
 pub mod image;
 mod kernel;
+pub mod linuxd;
 pub mod log;
 pub mod restore;
 pub mod save;

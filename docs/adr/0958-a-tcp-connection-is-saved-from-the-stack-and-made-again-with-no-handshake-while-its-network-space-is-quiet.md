@@ -95,12 +95,16 @@ sees only its own retransmissions. It differs in these ways:
 - **A restored connection holds no port in the space's tables,** as a
   connection a listening socket took holds none. A listening socket made
   again after it takes its port as before.
-- **A same-machine restore may answer an RST.** A connection through a
-  bridge's masquerade to another machine survives a restore on the same
-  machine and not on another, as on Linux; and a segment that reaches the
-  machine's own stacks before the connection is made again may be answered
-  with a reset, which ends that connection, as quiet covers the space's
-  stacks only.
+- **On a same-machine restore, the machine may answer with a reset.** A
+  connection through a bridge's masquerade to another machine survives a
+  restore on the same machine and not on another, as on Linux. Quiet
+  covers the space's own stacks alone (its `lo`, its addresses on the
+  segments' stacks and its LAN ports), and the restored space is quiet
+  before any connection is made again, so it sends no reset. The machine's
+  own stacks are never quiet and hold no connection of a container's (a
+  checkpoint refuses one), so a segment of the peer's that reaches them
+  before the connection is made again may be answered with a reset, which
+  ends that connection.
 - **Receive and send queues' out-of-order bytes are dropped,** and the
   congestion controller starts again.
 - **Raw and ping sockets are refused,** as are half-open and TIME-WAIT

@@ -12,7 +12,9 @@
 //! connecting process's, or is closed if that process had closed it; a
 //! datagram socket bound to its name, and connected after every one is.
 //! A file of a filesystem is opened again by its path in the container's
-//! view, a deleted one made again from its content, nameless; a terminal's
+//! view, a deleted one made again from its content, nameless, and a
+//! netlink socket's as `.netlink/<id>` beneath linuxd's root, once linuxd
+//! has adopted the socket (`super::super::linuxd`); a terminal's
 //! master is opened on the container's own `ptmx` and takes its number
 //! back as it is restored, and only then is its other side opened. The
 //! files in flight in a socket's queues are restored before the sockets
@@ -42,6 +44,8 @@ use crate::util::strip_os_error;
 pub struct Files<'a> {
     image: &'a Image,
     stdio: [u32; 3],
+    /// linuxd's filesystem's root.
+    linuxd_root: u32,
     frozen: bool,
     /// `files.img`, and the image's folder.
     data: OwnedFd,
@@ -67,6 +71,7 @@ impl<'a> Files<'a> {
         Ok(Files {
             image: request.image,
             stdio: request.stdio,
+            linuxd_root: request.linuxd_root,
             frozen: request.frozen,
             data,
             folder,
@@ -482,6 +487,10 @@ impl<'a> Files<'a> {
         file: &OpenFile,
         record: &FileRecord<'_>,
     ) -> Result<u32, String> {
+        if let Some(id) = self.image.linuxd.socket_of(record) {
+            let path = format!(".netlink/{id}");
+            return calls.system().open(self.linuxd_root, &path, false, true);
+        }
         let rights = record.status.rights;
         let path = || record.path.map(<[u8]>::to_vec).ok_or("its path is not in its record");
         let how = match record.kind {

@@ -53,8 +53,9 @@ Three ways were weighed.
   | `memory-N.json`, `pages-N.img` | Process N's regions, and its own pages, page-aligned |
   | `shared-K.img` | The pages of shared memory, a memory file or a segment, by token K |
   | `files.json`, `files.img` | The open files by token, which slots of which processes hold each, and their bulk data |
-  | `fs/`, `ipc.json` | The memory filesystems' files and records, and SysV objects |
-  | `linuxd.json`, `sockets.json`, `mapped.json` | linuxd's part, inet sockets, and the SHA-256 of every file a region maps |
+  | `ipc.json` | The SysV objects of an IPC namespace of the container's own |
+  | `linuxd.json` | The netlink sockets linuxd serves, as its control socket describes them (`linuxd(8)`) |
+  | `sockets.json`, `mapped.json` | The inet sockets, and the SHA-256 of every file a region maps |
   | `stats-dump`, `stats-restore` | CRIU's statistics image, which Podman's `--print-stats` reads |
 
   Hull creates the image and work folders with mode 0700 and the files
@@ -63,17 +64,20 @@ Three ways were weighed.
   feature bit the image names.
 - **Checkpoint** freezes the domain if it is not paused, settles it for up
   to 5 s (ADR 0953; the message names how many threads did not settle,
-  and the container is thawed again), quiets the network space with
-  `--tcp-established` (ADR 0958), walks the processes, refuses what a
-  record cannot carry before it writes anything large, writes the image,
+  and the container is thawed again), quiets a network space of the
+  container's own unless it is a pre-dump (ADR 0958), walks the
+  processes, asks linuxd for its netlink sockets, refuses what a record
+  cannot carry before it writes anything large, writes the image,
   and then either thaws (`--leave-running`, or `--pre-dump`) or stops the
   domain with the space still quiet, so that no FIN or RST goes out, and
   deletes the container, as runc does.
 - **Restore** plans from the bundle's `config.json` as `create` does,
-  builds the scaffolding as `create` does (domain with the spec's limits,
-  number space with its clock offsets, user map, host name, view, memory
-  filesystems, linuxd, keeper), and then makes the processes in tree
-  order directly at their numbers (ADR 0954), their memory (ADR 0955),
+  builds the scaffolding as `create` does (domain with the spec's
+  limits, number space with its clock offsets, user map, host name,
+  view, memory filesystems, linuxd, keeper), and then makes the
+  processes in tree order directly at their numbers (ADR 0954), gives
+  the new linuxd the netlink sockets the image holds before any thread
+  runs, and makes the SysV objects, the processes' memory (ADR 0955),
   their files (ADR 0957) and their sockets (ADR 0958). It never forks a
   process into place, as CRIU does. Any failure ends the domain and
   removes what was made, and `restore.log` says which record failed and
@@ -81,12 +85,15 @@ Three ways were weighed.
 - **What is carried:** every process at its number, in its tree, groups
   and sessions, with threads, registers, signal state, timers, limits,
   credentials and seccomp filters; memory, with pages that processes
-  shared after `fork` still shared; open files, pipes, Unix sockets (with
-  descriptors in flight), event files, epoll sets, memory files, file
-  locks, `/dev/shm` and SysV objects; TCP connections, listeners and UDP
-  sockets; the container's monotonic and boottime clocks; its console and
-  the pseudo-terminals its programs opened, at the same `/dev/pts`
-  numbers; and, with `--pre-dump`, most of its memory while it runs.
+  shared after `fork` still shared; open files, pipes, Unix sockets
+  (with descriptors in flight), event files, epoll sets, memory files,
+  file locks and SysV objects; the netlink sockets linuxd serves, each
+  of which takes the network space of the first process that calls on it
+  after a restore; TCP connections, listeners and UDP sockets; the
+  container's monotonic and boottime clocks; its console and the
+  pseudo-terminals its programs opened, at the same `/dev/pts` numbers;
+  and, with `--pre-dump`, most of its memory ahead of the last
+  checkpoint, which then writes only the pages written since.
 - **What is refused, with a message that names it:** a traced process, a
   process waiting for a `vfork` child, a process in a number space made
   inside the container, a native capability no record carries (a window, a
@@ -95,9 +102,13 @@ Three ways were weighed.
   own, a Unix socket whose queue holds the credentials of a process
   outside the domain, a held file lock without `--file-locks`, a deleted
   file over 1 MiB, an established TCP connection without
-  `--tcp-established` or `--tcp-close`, a running exec session, lazy
-  pages and page servers.
-- **Left out and said so.** A reopened `/proc` file takes a fresh snapshot
+  `--tcp-established`, a SysV segment no process attaches or that a
+  process maps only part of, a process `hull exec` started, lazy pages
+  and page servers.
+- **Left out and said so.** The files of the memory filesystems
+  (`/dev/shm` and `tmpfs` mounts) are not in the image: a restore makes
+  those filesystems empty, so a file a process holds open or maps there
+  fails the restore. A reopened `/proc` file takes a fresh snapshot
   of linuxd's. CPU times start again from zero, as CRIU's do. Queued
   inotify events are lost, as CRIU's are. A folder listing's position and
   a FUSE file of a server other than the domain's are not carried. Routes
@@ -149,6 +160,8 @@ holds (criu.org, "What can be checkpointed"). It differs in these ways:
 - The row for checkpoint and restore in `docs/deferred.md` is closed.
   New rows record lazy pages and page servers, number spaces made inside
   a container, raw and ping sockets, connections the stack drops, queued
-  inotify events, running exec sessions, native objects other than the
-  base slots, programs outside containers, pods, routes and addresses a
-  program added, and the vDSO's signal frames.
+  inotify events, processes `hull exec` started, SysV segments no
+  process attaches, netlink sockets' network spaces, memory filesystems'
+  files, native objects other than the base slots, programs outside
+  containers, pods, routes and addresses a program added, and the vDSO's
+  signal frames.

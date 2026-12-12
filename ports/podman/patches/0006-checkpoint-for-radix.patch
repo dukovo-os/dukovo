@@ -12,14 +12,19 @@ runs CRIU through runc. What changes:
   container writes and `--pre-checkpoint` and `--with-previous` need that.
 - `podman container checkpoint` and `restore` refuse a person who is not
   root on other systems; on Dukovo a person's containers are theirs.
+- A restore looks for Hull's `hull.json`, which a checkpoint writes last,
+  where it looks for CRIU's `inventory.img` on Linux.
 - A restore runs the runtime with `--runtime-opt --frozen`, so that Hull
-  makes the container's processes and holds them. Podman then sets up the
-  network as `start` does after `create` (completeNetworkSetup, which sets
-  up the network of a container whose namespace Hull made,
+  makes the container's processes and holds them. Podman then saves the
+  container as paused, as Hull shows it, with the PIDs the runtime gave:
+  the network setup reads the state back from the database first. It sets
+  up the network as `start` does after `create` (completeNetworkSetup,
+  which sets up the network of a container whose namespace Hull made,
   PostConfigureNetNS, with the static IP and MAC from network.status that
-  restore put into the network options), and resumes the container.
-  Upstream sets the network up before the runtime and notes that this does
-  not work with PostConfigureNetNS.
+  restore put into the network options), and resumes the container, which
+  Hull thaws once its network sockets are made. Upstream sets the network
+  up before the runtime and notes that this does not work with
+  PostConfigureNetNS.
 - pkg/criu/hullstats: a test that go-criu's stats package reads the bytes
   Hull writes as stats-dump and stats-restore (the magics 0x55105940 at 0
   and 0x57093306 at 4, the payload's size at 8, a StatsEntry from 12), and
@@ -73,10 +78,24 @@ index 0aba5d3..d8e8cbf 100644
  	}
  
 diff --git a/libpod/container_internal_common.go b/libpod/container_internal_common.go
-index 177fc0b..7760426 100644
+index 177fc0b..83c4334 100644
 --- a/libpod/container_internal_common.go
 +++ b/libpod/container_internal_common.go
-@@ -1934,13 +1934,22 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+@@ -1658,7 +1658,12 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+ 
+ 	// Let's try to stat() CRIU's inventory file. If it does not exist, it makes
+ 	// no sense to try a restore. This is a minimal check if a checkpoint exists.
+-	if err := fileutils.Exists(filepath.Join(c.CheckpointPath(), "inventory.img")); errors.Is(err, fs.ErrNotExist) {
++	// On Dukovo the image is Hull's, which writes hull.json last.
++	complete := "inventory.img"
++	if runtime.GOOS == "radix" {
++		complete = "hull.json"
++	}
++	if err := fileutils.Exists(filepath.Join(c.CheckpointPath(), complete)); errors.Is(err, fs.ErrNotExist) {
+ 		return nil, 0, fmt.Errorf("a complete checkpoint for this container cannot be found, cannot restore: %w", err)
+ 	}
+ 
+@@ -1934,13 +1939,22 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
  		}
  	}
  
@@ -101,11 +120,18 @@ index 177fc0b..7760426 100644
  	}
  
  	runtimeRestoreDuration, err = c.ociRuntime.CreateContainer(c, &options)
-@@ -1948,6 +1957,15 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+@@ -1948,6 +1962,22 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
  		return nil, 0, err
  	}
  
 +	if holdForNetwork {
++		// The runtime holds the container frozen, which its state shows as
++		// paused. The network setup reads the state back from the database
++		// first, so the PIDs the runtime just gave go there before it.
++		c.state.State = define.ContainerStatePaused
++		if err := c.save(); err != nil {
++			return nil, 0, err
++		}
 +		if err := c.completeNetworkSetup(); err != nil {
 +			return nil, 0, fmt.Errorf("complete network setup: %w", err)
 +		}
