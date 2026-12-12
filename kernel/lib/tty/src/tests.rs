@@ -454,3 +454,78 @@ fn a_raw_line_carries_bytes_as_they_are() {
     assert_eq!(ldisc.output(b"ok\n", 64, &mut |run| out.extend_from_slice(run)), 3);
     assert_eq!(out, b"ok\n");
 }
+
+#[test]
+fn a_saved_line_discipline_comes_back_as_it_was() {
+    let mut ldisc = Ldisc::new(vec![0u8; 4096]);
+    for &byte in b"one\ntwo\nthr" {
+        ldisc.receive(byte, &mut |_| {});
+    }
+    let saved = ldisc.saved();
+    assert_eq!((saved.complete, saved.line_count), (8, 2));
+    assert_eq!(&saved.lines[..2], [4, 4]);
+    let mut input = Vec::new();
+    ldisc
+        .input()
+        .peek_with(usize::MAX, &mut |run| -> Result<(), ()> {
+            input.extend_from_slice(run);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(input, b"one\ntwo\nthr");
+    let mut again = Ldisc::new(vec![0u8; 4096]);
+    assert!(again.restore(&saved, &input));
+    assert_eq!(again.saved(), saved);
+    assert_eq!(again.readable(), Some(4));
+    let mut out = Vec::new();
+    again
+        .read_with(64, &mut |run| -> Result<(), ()> {
+            out.extend_from_slice(run);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(out, b"one\n");
+    // Typing goes on where the line being edited was.
+    again.receive(b'e', &mut |_| {});
+    again.receive(b'\n', &mut |_| {});
+    assert_eq!(again.saved().line_count, 2);
+    assert_eq!(again.saved().lines[1], 5);
+}
+
+#[test]
+fn a_saved_line_discipline_that_does_not_fit_is_refused() {
+    let mut ldisc = Ldisc::new(vec![0u8; 16]);
+    let mut saved = ldisc.saved();
+    // More than it holds.
+    assert!(!ldisc.restore(&saved, &[b'x'; 17]));
+    // Lines that are not the complete bytes.
+    saved.complete = 3;
+    saved.lines[0] = 2;
+    saved.line_count = 1;
+    assert!(!ldisc.restore(&saved, b"abcd"));
+    saved.lines[0] = 3;
+    assert!(ldisc.restore(&saved, b"abcd"));
+    // Outside canonical mode no lines are kept.
+    ldisc.set(Settings { lflag: 0, ..Settings::new() });
+    assert!(!ldisc.restore(&saved, b"abcd"));
+    saved.line_count = 0;
+    assert!(ldisc.restore(&saved, b"abcd"));
+    assert_eq!(ldisc.readable(), Some(4));
+}
+
+#[test]
+fn pseudo_terminals_take_the_lowest_free_number() {
+    use crate::numbers::{Place, exactly, lowest_free};
+    let taken = [true, false, true];
+    let at = |n: usize| taken[n];
+    assert_eq!(lowest_free(3, 8, at), Some(Place::Free(1)));
+    assert_eq!(lowest_free(3, 8, |_| true), Some(Place::Past(3)));
+    assert_eq!(lowest_free(0, 8, |_| true), Some(Place::Past(0)));
+    assert_eq!(lowest_free(3, 3, |_| true), None);
+    // A restore takes its number, if it is free.
+    assert_eq!(exactly(3, 8, 1, at), Some(Place::Free(1)));
+    assert_eq!(exactly(3, 8, 2, at), None);
+    assert_eq!(exactly(3, 8, 6, at), Some(Place::Past(6)));
+    assert_eq!(exactly(3, 8, 8, at), None);
+    assert_eq!(Place::Past(6).number(), 6);
+}

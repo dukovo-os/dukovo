@@ -19,7 +19,7 @@ use super::process::{
     Ending, Filter, LIMITS, Limit, Numbers, PosixTimer, ProcessRecord, Timer, Tree, write_actions,
     write_itimers, write_limits, write_numbers,
 };
-use super::tags::{known, process, repeats, thread};
+use super::tags::{file, ipc, known, process, repeats, thread};
 use super::thread::{
     Linux, Restart, Scheduling, Seccomp, ThreadRecord, Trap, write_masks, write_restart, write_trap,
 };
@@ -252,6 +252,7 @@ fn a_process_record_reads_back_whole() {
         ending.write(writer);
         writer.words(process::CHILDREN_TIMES, &[3, 4]);
         writer.words(process::IO_PRIORITY, &[2, 4]);
+        writer.u64(process::TERMINAL, 0x5eed);
     });
     let record = ProcessRecord::read(&bytes).unwrap();
     assert_eq!(record.numbers, Numbers { pid: 7, parent: 1, group: 7, session: 1 });
@@ -278,6 +279,7 @@ fn a_process_record_reads_back_whole() {
     assert_eq!(record.ended, Some(ending));
     assert_eq!(record.children_times, (3, 4));
     assert_eq!(record.io_priority, (2, 4));
+    assert_eq!(record.terminal, Some(0x5eed));
 }
 
 #[test]
@@ -585,9 +587,12 @@ fn a_field_written_in_parts_must_be_as_long_as_it_says() {
 
 #[test]
 fn every_tag_is_known_once_and_below_64() {
-    for (all, kind) in
-        [(&process::ALL[..], RecordKind::Process), (&thread::ALL[..], RecordKind::Thread)]
-    {
+    for (all, kind) in [
+        (&process::ALL[..], RecordKind::Process),
+        (&thread::ALL[..], RecordKind::Thread),
+        (&file::ALL[..], RecordKind::File),
+        (&ipc::ALL[..], RecordKind::Ipc),
+    ] {
         for (at, &tag) in all.iter().enumerate() {
             assert!(tag < 64 && tag > 0);
             assert!(known(kind, tag));
@@ -598,5 +603,8 @@ fn every_tag_is_known_once_and_below_64() {
     assert!(repeats(RecordKind::Process, process::FILTER));
     assert!(!repeats(RecordKind::Process, process::NAME));
     assert!(repeats(RecordKind::Thread, thread::PENDING));
-    assert!(!known(RecordKind::File, 1));
+    assert!(repeats(RecordKind::File, file::FLIGHT));
+    assert!(!repeats(RecordKind::File, file::PIPE));
+    assert!(repeats(RecordKind::Ipc, ipc::UNDO));
+    assert!(!known(RecordKind::Socket, 1));
 }

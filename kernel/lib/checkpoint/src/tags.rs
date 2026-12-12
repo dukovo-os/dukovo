@@ -83,9 +83,13 @@ pub mod process {
     pub const CHILDREN_TIMES: u32 = 20;
     /// Its I/O class and level.
     pub const IO_PRIORITY: u32 = 21;
+    /// Its session's controlling terminal, by the token its file records
+    /// give it ([`super::file::TERMINAL`]), for a process whose session
+    /// has one.
+    pub const TERMINAL: u32 = 22;
 
     /// Every tag, in order.
-    pub const ALL: [u32; 21] = [
+    pub const ALL: [u32; 22] = [
         NUMBERS,
         NAME,
         IMAGE,
@@ -107,6 +111,7 @@ pub mod process {
         ENDED,
         CHILDREN_TIMES,
         IO_PRIORITY,
+        TERMINAL,
     ];
 
     /// The tags that may appear more than once.
@@ -219,12 +224,213 @@ pub mod socket {
 
 /// Whether records of `kind` have a field `tag`. The kinds whose fields
 /// are not listed yet have none.
+
+/// An open file's fields (radix-process(2)'s `describe`, radix-file(2)'s
+/// `restore`). Which fields a record has follows from its kind
+/// ([`crate::file::FileKind`]); bulk contents (the bytes a queue holds)
+/// are in the data file, in the order the fields that count them come.
+pub mod file {
+    /// The open file description's token: two slots that hold the same
+    /// description answer the same one. Needed.
+    pub const TOKEN: u32 = 1;
+    /// What it is: a [`crate::file::FileKind`]. Needed.
+    pub const KIND: u32 = 2;
+    /// Its status flags (radix-file(2)'s DescriptionFlags) and the rights
+    /// of the capability in the slot: two `u64`s.
+    pub const STATUS: u32 = 3;
+    /// The offset reads and writes at the current place use.
+    pub const OFFSET: u32 = 4;
+    /// The path it was opened by, in the process's view, when the kernel
+    /// knows it whole.
+    pub const PATH: u32 = 5;
+    /// Its node as it is now: its kind (radix-file(2)'s FileKind), size,
+    /// links (0 for a file removed while open) and number.
+    pub const NODE: u32 = 6;
+    /// Its owner (F_SETOWN): radix-file(2)'s OwnerKind and the number of
+    /// the thread, process or group in the container's number space.
+    pub const OWNER: u32 = 7;
+    /// An end of a pipe: the pipe's token, which way the end goes (0
+    /// reads, 1 writes, 2 both, a named pipe opened both ways), the pipe's
+    /// size, and how many bytes it holds, which are in the data file.
+    pub const PIPE: u32 = 8;
+    /// A Unix socket: its type (radix-network(2)'s SocketType), where it
+    /// is (0 neither listening nor connected, 1 listening, 2 connected),
+    /// whether it passes credentials, whether it is shut for reading and
+    /// for writing, and a listening socket's backlog.
+    pub const SOCKET: u32 = 9;
+    /// A socket's name, or a memory file's.
+    pub const NAME: u32 = 10;
+    /// The name of the socket at the other end.
+    pub const PEER_NAME: u32 = 11;
+    /// The process at the other end of a connection, as it was when the
+    /// connection was made, or the maker of a pair: its number in the
+    /// container's number space (0 for one outside it), its user and its
+    /// group.
+    pub const PEER: u32 = 12;
+    /// A connected stream socket's connection: the tokens of the pipe it
+    /// reads and the pipe it writes, the size of each, and how many bytes
+    /// it has to read, which are in the data file.
+    pub const STREAM: u32 = 13;
+    /// The lengths of the records a sequenced packet socket has to read,
+    /// oldest first, which together are the bytes [`STREAM`] counts.
+    pub const RECORDS: u32 = 14;
+    /// Files in flight in a queue the socket reads: which queue (0 its
+    /// own, N the Nth connection waiting at a listening one), the place
+    /// they ride on (a byte's from the queue's first, or a record's or
+    /// datagram's number from the first), then for each file its token
+    /// and the rights it was sent with. One entry each, in queue order.
+    pub const FLIGHT: u32 = 15;
+    /// A datagram socket: the token of its queue, the token of the queue
+    /// of the socket it is connected to (0 for none), and whether it is
+    /// shut for reading and for writing.
+    pub const DATAGRAM: u32 = 16;
+    /// A datagram waiting in a datagram socket's queue: its length, the
+    /// number of the process that sent it in the container's number space
+    /// (0 for one outside it), that process's user and group, then the
+    /// name of the socket it came from. One entry each, oldest first; the
+    /// bytes are in the data file.
+    pub const MESSAGE: u32 = 17;
+    /// A connection waiting at a listening socket for `accept`: the tokens
+    /// of the pipe its end reads and the pipe it writes, how many bytes it
+    /// has to read, which are in the data file, then the connecting
+    /// process as [`PEER`] has it, then the connecting socket's name. One
+    /// entry each, in the order `accept` takes them.
+    pub const WAITING: u32 = 18;
+    /// An event counter: its count, and whether a read takes 1.
+    pub const COUNTER: u32 = 19;
+    /// A timer file: its clock (radix-process(2)'s ClockKind), whether it
+    /// is set, the nanoseconds until it expires, its interval, the
+    /// expiries not yet read, whether setting the clock cancels it, and
+    /// whether that happened since it was last read.
+    pub const TIMER: u32 = 20;
+    /// A signal file's mask.
+    pub const SIGNALS: u32 = 21;
+    /// A process file: the number of its process in the container's
+    /// number space (0 for one outside it), and whether that process has
+    /// ended.
+    pub const PROCESS: u32 = 22;
+    /// A watch of a watch file: its number and its mask (Linux's bits),
+    /// then the path of what it watches in the view. One entry each, in
+    /// order of number.
+    pub const WATCH: u32 = 23;
+    /// The number a watch file's next watch gets.
+    pub const WATCH_NEXT: u32 = 24;
+    /// A side of a pseudo-terminal: the terminal's token, whether this is
+    /// its master, its number in its folder of terminals, whether the
+    /// terminal side is locked, the session it controls and that
+    /// session's foreground group in the container's number space (0 for
+    /// none), and its window size (rows, columns, and their pixels).
+    pub const TERMINAL: u32 = 25;
+    /// A terminal's settings: radix-terminal(2)'s Termios, whole, as
+    /// `get_attributes` gives it.
+    pub const TERMIOS: u32 = 26;
+    /// A terminal's queues and line state: the bytes typed and not read
+    /// and the bytes written for the master to read, which are in the
+    /// data file in that order, then the line discipline's state
+    /// ([`crate::file::Line`]).
+    pub const LINE: u32 = 27;
+    /// A file of a memory filesystem: the token of its pages, which region
+    /// records name too, its seals (radix-file(2)'s Seals) and its size.
+    pub const MEMORY: u32 = 28;
+    /// A lock on the file: whose it is (0 the description's own, else the
+    /// number in the container's number space of the process it belongs
+    /// to), its space (0 the whole file, as `flock` takes, 1 a range), its
+    /// kind (0 shared, 1 exclusive), and its first and last byte. One
+    /// entry each.
+    pub const LOCK: u32 = 29;
+    /// A watch of an event queue: its ident, its filter (radix-event-
+    /// queue(2)'s QueueFilter), the token of the description it watches
+    /// (0 for a user event), its options (QueueFlags), the events it asks
+    /// for, whether it is enabled, its user data, whether a user event is
+    /// triggered, its flags and value, and whether it is exclusive. One
+    /// entry each.
+    pub const QUEUE_WATCH: u32 = 30;
+
+    /// Every tag, in order.
+    pub const ALL: [u32; 30] = [
+        TOKEN,
+        KIND,
+        STATUS,
+        OFFSET,
+        PATH,
+        NODE,
+        OWNER,
+        PIPE,
+        SOCKET,
+        NAME,
+        PEER_NAME,
+        PEER,
+        STREAM,
+        RECORDS,
+        FLIGHT,
+        DATAGRAM,
+        MESSAGE,
+        WAITING,
+        COUNTER,
+        TIMER,
+        SIGNALS,
+        PROCESS,
+        WATCH,
+        WATCH_NEXT,
+        TERMINAL,
+        TERMIOS,
+        LINE,
+        MEMORY,
+        LOCK,
+        QUEUE_WATCH,
+    ];
+
+    /// The tags that may appear more than once.
+    pub const REPEATED: [u32; 6] = [FLIGHT, MESSAGE, WAITING, WATCH, LOCK, QUEUE_WATCH];
+}
+
+/// A System V object's fields (radix-directory(2)'s `ipc_records` and
+/// `ipc_restore`).
+pub mod ipc {
+    /// What it is (0 a shared memory segment, 1 a semaphore set) and its
+    /// number. Needed.
+    pub const OBJECT: u32 = 1;
+    /// Its key, owner, group, maker's user and group, and permission
+    /// bits. Needed.
+    pub const PERM: u32 = 2;
+    /// A segment's size in bytes, or a set's count of semaphores. Needed.
+    pub const SIZE: u32 = 3;
+    /// Its times, in seconds since 1970: a segment's last attach, last
+    /// detach and last change; a set's last operation, 0 and last change.
+    pub const TIMES: u32 = 4;
+    /// A segment's maker and last attaching or detaching process, by
+    /// machine number, and whether it is locked (SHM_LOCK) and was removed
+    /// while attached.
+    pub const SEGMENT: u32 = 5;
+    /// The token of a segment's pages, which the region records of its
+    /// attachments name too.
+    pub const PAGES: u32 = 6;
+    /// A set's values, as 16-bit numbers. Needed for a set.
+    pub const VALUES: u32 = 7;
+    /// A process's undo adjustments in a set: its machine number, then an
+    /// adjustment for each semaphore, as 16-bit numbers. One entry each.
+    pub const UNDO: u32 = 8;
+    /// For each of a set's semaphores, the machine number of the process
+    /// that last changed it, as 32-bit numbers. Needed for a set.
+    pub const PIDS: u32 = 9;
+
+    /// Every tag, in order.
+    pub const ALL: [u32; 9] = [OBJECT, PERM, SIZE, TIMES, SEGMENT, PAGES, VALUES, UNDO, PIDS];
+
+    /// The tags that may appear more than once.
+    pub const REPEATED: [u32; 1] = [UNDO];
+}
+
+/// Whether records of `kind` have a field `tag`. A connection's record
+/// (`Socket`) has no fields listed yet: radix-network-space(2)'s
+/// `restore_socket` reads it (ADR 0958).
 pub fn known(kind: RecordKind, tag: u32) -> bool {
     match kind {
         RecordKind::Process => process::ALL.contains(&tag),
         RecordKind::Thread => thread::ALL.contains(&tag),
+        RecordKind::File => file::ALL.contains(&tag),
+        RecordKind::Ipc => ipc::ALL.contains(&tag),
         RecordKind::Socket => socket::ALL.contains(&tag),
-        RecordKind::File | RecordKind::Ipc => false,
     }
 }
 
@@ -233,7 +439,8 @@ pub fn repeats(kind: RecordKind, tag: u32) -> bool {
     match kind {
         RecordKind::Process => process::REPEATED.contains(&tag),
         RecordKind::Thread => thread::REPEATED.contains(&tag),
+        RecordKind::File => file::REPEATED.contains(&tag),
+        RecordKind::Ipc => ipc::REPEATED.contains(&tag),
         RecordKind::Socket => socket::REPEATED.contains(&tag),
-        RecordKind::File | RecordKind::Ipc => false,
     }
 }

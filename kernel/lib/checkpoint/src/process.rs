@@ -339,6 +339,8 @@ pub struct ProcessRecord<'a> {
     pub children_times: (u64, u64),
     /// Its I/O class and level.
     pub io_priority: (u32, u32),
+    /// The token of its session's controlling terminal, if it has one.
+    pub terminal: Option<u64>,
 }
 
 impl<'a> ProcessRecord<'a> {
@@ -373,6 +375,7 @@ impl<'a> ProcessRecord<'a> {
             ended: None,
             children_times: (0, 0),
             io_priority: (0, 0),
+            terminal: None,
         };
         let mut numbered = false;
         let mut filters = 0;
@@ -457,6 +460,7 @@ impl<'a> ProcessRecord<'a> {
                     let [user, all] = field.words::<2>()?;
                     record.children_times = (user, all);
                 }
+                tag::TERMINAL => record.terminal = Some(field.u64()?),
                 tag::IO_PRIORITY => {
                     let [class, level] = field.words::<2>()?;
                     let (Ok(class), Ok(level)) = (u32::try_from(class), u32::try_from(level))

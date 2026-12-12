@@ -12,6 +12,7 @@
 //! (OPOST). Its settings are a [`Settings`], which reads and writes the C
 //! library's `struct termios` (radix-terminal(2)'s Termios). [`line`]
 //! reads what they say of a serial line, for the serial drivers.
+//! [`numbers`] chooses the number of each pseudo-terminal of a folder.
 //!
 //! The crate knows nothing of processes, locks or user memory: the kernel
 //! (`radix::fs::tty`) holds an `Ldisc` behind a lock, feeds it, sends the
@@ -23,9 +24,12 @@
 
 mod ldisc;
 pub mod line;
+pub mod numbers;
 mod ring;
 #[cfg(test)]
 mod tests;
 
-pub use ldisc::{LINUX_TERMIOS_SIZE, Ldisc, Received, Settings, TERMIOS_SIZE, termios_size};
+pub use ldisc::{
+    LINES, LINUX_TERMIOS_SIZE, Ldisc, Received, Saved, Settings, TERMIOS_SIZE, termios_size,
+};
 pub use ring::Ring;
