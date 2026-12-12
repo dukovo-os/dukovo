@@ -436,9 +436,10 @@ a desktop that *desktop*(1) started the key does nothing.
 
 Ctrl+Alt+T starts a terminal in the desktop, in any desktop: a screen
 session's or one *desktop*(1) started. windowd starts *terminal*(1) by its
-command name, found on the *PATH*, with *WAYLAND_DISPLAY* and
-*XDG_RUNTIME_DIR* naming this desktop's socket, in a process group of its
-own and with the null device as its standard input, output and error. It
+command name, found on the *PATH*, with *WAYLAND_DISPLAY* the whole path
+of this desktop's socket and windowd's own *XDG_RUNTIME_DIR* (the
+person's runtime folder), in a process group of its own and with the null
+device as its standard input, output and error. It
 starts none while a screen session is locked. The key reaches no program.
 windowd logs *desktop: Ctrl+Alt+T starts a terminal*, or why it could not.
 

@@ -269,14 +269,15 @@ impl Sessions {
     }
 
     /// The session is locked or not, as sessiond says. A sign-out that
-    /// nothing forces ends with the lock: nobody who stands there may
-    /// choose for a person who is away.
+    /// nothing forces ends with the lock, as if canceled, and sessiond
+    /// is told so: nobody who stands there may choose for a person who
+    /// is away.
     pub fn set_locked(&mut self, locked: bool) {
         if std::mem::replace(&mut self.locked, locked) != locked {
             self.tell_state();
         }
         if locked && self.signing.as_ref().is_some_and(|signing| !signing.forced) {
-            self.end_sign_out(false);
+            self.end_sign_out();
         }
     }
 
@@ -402,17 +403,15 @@ impl Sessions {
 
     /// The person canceled the sign-out, or went back to a window.
     pub fn cancel_sign_out(&mut self) {
-        self.end_sign_out(true);
+        self.end_sign_out();
     }
 
-    /// Ends the sign-out that runs, telling the programs; sessiond too
-    /// if `tell`.
-    fn end_sign_out(&mut self, tell: bool) {
+    /// Ends the sign-out that runs, telling the programs and sessiond,
+    /// which otherwise waits for it.
+    fn end_sign_out(&mut self) {
         let Some(signing) = self.signing.take() else { return };
         self.send_all(session::SIGN_OUT_CANCELED, &[number(signing.serial)]);
-        if tell {
-            self.says.push(Says::SignOutCanceled);
-        }
+        self.says.push(Says::SignOutCanceled);
     }
 
     /// sessiond says a newer `version` of the app `app` is installed.
@@ -949,7 +948,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_tells_each_program_and_sessiond_and_a_lock_ends_the_sign_out_quietly() {
+    fn cancel_and_a_lock_end_the_sign_out_and_tell_each_program_and_sessiond() {
         let mut rig = Rig::new();
         let mut program = rig.program();
         rig.object(&program, Kind::Own);
@@ -958,7 +957,7 @@ mod tests {
         assert_eq!(rig.sessions.take_says(), [Says::SignOutCanceled]);
         rig.sessions.sign_out(0, false, &[]);
         rig.sessions.set_locked(true);
-        assert!(rig.sessions.take_says().is_empty());
+        assert_eq!(rig.sessions.take_says(), [Says::SignOutCanceled]);
         rig.flush();
         let heard = program.heard();
         let ended = [Heard::SigningOut(1, 0), Heard::Canceled(1)];
