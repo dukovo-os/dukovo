@@ -51,18 +51,20 @@ const PATIENCE: Duration = Duration::from_secs(10);
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// The shell script that is the runtime: it records its verb and the
-/// container's ID, fails for the container `fail`, and for a create or an
-/// exec starts `$FAKE_CONTAINER` in the background with the runtime's own
-/// input and output, and writes its process number to the pid file. The
-/// container outlives the script, which the subreaper takes over.
+/// container's ID, and its whole command line in a second file, fails for
+/// the container `fail`, and for a create, a restore or an exec starts
+/// `$FAKE_CONTAINER` in the background with the runtime's own input and
+/// output, and writes its process number to the pid file. The container
+/// outlives the script, which the subreaper takes over.
 const RUNTIME_SCRIPT: &str = r#"#!/bin/sh
+echo "$*" >> "$FAKE_RUNTIME_LOG.argv"
 verb=
 while [ $# -gt 0 ]; do
   case "$1" in
-    create|exec) verb=$1 ;;
+    create|restore|exec) verb=$1 ;;
     --pid-file) pidfile=$2; shift ;;
-    --bundle|--process|--console-socket) shift ;;
-    --detach|--no-pivot|--no-new-keyring) ;;
+    --bundle|--process|--console-socket|--image-path|--work-path) shift ;;
+    --detach|--no-pivot|--no-new-keyring|--frozen|--tcp-established) ;;
     *) id=$1 ;;
   esac
   shift
@@ -527,5 +529,62 @@ fn a_container_that_outlives_its_timeout_is_killed_and_its_status_is_minus_one()
     monitor.signal_start();
     assert!(monitor.sync_line().starts_with("{\"data\": "));
     wait_until("the exit file", || contents(&fx.path("exits/ctr1")) == "-1");
+    assert_eq!(monitor.status(), Some(0));
+}
+
+#[test]
+fn a_restored_container_s_exit_reaches_the_monitor_as_a_created_one_s_does() {
+    let fx = Fixture::new("restored", RUNTIME_SCRIPT);
+    let (marker, checkpoint) = (fx.path("ran"), fx.path("checkpoint"));
+    // Podman restores with the runtime holding the container until it has
+    // set up the network (`--frozen`), then lets it run.
+    let args = fx.arguments(&[
+        "-n",
+        "name",
+        "--persist-dir",
+        &fx.path("persist"),
+        "--exit-dir",
+        &fx.path("exits"),
+        "-l",
+        "none",
+        "--conmon-pidfile",
+        &fx.path("conmon-pid"),
+        "--restore",
+        &checkpoint,
+        "--runtime-opt",
+        "--tcp-established",
+        "--runtime-opt",
+        "--frozen",
+        "--exit-command",
+        "/bin/sh",
+        "--exit-command-arg",
+        "-c",
+        "--exit-command-arg",
+        &format!("echo ran > {marker}"),
+    ]);
+    let mut monitor = fx.start(&args, "sleep 0.3; exit 9");
+    monitor.signal_start();
+    let line = monitor.sync_line();
+    let pid: i32 = line
+        .strip_prefix("{\"data\": ")
+        .and_then(|rest| rest.strip_suffix("}\n"))
+        .and_then(|number| number.parse().ok())
+        .unwrap_or_else(|| panic!("the sync line was {line:?}"));
+    assert!(pid > 1, "the restored container's pid is told, as a created one's is");
+    assert_eq!(contents(&fx.path("runtime.log")), "restore ctr1\n");
+    // The options come before the ID, after the command's own.
+    let (bundle, pidfile) = (fx.path("bundle"), fx.path("bundle/pidfile"));
+    assert_eq!(
+        contents(&fx.path("runtime.log.argv")),
+        format!(
+            "restore --bundle {bundle} --pid-file {pidfile} --detach --image-path {checkpoint} \
+             --work-path {bundle} --tcp-established --frozen ctr1\n"
+        )
+    );
+    // The monitor reaps the pid the runtime wrote, which is the restored
+    // container's process 1, and reports its status in the same files.
+    wait_until("the exit files", || contents(&fx.path("exits/ctr1")) == "9");
+    assert_eq!(contents(&fx.path("persist/exit")), "9");
+    wait_until("the exit command", || contents(&marker) == "ran\n");
     assert_eq!(monitor.status(), Some(0));
 }

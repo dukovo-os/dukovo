@@ -189,6 +189,28 @@ mod tests {
     }
 
     #[test]
+    fn the_frozen_option_of_a_restore_lands_after_the_commands_own_and_before_the_id() {
+        let opts = with(&[
+            "-b",
+            "/b",
+            "-p",
+            "/p",
+            "--restore",
+            "/var/lib/c/checkpoint",
+            "--runtime-opt",
+            "--tcp-established",
+            "--runtime-opt",
+            "--frozen",
+        ]);
+        assert_eq!(
+            line(&command(&opts, Some("/tmp/conmon-term.AbC123"))),
+            "/usr/bin/crun restore --bundle /b --pid-file /p --detach --image-path \
+             /var/lib/c/checkpoint --work-path /b --tcp-established --frozen \
+             --console-socket /tmp/conmon-term.AbC123 ctr1"
+        );
+    }
+
+    #[test]
     fn a_create_without_a_bundle_uses_the_working_folder() {
         let opts = with(&[]);
         assert_eq!(

@@ -1,0 +1,323 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+Checkpoint and restore on Radix (ADR 0952)
+
+Podman checkpoints and restores a container through Hull, whose
+`checkpoint` and `restore` take runc's command lines, where Podman on Linux
+runs CRIU through runc. What changes:
+- pkg/criu/criu_radix.go: Hull is the checkpointer and is always there, so
+  CheckForCriu finds it; GetCriuVersion is the version Hull declares
+  (PodCriuVersion); MemTrack is true, since the kernel marks the pages a
+  container writes and `--pre-checkpoint` and `--with-previous` need that.
+- `podman container checkpoint` and `restore` refuse a person who is not
+  root on other systems; on Dukovo a person's containers are theirs.
+- A restore runs the runtime with `--runtime-opt --frozen`, so that Hull
+  makes the container's processes and holds them. Podman then sets up the
+  network as `start` does after `create` (completeNetworkSetup, which sets
+  up the network of a container whose namespace Hull made,
+  PostConfigureNetNS, with the static IP and MAC from network.status that
+  restore put into the network options), and resumes the container.
+  Upstream sets the network up before the runtime and notes that this does
+  not work with PostConfigureNetNS.
+- pkg/criu/hullstats: a test that go-criu's stats package reads the bytes
+  Hull writes as stats-dump and stats-restore (the magics 0x55105940 at 0
+  and 0x57093306 at 4, the payload's size at 8, a StatsEntry from 12), and
+  that a dump without a field CRIU requires is refused, which is why Hull
+  writes a zero for each. The test's bytes are what Hull's writer must
+  give for the same figures.
+
+diff --git a/cmd/podman/containers/checkpoint.go b/cmd/podman/containers/checkpoint.go
+index 92d6c49..20b6f33 100644
+--- a/cmd/podman/containers/checkpoint.go
++++ b/cmd/podman/containers/checkpoint.go
+@@ -3,6 +3,7 @@ package containers
+ import (
+ 	"errors"
+ 	"fmt"
++	"runtime"
+ 	"strings"
+ 	"time"
+ 
+@@ -106,7 +107,9 @@ func checkpoint(cmd *cobra.Command, args []string) error {
+ 	} else {
+ 		checkpointOptions.Compression = archive.Zstd
+ 	}
+-	if rootless.IsRootless() {
++	// On Dukovo a person's containers are theirs to checkpoint: Hull needs
++	// no root for them.
++	if rootless.IsRootless() && runtime.GOOS != "radix" {
+ 		return errors.New("checkpointing a container requires root")
+ 	}
+ 	if checkpointOptions.Export == "" && checkpointOptions.IgnoreRootFS {
+diff --git a/cmd/podman/containers/restore.go b/cmd/podman/containers/restore.go
+index 0aba5d3..d8e8cbf 100644
+--- a/cmd/podman/containers/restore.go
++++ b/cmd/podman/containers/restore.go
+@@ -2,6 +2,7 @@ package containers
+ 
+ import (
+ 	"fmt"
++	"runtime"
+ 	"time"
+ 
+ 	"github.com/spf13/cobra"
+@@ -98,7 +99,8 @@ func restore(cmd *cobra.Command, args []string) error {
+ 	args = utils.RemoveSlash(args)
+ 
+ 	podmanStart := time.Now()
+-	if rootless.IsRootless() {
++	// As with checkpoint, a person restores their own containers.
++	if rootless.IsRootless() && runtime.GOOS != "radix" {
+ 		return fmt.Errorf("restoring a container requires root")
+ 	}
+ 
+diff --git a/libpod/container_internal_common.go b/libpod/container_internal_common.go
+index 177fc0b..7760426 100644
+--- a/libpod/container_internal_common.go
++++ b/libpod/container_internal_common.go
+@@ -1934,13 +1934,22 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+ 		}
+ 	}
+ 
++	// On Dukovo the runtime restores the container frozen (--frozen). The
++	// network is then set up as `start` does after `create`, since Hull
++	// makes the container's network namespace with its processes
++	// (PostConfigureNetNS), and the container is resumed once it has its
++	// network, so that no process runs without it.
++	holdForNetwork := runtime.GOOS == "radix"
++
+ 	// setup hosts/resolv.conf files
+ 	// Note this should normally be called after the container is created in the runtime but before it is started.
+ 	// However restore starts the container right away. This means that if we do the call afterwards there is a
+ 	// short interval where the file is still empty. Thus I decided to call it before which makes it not working
+ 	// with PostConfigureNetNS (userns) but as this does not work anyway today so I don't see it as problem.
+-	if err := c.completeNetworkSetup(); err != nil {
+-		return nil, 0, fmt.Errorf("complete network setup: %w", err)
++	if !holdForNetwork {
++		if err := c.completeNetworkSetup(); err != nil {
++			return nil, 0, fmt.Errorf("complete network setup: %w", err)
++		}
+ 	}
+ 
+ 	runtimeRestoreDuration, err = c.ociRuntime.CreateContainer(c, &options)
+@@ -1948,6 +1957,15 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+ 		return nil, 0, err
+ 	}
+ 
++	if holdForNetwork {
++		if err := c.completeNetworkSetup(); err != nil {
++			return nil, 0, fmt.Errorf("complete network setup: %w", err)
++		}
++		if err := c.ociRuntime.UnpauseContainer(c); err != nil {
++			return nil, 0, fmt.Errorf("resuming the restored container: %w", err)
++		}
++	}
++
+ 	criuStatistics, err = func() (*define.CRIUCheckpointRestoreStatistics, error) {
+ 		if !options.PrintStats {
+ 			return nil, nil
+diff --git a/libpod/oci_conmon_common.go b/libpod/oci_conmon_common.go
+index 732b46f..ce7b303 100644
+--- a/libpod/oci_conmon_common.go
++++ b/libpod/oci_conmon_common.go
+@@ -1141,6 +1141,11 @@ func (r *ConmonOCIRuntime) createOCIContainer(ctr *Container, restoreOptions *Co
+ 		if restoreOptions.FileLocks {
+ 			args = append(args, "--runtime-opt", "--file-locks")
+ 		}
++		if runtime.GOOS == "radix" {
++			// Hull makes the processes and holds them until Podman has
++			// set up the network and resumes the container (restore).
++			args = append(args, "--runtime-opt", "--frozen")
++		}
+ 		if restoreOptions.Pod != "" {
+ 			mountLabel := ctr.config.MountLabel
+ 			processLabel := ctr.config.ProcessLabel
+diff --git a/pkg/criu/criu_radix.go b/pkg/criu/criu_radix.go
+new file mode 100644
+index 0000000..03e82f6
+--- /dev/null
++++ b/pkg/criu/criu_radix.go
+@@ -0,0 +1,27 @@
++//go:build radix
++
++package criu
++
++// hullCriuVersion is the CRIU release Hull declares itself equal to: the
++// newest Podman asks for, PodCriuVersion, since Hull takes the options
++// Podman passes for restoring into a pod and refuses by itself what it
++// cannot do. Podman writes it into a checkpoint's annotations.
++const hullCriuVersion = PodCriuVersion
++
++// CheckForCriu has nothing to look for: Hull is the checkpointer, and it is
++// part of the system, so it is there whenever the runtime is.
++func CheckForCriu(_ int) error {
++	return nil
++}
++
++// MemTrack is true: Hull's kernel marks the pages a container writes, so a
++// pre-dump (--pre-checkpoint) and an incremental checkpoint (--with-previous)
++// can leave out the pages that have not changed.
++func MemTrack() bool {
++	return true
++}
++
++// GetCriuVersion is the version Hull declares, hullCriuVersion.
++func GetCriuVersion() (int, error) {
++	return hullCriuVersion, nil
++}
+diff --git a/pkg/criu/criu_unsupported.go b/pkg/criu/criu_unsupported.go
+index bc46d47..57e1410 100644
+--- a/pkg/criu/criu_unsupported.go
++++ b/pkg/criu/criu_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux
++//go:build !linux && !radix
+ 
+ package criu
+ 
+diff --git a/pkg/criu/hullstats/doc.go b/pkg/criu/hullstats/doc.go
+new file mode 100644
+index 0000000..a2b7fee
+--- /dev/null
++++ b/pkg/criu/hullstats/doc.go
+@@ -0,0 +1,6 @@
++// Package hullstats holds the test that Hull's checkpoint statistics are
++// what Podman reads them as. Hull writes stats-dump and stats-restore in
++// CRIU's format, and Podman's --print-stats reads them with go-criu's stats
++// package, which fails a file missing a field that CRIU's stats.proto
++// requires.
++package hullstats
+diff --git a/pkg/criu/hullstats/hull_stats_test.go b/pkg/criu/hullstats/hull_stats_test.go
+new file mode 100644
+index 0000000..1625c83
+--- /dev/null
++++ b/pkg/criu/hullstats/hull_stats_test.go
+@@ -0,0 +1,127 @@
++package hullstats
++
++import (
++	"encoding/binary"
++	"encoding/hex"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"github.com/checkpoint-restore/go-criu/v8/stats"
++)
++
++// goldenDump is the stats-dump file of a checkpoint that froze the
++// container for 1234 microseconds, kept it frozen for 300000, walked its
++// memory for 128, wrote the pages for 70000, looked at 1<<40 pages, left
++// none to a parent and wrote 513. The bytes are what Hull writes: the image
++// magic 0x55105940 and the stats magic 0x57093306 as little-endian words,
++// the payload's size, then a StatsEntry holding a DumpStatsEntry as field 1,
++// every required field written, a zero too (pages_lazy is field 9).
++const goldenDump = "40591055" + "06330957" + "1e000000" +
++	"0a1c" + "08d209" + "10e0a712" + "188001" + "20f0a204" +
++	"28808080808020" + "3000" + "388104" + "4800"
++
++// dumpWithoutLazy is goldenDump without pages_lazy, with its sizes made
++// right.
++const dumpWithoutLazy = "40591055" + "06330957" + "1c000000" +
++	"0a1a" + "08d209" + "10e0a712" + "188001" + "20f0a204" +
++	"28808080808020" + "3000" + "388104"
++
++// goldenRestore is the stats-restore file of a restore that compared no
++// pages, left 9 shared with their copies, took 4000 microseconds to make
++// the processes and the largest 32-bit number to restore, and loaded 77
++// pages.
++const goldenRestore = "40591055" + "06330957" + "11000000" +
++	"120f" + "0800" + "1009" + "18a01f" + "20ffffffff0f" + "284d"
++
++// writeStats writes the hexadecimal text of a stats file as name in a new
++// folder, which it opens as go-criu's functions take it.
++func writeStats(t *testing.T, name, text string) *os.File {
++	t.Helper()
++	bytes, err := hex.DecodeString(text)
++	if err != nil {
++		t.Fatalf("the test's bytes are not hexadecimal: %v", err)
++	}
++	dir := t.TempDir()
++	if err := os.WriteFile(filepath.Join(dir, name), bytes, 0o644); err != nil {
++		t.Fatal(err)
++	}
++	folder, err := os.Open(dir)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { folder.Close() })
++	return folder
++}
++
++func TestTheFileHasCRIUsHeader(t *testing.T) {
++	for name, text := range map[string]string{"dump": goldenDump, "restore": goldenRestore} {
++		bytes, err := hex.DecodeString(text)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if got := binary.LittleEndian.Uint32(bytes[stats.PrimaryMagicOffset:]); got != 0x55105940 {
++			t.Errorf("%s: the first magic is %#x", name, got)
++		}
++		if got := binary.LittleEndian.Uint32(bytes[stats.SecondaryMagicOffset:]); got != 0x57093306 {
++			t.Errorf("%s: the second magic is %#x", name, got)
++		}
++		size := binary.LittleEndian.Uint32(bytes[stats.SizeOffset:])
++		if int(size) != len(bytes)-stats.PayloadOffset {
++			t.Errorf("%s: the payload's size is %d, and %d bytes follow", name, size, len(bytes)-stats.PayloadOffset)
++		}
++	}
++}
++
++func TestGocriuReadsHullsDumpStatistics(t *testing.T) {
++	dump, err := stats.CriuGetDumpStats(writeStats(t, stats.StatsDump, goldenDump))
++	if err != nil {
++		t.Fatalf("go-criu cannot read the dump statistics: %v", err)
++	}
++	for _, check := range []struct {
++		name      string
++		got, want uint64
++	}{
++		{"freezing time", uint64(dump.GetFreezingTime()), 1234},
++		{"frozen time", uint64(dump.GetFrozenTime()), 300000},
++		{"memdump time", uint64(dump.GetMemdumpTime()), 128},
++		{"memwrite time", uint64(dump.GetMemwriteTime()), 70000},
++		{"pages scanned", dump.GetPagesScanned(), 1 << 40},
++		{"pages skipped parent", dump.GetPagesSkippedParent(), 0},
++		{"pages written", dump.GetPagesWritten(), 513},
++		{"pages lazy", dump.GetPagesLazy(), 0},
++	} {
++		if check.got != check.want {
++			t.Errorf("%s is %d, want %d", check.name, check.got, check.want)
++		}
++	}
++}
++
++func TestGocriuReadsHullsRestoreStatistics(t *testing.T) {
++	restore, err := stats.CriuGetRestoreStats(writeStats(t, stats.StatsRestore, goldenRestore))
++	if err != nil {
++		t.Fatalf("go-criu cannot read the restore statistics: %v", err)
++	}
++	for _, check := range []struct {
++		name      string
++		got, want uint64
++	}{
++		{"pages compared", restore.GetPagesCompared(), 0},
++		{"pages skipped cow", restore.GetPagesSkippedCow(), 9},
++		{"forking time", uint64(restore.GetForkingTime()), 4000},
++		{"restore time", uint64(restore.GetRestoreTime()), 1<<32 - 1},
++		{"pages restored", restore.GetPagesRestored(), 77},
++	} {
++		if check.got != check.want {
++			t.Errorf("%s is %d, want %d", check.name, check.got, check.want)
++		}
++	}
++}
++
++// A dump without pages_lazy is refused by go-criu, which is why Hull writes
++// the zero.
++func TestGocriuRefusesADumpWithoutAFieldCriuRequires(t *testing.T) {
++	if _, err := stats.CriuGetDumpStats(writeStats(t, stats.StatsDump, dumpWithoutLazy)); err == nil {
++		t.Error("go-criu read a dump that lacks pages_lazy")
++	}
++}
