@@ -21,6 +21,8 @@
 //!   down and up (radix-input(2)'s key codes, Linux's, [`key`]), with the
 //!   modifiers first, and the pointer's movement, wheels, buttons and,
 //!   for a tablet, where it points.
+//! - [`touchpad`] finds a Precision Touchpad's fingers in its reports,
+//!   turns it on, and turns its reports into multi-touch events.
 //! - [`power`] reads a UPS's charge, run time and flags from the Input
 //!   and Feature reports of a HID power device (ADR 0741).
 //! - [`BOOT_KEYBOARD`] and [`BOOT_MOUSE`] describe the boot protocol's
@@ -31,10 +33,12 @@
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+#![feature(allocator_ext)]
 #![feature(vec_push_within_capacity)]
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::alloc::Allocator;
 use core::fmt;
@@ -45,6 +49,7 @@ mod keys;
 pub mod power;
 #[cfg(test)]
 mod tests;
+pub mod touchpad;
 
 pub use keys::key;
 
@@ -125,10 +130,14 @@ pub mod flag {
     pub const RELATIVE: u16 = 1 << 2;
 }
 
-/// The most Input fields a layout keeps.
-pub const MAX_FIELDS: usize = 64;
-/// The most usage ranges its Input fields name, together.
-pub const MAX_USAGES: usize = 256;
+/// The most Input fields a layout keeps: a Precision Touchpad's five
+/// fingers, Mouse, Configuration and vendor collections fit.
+pub const MAX_FIELDS: usize = 128;
+/// The most usage ranges its Input and Feature fields name, together.
+pub const MAX_USAGES: usize = 512;
+/// The most Feature fields a layout keeps; those after are dropped. A
+/// touchpad's Configuration collection may come after many of its maker's.
+pub const MAX_FEATURES: usize = 64;
 /// The most report IDs it uses.
 pub const MAX_REPORTS: usize = 32;
 /// The most usage ranges one main item names; those after are dropped.
@@ -136,12 +145,12 @@ const ITEM_USAGES: usize = 48;
 /// The most lock lights a layout keeps.
 const MAX_LIGHTS: usize = 8;
 /// The most top-level collections a layout names.
-const MAX_APPLICATIONS: usize = 4;
+const MAX_APPLICATIONS: usize = 8;
 /// How deep Push can go.
 const STACK: usize = 4;
 /// The most collections the parser numbers, and how deep in one another
 /// it follows them: a wheel in one past either counts in whole detents.
-const MAX_COLLECTIONS: usize = 32;
+const MAX_COLLECTIONS: usize = 64;
 const NEST_DEPTH: usize = 8;
 /// The most Resolution Multipliers a layout keeps.
 const MAX_MULTIPLIERS: usize = 4;
@@ -180,8 +189,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Error::Truncated => "its report descriptor ends inside an item",
-            Error::TooManyFields => "its report descriptor has more than 64 input fields",
-            Error::TooManyUsages => "its report descriptor names more than 256 usage ranges",
+            Error::TooManyFields => "its report descriptor has more than 128 input fields",
+            Error::TooManyUsages => "its report descriptor names more than 512 usage ranges",
             Error::TooLong => "it has a report longer than 8 KiB, or more than 32 reports",
             Error::BadReportId => "its report descriptor uses a reserved report ID",
             Error::Stack => "its report descriptor's Push and Pop do not match",
@@ -191,7 +200,7 @@ impl fmt::Display for Error {
     }
 }
 
-/// An Input field.
+/// An Input field, or a variable Feature field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
     /// The report it is in: its ID, or 0 when the device numbers none.
@@ -210,6 +219,16 @@ pub struct Field {
     pub logical_min: i32,
     /// The most.
     pub logical_max: i32,
+    /// What the least logical value stands for, in `unit`: the logical
+    /// extents where the descriptor says none (HID 1.11, 6.2.2.7).
+    pub physical_min: i32,
+    /// What the most stands for.
+    pub physical_max: i32,
+    /// Its Unit item: the system in the low nibble, then the exponent of
+    /// each base unit, length first (6.2.2.7).
+    pub unit: u32,
+    /// The power of ten `unit` is multiplied by.
+    pub unit_exponent: i8,
     /// Its usages: `usage_count` ranges from `first_usage` in the
     /// layout's.
     first_usage: u16,
@@ -223,6 +242,33 @@ pub struct Field {
     /// [`NONE`] for either.
     collection: u8,
     multiplier: u8,
+}
+
+impl Field {
+    /// The collection it is in, of those [`Layout::collections`] lists.
+    pub fn collection(&self) -> Option<u8> {
+        (self.collection != NONE).then_some(self.collection)
+    }
+}
+
+/// A collection a report descriptor opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Collection {
+    /// Its usage.
+    pub usage: Usage,
+    /// The Collection item's data: 0 physical, 1 application, 2
+    /// logical, and so on (HID 1.11, 6.2.2.6).
+    pub kind: u8,
+    /// The collection it is in, if any.
+    pub parent: Option<u8>,
+}
+
+/// The kinds of collection the touchpad reads.
+pub mod kind {
+    /// A group of items that is one device: a mouse, a touchpad.
+    pub const APPLICATION: u8 = 1;
+    /// A group of items that belong together: a touchpad's finger.
+    pub const LOGICAL: u8 = 2;
 }
 
 /// A range of usages.
@@ -291,8 +337,8 @@ impl Nest {
         }
     }
 
-    /// A Collection item.
-    fn enter(&mut self) {
+    /// A Collection item. Returns whether it was numbered.
+    fn enter(&mut self) -> bool {
         let mut index = NONE;
         if self.count < MAX_COLLECTIONS && self.depth < NEST_DEPTH {
             self.parents[self.count] = self.inner();
@@ -303,6 +349,7 @@ impl Nest {
             *open = index;
         }
         self.depth += 1;
+        index != NONE
     }
 
     /// An End Collection item.
@@ -339,6 +386,9 @@ struct Report {
 #[derive(Debug)]
 pub struct Layout<A: Allocator> {
     fields: Vec<Field, A>,
+    /// Its variable Feature fields that are not padding.
+    features: Vec<Field, A>,
+    collections: Vec<Collection, A>,
     usages: Vec<Range, A>,
     reports: Vec<Report, A>,
     lights: Vec<Light, A>,
@@ -375,9 +425,12 @@ struct Globals {
     page: u16,
     logical_min: i32,
     logical_max: i32,
-    /// The physical extent's most: what a Resolution Multiplier's most
-    /// value stands for.
+    /// The physical extents: what the logical ones stand for, and the
+    /// most what a Resolution Multiplier's most value stands for.
+    physical_min: i32,
     physical_max: i32,
+    unit: u32,
+    unit_exponent: i8,
     size: u32,
     count: u32,
     report: u8,
@@ -448,11 +501,26 @@ impl Locals {
 }
 
 impl<A: Allocator + Clone> Layout<A> {
+    /// [`Layout::parse`], with the layout itself in memory from `alloc` as
+    /// well: a kernel that keeps it for as long as the device is plugged
+    /// in moves only the box, where the layout is a few hundred bytes each
+    /// frame it passes through. Not inlined, so that the layout is on no
+    /// frame but this one's.
+    #[inline(never)]
+    pub fn parse_boxed(bytes: &[u8], alloc: A) -> Result<Box<Layout<A>, A>, Error> {
+        let layout = Layout::parse(bytes, alloc.clone())?;
+        Box::try_new_in(layout, alloc).map_err(|_| Error::NoMemory)
+    }
+
     /// Reads the report descriptor `bytes`, keeping its layout in memory
-    /// from `alloc`.
+    /// from `alloc`. Not inlined: where the parser is is a frame of its
+    /// own, apart from its callers' (ADR 0058).
+    #[inline(never)]
     pub fn parse(bytes: &[u8], alloc: A) -> Result<Layout<A>, Error> {
         let mut layout = Layout {
             fields: Vec::new_in(alloc.clone()),
+            features: Vec::new_in(alloc.clone()),
+            collections: Vec::new_in(alloc.clone()),
             usages: Vec::new_in(alloc.clone()),
             reports: Vec::new_in(alloc.clone()),
             lights: Vec::new_in(alloc.clone()),
@@ -513,7 +581,17 @@ impl<A: Allocator + Clone> Layout<A> {
                                 self.applications[self.application_count] = usage;
                                 self.application_count += 1;
                             }
-                            nest.enter();
+                            let parent = (nest.inner() != NONE).then_some(nest.inner());
+                            if nest.enter() {
+                                let usage = locals.usage(0).unwrap_or(0);
+                                let collection = Collection { usage, kind: unsigned as u8, parent };
+                                push(
+                                    &mut self.collections,
+                                    collection,
+                                    MAX_COLLECTIONS,
+                                    Error::NoMemory,
+                                )?;
+                            }
                         }
                         0xb => self.feature(&globals, &locals, unsigned as u16, nest.inner())?,
                         0xc => nest.leave(),
@@ -532,7 +610,19 @@ impl<A: Allocator + Clone> Layout<A> {
                         globals.logical_max =
                             if globals.logical_min < 0 { signed } else { unsigned as i32 };
                     }
+                    0x3 => globals.physical_min = signed,
                     0x4 => globals.physical_max = signed,
+                    // A Unit Exponent of 0 to 15 is a signed nibble, as
+                    // HID 1.11 writes it (0x0E is -2); some descriptors
+                    // write a signed byte instead (0xFE).
+                    0x5 => {
+                        globals.unit_exponent = match unsigned {
+                            0..=7 => unsigned as i8,
+                            8..=15 => unsigned as i8 - 16,
+                            _ => signed.clamp(-128, 127) as i8,
+                        };
+                    }
+                    0x6 => globals.unit = unsigned,
                     0x7 => globals.size = unsigned,
                     0x8 => {
                         globals.report = u8::try_from(unsigned)
@@ -550,8 +640,6 @@ impl<A: Allocator + Clone> Layout<A> {
                         pushed = pushed.checked_sub(1).ok_or(Error::Stack)?;
                         globals = stack[pushed];
                     }
-                    // The physical extent's least and the units: nothing
-                    // the decoder uses.
                     _ => {}
                 },
                 // Local.
@@ -656,21 +744,9 @@ impl<A: Allocator + Clone> Layout<A> {
                     || usage >> 16 == u32::from(page::BUTTON);
             }
         }
-        let field = Field {
-            report: globals.report,
-            offset,
-            size: globals.size as u8,
-            count: globals.count as u16,
-            flags,
-            logical_min: globals.logical_min,
-            logical_max: globals.logical_max,
-            first_usage: first_usage as u16,
-            usage_count: locals.count as u16,
-            keys,
-            pointer,
-            collection,
-            multiplier: NONE,
-        };
+        let mut field = Field::new(globals, offset, flags, collection);
+        (field.first_usage, field.usage_count) = (first_usage as u16, locals.count as u16);
+        (field.keys, field.pointer) = (keys, pointer);
         push(&mut self.fields, field, MAX_FIELDS, Error::TooManyFields)
     }
 
@@ -689,7 +765,21 @@ impl<A: Allocator + Clone> Layout<A> {
         report.feature = u16::try_from(offset + bits).map_err(|_| Error::TooLong)?;
         self.power_values(power::Kind::Feature, globals, locals, flags, offset);
         self.multiplier(globals, locals, flags, (offset, collection));
-        Ok(())
+        if flags & (flag::CONSTANT | flag::VARIABLE) != flag::VARIABLE
+            || !(1..=32).contains(&globals.size)
+            || globals.count == 0
+            || locals.count == 0
+            || self.features.len() == MAX_FEATURES
+        {
+            return Ok(());
+        }
+        let first_usage = self.usages.len();
+        for range in locals.ranges() {
+            push(&mut self.usages, range, MAX_USAGES, Error::TooManyUsages)?;
+        }
+        let mut field = Field::new(globals, offset, flags, collection);
+        (field.first_usage, field.usage_count) = (first_usage as u16, locals.count as u16);
+        push(&mut self.features, field, MAX_FEATURES, Error::TooManyFields)
     }
 
     /// Keeps a Resolution Multiplier among the values of a variable
@@ -792,6 +882,30 @@ impl<A: Allocator + Clone> Layout<A> {
         &self.fields
     }
 
+    /// Its variable Feature fields, but padding: the first
+    /// [`MAX_FEATURES`].
+    pub fn features(&self) -> &[Field] {
+        &self.features
+    }
+
+    /// The collections it opens, numbered as [`Field::collection`] names
+    /// them: the first 64, nested at most 8 deep.
+    pub fn collections(&self) -> &[Collection] {
+        &self.collections
+    }
+
+    /// The bytes of the Input report `id` without its ID; 0 for a report
+    /// it does not have.
+    pub fn input_len(&self, id: u8) -> usize {
+        self.reports.iter().find(|r| r.id == id).map_or(0, |r| usize::from(r.input).div_ceil(8))
+    }
+
+    /// The bytes of the Feature report `id` without its ID; 0 for a
+    /// report it does not have.
+    pub fn feature_len(&self, id: u8) -> usize {
+        self.reports.iter().find(|r| r.id == id).map_or(0, |r| usize::from(r.feature).div_ceil(8))
+    }
+
     /// The usage of value `index` of `field`: a variable field's `index`th
     /// value, or what an array's value `index` (less its minimum) names.
     pub fn usage(&self, field: &Field, mut index: u32) -> Option<Usage> {
@@ -862,10 +976,16 @@ impl<A: Allocator + Clone> Layout<A> {
     }
 
     /// What its Input reports can say, for whoever lists the device: the
-    /// keys, the buttons, and how its pointer tells where it is.
+    /// keys, the buttons, and how its pointer tells where it is. The
+    /// fields of a Touch Pad application are left out: only the touchpad
+    /// decoder reads them, as an input device of its own, and a touchpad
+    /// that stays a mouse sends its Mouse application's reports instead.
     pub fn says(&self) -> Says {
         let mut says = Says::default();
         for field in self.fields() {
+            if self.application_of(field.collection()) == Some(usage::TOUCH_PAD) {
+                continue;
+            }
             let relative = field.flags & flag::RELATIVE != 0;
             let usages = self.ranges(field).iter().flat_map(|range| {
                 (0..range.len().min(RANGE_LOOK)).map(move |index| range.first + index)
@@ -890,6 +1010,22 @@ impl<A: Allocator + Clone> Layout<A> {
             }
         }
         says
+    }
+
+    /// The usage of the top-level collection that collection `at` is in,
+    /// itself if it is one; `None` for a field in none the parser numbered.
+    fn application_of(&self, mut at: Option<u8>) -> Option<Usage> {
+        let mut found = None;
+        // A parent comes before what it holds, so this ends; the count
+        // bounds it all the same.
+        for _ in 0..self.collections.len() {
+            let Some(collection) = at.and_then(|at| self.collections.get(usize::from(at))) else {
+                break;
+            };
+            found = Some(collection.usage);
+            at = collection.parent;
+        }
+        found
     }
 
     /// Its top-level collections' usages.
@@ -978,6 +1114,36 @@ impl<A: Allocator + Clone> Layout<A> {
             }
         }
         Some((report, len))
+    }
+}
+
+impl Field {
+    /// The field of a main item of `globals` at bit `offset` of its
+    /// report, in `collection`, with no usages yet.
+    fn new(globals: &Globals, offset: u32, flags: u16, collection: u8) -> Field {
+        let (physical_min, physical_max) = match (globals.physical_min, globals.physical_max) {
+            (0, 0) => (globals.logical_min, globals.logical_max),
+            extents => extents,
+        };
+        Field {
+            report: globals.report,
+            offset,
+            size: globals.size as u8,
+            count: globals.count as u16,
+            flags,
+            logical_min: globals.logical_min,
+            logical_max: globals.logical_max,
+            physical_min,
+            physical_max,
+            unit: globals.unit,
+            unit_exponent: globals.unit_exponent,
+            first_usage: 0,
+            usage_count: 0,
+            keys: false,
+            pointer: false,
+            collection,
+            multiplier: NONE,
+        }
     }
 }
 

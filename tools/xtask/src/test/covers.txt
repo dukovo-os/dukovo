@@ -27,6 +27,8 @@ admin-commands userspace/programs/systools/src/mail.rs userspace/programs/systoo
 admin-commands userspace/programs/systools/src/service.rs userspace/programs/systools/src/servicefiles.rs
 acpi-power kernel/lib/acpi/ kernel/lib/uacpi/ tools/xtask/src/acpi/
 acpi-power userspace/programs/systools/src/power.rs
+acpi-power kernel/radix/src/acpi/devices.rs kernel/radix/src/acpi/hook.rs
+acpi-power kernel/radix/src/fs/device_changes.rs kernel/radix/src/ups.rs
 acpi-thermal kernel/lib/acpi/ kernel/lib/sensors/ kernel/lib/uacpi/ tools/xtask/src/acpi/
 acpi-thermal userspace/programs/systools/src/power.rs userspace/programs/systools/src/sensors.rs
 aer kernel/lib/hw/src/pci.rs kernel/lib/hw/src/pcie.rs kernel/lib/hw/src/pcie/
@@ -731,6 +733,8 @@ idle-reader-lock kernel/fs/btrfs/ kernel/radix/src/fs/disk/queue.rs kernel/radix
 idle-reader-lock userspace/spark/tests/services/io-weight/
 input-devices kernel/lib/input/ kernel/radix/src/input/ kernel/drivers/virtio/ userspace/programs/input/
 input-devices userspace/programs/display-test/ userspace/programs/systools/src/hardware/
+input-ps2 kernel/lib/input/ kernel/radix/src/input/ kernel/arch/x86_64/src/i8042.rs kernel/radix/src/usb/ kernel/radix/src/acpi/
+input-ps2 userspace/programs/display-test/ userspace/programs/systools/src/hardware/ userspace/programs/input/
 input-follow kernel/lib/input/ kernel/radix/src/input/ kernel/lib/display/ kernel/radix/src/display/ kernel/lib/hid/
 input-follow userspace/programs/input/ userspace/programs/display/ userspace/programs/display-test/ userspace/programs/consoled/
 inputd kernel/lib/input/ kernel/radix/src/input/ userspace/programs/input/ userspace/programs/display-test/

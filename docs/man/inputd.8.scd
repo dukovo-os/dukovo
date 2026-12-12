@@ -102,9 +102,11 @@ What a device is, is a sum of:
 |  *8*
 :  a tablet: it says where it points, with a pen or a left button
 |  *16*
-:  a touch device: it says where a finger is
+:  a touch device: it says where a finger is, as a touch screen does
 |  *32*
 :  a switch: a laptop's lid
+|  *64*
+:  a touchpad: it says where each finger is and moves a pointer
 
 and 0 for a device that is none of them. *hardware inputs* shows the
 same of every device (*hardware*(8)). The program asks the description

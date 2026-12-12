@@ -71,6 +71,7 @@ members = [
     "net",
     "lib/acpi",
     "lib/audio",
+    "lib/backlight",
     "lib/bootinfo",
     "lib/bootfs",
     "lib/bpf",

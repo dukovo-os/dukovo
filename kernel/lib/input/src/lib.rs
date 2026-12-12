@@ -51,6 +51,7 @@ pub mod bits;
 pub mod device;
 pub mod event;
 pub mod hub;
+pub mod ps2;
 pub mod report;
 pub mod ring;
 

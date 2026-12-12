@@ -27,6 +27,13 @@
 //! motions with it. A motion whose interrupt, driver and reader share a
 //! processor sends no interrupt to another.
 //!
+//! The rows start [`SETTLE`] after the program does. Spark starts it
+//! while the boot's own work still runs beside it (uACPI's start, then
+//! what waits for it, as the PS/2 mouse's probe), and where instructions
+//! are counted, everything the machine runs during a row is counted as
+//! the row's: work that came once, in the boot, would be read as the
+//! cost of whichever row it met.
+//!
 //! `<card>` is `firmware` or `virtio`. An operation is timed by itself,
 //! and what reading the clock twice costs is taken off. A card is given
 //! a moment after each operation that sends it something, outside the
@@ -57,6 +64,10 @@ use sysapi::time;
 use crate::input::open_named;
 use crate::rig::{Outcome, Seat};
 use crate::stage::{Stage, unmade};
+
+/// How long the program waits before its first row, for the boot's own
+/// work to be over.
+const SETTLE: Duration = Duration::from_secs(3);
 
 /// How many times each operation is done.
 const ROUNDS: u32 = 400;
@@ -93,6 +104,7 @@ const STAT: &str = "/processes/stat";
 
 /// Runs the rows.
 pub fn run() -> Outcome {
+    std::thread::sleep(SETTLE);
     let mut stage = Stage::of(Seat::open()?, 0)?;
     stage.show_all(MAY_BLANK)?;
     let clock = clock_cost();

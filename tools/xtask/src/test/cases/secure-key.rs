@@ -89,6 +89,7 @@ fn secure_key(vm: &mut Vm, case: &Case) -> Result<(), String> {
             ("PS/2 keyboard, tied to ours", "paused"),
             ("QEMU USB Keyboard, tied to ours", "+29 +56 paused"),
             ("QEMU USB Mouse, tied to ours", "paused"),
+            ("PS/2 mouse, tied to ours", "paused"),
         ],
     )?;
     // Esc closes the menu: the program is in front again and reads q

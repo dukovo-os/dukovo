@@ -29,7 +29,9 @@
 //! dump the previous boot left (ADR 0483, from `crashdump`), and `crashes`
 //! the records of programs that crashed (ADR 0530, from `crashes`). Since
 //! Phase 20, `display` holds the display layer's files (ADR 0700, from
-//! `crate::display`), which took the place of Phase 9's `fb0`, and
+//! `crate::display`), which took the place of Phase 9's `fb0`, `backlight`
+//! holds the laptop panel's backlight (Phase 22, ADR 1135, from
+//! `crate::backlight`), and
 //! `memory` holds `new`, whose every open makes a memory file with no
 //! name (ADR 0851, from `shm`): in a folder of its own, so that a view is
 //! given the folder and each open through it is a new one.
@@ -88,6 +90,8 @@ pub fn init() {
         root.add("audio", audio)?;
         let display: NodeRef = crate::display::dir()?;
         root.add("display", display)?;
+        let backlight: NodeRef = crate::backlight::dir()?;
+        root.add("backlight", backlight)?;
         // Where Spark mounts the memory filesystem (ADR 0490).
         root.add_dir("shm", next_id())?;
         let memory = root.add_dir("memory", next_id())?;

@@ -874,11 +874,31 @@ them to *init*, and the kernel does not read them.
 	Leave the USB controllers as the firmware left them: none is reset
 	or driven, and no USB device is found. See *USB*.
 
+*i2c-hid.touchpads*=off
+	Leave each touchpad on an I2C bus (HID over I2C, see *I2C*) unbound
+	and unpowered: it is not woken or reset, its interrupt is not taken
+	and it has no input device, so that a pad that also answers on PS/2
+	can be tried there. A device is a touchpad if its report descriptor
+	has the Touch Pad application; its descriptor is still shown in
+	_/kernel/bus/hid/devices_, and the log says why the device is left.
+	Mice, keyboards and touchscreens on I2C are used as always.
+
 *aml*=off
 	Run none of the firmware's AML: uACPI does not start, and the
 	kernel hears the ACPI power button and powers the machine off by
 	itself, as before Phase 11c. For firmware whose AML misbehaves. See
 	*ACPI*.
+
+*backlight*=*video*|*native*
+	Which backlight dims the laptop panel, where the kernel's choice is
+	not the one a machine needs. The kernel drives one at most: Intel's
+	panel PWM (*native*) whenever the firmware left it on, else the
+	firmware's ACPI video (*video*) when its _\_BCL_ lists two levels or
+	more and its _\_BQC_ follows _\_BCM_, else none. *video* uses ACPI
+	video whenever _\_BCL_ lists two levels or more, though _\_BQC_ does
+	not follow; *native* uses the PWM only if it is on. A name the
+	machine cannot serve gives no backlight. The log's *Backlight:* line
+	says what was chosen and why (*radix-sysfs*(5), ADR 1135).
 
 *idle*=_mode_
 	How idle CPUs wait (see *IDLE STATES*). *halt* keeps them in C1,
@@ -899,6 +919,18 @@ them to *init*, and the kernel does not read them.
 	or AMD's CPPC, or P-states the kernel could choose, as Linux's
 	*intel_pstate=disable* and *amd_pstate=disable* do. See *CPU
 	FREQUENCY*.
+
+*i8042.aux*=on|off
+	Turn the PS/2 controller's second port, and the interrupt of the
+	mouse on it, on or off. By default the kernel turns it on only when
+	the firmware's ACPI tables name a present PS/2 mouse (a \_HID or
+	\_CID of PNP0F03, PNP0F13 or another PS/2-style mouse ID, whose
+	\_STA says it is there), as Linux decides: firmware of a
+	laptop whose touchpad is on I2C hides the pad's legacy PS/2 path by
+	naming no mouse, and probing it anyway can give a phantom pointer.
+	*on* probes the port whatever ACPI says, for a machine whose
+	firmware names no mouse, and *off* leaves it alone. The kernel's
+	log lines that begin with _Mouse:_ say what it found.
 
 *ups*=show
 	Show the UPSes plugged in by USB in _/kernel/class/power_supply_
@@ -1606,7 +1638,16 @@ the adapter in or out and opening or closing the lid are logged when the
 firmware notifies them (*Power: ADP1 is plugged in*, *Lid: LID0
 closed*). The batteries and adapters are in _/kernel/class/power_supply_
 and the lids in _/processes/acpi/button/lid_, as on Linux
-(*radix-sysfs*(5), *radix-proc*(5)); nothing yet acts on a closed lid.
+(*radix-sysfs*(5), *radix-proc*(5)).
+
+Each lid is also an input device, _Lid Switch_ on the host bus, with the
+switch SW_LID (1 is closed), whose first state is read from _\_LID_;
+a notify reads it again and reports only a change (ADR 1134). The
+kernel counts the changes of the adapters and batteries in
+_/kernel/supply_changes_, reads a battery again when the firmware
+notifies it or an adapter, and every 60 seconds (every 20 under 10
+percent) while a battery charges or discharges (ADR 1136). Nothing yet
+acts on a closed lid.
 
 It then finds the thermal zones (ADR 0203), up to eight, and says what
 each is: its temperature, its trip points, and how often it is looked at
@@ -1866,6 +1907,22 @@ report its fingers, which the kernel does not yet tell it:
 
 ```
 I2C-HID: \_SB_.PCI0.I2C1.TPD0 (06cb:7e7e) on i2c-2 at 0x2c: a touchpad, read as a mouse into /devices/mouse
+```
+
+A mouse that has Resolution Multiplier features is asked, with the HID
+over I2C requests GET_REPORT and SET_REPORT, to count its wheels finer
+than a notch, as over USB; the log says when it took the request:
+
+```
+I2C-HID: \_SB_.PCI0.I2C1.MOU0: its wheel counts finer than a notch
+```
+
+With *i2c-hid.touchpads=off* a device whose report descriptor has the
+Touch Pad application is read no further than that descriptor, which
+stays in _/kernel/bus/hid/devices_:
+
+```
+I2C-HID: \_SB_.PCI0.I2C1.TPD0 on i2c-2 at 0x2c: it is a touchpad, and i2c-hid.touchpads=off leaves it unpowered
 ```
 
 A device that cannot be used is a warning that says why, such as a HID

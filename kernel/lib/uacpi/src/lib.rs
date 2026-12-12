@@ -26,7 +26,8 @@
 //!   batteries and lids through, go through the controller's ports, and
 //!   its events run their `_Qxx` methods (`ec`, ADR 0201).
 //!
-//! The kernel finds devices with [`find_devices`], and thermal zones with
+//! The kernel finds devices with [`find_devices`] (several IDs in one walk
+//! with [`find_devices_of`]), and thermal zones with
 //! [`find_thermal_zones`], and evaluates their objects through [`Node`];
 //! [`power`] reads a battery's packages as Linux does, and [`thermal`] a
 //! thermal zone's trip points and the passive cooling they call for.
@@ -46,6 +47,7 @@ extern crate alloc;
 mod ec;
 mod ffi;
 pub mod power;
+pub mod supply;
 mod sync;
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests;
@@ -59,9 +61,10 @@ use radix_sync::Once;
 
 pub use ec::{Found as EmbeddedController, found as embedded_controller};
 pub use ffi::{
-    Error, Hid, Node, NodeName, NodePath, OSC_DWORDS, Package, StartError, eval_integer,
-    find_all_devices, find_devices, find_node, find_thermal_zones, finish_events,
-    for_each_processor, interrupt, on_power_button, prepare_sleep, run_work, sleep, start,
+    Error, FIND_IDS_MAX, Hid, Node, NodeName, NodePath, OSC_DWORDS, Package, StartError,
+    VENDOR_INTERFACE_WINDOWS_8, eval_integer, find_all_devices, find_devices, find_devices_of,
+    find_node, find_thermal_zones, finish_events, for_each_processor, interrupt,
+    latest_queried_vendor_interface, on_power_button, prepare_sleep, run_work, sleep, start,
 };
 
 /// The version of uACPI in `vendor/`.

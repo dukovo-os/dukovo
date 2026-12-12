@@ -171,6 +171,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-amdvi",
     "radix-atheros-net",
     "radix-audio",
+    "radix-backlight",
     "radix-bitlocker",
     "radix-bootfs",
     "radix-block",
@@ -2380,11 +2381,13 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "acpi-power",
-        about: "QEMU with an ACPI table of the test's: uACPI finds its battery, AC adapter, lid and power button, Linux's /sys/class/power_supply and /proc/acpi/button/lid show them at the console, and the power button powers off",
+        about: "QEMU with an ACPI table of the test's: uACPI finds its battery, AC adapter, lid and power button, Linux's /sys/class/power_supply and /proc/acpi/button/lid show them at the console, the lid is an input device that reports closing and opening and nothing for a notify that changes nothing, /kernel/supply_changes moves when the adapter goes online or offline and the battery is read again, and the power button powers off",
         firmware: Firmware::Bios,
         media: Media::Usb,
         // No program: Spark starts the console, as on a normal boot.
-        cmdline: "console-sign-in=off",
+        // `selftest=acpi-method` gives the kernel the file that runs the
+        // SSDT's test methods.
+        cmdline: "selftest=acpi-method init-after-selftest console-sign-in=off",
         cpus: 2,
         memory: "1G",
         reboot: false,
@@ -8622,10 +8625,140 @@ fn acpi_power(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "energy_full_design is 50000000",
         "state:      open",
     ])?;
+    acpi_power_lid_and_supplies(vm)?;
+    acpi_power_backlight(vm)?;
     vm.press_power_button()?;
     vm.expect("spark: the power button was pressed; powering off the machine")?;
     vm.expect("Power: powering off (ACPI S5, through uACPI)")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}
+
+/// The test hook's file, which runs the SSDT method named by what is
+/// written to it (`selftest=acpi-method`).
+const ACPI_METHOD: &str = "/kernel/test/acpi-method";
+
+/// A shell command that runs the method `name` of [`POWER_AML`]'s test
+/// device, which ends once the method has run; the notify it raises is
+/// heard a moment later, in the kernel's notify thread.
+fn run_method(name: &str) -> String {
+    format!("echo -E '\\_SB.TEST.{name}' > {ACPI_METHOD}")
+}
+
+/// How a record of an input device reads through hexdump(1): the time in
+/// hex, then the kind, the code and the value.
+const EVENTS: &str = r#"'2/4 "%x" 1/2 " %u" 1/2 " %u" 1/4 " %d" "\n"'"#;
+
+/// The lid and the supplies' changes of [`acpi_power`], moved by the
+/// SSDT's test methods (`LIDC`, `LIDO`, `ACON`, `ACOF`).
+///
+/// The lid is an input device, `Lid Switch`, found by its name in the
+/// input class's state. A reader that opened it before the lid closed
+/// reads the switch, then the end of the report, as the lid closes; a
+/// second notify that finds it closed still reports nothing; opening it is
+/// the next two records, so a reader of four records sees only those.
+///
+/// `/kernel/supply_changes` moves by two as the adapter goes online: the
+/// adapter, and the battery's status, which the kernel finds by reading
+/// the battery again on the adapter's notify, as the firmware notifies
+/// only the adapter. A battery file read after the notify cannot show that,
+/// as it reads `_BST` again once a second has gone. The same when the
+/// adapter is pulled, and not at all for a notify that finds it so.
+fn acpi_power_lid_and_supplies(vm: &mut Vm) -> Result<(), String> {
+    vm.type_text(
+        "clear; lid=$(sed -n 's/^device \\([0-9]*\\) .*name=Lid Switch$/\\1/p' \
+         /sys/class/input/state); echo \"lid seen $(grep -c 'place=acpi-LID0 .* sw=01 .* \
+         name=Lid Switch$' /sys/class/input/state) times, file $(ls /devices/input/$lid | \
+         wc -l)\"\n",
+    )?;
+    vm.expect_screen(&["lid seen 1 times, file 1"])?;
+    // The shell holds the reader open on its descriptor 3 while the
+    // methods run, then reads what it was sent: no job in the background.
+    vm.type_text(&format!(
+        "clear; exec 3</devices/input/$lid; {} && {} && {} && echo $((6 * 7)) methods ran; \
+         dd bs=16 count=4 status=none <&3 | hexdump -v -e {EVENTS}; exec 3<&-\n",
+        run_method("LIDC"),
+        run_method("LIDC"),
+        run_method("LIDO"),
+    ))?;
+    // The switch on and the switch off, each with the end of its report.
+    vm.expect_screen(&[" 5 0 1", " 5 0 0", "42 methods ran"])?;
+    let moved = "for i in 1 2 3 4 5 6 7 8 9 10; do a=$(cat /kernel/supply_changes); \
+                 [ $((a - b)) -ge 2 ] && break; sleep 1; done";
+    let shown = "echo \"supplies moved by $((a - b))\"; for f in ADP1/online BAT0/status; do \
+                 echo \"$f is $(cat /sys/class/power_supply/$f)\"; done";
+    for (method, online, status) in [("ACON", 1, "Charging"), ("ACOF", 0, "Discharging")] {
+        vm.type_text(&format!(
+            "clear; b=$(cat /kernel/supply_changes); {} && {moved}; {shown}\n",
+            run_method(method)
+        ))?;
+        vm.expect_screen(&[
+            "supplies moved by 2",
+            &format!("ADP1/online is {online}"),
+            &format!("BAT0/status is {status}"),
+        ])?;
+    }
+    // The adapter is unplugged already: the notify changes nothing.
+    vm.type_text(&format!(
+        "clear; b=$(cat /kernel/supply_changes); {} && sleep 2; a=$(cat /kernel/supply_changes); \
+         echo \"supplies moved by $((a - b)) again\"\n",
+        run_method("ACOF")
+    ))?;
+    vm.expect_screen(&["supplies moved by 0 again"])
+}
+
+/// The backlight of [`POWER_AML`]'s video bus (ADR 1135), whose output
+/// device `LCD0` has `_BCL` of ten entries, `_BCM`, and `_BQC` starting at
+/// 60: the kernel logs the choice, `/sys/class/backlight/acpi_video0`
+/// reads its seven levels (10, 20, 30, 40, 60, 80, 100) as indexes 0 to 6
+/// with 60 at index 4, and a level set through `/devices/backlight`
+/// shows in `actual_brightness` once the ACPI thread has written it.
+/// QEMU's graphics device is not Intel's, so the firmware's backlight is
+/// the one chosen.
+fn acpi_power_backlight(vm: &mut Vm) -> Result<(), String> {
+    for line in [
+        "brightness levels, 10 to 100; its _BQC answers the level",
+        "Backlight: acpi_video0 (firmware), levels 0 to 6, at 4, as there is no panel PWM, and \
+         ACPI video's `_BQC` follows `_BCM`",
+    ] {
+        vm.expect_anywhere(line)?;
+    }
+    // `is` between the file and its value, after a word that keeps
+    // `brightness` from being a part of `actual_brightness`'s line.
+    vm.type_text(
+        "clear; cd /sys/class/backlight/acpi_video0; for f in type max_brightness brightness \
+         actual_brightness; do echo \"level $f is $(cat $f)\"; done\n",
+    )?;
+    vm.expect_screen(&[
+        "level type is firmware",
+        "level max_brightness is 6",
+        "level brightness is 4",
+        "level actual_brightness is 4",
+    ])?;
+    // The request returns at once and the kernel writes the level soon
+    // after, so the program is followed by a wait for the file to say it.
+    vm.type_text(
+        "clear; /system/tests/posix/display-test backlight acpi_video0 1; timeout 20 sh -c \
+         'until [ \"$(cat actual_brightness)\" = 1 ]; do sleep 0.2; done'; \
+         echo \"level now $(cat actual_brightness) and set $(cat brightness)\"\n",
+    )?;
+    vm.expect_screen(&[
+        "backlight: acpi_video0 asked for level 1",
+        "display-test: passed",
+        "level now 1 and set 1",
+    ])?;
+    // The test device's BRUP and BRDN raise the notifies 0x86 and 0x87 on
+    // `LCD0`, which `Video Bus` says as KEY_BRIGHTNESSUP (225) and
+    // KEY_BRIGHTNESSDOWN (224). The program says when it listens.
+    vm.type_text(&format!(
+        "clear; /system/tests/posix/display-test video-keys 30 > /tmp/video-keys & \
+         timeout 20 sh -c 'until grep -qs listening /tmp/video-keys; do sleep 0.2; done'; \
+         {}; {}; \
+         timeout 20 sh -c 'until grep -qs \"key: -224\" /tmp/video-keys; do sleep 0.2; done'; \
+         echo \"keys are $(grep 'video-key:' /tmp/video-keys | tr '\\n' ' ')\"\n",
+        run_method("BRUP"),
+        run_method("BRDN"),
+    ))?;
+    vm.expect_screen(&["keys are video-key: +225 video-key: -225 video-key: +224 video-key: -224"])
 }
 
 /// QEMU with [`THERMAL_AML`] (ADR 0203): the kernel logs the zone, Linux's

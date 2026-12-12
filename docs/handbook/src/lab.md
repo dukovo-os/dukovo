@@ -157,7 +157,7 @@ one of two disks with the right serial number.
 
 A test is a file at `lab/tests/<category>/<name>.toml`. The categories,
 their order and their titles on the runner page are in
-`lab/tests/categories.toml`: boot and power, hardware and drivers, sound,
+`lab/tests/categories.toml`: boot and power, hardware and drivers, laptops, sound,
 processes and monitors, disks and filesystems, network, SSH, services and
 logs, bundles, system tuning, time and date, monitoring, problem reports, accounts
 and elevate, commands, the console, the web console, installing, updates,

@@ -22,16 +22,19 @@
 //! and powering off at their critical ones (ADR 0203). `ucsi` finds the
 //! firmware's USB-C ports and watches what is plugged into them (ADR
 //! 0248). `pci` reads each PCI host bridge's root bus and NUMA node
-//! from the namespace.
+//! from the namespace. `hook` runs a method of the namespace by its path
+//! for boot tests, in the thread `acpi-notify`.
 //!
 //! With `aml=off`, or if uACPI cannot start, no AML runs, and the kernel
 //! hears the fixed power button by itself as before (ADR 0142).
 
 pub mod devices;
+pub mod hook;
 mod pci;
 pub mod processor;
 pub mod thermal;
 pub mod ucsi;
+pub mod video;
 
 use core::alloc::Allocator;
 use core::fmt::{self, Write};
@@ -131,6 +134,7 @@ pub fn start(off: bool) {
             devices::find();
             thermal::find();
             ucsi::find();
+            video::find();
             pci::find();
         }
         Err(err) => error!("ACPI: uACPI {err}; no AML runs"),
@@ -199,12 +203,27 @@ pub fn power_off() {
     }
 }
 
+/// Wakes the notify thread, which writes the backlight's level
+/// ([`crate::backlight::apply`]) and runs the method the test hook asks
+/// for ([`hook`]). Returns false when there is no such thread, as with
+/// `aml=off`.
+pub fn wake_work() -> bool {
+    let Some(thread) = THREADS[1].get() else { return false };
+    sched::wake(thread);
+    true
+}
+
 /// A thread that runs uACPI's work: the events queue's (0) or the notify
-/// queue's (1).
+/// queue's (1), which also runs the test hook's method and writes the
+/// backlight.
 fn run(index: usize) {
     let queue = if index == 0 { Queue::Events } else { Queue::Notify };
     loop {
         while radix_uacpi::run_work(queue) {}
+        if index == 1 {
+            hook::serve();
+            crate::backlight::apply();
+        }
         sched::block("acpi");
     }
 }

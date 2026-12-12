@@ -25,7 +25,12 @@ use crate::sched;
 /// The bytes of the longest answer about a device: a bit for each key.
 const ANSWER_MAX: usize = KEY_CODES as usize / 8;
 
-const _: () = assert!(ANSWER_MAX >= INPUT_TEXT_MAX as usize && ANSWER_MAX >= InputAxis::SIZE);
+const _: () = assert!(
+    ANSWER_MAX >= INPUT_TEXT_MAX as usize
+        && ANSWER_MAX >= InputAxis::SIZE
+        && ANSWER_MAX >= abi::INPUT_SLOTS_MAX as usize * 4
+        && ANSWER_MAX >= abi::INPUT_PROP_CODES as usize / 8
+);
 
 /// Every lock light there is.
 const LIGHTS: u32 = abi::LED_SCROLL_LOCK | abi::LED_NUM_LOCK | abi::LED_CAPS_LOCK;
@@ -69,7 +74,9 @@ pub fn control(file: &FileObject, call: &Call<'_>) -> Result<u64, Status> {
         abi::INPUT_LIGHTS => lights(file, call),
         abi::INPUT_LIST => list(file, call),
         abi::INPUT_LAST => last(file, call),
-        abi::INPUT_INFO..=abi::INPUT_SERIAL => about(file, call),
+        abi::INPUT_INFO..=abi::INPUT_SERIAL | abi::INPUT_PROPS | abi::INPUT_SLOTS => {
+            about(file, call)
+        }
         _ => Err(Kernel::NotTerminal.status(0)),
     }
 }
@@ -196,6 +203,8 @@ fn answer_of(
         }
         abi::INPUT_BITS => device.about.bits(code?, out)?,
         abi::INPUT_STATE => device.state(code?, heard, out)?,
+        abi::INPUT_PROPS => device.about.properties(out),
+        abi::INPUT_SLOTS => device.slots(code?, heard, out)?,
         _ => return None,
     })
 }

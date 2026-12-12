@@ -58,10 +58,10 @@ them, and pass them on.
   does not run between; its own memory is a table of the connected
   programs.
 - **What a device is, is decided in one library.** The record says
-  keyboard, keys, pointer, tablet, touch or switch, from the keys and
-  axes the device has. inputd, `hardware inputs` and the programs
-  that read a device use the same rules (`userspace/programs/input`),
-  and the kernel has none.
+  keyboard, keys, pointer, tablet, touch, touchpad or switch, from the
+  keys, axes and properties the device has. inputd, `hardware inputs` and
+  the programs that read a device use the same rules
+  (`userspace/programs/input`), and the kernel has none.
 - **The exchange is 16-byte records** of three numbers, with a
   version in the first, described whole in inputd(8). A program has
   two seconds to send its first record, 16 programs may be connected,

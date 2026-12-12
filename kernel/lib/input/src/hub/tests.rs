@@ -6,8 +6,9 @@ use alloc::rc::Rc;
 use core::cell::Cell;
 
 use radix_abi::input::{
-    ABS_X, ABS_Y, BTN_LEFT, BUS_I8042, BUS_USB, EV_KEY, EV_REL, EV_SW, EV_SYN, KEY_A, KEY_B, REL_X,
-    REL_Y, SW_LID,
+    ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_X, ABS_Y, BTN_LEFT,
+    BTN_TOOL_FINGER, BTN_TOUCH, BUS_I2C, BUS_I8042, BUS_USB, EV_KEY, EV_REL, EV_SW, EV_SYN,
+    INPUT_PROP_POINTER, KEY_A, KEY_B, REL_X, REL_Y, SW_LID,
 };
 
 use super::*;
@@ -723,6 +724,96 @@ fn a_report_that_says_more_than_a_frame_holds_is_read_as_several() {
     assert_eq!(read[read.len() - 2..], [down(BTN_LEFT), REPORT]);
 }
 
+/// A touchpad of two slots, as device 2 of [`hub`].
+fn touchpad(hub: &mut TestHub) -> u32 {
+    let mut about = About::new(BUS_USB, "A touchpad", "usb 1-2");
+    about.keys = Keys::of(&[BTN_LEFT]);
+    about.slots = 2;
+    for code in [ABS_X, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_MT_POSITION_X, ABS_MT_POSITION_Y] {
+        assert!(about.add_axis(Axis { code, min: -1, max: 1000, ..Axis::default() }));
+    }
+    hub.add(&about, 0).unwrap()
+}
+
+#[test]
+fn abs_mt_slot_is_read_only_before_a_change_in_another_slot() {
+    let mut hub = hub();
+    let pad = touchpad(&mut hub);
+    open(&mut hub, 1, Source::Device(pad));
+    let at = Said::at;
+    let first = [
+        at(ABS_MT_SLOT, 0),
+        at(ABS_MT_POSITION_X, 300),
+        at(ABS_MT_SLOT, 1),
+        at(ABS_MT_POSITION_X, 300),
+    ];
+    hub.frame(pad, 1, &first);
+    assert_eq!(
+        events(&mut hub, 1),
+        [
+            (EV_ABS, ABS_MT_POSITION_X, 300),
+            (EV_ABS, ABS_MT_SLOT, 1),
+            (EV_ABS, ABS_MT_POSITION_X, 300),
+            REPORT
+        ]
+    );
+    // Slot 1 is the last read of: its change needs no ABS_MT_SLOT, and a
+    // repeat in it is dropped.
+    hub.frame(pad, 2, &[at(ABS_MT_POSITION_X, 300), at(ABS_MT_POSITION_Y, 10)]);
+    assert_eq!(events(&mut hub, 1), [(EV_ABS, ABS_MT_POSITION_Y, 10), REPORT]);
+    // Choosing slot 0 and repeating its value says nothing at all.
+    hub.frame(pad, 3, &[at(ABS_MT_SLOT, 0), at(ABS_MT_POSITION_X, 300)]);
+    assert_eq!(events(&mut hub, 1), []);
+    hub.frame(pad, 4, &[at(ABS_MT_POSITION_Y, 5)]);
+    assert_eq!(
+        events(&mut hub, 1),
+        [(EV_ABS, ABS_MT_SLOT, 0), (EV_ABS, ABS_MT_POSITION_Y, 5), REPORT]
+    );
+    let (device, heard) = hub.asked(1).unwrap();
+    assert_eq!(device.axis(ABS_MT_SLOT, heard).map(|axis| axis.value), Some(0));
+}
+
+#[test]
+fn a_frame_is_never_split_between_abs_mt_slot_and_its_value() {
+    let mut hub = hub();
+    let pad = touchpad(&mut hub);
+    open(&mut hub, 1, Source::Device(pad));
+    let mut report = [Said::at(ABS_X, 0); FRAME_MAX + 1];
+    for (index, said) in report[..FRAME_MAX - 1].iter_mut().enumerate() {
+        said.value = i32::from(index % 2 == 0);
+    }
+    report[FRAME_MAX - 1] = Said::at(ABS_MT_SLOT, 1);
+    report[FRAME_MAX] = Said::at(ABS_MT_POSITION_X, 7);
+    hub.frame(pad, 1, &report);
+    let read = events(&mut hub, 1);
+    assert_eq!(read[FRAME_MAX - 1], REPORT);
+    assert_eq!(
+        read[FRAME_MAX..],
+        [(EV_ABS, ABS_MT_SLOT, 1), (EV_ABS, ABS_MT_POSITION_X, 7), REPORT]
+    );
+}
+
+#[test]
+fn input_slots_tells_a_paused_reader_every_slot_is_empty() {
+    let mut hub = hub();
+    let pad = touchpad(&mut hub);
+    open(&mut hub, 1, Source::Device(pad));
+    open(&mut hub, 2, Source::Device(pad));
+    hub.tie(2, 5, 0).unwrap();
+    hub.frame(pad, 1, &[Said::at(ABS_MT_SLOT, 1), Said::at(ABS_MT_TRACKING_ID, 9)]);
+    let slots = |hub: &TestHub, key| {
+        let (device, heard) = hub.asked(key).unwrap();
+        let mut out = [0u8; 8];
+        assert_eq!(device.slots(ABS_MT_TRACKING_ID, heard, &mut out), Some(8));
+        [
+            i32::from_le_bytes(out[..4].try_into().unwrap()),
+            i32::from_le_bytes(out[4..].try_into().unwrap()),
+        ]
+    };
+    assert_eq!(slots(&hub, 1), [-1, 9]);
+    assert_eq!(slots(&hub, 2), [-1, -1]);
+}
+
 #[test]
 fn there_is_a_most_of_devices_and_of_readers() {
     let mut hub: TestHub = Hub::new_in(Global);
@@ -779,4 +870,35 @@ fn the_last_input_is_a_key_a_motion_or_a_touch_and_never_goes_back() {
     // A device the hub does not know says nothing.
     hub.frame(99, 30, &[Said::key(KEY_A, true)]);
     assert_eq!(hub.last_input_ns(), 10);
+}
+
+#[test]
+fn the_mouse_file_follows_a_touchpad_s_first_finger_and_not_a_new_one() {
+    let mut hub = hub();
+    let mut about = About::new(BUS_I2C, "A touchpad", "i2c-1-002c");
+    about.keys = Keys::of(&[BTN_LEFT, BTN_TOUCH, BTN_TOOL_FINGER]);
+    about.props.set(INPUT_PROP_POINTER, true);
+    about.slots = 2;
+    for code in [ABS_X, ABS_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID] {
+        assert!(about.add_axis(Axis { code, max: 1200, resolution: 12, ..Axis::default() }));
+    }
+    let pad = hub.add(&about, 0).unwrap();
+    open(&mut hub, 1, Source::Mouse);
+    let (at, key) = (Said::at, Said::key);
+    let lands = |id, x| [at(ABS_MT_TRACKING_ID, id), key(BTN_TOUCH, true), at(ABS_X, x)];
+    hub.frame(pad, 1, &lands(0, 100));
+    // 12 units a millimeter: 24 units are 2 mm, 16 counts of the file.
+    hub.frame(pad, 2, &[at(ABS_X, 124)]);
+    // The first finger lifts as another lands far off, in one frame: the
+    // count of fingers stays, and the file does not jump.
+    hub.frame(pad, 3, &[at(ABS_MT_SLOT, 1), at(ABS_MT_TRACKING_ID, 1), at(ABS_X, 900)]);
+    hub.frame(pad, 4, &[at(ABS_X, 912)]);
+    let mut out = [0u8; 160];
+    let read = hub.read(1, &mut out).unwrap();
+    let dx: Vec<i32> = out[..read]
+        .chunks(40)
+        .map(|motion| i32::from_le_bytes(motion[8..12].try_into().unwrap()))
+        .filter(|&dx| dx != 0)
+        .collect();
+    assert_eq!(dx, [16, 8]);
 }

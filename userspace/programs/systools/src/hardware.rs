@@ -86,10 +86,11 @@ const USAGE: &str = "usage: hardware check [AREA...] [--full] [--disk DISK] [--t
                      hardware history [--json]\n       hardware show [--json]\n       hardware \
                      sensors [--json]\n       hardware devices [--json]\n       hardware errors \
                      [--json] [--since SECONDS]\n       hardware power [--json]\n       hardware \
-                     screens [--json]\n       hardware inputs [--json]\n       hardware server \
-                     [--json]\n       hardware server set rack TEXT|--none\n       hardware \
-                     server set rate N CURRENCY|--none\n       hardware firmware [--json]\n       \
-                     hardware memtest --next-start | --cancel | --status [--json]";
+                     screens [--json]\n       hardware inputs [--json | --hid NAME | --record \
+                     NAME SECONDS]\n       hardware server [--json]\n       hardware server set \
+                     rack TEXT|--none\n       hardware server set rate N CURRENCY|--none\n       \
+                     hardware firmware [--json]\n       hardware memtest --next-start | --cancel \
+                     | --status [--json]";
 
 /// Set by SIGINT, SIGTERM or SIGHUP: the check stops, and aborts the
 /// self-tests it started.
@@ -108,7 +109,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         Some(command) if command == "errors" => errors::command(args),
         Some(command) if command == "power" => power_command(args),
         Some(command) if command == "screens" => screens_command(args),
-        Some(command) if command == "inputs" => inputs_command(args),
+        Some(command) if command == "inputs" => inputs::command(args),
         Some(command) if command == "server" => server::command(args),
         Some(command) if command == "firmware" => firmware::command(args),
         // A refusal of memtest is a status 1 of its own, as `changes bisect`'s.
@@ -394,21 +395,6 @@ fn screens_command(args: &mut Args) -> Result<i32, Fail> {
     Ok(0)
 }
 
-/// `hardware inputs`: the keyboards, mice and other input devices the
-/// kernel reads, as its input hub has them.
-fn inputs_command(args: &mut Args) -> Result<i32, Fail> {
-    let json = json_only(args)?;
-    let found = inputs::gather(Path::new(inputs::STATE));
-    let mut out = io::stdout().lock();
-    if json {
-        let text = found.json().map_err(|error| fail(format!("cannot write JSON: {error}")))?;
-        writeln!(out, "{text}")?;
-    } else {
-        write!(out, "{}", found.text())?;
-    }
-    Ok(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,6 +452,14 @@ mod tests {
         assert_eq!(ended(&["devices", "pci"]), Err(3));
         assert_eq!(ended(&["screens", "virtio0"]), Err(3));
         assert_eq!(ended(&["inputs", "0"]), Err(3));
+        assert_eq!(ended(&["inputs", "--hid"]), Err(3));
+        assert_eq!(ended(&["inputs", "--hid", "2", "--json"]), Err(3));
+        assert_eq!(ended(&["inputs", "--record", "2"]), Err(3));
+        assert_eq!(ended(&["inputs", "--record", "2", "soon"]), Err(3));
+        assert_eq!(ended(&["inputs", "--record", "2", "0"]), Err(3));
+        assert_eq!(ended(&["inputs", "--record", "2", "3601"]), Err(3));
+        assert_eq!(ended(&["inputs", "--record", "2", "5", "--json"]), Err(3));
+        assert_eq!(ended(&["inputs", "--record", "2", "5", "--hid", "2"]), Err(3));
         assert_eq!(ended(&["errors", "--now"]), Err(3));
         assert_eq!(ended(&["errors", "--since", "soon"]), Err(3));
         assert_eq!(ended(&["errors", "memory"]), Err(3));
