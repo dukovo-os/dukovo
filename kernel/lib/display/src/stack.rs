@@ -198,10 +198,13 @@ impl Stack {
     ///
     /// [`Refused::NotFront`] if `from` is not raised, or was passed the
     /// raise itself; [`Refused::NotOver`] if `to` is not directly over
-    /// `from`.
+    /// `from`, and for 0, which is no holder.
     pub fn pass_raise(&mut self, from: u32, to: u32) -> Result<Passed, Refused> {
         if self.raised() != Some(from) || self.passed {
             return Err(Refused::NotFront);
+        }
+        if to == 0 {
+            return Err(Refused::NotOver);
         }
         let stacked = self.stacked();
         let at = stacked.iter().position(|&holder| holder == from);
@@ -666,6 +669,18 @@ mod tests {
         assert_eq!((recalled.taken(), recalled.passed), (&[DESKTOP][..], None));
         assert_eq!(stack.lower(SESSION), Ok(None));
         assert_eq!((stack.front(), stack.is_passed()), (Some(SESSION), false));
+        assert!(stack.is_sound());
+    }
+
+    #[test]
+    fn a_raise_is_never_passed_to_no_holder() {
+        let mut stack = Stack::new();
+        stack.leave_log(CONSOLE).unwrap();
+        // The stack takes any number; the layer never lends to 0.
+        stack.lend(CONSOLE, 0).unwrap();
+        stack.raise(CONSOLE).unwrap();
+        assert_eq!(stack.pass_raise(CONSOLE, 0), Err(Refused::NotOver));
+        assert_eq!((stack.raised(), stack.is_passed()), (Some(CONSOLE), false));
         assert!(stack.is_sound());
     }
 
