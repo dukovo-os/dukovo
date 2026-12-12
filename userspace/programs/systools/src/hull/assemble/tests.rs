@@ -224,6 +224,10 @@ impl System for Fake {
     fn memory_filesystem(&mut self, of: u32) -> Result<u32, Failed> {
         self.make(format!("memory_filesystem {of}"))
     }
+
+    fn pts_instance(&mut self, of: u32) -> Result<u32, Failed> {
+        self.make(format!("pts_instance {of}"))
+    }
     fn open(&mut self, from: u32, path: &str, folder: bool, write: bool) -> Result<u32, Failed> {
         self.make(format!("open {from} {path} folder={folder} write={write}"))
     }
@@ -377,6 +381,7 @@ fn layout() -> Layout {
             attach("/proc", Source::Linuxd("proc".into()), true, true),
             attach("/dev/null", Source::Person("/devices/null".into()), true, false),
             attach("/dev/shm", Source::Ipc, true, true),
+            attach("/dev/pts", Source::Pts, true, true),
             attach("/tmp", Source::Memory, true, true),
             attach("/usr/lib", Source::Memory, false, true),
             attach("/dev/fd", Source::Link("/proc/self/fd".into()), true, false),
@@ -844,6 +849,10 @@ fn each_place_is_opened_from_its_source_and_attached() {
     assert!(fake.has(&format!("attach_link {view} dev/fd /proc/self/fd")));
     let devices = fake.made(&format!("open {mapped} /devices folder=true write=true"));
     assert!(fake.has(&format!("attach_names {view} devices {devices} ptmx,tty")));
+    // A devpts mount is a folder of pseudo-terminals of the container's
+    // own.
+    let pts = fake.at(&format!("attach {view} dev/pts "));
+    assert!(fake.calls[pts - 1].starts_with("pts_instance"));
     // A masked folder is an empty memory filesystem without the write
     // right.
     let lib = fake.at(&format!("attach {view} usr/lib"));

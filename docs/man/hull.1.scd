@@ -29,10 +29,10 @@ namespace left out is the maker's, a uts namespace left out gives the
 container the machine's name, an ipc one left out gives it your
 _/devices/shm_, and a network one left out gives it your own network. A
 *time* namespace is refused: the kernel has one clock. A _devpts_ mount is
-your _/devices/pts_ when the container has a terminal or can make one (you
-have _/devices/ptmx_), so the terminals it makes can be opened by name;
-otherwise it is an empty folder, and the container sees none of your
-terminals. NAMESPACES AND
+a folder of pseudo-terminals of the container's own, as Linux's
+_newinstance_ makes one: it shows the terminals the container makes,
+numbered from 0, and none of yours, the one *create* makes for a
+container with a terminal among them. NAMESPACES AND
 NETWORKS, below, says how a namespace with a path is joined and what a
 network namespace of its own is.
 

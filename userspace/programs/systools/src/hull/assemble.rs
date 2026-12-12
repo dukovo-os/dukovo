@@ -249,6 +249,9 @@ pub trait System: Spaces {
     fn map_owners(&mut self, tree: u32, map: u32) -> Result<u32, Failed>;
     /// `directory memory_filesystem`, acting for `of`'s name.
     fn memory_filesystem(&mut self, of: u32) -> Result<u32, Failed>;
+    /// `directory pts_instance`, acting for `of`'s name: a folder of
+    /// pseudo-terminals of its own.
+    fn pts_instance(&mut self, of: u32) -> Result<u32, Failed>;
     /// `directory open` of `path` beneath `from`, a folder or a file that
     /// is no link, with [`GIVEN`] or [`READ_ONLY`].
     fn open(&mut self, from: u32, path: &str, folder: bool, write: bool) -> Result<u32, Failed>;
@@ -1104,6 +1107,7 @@ fn attach_all(
                 narrowed?
             }
             Source::Ipc => sys.narrow(from.ipc, rights)?,
+            Source::Pts => sys.pts_instance(from.memory)?,
             // The domain gives its processes with the read right alone,
             // which no copy can be made of, and attaching takes no more.
             Source::Processes => {

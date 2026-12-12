@@ -470,6 +470,10 @@ impl System for Kernel {
         self.make("making a memory filesystem", |to| directory::memory_filesystem(&SYS, of, to))
     }
 
+    fn pts_instance(&mut self, of: u32) -> Result<u32, Failed> {
+        self.make("making a folder of pseudo-terminals", |to| directory::pts_instance(&SYS, of, to))
+    }
+
     fn open(&mut self, from: u32, path: &str, folder: bool, write: bool) -> Result<u32, Failed> {
         let flags = if folder {
             OpenFlags(OpenFlags::DIRECTORY.bits() | OpenFlags::NO_FOLLOW.bits())
