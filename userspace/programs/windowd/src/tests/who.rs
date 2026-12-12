@@ -225,6 +225,7 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
         "wp_cursor_shape_manager_v1",
         "wp_fractional_scale_manager_v1",
         "wp_presentation",
+        "wp_single_pixel_buffer_manager_v1",
         "wp_tearing_control_manager_v1",
         "wp_viewporter",
         "xdg_wm_base",

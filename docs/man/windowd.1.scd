@@ -63,6 +63,8 @@ windowd offers these Wayland globals:
 |  *wp_fractional_scale_manager_v1*, *wp_viewporter*
 :  The exact scale of the screen a surface is on, and a surface of
    one size drawn from a buffer of another (*SCREENS AND FRAMES*).
+|  *wp_single_pixel_buffer_manager_v1*
+:  A buffer of one color, which *wp_viewporter* shows at any size.
 |  *wp_presentation*
 :  When a frame of the program's showed (*SCREENS AND FRAMES*).
 |  *wp_tearing_control_manager_v1*
@@ -116,6 +118,17 @@ time: the next is the newest the pointer wants once the program has
 drawn the one before, so a slow program draws fewer sizes and is never
 behind. A window is never made smaller or larger than its program says
 it may be, nor narrower than the title bar's own parts.
+
+windowd tells the program of a window when nobody can see the window,
+and again when somebody can (the _suspended_ state of *xdg_toplevel*,
+which programs of version 6 of *xdg_wm_base* are told). Nobody can
+while the window is minimized, is on a desktop no screen shows, is
+hidden on every screen it is on by the windows in front of it, alone
+or together, or the desktop is not in front of the consoles. A window
+hides what is under it where it is not see-through: its frame, and
+its surface where the program gave an opaque region or drew pixels
+with no alpha channel. A program draws nothing for a window nobody can
+see, which saves the machine the work of frames no one looks at.
 
 A program may ask for what the frame does: to be maximized, restored
 or minimized, and, with a button it was told of still held, to be moved

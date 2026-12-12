@@ -50,6 +50,7 @@ use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_prese
 use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1,
 };
+use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1;
 use wayland_protocols::wp::tearing_control::v1::client::{
     wp_tearing_control_manager_v1, wp_tearing_control_v1,
 };
@@ -154,6 +155,10 @@ pub enum Heard {
     },
     /// A commit the program asked about never showed.
     NotShown,
+    /// Nobody can see the window, or can again (`xdg_toplevel`'s
+    /// suspended state). Told to a program that speaks version 6 of
+    /// `xdg_wm_base` ([`Client::speak_xdg_shell_of`]).
+    Suspended(bool),
     /// The window holds the pointer where it is ([`Client::lock`]), or
     /// no longer.
     Locked(bool),
@@ -249,6 +254,9 @@ struct Told {
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     shell: Option<xdg_wm_base::XdgWmBase>,
+    /// The number of the global that offers windows, and the version
+    /// the window server has of it.
+    shell_global: Option<(u32, u32)>,
     /// The registry, and the title bar manager's global with the
     /// version the window server has of it.
     registry: Option<wl_registry::WlRegistry>,
@@ -270,6 +278,7 @@ struct Told {
     constraints: Option<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1>,
     mice: Option<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1>,
     shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+    colors: Option<wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1>,
     /// The whole zoom each surface was last told to draw at
     /// (`wl_surface.preferred_buffer_scale`).
     zooms: Vec<(wl_surface::WlSurface, i32)>,
@@ -291,12 +300,16 @@ struct Told {
     full: bool,
     /// Whether the window server last said the window is snapped.
     snapped: bool,
+    /// Whether the window server last said nobody can see the window.
+    suspended: bool,
     /// The bytes of the keyboard's layout, once it came.
     layout_bytes: Option<u32>,
     /// How long a held key waits and how often it repeats, once told.
     repeat: Option<(i32, i32)>,
     /// The serial of the configure the window is to answer.
     configured: Option<u32>,
+    /// How many configures the window server sent the window.
+    configures: u32,
     /// The serial of the configure the popup is to answer.
     popup_configured: Option<u32>,
     /// The size the window server last asked for, and whether it asked
@@ -338,8 +351,11 @@ struct Window {
     accessible: Option<client::Accessible>,
     /// The buffer that shows, and its pixels' file.
     shown: Option<(wl_buffer::WlBuffer, File)>,
-    /// The width and height of the buffer that shows.
+    /// The width and height of the buffer that shows, or of the area
+    /// a buffer of one color is shown over.
     size: (u32, u32),
+    /// The buffer of one color that shows, in the place of `shown`.
+    color: Option<wl_buffer::WlBuffer>,
     /// A second buffer of that size, which the window is drawn into
     /// while the first shows ([`Client::repaint`]).
     spare: Option<(wl_buffer::WlBuffer, File)>,
@@ -574,6 +590,7 @@ impl Client {
             accessible: None,
             shown: None,
             size: (0, 0),
+            color: None,
             spare: None,
             _fraction: fraction,
             view: None,
@@ -926,9 +943,56 @@ impl Client {
         if let Some((spare, _)) = window.spare.take() {
             spare.destroy();
         }
+        if let Some(color) = window.color.take() {
+            color.destroy();
+        }
         window.size = (width, height);
         self.queue.roundtrip(&mut self.told).map_err(|err| format!("the window server: {err}"))?;
         Ok(())
+    }
+
+    /// Shows the window as one color: a buffer of one pixel, `red`,
+    /// `green`, `blue` and how much it covers, as 8 bits each, which the
+    /// window server shows `width` by `height` points large
+    /// (`wp_single_pixel_buffer_v1`, `wp_viewport.set_destination`).
+    /// Returns once the window server has all of it; the window is then
+    /// told of the frame that shows it ([`Heard::Frame`]).
+    ///
+    /// # Errors
+    ///
+    /// When the window server does not offer what it takes, or is gone.
+    pub fn show_color(&mut self, (width, height): (u32, u32), rgba: [u8; 4]) -> Outcome {
+        if self.window.is_none() {
+            self.open(Open::default())?;
+        }
+        let handle = self.queue.handle();
+        let (Some(colors), Some(viewporter)) = (&self.told.colors, &self.told.viewporter) else {
+            return Err("the window server offers no wp_single_pixel_buffer_v1".into());
+        };
+        // The protocol takes each part as a 32-bit value that is its
+        // fraction of the whole.
+        let [red, green, blue, cover] = rgba.map(|part| u32::from(part) * 0x0101_0101);
+        let buffer = colors.create_u32_rgba_buffer(red, green, blue, cover, &handle, ());
+        let Some(window) = &mut self.window else { return Err("no window".into()) };
+        if let Some(serial) = self.told.configured.take() {
+            window.role.ack_configure(serial);
+        }
+        let view = window
+            .view
+            .get_or_insert_with(|| viewporter.get_viewport(&window.surface, &handle, ()));
+        view.set_destination(width as i32, height as i32);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, 1, 1);
+        window.surface.frame(&handle, ());
+        window.surface.commit();
+        if let Some(before) = window.color.replace(buffer) {
+            before.destroy();
+        }
+        if let Some((before, _)) = window.shown.take() {
+            before.destroy();
+        }
+        window.size = (width, height);
+        self.sent()
     }
 
     /// Draws the window anew at the size it shows, every pixel of one
@@ -1042,6 +1106,25 @@ impl Client {
     pub fn ask_menu(&mut self, x: i32, y: i32) -> Outcome {
         let (seat, serial) = self.pressed()?;
         self.window()?.toplevel.show_window_menu(seat, serial, x, y);
+        self.sent()
+    }
+
+    /// Has the program speak `xdg_wm_base` as one written for its
+    /// version `version` does, whatever the window server offers: the
+    /// window it opens from here on is told what that version has. The
+    /// program is told a window is suspended ([`Heard::Suspended`]) from
+    /// version 6.
+    ///
+    /// # Errors
+    ///
+    /// When the window server offers no windows, or is gone.
+    pub fn speak_xdg_shell_of(&mut self, version: u32) -> Outcome {
+        let (Some(registry), Some((name, has))) = (&self.told.registry, self.told.shell_global)
+        else {
+            return Err("the window server offers no windows".into());
+        };
+        let handle = self.queue.handle();
+        self.told.shell = Some(registry.bind(name, has.min(version), &handle, ()));
         self.sent()
     }
 
@@ -1568,11 +1651,22 @@ impl Client {
         for (buffer, _) in window.shown.into_iter().chain(window.spare) {
             buffer.destroy();
         }
+        if let Some(color) = window.color {
+            color.destroy();
+        }
         // The next window is told everything anew.
         (self.told.asked, self.told.configured) = ((0, 0, false), None);
         (self.told.active, self.told.full, self.told.snapped) = (false, false, false);
+        (self.told.suspended, self.told.configures) = (false, 0);
         (self.holds, self.told.heard) = (None, VecDeque::new());
         self.sent()
+    }
+
+    /// How many times the window server configured the window since it
+    /// was opened: how often it asked the program to draw it anew or
+    /// told it of a change.
+    pub fn configures(&self) -> u32 {
+        self.told.configures
     }
 
     /// Whether the window is the one the person works in, as the window
@@ -1606,7 +1700,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                     told.compositor = Some(registry.bind(name, version.min(6), handle, ()));
                 }
                 "wl_shm" => told.shm = Some(registry.bind(name, 1, handle, ())),
-                "xdg_wm_base" => told.shell = Some(registry.bind(name, version.min(2), handle, ())),
+                "xdg_wm_base" => {
+                    told.shell = Some(registry.bind(name, version.min(2), handle, ()));
+                    told.shell_global = Some((name, version));
+                }
                 "wl_seat" => told.seat = Some(registry.bind(name, version.min(8), handle, ())),
                 "zxdg_decoration_manager_v1" => {
                     told.decorations = Some(registry.bind(name, 1, handle, ()));
@@ -1635,6 +1732,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 }
                 "wp_cursor_shape_manager_v1" => {
                     told.shapes = Some(registry.bind(name, 1, handle, ()));
+                }
+                "wp_single_pixel_buffer_manager_v1" => {
+                    told.colors = Some(registry.bind(name, 1, handle, ()));
                 }
                 "wp_tearing_control_manager_v1" => {
                     told.tearing = Some(registry.bind(name, 1, handle, ()));
@@ -1799,7 +1899,10 @@ impl Dispatch<xdg_surface::XdgSurface, Role> for Told {
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
             match role {
-                Role::Window => told.configured = Some(serial),
+                Role::Window => {
+                    told.configured = Some(serial);
+                    told.configures += 1;
+                }
                 Role::Popup => told.popup_configured = Some(serial),
             }
         }
@@ -1851,6 +1954,11 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Told {
                 if snapped != told.snapped {
                     told.snapped = snapped;
                     told.heard.push_back(Heard::Snapped(snapped));
+                }
+                let suspended = has(xdg_toplevel::State::Suspended);
+                if suspended != told.suspended {
+                    told.suspended = suspended;
+                    told.heard.push_back(Heard::Suspended(suspended));
                 }
                 let asked = (width, height, has(xdg_toplevel::State::Maximized));
                 if asked != told.asked {
@@ -2023,6 +2131,7 @@ delegate_noop!(Told: wp_tearing_control_v1::WpTearingControlV1);
 delegate_noop!(Told: zwp_pointer_constraints_v1::ZwpPointerConstraintsV1);
 delegate_noop!(Told: zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1);
 delegate_noop!(Told: wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+delegate_noop!(Told: wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1);
 delegate_noop!(Told: wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 delegate_noop!(Told: xdg_positioner::XdgPositioner);
 delegate_noop!(Told: zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);

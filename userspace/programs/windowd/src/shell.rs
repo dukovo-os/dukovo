@@ -33,6 +33,10 @@
 //! ([`crate::titlebar`]); [`Shell::settle_bar`] says whether it does,
 //! by the person's settings.
 //!
+//! A program is told when nobody can see its window, with the
+//! toplevel's suspended state ([`Shell::settle_suspended`]), so that it
+//! draws nothing meanwhile.
+//!
 //! Nothing here reaches the screens or a device. What a request of a
 //! program changes is kept in [`Changed`] and [`Shell::lights`], which
 //! the desktop reads after it has let the programs speak.
@@ -79,12 +83,13 @@ use smithay::wayland::shell::xdg::{
     XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 use smithay::wayland::tablet_manager::TabletSeatHandler;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::{
     delegate_compositor, delegate_cursor_shape, delegate_fractional_scale, delegate_output,
-    delegate_presentation, delegate_seat, delegate_viewporter, delegate_xdg_decoration,
-    delegate_xdg_shell,
+    delegate_presentation, delegate_seat, delegate_single_pixel_buffer, delegate_viewporter,
+    delegate_xdg_decoration, delegate_xdg_shell,
 };
 use sysapi::time::monotonic_ns;
 use window_frame::{Bar, Edge};
@@ -104,6 +109,9 @@ use crate::tearing;
 use crate::titlebar::{self, TitleBar, Tone};
 use crate::windows::resize::answered;
 use crate::windows::{Desk, Known, Windows, elevated};
+
+/// The version of xdg-shell that has the toplevel's suspended state.
+const SUSPENDED_SINCE: u32 = 6;
 
 /// What the programs' requests changed since the desktop last looked.
 #[derive(Clone, Copy, Debug, Default)]
@@ -128,6 +136,9 @@ pub struct Shell {
     /// decorations.
     _decorations: XdgDecorationState,
     _views: ViewporterState,
+    /// Kept for as long as programs may make a buffer of one color,
+    /// which a viewport shows at any size.
+    _single_pixels: SinglePixelBufferState,
     _fractions: FractionalScaleManagerState,
     /// Kept for as long as programs may ask for a pointer by the name
     /// of its shape (ADR 0877).
@@ -216,6 +227,7 @@ impl Shell {
             _outputs: OutputManagerState::new_with_xdg_output::<Shell>(display),
             _decorations: XdgDecorationState::new::<Shell>(display),
             _views: ViewporterState::new::<Shell>(display),
+            _single_pixels: SinglePixelBufferState::new::<Shell>(display),
             _fractions: FractionalScaleManagerState::new::<Shell>(display),
             _shapes: CursorShapeManagerState::new::<Shell>(display),
             // The times are the monotonic clock's, as the layer's are.
@@ -321,6 +333,37 @@ impl Shell {
         let all: Vec<Window> = drawn.chain(self.waiting.iter().cloned()).collect();
         for window in &all {
             self.settle_bar(window);
+        }
+    }
+
+    /// Tells the program of each window whether nobody can see the
+    /// window, with the toplevel's suspended state ([`Windows::unseen`]
+    /// says when). A program is told when that changes and not
+    /// otherwise, and only one that speaks a version of xdg-shell that
+    /// has the state: Smithay leaves the state out of what an older
+    /// program is sent, but would still send it a configure for the
+    /// change.
+    pub fn settle_suspended(&mut self, in_front: bool) {
+        let unseen = self.windows.unseen(in_front);
+        for framed in self.windows.by_use() {
+            let Some(toplevel) = framed.window.toplevel().filter(|toplevel| toplevel.alive())
+            else {
+                continue;
+            };
+            if toplevel.xdg_toplevel().version() < SUSPENDED_SINCE {
+                continue;
+            }
+            let suspended = unseen.contains(&framed.window);
+            let changed = toplevel.with_pending_state(|state| {
+                if suspended {
+                    state.states.set(State::Suspended)
+                } else {
+                    state.states.unset(State::Suspended)
+                }
+            });
+            if changed && toplevel.is_initial_configure_sent() {
+                toplevel.send_pending_configure();
+            }
         }
     }
 
@@ -948,6 +991,7 @@ delegate_seat!(Shell);
 delegate_output!(Shell);
 delegate_xdg_decoration!(Shell);
 delegate_viewporter!(Shell);
+delegate_single_pixel_buffer!(Shell);
 delegate_presentation!(Shell);
 delegate_fractional_scale!(Shell);
 delegate_cursor_shape!(Shell);
