@@ -1,0 +1,133 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# 0957. An open file is saved as a record under an identity token, and made again by the call that makes it
+
+- Status: Accepted
+- Date: 2026-12-12
+
+## Context
+
+A container's descriptors hold many kinds of open file: files, pipes,
+Unix sockets with queues and descriptors in flight, event files, epoll
+sets, memory files, file locks, terminals, SysV objects and sockets of a
+network space. Two descriptors, in one process or two, that share an open
+file description must share it after a restore. Linux's CRIU covers most of
+these kinds, with the exceptions criu.org lists.
+
+## Decision
+
+- **Identity tokens.** Each open file description, pipe, socket pair, shared
+  pages object and frame has a token: SipHash-2-4, keyed with a random key
+  of this boot, of a 64-bit serial number given at the object's birth, so
+  a freed and reused address never repeats a token. A token says only
+  "the same object", and is stable for the boot.
+- **Reading.** `describe` (radix-process(2) version 19, method 84) writes
+  the record of the open file in a process's slot, with its bulk contents
+  (a pipe's or socket's queue, a small deleted file's data) in a file the
+  caller names, and answers the file's size and its data's size. Two slots
+  that answer the same token hold the same open file. A `slot` with its
+  top bit set (`IN_FLIGHT`) names a file in flight in a Unix socket's
+  queues by the socket's slot and the file's place among its files in
+  flight. A slot below `SLOT_FD_BASE` and a capability to anything but a
+  file, a directory or an event queue is refused as `native_object`, and a
+  kind of file no record carries as `file_kind`: the keyboard, mouse,
+  framebuffer, tunnel, capture, audio, crash and IPMI files, raw and ping
+  sockets, and a FUSE file of a server other than the domain's own.
+- **Records by kind:** the path in the view and whether deleted; the
+  pipe's end, size and queue; a Unix socket's type, state, names, peer,
+  options, credentials passing, shutdown, queue and listening queue; a
+  counter's value; a timer file's clock, time left, interval and
+  expirations; a signal file's mask; a process file's target; a watch
+  file's watches and an epoll set's entries; a memory file's name, seals
+  and size; locks; a terminal's termios, size, unread input, session and
+  foreground group; and for a TCP or UDP socket the file record followed by
+  a socket record (ADR 0958). A file with an offset of its own is read by
+  position. A listing's position in a folder is not carried; the folder
+  starts again at its first entry.
+- **`copy_out`** (85) copies the capability in a process's slot, or one in
+  flight, to the caller's, on a frozen domain, so that Hull reads a memory
+  file or a deleted file with `pread`. It adds no power beyond what the
+  control right gives through `address_space` and `give`. A deleted file's
+  content goes through `copy_out`, up to 1 MiB (CRIU's ghost limit); larger
+  is refused.
+- **Making them again.** Hull makes each object by the ordinary call: open by
+  path through the container's view, `pipe`, `socket_pair`, `socket`,
+  `event_counter`, `timer_file`, `signal_file`, `process_file`,
+  `watch_file`, `event_queue` and `memory_file`. Then `restore` (radix-file(2)
+  version 16, method 47) gives the file what no ordinary call sets, from the
+  record and its data file, with the numbers of the container's number
+  space: queued bytes and records, with the files in flight in them,
+  whose slots `passed` lists in message order; a socket's names, options and
+  peers; a timer's time left and expirations; a counter's value; a
+  terminal's state; a watch file's numbers; locks; a read-by-position
+  file's offset. The file must be of the record's kind (`wrong_kind`) and
+  nothing may have read or written it (`busy`).
+- **Descriptors in flight** are described by token like any file and may be
+  held by no process; Hull makes them and passes their slots in `passed`.
+  Credentials of processes in the domain are carried as container
+  numbers; those of a process outside it refuse the checkpoint
+  (`foreign_credentials`). A socket cannot hold itself in flight
+  (`fs/socket/flight.rs`), so there is no cycle to refuse. Restore puts
+  files into queues by the same `SENDING` rule.
+- **Epoll entries** are added after every target exists, and readiness is
+  looked at again as each is added, so no event is lost.
+- **Stdio from outside.** A pipe or socket whose other end no process of
+  the domain holds is outside. If its token is one of process 1's stdio
+  tokens, kept in `descriptors.json` at `create`, it becomes the new
+  monitor's matching stdio at restore; otherwise it is refused, named.
+- **Locks.** With `--file-locks`, each `flock` and record lock the domain
+  holds is written with its owner, range and kind and taken again before any
+  thread runs; without it a held lock refuses the checkpoint, as runc's does.
+- **Terminals.** `pts_instance` (radix-directory(2) version 19, method 66)
+  makes a folder of pseudo-terminals of its own, with its own `ptmx` and
+  numbers from 0, as Linux's `newinstance` `devpts` does. Hull mounts one
+  for each container (it was one `/devices/pts` for the whole machine, so
+  a container with a terminal saw every pseudo-terminal of its maker's). A
+  terminal a container's program opened is inside the domain; restore opens
+  the container's `ptmx` and `restore` on the fresh master takes the
+  record's number (`occupied` if it is taken), then the slave is opened by
+  its path, so a shell under tmux, screen or sshd comes back attached at the
+  same `/dev/pts/N`. The console Hull made for `-t` is outside the container:
+  at restore Hull makes a new one, which still comes from the machine's
+  `ptmx`, sends its master over `--console-socket`, and sets its state.
+- **SysV objects** are tables of the memory filesystem, not files.
+  `ipc_records` (radix-directory(2) method 67) writes a record for each
+  segment and semaphore set of the memory filesystem at a path: kind,
+  number, key, owners, mode, times, a set's values, undo entries by machine
+  number, and a segment's pages token. `ipc_restore` (68) makes one at its
+  number and key. Both need the read or write right and the bypass right, which
+  a container's keeper holds on its own memory filesystem. A segment's pages
+  go through `shared-K.img` as a memory file's do. Hull writes and makes
+  every memory filesystem the view mounts (`/dev/shm` and tmpfs folders)
+  with their files, owners, modes and override records, before it makes
+  processes.
+- **Regular files** are reopened by path with the record's flags and offset,
+  their type and size checked, and a file a region maps is checked by the
+  SHA-256 in `mapped.json`, so a library that changed between checkpoint
+  and restore is caught rather than run.
+
+## Linux, and where Dukovo differs
+
+Dukovo matches CRIU's coverage: regular files, pipes, FIFOs, Unix sockets
+of every type with queues, eventfd, epoll, timerfd, signalfd, inotify's
+watches, memfd with seals, locks and the console. It differs in these
+ways:
+
+- **Descriptors in flight are carried,** which CRIU refuses from outside
+  the dumped tree.
+- **Queued inotify events are lost,** as CRIU's are.
+- **A reopened `/proc` file takes a fresh snapshot,** as linuxd's FUSE
+  handles hold a snapshot made at open.
+- **A folder listing's position and a FUSE file of a foreign server are not
+  carried.**
+- **Hull's `-t` console comes from the machine's `ptmx`,** not the container's.
+
+## Consequences
+
+- Each kind is checked by a describe and restore round trip in host tests,
+  with the in-flight order, locks and the refusals.
+- A container sees only its own pseudo-terminals.
+- The rows for the file kinds no record carries are in `docs/deferred.md`.

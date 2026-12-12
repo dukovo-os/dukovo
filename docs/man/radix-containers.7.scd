@@ -51,8 +51,8 @@ container calls:
 :  network space
 :  *radix-network-space*(2), kind 31
 |  time namespace
-:  none: one clock for every container
-:  none
+:  clock offsets of a number space, set by a restore alone
+:  *radix-number-space*(2)
 
 # NUMBER SPACES
 

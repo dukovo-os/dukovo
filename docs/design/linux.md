@@ -9,9 +9,11 @@ This note describes how Radix runs x86-64 Linux programs, as of Phase
 18's third step: how `exec` picks the personality, the path of a Linux
 call, what the kernel keeps for a Linux program, the files of the
 kernel's own and the vDSO, the calls the kernel forwards to linuxd and
-linuxd itself, the locks, and how a call is added. The user-facing
+linuxd itself, how a container is
+checkpointed and restored, the locks, and how a call is added. The user-facing
 description is radix-linux(7), radix-vdso(7), linux(1) and linuxd(8); the
-decisions are ADRs 0610 to 0622.
+decisions are ADRs 0610 to 0622 and, for checkpoint and restore, 0952 to
+0959.
 
 ## Crates and files
 
@@ -231,6 +233,76 @@ the person's would refuse `shm_open`'s and LTP's shared writable
 mappings with ENODEV. Its pages come from the memory files' room. Of
 extended attributes its nodes keep the owner record alone (ADR 0632), so
 what is made in it through a user map shows its maker's owner and mode.
+
+## Checkpoint and restore
+
+A container is checkpointed by its keeper (Hull) through records the kernel
+reads and makes again, and Hull writes the image (ADR 0952). The kernel
+parses nothing larger than one record of at most 64 KiB, and checks each
+twice: when `radix-checkpoint` (`kernel/lib/checkpoint`, a `no_std` crate
+with a fuzz target) reads it into values, and when the values are applied
+in `kernel/radix/src/user/checkpoint/` and the files of the objects.
+
+**Before a read.** The domain is frozen (ADR 0941) and settled (ADR 0953):
+`set_server` marks linuxd, whose threads a freeze leaves running so that it
+can answer the calls frozen threads wait on, and `settle` sets the thread
+flag `SETTLE`, which `Thread::interrupted()` tests with `STOP` and
+`SIGNALLED`. Every interruptible wait then ends as a signal ends it, and a
+new one is refused, so each thread parks on its way back to user mode with
+its registers, its extended state and `restart` whole. linuxd needs no
+interrupt message because it never waits: a queued forwarded call is cut
+short as a signal cuts it, and one it has taken runs to an answer at once.
+`Settle.tla` checks the rules.
+
+**What is read.** `process.save` and `save_thread` write a process's and a
+thread's record, each built by destructuring every field of the state types
+(`PosixState`, `LinuxProcess`, `LinuxThread`, `ThreadSignals`, the
+credentials), so a field added later breaks the build until it is saved or
+named as left out (ADR 0954). `address_space.regions` and `save_pages` write
+the mappings and their own pages; a private file mapping's touched pages
+are all anonymous copies, so all are written but the shared program pages
+(ADR 0955). `process.describe` writes an open file's record under an
+identity token (a keyed SipHash of a serial number given at the object's
+birth) and its bulk data into a file the caller names, `copy_out` gives
+Hull a memory file or deleted file to read, and `directory.ipc_records`
+writes System V objects (ADR 0957). A TCP socket's record follows its
+file record, read from smoltcp's repair state while the network space is
+quiet (ADR 0958).
+
+**What is made again.** On a process `create_process` made in the frozen
+domain, `restore` joins the number space at the record's number, and
+`restore_thread` makes each thread. The restore checks are those of the calls
+that set the same state on a running process: credentials through the
+user map and within the bounding set, limits not above the started
+limits, `memory.jit` only if the process has it already, a process group
+and session `setpgid` and `setsid` could make, and every seccomp filter
+through the checker with the container's own filter first, so that every
+restored thread is in filter mode (ADR 0954). Memory goes in through
+`load_pages`, `share_pages` and `map_shared_like` on a space that has never
+run, and `map_vdso` maps the vDSO at its old address: another build is
+accepted when its entry table (a fixed offset of 0x800, 16-byte entries
+in export order) holds at least the old one's entries (ADR 0955). Files are
+made by the ordinary calls and given what no call sets by `file.restore`;
+sockets of a network space by `network_space.restore_socket`, on a quiet
+space and an address it holds.
+
+**Clocks.** A number space carries offsets for `CLOCK_MONOTONIC` and
+`CLOCK_BOOTTIME`, set before the first process joins. Every clock read
+and absolute deadline of the Linux table goes through `to_process` and
+`from_process`, and the vDSO adds the offsets from a second page below the
+clock page (ADR 0956).
+
+**Group numbers.** A number space holds a group or session number until the
+group or session is empty, so `getpgid` of a member of a group whose leader
+is gone reads the group's number and `kill(-pgid)` works.
+
+**Where to look.** `kernel/radix/src/user/checkpoint/` (process, thread,
+files, tokens, checks), `user/memory/checkpoint.rs`, `fs/inet/checkpoint.rs`,
+`user/hold.rs` (settle), and for Hull `hull/checkpoint/` and the keeper.
+The boot case `containers-checkpoint` drives its probe program
+`checkpoint-probe`; `dump.log` and `restore.log` in a work folder say which
+record failed. A record the kernel refuses names the field's tag in the
+error's detail.
 
 ## Locks
 
