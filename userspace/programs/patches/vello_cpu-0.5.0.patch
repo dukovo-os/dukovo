@@ -236,10 +236,12 @@ diff -ruN a/src/dispatch/single_threaded.rs b/src/dispatch/single_threaded.rs
 diff -ruN a/src/fine/highp/mod.rs b/src/fine/highp/mod.rs
 --- a/src/fine/highp/mod.rs
 +++ b/src/fine/highp/mod.rs
-@@ -66,6 +66,20 @@
-     ///
-     /// Efficiently broadcasts a single RGBA color across all pixels in the destination.
-     #[inline(never)]
+@@ -62,6 +62,22 @@
+         filter_highp(filter, pixmap, filter_scratch, transform);
+     }
+ 
++    /// Composites `color` source over `dest` with a coverage for each of
++    /// its components, in order with the strips' pixels.
 +    fn component_composite(
 +        dest: &mut [Self::Numeric],
 +        color: [Self::Numeric; 4],
@@ -254,16 +256,18 @@ diff -ruN a/src/fine/highp/mod.rs b/src/fine/highp/mod.rs
 +        }
 +    }
 +
-     #[simd]
-     fn copy_solid(simd: S, dest: &mut [Self::Numeric], src: [Self::Numeric; 4]) {
-         let color = f32x16::block_splat(src.simd_into(simd));
-diff -ruN a/src/fine/lowp/mod.rs b/src/fine/lowp/mod.rs
---- a/src/fine/lowp/mod.rs
-+++ b/src/fine/lowp/mod.rs
-@@ -68,6 +68,22 @@
      /// Fills a buffer with a solid color using SIMD operations.
      ///
      /// Efficiently broadcasts a single RGBA color across all pixels in the destination.
+diff -ruN a/src/fine/lowp/mod.rs b/src/fine/lowp/mod.rs
+--- a/src/fine/lowp/mod.rs
++++ b/src/fine/lowp/mod.rs
+@@ -65,6 +65,24 @@
+         filter_lowp(filter, pixmap, filter_scratch, transform);
+     }
+ 
++    /// Composites `color` source over `dest` with a coverage for each of
++    /// its components, in order with the strips' pixels.
 +    fn component_composite(
 +        dest: &mut [Self::Numeric],
 +        color: [Self::Numeric; 4],
@@ -280,9 +284,9 @@ diff -ruN a/src/fine/lowp/mod.rs b/src/fine/lowp/mod.rs
 +        }
 +    }
 +
-     #[simd]
-     fn copy_solid(simd: S, dest: &mut [Self::Numeric], src: [Self::Numeric; 4]) {
-         let target: &mut [u32] = cast_slice_mut(dest);
+     /// Fills a buffer with a solid color using SIMD operations.
+     ///
+     /// Efficiently broadcasts a single RGBA color across all pixels in the destination.
 diff -ruN a/src/fine/mod.rs b/src/fine/mod.rs
 --- a/src/fine/mod.rs
 +++ b/src/fine/mod.rs
@@ -311,7 +315,7 @@ diff -ruN a/src/fine/mod.rs b/src/fine/mod.rs
      /// Apply a painter to render content into the destination buffer.
      ///
      /// Invokes the painter to generate pixel values and writes them to the destination.
-@@ -1015,6 +1026,37 @@
+@@ -1015,6 +1026,38 @@
          }
  
          match encoded_paint {
@@ -329,10 +333,11 @@ diff -ruN a/src/fine/mod.rs b/src/fine/mod.rs
 +                        let y = y + row;
 +                        let mut scale = alphas.map_or(255, |alphas| u16::from(alphas[at]));
 +                        if let Some(mask) = mask {
++                            // Outside the mask nothing is masked, as `blend` has it.
 +                            let sample = if x < mask.width() && y < mask.height() {
 +                                mask.sample(x, y)
 +                            } else {
-+                                0
++                                255
 +                            };
 +                            scale = div_255(scale * u16::from(sample));
 +                        }

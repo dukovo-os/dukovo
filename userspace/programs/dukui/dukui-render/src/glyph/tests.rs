@@ -353,3 +353,31 @@ fn the_cache_under_contention_and_eviction_gives_every_thread_the_same_glyphs() 
         assert!(state.entries.values().all(|entry| matches!(entry, Entry::Ready { .. })));
     }
 }
+
+#[test]
+fn the_largest_cached_size_still_draws_its_glyphs() {
+    let mut run = run("Wg", 0.0, 300.0, Antialias::Gray);
+    run.size = 256.0;
+    let placed = cache().place(&run, 1.0);
+    assert!(placed.iter().all(|glyph| glyph.coverage.width > 100 && glyph.coverage.height > 100));
+}
+
+#[test]
+fn hinting_instances_are_kept_within_their_count() {
+    let cache = cache();
+    for size in 0..(HINTING_KEPT as u16 + 8) {
+        let mut run = run("a", 0.0, 30.0, Antialias::Gray);
+        run.size = 8.0 + f32::from(size);
+        cache.place(&run, 1.0);
+    }
+    assert_eq!(cache.hinting.lock().unwrap().instances.len(), HINTING_KEPT);
+}
+
+#[test]
+fn the_budget_stops_growing_at_the_largest_scale() {
+    let cache = cache();
+    cache.place(&run("a", 0.0, 30.0, Antialias::Gray), f64::INFINITY);
+    assert_eq!(f32::from_bits(cache.largest_scale.load(Ordering::Relaxed)), LARGEST_SCALE);
+    cache.place(&run("a", 0.0, 30.0, Antialias::Gray), f64::NAN);
+    assert_eq!(f32::from_bits(cache.largest_scale.load(Ordering::Relaxed)), LARGEST_SCALE);
+}

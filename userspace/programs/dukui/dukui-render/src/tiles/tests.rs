@@ -157,3 +157,23 @@ fn bounds_round_out_and_hold_far_coordinates() {
     let path = BezPath::new();
     assert!(Bounds::around(path.bounding_box()).width() <= 2);
 }
+
+#[test]
+fn blurs_and_shadows_spread_no_wider_than_the_largest_deviation() {
+    let mut scene = Scene::new(1.0);
+    for sigma in [1e9, f64::INFINITY] {
+        scene.begin(GroupKind::Blur { sigma });
+        scene.begin(GroupKind::Blur { sigma });
+        scene.shadow(Shadow {
+            geometry: Geometry::Rect(Rect::new(10.0, 10.0, 20.0, 20.0)),
+            color: AlphaColor::BLACK,
+            sigma,
+        });
+        scene.end();
+        scene.end();
+    }
+    let reach = crate::scene::reach(crate::scene::LARGEST_SIGMA);
+    assert!(scene.bounds().x0 >= 10 - 3 * reach - 3, "{:?}", scene.bounds());
+    let drawn = draw(&scene, &Threads(2), None, 0);
+    assert!(drawn.iter().any(|&byte| byte != 0));
+}

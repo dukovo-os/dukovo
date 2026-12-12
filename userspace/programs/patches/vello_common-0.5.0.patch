@@ -6,7 +6,9 @@ The cubic flattening computed its subdivision count and points with
 `mul_add`, which SIMD levels with FMA fuse and the others do not, so the
 same curve could flatten into a different number of lines on different
 processors. This writes each product and sum out, so every level
-computes the same values (ADR 1051).
+flattens a curve into the same lines (ADR 1051). The coverage of those
+lines may still differ in its lowest bits from level to level, where
+other `mul_add`s remain.
 
 StripGenerator gains `generate_from_strips`, which takes coverage made
 beforehand, such as glyphs rasterized once and kept, as strips and

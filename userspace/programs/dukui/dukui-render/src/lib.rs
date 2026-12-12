@@ -6,12 +6,13 @@
 //!
 //! Widgets record a display list per layer into a [`scene`]; the render
 //! thread draws its damage with vello_cpu's 8-bit pipeline, in tiles of one
-//! fixed grid, so the pixels are the same on one core or sixty-four and on
-//! every processor (ADRs 1029 and 1051). Text is drawn from a cache of
-//! each glyph's coverage, in gray or LCD ([`glyph`]). This crate depends
-//! on no other
-//! DukUI or Dukovo crate, so it builds and is tested the same on the Linux,
-//! Windows and macOS hosts. Apps reach its types through `dukui`.
+//! fixed grid, so the pixels are the same on one core or sixty-four. On the
+//! scalar path, which tests use, they are the same on every processor;
+//! the SIMD paths apps use stay within a step a channel of it (ADRs 1029
+//! and 1051). Text is drawn from a cache of each glyph's coverage, in gray
+//! or LCD ([`glyph`]). This crate depends on no other DukUI or Dukovo
+//! crate, so it builds and is tested the same on the Linux, Windows and
+//! macOS hosts. Apps reach its types through `dukui`.
 #![forbid(unsafe_code)]
 
 pub mod color;

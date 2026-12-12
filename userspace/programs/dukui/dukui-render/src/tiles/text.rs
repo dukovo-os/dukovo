@@ -4,9 +4,10 @@
 //! The mask stage: a glyph run painted into a context from its glyphs'
 //! cached coverage.
 //!
-//! The coverage of the run's glyphs that fall in the context is gathered
-//! into one mask, overlapping glyphs combined as source over combines
-//! them, so the run is the same as each glyph painted in turn. The mask
+//! The coverage of the run's glyphs that fall in the context, inside the
+//! run's bounds, is gathered into one mask, overlapping glyphs' coverage
+//! combined as source over combines it, so a run's overlaps are painted
+//! once: translucent text does not darken where glyphs touch. The mask
 //! becomes strips of the fine stage's shape, four rows high, which the
 //! context fills in the run's color, in order with everything else; LCD
 //! text keeps each pixel's three coverages beside the strips.
@@ -26,25 +27,60 @@ use crate::scene::Bounds;
 /// that is a multiple of it.
 const STRIP: i32 = 4;
 
+/// LCD coverage buffers kept for reuse: a context holds one for each LCD
+/// run it paints until it renders.
+const LCD_BUFFERS_KEPT: usize = 16;
+
 /// Buffers a thread paints runs with, kept between runs and frames.
 #[derive(Debug, Default)]
 pub(super) struct TextTools {
     mask: Vec<u8>,
     strips: Vec<Strip>,
     alphas: Vec<u8>,
+    lcd: Vec<Arc<[u8]>>,
 }
 
-/// Paints `run`, whose glyphs `placed` holds, into `context`, whose top
-/// left is at `origin` in the scene's pixels.
+/// A copy of `mask` that a context may keep until it renders: one of the
+/// `kept` buffers that no context holds any more, or a new one.
+fn shared(kept: &mut Vec<Arc<[u8]>>, mask: &[u8]) -> Arc<[u8]> {
+    for buffer in kept.iter_mut() {
+        if buffer.len() >= mask.len()
+            && let Some(values) = Arc::get_mut(buffer)
+        {
+            // The coverage reads only the first `mask.len()` values.
+            values[..mask.len()].copy_from_slice(mask);
+            return Arc::clone(buffer);
+        }
+    }
+    let made: Arc<[u8]> = Arc::from(mask);
+    if kept.len() < LCD_BUFFERS_KEPT {
+        kept.push(Arc::clone(&made));
+    } else if let Some(idle) = kept.iter().position(|buffer| Arc::strong_count(buffer) == 1) {
+        kept[idle] = Arc::clone(&made);
+    }
+    made
+}
+
+/// Paints `run`, whose glyphs `placed` holds and which is drawn within
+/// `bounds`, into `context`, whose top left is at `origin` in the scene's
+/// pixels.
 pub(super) fn paint(
     context: &mut RenderContext,
     run: &Run,
+    bounds: Bounds,
     placed: &[Placed],
     origin: (i32, i32),
     tools: &mut TextTools,
 ) {
     let canvas =
         Bounds { x0: 0, y0: 0, x1: i32::from(context.width()), y1: i32::from(context.height()) };
+    let inside = Bounds {
+        x0: bounds.x0.saturating_sub(origin.0),
+        y0: bounds.y0.saturating_sub(origin.1),
+        x1: bounds.x1.saturating_sub(origin.0),
+        y1: bounds.y1.saturating_sub(origin.1),
+    }
+    .intersect(canvas);
     let local = |glyph: &Placed| Bounds {
         x0: glyph.x.saturating_sub(origin.0),
         y0: glyph.y.saturating_sub(origin.1),
@@ -52,7 +88,7 @@ pub(super) fn paint(
         y1: glyph.y.saturating_sub(origin.1).saturating_add(i32::from(glyph.coverage.height)),
     };
     let touched = placed.iter().fold(Bounds::EMPTY, |all, glyph| all.union(local(glyph)));
-    let touched = touched.intersect(canvas);
+    let touched = touched.intersect(inside);
     if touched.is_empty() {
         return;
     }
@@ -69,11 +105,11 @@ pub(super) fn paint(
     };
     let width = area.width() as usize;
     let height = area.height() as usize;
-    let TextTools { mask, strips, alphas } = tools;
+    let TextTools { mask, strips, alphas, lcd } = tools;
     mask.clear();
     mask.resize(width * height * depth, 0);
     for glyph in placed {
-        add(mask, width, depth, area, local(glyph), glyph);
+        add(mask, width, depth, area, local(glyph).intersect(inside), local(glyph), glyph);
     }
     strips.clear();
     alphas.clear();
@@ -116,7 +152,7 @@ pub(super) fn paint(
                 reason = "inside a context, whose sides are u16"
             )]
             let coverage = ComponentCoverage {
-                values: Arc::from(mask.as_slice()),
+                values: shared(lcd, mask),
                 x: area.x0,
                 y: area.y0,
                 width: width as u16,
@@ -127,10 +163,18 @@ pub(super) fn paint(
     }
 }
 
-/// Adds one glyph's coverage, whose pixels lie at `at`, into the mask over
-/// `area`: `a + b - ab`, rounded, for each value.
-fn add(mask: &mut [u8], width: usize, depth: usize, area: Bounds, at: Bounds, glyph: &Placed) {
-    let meet = at.intersect(area);
+/// Adds the part `wanted` of one glyph's coverage, whose pixels lie at
+/// `at`, into the mask over `area`: `a + b - ab`, rounded, for each value.
+fn add(
+    mask: &mut [u8],
+    width: usize,
+    depth: usize,
+    area: Bounds,
+    wanted: Bounds,
+    at: Bounds,
+    glyph: &Placed,
+) {
+    let meet = wanted.intersect(area);
     if meet.is_empty() {
         return;
     }
@@ -174,6 +218,19 @@ fn alpha_index(len: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lcd_buffers_are_reused_once_no_context_holds_them() {
+        let mut kept = Vec::new();
+        let first = shared(&mut kept, &[1, 2, 3]);
+        let held = shared(&mut kept, &[4, 5, 6]);
+        assert!(!Arc::ptr_eq(&first, &held), "the first is still held");
+        drop(first);
+        let again = shared(&mut kept, &[7, 8]);
+        assert_eq!(again[..2], [7, 8]);
+        assert_eq!(kept.len(), 2, "an idle buffer large enough was reused");
+        assert_eq!(*held, [4, 5, 6]);
+    }
 
     #[test]
     fn union_is_source_over_on_coverage() {

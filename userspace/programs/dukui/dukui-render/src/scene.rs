@@ -156,7 +156,12 @@ impl Bounds {
         if self.is_empty() {
             return self;
         }
-        Self { x0: self.x0 - by, y0: self.y0 - by, x1: self.x1 + by, y1: self.y1 + by }
+        Self {
+            x0: self.x0.saturating_sub(by),
+            y0: self.y0.saturating_sub(by),
+            x1: self.x1.saturating_add(by),
+            y1: self.y1.saturating_add(by),
+        }
     }
 
     /// Whether the two share a pixel.
@@ -267,6 +272,11 @@ impl Item {
     }
 }
 
+/// The largest standard deviation of a blur or a shadow, in device
+/// pixels: a wider one shows little more than a flat tint, and would cost
+/// a buffer larger than the screen every frame.
+pub(crate) const LARGEST_SIGMA: f64 = 64.0;
+
 /// How far a Gaussian of standard deviation `sigma` reaches: three
 /// deviations, past which it adds less than half an 8-bit step.
 pub(crate) fn reach(sigma: f64) -> i32 {
@@ -353,7 +363,8 @@ impl Scene {
     }
 
     /// Records a shadow.
-    pub(crate) fn shadow(&mut self, shadow: Shadow) {
+    pub(crate) fn shadow(&mut self, mut shadow: Shadow) {
+        shadow.sigma = shadow.sigma.min(LARGEST_SIGMA);
         let bounds = Bounds::around(shadow.geometry.bounding_box()).grown(reach(shadow.sigma));
         if !bounds.is_empty() {
             self.items.push(Item::Shadow(shadow, bounds));
@@ -362,7 +373,10 @@ impl Scene {
 
     /// Begins a group: what is recorded until the matching
     /// [`end`](Self::end) is drawn inside it.
-    pub(crate) fn begin(&mut self, kind: GroupKind) {
+    pub(crate) fn begin(&mut self, mut kind: GroupKind) {
+        if let GroupKind::Blur { sigma } = &mut kind {
+            *sigma = sigma.min(LARGEST_SIGMA);
+        }
         self.open.push(self.items.len());
         self.items.push(Item::Begin(Group { kind, bounds: Bounds::EMPTY, end: 0 }));
     }

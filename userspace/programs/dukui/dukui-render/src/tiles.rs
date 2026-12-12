@@ -216,7 +216,7 @@ impl Renderer {
         let prepared = self.prepare(scene, area.intersect(canvas), canvas, workers);
 
         let stride = target.stride;
-        let band_bytes = stride * usize::from(TILE);
+        let band_bytes = stride.saturating_mul(usize::from(TILE));
         let bands: Vec<Mutex<&mut [u8]>> =
             target.data.chunks_mut(band_bytes).map(Mutex::new).collect();
         let (width, height) = (target.width, target.height);
@@ -445,7 +445,7 @@ impl Replay<'_> {
                 Item::Glyphs(run, bounds) => {
                     if bounds.meets(area) {
                         let placed = self.prepared.placed(index - 1);
-                        text::paint(context, run, placed, origin, self.text);
+                        text::paint(context, run, *bounds, placed, origin, self.text);
                     }
                 }
                 Item::Shadow(_, bounds) => {

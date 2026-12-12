@@ -105,7 +105,8 @@ pub struct Shadow {
 
 impl Shadow {
     /// A shadow of a shape moved by `offset`, blurred over `blur` logical
-    /// pixels (twice the Gaussian's standard deviation) and drawn in `color`.
+    /// pixels (twice the Gaussian's standard deviation, up to 64 device
+    /// pixels) and drawn in `color`.
     #[must_use]
     pub const fn new(offset: Vector, blur: f64, color: Color) -> Self {
         Self { offset, blur, color }
@@ -300,7 +301,8 @@ impl<'a> Painter<'a> {
     }
 
     /// Calls `f` to draw what shows blurred by a Gaussian of standard
-    /// deviation `radius` logical pixels, as CSS `filter: blur()`.
+    /// deviation `radius` logical pixels, as CSS `filter: blur()`, up to
+    /// 64 device pixels: a wider blur is drawn as that one.
     pub fn blur(&mut self, radius: f64, f: impl FnOnce(&mut Painter<'_>)) {
         if radius.is_nan() || radius <= 0.0 {
             f(self);

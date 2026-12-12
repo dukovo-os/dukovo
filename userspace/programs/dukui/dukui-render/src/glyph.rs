@@ -46,6 +46,19 @@ use crate::scene::Bounds;
 /// speed gate tunes it.
 const BYTES_AT_SCALE_1: usize = 8 << 20;
 
+/// The scale past which the cache's budget grows no more.
+const LARGEST_SCALE: f32 = 4.0;
+
+/// Hinting instances kept, the least recently used dropped past it: each
+/// holds a font's hinting state for one size and variation.
+const HINTING_KEPT: usize = 32;
+
+/// The largest side of a glyph's coverage, in device pixels: a glyph
+/// larger than four ems plus a little, or than this, comes only from a
+/// broken font or one whose hinting throws a point far away, and is not
+/// drawn rather than cost its pixels' memory.
+const LARGEST_SIDE: f64 = 1024.0;
+
 /// The cache's shards, each with its own lock, so threads drawing tiles
 /// rarely wait for one another.
 const SHARDS: usize = 16;
@@ -128,13 +141,25 @@ impl Font {
             .expect("a font's face parsed when it was made")
     }
 
-    /// The box every glyph fits in at `size` pixels an em, around the
+    /// The box a glyph is drawn in at `size` pixels an em, around the
     /// glyph's origin, in device pixels with y down: left, top, right,
-    /// bottom.
+    /// bottom. It is the face's box, which describes only the default
+    /// variation and which a broken font may leave empty, joined with an
+    /// em square from the baseline up, and grown by a quarter of an em
+    /// for heavier or wider variations and for hinting. Coverage outside
+    /// it is not drawn, so every tile agrees on what a run covers.
     fn extent(&self, size: f32) -> [f32; 4] {
-        let scale = size / f32::from(self.inner.units_per_em);
+        let em = f32::from(self.inner.units_per_em);
         let [x_min, y_min, x_max, y_max] = self.inner.bounds.map(f32::from);
-        [x_min * scale, -y_max * scale, x_max * scale, -y_min * scale]
+        let (x_min, y_min) = (x_min.min(0.0), y_min.min(-0.25 * em));
+        let (x_max, y_max) = (x_max.max(em), y_max.max(em));
+        let (scale, margin) = (size / em, 0.25 * size);
+        [
+            x_min * scale - margin,
+            -y_max * scale - margin,
+            x_max * scale + margin,
+            -y_min * scale + margin,
+        ]
     }
 }
 
@@ -234,9 +259,9 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    /// The pixels the run can touch: the face's box around each glyph,
-    /// grown by two pixels for what hinting, rounding to the pixel grid and
-    /// the LCD filter can add.
+    /// The pixels the run is drawn in: each glyph's box (`Font::extent`),
+    /// grown by two pixels for rounding to the pixel grid and the LCD
+    /// filter's reach.
     pub(crate) fn bounds(&self) -> Bounds {
         let [left, top, right, bottom] = self.font.extent(self.size);
         let mut out = Bounds::EMPTY;
@@ -314,6 +339,47 @@ enum Entry {
     },
 }
 
+/// The hinting instances made lately, each with when it was last used.
+#[derive(Default)]
+struct Hinting {
+    instances: HashMap<HintKey, (Option<Arc<HintingInstance>>, u64)>,
+    clock: u64,
+}
+
+impl Hinting {
+    /// The instance kept for `key`, marked as used now.
+    fn get(&mut self, key: &HintKey) -> Option<Option<Arc<HintingInstance>>> {
+        self.clock += 1;
+        let now = self.clock;
+        self.instances.get_mut(key).map(|(instance, used)| {
+            *used = now;
+            instance.clone()
+        })
+    }
+
+    /// Keeps `made` for `key`, or what another thread kept meanwhile,
+    /// dropping the least recently used past [`HINTING_KEPT`].
+    fn keep(
+        &mut self,
+        key: HintKey,
+        made: Option<Arc<HintingInstance>>,
+    ) -> Option<Arc<HintingInstance>> {
+        self.clock += 1;
+        let now = self.clock;
+        let kept = self.instances.entry(key).or_insert((made, now)).0.clone();
+        while self.instances.len() > HINTING_KEPT {
+            let oldest = self
+                .instances
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(key, _)| key.clone());
+            let Some(oldest) = oldest else { break };
+            self.instances.remove(&oldest);
+        }
+        kept
+    }
+}
+
 #[derive(Default)]
 struct ShardState {
     entries: HashMap<Key, Entry>,
@@ -337,7 +403,7 @@ pub(crate) struct GlyphCache {
     /// The largest scale a run has been drawn at, as `f32` bits: positive
     /// floats order as their bits do.
     largest_scale: AtomicU32,
-    hinting: Mutex<HashMap<HintKey, Option<Arc<HintingInstance>>>>,
+    hinting: Mutex<Hinting>,
     contexts: Mutex<Vec<(RenderContext, Resources)>>,
 }
 
@@ -379,7 +445,7 @@ impl GlyphCache {
             level,
             budget,
             largest_scale: AtomicU32::new(1.0f32.to_bits()),
-            hinting: Mutex::new(HashMap::new()),
+            hinting: Mutex::default(),
             contexts: Mutex::new(Vec::new()),
         }
     }
@@ -387,8 +453,9 @@ impl GlyphCache {
     /// Places each glyph of `run`, whose scene is at `scale`, rasterizing
     /// those not yet cached.
     pub(crate) fn place(&self, run: &Run, scale: f64) -> Vec<Placed> {
-        #[expect(clippy::cast_possible_truncation, reason = "a scale is a small number")]
-        let scale = (scale as f32).max(1.0);
+        // The budget grows with the scale up to the largest a display has.
+        #[expect(clippy::cast_possible_truncation, reason = "held to a small number")]
+        let scale = if scale >= 1.0 { (scale as f32).min(LARGEST_SCALE) } else { 1.0 };
         self.largest_scale.fetch_max(scale.to_bits(), Ordering::Relaxed);
         let positions: f32 = if run.one_position { 1.0 } else { 4.0 };
         run.glyphs
@@ -478,7 +545,7 @@ impl GlyphCache {
             reason = "a small scale"
         )]
         let factor = (scale * scale).ceil() as usize;
-        let budget = self.budget * factor.max(1) / SHARDS;
+        let budget = self.budget.saturating_mul(factor.max(1)) / SHARDS;
         while state.bytes > budget {
             let oldest = state
                 .entries
@@ -501,7 +568,7 @@ impl GlyphCache {
     fn hinting(&self, font: &Font, size: f32, coords: &Arc<[i16]>) -> Option<Arc<HintingInstance>> {
         let key = HintKey { font: font.inner.id, size: size.to_bits(), coords: Arc::clone(coords) };
         if let Some(found) = self.hinting.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
-            return found.clone();
+            return found;
         }
         let face = font.face();
         let location: Vec<F2Dot14> = coords.iter().map(|&bits| F2Dot14::from_bits(bits)).collect();
@@ -521,8 +588,7 @@ impl GlyphCache {
         )
         .ok()
         .map(Arc::new);
-        let mut hinting = self.hinting.lock().unwrap_or_else(PoisonError::into_inner);
-        hinting.entry(key).or_insert(made).clone()
+        self.hinting.lock().unwrap_or_else(PoisonError::into_inner).keep(key, made)
     }
 
     /// Rasterizes the glyph `key` names.
@@ -558,6 +624,10 @@ impl GlyphCache {
         };
         let (left, right) = pixel(x0, x1, across, reach_x);
         let (top, bottom) = pixel(y0, y1, down, reach_y);
+        let largest = (4.0 * f64::from(size) + 16.0).min(LARGEST_SIDE);
+        if !(right - left <= largest && bottom - top <= largest) {
+            return Coverage::empty(depth);
+        }
         let (Ok(width), Ok(height)) = (pixels(right - left), pixels(bottom - top)) else {
             return Coverage::empty(depth);
         };

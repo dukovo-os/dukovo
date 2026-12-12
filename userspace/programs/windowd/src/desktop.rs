@@ -289,6 +289,7 @@ where
         // ([`Desktop::set`]).
         let screens_set = ScreensSet::default();
         screens.arrange(&mut renderer, &mut shell, &display.handle(), &screens_set)?;
+        shell.appearance.screens(&screens.outputs());
         let mut desktop = Desktop {
             display,
             shell,
@@ -474,6 +475,7 @@ where
         let (renderer, shell) = (&mut self.renderer, &mut self.shell);
         let said = self.screens.arrange(renderer, shell, &display, &self.screens_set)?;
         self.said.extend(said);
+        self.shell.appearance.screens(&self.screens.outputs());
         self.put_pointer();
         let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
         self.banners.on(&dress, screen);
@@ -845,7 +847,6 @@ where
         let _ = self.display.flush_clients();
         self.clients.let_go(&mut self.display, &mut self.shell);
         self.shell.refresh();
-        self.shell.appearance.screens(&self.screens.outputs());
         let unsent = self.shell.appearance.flush();
         self.said.extend(unsent);
         if let Some(pointer) = self.shell.seat.get_pointer() {
