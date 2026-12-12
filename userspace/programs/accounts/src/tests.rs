@@ -1293,27 +1293,33 @@ fn prompt_lines() {
         id: 10,
         session: 412,
         name: "ana".into(),
+        asker: "elevate".into(),
         app: "terminal".into(),
         shown: "/system/commands/user add bob".into(),
     };
-    assert_eq!(screen.encode(), "screen-ask 10 412 ana terminal /system/commands/user add bob\n");
+    assert_eq!(
+        screen.encode(),
+        "screen-ask 10 412 ana elevate terminal /system/commands/user add bob\n"
+    );
     assert_eq!(Prompt::decode(&screen.encode()), Some(screen));
     let odd = Prompt::ScreenAsk {
         id: 11,
         session: 412,
         name: "ana".into(),
+        asker: "elevate".into(),
         app: "my app\nok".into(),
         shown: String::new(),
     };
-    assert_eq!(odd.encode(), "screen-ask 11 412 ana my?app?ok \n");
+    assert_eq!(odd.encode(), "screen-ask 11 412 ana elevate my?app?ok \n");
     let nameless = Prompt::ScreenAsk {
         id: 12,
         session: 4,
         name: "ana".into(),
+        asker: String::new(),
         app: String::new(),
         shown: "x".into(),
     };
-    assert_eq!(nameless.encode(), "screen-ask 12 4 ana ? x\n");
+    assert_eq!(nameless.encode(), "screen-ask 12 4 ana ? ? x\n");
     let screen_choose = Prompt::ScreenChoose {
         id: 13,
         session: 412,
@@ -1347,9 +1353,10 @@ fn prompt_lines() {
         "choose 1 pts/1 a permission",
         "choose 1 pts/1 a maybe x",
         "choose 1 pts/1 a grant ",
-        "screen-ask 1 x ana terminal ls",
+        "screen-ask 1 x ana elevate terminal ls",
         "screen-ask 1 4 ana",
-        "screen-ask 1 4  terminal ls",
+        "screen-ask 1 4 ana elevate",
+        "screen-ask 1 4  elevate terminal ls",
         "screen-choose 1 4 ana grant ",
         "screen-choose 1 4 ana maybe x",
     ] {

@@ -264,7 +264,7 @@ enum Asking {
 /// it is, the asker's program and what it runs; or one of bundled's
 /// questions about an app's permission (ADR 0224).
 enum Prompting {
-    Password { at: Asking, name: String, app: String, shown: String },
+    Password { at: Asking, name: String, asker: String, app: String, shown: String },
     Choose { at: Asking, name: String, question: Question, text: String },
 }
 
@@ -1314,8 +1314,8 @@ impl Authd {
             Prompting::Password { at: Asking::Console(terminal), name, shown, .. } => {
                 Prompt::Ask { id, terminal, name, shown }
             }
-            Prompting::Password { at: Asking::Screen(session), name, app, shown } => {
-                Prompt::ScreenAsk { id, session, name, app, shown }
+            Prompting::Password { at: Asking::Screen(session), name, asker, app, shown } => {
+                Prompt::ScreenAsk { id, session, name, asker, app, shown }
             }
             Prompting::Choose { at: Asking::Console(terminal), name, question, text } => {
                 Prompt::Choose { id, terminal, name, question, text }
@@ -1770,12 +1770,12 @@ impl Authd {
         }
         let Some(password) = password else {
             if ask && let Some(at) = self.password_at(user, pane, peer) {
-                let app = match at {
-                    Asking::Screen(session) => screens::app_of(peer.process, session),
-                    Asking::Console(_) => String::new(),
+                let (asker, app) = match at {
+                    Asking::Screen(session) => screens::asker_of(peer.process, session),
+                    Asking::Console(_) => (String::new(), String::new()),
                 };
                 let (name, shown) = (user.name.clone(), String::new());
-                self.prompting = Some(Prompting::Password { at, name, app, shown });
+                self.prompting = Some(Prompting::Password { at, name, asker, app, shown });
             }
             return Err((Answer::Done(request::NEEDS_PASSWORD.into()), now));
         };

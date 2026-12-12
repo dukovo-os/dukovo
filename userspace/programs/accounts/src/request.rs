@@ -3085,8 +3085,9 @@ pub enum Prompt {
         text: String,
     },
     /// Ask `name` for their password on the secure screen of screen
-    /// session `session` (ADR 1123), for the program `app`, to run
-    /// `shown`, or to unlock elevate if it is empty.
+    /// session `session` (ADR 1123), for the program `asker`, started in
+    /// the app `app`, to run `shown`, or to unlock elevate if it is
+    /// empty.
     ScreenAsk {
         /// The prompt's number, for the answer.
         id: u64,
@@ -3096,6 +3097,9 @@ pub enum Prompt {
         name: String,
         /// The file name of the asker's program, as /processes names it:
         /// never words the asker chose.
+        asker: String,
+        /// The same of the app it was started in: its ancestor just
+        /// below the session's first program.
         app: String,
         /// The command line, one line of at most [`PROMPT_SHOWN_MAX`]
         /// characters; empty for an unlock.
@@ -3148,9 +3152,9 @@ impl Prompt {
                 let (terminal, name, question) = (word(terminal), word(name), question.word());
                 format!("choose {id} {terminal} {name} {question} {}\n", line(text))
             }
-            Prompt::ScreenAsk { id, session, name, app, shown } => {
-                let (name, app, shown) = (word(name), word(app), line(shown));
-                format!("screen-ask {id} {session} {name} {app} {shown}\n")
+            Prompt::ScreenAsk { id, session, name, asker, app, shown } => {
+                let (name, asker, app, shown) = (word(name), word(asker), word(app), line(shown));
+                format!("screen-ask {id} {session} {name} {asker} {app} {shown}\n")
             }
             Prompt::ScreenChoose { id, session, name, question, text } => {
                 let (name, question, text) = (word(name), question.word(), line(text));
@@ -3183,13 +3187,14 @@ impl Prompt {
                 Some(Prompt::Choose { id, terminal, name, question, text })
             }
             "screen-ask" => {
-                let mut fields = rest.splitn(5, ' ');
+                let mut fields = rest.splitn(6, ' ');
                 let id = fields.next()?.parse().ok()?;
                 let session = fields.next()?.parse().ok()?;
                 let name = fields.next().filter(|n| !n.is_empty())?.to_string();
+                let asker = fields.next().filter(|a| !a.is_empty())?.to_string();
                 let app = fields.next().filter(|a| !a.is_empty())?.to_string();
                 let shown = fields.next()?.to_string();
-                Some(Prompt::ScreenAsk { id, session, name, app, shown })
+                Some(Prompt::ScreenAsk { id, session, name, asker, app, shown })
             }
             "screen-choose" => {
                 let mut fields = rest.splitn(5, ' ');

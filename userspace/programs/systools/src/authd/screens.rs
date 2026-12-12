@@ -177,18 +177,24 @@ pub(super) fn is_sessiond(files: &Files, peer: Peer) -> bool {
     })
 }
 
-/// The program a secure screen's prompt names for process `process` of
-/// screen session `number` (ADR 1123): the file name of its ancestor
-/// just below the session's first program, as the terminal a command
-/// was typed in, which /processes gives and the asker cannot choose; its
-/// own when it is that program, or its ancestors cannot be read.
-pub(super) fn app_of(process: u64, number: u64) -> String {
-    app_in(process, number, |at| proc::process(at).ok().map(|p| (p.name, p.parent, p.login)))
+/// The programs a secure screen's prompt names for process `process` of
+/// screen session `number` (ADR 1123), by the file names /processes
+/// gives, which the asker cannot choose: its own, and the app it was
+/// started in, its ancestor just below the session's first program, as
+/// the terminal a command was typed in. The app is its own when it is
+/// that program or its ancestors cannot be read; both are empty when it
+/// cannot be read itself.
+pub(super) fn asker_of(process: u64, number: u64) -> (String, String) {
+    asker_in(process, number, |at| proc::process(at).ok().map(|p| (p.name, p.parent, p.login)))
 }
 
-/// [`app_of`], with `read` giving a process's name, parent and login
+/// [`asker_of`], with `read` giving a process's name, parent and login
 /// session.
-fn app_in(process: u64, number: u64, read: impl Fn(u64) -> Option<(String, u64, u64)>) -> String {
+fn asker_in(
+    process: u64,
+    number: u64,
+    read: impl Fn(u64) -> Option<(String, u64, u64)>,
+) -> (String, String) {
     // Each process and its parent, up to the session's top, at most as
     // deep as any chain of programs goes.
     const DEEPEST: usize = 64;
@@ -205,11 +211,12 @@ fn app_in(process: u64, number: u64, read: impl Fn(u64) -> Option<(String, u64, 
         }
         at = parent;
     }
-    match names.len() {
-        0 => String::new(),
-        1 => names.swap_remove(0),
-        n => names.swap_remove(n - 2),
-    }
+    let app = match names.len() {
+        0 => return (String::new(), String::new()),
+        1 => names[0].clone(),
+        n => names[n - 2].clone(),
+    };
+    (names.swap_remove(0), app)
 }
 
 /// The refusal of a screen request from anyone but sessiond.
@@ -956,15 +963,16 @@ mod tests {
             };
             Some((name.into(), parent, login))
         };
-        assert_eq!(app_in(40, 10, tree), "terminal");
-        assert_eq!(app_in(20, 10, tree), "terminal");
+        let named = |asker: &str, app: &str| (asker.to_string(), app.to_string());
+        assert_eq!(asker_in(40, 10, tree), named("elevate", "terminal"));
+        assert_eq!(asker_in(20, 10, tree), named("terminal", "terminal"));
         // The first program asks for itself.
-        assert_eq!(app_in(10, 10, tree), "login");
+        assert_eq!(asker_in(10, 10, tree), named("login", "login"));
         // Not of the session, or gone: nothing to name.
-        assert_eq!(app_in(40, 11, tree), "");
-        assert_eq!(app_in(99, 10, tree), "");
+        assert_eq!(asker_in(40, 11, tree), named("", ""));
+        assert_eq!(asker_in(99, 10, tree), named("", ""));
         // A process that is its own parent ends the walk.
-        assert_eq!(app_in(50, 10, tree), "odd");
+        assert_eq!(asker_in(50, 10, tree), named("odd", "odd"));
     }
 
     #[test]
