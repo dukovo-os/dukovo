@@ -1505,8 +1505,8 @@ impl ProcessObject {
         // started after it, which a spawn that fails gives back.
         let mut took_own = false;
         let restored = match start {
-            Start::Restored(_, local) => Some(local),
-            Start::Fresh(_) | Start::Registers(_) => None,
+            Start::Restored(.., local) => Some(local),
+            Start::Fresh(..) | Start::Registers(..) => None,
         };
         if let Some(local) = restored {
             let space = numbers.as_ref().ok_or(error(Kernel::InvalidArgument))?;
