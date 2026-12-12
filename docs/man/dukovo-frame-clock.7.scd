@@ -30,8 +30,9 @@ itself.
 
 The protocol's file is _dukovo-frame-clock-v1.xml_ of the window
 protocols. The program binds *dukovo_frame_clock_manager_v1*, version
-2 where the window server offers it, and asks with *get_frame_clock*(new_id, wl_surface) for the clock of
-a window whose surface has its *xdg_toplevel*. A surface of another
+2 where the window server offers it, and asks with
+*get_frame_clock*(new_id, wl_surface) for the clock of a window whose
+surface has its *xdg_toplevel*. A surface of another
 role is the error *role*; a second clock of the same surface while the
 first is alive is the error *already*. The manager's *destroy* leaves
 the clocks made with it as they are.
@@ -69,9 +70,10 @@ nothing more.
 
 *screen_size*(width, height)
 	Since version 2. The size in pixels of the screen the window
-	follows, sent in the batch that *done* ends, when it is first known
-	and when it changes. A program reserves the memory for a resize by
-	it.
+	follows, as the screen is turned: a window that fills it at a scale
+	of 1 is of that size. Sent in the batch that *done* ends, when it is
+	first known and when it changes. A program reserves the memory for a
+	resize by it.
 
 *done*
 	What the program heard since the last *done* is whole.

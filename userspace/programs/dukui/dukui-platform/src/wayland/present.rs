@@ -24,6 +24,7 @@
 //! attach and damage; the rules of which buffer a frame takes are the
 //! ledger's (`crate::ledger`), tested there.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io;
@@ -42,7 +43,7 @@ use wayland_protocols::xdg::shell::client::xdg_surface;
 
 use super::{dispatching, gone};
 use crate::ledger::{Choice, Ledger, MOST, Shape, pick};
-use crate::present::{Canvas, Commit, Held, Presenter};
+use crate::present::{Canvas, Commit, Held, LARGEST, Presenter};
 use crate::{Event, Interest, PlatformError, Rect, WindowId};
 
 /// A window's objects that the render thread draws through, which the
@@ -64,7 +65,8 @@ pub(super) struct Surfaces {
 /// acknowledged at once, unless a frame is owed for one before it, which
 /// then acknowledges both. Acknowledging a configure acknowledges every
 /// one before it, and one older than a configure acknowledged ends the
-/// connection, so each is sent while this is held.
+/// connection, as does one acknowledged twice, so each is sent while
+/// this is held, and none at or before the newest sent.
 #[derive(Debug, Default)]
 pub(super) struct Acks {
     /// The newest configure.
@@ -72,33 +74,51 @@ pub(super) struct Acks {
     /// The newest configure that changed the window, while no frame
     /// drawn for it was committed.
     owed: Option<u32>,
+    /// The newest configure acknowledged.
+    sent: Option<u32>,
 }
 
 impl Acks {
-    /// Notes the configure `serial`, and acknowledges it now unless a
-    /// frame is `owed` for it or for one before it.
-    pub(super) fn heard(&mut self, role: &xdg_surface::XdgSurface, serial: u32, owed: bool) {
+    /// Notes the configure `serial`. Returns the configure to acknowledge
+    /// now: it, unless a frame is `owed` for it or for one before it.
+    pub(super) fn heard(&mut self, serial: u32, owed: bool) -> Option<u32> {
         self.latest = serial;
         if owed {
             self.owed = Some(serial);
+            None
         } else if self.owed.is_none() {
-            role.ack_configure(serial);
+            self.send(serial)
+        } else {
+            None
         }
     }
 
-    /// Acknowledges the configure `serial`, which a frame about to be
-    /// committed was drawn for: with every later one that changed
-    /// nothing, if no later one changed the window.
-    fn taken(&mut self, role: &xdg_surface::XdgSurface, serial: u32) {
+    /// The configure `serial`, which a frame about to be committed was
+    /// drawn for. Returns the configure to acknowledge: it, or with every
+    /// later one that changed nothing if it is the one owed; none if a
+    /// later one is acknowledged already.
+    fn taken(&mut self, serial: u32) -> Option<u32> {
         match self.owed {
             Some(owed) if owed == serial => {
-                role.ack_configure(self.latest);
                 self.owed = None;
+                self.send(self.latest)
             }
-            Some(_) => role.ack_configure(serial),
-            // Acknowledged already, with a later one.
-            None => {}
+            Some(_) => self.send(serial),
+            // Acknowledged already, as it came or with a later one.
+            None => None,
         }
+    }
+
+    /// `serial` if it is newer than every configure acknowledged, which it
+    /// then is.
+    fn send(&mut self, serial: u32) -> Option<u32> {
+        // Serials wrap: the newer is less than half the range ahead.
+        let newer = |serial: u32, than: u32| serial.wrapping_sub(than).cast_signed() > 0;
+        if self.sent.is_some_and(|sent| !newer(serial, sent)) {
+            return None;
+        }
+        self.sent = Some(serial);
+        Some(serial)
     }
 }
 
@@ -106,7 +126,9 @@ impl Acks {
 fn acknowledge(surfaces: &Surfaces, configure: Option<u32>) {
     if let Some(serial) = configure {
         let mut acks = surfaces.acks.lock().unwrap_or_else(PoisonError::into_inner);
-        acks.taken(&surfaces.role, serial);
+        if let Some(serial) = acks.taken(serial) {
+            surfaces.role.ack_configure(serial);
+        }
     }
 }
 
@@ -124,8 +146,9 @@ pub(super) struct Offered {
     /// clock: those of any other could not be told as that clock's.
     pub(super) presentation: Option<wp_presentation::WpPresentation>,
     /// windowd maps pools read-only, so buffers are sealed and drawn
-    /// into.
-    pub(super) sealing: bool,
+    /// into; false from the first memory file the system would not seal,
+    /// after which frames are drawn in a picture and written.
+    pub(super) sealing: Cell<bool>,
 }
 
 /// The memory of a buffer.
@@ -139,8 +162,10 @@ enum Memory {
 
 /// A buffer and the pool it is cut from, which it keeps so that a resize
 /// cuts the next size from the same memory. Dropping it destroys both,
-/// so that the window server lets go of the memory: a buffer is dropped
-/// only while the window server does not hold it.
+/// so that the window server lets go of the memory. A buffer is dropped
+/// while the window server holds it only when its window is forgotten:
+/// Wayland lets a held buffer go as long as its memory is not written
+/// again, and a forgotten window's never is.
 #[derive(Debug)]
 struct Buffer {
     object: wl_buffer::WlBuffer,
@@ -166,6 +191,9 @@ struct Drawing {
     /// Where frames are drawn when buffers are not drawn into, with the
     /// shape it was last drawn at.
     picture: Option<(Vec<u8>, Shape)>,
+    /// Whether a frame of one color showed since the picture's: its pixels
+    /// are then none the window shows.
+    picture_behind: bool,
     /// The screen's size while a resize reserves for it.
     reserve: Option<(u32, u32)>,
     /// The buffer of one color the window shows, if it does.
@@ -185,6 +213,7 @@ impl Drawing {
             ledger: Ledger::default(),
             buffers: [None, None, None],
             picture: None,
+            picture_behind: false,
             reserve: None,
             single: None,
             lent: None,
@@ -326,20 +355,36 @@ fn make_buffer(
     handle: &QueueHandle<Drawn>,
     name: (WindowId, u64),
 ) -> Result<Buffer, PlatformError> {
-    let mut file = MemoryFile::new()?;
-    file.set_len(shape.memory as u64)?;
     let memory = signed(shape.memory)?;
-    let (memory_kind, pool) = if offered.sealing {
-        let (mapping, descriptor) = file.seal_and_give(shape.memory)?;
-        let pool = offered.shm.create_pool(descriptor.as_fd(), memory, handle, ());
-        (Memory::Sealed(mapping), pool)
-    } else {
-        let file = File::from(file.into_fd()?);
-        let pool = offered.shm.create_pool(file.as_fd(), memory, handle, ());
-        (Memory::Written(file), pool)
+    let new_file = || -> Result<MemoryFile, PlatformError> {
+        let mut file = MemoryFile::new()?;
+        file.set_len(shape.memory as u64)?;
+        Ok(file)
     };
+    if offered.sealing.get() {
+        match new_file()?.seal_and_give(shape.memory) {
+            Ok((mapping, descriptor)) => {
+                let pool = offered.shm.create_pool(descriptor.as_fd(), memory, handle, ());
+                let object = cut(&pool, shape, handle, name)?;
+                return Ok(Buffer { object, pool, id: name.1, memory: Memory::Sealed(mapping) });
+            }
+            // A system whose memory files take no seals gets frames as a
+            // window server that maps pools writable does.
+            Err(why)
+                if matches!(
+                    why.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                offered.sealing.set(false);
+            }
+            Err(why) => return Err(why.into()),
+        }
+    }
+    let file = File::from(new_file()?.into_fd()?);
+    let pool = offered.shm.create_pool(file.as_fd(), memory, handle, ());
     let object = cut(&pool, shape, handle, name)?;
-    Ok(Buffer { object, pool, id: name.1, memory: memory_kind })
+    Ok(Buffer { object, pool, id: name.1, memory: Memory::Written(file) })
 }
 
 /// A buffer of `shape` cut from the start of `pool`.
@@ -418,6 +463,9 @@ impl Presenter for WaylandPresenter {
         if width == 0 || height == 0 {
             return Err(refused("a frame has no pixels"));
         }
+        if width > LARGEST || height > LARGEST {
+            return Err(refused("a frame is larger than any picture a screen shows"));
+        }
         let drawing = self.drawing(window)?;
         let shape = Shape::of((width, height), drawing.reserve);
         let choice = drawing.ledger.choose(&shape);
@@ -425,7 +473,7 @@ impl Presenter for WaylandPresenter {
             self.drawing(window)?.waiting = true;
             return Ok(None);
         };
-        let sealing = self.drawn.offered.sealing;
+        let sealing = self.drawn.offered.sealing.get();
         let drawing = self.drawing(window)?;
         drawing.lent = Some(slot);
         if sealing {
@@ -442,16 +490,21 @@ impl Presenter for WaylandPresenter {
         let slot = drawing.lent.take().ok_or_else(|| refused("no canvas was given to commit"))?;
         let shape =
             drawing.ledger.shape(slot).ok_or_else(|| refused("the canvas's buffer is gone"))?;
-        let rows = drawing.ledger.send(slot, commit.damage);
         let buffer =
             drawing.buffers[slot].as_ref().ok_or_else(|| refused("the canvas's buffer is gone"))?;
+        let rects = damage_rects(commit.damage, shape.size)?;
         if let (Memory::Written(file), Some((picture, _))) = (&buffer.memory, &drawing.picture) {
-            let bytes = span(&rows, shape.stride);
+            let bytes = span(&drawing.ledger.to_send(slot, commit.damage), shape.stride);
             file.write_all_at(&picture[bytes.clone()], bytes.start as u64)?;
         }
+        // Noted only once nothing can fail: a frame that did not go leaves
+        // the buffers as they were.
+        drawing.ledger.send(slot, commit.damage);
         let surfaces = &drawing.surfaces;
         surfaces.surface.attach(Some(&buffer.object), 0, 0);
-        damage(&surfaces.surface, commit.damage, shape.size)?;
+        for [x, y, width, height] in rects {
+            surfaces.surface.damage_buffer(x, y, width, height);
+        }
         finish(drawing, shape.size, commit, presentation.as_ref(), &handle, window);
         if let Some(single) = drawing.single.take() {
             single.destroy();
@@ -479,6 +532,7 @@ impl Presenter for WaylandPresenter {
             argb.to_be_bytes().map(|part| u32::from(part) * 0x0101_0101);
         let buffer = colors.create_u32_rgba_buffer(red, green, blue, alpha, &handle, ());
         drawing.ledger.sent_elsewhere();
+        drawing.picture_behind = true;
         drawing.surfaces.surface.attach(Some(&buffer), 0, 0);
         drawing.surfaces.surface.damage_buffer(0, 0, 1, 1);
         finish(drawing, size, commit, presentation.as_ref(), &handle, window);
@@ -507,7 +561,7 @@ impl Presenter for WaylandPresenter {
         }
         let choice = drawing.ledger.choose(&shape);
         let Some(slot) = self.shape_buffer(window, choice, shape)? else { return Ok(None) };
-        let sealing = self.drawn.offered.sealing;
+        let sealing = self.drawn.offered.sealing.get();
         let drawing = self.drawing(window)?;
         drawing.spare = Some(slot);
         if sealing {
@@ -594,10 +648,12 @@ fn lend<'a>(drawing: &'a mut Drawing, slot: usize, shape: &Shape) -> Canvas<'a> 
 /// A canvas of the window's picture, made at `shape` if it has none of
 /// it: then all of it is behind.
 fn picture<'a>(drawing: &'a mut Drawing, shape: &Shape) -> Canvas<'a> {
-    let kept = drawing
-        .picture
-        .as_ref()
-        .is_some_and(|(_, had)| had.size == shape.size && had.stride == shape.stride);
+    let behind_all = std::mem::take(&mut drawing.picture_behind);
+    let kept = !behind_all
+        && drawing
+            .picture
+            .as_ref()
+            .is_some_and(|(_, had)| had.size == shape.size && had.stride == shape.stride);
     if !kept {
         // A resize's reserve keeps the picture's memory as it keeps the
         // buffers', so that a configure takes none.
@@ -622,21 +678,22 @@ fn picture<'a>(drawing: &'a mut Drawing, shape: &Shape) -> Canvas<'a> {
     }
 }
 
-/// Tells the window server what of a frame of `size` changed: all of it
-/// when `damage` names nothing.
-fn damage(
-    surface: &wl_surface::WlSurface,
-    damage: &[Rect],
-    size: (u32, u32),
-) -> Result<(), PlatformError> {
-    if damage.is_empty() {
-        surface.damage_buffer(0, 0, signed(size.0 as usize)?, signed(size.1 as usize)?);
-    }
-    for Rect { x, y, width, height } in damage {
-        let [x, y, width, height] = [*x, *y, *width, *height].map(|side| side as usize);
-        surface.damage_buffer(signed(x)?, signed(y)?, signed(width)?, signed(height)?);
-    }
-    Ok(())
+/// What of a frame of `size` changed, as the window server is told it
+/// (x, y, width, height): all of it when `damage` names nothing.
+fn damage_rects(damage: &[Rect], size: (u32, u32)) -> Result<Vec<[i32; 4]>, PlatformError> {
+    let whole = [Rect { x: 0, y: 0, width: size.0, height: size.1 }];
+    let damage = if damage.is_empty() { &whole[..] } else { damage };
+    damage
+        .iter()
+        .map(|Rect { x, y, width, height }| {
+            Ok([
+                signed(*x as usize)?,
+                signed(*y as usize)?,
+                signed(*width as usize)?,
+                signed(*height as usize)?,
+            ])
+        })
+        .collect()
 }
 
 /// Ends a commit of a frame of `size`: the size it shows at, the
@@ -719,3 +776,51 @@ impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, (WindowId, u64)>
 
 delegate_noop!(Drawn: wl_shm_pool::WlShmPool);
 delegate_noop!(Drawn: ignore wl_buffer::WlBuffer);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_configure_that_changes_the_window_waits_for_its_frame_and_takes_later_ones_with_it() {
+        let mut acks = Acks::default();
+        assert_eq!(acks.heard(1, true), None, "owed a frame");
+        assert_eq!(acks.heard(2, false), None, "changes nothing, but one before is owed");
+        assert_eq!(acks.taken(1), Some(2), "the frame takes both");
+        assert_eq!(acks.taken(1), None, "a frame for it again sends nothing");
+        assert_eq!(acks.heard(3, false), Some(3), "nothing owed: at once");
+    }
+
+    #[test]
+    fn two_owed_configures_are_taken_by_the_newer_s_frame_and_never_twice() {
+        let mut acks = Acks::default();
+        acks.heard(5, true);
+        acks.heard(6, true);
+        assert_eq!(acks.taken(5), Some(5), "a frame for the older acknowledges it alone");
+        assert_eq!(acks.taken(6), Some(6));
+        acks.heard(7, true);
+        assert_eq!(acks.taken(6), None, "never one at or before the newest sent");
+        assert_eq!(acks.taken(7), Some(7));
+    }
+
+    #[test]
+    fn a_hidden_window_s_configure_answered_at_once_is_not_answered_again_by_a_late_frame() {
+        let mut acks = Acks::default();
+        acks.heard(1, true);
+        acks.heard(2, true);
+        // The render thread answers the hidden window's configure at once.
+        assert_eq!(acks.taken(2), Some(2));
+        acks.heard(3, true);
+        assert_eq!(acks.taken(1), None, "a frame drawn for the first comes late");
+        assert_eq!(acks.taken(3), Some(3));
+    }
+
+    #[test]
+    fn serials_compare_across_their_wrap() {
+        let mut acks = Acks::default();
+        assert_eq!(acks.heard(u32::MAX, false), Some(u32::MAX));
+        assert_eq!(acks.heard(0, false), Some(0), "0 comes after the wrap");
+        acks.heard(u32::MAX - 1, true);
+        assert_eq!(acks.taken(u32::MAX - 1), None, "older than the newest sent");
+    }
+}

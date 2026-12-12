@@ -65,9 +65,12 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
+        Rig::sized(320, 200)
+    }
+
+    fn sized(width: u32, height: u32) -> Rig {
         let mut screen = Headless::with_scale(1.0);
-        let options =
-            WindowOptions { size: Size { width: 320, height: 200 }, ..WindowOptions::default() };
+        let options = WindowOptions { size: Size { width, height }, ..WindowOptions::default() };
         let id = screen.open(&options).unwrap();
         let presenter = screen.presenter().unwrap();
         let timelines = Timelines::default();
@@ -180,7 +183,7 @@ fn a_motion_is_drawn_by_the_render_thread_alone_at_each_refresh_until_it_settles
     let records = rig.records();
     let by_itself = records.iter().filter(|record| record.build.is_none()).count();
     assert!((9..=11).contains(&by_itself), "a frame each refresh for 160 ms: {by_itself}");
-    assert_eq!(rig.reports, [Report::Settled(rig.id)]);
+    assert_eq!(rig.reports, [Report::Settled(rig.id, vec![(CARD, Property::X)])]);
     assert_eq!(rig.shown_at(205, 5), 0xff00_00ff, "it arrived");
     let shown: Vec<u64> = records.iter().filter_map(|record| record.presented).collect();
     assert!(
@@ -396,4 +399,126 @@ fn a_spring_and_a_coast_keep_every_frame_while_the_ui_thread_is_held_300_ms() {
         !reports.iter().any(|report| matches!(report, Report::Failed(..) | Report::Gone)),
         "{reports:?}"
     );
+}
+
+/// A card of `color` at `x`, made in the first frame.
+fn card_at(frame: &mut Frame, layer: LayerId, color: Color, x: f64) {
+    frame.changes.push(Change::Set {
+        layer,
+        spec: spec((32, 32), filled(color, (32, 32))),
+        changed: None,
+    });
+    frame.changes.push(Change::Jump { layer, property: Property::X, value: x });
+}
+
+#[test]
+fn a_buffer_two_frames_old_takes_changes_made_in_other_tiles_of_the_same_rows() {
+    let mut rig = Rig::sized(800, 100);
+    let mut frame = based((800, 100));
+    card_at(&mut frame, CARD, Color::rgb8(255, 0, 0), 10.0);
+    card_at(&mut frame, LIST, Color::rgb8(0, 255, 0), 700.0);
+    rig.window.frame(frame);
+    rig.step(0);
+    // Two frames, each moving one card, far apart in the same rows: the
+    // third draws into the buffer of the first.
+    for (number, (layer, x)) in [(CARD, 50.0), (LIST, 600.0), (CARD, 90.0)].into_iter().enumerate()
+    {
+        let mut frame = Frame::new((800, 100), 1.0, (0, 0));
+        frame.changes.push(Change::Jump { layer, property: Property::X, value: x });
+        rig.window.frame(frame);
+        rig.step((number as u64 + 1) * REFRESH);
+    }
+    assert_eq!(rig.shown_at(605, 5), 0xff00_ff00, "the green card where it moved");
+    assert_eq!(rig.shown_at(705, 5), 0xff80_8080, "and not where it was");
+    assert_eq!(rig.shown_at(95, 5), 0xffff_0000);
+    assert_eq!(rig.shown_at(15, 5), 0xff80_8080);
+}
+
+#[test]
+fn the_render_thread_s_own_frames_keep_the_ui_thread_s_scale() {
+    let mut rig = Rig::new();
+    let mut frame = Frame::new((320, 200), 2.0, (0, 0));
+    frame.base = based((320, 200)).base;
+    card_at(&mut frame, CARD, Color::rgb8(0, 0, 255), 0.0);
+    frame.changes.push(Change::Animate {
+        layer: CARD,
+        property: Property::X,
+        motion: Motion::Short,
+        target: 100.0,
+        velocity: None,
+    });
+    rig.window.frame(frame);
+    let mut scales = Vec::new();
+    for step in 0..6 {
+        rig.step(step * REFRESH);
+        scales.push(rig.screen.shown(rig.id).unwrap().scale);
+    }
+    assert!(rig.records().len() >= 5);
+    assert!(scales.iter().all(|scale| *scale == Some(2.0)), "{scales:?}");
+}
+
+#[test]
+fn a_window_hidden_again_after_a_show_gives_its_memory_back_again() {
+    let mut rig = Rig::new();
+    let mut frame = based((320, 200));
+    card_at(&mut frame, CARD, Color::rgb8(0, 0, 255), 0.0);
+    rig.window.frame(frame);
+    rig.step(0);
+    rig.window.frame(based((320, 200)));
+    rig.step(REFRESH);
+    let hidden = WindowState { suspended: true, ..WindowState::default() };
+    let shown = WindowState { active: true, ..WindowState::default() };
+    let mut now = 2 * REFRESH;
+    for _ in 0..2 {
+        rig.state(hidden, now);
+        now += 31_000 * MS;
+        rig.step(now);
+        assert_eq!(rig.buffers(), 1, "trimmed");
+        rig.state(shown, now);
+        rig.window.frame(based((320, 200)));
+        now += REFRESH;
+        rig.step(now);
+        assert_eq!(rig.shown_at(5, 5), 0xff00_00ff, "the show draws the card flat");
+        rig.window.frame(based((320, 200)));
+        now += REFRESH;
+        rig.step(now);
+        rig.window.frame(based((320, 200)));
+        now += REFRESH;
+        rig.step(now);
+        assert!(rig.buffers() >= 2);
+    }
+}
+
+#[test]
+fn a_motion_that_changes_no_pixel_commits_nothing() {
+    let mut rig = Rig::new();
+    let mut frame = based((320, 200));
+    card_at(&mut frame, CARD, Color::rgb8(0, 0, 255), 0.0);
+    // Faded out, the card shows nowhere while it moves.
+    frame.changes.push(Change::Jump { layer: CARD, property: Property::Opacity, value: 0.0 });
+    frame.changes.push(Change::Animate {
+        layer: CARD,
+        property: Property::X,
+        motion: Motion::Medium,
+        target: 200.0,
+        velocity: None,
+    });
+    rig.window.frame(frame);
+    for step in 0..20 {
+        rig.step(step * REFRESH);
+    }
+    assert_eq!(rig.records().len(), 1, "only the UI thread's frame");
+    assert_eq!(rig.reports, [Report::Settled(rig.id, vec![(CARD, Property::X)])]);
+}
+
+#[test]
+fn a_frame_the_window_cannot_take_fails_once_and_is_not_due_again() {
+    let mut rig = Rig::new();
+    let mut window = Window::new(WindowId(rig.id.0 + 9), Arc::clone(&rig.timelines));
+    window.frame(based((320, 200)));
+    let reports = Mutex::new(Vec::new());
+    let tell = |report| reports.lock().unwrap_or_else(PoisonError::into_inner).push(report);
+    assert!(window.work(0, &mut *rig.presenter, &rig.renderer, &tell).is_err());
+    assert_eq!(window.due(0), None, "nothing is due until the next frame");
+    rig.step(REFRESH);
 }

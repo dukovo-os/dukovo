@@ -26,16 +26,22 @@ use crate::tiles::{Content, Piece, PixelRect, Pixels, Renderer, TileWorkers};
 /// The most layers deep one sits in others; one deeper is not drawn.
 const MOST_DEPTH: usize = 16;
 
+/// The farthest a property goes either way: past any window's pixels or
+/// content's rows, and far within what a frame's arithmetic holds.
+pub const FARTHEST: f64 = 1.0e9;
+
+/// `value` within [`FARTHEST`] either way; none if it is not finite.
+fn bounded(value: f64) -> Option<f64> {
+    value.is_finite().then(|| value.clamp(-FARTHEST, FARTHEST))
+}
+
 /// How a frame draws its layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Each layer from its own pixels, made now where they are missing.
-    Layers {
-        /// Whether a scroll layer's rows beyond its view are drawn too,
-        /// which a jump, a drag of the scroll bar's thumb and a page's
-        /// first frame leave for later.
-        bands: bool,
-    },
+    /// Each layer from its own pixels, made now where they are missing;
+    /// a scroll layer's rows beyond its view are left for
+    /// [`Composer::make_next`], between frames.
+    Layers,
     /// Straight into the buffer, as during a resize: no layer's pixels are
     /// made, save those of a layer scaled or turned, and a layer without
     /// them draws from its scene.
@@ -50,6 +56,9 @@ pub struct Sampled {
     /// Whether every motion has arrived, so that no frame is due until the
     /// UI thread sends one.
     pub settled: bool,
+    /// Each layer's property whose motion arrived at this frame, for the
+    /// UI thread to hear.
+    pub arrived: Vec<(LayerId, Property)>,
     /// The content rows each scroll layer wants that its scene lacks, for
     /// the UI thread to record.
     pub wants: Vec<(LayerId, Range<u32>)>,
@@ -143,6 +152,10 @@ impl Composer {
 
     /// Applies a change from the UI thread for the frame presented at
     /// `time`, from which a new motion starts.
+    ///
+    /// A target, value or velocity that is not finite is no change, and
+    /// one farther than [`FARTHEST`] goes as far as that, so that no
+    /// motion runs forever and no offset overflows.
     pub fn apply(&mut self, change: Change, time: u64) {
         match change {
             Change::Set { layer: id, spec, changed } => {
@@ -169,18 +182,22 @@ impl Composer {
                 self.order.retain(|kept| *kept != id);
             }
             Change::Animate { layer, property, motion, target, velocity } => {
-                if let Some(layer) = self.layers.get_mut(&layer) {
+                // None is no velocity given; a given one that is not finite is no change.
+                let velocity = velocity.map_or(Some(None), |velocity| bounded(velocity).map(Some));
+                if let (Some(layer), Some(target), Some(velocity)) =
+                    (self.layers.get_mut(&layer), bounded(target), velocity)
+                {
                     layer.animate(property, (motion, target, velocity), time);
                 }
             }
             Change::Jump { layer, property, value } => {
-                if let Some(layer) = self.layers.get_mut(&layer) {
+                if let (Some(layer), Some(value)) = (self.layers.get_mut(&layer), bounded(value)) {
                     layer.jump(property, value);
                 }
             }
             Change::Order(order) => {
                 if order != self.order {
-                    for placed in self.placed.values() {
+                    for placed in self.placed.values().filter(|placed| placed.shows()) {
                         self.pending.add(placed.clip);
                     }
                     self.order = order;
@@ -195,15 +212,21 @@ impl Composer {
     /// scroll layers want. The frame that follows draws that damage.
     pub fn sample(&mut self, time: u64) -> Sampled {
         let mut settled = true;
-        for layer in self.layers.values_mut() {
-            settled &= layer.sample(time);
+        let mut arrived = Vec::new();
+        let mut properties = Vec::new();
+        for (id, layer) in &mut self.layers {
+            settled &= layer.sample(time, &mut properties);
+            arrived.extend(properties.drain(..).map(|property| (*id, property)));
         }
         let mut damage = std::mem::take(&mut self.pending);
         let placed: BTreeMap<LayerId, Placed> =
             self.order.iter().filter_map(|&id| Some((id, self.place(id, 0)?))).collect();
+        // Where a layer that does not show was or is, nothing changes.
+        let shown =
+            |placed: &Placed| if placed.shows() { placed.clip } else { PixelRect::default() };
         for (id, was) in &self.placed {
             if !placed.contains_key(id) {
-                damage.add(was.clip);
+                damage.add(shown(was));
             }
         }
         let mut wants = Vec::new();
@@ -211,13 +234,15 @@ impl Composer {
             let layer = &self.layers[id];
             match self.placed.get(id) {
                 Some(was) if was == now && !layer.all_changed => {
-                    damage.join(&changed_in_window(layer, now));
+                    if now.shows() {
+                        damage.join(&changed_in_window(layer, now));
+                    }
                 }
                 Some(was) => {
-                    damage.add(was.clip);
-                    damage.add(now.clip);
+                    damage.add(shown(was));
+                    damage.add(shown(now));
                 }
-                None => damage.add(now.clip),
+                None => damage.add(shown(now)),
             }
             if let Some(scrolling) = &layer.spec.scrolling {
                 let view = i64::from(layer.spec.size.1);
@@ -236,7 +261,7 @@ impl Composer {
         }
         self.placed = placed;
         let damage = damage.within(PixelRect::sized(self.size.0, self.size.1));
-        Sampled { damage, settled, wants }
+        Sampled { damage, settled, arrived, wants }
     }
 
     /// Draws the frame last sampled into `target`, over the tiles `damage`
@@ -260,29 +285,83 @@ impl Composer {
         }
         let base = Content::Scene { scene: &self.base, at: (0, 0) };
         let mut stack = vec![Piece { content: base, clip: None, opacity: 1.0 }];
-        for id in &self.order {
-            if let (Some(layer), Some(placed)) = (self.layers.get(id), self.placed.get(id))
-                && placed.shows()
-            {
-                pieces(layer, placed, &mut stack);
-            }
+        let (roots, inside) = self.tree();
+        for id in roots {
+            self.stack_of(id, &inside, &mut stack);
         }
         renderer.draw_stack(&stack, target, damage.rects(), workers);
     }
 
+    /// The layers drawn, as a tree: those in no layer that is drawn, in
+    /// their order, and the layers drawn in each, in theirs.
+    fn tree(&self) -> (Vec<LayerId>, BTreeMap<LayerId, Vec<LayerId>>) {
+        let drawn = |id: &LayerId| self.placed.contains_key(id);
+        let mut roots = Vec::new();
+        let mut inside: BTreeMap<LayerId, Vec<LayerId>> = BTreeMap::new();
+        for id in self.order.iter().filter(|id| drawn(id)) {
+            match self.layers[id].spec.parent.filter(drawn) {
+                Some(parent) => inside.entry(parent).or_default().push(*id),
+                None => roots.push(*id),
+            }
+        }
+        (roots, inside)
+    }
+
+    /// Adds the pieces that draw the layer `id` and those in it: one group
+    /// for all of them if it is faded and holds any, so that its opacity
+    /// fades them together and its own pixels do not show through theirs.
+    fn stack_of<'a>(
+        &'a self,
+        id: LayerId,
+        inside: &BTreeMap<LayerId, Vec<LayerId>>,
+        stack: &mut Vec<Piece<'a>>,
+    ) {
+        let (Some(layer), Some(placed)) = (self.layers.get(&id), self.placed.get(&id)) else {
+            return;
+        };
+        if !placed.shows() {
+            return;
+        }
+        let opacity = layer.value(Property::Opacity).clamp(0.0, 1.0) as f32;
+        let children = inside.get(&id).map_or(&[][..], Vec::as_slice);
+        let grouped = opacity < 1.0 && !children.is_empty();
+        let group = stack.len();
+        if grouped {
+            let content = Content::Group { members: 0 };
+            stack.push(Piece { content, clip: Some(placed.clip), opacity });
+        }
+        pieces(layer, placed, if grouped { 1.0 } else { opacity }, stack);
+        for child in children {
+            self.stack_of(*child, inside, stack);
+        }
+        if grouped {
+            stack[group].content = Content::Group { members: stack.len() - group - 1 };
+        }
+    }
+
     /// Makes the pixels of the first layer that shows without them, or
-    /// else draws the rows beyond one scroll layer's view, as the render
-    /// thread does between frames once a resize or a first frame has
-    /// drawn without them. Returns whether any such work is left.
+    /// else draws one band of rows beyond a scroll layer's view, the one
+    /// nearest it, as the render thread does between frames: each call is
+    /// a small piece of work, so that a frame due soon is not held up.
+    /// Returns whether any such work is left.
     pub fn make_next(&mut self, renderer: &Renderer, workers: &dyn TileWorkers) -> bool {
-        let mut left = self.order.iter().filter(|id| self.lacks(**id)).copied();
-        let Some(id) = left.next() else { return false };
-        let more = left.next().is_some();
+        let Some(id) = self.order.iter().find(|id| self.lacks(**id)).copied() else { return false };
         if let (Some(layer), Some(placed)) = (self.layers.get_mut(&id), self.placed.get(&id)) {
             let tools = Tools { renderer, workers, pool: &mut self.pool, reach: self.reach };
-            make(layer, placed, Mode::Layers { bands: true }, tools);
+            if layer.ring.is_some() {
+                next_band(layer, placed, &tools);
+            } else {
+                make(layer, placed, Mode::Layers, tools);
+            }
         }
-        more || self.order.iter().any(|id| self.lacks(*id))
+        self.lacking()
+    }
+
+    /// Whether a layer that shows lacks its pixels, or a scroll layer the
+    /// rows beyond its view: work for [`Composer::make_next`].
+    #[must_use]
+    pub fn lacking(&self) -> bool {
+        self.order.iter().any(|id| self.lacks(*id))
     }
 
     /// Gives the memory of every layer's pixels to the pool, as a resize
@@ -407,7 +486,7 @@ struct Tools<'a> {
 /// Brings the layer's pixels up to date, making them where `mode` asks.
 fn make(layer: &mut Layer, placed: &Placed, mode: Mode, tools: Tools<'_>) {
     let Tools { renderer, workers, pool, reach } = tools;
-    let own = matches!(mode, Mode::Layers { .. }) || placed.whole.is_none();
+    let own = mode == Mode::Layers || placed.whole.is_none();
     let (width, height) = layer.spec.size;
     let Some(scrolling) = layer.spec.scrolling.clone() else {
         if layer.picture.is_none() {
@@ -441,18 +520,43 @@ fn make(layer: &mut Layer, placed: &Placed, mode: Mode, tools: Tools<'_>) {
     let Some(ring) = &mut layer.ring else { return };
     let scene = &layer.spec.scene;
     if !layer.stale.is_empty() {
-        ring.redraw(renderer, scene, &scrolling.recorded, &layer.stale, workers);
+        ring.redraw(
+            renderer,
+            scene,
+            (&scrolling.recorded, scrolling.length),
+            &layer.stale,
+            workers,
+        );
         layer.stale.clear();
     }
-    let beyond = if mode == (Mode::Layers { bands: true }) { reach } else { 0 };
-    let bands = wanted(placed.scroll, u32::from(height), beyond, scrolling.length);
+    let bands = wanted(placed.scroll, u32::from(height), 0, scrolling.length);
     ring.draw(renderer, scene, (&scrolling.recorded, scrolling.length), bands, workers);
 }
 
+/// Draws the band beyond the scroll layer's view, within `tools.reach`
+/// rows of it, that is nearest the view and not held, if one is.
+fn next_band(layer: &mut Layer, placed: &Placed, tools: &Tools<'_>) {
+    let &Tools { renderer, workers, reach, .. } = tools;
+    let (Some(scrolling), Some(ring)) = (&layer.spec.scrolling, &mut layer.ring) else { return };
+    let scene = &layer.spec.scene;
+    let recorded = (&scrolling.recorded, scrolling.length);
+    if !layer.stale.is_empty() {
+        ring.redraw(renderer, scene, recorded, &layer.stale, workers);
+        layer.stale.clear();
+    }
+    let view = u32::from(layer.spec.size.1);
+    let shown = wanted(placed.scroll, view, 0, scrolling.length);
+    let bands = wanted(placed.scroll, view, reach, scrolling.length);
+    if let Some(band) = ring.nearest_lacking(bands, &shown, recorded) {
+        ring.draw(renderer, scene, recorded, band..band + 1, workers);
+    }
+}
+
 /// Adds the pieces that draw the layer where `placed` puts it.
-fn pieces<'a>(layer: &'a Layer, placed: &Placed, stack: &mut Vec<Piece<'a>>) {
+/// `opacity` is its own, as the groups it is in fade it with the layers
+/// it is in.
+fn pieces<'a>(layer: &'a Layer, placed: &Placed, opacity: f32, stack: &mut Vec<Piece<'a>>) {
     let clip = Some(placed.clip);
-    let opacity = placed.opacity;
     let scene = &layer.spec.scene;
     let Some(scrolling) = &layer.spec.scrolling else {
         if let Some(picture) = &layer.picture {

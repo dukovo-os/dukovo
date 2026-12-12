@@ -188,6 +188,23 @@ fn the_press_of_a_minimize_button_hints_what_it_uncovers_and_a_release_beside_it
 }
 
 #[test]
+fn a_held_button_whose_window_goes_cancels_what_its_press_hinted() {
+    let mut world = World::one_screen();
+    let (behind, front) = covered(&mut world);
+    let minimize = on(&frame_of(FILLS, Shape::Maximized), Button::Minimize);
+    world.point(minimize.0, minimize.1);
+    world.button(BTN_LEFT, true);
+    assert_eq!(world.hints_of(&behind), (1, 0));
+    world.ask(&front, |client| client.close_window().unwrap());
+    world.settle();
+    assert_eq!(world.hints_of(&behind), (1, 1));
+    // The release that comes after tells nothing more.
+    world.button(BTN_LEFT, false);
+    world.settle();
+    assert_eq!(world.hints_of(&behind), (1, 1));
+}
+
+#[test]
 fn a_click_on_a_close_button_hints_what_it_uncovers_and_cancels_nothing() {
     let mut world = World::one_screen();
     let (behind, _front) = covered(&mut world);
@@ -242,4 +259,13 @@ fn the_screen_size_comes_with_the_first_batch() {
     let paced = world.clock_of(&program);
     assert_eq!(paced.size, Some((1024, 768)));
     assert_eq!(paced.batches, 1);
+}
+
+#[test]
+fn a_screen_turned_on_its_side_is_told_as_turned() {
+    let mut world = World::one_screen();
+    let program = world.clocked(5, 2);
+    world.settle();
+    super::screens::set(&mut world, r#"{"screens": {"virtio0/0": {"turn": 90}}}"#);
+    assert_eq!(world.clock_of(&program).size, Some((768, 1024)));
 }

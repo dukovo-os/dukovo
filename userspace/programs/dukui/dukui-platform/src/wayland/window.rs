@@ -277,7 +277,9 @@ impl Told {
         let changed = window.configured != Some((size, state)) || window.scale_120 != scale_120;
         if let Some(serial) = serial {
             let mut acks = window.acks.lock().unwrap_or_else(PoisonError::into_inner);
-            acks.heard(&window.role, serial, changed && !self.presenting);
+            if let Some(serial) = acks.heard(serial, changed && !self.presenting) {
+                window.role.ack_configure(serial);
+            }
         }
         if !changed {
             return;

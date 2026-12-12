@@ -719,7 +719,7 @@ machine asks for them.
 | Folders and symbolic links in `/dev/shm`, the machine's and a container's: making one there fails | ADR 0490 |
 | A memory filesystem, and so System V keys, for each account or view, as Linux's IPC namespaces: every service shares `/devices/shm`, as Linux's services share one namespace unless told otherwise; a bundle's sandbox has none, so `shm_open` and System V IPC fail in it, and it shares memory through files with no name alone | ADRs 0490, 0522, 0851 |
 | Memory files with no name for a service whose `/devices` is a class of devices (`files.disks`, `files.efi-system`): its view has no `/devices/memory`, as it has no `/devices/shm` | ADRs 0473, 0851 |
-| One way in for a memory file with no name: `/devices/memory/new` (ADR 0851) makes one without a name or seals, and `memfd_create` makes one through radix-process(2)'s `memory_file`, named `/memfd:NAME` and sealable; both are files of the memory filesystem, and one call could serve both | ADR 0851 |
+| One way in for a memory file with no name: `/devices/memory/new` (ADR 0851) makes one without a name, charged to its maker, and `memfd_create` makes one through radix-process(2)'s `memory_file`, named `/memfd:NAME`; both take seals (ADR 1079), both are files of the memory filesystem, and one call could serve both | ADR 0851 |
 | `ipcs` and `ipcrm`; `IPC_INFO`, `SHM_INFO`, `SEM_INFO` and the `*_STAT` commands that take an index | ADR 0490 |
 | `shmat`'s `SHM_EXEC` with write access, which Radix never maps together | ADR 0490 |
 | An event queue's watches ending when one descriptor of their description is closed, as on the BSDs: Radix ends a watch with the description, as Linux's `epoll` does | ADR 0353 |

@@ -28,8 +28,15 @@ const MOST_SLOTS: u32 = u16::MAX as u32 / BAND;
 /// held: those in view and those `reach` rows beyond it on each side, of
 /// content `length` rows long.
 pub(crate) fn wanted(offset: i64, view: u32, reach: u32, length: u32) -> Range<u32> {
-    let rows = rows_within(offset - i64::from(reach), offset + i64::from(view + reach), length);
+    let (view, reach) = (i64::from(view), i64::from(reach));
+    let rows = rows_within(offset - reach, offset + view + reach, length);
     rows.start / BAND..rows.end.div_ceil(BAND)
+}
+
+/// The content rows of `band`, of content `length` rows long.
+fn rows_of(band: u32, length: u32) -> Range<u32> {
+    let start = band.saturating_mul(BAND);
+    start.min(length)..band.saturating_add(1).saturating_mul(BAND).min(length)
 }
 
 /// The content rows from `top` to `bottom` there are, of content `length`
@@ -115,16 +122,22 @@ impl Ring {
             if self.holds(band) {
                 continue;
             }
-            let rows = band * BAND..((band + 1) * BAND).min(length);
+            let rows = rows_of(band, length);
             if rows.start < recorded.start || rows.end > recorded.end {
                 all = false;
                 continue;
             }
             let slot = self.slot(band);
-            self.held[slot] = Some(band);
             drawn.push((self.shift(band), self.slot_rect(slot)));
+            self.held[slot] = Some(band);
         }
-        self.paint(renderer, scene, recorded.start, &drawn, workers);
+        if !self.paint(renderer, scene, recorded.start, &drawn, workers) {
+            // Pixels it could not write are not held.
+            for (_, rect) in &drawn {
+                self.held[usize::from(rect.y / TILE)] = None;
+            }
+            return false;
+        }
         all
     }
 
@@ -132,20 +145,41 @@ impl Ring {
     /// `length` hold is not drawn.
     pub(crate) fn lacks(&self, bands: Range<u32>, recorded: &Range<u32>, length: u32) -> bool {
         bands.into_iter().any(|band| {
-            let rows = band * BAND..((band + 1) * BAND).min(length);
+            let rows = rows_of(band, length);
             !self.holds(band) && recorded.start <= rows.start && rows.end <= recorded.end
         })
     }
 
+    /// Of `bands`, the one nearest the bands `shown` that it does not hold
+    /// and whose rows the scene's `recorded` rows of `length` hold.
+    pub(crate) fn nearest_lacking(
+        &self,
+        bands: Range<u32>,
+        shown: &Range<u32>,
+        (recorded, length): (&Range<u32>, u32),
+    ) -> Option<u32> {
+        let away = |band: u32| {
+            if band < shown.start {
+                shown.start - band
+            } else {
+                (band + 1).saturating_sub(shown.end)
+            }
+        };
+        bands
+            .filter(|band| self.lacks(*band..*band + 1, recorded, length))
+            .min_by_key(|band| away(*band))
+    }
+
     /// Draws again the rows of the bands it holds that `changed` names, in
-    /// the pixels of `scene`, whose row 0 is the content's row `first`. A
-    /// band the scene does not wholly hold is forgotten instead: a band is
-    /// one tile tall, so any change to it draws all its rows again.
+    /// the pixels of `scene`, whose row 0 is the content's row
+    /// `recorded.start` and which has the content's rows `recorded` of
+    /// `length`. A band the scene does not wholly hold is forgotten
+    /// instead, as is any band it could not draw.
     pub(crate) fn redraw(
         &mut self,
         renderer: &Renderer,
         scene: &Scene,
-        recorded: &Range<u32>,
+        (recorded, length): (&Range<u32>, u32),
         changed: &Damage,
         workers: &dyn TileWorkers,
     ) {
@@ -153,7 +187,7 @@ impl Ring {
         let mut drawn = Vec::new();
         for slot in 0..self.held.len() {
             let Some(band) = self.held[slot] else { continue };
-            let top = i64::from(band * BAND) - first;
+            let top = i64::from(rows_of(band, u32::MAX).start) - first;
             // A row of the scene lies this far above the ring's row that holds it.
             let into_ring = i64::from(self.slot_rect(slot).y) - top;
             let mut rects = Damage::new();
@@ -170,13 +204,18 @@ impl Ring {
             if rects.is_empty() {
                 continue;
             }
-            if band * BAND < recorded.start || (band + 1) * BAND > recorded.end {
+            let rows = rows_of(band, length);
+            if rows.start < recorded.start || rows.end > recorded.end {
                 self.held[slot] = None;
                 continue;
             }
             drawn.extend(rects.rects().iter().map(|rect| (self.shift(band), *rect)));
         }
-        self.paint(renderer, scene, recorded.start, &drawn, workers);
+        if !self.paint(renderer, scene, recorded.start, &drawn, workers) {
+            for (_, rect) in &drawn {
+                self.held[usize::from(rect.y / TILE)] = None;
+            }
+        }
     }
 
     /// The runs of bands it holds that show the content rows `rows`, each a
@@ -192,7 +231,8 @@ impl Ring {
                 continue;
             }
             let shift = self.shift(band);
-            let shown = (band * BAND).max(rows.start)..((band + 1) * BAND).min(rows.end);
+            let band_rows = rows_of(band, rows.end);
+            let shown = band_rows.start.max(rows.start)..band_rows.end;
             match runs.last_mut() {
                 Some(run) if run.shift == shift && run.rows.end == shown.start => {
                     run.rows.end = shown.end;
@@ -210,7 +250,7 @@ impl Ring {
 
     /// A row of `band` less the ring row that holds it.
     fn shift(&self, band: u32) -> i64 {
-        i64::from(band * BAND) - i64::from(self.slot_rect(self.slot(band)).y)
+        i64::from(band) * i64::from(BAND) - i64::from(self.slot_rect(self.slot(band)).y)
     }
 
     /// The slot that holds `band`.
@@ -226,7 +266,8 @@ impl Ring {
 
     /// Draws `scene`, whose row 0 is the content's row `first`, into each
     /// rectangle of the ring that `drawn` names with its band's shift: one
-    /// stack for each run of slots that does not wrap.
+    /// stack for each run of slots that does not wrap. Returns whether it
+    /// could: not while a frame still draws from the picture.
     fn paint(
         &mut self,
         renderer: &Renderer,
@@ -234,11 +275,14 @@ impl Ring {
         first: u32,
         drawn: &[(i64, PixelRect)],
         workers: &dyn TileWorkers,
-    ) {
+    ) -> bool {
+        if drawn.is_empty() {
+            return true;
+        }
         let mut shifts: Vec<i64> = drawn.iter().map(|(shift, _)| *shift).collect();
         shifts.sort_unstable();
         shifts.dedup();
-        let Some(mut target) = self.picture.pixels() else { return };
+        let Some(mut target) = self.picture.pixels() else { return false };
         for shift in shifts {
             let rects: Vec<PixelRect> =
                 drawn.iter().filter(|(its, _)| *its == shift).map(|(_, rect)| *rect).collect();
@@ -251,5 +295,6 @@ impl Ring {
                 workers,
             );
         }
+        true
     }
 }

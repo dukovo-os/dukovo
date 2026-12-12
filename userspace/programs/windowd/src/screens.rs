@@ -868,8 +868,9 @@ where
 
     /// When each screen's frames must arrive, as the frame clock tells
     /// programs (`crate::frame_clock`): its refresh, and its lead, with
-    /// the size of its mode in pixels. No screen of windowd's refreshes
-    /// when a frame is ready, so no flag is set.
+    /// the size of its mode in pixels as it is turned: the size of a
+    /// window that fills it at a zoom of 1. No screen of windowd's
+    /// refreshes when a frame is ready, so no flag is set.
     pub fn beats(&self) -> Vec<Beat> {
         let timing = |screen: &Screen<L>| Timing {
             refresh_ns: period_ns(screen.on.mode.refresh_mhz)
@@ -878,7 +879,8 @@ where
             flags: 0,
         };
         let beat = |screen: &Screen<L>| {
-            let size = (screen.on.mode.width, screen.on.mode.height);
+            let mode = (screen.on.mode.width, screen.on.mode.height);
+            let size = if screen.named.turn.sideways() { (mode.1, mode.0) } else { mode };
             (screen.output.clone(), timing(screen), size)
         };
         self.shown.iter().map(beat).collect()

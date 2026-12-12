@@ -589,7 +589,8 @@ pub struct ShmFile {
     /// The filesystem it is a file of, which counts it; none for a file
     /// with no name ([`New`]), which no directory names.
     shared: Option<KArc<Shared>>,
-    /// Whether it is a memory file, the only kind that takes seals.
+    /// Whether it takes seals: a memory file and one with no name do,
+    /// one of `/devices/shm` does not.
     memfd: bool,
     /// Itself, so that `link` can name it again.
     me: radix_sync::Once<alloc::sync::Weak<ShmFile, radix_vfs::mem::Alloc>>,
@@ -605,10 +606,12 @@ impl ShmFile {
     }
 
     /// An empty file with no name, whose pages are charged to `maker`
-    /// (ADR 0851).
+    /// (ADR 0851), and which takes seals as a memory file does, so that
+    /// its maker can seal it against the processes it hands it to
+    /// (ADR 1079).
     fn nameless(maker: DomainRef, access: Access) -> Result<KArc<ShmFile>> {
         let pages = SharedPages::of_maker(maker).map_err(|_| Error::NoMemory)?;
-        Self::make(next_id(), access, pages, None, false)
+        Self::make(next_id(), access, pages, None, true)
     }
 
     /// An empty file numbered `id`, whose pages are `pages`, of the
@@ -724,7 +727,8 @@ impl Drop for ShmFile {
 }
 
 /// `/devices/memory/new`: opening it makes a memory file with no name
-/// (ADR 0851), as Linux's `memfd_create` does. The handle the open
+/// (ADR 0851), as Linux's `memfd_create` does with `MFD_ALLOW_SEALING`:
+/// it takes seals (ADR 1079). The handle the open
 /// returns is the one way to the file: it is a file as any of
 /// `/devices/shm` is, sized, mapped shared, read and written, and gone
 /// with the last handle and mapping of it.

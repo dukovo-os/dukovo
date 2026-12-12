@@ -29,6 +29,7 @@ mod present;
 mod seat;
 mod window;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -185,7 +186,9 @@ impl Wayland {
                 .presentation
                 .clone()
                 .filter(|_| told.presentation_clock == Some(MONOTONIC)),
-            sealing: told.frame_clocks.is_some_and(|(_, version)| version >= clock::SINCE_HINTS),
+            sealing: Cell::new(
+                told.frame_clocks.is_some_and(|(_, version)| version >= clock::SINCE_HINTS),
+            ),
         };
         let presenter = WaylandPresenter::new(&connection, Arc::clone(&told.doors), offered);
         let presenter = Some(presenter);
@@ -244,10 +247,28 @@ impl Wayland {
             if (said.hinted, said.canceled) != shown.hints {
                 shown.hints = (said.hinted, said.canceled);
                 let hint = if said.foretold { Event::AboutToShow } else { Event::ShowCanceled };
-                told.events.push_back(hint(*window));
+                put_hint(&mut told.events, *window, hint(*window));
             }
         }
         Ok(())
+    }
+}
+
+/// Puts `hint`, of `window`, in turn among the events not yet taken. The
+/// frame clock's events are gathered after those of the queue that came
+/// in the same read, so a hint that came before the configure that shows
+/// the window again goes before it: the window makes its spare buffer
+/// while hidden, before its first frame is drawn.
+fn put_hint(events: &mut VecDeque<Event>, window: WindowId, hint: Event) {
+    let configure = |event: &Event, suspended: bool| {
+        matches!(event, Event::Configure { window: its, state, .. }
+            if *its == window && state.suspended == suspended)
+    };
+    // Only a configure after the last that hid it can show it.
+    let hidden = events.iter().rposition(|event| configure(event, true)).map_or(0, |at| at + 1);
+    match events.iter().skip(hidden).position(|event| configure(event, false)) {
+        Some(at) => events.insert(hidden + at, hint),
+        None => events.push_back(hint),
     }
 }
 
@@ -563,6 +584,7 @@ delegate_noop!(Told: wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::WindowState;
     use wayland_client::backend::ObjectId;
 
     #[test]
@@ -593,5 +615,28 @@ mod tests {
         for (told, kept) in orders {
             assert_eq!(subpixel_of(told), kept);
         }
+    }
+
+    #[test]
+    fn a_hint_heard_with_the_configure_that_shows_its_window_goes_before_it() {
+        let (window, other) = (WindowId(1), WindowId(2));
+        let configure = |window, suspended| Event::Configure {
+            window,
+            size: None,
+            state: WindowState { suspended, ..WindowState::default() },
+            scale: 1.0,
+            serial: Some(7),
+        };
+        let mut events = VecDeque::from([configure(other, false), configure(window, false)]);
+        put_hint(&mut events, window, Event::AboutToShow(window));
+        assert_eq!(events[1], Event::AboutToShow(window));
+        // A hint for a window that the same read hid comes after the hide.
+        let mut events = VecDeque::from([configure(window, true)]);
+        put_hint(&mut events, window, Event::AboutToShow(window));
+        assert_eq!(events[1], Event::AboutToShow(window));
+        // Hidden, hinted and shown in one read: the hint between.
+        let mut events = VecDeque::from([configure(window, true), configure(window, false)]);
+        put_hint(&mut events, window, Event::ShowCanceled(window));
+        assert_eq!(events[1], Event::ShowCanceled(window));
     }
 }

@@ -24,14 +24,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::ledger::{Choice, Ledger, MOST, Shape};
-use crate::present::{Canvas, Commit, Held, PIXEL, Presenter};
+use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::{
     CursorShape, Event, Frame, Interest, Platform, PlatformError, Rect, WindowId, WindowOptions,
     WindowState,
 };
 
 /// A frame the platform was handed, as the screen would have it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
     /// The frame's number.
     pub number: u64,
@@ -43,6 +43,9 @@ pub struct Shown {
     pub pixels: Vec<u32>,
     /// What changed since the frame before, or nothing for all of it.
     pub damage: Vec<Rect>,
+    /// The scale its commit named, if it was committed through the
+    /// presenter.
+    pub scale: Option<f64>,
 }
 
 /// A window with no screen to be on.
@@ -328,6 +331,7 @@ impl Platform for Headless {
             height: frame.height,
             pixels: frame.pixels.to_vec(),
             damage: frame.damage.to_vec(),
+            scale: None,
         };
         if let Some(number) = glass.hand_over(shown, None) {
             screen.told.push_back(Event::Discarded { window, frame: number });
@@ -414,6 +418,9 @@ impl Presenter for HeadlessPresenter {
         if width == 0 || height == 0 {
             return Err(refused("a frame has no pixels"));
         }
+        if width > LARGEST || height > LARGEST {
+            return Err(refused("a frame is larger than any picture a screen shows"));
+        }
         self.put_back();
         let out = self.with(window, |glass, _| {
             let shape = Shape::of((width, height), glass.reserve);
@@ -442,6 +449,7 @@ impl Presenter for HeadlessPresenter {
                 height: shape.size.1,
                 pixels: words(&glass.buffers[slot], shape.stride, shape.size),
                 damage: commit.damage.to_vec(),
+                scale: Some(commit.scale),
             };
             if let Some(number) = glass.hand_over(shown, Some(slot)) {
                 told.push_back(Event::Discarded { window, frame: number });
@@ -471,6 +479,7 @@ impl Presenter for HeadlessPresenter {
                 height: size.1,
                 pixels,
                 damage: commit.damage.to_vec(),
+                scale: Some(commit.scale),
             };
             if let Some(number) = glass.hand_over(shown, None) {
                 told.push_back(Event::Discarded { window, frame: number });

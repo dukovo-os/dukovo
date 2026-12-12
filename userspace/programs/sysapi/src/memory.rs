@@ -398,7 +398,7 @@ impl MemoryFile {
     /// # Errors
     ///
     /// As [`MemoryFile::map`]; what fcntl(2)'s F_ADD_SEALS fails with:
-    /// EPERM for a file that takes no seals.
+    /// EINVAL for a file that takes no seals.
     pub fn seal_and_give(mut self, len: usize) -> io::Result<(SealedMapping, OwnedFd)> {
         let mapping = self.map(len)?;
         let seals = SEAL_FUTURE_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;

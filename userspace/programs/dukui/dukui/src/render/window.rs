@@ -62,8 +62,14 @@ pub(crate) struct Window {
     /// Whether it draws straight into its buffer, during a resize and for
     /// the configure that ends it.
     flat: bool,
-    /// Whether layers wait to be made between frames.
+    /// Whether layers or bands wait to be made between frames.
     layers_due: bool,
+    /// Whether its pool holds a layer's memory, made at its first idle
+    /// moment.
+    pool_filled: bool,
+    /// The scale of the UI thread's last frame, which the frames the render
+    /// thread draws by itself keep.
+    scale: f64,
     /// Every window's timeline, this one's among them.
     timelines: Timelines,
     /// The clock its work is timed by: the monotonic clock, but in tests
@@ -92,6 +98,8 @@ impl Window {
             hint: None,
             flat: false,
             layers_due: false,
+            pool_filled: false,
+            scale: 1.0,
             timelines,
             clock: sysapi::time::monotonic_ns,
         }
@@ -166,6 +174,12 @@ impl Window {
         } else if !state.suspended && was.suspended {
             self.hidden_since = None;
             self.hint = None;
+            if std::mem::take(&mut self.trimmed) {
+                // Its layers were given back: the show draws flat, and they
+                // come again between frames.
+                self.flat = true;
+                self.pool_filled = false;
+            }
         }
         Ok(())
     }
@@ -187,25 +201,32 @@ impl Window {
         if !self.state.suspended {
             return Ok(());
         }
-        self.hint = Some(now);
+        if self.hint.is_some() {
+            // The spare is made: the hint only waits longer.
+            self.hint = Some(now);
+            return Ok(());
+        }
+        // None when a free buffer of the frame's size is kept already, which
+        // the show then draws into.
         let Some(mut canvas) = presenter.spare(self.id)? else { return Ok(()) };
         if canvas.last.is_some() {
             copy_shown(&mut canvas, &FrameWorkers);
         } else if let Some(composer) = &mut self.composer {
             // No shown frame kept to copy: the frame is drawn whole, without layers.
             let (width, height) = composer.size();
-            if let Some(pixels) = Pixels::new(canvas.pixels, width, height, canvas.stride) {
-                let all = Damage::all(width, height);
-                composer.draw(
-                    renderer,
-                    &mut pixels.with_order(Order::Bgra),
-                    &all,
-                    Mode::Flat,
-                    &FrameWorkers,
-                );
-            }
+            let pixels = Pixels::new(canvas.pixels, width, height, canvas.stride)
+                .ok_or_else(|| unfit(width, height))?;
+            let all = Damage::all(width, height);
+            composer.draw(
+                renderer,
+                &mut pixels.with_order(Order::Bgra),
+                &all,
+                Mode::Flat,
+                &FrameWorkers,
+            );
         }
         presenter.caught_up(self.id)?;
+        self.hint = Some(now);
         tell(Report::Spare(self.id, true));
         Ok(())
     }
@@ -255,10 +276,13 @@ impl Window {
         if self.pending.is_some() {
             return Some(now);
         }
+        let between = self.layers_due || (!self.pool_filled && self.composer.is_some());
         if self.moving {
-            return Some(self.planned.map_or(now, |(start, _)| start));
+            let start = self.planned.map_or(now, |(start, _)| start);
+            // Work between frames goes in the gap when it fits there.
+            return Some(if between && self.pacing.room(now, start) { now } else { start });
         }
-        self.layers_due.then_some(now)
+        between.then_some(now)
     }
 
     /// Does what is due at `now`: the hidden window's steps, a frame, or
@@ -283,13 +307,26 @@ impl Window {
         }
         let motion_due = self.moving && self.planned.is_none_or(|(start, _)| start <= now);
         if self.pending.is_some() || motion_due {
-            return self.draw(now, presenter, renderer, tell);
+            let drawn = self.draw(now, presenter, renderer, tell);
+            if drawn.is_err() {
+                // Nothing is due again until the UI thread hands over a
+                // frame, so a failure that lasts does not spin.
+                self.pending = None;
+                (self.moving, self.planned, self.layers_due) = (false, None, false);
+            }
+            return drawn;
         }
-        if self.layers_due
-            && let Some(composer) = &mut self.composer
-        {
-            self.layers_due = composer.make_next(renderer, &CallingThread);
+        let workers: &dyn TileWorkers =
+            if self.state.active { &FrameWorkers } else { &CallingThread };
+        let Some(composer) = &mut self.composer else { return Ok(()) };
+        let began = (self.clock)();
+        if self.layers_due {
+            self.layers_due = composer.make_next(renderer, workers);
+        } else if !self.pool_filled {
+            composer.fill_pool();
+            self.pool_filled = true;
         }
+        self.pacing.pieced((self.clock)().saturating_sub(began));
         Ok(())
     }
 
@@ -304,6 +341,7 @@ impl Window {
         }
         if !self.trimmed && self.hidden_since.is_some_and(|since| now >= since + KEPT_HIDDEN) {
             self.trimmed = true;
+            self.layers_due = false;
             presenter.trim(self.id);
             if let Some(composer) = &mut self.composer {
                 composer.trim();
@@ -340,15 +378,18 @@ impl Window {
             (None, _) => self.pacing.render_frame(now, self.drawn_for).1,
         };
         self.drawn_for = shows;
+        if let Some(frame) = &frame {
+            self.scale = frame.scale;
+        }
+        let scale = self.scale;
         let composer = self.composer.get_or_insert_with(|| {
-            let empty = Arc::new(Scene::new(frame.as_ref().map_or(1.0, |frame| frame.scale)));
+            let empty = Arc::new(Scene::new(scale));
             let reach = self.timing.screen.map_or(u32::from(size.1), |(_, height)| height);
             Composer::new(size.0, size.1, empty, reach)
         });
         if composer.size() != size {
             composer.resize(size.0, size.1);
         }
-        let mut bands = true;
         if let Some(frame) = &frame {
             if let Some((scene, damage)) = &frame.base {
                 composer.set_base(Arc::clone(scene), damage.as_ref());
@@ -356,40 +397,45 @@ impl Window {
             for change in frame.changes.iter().cloned() {
                 composer.apply(change, shows);
             }
-            bands = frame.bands;
         }
         let sampled = composer.sample(shows);
         let mut damage = sampled.damage;
-        let rows = damage.bounds().map_or(0..0, |rect| u32::from(rect.y)..rect.bottom());
-        if !canvas.catch_up(rows) {
-            // Nothing kept to copy the rows behind from: they are drawn.
-            let behind = canvas.behind.clone();
-            let height = u16::try_from(behind.end - behind.start).unwrap_or(u16::MAX);
-            let top = u16::try_from(behind.start).unwrap_or(u16::MAX);
-            damage.add(PixelRect { x: 0, y: top, width: size.0, height });
-        }
-        let mode = if self.flat { Mode::Flat } else { Mode::Layers { bands } };
-        let workers: &dyn TileWorkers =
-            if self.state.active { &FrameWorkers } else { &CallingThread };
-        if let Some(pixels) = Pixels::new(canvas.pixels, size.0, size.1, canvas.stride) {
-            composer.draw(renderer, &mut pixels.with_order(Order::Bgra), &damage, mode, workers);
-        }
-        let whole = damage.rects() == [PixelRect::sized(size.0, size.1)];
-        let rects: Vec<Rect> = if whole {
-            Vec::new()
-        } else {
-            damage.rects().iter().copied().map(platform_rect).collect()
-        };
-        self.number += 1;
         let configure = frame.as_ref().and_then(|frame| frame.configure);
-        let scale = frame.as_ref().map_or(1.0, |frame| frame.scale);
-        presenter
-            .commit(self.id, &Commit { number: self.number, damage: &rects, configure, scale })?;
+        let committed = !damage.is_empty() || configure.is_some();
+        if committed {
+            // Rows the frame draws across the whole width need no copy; other
+            // rows it touches are drawn only in the tiles it damages.
+            if !canvas.catch_up(whole_rows(&damage, size.0)) {
+                // Nothing kept to copy the rows behind from: they are drawn.
+                let behind = canvas.behind.clone();
+                damage.add(PixelRect::spanning(
+                    0,
+                    i64::from(behind.start),
+                    i64::from(size.0),
+                    i64::from(behind.end),
+                ));
+            }
+            let mode = if self.flat { Mode::Flat } else { Mode::Layers };
+            let workers: &dyn TileWorkers =
+                if self.state.active { &FrameWorkers } else { &CallingThread };
+            let pixels = Pixels::new(canvas.pixels, size.0, size.1, canvas.stride)
+                .ok_or_else(|| unfit(size.0, size.1))?;
+            composer.draw(renderer, &mut pixels.with_order(Order::Bgra), &damage, mode, workers);
+            let whole = damage.rects() == [PixelRect::sized(size.0, size.1)];
+            let rects: Vec<Rect> = if whole {
+                Vec::new()
+            } else {
+                damage.rects().iter().copied().map(platform_rect).collect()
+            };
+            self.number += 1;
+            let commit = Commit { number: self.number, damage: &rects, configure, scale };
+            presenter.commit(self.id, &commit)?;
+        }
         let took = (self.clock)().saturating_sub(began);
         self.pacing.rendered(took);
         let made = presenter.held(self.id).buffers.saturating_sub(held);
         let pixels: u64 = damage.rects().iter().map(PixelRect::area).sum();
-        let record = Record {
+        let record = committed.then(|| Record {
             number: self.number,
             input: frame.as_ref().and_then(|frame| frame.input),
             build: frame.as_ref().map(|frame| frame.built),
@@ -401,20 +447,23 @@ impl Window {
             damage: pixels,
             made: u32::try_from(made).unwrap_or(u32::MAX),
             layers: u32::try_from(composer.made()).unwrap_or(u32::MAX),
-        };
-        self.timeline(|timeline| timeline.push(record));
-        let was_moving = std::mem::replace(&mut self.moving, !sampled.settled);
+        });
+        if self.flat && !self.state.resizing {
+            // The configure that ends the resize, or the show after a trim,
+            // is drawn: layers are made now, between frames.
+            self.flat = false;
+        }
+        self.layers_due = !self.flat && composer.lacking();
+        if let Some(record) = record {
+            self.timeline(|timeline| timeline.push(record));
+        }
+        self.moving = !sampled.settled;
         self.planned = self.moving.then(|| self.pacing.render_frame(now + took, self.drawn_for));
-        if was_moving && sampled.settled {
-            tell(Report::Settled(self.id));
+        if !sampled.arrived.is_empty() {
+            tell(Report::Settled(self.id, sampled.arrived));
         }
         if !sampled.wants.is_empty() {
             tell(Report::Wants(self.id, sampled.wants));
-        }
-        if self.flat && !self.state.resizing {
-            // The configure that ends the resize is drawn: layers are made now, between frames.
-            self.flat = false;
-            self.layers_due = true;
         }
         Ok(())
     }
@@ -434,6 +483,25 @@ fn lock(
     timelines.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The rows that `damage` covers across the whole of a frame `width`
+/// pixels wide, the most of them together: rows a frame draws whole.
+fn whole_rows(damage: &Damage, width: u16) -> std::ops::Range<u32> {
+    damage
+        .rects()
+        .iter()
+        .filter(|rect| rect.x == 0 && rect.width == width)
+        .max_by_key(|rect| rect.height)
+        .map_or(0..0, |rect| u32::from(rect.y)..rect.bottom())
+}
+
+/// The error of a canvas that cannot hold a frame of `width` by `height`.
+fn unfit(width: u16, height: u16) -> PlatformError {
+    PlatformError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("the canvas does not hold a frame of {width} by {height}"),
+    ))
+}
+
 /// A rectangle of pixels as the platform's.
 fn platform_rect(rect: PixelRect) -> Rect {
     Rect {
@@ -449,6 +517,9 @@ fn platform_rect(rect: PixelRect) -> Rect {
 fn copy_shown(canvas: &mut Canvas<'_>, workers: &dyn TileWorkers) {
     let Some(last) = canvas.last else { return };
     let piece = canvas.stride * COPY_ROWS;
+    if piece == 0 {
+        return;
+    }
     let bytes = canvas.pixels.len().min(last.len());
     let pieces: Vec<Mutex<(&mut [u8], &[u8])>> = canvas.pixels[..bytes]
         .chunks_mut(piece)

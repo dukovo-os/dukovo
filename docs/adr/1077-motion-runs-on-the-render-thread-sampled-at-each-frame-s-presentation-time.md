@@ -35,18 +35,19 @@ frame.
   presentation time** of each frame it draws, from the frame clock's
   refresh and lead (ADR 1078), and a motion starts at the predicted
   time of the first frame that draws it. A new target starts from the
-  value and velocity the property has then, so a motion that changes
-  its mind has no jump.
+  value the property has then, and a spring or a coast from its
+  velocity too, so a motion that changes its mind has no jump.
 - **The render thread draws while the UI thread is busy.** It wakes for
   each refresh a moving layer needs, draws the frame and commits it,
-  and tells the UI thread when a motion arrived, so the app's state
-  follows the screen and not the other way round.
+  and tells the UI thread when each motion arrived, by layer and
+  property, so the app's state follows the screen and not the other way
+  round.
 - **A scroll moves the origin, never the pixels.** A scroll layer keeps
   a ring of drawn rows, about a screen's height each side of the view,
   in bands of 256 rows, and a scroll offset only moves where the ring
-  is read. Bands it lacks are made between frames, and none are made
-  ahead during a resize, a jump, a thumb drag or a window's first
-  frame, which draw only what shows. The pinned header, the
+  is read. A frame draws only the rows that show; the bands beyond
+  them are made between frames, and none during a resize. The pinned
+  header, the
   scroll bar's thumb, its marks and an index's highlight follow the
   offset by scroll-linked constraints, so they need no frame from the
   UI thread either.

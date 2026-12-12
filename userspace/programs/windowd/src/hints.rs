@@ -70,31 +70,34 @@ impl Hints {
     /// `now_ns`. The first look at an open list hints its selection at
     /// the next [`Hints::tick`]; a selection that moved is hinted once
     /// it has rested, and the window it left is told the show will not
-    /// come.
-    pub fn selecting(&mut self, shell: &Shell, selected: Option<&Window>, now_ns: u64) {
+    /// come. Returns whether a program was told.
+    pub fn selecting(&mut self, shell: &Shell, selected: Option<&Window>, now_ns: u64) -> bool {
         let first = !core::mem::replace(&mut self.open, true);
         if self.rest.as_ref().map(|rest| &rest.window) == selected && !first {
-            return;
+            return false;
         }
-        if let Some(left) = self.rest.take() {
-            self.cancel(shell, &left.window);
-        }
+        let told = self.rest.take().is_some_and(|left| self.cancel(shell, &left.window));
         self.rest = selected.map(|window| {
             let at = if first { now_ns } else { now_ns.saturating_add(REST_NS) };
             Rest { window: window.clone(), next_ns: Some(at) }
         });
+        told
     }
 
     /// The list closed, on `chosen` or on none: every window it hinted
-    /// but `chosen` is told that the show will not come.
-    pub fn closed(&mut self, shell: &Shell, chosen: Option<&Window>) {
+    /// but `chosen` is told that the show will not come. Returns whether
+    /// a program was told.
+    pub fn closed(&mut self, shell: &Shell, chosen: Option<&Window>) -> bool {
         self.open = false;
         self.rest = None;
+        let mut told = false;
         for window in core::mem::take(&mut self.listed) {
             if Some(&window) != chosen {
                 shell.cancel_show(&window);
+                told = true;
             }
         }
+        told
     }
 
     /// When the next hint of the list is due, on the monotonic clock.
@@ -126,7 +129,9 @@ impl Hints {
     /// that the click would uncover are hinted, if it is a minimize or
     /// a close.
     pub fn pressed(&mut self, shell: &Shell, window: &Window, button: Button) {
-        self.pressed.clear();
+        // A press that came before this one's release hinted windows
+        // that no click of its shows.
+        self.released(shell, false);
         if button == Button::Maximize {
             return;
         }
@@ -139,9 +144,10 @@ impl Hints {
         }
     }
 
-    /// The button went up, on the button or off it. The click, if it
-    /// happens, is what shows the windows hinted; one let go off the
-    /// button shows none, and each is told so.
+    /// The button went up, on the button or off it, or its hold ended
+    /// some other way (off it). The click, if it happens, is what shows
+    /// the windows hinted; one let go off the button shows none, and
+    /// each is told so.
     pub fn released(&mut self, shell: &Shell, on_button: bool) {
         for window in core::mem::take(&mut self.pressed) {
             if !on_button {
@@ -151,10 +157,12 @@ impl Hints {
     }
 
     /// Tells `window`, if the list hinted it, that the show will not
-    /// come.
-    fn cancel(&mut self, shell: &Shell, window: &Window) {
-        if let Some(at) = self.listed.iter().position(|hinted| hinted == window) {
-            shell.cancel_show(&self.listed.swap_remove(at));
-        }
+    /// come. Returns whether it was told.
+    fn cancel(&mut self, shell: &Shell, window: &Window) -> bool {
+        let Some(at) = self.listed.iter().position(|hinted| hinted == window) else {
+            return false;
+        };
+        shell.cancel_show(&self.listed.swap_remove(at));
+        true
     }
 }

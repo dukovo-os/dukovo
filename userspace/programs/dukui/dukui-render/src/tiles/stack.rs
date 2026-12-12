@@ -115,22 +115,39 @@ pub enum Content<'a> {
         /// From the picture's pixels to the target's.
         transform: Transform,
     },
+    /// The next `members` pieces, drawn as one group: the group's clip
+    /// and opacity are the piece's, so pieces that overlap inside it are
+    /// faded together, as a layer and the layers in it are. A group may
+    /// hold groups.
+    Group {
+        /// How many of the pieces after it are in it, those in groups
+        /// inside it counted.
+        members: usize,
+    },
 }
 
-impl Piece<'_> {
-    /// The target's pixels it can touch.
-    pub(super) fn bounds(&self) -> Bounds {
-        if self.opacity <= 0.0 {
-            return Bounds::EMPTY;
+/// The target's pixels each piece of `stack` can touch: a group, those
+/// its members can.
+pub(super) fn bounds_of_pieces(stack: &[Piece<'_>]) -> Vec<Bounds> {
+    let mut bounds = vec![Bounds::EMPTY; stack.len()];
+    // From the top, so that a group's members are known before it.
+    for (at, piece) in stack.iter().enumerate().rev() {
+        if piece.opacity <= 0.0 {
+            continue;
         }
-        let bounds = match self.content {
+        let touched = match piece.content {
             Content::Scene { scene, at } => scene.bounds().shifted(at.0, at.1),
             Content::Picture { picture, transform } => {
                 Bounds::around(transform.to_kurbo().transform_rect_bbox(picture.rect()))
             }
+            Content::Group { members } => {
+                let end = (at + 1 + members).min(stack.len());
+                bounds[at + 1..end].iter().fold(Bounds::EMPTY, |all, member| all.union(*member))
+            }
         };
-        self.clip.map_or(bounds, |clip| bounds.intersect(bounds_of(clip)))
+        bounds[at] = piece.clip.map_or(touched, |clip| touched.intersect(bounds_of(clip)));
     }
+    bounds
 }
 
 /// The groups a piece opened in a tile's context, to close after it.
@@ -141,7 +158,8 @@ pub(super) struct Opened {
 }
 
 /// Opens the groups `piece` is drawn in, in the context of the tile whose
-/// top left is `origin`: its clip, then its opacity.
+/// top left is `origin`: its clip, then its opacity. A group's members are
+/// drawn inside both until [`close`].
 pub(super) fn open(context: &mut RenderContext, piece: &Piece<'_>, origin: (i32, i32)) -> Opened {
     let clipped = if let Some(clip) = piece.clip {
         context.set_transform(translate(origin.0, origin.1));

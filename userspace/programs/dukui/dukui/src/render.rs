@@ -25,23 +25,25 @@ pub(crate) use handover::{Frame, Note};
 pub(crate) use thread::RenderThread;
 
 use dukui_platform::WindowId;
-use dukui_render::layer::LayerId;
+use dukui_render::layer::{LayerId, Property};
 use dukui_render::tiles::TileWorkers;
 
 /// What the render thread tells the UI thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Report {
-    /// Every motion of the window arrived, so the app's command for a
-    /// settled motion is sent (section 19).
-    Settled(WindowId),
+    /// These motions of the window's layers arrived, each named by its
+    /// layer and property, so the app's commands for settled motions are
+    /// sent (section 19).
+    Settled(WindowId, Vec<(LayerId, Property)>),
     /// Scroll layers of the window want the content rows named, which
     /// their scenes lack (section 35.4).
     Wants(WindowId, Vec<(LayerId, Range<u32>)>),
     /// A hidden window's spare buffer was made at a hint and holds the
     /// shown frame (`true`), or went as its show did not come (`false`).
     Spare(WindowId, bool),
-    /// Drawing the window failed, and why.
-    Failed(WindowId, String),
+    /// Drawing the window failed, and why; with no window, the render
+    /// thread failed, and ended.
+    Failed(Option<WindowId>, String),
     /// The window server is gone: the render thread ended.
     Gone,
 }

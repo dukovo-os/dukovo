@@ -5,13 +5,102 @@ SPDX-License-Identifier: MIT
 wl_shm pools are mapped read-only. A client may then seal its memory
 against other writers (F_SEAL_FUTURE_WRITE) and draw into its own mapping
 while the compositor reads (ADR 1079), and the compositor never writes
-into a client's memory. Nothing in windowd writes into a pool, so
-`with_buffer_contents_mut` goes unused.
+into a client's memory. Nothing in windowd writes into a pool:
+`with_buffer_contents_mut` refuses with `NotWritable` without calling its
+closure, and the pool's own mutable access is gone, so a write through
+the read-only mapping cannot happen.
 
+diff -ruN a/src/wayland/shm/mod.rs b/src/wayland/shm/mod.rs
+--- a/src/wayland/shm/mod.rs
++++ b/src/wayland/shm/mod.rs
+@@ -276,22 +276,18 @@
+ /// The pointer passed to the callback is only valid while the callback is running. The shared
+ /// memory may be mutated by the client at any time. Creating a reference or slice into this memory
+ /// is undefined behavior if it is mutated by the client while the reference exists.
+-pub fn with_buffer_contents_mut<F, T>(buffer: &wl_buffer::WlBuffer, f: F) -> Result<T, BufferAccessError>
++///
++/// Pools are mapped read-only, so this always returns
++/// `Err(BufferAccessError::NotWritable)` for a buffer it manages, without
++/// calling the closure.
++pub fn with_buffer_contents_mut<F, T>(buffer: &wl_buffer::WlBuffer, _f: F) -> Result<T, BufferAccessError>
+ where
+     F: FnOnce(*mut u8, usize, BufferData) -> T,
+ {
+-    let data = buffer
++    buffer
+         .data::<ShmBufferUserData>()
+         .ok_or(BufferAccessError::NotManaged)?;
+-
+-    match data.pool.with_data_mut(|ptr, len| f(ptr, len, data.data)) {
+-        Ok(t) => Ok(t),
+-        Err(()) => {
+-            // SIGBUS error occurred
+-            buffer.post_error(wl_shm::Error::InvalidFd, "Bad pool size.");
+-            Err(BufferAccessError::BadMap)
+-        }
+-    }
++    Err(BufferAccessError::NotWritable)
+ }
+ 
+ /// Returns the bpp of the format
 diff -ruN a/src/wayland/shm/pool.rs b/src/wayland/shm/pool.rs
 --- a/src/wayland/shm/pool.rs
 +++ b/src/wayland/shm/pool.rs
-@@ -259,12 +259,17 @@
+@@ -134,42 +134,6 @@
+             }
+         })
+     }
+-
+-    #[instrument(level = "trace", skip_all, name = "wayland_shm")]
+-    pub fn with_data_mut<T, F: FnOnce(*mut u8, usize) -> T>(&self, f: F) -> Result<T, ()> {
+-        // Place the sigbus handler
+-        unsafe { place_sigbus_handler() };
+-
+-        // This is actually a write access.
+-        #[allow(clippy::readonly_write_lock)]
+-        let pool_guard = self.map.write().unwrap();
+-
+-        trace!(fd = ?self.fd, "Mutable buffer access on shm pool");
+-
+-        // Prepare the access
+-        SIGBUS_GUARD.with(|guard| {
+-            let (p, _) = guard.get();
+-            if !p.is_null() {
+-                // Recursive call of this method is not supported
+-                panic!("Recursive access to a SHM pool content is not supported.");
+-            }
+-            guard.set((&*pool_guard as *const MemMap, false))
+-        });
+-
+-        let t = f(pool_guard.ptr, pool_guard.size);
+-
+-        // Cleanup Post-access
+-        SIGBUS_GUARD.with(|guard| {
+-            let (_, triggered) = guard.get();
+-            guard.set((ptr::null_mut(), false));
+-            if triggered {
+-                debug!(fd = ?self.fd, "SIGBUS caught on access on shm pool");
+-                Err(())
+-            } else {
+-                Ok(t)
+-            }
+-        })
+-    }
+ }
+ 
+ impl Pool {
+@@ -188,10 +152,6 @@
+     pub fn with_data<T, F: FnOnce(*const u8, usize) -> T>(&self, f: F) -> Result<T, ()> {
+         self.inner.as_ref().unwrap().with_data(f)
+     }
+-
+-    pub fn with_data_mut<T, F: FnOnce(*mut u8, usize) -> T>(&self, f: F) -> Result<T, ()> {
+-        self.inner.as_ref().unwrap().with_data_mut(f)
+-    }
+ }
+ 
+ impl Drop for Pool {
+@@ -259,12 +219,17 @@
  }
  
  /// A simple wrapper with some default arguments for `nix::mman::mmap`.

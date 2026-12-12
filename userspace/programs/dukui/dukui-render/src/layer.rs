@@ -104,7 +104,9 @@ pub struct Spec {
     /// row 0 being the content's row `scrolling.recorded.start`.
     pub scene: Arc<Scene>,
     /// The layer it sits in, whose clip, opacity and transform it takes,
-    /// and whose content it scrolls with if that is a scroll layer.
+    /// and whose content it scrolls with if that is a scroll layer. It is
+    /// drawn with that layer, and a faded layer fades the layers in it
+    /// together with its own pixels, as one.
     pub parent: Option<LayerId>,
     /// The point of its pixels it scales and turns about.
     pub anchor: (f64, f64),
@@ -112,6 +114,21 @@ pub struct Spec {
     pub scrolling: Option<Scrolling>,
     /// What it follows, if anything.
     pub constraint: Option<Constraint>,
+}
+
+impl Spec {
+    /// `damage` to its scene as the rows of `to`'s scene: a scroll
+    /// layer's scene starts at the first row it recorded, so a spec that
+    /// records from another row has its rows elsewhere.
+    #[must_use]
+    pub fn carried(&self, damage: &Damage, to: &Spec) -> Damage {
+        match (&self.scrolling, &to.scrolling) {
+            (Some(was), Some(now)) if was.recorded.start != now.recorded.start => {
+                damage.shifted(0, i64::from(was.recorded.start) - i64::from(now.recorded.start))
+            }
+            _ => damage.clone(),
+        }
+    }
 }
 
 /// A scroll layer's content.
@@ -165,7 +182,9 @@ pub enum Change {
         value: f64,
     },
     /// The order layers are drawn in, bottom first; a layer not in it is
-    /// not drawn.
+    /// not drawn until a later order names it. A layer made after the
+    /// order goes on top. A layer in another is drawn with that one, just
+    /// above it, among the layers in it in this order.
     Order(Vec<LayerId>),
 }
 
@@ -174,6 +193,8 @@ pub enum Change {
 pub(crate) struct Layer {
     pub(crate) spec: Spec,
     moving: [Moving; Property::ALL.len()],
+    /// The properties whose motion's arrival the UI thread waits to hear.
+    owed: [bool; Property::ALL.len()],
     /// Each property at the last frame.
     values: [f64; Property::ALL.len()],
     /// Its pixels, once made.
@@ -194,6 +215,7 @@ impl Layer {
         let settle = |property: Property| property.settle(spec.size, spec.scene.scale());
         Self {
             moving: Property::ALL.map(|property| Moving::still(property.first(), settle(property))),
+            owed: [false; Property::ALL.len()],
             values: Property::ALL.map(Property::first),
             spec,
             picture: None,
@@ -216,9 +238,19 @@ impl Layer {
     }
 
     /// It takes `spec`, whose scene changed where `changed` says, or all
-    /// over.
+    /// over. A scroll layer whose scene records other rows than before
+    /// keeps what its old scene had not drawn yet, moved to the new
+    /// scene's rows, and shows again where it is: rows it now has, or
+    /// no longer has, may be in view.
     pub(crate) fn set(&mut self, spec: Spec, changed: Option<Damage>) {
         let resettle = spec.size != self.spec.size || spec.scene.scale() != self.spec.scene.scale();
+        let recorded =
+            |spec: &Spec| spec.scrolling.as_ref().map(|scrolling| scrolling.recorded.clone());
+        if recorded(&spec) != recorded(&self.spec) {
+            self.stale = self.spec.carried(&self.stale, &spec);
+            self.changed = self.spec.carried(&self.changed, &spec);
+            self.all_changed = true;
+        }
         self.spec = spec;
         if resettle {
             for property in Property::ALL {
@@ -258,6 +290,7 @@ impl Layer {
             }
             None => moving.retarget(time, motion, target),
         };
+        self.owed[property as usize] = true;
     }
 
     /// Sets `property` to `value` at once.
@@ -268,17 +301,22 @@ impl Layer {
     }
 
     /// Samples every property at `time`, starting the motions no frame has
-    /// drawn yet there. Returns whether every one has arrived.
-    pub(crate) fn sample(&mut self, time: u64) -> bool {
+    /// drawn yet there, and adds to `arrived` each property whose motion
+    /// arrived now. Returns whether every one has arrived.
+    pub(crate) fn sample(&mut self, time: u64, arrived: &mut Vec<Property>) -> bool {
         let mut settled = true;
-        for (moving, value) in self.moving.iter_mut().zip(&mut self.values) {
+        for (at, property) in Property::ALL.into_iter().enumerate() {
+            let moving = &mut self.moving[at];
             if moving.start().is_none() {
                 moving.start_at(time);
             }
             let sample = moving.sample(time);
-            *value = sample.value;
+            self.values[at] = sample.value;
             if sample.settled {
                 *moving = Moving::still(sample.value, moving.settle());
+                if std::mem::take(&mut self.owed[at]) {
+                    arrived.push(property);
+                }
             } else {
                 settled = false;
             }
@@ -331,11 +369,14 @@ mod tests {
     fn a_motion_starts_at_the_first_frame_that_draws_it() {
         let mut layer = layer();
         layer.animate(Property::X, (Motion::Medium, 100.0, None), 0);
-        assert!(!layer.sample(50 * FRAME), "a frame drawn late still starts it at its start");
+        assert!(
+            !layer.sample(50 * FRAME, &mut Vec::new()),
+            "a frame drawn late still starts it at its start"
+        );
         assert_eq!(layer.value(Property::X), 0.0);
         let mut settled_at = None;
         for frame in 51..80 {
-            if layer.sample(frame * FRAME) && settled_at.is_none() {
+            if layer.sample(frame * FRAME, &mut Vec::new()) && settled_at.is_none() {
                 settled_at = Some(frame);
             }
         }
@@ -347,16 +388,51 @@ mod tests {
     fn a_new_target_starts_from_where_the_motion_is_and_a_jump_lands_at_once() {
         let mut layer = layer();
         layer.animate(Property::Opacity, (Motion::spring(0.3, 0.8), 0.0, None), 0);
-        layer.sample(0);
-        layer.sample(5 * FRAME);
+        layer.sample(0, &mut Vec::new());
+        layer.sample(5 * FRAME, &mut Vec::new());
         let partway = layer.value(Property::Opacity);
         assert!(partway < 1.0 && partway > 0.0);
         layer.animate(Property::Opacity, (Motion::spring(0.3, 0.8), 1.0, None), 5 * FRAME);
-        layer.sample(5 * FRAME);
+        layer.sample(5 * FRAME, &mut Vec::new());
         assert_eq!(layer.value(Property::Opacity), partway, "no jump at the new target");
         layer.jump(Property::Opacity, 0.25);
-        assert!(layer.sample(6 * FRAME));
+        assert!(layer.sample(6 * FRAME, &mut Vec::new()));
         assert_eq!(layer.value(Property::Opacity), 0.25);
+    }
+
+    #[test]
+    fn each_motion_s_arrival_is_told_once_and_a_still_property_tells_none() {
+        let mut layer = layer();
+        layer.animate(Property::X, (Motion::Short, 10.0, None), 0);
+        layer.animate(Property::Opacity, (Motion::Long, 0.5, None), 0);
+        let mut arrived = Vec::new();
+        let mut told = Vec::new();
+        for frame in 0..60 {
+            layer.sample(frame * FRAME, &mut arrived);
+            told.extend(arrived.drain(..).map(|property| (frame, property)));
+        }
+        let at = |property| told.iter().filter(|(_, of)| *of == property).count();
+        assert_eq!((at(Property::X), at(Property::Opacity), at(Property::Y)), (1, 1, 0));
+        let x = told.iter().find(|(_, of)| *of == Property::X).map(|(frame, _)| *frame);
+        let opacity = told.iter().find(|(_, of)| *of == Property::Opacity).map(|(frame, _)| *frame);
+        assert!(x < opacity, "the short motion is told first: {told:?}");
+    }
+
+    #[test]
+    fn a_scroll_layer_recording_other_rows_keeps_its_damage_on_the_same_content() {
+        let scrolling = |start| Some(Scrolling { length: 10_000, recorded: start..start + 500 });
+        let mut layer = layer();
+        layer.spec.scrolling = scrolling(1_000);
+        layer.stale.clear();
+        layer.changed.clear();
+        layer.all_changed = false;
+        let mut changed = Damage::new();
+        changed.add(crate::tiles::PixelRect { x: 0, y: 300, width: 10, height: 20 });
+        layer.set(Spec { scrolling: scrolling(1_000), ..layer.spec.clone() }, Some(changed));
+        layer.set(Spec { scrolling: scrolling(1_200), ..layer.spec.clone() }, Some(Damage::new()));
+        let moved = [crate::tiles::PixelRect { x: 0, y: 100, width: 10, height: 20 }];
+        assert_eq!(layer.stale.rects(), moved, "content rows 1,300 to 1,320 in the new scene");
+        assert!(layer.all_changed, "rows that came or went may be in view");
     }
 
     #[test]
@@ -364,8 +440,8 @@ mod tests {
         let mut layer = layer();
         layer.jump(Property::Y, 40.0);
         layer.animate(Property::Y, (Motion::spring(0.4, 1.0), 0.0, Some(-2_000.0)), 0);
-        layer.sample(0);
-        layer.sample(FRAME);
+        layer.sample(0, &mut Vec::new());
+        layer.sample(FRAME, &mut Vec::new());
         assert!(layer.value(Property::Y) < 40.0 - 20.0, "it carried on toward the speed");
     }
 

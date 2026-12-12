@@ -303,7 +303,9 @@ impl FramesWindow {
         let mut said = Vec::new();
         for heard in self.frames.heard() {
             match heard {
-                Heard::Settled(window) if window == self.id => {
+                Heard::Settled(window, arrived)
+                    if window == self.id && arrived.contains(&(LAYER, Property::X)) =>
+                {
                     self.to_right = !self.to_right;
                     self.frames.frame(
                         self.id,
@@ -317,8 +319,11 @@ impl FramesWindow {
                     let word = if made { "made" } else { "freed" };
                     said.push(format!("spare {} {word}", self.name));
                 }
-                Heard::Failed(window, why) if window == self.id => {
+                Heard::Failed(Some(window), why) if window == self.id => {
                     said.push(format!("failed {} {why}", self.name));
+                }
+                Heard::Failed(None, why) => {
+                    return Err(format!("the render thread ended: {why}"));
                 }
                 Heard::Gone => return Err("the window server is gone".to_owned()),
                 _ => {}

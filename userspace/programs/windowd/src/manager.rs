@@ -339,12 +339,11 @@ impl Manager {
     /// those whose hint is due. Returns whether a program was told.
     pub fn hint(&mut self, shell: &Shell, now_ns: u64) -> bool {
         let Hold::List { panel, listed, .. } = &self.hold else {
-            self.hints.closed(shell, None);
-            return false;
+            return self.hints.closed(shell, None);
         };
         let selected = panel.chosen().and_then(|row| listed.get(row));
-        self.hints.selecting(shell, selected, now_ns);
-        self.hints.tick(shell, now_ns)
+        let canceled = self.hints.selecting(shell, selected, now_ns);
+        self.hints.tick(shell, now_ns) || canceled
     }
 
     /// It is `now_ns`: under the button the pointer has rested on long
@@ -436,13 +435,15 @@ impl Manager {
         }
     }
 
-    /// Ends the hold. A resize that was under way is over.
+    /// Ends the hold. A resize that was under way is over, and a button
+    /// held is let go off it: what its press hinted is canceled.
     fn let_go(&mut self, shell: &mut Shell) {
         match core::mem::replace(&mut self.hold, Hold::None) {
             Hold::Resize { window, .. } | Hold::Keys { window, size: true, .. } => {
                 shell.windows.resize_done(&window);
             }
             Hold::Split { split, .. } => shell.windows.split_done(&split),
+            Hold::Button { .. } => self.hints.released(shell, false),
             _ => {}
         }
         shell.changed.windows = true;
@@ -556,8 +557,9 @@ impl Manager {
                 let (window, button) = (window.clone(), *button);
                 let on =
                     *under == Under::Part { window: window.clone(), part: Part::Button(button) };
-                self.let_go(shell);
+                // Before the hold ends, which would cancel what was hinted.
                 self.hints.released(shell, on);
+                self.let_go(shell);
                 if on {
                     match button {
                         Button::Minimize => shell.minimize(&window),

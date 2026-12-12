@@ -139,14 +139,14 @@ fn run(
                     tell(Report::Gone);
                     return;
                 }
-                tell(Report::Failed(id, error.to_string()));
+                tell(Report::Failed(Some(id), error.to_string()));
             }
         }
-        if let Err(error) = wait(&mut event_loop, &mut *presenter, &windows) {
+        if let Err(error) = wait(&mut event_loop, &mut *presenter, &windows, handover) {
             tell(if matches!(error, PlatformError::Gone) {
                 Report::Gone
             } else {
-                Report::Failed(WindowId(0), error.to_string())
+                Report::Failed(None, error.to_string())
             });
             return;
         }
@@ -178,14 +178,14 @@ fn noted(
             if let Some(window) = windows.get_mut(&id)
                 && let Err(error) = window.state(state, serial, now, presenter)
             {
-                tell(Report::Failed(id, error.to_string()));
+                tell(Report::Failed(Some(id), error.to_string()));
             }
         }
         Note::AboutToShow(id) => {
             open(windows, id);
             let Some(window) = windows.get_mut(&id) else { return };
             if let Err(error) = window.about_to_show(now, presenter, renderer, tell) {
-                tell(Report::Failed(id, error.to_string()));
+                tell(Report::Failed(Some(id), error.to_string()));
             }
         }
         Note::ShowCanceled(id) => {
@@ -224,11 +224,15 @@ fn heard(windows: &mut BTreeMap<WindowId, Window>, event: &Event) {
     }
 }
 
-/// Waits for the presenter, a wake, or the soonest window's due time.
+/// Waits for the presenter, a wake, or the soonest window's due time. A
+/// window due already only has the presenter read what has come, so
+/// that the read the presenter prepared ends before anything is drawn:
+/// one left open would hold up the UI thread's reads.
 fn wait(
     event_loop: &mut EventLoop,
     presenter: &mut dyn Presenter,
     windows: &BTreeMap<WindowId, Window>,
+    handover: &Handover,
 ) -> Result<(), PlatformError> {
     let interest = presenter.prepare()?;
     if interest == Interest::Nothing {
@@ -236,11 +240,9 @@ fn wait(
     }
     let now = sysapi::time::monotonic_ns();
     let due = windows.values().filter_map(|window| window.due(now)).min();
-    if due.is_some_and(|due| due <= now) {
-        return Ok(());
-    }
-    let until =
-        due.map(|due| Instant::now() + Duration::from_nanos((due - now).saturating_sub(POLL_STEP)));
+    let until = due.map(|due| {
+        Instant::now() + Duration::from_nanos(due.saturating_sub(now).saturating_sub(POLL_STEP))
+    });
     let (readable, writable) = {
         let mut sources: Vec<Source<'_>> = presenter
             .fd()
@@ -257,7 +259,12 @@ fn wait(
         sources.first().map_or((false, false), |source| (source.readable(), source.writable()))
     };
     presenter.ready(readable, writable)?;
-    if let Some(due) = due {
+    // Woken for nothing new, within a millisecond of the due time that
+    // poll cannot wait to: the rest is slept.
+    if let Some(due) = due
+        && !readable
+        && !handover.waiting()
+    {
         let now = sysapi::time::monotonic_ns();
         if due > now && due - now <= POLL_STEP {
             std::thread::sleep(Duration::from_nanos(due - now));

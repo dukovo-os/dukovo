@@ -40,6 +40,11 @@ pub const PIXEL: usize = 4;
 /// (section 35.3).
 pub const STRIDE_STEP: usize = 256;
 
+/// The longest side of a frame in pixels, past which no canvas is given
+/// and no resize reserves: what the graphics cards Dukovo drives take as
+/// one picture at the most, so that a buffer's bytes stay within 1 GiB.
+pub const LARGEST: u32 = 16_384;
+
 /// The bytes of a row of `width` pixels in a buffer.
 #[must_use]
 pub fn stride_of(width: u32) -> usize {
@@ -85,7 +90,7 @@ impl Canvas<'_> {
         let pass: usize = parts.iter().map(|rows| bytes(rows).len()).sum();
         if pass > 0 {
             let Some(last) = self.last else { return false };
-            let mut writer = sysapi::memory::rows::RowWriter::for_pass(pass);
+            let writer = sysapi::memory::rows::RowWriter::for_pass(pass);
             for span in parts.iter().filter(|rows| !rows.is_empty()).map(bytes) {
                 writer.write(&mut self.pixels[span.clone()], &last[span]);
             }

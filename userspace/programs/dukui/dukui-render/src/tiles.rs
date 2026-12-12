@@ -267,10 +267,11 @@ impl Renderer {
                     let shift = |bounds: Bounds| bounds.shifted(-at.0, -at.1);
                     self.prepare(scene, shift(area.intersect(canvas)), shift(canvas), workers)
                 }
-                Content::Picture { .. } => Prepared::default(),
+                Content::Picture { .. } | Content::Group { .. } => Prepared::default(),
             })
             .collect();
-        let touched = stack.iter().fold(Bounds::EMPTY, |all, piece| all.union(piece.bounds()));
+        let bounds = stack::bounds_of_pieces(stack);
+        let touched = bounds.iter().fold(Bounds::EMPTY, |all, piece| all.union(*piece));
 
         let (stride, order) = (target.stride, target.order);
         let band_bytes = stride.saturating_mul(usize::from(TILE));
@@ -287,7 +288,7 @@ impl Renderer {
                 return;
             }
             let mut tools = self.take();
-            self.draw_tile(stack, &prepared, x, y, &mut tools);
+            self.draw_tile((stack, &prepared, &bounds), x, y, &mut tools);
             let mut band =
                 bands[usize::from(y / TILE)].lock().unwrap_or_else(PoisonError::into_inner);
             copy_tile(&tools.pixmap, &mut band, stride, (x, columns, rows), order);
@@ -321,8 +322,7 @@ impl Renderer {
     /// for it.
     fn draw_tile(
         &self,
-        stack: &[Piece<'_>],
-        prepared: &[Prepared],
+        (stack, prepared, bounds): (&[Piece<'_>], &[Prepared], &[Bounds]),
         x: u16,
         y: u16,
         tools: &mut Tools,
@@ -330,8 +330,26 @@ impl Renderer {
         let Tools { context, pixmap, resources, mask, text } = tools;
         let tile = tile_bounds(x, y);
         let origin = (i32::from(x), i32::from(y));
-        for (piece, prepared) in stack.iter().zip(prepared) {
-            if !piece.bounds().meets(tile) {
+        // The groups open in the tile, each with the piece it ends before.
+        let mut groups: Vec<(usize, stack::Opened)> = Vec::new();
+        let mut at = 0;
+        while at < stack.len() {
+            while let Some((_, opened)) = groups.pop_if(|(end, _)| *end <= at) {
+                stack::close(context, opened);
+            }
+            let (piece, prepared) = (&stack[at], &prepared[at]);
+            if let Content::Group { members } = piece.content {
+                let end = (at + 1 + members).min(stack.len());
+                if bounds[at].meets(tile) {
+                    groups.push((end, stack::open(context, piece, origin)));
+                    at += 1;
+                } else {
+                    at = end;
+                }
+                continue;
+            }
+            at += 1;
+            if !bounds[at - 1].meets(tile) {
                 continue;
             }
             let opened = stack::open(context, piece, origin);
@@ -355,7 +373,11 @@ impl Renderer {
                 Content::Picture { picture, transform } => {
                     stack::paint_picture(context, picture, transform, origin);
                 }
+                Content::Group { .. } => {}
             }
+            stack::close(context, opened);
+        }
+        while let Some((_, opened)) = groups.pop() {
             stack::close(context, opened);
         }
         render(context, pixmap, resources);

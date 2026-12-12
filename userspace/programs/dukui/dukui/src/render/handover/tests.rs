@@ -111,14 +111,12 @@ fn a_joined_frame_takes_the_newer_base_and_configure_and_the_earlier_input() {
     let scene = Arc::new(Scene::new(2.0));
     newer.base = Some((Arc::clone(&scene), Some(damage(3))));
     newer.input = Some(25);
-    newer.bands = false;
     older.join(newer);
     assert_eq!(
         (older.size, older.scale, older.configure, older.input),
         ((120, 60), 2.0, Some(7), Some(5))
     );
     assert_eq!(older.built, (30, 45));
-    assert!(!older.bands);
     let (base, damage) = older.base.clone().unwrap();
     assert!(Arc::ptr_eq(&base, &scene));
     assert_eq!(damage.unwrap().rects().len(), 2);
@@ -147,6 +145,54 @@ fn the_ui_thread_never_waits_and_a_frame_that_finds_one_waiting_joins_it() {
     assert!(handover.take().frames.is_empty(), "taken once");
     handover.end();
     assert!(handover.take().ending && handover.take().ending, "an end stays");
+}
+
+#[test]
+fn a_window_closed_takes_its_waiting_frame_and_a_lifted_finger_s_speed_is_kept() {
+    let event_loop = EventLoop::new().unwrap();
+    let handover = Handover::new(event_loop.waker());
+    let (window, other) = (WindowId(3), WindowId(4));
+    handover.put(window, Frame::new((10, 10), 1.0, (0, 1)));
+    handover.put(other, Frame::new((10, 10), 1.0, (0, 1)));
+    assert!(handover.waiting());
+    handover.note(Note::Closed(window));
+    let waiting = handover.take();
+    assert_eq!(waiting.frames.keys().copied().collect::<Vec<_>>(), [other]);
+    assert_eq!(waiting.notes, [Note::Closed(window)]);
+    assert!(!handover.waiting());
+
+    let mut changes = Vec::new();
+    let lifted = Change::Animate {
+        layer: CARD,
+        property: Property::Scroll,
+        motion: Motion::spring(0.4, 1.0),
+        target: 0.0,
+        velocity: Some(-900.0),
+    };
+    push(&mut changes, lifted);
+    push(&mut changes, animate(CARD, Property::Scroll, 50.0));
+    assert!(matches!(
+        changes.as_slice(),
+        [Change::Animate { target: 50.0, velocity: Some(-900.0), .. }]
+    ));
+}
+
+#[test]
+fn a_waiting_display_list_s_damage_moves_with_the_rows_a_newer_one_records() {
+    let scrolling = |start| {
+        Some(dukui_render::layer::Scrolling { length: 10_000, recorded: start..start + 500 })
+    };
+    let mut changes = Vec::new();
+    let mut rows = Damage::new();
+    rows.add(PixelRect { x: 0, y: 10, width: 4, height: 3 });
+    let older = Spec { scrolling: scrolling(1_000), ..spec(10) };
+    push(&mut changes, Change::Set { layer: LIST, spec: older, changed: Some(rows) });
+    let newer = Spec { scrolling: scrolling(1_002), ..spec(10) };
+    push(&mut changes, Change::Set { layer: LIST, spec: newer, changed: Some(Damage::new()) });
+    let [Change::Set { changed: Some(changed), .. }] = changes.as_slice() else {
+        panic!("one display list: {}", said(&changes).join(", "))
+    };
+    assert_eq!(changed.rects(), [PixelRect { x: 0, y: 8, width: 4, height: 3 }]);
 }
 
 #[test]

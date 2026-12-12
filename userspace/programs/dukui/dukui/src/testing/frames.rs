@@ -15,7 +15,7 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dukui_platform::{Event, Presenter, WindowId};
-use dukui_render::layer::Change;
+use dukui_render::layer::{Change, LayerId, Property};
 use dukui_render::scene::Scene;
 
 use crate::render::{Frame, Note, Record, RenderThread, Report};
@@ -23,13 +23,14 @@ use crate::render::{Frame, Note, Record, RenderThread, Report};
 /// What the render thread did that a test reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Heard {
-    /// Every motion of the window arrived.
-    Settled(WindowId),
+    /// These motions of the window's layers arrived.
+    Settled(WindowId, Vec<(LayerId, Property)>),
     /// The hidden window's spare buffer was made at a hint and holds the
     /// shown frame (`true`), or went as its show did not come (`false`).
     Spare(WindowId, bool),
-    /// Drawing the window failed, and why.
-    Failed(WindowId, String),
+    /// Drawing the window failed, and why; with no window, the render
+    /// thread failed, and ended.
+    Failed(Option<WindowId>, String),
     /// The window server is gone, and the render thread ended.
     Gone,
 }
@@ -58,7 +59,7 @@ impl Frames {
             let heard = Arc::clone(&heard);
             move |report: Report| {
                 let said = match report {
-                    Report::Settled(window) => Heard::Settled(window),
+                    Report::Settled(window, arrived) => Heard::Settled(window, arrived),
                     Report::Spare(window, made) => Heard::Spare(window, made),
                     Report::Failed(window, why) => Heard::Failed(window, why),
                     Report::Gone => Heard::Gone,

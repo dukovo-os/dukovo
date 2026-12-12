@@ -17,7 +17,7 @@
 use std::ops::Range;
 
 use crate::Rect;
-use crate::present::stride_of;
+use crate::present::{LARGEST, stride_of};
 
 /// The most buffers a window has: two, and a third while the window
 /// server holds both.
@@ -101,9 +101,11 @@ impl Shape {
     /// The shape a buffer of `size` takes: its own stride and memory, or,
     /// while a resize reserves for `screen`, that screen's stride and
     /// height where they are larger, so that every size up to the
-    /// screen's is cut from the same memory (section 35.5).
+    /// screen's is cut from the same memory (section 35.5). A screen with
+    /// a side past [`LARGEST`] reserves nothing.
     #[must_use]
     pub fn of(size: (u32, u32), screen: Option<(u32, u32)>) -> Shape {
+        let screen = screen.filter(|(across, down)| *across <= LARGEST && *down <= LARGEST);
         let (width, height) =
             screen.map_or(size, |(across, down)| (size.0.max(across), size.1.max(down)));
         let stride = stride_of(width);
@@ -215,18 +217,26 @@ impl Ledger {
         }
     }
 
+    /// The rows of the buffer of `slot` that a frame which changed
+    /// `damage` (all of it when it names nothing) writes or that are
+    /// behind: what a presenter that draws into a picture writes into the
+    /// buffer before it sends the frame.
+    #[must_use]
+    pub fn to_send(&self, slot: usize, damage: &[Rect]) -> Range<u32> {
+        let Some(entry) = &self.entries[slot] else { return 0..0 };
+        let height = entry.shape.size.1;
+        entry.stale.with(&damaged_rows(damage, height)).rows(height)
+    }
+
     /// Notes that the frame in the buffer of `slot`, which changed
     /// `damage` (all of it when it names nothing), went to the window
     /// server: the buffer is held and holds the newest frame, and every
     /// other buffer is behind by what the frame changed, or by all of it
-    /// if it is of another size. Returns the rows of the buffer that the
-    /// frame wrote or that were behind: what a presenter that draws into
-    /// a picture writes into the buffer.
-    pub fn send(&mut self, slot: usize, damage: &[Rect]) -> Range<u32> {
-        let Some(entry) = &mut self.entries[slot] else { return 0..0 };
+    /// if it is of another size.
+    pub fn send(&mut self, slot: usize, damage: &[Rect]) {
+        let Some(entry) = &mut self.entries[slot] else { return };
         let size = entry.shape.size;
         let changed = damaged_rows(damage, size.1);
-        let rows = entry.stale.with(&changed).rows(size.1);
         entry.held = true;
         entry.stale = Stale::Nothing;
         for (other, entry) in self.entries.iter_mut().enumerate() {
@@ -238,7 +248,6 @@ impl Ledger {
             }
         }
         self.newest = Some(slot);
-        rows
     }
 
     /// Notes that a frame went to the window server in a buffer that is
@@ -328,7 +337,9 @@ mod tests {
             }
             Choice::Wait => panic!("no buffer is free"),
         };
-        (slot, ledger.send(slot, damage))
+        let rows = ledger.to_send(slot, damage);
+        ledger.send(slot, damage);
+        (slot, rows)
     }
 
     #[test]
@@ -353,6 +364,7 @@ mod tests {
         );
         // A window larger than the screen reserves its own size.
         assert_eq!(Shape::of((4000, 100), Some((3840, 2160))).stride, 16_128);
+        assert_eq!(Shape::of((800, 600), Some((LARGEST + 1, 600))), Shape::of((800, 600), None));
     }
 
     #[test]

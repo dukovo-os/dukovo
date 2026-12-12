@@ -29,7 +29,8 @@ license = "Apache-2.0 OR MIT"
 
 # The Wayland compositor library windowd is built on. The patch maps
 # clients' wl_shm pools read-only, so that a client may seal its buffers
-# against other writers and draw straight into them (ADR 1079).
+# against other writers and draw straight into them (ADR 1079), and
+# refuses every write into a pool.
 [[crate]]
 name = "smithay"
 version = "0.7.0"

@@ -130,7 +130,7 @@ fn view_of(composer: &Composer, layer: LayerId) -> PixelRect {
 fn a_layer_moved_by_whole_pixels_shows_as_its_scene_drawn_there_in_layers_and_flat() {
     let card = squares(Color::rgb8(200, 40, 40), (300, 200));
     let mut drawn = Vec::new();
-    for mode in [Mode::Layers { bands: true }, Mode::Flat] {
+    for mode in [Mode::Layers, Mode::Flat] {
         let mut composer = composer();
         set(&mut composer, CARD, spec((300, 200), Arc::clone(&card)));
         composer.apply(
@@ -163,20 +163,20 @@ fn a_still_frame_changes_nothing_and_a_moving_layer_changes_where_it_was_and_is(
     set(&mut composer, CARD, spec((100, 50), squares(Color::rgb8(9, 9, 9), (100, 50))));
     jump(&mut composer, CARD, Property::X, 10.0);
     let mut buffer = blank();
-    let first = frame(&mut composer, 0, Mode::Layers { bands: true }, &mut buffer);
+    let first = frame(&mut composer, 0, Mode::Layers, &mut buffer);
     assert_eq!(first.damage, Damage::all(WINDOW.0, WINDOW.1));
     assert!(first.settled);
-    let still = frame(&mut composer, FRAME, Mode::Layers { bands: true }, &mut buffer);
+    let still = frame(&mut composer, FRAME, Mode::Layers, &mut buffer);
     assert!(still.damage.is_empty() && still.settled);
     jump(&mut composer, CARD, Property::X, 200.0);
-    let moved = frame(&mut composer, 2 * FRAME, Mode::Layers { bands: true }, &mut buffer);
+    let moved = frame(&mut composer, 2 * FRAME, Mode::Layers, &mut buffer);
     let (was, now) = (
         PixelRect { x: 10, y: 0, width: 100, height: 50 },
         PixelRect { x: 200, y: 0, width: 100, height: 50 },
     );
     assert_eq!(moved.damage.rects(), [was, now]);
     composer.apply(Change::Remove(CARD), 3 * FRAME);
-    let removed = frame(&mut composer, 3 * FRAME, Mode::Layers { bands: true }, &mut buffer);
+    let removed = frame(&mut composer, 3 * FRAME, Mode::Layers, &mut buffer);
     assert_eq!(removed.damage.rects(), [now]);
     assert_eq!(composer.made(), 0);
     assert!(composer.bytes() >= 100 * 50 * 4, "its memory went to the pool");
@@ -190,7 +190,7 @@ fn a_change_to_a_layer_s_scene_changes_only_where_it_shows() {
     jump(&mut composer, CARD, Property::X, 30.0);
     jump(&mut composer, CARD, Property::Y, 20.0);
     let mut buffer = blank();
-    frame(&mut composer, 0, Mode::Layers { bands: true }, &mut buffer);
+    frame(&mut composer, 0, Mode::Layers, &mut buffer);
     let new = squares(Color::rgb8(250, 200, 0), (100, 50));
     let mut changed = Damage::new();
     changed.add(PixelRect { x: 0, y: 0, width: 70, height: 30 });
@@ -202,7 +202,7 @@ fn a_change_to_a_layer_s_scene_changes_only_where_it_shows() {
         },
         FRAME,
     );
-    let sampled = frame(&mut composer, FRAME, Mode::Layers { bands: true }, &mut buffer);
+    let sampled = frame(&mut composer, FRAME, Mode::Layers, &mut buffer);
     assert_eq!(sampled.damage.rects(), [PixelRect { x: 30, y: 20, width: 70, height: 30 }]);
     let card = PixelRect { x: 30, y: 20, width: 100, height: 50 };
     assert!(buffer == reference(&composer.base, &[scene_at(&new, (30, 20), Some(card))]));
@@ -212,7 +212,7 @@ fn a_change_to_a_layer_s_scene_changes_only_where_it_shows() {
 fn a_scroll_layer_shows_its_rows_at_the_offset_from_its_ring_as_drawn_flat() {
     let length = 5_000;
     let mut drawn = Vec::new();
-    for mode in [Mode::Layers { bands: true }, Mode::Flat] {
+    for mode in [Mode::Layers, Mode::Flat] {
         let mut composer = composer();
         set(&mut composer, LIST, list(0..length, length));
         jump(&mut composer, LIST, Property::X, 50.0);
@@ -237,16 +237,20 @@ fn a_scroll_moves_the_ring_s_origin_and_draws_only_the_bands_that_came_into_reac
     set(&mut composer, LIST, list(0..length, length));
     jump(&mut composer, LIST, Property::Scroll, 3_000.0);
     let mut buffer = blank();
-    frame(&mut composer, 0, Mode::Layers { bands: false }, &mut buffer);
+    frame(&mut composer, 0, Mode::Layers, &mut buffer);
     let held = |composer: &Composer| -> BTreeSet<u32> {
         composer.layers[&LIST].ring.as_ref().unwrap().held().collect()
     };
-    assert_eq!(held(&composer), (11..=12).collect(), "only the view's bands at a jump");
-    assert!(!composer.make_next(renderer(), &CallingThread), "the bands beyond, between frames");
+    assert_eq!(held(&composer), (11..=12).collect(), "only the view's bands in a frame");
+    assert!(composer.make_next(renderer(), &CallingThread), "one band at a time");
+    assert_eq!(held(&composer).len(), 3);
+    while composer.make_next(renderer(), &CallingThread) {}
     let before = held(&composer);
-    assert_eq!(before, (10..=13).collect());
+    assert_eq!(before, (10..=13).collect(), "the bands beyond, between frames");
     jump(&mut composer, LIST, Property::Scroll, 3_300.0);
-    frame(&mut composer, FRAME, Mode::Layers { bands: true }, &mut buffer);
+    frame(&mut composer, FRAME, Mode::Layers, &mut buffer);
+    assert_eq!(held(&composer), (10..=14).collect(), "the band that came into view");
+    while composer.make_next(renderer(), &CallingThread) {}
     let after = held(&composer);
     assert_eq!(after, (11..=15).collect());
     assert_eq!(before.intersection(&after).count(), 3, "no band drawn again");
@@ -261,10 +265,10 @@ fn a_scroll_past_the_rows_recorded_asks_for_more_and_shows_the_rows_it_has() {
     set(&mut composer, LIST, list(0..1_000, 8_000));
     jump(&mut composer, LIST, Property::Scroll, 900.0);
     let mut buffer = blank();
-    let sampled = frame(&mut composer, 0, Mode::Layers { bands: true }, &mut buffer);
+    let sampled = frame(&mut composer, 0, Mode::Layers, &mut buffer);
     assert_eq!(sampled.wants, [(LIST, 644..1_456)]);
     set(&mut composer, LIST, list(600..1_600, 8_000));
-    let sampled = frame(&mut composer, FRAME, Mode::Layers { bands: true }, &mut buffer);
+    let sampled = frame(&mut composer, FRAME, Mode::Layers, &mut buffer);
     assert!(sampled.wants.is_empty());
     let content = stripes(200, &(600..1_600));
     let view = PixelRect { x: 0, y: 0, width: 200, height: 300 };
@@ -294,8 +298,7 @@ fn a_thumb_follows_a_coast_frame_by_frame_with_no_change_from_the_ui_thread() {
     let mut buffer = blank();
     let (mut last, mut settled_at) = (0, None);
     for frame_number in 0..300 {
-        let sampled =
-            frame(&mut composer, frame_number * FRAME, Mode::Layers { bands: true }, &mut buffer);
+        let sampled = frame(&mut composer, frame_number * FRAME, Mode::Layers, &mut buffer);
         let scroll = composer.placed[&LIST].scroll;
         assert!(scroll >= last, "a coast never turns back");
         last = scroll;
@@ -324,7 +327,7 @@ fn a_pinned_header_holds_the_view_s_top_until_its_section_ends() {
     let mut buffer = blank();
     for (scroll, top) in [(900.0, 200), (1_100.0, 100), (1_390.0, 80)] {
         jump(&mut composer, LIST, Property::Scroll, scroll);
-        frame(&mut composer, 0, Mode::Layers { bands: true }, &mut buffer);
+        frame(&mut composer, 0, Mode::Layers, &mut buffer);
         assert_eq!(composer.placed[&HEADER].whole, Some((0, top)), "at {scroll}");
     }
     let clip = view_of(&composer, HEADER);
@@ -343,7 +346,7 @@ fn flat_frames_make_no_layer_and_the_layers_come_between_frames() {
     while composer.make_next(renderer(), &CallingThread) {}
     assert_eq!(composer.made(), 2);
     composer.set_base(Arc::clone(&composer.base), None);
-    frame(&mut composer, FRAME, Mode::Layers { bands: true }, &mut buffer);
+    frame(&mut composer, FRAME, Mode::Layers, &mut buffer);
     assert!(buffer == flat, "the layers draw the same pixels");
     composer.flatten();
     assert_eq!(composer.made(), 0);
@@ -377,8 +380,70 @@ fn a_faded_clipped_layer_inside_another_takes_its_parent_s_clip_and_opacity() {
     jump(&mut composer, HEADER, Property::X, 30.0);
     jump(&mut composer, HEADER, Property::Opacity, 0.5);
     let mut buffer = blank();
-    frame(&mut composer, 0, Mode::Layers { bands: true }, &mut buffer);
+    frame(&mut composer, 0, Mode::Layers, &mut buffer);
     let placed = composer.placed[&HEADER];
     assert_eq!(placed.clip, PixelRect { x: 80, y: 0, width: 70, height: 60 });
     assert_eq!(placed.opacity, 0.25);
+    // The card fades with the layer in it, as one: the card does not show
+    // through it.
+    let (card, header) = (view_of(&composer, CARD), view_of(&composer, HEADER));
+    let card_scene = squares(Color::rgb8(9, 9, 9), (100, 100));
+    let header_scene = squares(Color::rgb8(200, 0, 0), (80, 80));
+    let group = Piece { content: Content::Group { members: 2 }, clip: Some(card), opacity: 0.5 };
+    let card_piece = scene_at(&card_scene, (50, 0), Some(card));
+    let header_piece = Piece { opacity: 0.5, ..scene_at(&header_scene, (80, 0), Some(header)) };
+    let together = reference(&composer.base, &[group, card_piece, header_piece]);
+    assert!(buffer == together);
+    let apart = reference(
+        &composer.base,
+        &[Piece { opacity: 0.5, ..card_piece }, Piece { opacity: 0.25, ..header_piece }],
+    );
+    assert!(buffer != apart, "not each faded by the product");
+}
+
+#[test]
+fn a_value_that_is_not_finite_is_no_change_and_a_huge_one_is_bounded() {
+    let mut composer = composer();
+    set(&mut composer, LIST, list(0..1_000, 1_000));
+    let mut buffer = blank();
+    jump(&mut composer, LIST, Property::Scroll, f64::INFINITY);
+    let spring = Motion::spring(0.3, 0.8);
+    let animate = |property, target, velocity| Change::Animate {
+        layer: LIST,
+        property,
+        motion: spring,
+        target,
+        velocity,
+    };
+    composer.apply(animate(Property::X, f64::NAN, None), 0);
+    composer.apply(animate(Property::Y, 10.0, Some(f64::NEG_INFINITY)), 0);
+    let sampled = frame(&mut composer, 0, Mode::Layers, &mut buffer);
+    assert!(sampled.settled && sampled.arrived.is_empty(), "no motion started");
+    assert_eq!(composer.layers[&LIST].value(Property::Scroll), 0.0);
+    jump(&mut composer, LIST, Property::Scroll, 1.0e300);
+    frame(&mut composer, FRAME, Mode::Layers, &mut buffer);
+    assert_eq!(composer.layers[&LIST].value(Property::Scroll), FARTHEST);
+    while composer.make_next(renderer(), &CallingThread) {}
+}
+
+#[test]
+fn each_arrival_is_sampled_with_its_layer_and_property() {
+    let mut composer = composer();
+    set(&mut composer, CARD, spec((100, 50), squares(Color::rgb8(9, 9, 9), (100, 50))));
+    composer.apply(
+        Change::Animate {
+            layer: CARD,
+            property: Property::Opacity,
+            motion: Motion::Short,
+            target: 0.5,
+            velocity: None,
+        },
+        0,
+    );
+    let mut buffer = blank();
+    let mut arrived = Vec::new();
+    for number in 0..30 {
+        arrived.extend(frame(&mut composer, number * FRAME, Mode::Layers, &mut buffer).arrived);
+    }
+    assert_eq!(arrived, [(CARD, Property::Opacity)]);
 }

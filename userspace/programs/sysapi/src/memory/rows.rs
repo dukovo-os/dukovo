@@ -16,27 +16,23 @@
 //! [`RowWriter::for_pass`] chooses by the pass's size.
 //!
 //! On x86-64 the non-temporal store is `MOVNTDQ`. Such stores are not
-//! ordered with the stores after them, so a writer ends with `SFENCE`
-//! when it is dropped, before the thread tells anyone the rows are
-//! written; a pass split between threads gives each its own writer. On
+//! ordered with the accesses after them, so each write that streams ends
+//! with `SFENCE`: once it returns, its rows are written as an ordinary
+//! store's are, and may be read, written again or handed to another
+//! thread. Callers write many rows at once, so the fence is paid once a
+//! span, not once a row. On
 //! other processors every store is an ordinary one, until their ports
 //! bring the line-zeroing instructions (AArch64's `DC ZVA`, RISC-V's
 //! `cbo.zero`; docs/deferred.md).
 
-use std::marker::PhantomData;
 #[cfg(target_arch = "x86_64")]
 use std::sync::OnceLock;
 
-/// Writes rows for one pass over memory another program reads, from one
-/// thread.
-#[derive(Debug)]
+/// Writes rows for one pass over memory another program reads.
+#[derive(Clone, Copy, Debug)]
 pub struct RowWriter {
     /// Whether its stores skip the cache.
     streaming: bool,
-    /// The fence that ends non-temporal stores orders the stores of the
-    /// thread that runs it, so the writer stays on the thread that
-    /// writes.
-    _thread: PhantomData<*const ()>,
 }
 
 impl RowWriter {
@@ -46,7 +42,7 @@ impl RowWriter {
     /// is not known, and ordinary stores otherwise.
     #[must_use]
     pub fn for_pass(bytes: usize) -> RowWriter {
-        RowWriter { streaming: streams(bytes), _thread: PhantomData }
+        RowWriter { streaming: streams(bytes) }
     }
 
     /// Whether its stores skip the cache.
@@ -55,12 +51,13 @@ impl RowWriter {
         self.streaming
     }
 
-    /// Writes `from` into `to`, which is as long.
+    /// Writes `from` into `to`, which is as long; the bytes are all in
+    /// `to` when it returns, whichever stores wrote them.
     ///
     /// # Panics
     ///
     /// When the two are not the same length.
-    pub fn write(&mut self, to: &mut [u8], from: &[u8]) {
+    pub fn write(self, to: &mut [u8], from: &[u8]) {
         assert_eq!(to.len(), from.len(), "a row written from a row of another length");
         #[cfg(target_arch = "x86_64")]
         if self.streaming {
@@ -68,17 +65,6 @@ impl RowWriter {
             return;
         }
         to.copy_from_slice(from);
-    }
-}
-
-impl Drop for RowWriter {
-    fn drop(&mut self) {
-        #[cfg(target_arch = "x86_64")]
-        if self.streaming {
-            // SAFETY: SFENCE reads and writes no memory; SSE is in every
-            // x86-64 processor.
-            unsafe { std::arch::x86_64::_mm_sfence() };
-        }
     }
 }
 
@@ -101,14 +87,15 @@ fn streams(_bytes: usize) -> bool {
 
 /// Writes `from` into `to` with non-temporal stores, but for the bytes
 /// before `to`'s first 16-byte boundary and after its last, which are
-/// less than a store's width.
+/// less than a store's width, and fences them, so that every access after
+/// it, on any thread, sees them as it sees ordinary stores.
 #[cfg(target_arch = "x86_64")]
 #[expect(
     clippy::cast_ptr_alignment,
     reason = "`loadu` reads at any alignment, and each stored-to chunk starts on a 16-byte boundary"
 )]
 fn stream(to: &mut [u8], from: &[u8]) {
-    use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_stream_si128};
+    use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_sfence, _mm_stream_si128};
 
     let head = to.as_ptr().align_offset(16).min(to.len());
     let (to_head, to) = to.split_at_mut(head);
@@ -127,6 +114,12 @@ fn stream(to: &mut [u8], from: &[u8]) {
         }
     }
     to_tail.copy_from_slice(from_tail);
+    // SAFETY: SFENCE reads and writes no memory; SSE is in every x86-64
+    // processor. It orders the stores above before every store after it,
+    // as `_mm_stream_si128`'s contract asks before the memory is
+    // reached again, here or on another thread; `to`'s borrow ends only
+    // after it.
+    unsafe { _mm_sfence() };
 }
 
 /// The size of the processor's last-level cache in bytes, as CPUID's
@@ -160,7 +153,15 @@ fn last_level_cache() -> Option<usize> {
         let partitions = ((cache.ebx >> 12) & 0x3FF) as usize + 1;
         let line = (cache.ebx & 0xFFF) as usize + 1;
         let sets = cache.ecx as usize + 1;
-        let size = ways * partitions * line * sets;
+        // A hypervisor's figures can be anything: a size past the
+        // address space is no size.
+        let Some(size) = ways
+            .checked_mul(partitions)
+            .and_then(|size| size.checked_mul(line))
+            .and_then(|size| size.checked_mul(sets))
+        else {
+            continue;
+        };
         if largest.is_none_or(|(most, _)| level >= most) {
             largest = Some((level, size));
         }
@@ -188,9 +189,8 @@ mod tests {
         for pass in [0, usize::MAX] {
             each_row(|start, len| {
                 let mut to = vec![0xEEu8; 8192 + 32];
-                let mut writer = RowWriter::for_pass(pass);
-                writer.write(&mut to[start..start + len], &from[start..start + len]);
-                drop(writer);
+                RowWriter::for_pass(pass)
+                    .write(&mut to[start..start + len], &from[start..start + len]);
                 let mut expected = vec![0xEEu8; 8192 + 32];
                 expected[start..start + len].copy_from_slice(&from[start..start + len]);
                 assert_eq!(to, expected, "a row of {len} from {start}, a pass of {pass}");

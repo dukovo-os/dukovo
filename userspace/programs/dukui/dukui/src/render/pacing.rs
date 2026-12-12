@@ -55,6 +55,8 @@ pub(crate) struct Pacing {
     anchor: Option<u64>,
     builds: Recent,
     renders: Recent,
+    /// Pieces of work between frames: a layer's pixels or a band.
+    pieces: Recent,
 }
 
 impl Default for Pacing {
@@ -66,6 +68,7 @@ impl Default for Pacing {
             anchor: None,
             builds: Recent::default(),
             renders: Recent::default(),
+            pieces: Recent::default(),
         }
     }
 }
@@ -99,6 +102,17 @@ impl Pacing {
     /// The render thread took `took` to draw and commit a frame.
     pub(crate) fn rendered(&mut self, took: u64) {
         self.renders.add(took);
+    }
+
+    /// The render thread took `took` for a piece of work between frames.
+    pub(crate) fn pieced(&mut self, took: u64) {
+        self.pieces.add(took);
+    }
+
+    /// Whether a piece of work between frames, begun at `now`, ends before
+    /// a frame due to start at `start`, as the recent ones took.
+    pub(crate) fn room(&self, now: u64, start: u64) -> bool {
+        now.saturating_add(self.pieces.most() + MARGIN) <= start
     }
 
     /// The refresh at which a frame committed at `ready` shows: the first
@@ -149,9 +163,9 @@ impl Pacing {
     /// that one.
     fn frame(&self, now: u64, work: u64, after: u64) -> (u64, u64) {
         let need = work + MARGIN + IDLE_WAKE;
-        let ready = (now + need).max((after + 1).saturating_sub(self.lead));
+        let ready = (now + need).max(after.saturating_add(1).saturating_sub(self.lead));
         let shows = if self.anchor.is_none() && after > 0 {
-            (after + self.refresh).max(ready + self.lead)
+            after.saturating_add(self.refresh).max(ready.saturating_add(self.lead))
         } else {
             self.shows_at(ready)
         };

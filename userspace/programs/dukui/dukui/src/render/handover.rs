@@ -36,10 +36,6 @@ pub(crate) struct Frame {
     pub(crate) changes: Vec<Change>,
     /// The configure it answers, if any.
     pub(crate) configure: Option<u32>,
-    /// Whether a scroll layer's rows beyond its view may be drawn with
-    /// it: not at a jump, a drag of a scroll bar's thumb, or a page's
-    /// first frame (section 35.4).
-    pub(crate) bands: bool,
     /// When the earliest input it answers came, on the monotonic clock in
     /// nanoseconds.
     pub(crate) input: Option<u64>,
@@ -57,7 +53,6 @@ impl Frame {
             base: None,
             changes: Vec::new(),
             configure: None,
-            bands: true,
             input: None,
             built: (start, end),
         }
@@ -77,7 +72,6 @@ impl Frame {
             push(&mut self.changes, change);
         }
         self.configure = newer.configure.or(self.configure);
-        self.bands &= newer.bands;
         self.input = match (self.input, newer.input) {
             (Some(older), Some(newer)) => Some(older.min(newer)),
             (older, newer) => older.or(newer),
@@ -106,10 +100,13 @@ fn layer_of(change: &Change) -> Option<dukui_render::layer::LayerId> {
 
 /// Adds `change` after `changes`, dropping what it makes moot, so a list
 /// that waits grows no longer than the layers it names: a newer display
-/// list takes the older's place with both's damage; a removal drops what
-/// came for the layer before; a motion drops an older motion of the same
-/// property, which would start at the same frame and so show nothing; a
-/// jump drops any older change of the property; a newer order wins.
+/// list takes the older's place with both's damage, the older's moved to
+/// the newer scene's rows; a removal drops what came for the layer
+/// before; a motion drops an older motion of the same property, which
+/// would start at the same frame and so show nothing, but keeps the
+/// velocity it was given if the newer gives none, as a finger's lift
+/// does; a jump drops any older change of the property; a newer order
+/// wins.
 pub(crate) fn push(changes: &mut Vec<Change>, change: Change) {
     match change {
         Change::Set { layer, spec, changed } => {
@@ -119,8 +116,10 @@ pub(crate) fn push(changes: &mut Vec<Change>, change: Change) {
             });
             match waiting {
                 Some((older_spec, older_changed)) => {
+                    let carried =
+                        older_changed.take().map(|damage| older_spec.carried(&damage, &spec));
                     *older_spec = spec;
-                    *older_changed = joined(older_changed.take(), changed);
+                    *older_changed = joined(carried, changed);
                 }
                 None => changes.push(Change::Set { layer, spec, changed }),
             }
@@ -129,12 +128,19 @@ pub(crate) fn push(changes: &mut Vec<Change>, change: Change) {
             changes.retain(|older| layer_of(older) != Some(layer));
             changes.push(Change::Remove(layer));
         }
-        Change::Animate { layer, property, .. } => {
-            changes.retain(|older| {
-                !matches!(older, Change::Animate { layer: its, property: of, .. }
-                    if *its == layer && *of == property)
+        Change::Animate { layer, property, motion, target, velocity } => {
+            let mut given = None;
+            changes.retain(|older| match older {
+                Change::Animate { layer: its, property: of, velocity, .. }
+                    if (*its, *of) == (layer, property) =>
+                {
+                    given = *velocity;
+                    false
+                }
+                _ => true,
             });
-            changes.push(change);
+            let velocity = velocity.or(given);
+            changes.push(Change::Animate { layer, property, motion, target, velocity });
         }
         Change::Jump { layer, property, .. } => {
             changes.retain(|older| match older {
@@ -211,9 +217,17 @@ impl Handover {
         joined
     }
 
-    /// Hands `note` over.
+    /// Hands `note` over. A window closed takes its waiting frame with
+    /// it: the notes are taken before the frames, so the frame would
+    /// otherwise open it again.
     pub(crate) fn note(&self, note: Note) {
-        self.lock().notes.push(note);
+        {
+            let mut waiting = self.lock();
+            if let Note::Closed(window) = note {
+                waiting.frames.remove(&window);
+            }
+            waiting.notes.push(note);
+        }
         self.waker.wake();
     }
 
@@ -221,6 +235,12 @@ impl Handover {
     pub(crate) fn end(&self) {
         self.lock().ending = true;
         self.waker.wake();
+    }
+
+    /// Whether anything waits to be taken.
+    pub(crate) fn waiting(&self) -> bool {
+        let waiting = self.lock();
+        waiting.ending || !waiting.frames.is_empty() || !waiting.notes.is_empty()
     }
 
     /// Takes what waits.

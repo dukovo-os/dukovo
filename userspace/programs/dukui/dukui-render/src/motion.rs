@@ -517,8 +517,9 @@ impl Moving {
     /// A motion of `motion` toward `target` from where this one is at `time`, at the speed it has
     /// there, and not yet started.
     ///
-    /// A target that moves part way through never jumps back to a start or stops dead: a spring
-    /// carries the velocity into the target, and a timed curve starts from the value.
+    /// A target that moves part way through never jumps back to a start: a spring and a coast
+    /// carry the velocity into the new motion, and a timed curve starts from the value at the
+    /// curve's own speed, which is slow at its start.
     #[must_use]
     pub fn retarget(&self, time: u64, motion: Motion, target: f64) -> Moving {
         let here = self.sample(time);

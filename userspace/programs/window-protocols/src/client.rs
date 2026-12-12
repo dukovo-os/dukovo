@@ -192,7 +192,7 @@ fn version(backend: &Backend, object: &ObjectId) -> u32 {
 pub type Global = (u32, u32);
 
 /// Binds the manager `manager` from the global `global` of `registry`,
-/// in the later of the versions both sides have: a manager that hears
+/// in the lower of the versions both sides have: a manager that hears
 /// nothing.
 fn bind(
     backend: &Backend,
@@ -204,7 +204,7 @@ fn bind(
 }
 
 /// Binds an object of `interface` from the global `global` of
-/// `registry`, in the later of the versions both sides have, whose
+/// `registry`, in the lower of the versions both sides have, whose
 /// events `hears` hears.
 fn bind_with(
     backend: &Backend,
@@ -1216,7 +1216,7 @@ impl FrameClock {
         said.batches.wrapping_add(said.hinted).wrapping_add(said.canceled)
     }
 
-    /// The version of the manager the clock was made with: the later
+    /// The version of the manager the clock was made with: the lower
     /// of the one the window server offers and the one this program
     /// speaks. From [`frame_clock::clock::SINCE_HINTS`] the window
     /// server maps every `wl_shm` pool read-only, so the program may
