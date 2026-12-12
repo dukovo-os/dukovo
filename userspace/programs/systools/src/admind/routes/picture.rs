@@ -13,18 +13,21 @@
 //! Setting and removing one are routes too, `POST /api/1/accounts/{name}/picture`
 //! and `.../picture/remove`: a picture of up to 512 KiB is more than any
 //! action's input (`secret::INPUT_LIMIT`), so the body carries it in
-//! base64, admind checks its size and type, writes it to a file only the
-//! command's user can read, runs `user picture NAME FILE` (or `--remove`)
+//! base64, admind checks its size and type, writes it to a file that is
+//! read by its name alone, runs `user picture NAME FILE` (or `--remove`)
 //! on it, and deletes the file whatever the command did. The person's own
 //! runs in their worker as them; another account's runs as an administrator
 //! through authd, which refuses a locked session. Neither sees admind's
 //! own `/tmp`, so the file is in [`HELD_IN`], a folder of admind's that
-//! anyone may pass through and only root lists. The command checks the
+//! anyone may pass through and only root lists, under a random name. It
+//! is root's and anyone's to read, as the picture is once set (the
+//! sign-in screen shows it to all): admind holds no right to give a file
+//! to the person (service.toml(5), `account`). The command checks the
 //! file again, and its refusal is the answer.
 
 use std::fs::{DirBuilder, OpenOptions, Permissions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, chown};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use accounts::console::Elevator;
@@ -151,16 +154,17 @@ fn checked(base64: &str) -> Result<Vec<u8>, Failure> {
     Ok(bytes)
 }
 
-/// A file that holds a picture while a command reads it, mode 0600, and
-/// is deleted when this goes, whatever the command did.
+/// A file that holds a picture while a command reads it, root's, mode
+/// 0644 once written, and is deleted when this goes, whatever the command
+/// did.
 struct Held(PathBuf);
 
 impl Held {
-    /// Writes `bytes` to a new file in `folder` that only `owner`, a user
-    /// number, can read, or root alone for none. The folder is made if it
-    /// is not there, mode 0711: the file's name, which is random, is not
-    /// listed to anyone but root.
-    fn new(folder: &Path, bytes: &[u8], owner: Option<u32>) -> Result<Held, Failure> {
+    /// Writes `bytes` to a new file in `folder`, which the command reads
+    /// whoever it runs as. The folder is made if it is not there, mode
+    /// 0711: the file's name, which is random, is not listed to anyone
+    /// but root, and the file opens to others only once it is whole.
+    fn new(folder: &Path, bytes: &[u8]) -> Result<Held, Failure> {
         let internal = |why: String| {
             Failure::new(
                 Kind::Internal,
@@ -182,10 +186,9 @@ impl Held {
             .open(&path)
             .map_err(|err| internal(err.to_string()))?;
         let held = Held(path);
-        file.write_all(bytes).map_err(|err| internal(err.to_string()))?;
-        if let Some(uid) = owner {
-            chown(&held.0, Some(uid), None).map_err(|err| internal(err.to_string()))?;
-        }
+        file.write_all(bytes)
+            .and_then(|()| file.set_permissions(Permissions::from_mode(0o644)))
+            .map_err(|err| internal(err.to_string()))?;
         Ok(held)
     }
 }
@@ -235,8 +238,7 @@ pub async fn set(cx: &Context<'_>, live: &Live) -> Outcome {
     let another = may(cx, live, name, "changes")?;
     let body: Body = cx.json()?;
     let bytes = checked(&body.picture)?;
-    let owner = if another { None } else { uid_of(cx, name)? };
-    let held = Held::new(Path::new(HELD_IN), &bytes, owner)?;
+    let held = Held::new(Path::new(HELD_IN), &bytes)?;
     let file = held.0.to_string_lossy().into_owned();
     let argv: Vec<String> = ["user", "picture", name, &file].map(String::from).to_vec();
     run_command(cx, live, another, &argv).await?;
@@ -315,14 +317,14 @@ mod tests {
     }
 
     #[test]
-    fn the_file_a_command_reads_is_private_and_goes_when_it_is_dropped() {
+    fn the_file_a_command_reads_is_unlisted_and_goes_when_it_is_dropped() {
         let dir = folder(&[]).join("held");
-        let held = Held::new(&dir, &PNG_HEAD, None).unwrap();
+        let held = Held::new(&dir, &PNG_HEAD).unwrap();
         let path = held.0.clone();
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode(&dir), 0o711);
         assert_eq!(path.parent(), Some(&*dir));
-        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&path), 0o644);
         assert_eq!(std::fs::read(&path).unwrap(), PNG_HEAD);
         drop(held);
         assert!(!path.exists());

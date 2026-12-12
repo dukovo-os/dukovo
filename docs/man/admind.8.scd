@@ -651,8 +651,9 @@ command reads it from its standard input, and it is one line of at most
 *POST /api/1/accounts/{name}/picture* (a route, not an action)
 	Sets the picture from *picture*, a PNG or JPEG file of at most 512
 	KiB in base64, more than an action's input holds. admind writes it to
-	a file of mode 0600, runs *user picture NAME FILE* (the person's own
-	as the person, another's as an administrator) and deletes the file.
+	a file under a random name in _/system/live/admind/pictures_, a folder
+	only root lists, runs *user picture NAME FILE* (the person's own as
+	the person, another's as an administrator) and deletes the file.
 
 *POST /api/1/accounts/{name}/picture/remove* (a route, not an action)
 	*user picture NAME --remove*.
