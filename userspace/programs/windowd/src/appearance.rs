@@ -1,0 +1,322 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The person's look, told to every program (`dukovo_look_v1`,
+//! ADR 1024, dukovo-look(7)).
+//!
+//! windowd already knows the look, because it draws every window's
+//! frame in it: the theme resolved for the scheme ([`crate::look`]),
+//! and what the person set of motion, transparency, the desktop style,
+//! their languages, formats and units ([`crate::settings`]). Every
+//! program may bind the global. It is told everything on binding and
+//! the events of what changed afterwards, each batch ending in `done`.
+//!
+//! What a change touches is noted as it happens ([`Appearance::dressed`]
+//! and [`Appearance::set`]) and sent once, when the desktop settles
+//! ([`Appearance::flush`]), so that a theme change and a setting read
+//! together are one batch.
+//!
+//! The table of tokens goes to each program in a memory file of its
+//! own, which windowd writes once and never changes: a program that
+//! writes into its copy changes no other program's.
+//!
+//! The protocol is spoken from the tables of `window-protocols`, with
+//! no code written by a tool.
+
+use std::ffi::CString;
+use std::io::Write;
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::sync::Arc;
+
+use smithay::reexports::wayland_server::DisplayHandle;
+use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
+use smithay::reexports::wayland_server::backend::{
+    ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
+};
+use sysapi::memory::MemoryFile;
+use window_frame::theme::{Scheme, Size};
+use window_protocols::look::{self, LOOK, Renderer, TEXT_MOST, object, reduce};
+
+use crate::clients::Peer;
+use crate::look::Dress;
+use crate::settings::{LANGUAGE_BUILT, Locale, Settings};
+use crate::shell::Shell;
+
+/// What every program is told of the look, which is what the events
+/// say: the same for all but their languages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Told {
+    tokens: String,
+    scheme: look::Scheme,
+    window: (String, u32, u32),
+    text_size: u32,
+    reduce: u32,
+    renderer: Renderer,
+    style: String,
+    languages: String,
+    formats: String,
+    units: (look::Measurement, look::Temperature),
+}
+
+/// A program's look object, and what it was last told.
+#[derive(Debug)]
+struct Bound {
+    object: ObjectId,
+    /// The bundle's ID, if the program is an app: the one whose
+    /// language the person may have chosen.
+    app: Option<String>,
+    told: Option<Told>,
+}
+
+/// What windowd keeps for the programs that hear of the look.
+#[derive(Debug)]
+pub struct Appearance {
+    display: DisplayHandle,
+    /// The theme's side of it, as the desktop is drawn with it.
+    dress: Dress,
+    /// The settings' side: what is reduced, the desktop style, and the
+    /// person's languages, formats and units.
+    reduce: u32,
+    style: &'static str,
+    locale: Locale,
+    objects: Vec<Bound>,
+}
+
+/// `text` as an argument of an event, cut to [`TEXT_MOST`] bytes.
+fn text(text: &str) -> Argument<ObjectId, RawFd> {
+    let mut end = text.len().min(TEXT_MOST);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    // A zero byte ends a string of the protocol's.
+    let whole: Vec<u8> = text.as_bytes()[..end].iter().copied().filter(|&byte| byte != 0).collect();
+    Argument::Str(Some(Box::new(CString::new(whole).unwrap_or_default())))
+}
+
+/// The percent of the size a theme is designed for that `size` makes
+/// its text.
+const fn percent_of(size: Size) -> u32 {
+    match size {
+        Size::Normal => 100,
+        Size::Larger => 133,
+        Size::Largest => 167,
+    }
+}
+
+/// A memory file that holds `tokens` and is not written again.
+fn file_of(tokens: &str) -> std::io::Result<OwnedFd> {
+    let file = MemoryFile::new().and_then(MemoryFile::into_fd)?;
+    let mut file = std::fs::File::from(file);
+    file.write_all(tokens.as_bytes())?;
+    Ok(file.into())
+}
+
+impl Appearance {
+    /// What windowd keeps for the programs that hear of the look on
+    /// `display`: nobody has bound the global yet, and the look is the
+    /// one that is built in.
+    pub fn new(display: &DisplayHandle) -> Appearance {
+        let settings = Settings::default();
+        Appearance {
+            display: display.clone(),
+            dress: Dress::default(),
+            reduce: 0,
+            style: settings.look.style.word(),
+            locale: settings.locale,
+            objects: Vec::new(),
+        }
+    }
+
+    /// The desktop is drawn with `dress` from now on.
+    pub fn dressed(&mut self, dress: &Dress) {
+        self.dress = dress.clone();
+    }
+
+    /// The person's settings are `settings` from now on.
+    pub fn set(&mut self, settings: &Settings) {
+        let look = &settings.look;
+        self.reduce = if look.still { reduce::MOTION } else { 0 };
+        self.reduce |= if look.opaque { reduce::TRANSPARENCY } else { 0 };
+        self.style = look.style.word();
+        self.locale = settings.locale.clone();
+    }
+
+    /// What a program of the application `app` is told now.
+    fn told(&self, app: Option<&str>) -> Told {
+        let dress = &self.dress;
+        let scheme = match dress.scheme {
+            Scheme::Dark => look::Scheme::Dark,
+            Scheme::Light => look::Scheme::Light,
+            Scheme::HighContrast => look::Scheme::HighContrast,
+        };
+        let colour = dress.chosen.colour;
+        let rgb =
+            u32::from(colour.red) << 16 | u32::from(colour.green) << 8 | u32::from(colour.blue);
+        let (least, most) = window_frame::theme::Chosen::INTENSITIES;
+        let intensity = u32::from(dress.chosen.intensity.clamp(least, most));
+        let glass = dress.chosen.glass && dress.scheme != Scheme::HighContrast;
+        let mut languages = self.locale.languages_of(app);
+        if languages.is_empty() {
+            languages.push(LANGUAGE_BUILT.to_owned());
+        }
+        let formats = self.locale.formats.clone().unwrap_or_else(|| languages[0].clone());
+        Told {
+            tokens: dress.tokens.write(),
+            scheme,
+            window: (dress.colour_name.clone(), rgb, intensity),
+            text_size: percent_of(dress.size),
+            reduce: self.reduce,
+            renderer: if glass { Renderer::Glass } else { Renderer::Basic },
+            style: self.style.to_owned(),
+            languages: languages.join(" "),
+            formats,
+            units: (self.locale.measurement, self.locale.temperature),
+        }
+    }
+
+    /// Sends the event `opcode` of `object` with `args`.
+    fn send(
+        &self,
+        object: &ObjectId,
+        opcode: u16,
+        args: impl IntoIterator<Item = Argument<ObjectId, RawFd>>,
+    ) {
+        let event = Message { sender_id: object.clone(), opcode, args: args.into_iter().collect() };
+        // A program that is gone hears nothing.
+        let _ = self.display.backend_handle().send_event(event);
+    }
+
+    /// Tells every program of what changed since it was last told, and
+    /// each that has not been told anything, everything, each in a
+    /// batch that ends in `done`. Returns what could not be sent, a
+    /// line for each thing.
+    pub fn flush(&mut self) -> Vec<String> {
+        let mut said = Vec::new();
+        let mut objects = core::mem::take(&mut self.objects);
+        for bound in &mut objects {
+            let now = self.told(bound.app.as_deref());
+            if bound.told.as_ref() == Some(&now) {
+                continue;
+            }
+            said.extend(self.tell(&bound.object, bound.told.as_ref(), &now));
+            bound.told = Some(now);
+        }
+        self.objects = objects;
+        said
+    }
+
+    /// Sends `object` what differs between `before` and `now`, and
+    /// `done`. A program that was told nothing is told all.
+    fn tell(&self, object: &ObjectId, before: Option<&Told>, now: &Told) -> Option<String> {
+        let changed = |value: &dyn Fn(&Told) -> bool| before.is_none_or(|before| !value(before));
+        let mut failed = None;
+        if changed(&|before| before.tokens == now.tokens) {
+            let sent = file_of(&now.tokens).map(|file| {
+                let size = u32::try_from(now.tokens.len()).unwrap_or(u32::MAX);
+                // The descriptor is the program's once the event is sent.
+                self.send(
+                    object,
+                    object::TOKENS,
+                    vec![Argument::Fd(file.as_raw_fd()), Argument::Uint(size)],
+                );
+            });
+            failed = sent
+                .err()
+                .map(|why| format!("the programs are not told the tokens of the look: {why}"));
+        }
+        if changed(&|before| before.scheme == now.scheme) {
+            self.send(object, object::SCHEME, vec![Argument::Uint(now.scheme as u32)]);
+        }
+        if changed(&|before| before.window == now.window) {
+            let (name, rgb, intensity) = &now.window;
+            let args = vec![text(name), Argument::Uint(*rgb), Argument::Uint(*intensity)];
+            self.send(object, object::WINDOW_COLOR, args);
+        }
+        if changed(&|before| before.text_size == now.text_size) {
+            self.send(object, object::TEXT_SIZE, vec![Argument::Uint(now.text_size)]);
+        }
+        if changed(&|before| before.reduce == now.reduce) {
+            self.send(object, object::REDUCE, vec![Argument::Uint(now.reduce)]);
+        }
+        if changed(&|before| before.renderer == now.renderer) {
+            self.send(object, object::RENDERER, vec![Argument::Uint(now.renderer as u32)]);
+        }
+        if changed(&|before| before.style == now.style) {
+            self.send(object, object::DESKTOP_STYLE, vec![text(&now.style)]);
+        }
+        if changed(&|before| before.languages == now.languages) {
+            self.send(object, object::LANGUAGES, vec![text(&now.languages)]);
+        }
+        if changed(&|before| before.formats == now.formats) {
+            self.send(object, object::FORMATS, vec![text(&now.formats)]);
+        }
+        if changed(&|before| before.units == now.units) {
+            let (measurement, temperature) = now.units;
+            let args = vec![Argument::Uint(measurement as u32), Argument::Uint(temperature as u32)];
+            self.send(object, object::UNITS, args);
+        }
+        self.send(object, object::DONE, []);
+        failed
+    }
+
+    /// `object` is bound by a program of the application `app`, if it
+    /// is an app: it is told everything when the desktop next settles.
+    fn bound(&mut self, object: ObjectId, app: Option<String>) {
+        self.objects.push(Bound { object, app, told: None });
+    }
+
+    /// `object` is gone: nothing more is sent to it.
+    fn unbound(&mut self, object: &ObjectId) {
+        self.objects.retain(|bound| bound.object != *object);
+    }
+}
+
+/// The global, and each program's look object: they keep nothing.
+#[derive(Debug)]
+struct Global;
+
+/// Offers the look on `display`, to every program. The global stays
+/// for as long as the display does.
+pub fn offer(display: &DisplayHandle) -> GlobalId {
+    display.backend_handle().create_global::<Shell>(&LOOK, LOOK.version, Arc::new(Global))
+}
+
+impl GlobalHandler<Shell> for Global {
+    fn bind(
+        self: Arc<Self>,
+        handle: &Handle,
+        shell: &mut Shell,
+        client: ClientId,
+        _global: GlobalId,
+        object: ObjectId,
+    ) -> Arc<dyn ObjectData<Shell>> {
+        let data: Option<Arc<dyn ClientData>> = handle.get_client_data(client).ok();
+        let app = data.as_ref().and_then(|data| data.downcast_ref::<Peer>()?.app());
+        shell.appearance.bound(object, app.map(str::to_owned));
+        self
+    }
+}
+
+impl ObjectData<Shell> for Global {
+    fn request(
+        self: Arc<Self>,
+        _handle: &Handle,
+        _shell: &mut Shell,
+        _client: ClientId,
+        _request: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData<Shell>>> {
+        // `destroy` is the one request, and has no arguments: the
+        // object is let go of in `destroyed`.
+        None
+    }
+
+    fn destroyed(
+        self: Arc<Self>,
+        _handle: &Handle,
+        shell: &mut Shell,
+        _client: ClientId,
+        object: ObjectId,
+    ) {
+        shell.appearance.unbound(&object);
+    }
+}

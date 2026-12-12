@@ -336,6 +336,7 @@ where
         self.shell.title_bars = settings.title_bars.clone();
         self.shell.settle_bars();
         self.shell.windows.still = settings.look.still;
+        self.shell.appearance.set(settings);
         self.shell.changed.windows |= self.marks != settings.reader_mark;
         self.marks = settings.reader_mark;
         if self.colors != settings.colors {
@@ -400,6 +401,7 @@ where
             return;
         }
         self.banners.dress_in(&dress);
+        self.shell.appearance.dressed(&dress);
         self.shell.windows.dress_in(dress);
         // The programs that draw in a title bar hear its new tone.
         self.shell.settle_bars();
@@ -818,6 +820,8 @@ where
         let _ = self.display.flush_clients();
         self.clients.let_go(&mut self.display, &mut self.shell);
         self.shell.refresh();
+        let unsent = self.shell.appearance.flush();
+        self.said.extend(unsent);
         if let Some(pointer) = self.shell.seat.get_pointer() {
             for asked in core::mem::take(&mut self.shell.asked) {
                 self.manager.asked(&mut self.shell, asked, pointer.current_location());

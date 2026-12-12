@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 mod access;
+mod appearance;
 mod apps;
 mod banners;
 mod borrowed;

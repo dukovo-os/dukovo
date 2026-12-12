@@ -235,6 +235,16 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	*"full"*, a button's fill fades in and out under the pointer, or
 	*"reduced"*, it changes at once. *"full"* as built.
 
+*look.transparency*
+	*"full"*, or *"reduced"*, which has the desktop draw its frames
+	basic and tells every program not to let what is behind it show
+	through (*dukovo-look*(7)). *"full"* as built.
+
+*look.style*
+	The desktop's style: *"horizon"*, *"zenith"*, *"quadrant"* or
+	*"meridian"*. It is told to every program with the rest of the look.
+	*"horizon"* as built.
+
 The high contrast scheme takes no window color and has no glass:
 *look.color*, *look.intensity* and *look.frame* are kept and not used
 while it is chosen. Whatever
@@ -246,6 +256,33 @@ color is near it. Nothing shows through it, whatever *look.frame* is.
 
 A change of look holds from the next frame for everything that
 shows, the open windows too.
+
+# LANGUAGE AND UNITS
+
+What windowd tells every program of the person's language, formats and
+units (*dukovo-look*(7)).
+
+*locale.languages*
+	A list of BCP 47 tags, the person's first. Without the key the
+	list is made from the sign-in's *LANGUAGE*, *LC_ALL*,
+	*LC_MESSAGES* and *LANG*, where *C* and *POSIX* mean *"en-US"*.
+	*["en-US"]* as built.
+
+*locale.formats*
+	The BCP 47 tag whose dates, times and numbers the person has.
+	Without the key it is made from the sign-in's *LC_ALL*, *LC_TIME*,
+	*LC_NUMERIC* and *LANG* in the same way, or is the first of
+	*locale.languages*.
+
+*locale.measurement*
+	*"metric"*, *"us"* or *"uk"*. *"metric"* as built.
+
+*locale.temperature*
+	*"celsius"* or *"fahrenheit"*. *"celsius"* as built.
+
+*locale.apps*
+	An object from an app's ID to the language the person chose for it.
+	That language is the first one the app is told.
 
 # POINTER
 
@@ -515,4 +552,4 @@ _~/.config/windowd/pointers/_, _/system/resources/pointers/_
 
 *desktop*(1), *windowd*(1), *windowd-theme*(5), *windowd-pointers*(5),
 *notify-send*(1), *reader*(1),
-*notifyd*(8), *desktop-reader*(8)
+*notifyd*(8), *desktop-reader*(8), *dukovo-look*(7)

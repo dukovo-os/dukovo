@@ -154,6 +154,16 @@ impl Peer {
     pub fn reads(&self) -> bool {
         self.reads
     }
+
+    /// The ID of the bundle the program is in its sandbox, which no
+    /// program chooses (ADR 0841): none for the person's own programs
+    /// and root's.
+    pub fn app(&self) -> Option<&str> {
+        match &self.who.kind {
+            Kind::App(app) => Some(&app.id),
+            Kind::Own | Kind::Elevated => None,
+        }
+    }
 }
 
 impl ClientData for Peer {

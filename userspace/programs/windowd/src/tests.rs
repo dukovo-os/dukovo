@@ -6,6 +6,7 @@
 //! desktop told of each thing as `main` tells it.
 
 mod again;
+mod appearance;
 mod checked;
 mod clipboard;
 mod desks;

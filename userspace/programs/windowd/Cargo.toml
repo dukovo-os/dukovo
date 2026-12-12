@@ -15,6 +15,9 @@ publish.workspace = true
 # accessibility.toml(5) for what a person has not set here (ADR 0889).
 aids = { path = "../aids" }
 display = { path = "../display" }
+# The tokens every app draws with, which windowd resolves and tells
+# every program (ADR 1024).
+dukui-tokens = { path = "../dukui/dukui-tokens" }
 input = { path = "../input" }
 keymap = { path = "../keymap" }
 libc = "0.2.191"

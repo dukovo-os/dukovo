@@ -1661,6 +1661,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-tokens"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6879,6 +6886,7 @@ name = "window-frame"
 version = "1.0.0-alpha.1"
 dependencies = [
  "cosmic-text",
+ "dukui-tokens",
  "radix-fbcon",
  "serde",
  "toml 0.9.12+spec-1.1.0",
@@ -6925,6 +6933,7 @@ dependencies = [
  "desktop-reader",
  "display",
  "display-pattern",
+ "dukui-tokens",
  "input",
  "keymap",
  "libc",

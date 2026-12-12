@@ -95,6 +95,10 @@ windowd offers these Wayland globals:
 |  *dukovo_accessibility_manager_v1*
 :  What a window holds, said for the screen reader (*SCREEN READER*,
    *dukovo-accessibility*(7)).
+|  *dukovo_look_v1*
+:  The person's look, for every program: the scheme, the tokens, the
+   window color, the text size, the language and the units
+   (*dukovo-look*(7)).
 
 A window shows when its program has drawn it for the first time, at
 the size the program drew, in a frame windowd draws around it
@@ -741,5 +745,5 @@ _/system/resources/xkb_
 
 *desktop*(1), *windowd.json*(5), *windowd-theme*(5), *windowd-pointers*(5),
 *bundle*(1), *elevate*(8), *desktop-reader*(8), *dukovo-accessibility*(7),
-*consoled*(8), *inputd*(8), *notifyd*(8), *keymap*(1), *reader*(1),
+*dukovo-look*(7), *consoled*(8), *inputd*(8), *notifyd*(8), *keymap*(1), *reader*(1),
 *radix-display*(2), *radix-input*(2)

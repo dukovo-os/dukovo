@@ -90,6 +90,7 @@ use sysapi::time::monotonic_ns;
 use window_frame::{Bar, Edge};
 
 use crate::access;
+use crate::appearance::{self, Appearance};
 use crate::clients::{self, Kind, Peer};
 use crate::clipboard::Clipboard;
 use crate::constraints::{self, Held};
@@ -146,6 +147,8 @@ pub struct Shell {
     /// and the desktop's screen reader may hear it.
     _accessibility: GlobalId,
     _reader: GlobalId,
+    /// Kept for as long as programs may hear of the person's look.
+    _look: GlobalId,
     /// Where events of windowd's own protocols are sent from.
     display: DisplayHandle,
     popups: PopupManager,
@@ -183,6 +186,8 @@ pub struct Shell {
     pub clipboard: Clipboard,
     /// What the desktop's screen reader is told, and asks for.
     pub reader: Reader,
+    /// What every program is told of the person's look.
+    pub appearance: Appearance,
     /// What changed.
     pub changed: Changed,
     /// The lock lights the keyboards are to show, when they changed.
@@ -221,6 +226,8 @@ impl Shell {
             _session: places::offer(display),
             _accessibility: access::offer(display),
             _reader: reader::offer(display),
+            _look: appearance::offer(display),
+            appearance: Appearance::new(display),
             reader: Reader::new(display),
             stamps: Stamps::offer(display),
             files: Files::default(),

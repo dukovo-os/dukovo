@@ -373,6 +373,73 @@ rests on it:
 *shadow-rows*, *shadow*
 	The shadow under it.
 
+# APP TOKENS
+
+*[app]* holds the tokens of the programs' own windows, which windowd
+tells every program that asks (*dukovo-look*(7)). A token is a key,
+written as a dotted key, with a value of the kind it has:
+
+*text*, *muted*, *instruction*, *category*, *link*, *link-hover*
+	The colors of body text, captions, a main instruction, a category
+	heading and a link, and of a link under the pointer.
+
+*accent*, *on-accent*, *focus*
+	The accent fill, the text on it, and the ring around what has the
+	keyboard.
+
+*ok*, *warn*, *bad*, *ok-soft*, *warn-soft*, *bad-soft*
+	The colors of success, caution and failure, and the ground each
+	has in a message.
+
+*background*, *page*, *pane*, *area*, *area-border*, *sunken*, *border*, *control*
+	The grounds, the line between them, and the fill of a control.
+
+*button.fill.1* to *button.fill.4*, *button.border*, *button.hover.\**, *button.pressed.\**
+	A button's four colors from top to bottom and its edge, and the
+	same under the pointer and pressed.
+
+*item.hover.1*, *item.hover.2*, *item.hover.border*, *item.selected.\**
+	A list's item under the pointer and one that is chosen.
+
+*field.border-top*, *field.border*
+	The edge of a text field: the top line and the others.
+
+*tooltip.fill.1*, *tooltip.fill.2*, *command-bar.1*, *command-bar.2*, *command-bar.border*
+	A tip's fill and the command bar's.
+
+*progress.1* to *progress.3*, *progress.track*
+	A progress bar and its track.
+
+*elevation.dialog*
+	The shadow of a dialog: a list of tables with *dx*, *dy*, *blur*,
+	*spread* and *color*, which is empty for a shadow it does not have.
+
+*high-contrast.line*
+	1 where controls are drawn with a line and no gradient, 0 where
+	they are not.
+
+*space.tight*, *space.label*, *space.related*, *space.unrelated*, *space.margin*, *space.section*, *space.indent*
+	The spacing, in pixels.
+
+*corner.field*, *corner.button*, *corner.balloon*, *corner.menu*, *corner.window*
+	The radius of a corner.
+
+*control-size.height*, *control-size.button-width*, *control-size.row*, *control-size.progress*
+	The sizes of the controls.
+
+*motion.short*, *motion.medium*, *motion.long*, *motion.ease*
+	The durations of motion, in milliseconds, and the curve, four
+	numbers.
+
+*font.ui*, *font.mono*, *font.brand*
+	The families of text: a list of names, tried in order.
+
+*[light.app]* and *[high-contrast.app]* are laid over *[app]* key by
+key, as the schemes of the other tables are (*SCHEMES*). A color is
+as in *VALUES*. A key that is not an app token and a value of another
+kind or out of its range are said by file and key (*MISTAKES*); a token
+a theme leaves out has the built-in theme's value.
+
 # WORDS
 
 *[fonts]*
@@ -438,4 +505,4 @@ _/system/resources/fonts/_
 
 # SEE ALSO
 
-*windowd.json*(5), *windowd*(1), *desktop*(1)
+*windowd.json*(5), *windowd*(1), *desktop*(1), *dukovo-look*(7)

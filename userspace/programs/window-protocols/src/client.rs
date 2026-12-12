@@ -6,7 +6,8 @@
 //! giving a window the name the window server knows it again by
 //! (`dukovo_session_v1`, ADR 0729), and saying what a window holds
 //! (`dukovo_accessibility_v1`, ADR 0880). The screen reader's side of
-//! its own protocol is here too (`dukovo_reader_v1`, ADR 0881).
+//! its own protocol is here too (`dukovo_reader_v1`, ADR 0881), and so
+//! is hearing the person's look (`dukovo_look_v1`, ADR 1024).
 //!
 //! The protocols are spoken from this crate's tables, by the numbers of
 //! their requests and events, with no code written by a tool: this is
@@ -16,13 +17,17 @@
 
 use std::ffi::CString;
 use std::fmt;
+use std::fs::File;
+use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::unix::fs::FileExt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Interface, Message};
 
 use crate::accessibility::{self, Action, Spot, accessible, wanted};
+use crate::look::{self, LOOK, Measurement, Renderer, TOKENS_MOST, Temperature};
 use crate::reader::{self, HELD_SHIFT, HOW_AFTER, HOW_NOW, Kind, Typed, event, request as asks};
 use crate::session;
 use crate::title_bar::{self, Mode, Scheme, bar};
@@ -651,5 +656,237 @@ impl Reader {
             }
             None => self.ask(asks::NO_MARK, []),
         }
+    }
+}
+
+/// The window color the person chose, as the look says it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowColor {
+    /// Its name in the theme, or `#RRGGBB`.
+    pub name: String,
+    /// The color as 0xRRGGBB.
+    pub rgb: u32,
+    /// How much of it the frames take, from 15 to 85.
+    pub intensity: u32,
+}
+
+/// What the window server last said of the person's look, as of the
+/// last `done`: what it has not said yet is the first of its kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LookSaid {
+    /// The scheme that shows.
+    pub scheme: look::Scheme,
+    /// The window color.
+    pub window_color: WindowColor,
+    /// The text size, in percent.
+    pub text_size: u32,
+    /// What is reduced: the bits of [`look::reduce`].
+    pub reduce: u32,
+    /// How frames are drawn.
+    pub renderer: Renderer,
+    /// The desktop style's name.
+    pub desktop_style: String,
+    /// The person's languages, the one they prefer first.
+    pub languages: Vec<String>,
+    /// The locale of numbers and dates.
+    pub formats: String,
+    /// The system of measurement.
+    pub measurement: Measurement,
+    /// The temperature scale.
+    pub temperature: Temperature,
+    /// How many bytes the file of tokens has, if one came.
+    pub tokens_size: Option<u32>,
+    /// How many batches of events ended in `done`.
+    pub batches: u32,
+}
+
+impl Default for LookSaid {
+    fn default() -> LookSaid {
+        LookSaid {
+            scheme: look::Scheme::Dark,
+            window_color: WindowColor::default(),
+            text_size: 100,
+            reduce: 0,
+            renderer: Renderer::Glass,
+            desktop_style: String::new(),
+            languages: Vec::new(),
+            formats: String::new(),
+            measurement: Measurement::Metric,
+            temperature: Temperature::Celsius,
+            tokens_size: None,
+            batches: 0,
+        }
+    }
+}
+
+/// One event of a batch, until the `done` that ends it.
+#[derive(Debug)]
+enum Change {
+    Tokens(OwnedFd, u32),
+    Scheme(look::Scheme),
+    WindowColor(WindowColor),
+    TextSize(u32),
+    Reduce(u32),
+    Renderer(Renderer),
+    DesktopStyle(String),
+    Languages(Vec<String>),
+    Formats(String),
+    Units(Measurement, Temperature),
+}
+
+/// What the look object heard, behind a lock for the program to look
+/// at: what is whole, the file of tokens that came with it, and the
+/// events of the batch that is not whole yet.
+#[derive(Debug, Default)]
+struct Sees(Mutex<Seen>);
+
+#[derive(Debug, Default)]
+struct Seen {
+    said: LookSaid,
+    file: Option<OwnedFd>,
+    batch: Vec<Change>,
+}
+
+impl Seen {
+    /// Takes the batch in: the program has all of one change.
+    fn settle(&mut self) {
+        for change in self.batch.drain(..) {
+            match change {
+                Change::Tokens(file, size) => {
+                    self.said.tokens_size = Some(size);
+                    self.file = Some(file);
+                }
+                Change::Scheme(scheme) => self.said.scheme = scheme,
+                Change::WindowColor(color) => self.said.window_color = color,
+                Change::TextSize(percent) => self.said.text_size = percent,
+                Change::Reduce(bits) => self.said.reduce = bits,
+                Change::Renderer(renderer) => self.said.renderer = renderer,
+                Change::DesktopStyle(style) => self.said.desktop_style = style,
+                Change::Languages(tags) => self.said.languages = tags,
+                Change::Formats(locale) => self.said.formats = locale,
+                Change::Units(measurement, temperature) => {
+                    self.said.measurement = measurement;
+                    self.said.temperature = temperature;
+                }
+            }
+        }
+        self.said.batches = self.said.batches.wrapping_add(1);
+    }
+}
+
+impl ObjectData for Sees {
+    fn event(
+        self: Arc<Self>,
+        _backend: &Backend,
+        mut event: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData>> {
+        let change = match (event.opcode, &mut event.args[..]) {
+            (look::object::TOKENS, [_, Argument::Uint(size)]) if *size <= TOKENS_MOST => {
+                let size = *size;
+                match event.args.swap_remove(0) {
+                    Argument::Fd(file) => Some(Change::Tokens(file, size)),
+                    _ => None,
+                }
+            }
+            (look::object::SCHEME, [Argument::Uint(scheme)]) => {
+                Some(Change::Scheme(look::Scheme::of(*scheme)))
+            }
+            (
+                look::object::WINDOW_COLOR,
+                [Argument::Str(Some(name)), Argument::Uint(rgb), Argument::Uint(intensity)],
+            ) => Some(Change::WindowColor(WindowColor {
+                name: string(name),
+                rgb: *rgb & 0xff_ffff,
+                intensity: *intensity,
+            })),
+            (look::object::TEXT_SIZE, [Argument::Uint(percent)]) => {
+                Some(Change::TextSize(*percent))
+            }
+            (look::object::REDUCE, [Argument::Uint(bits)]) => Some(Change::Reduce(*bits)),
+            (look::object::RENDERER, [Argument::Uint(renderer)]) => {
+                Some(Change::Renderer(Renderer::of(*renderer)))
+            }
+            (look::object::DESKTOP_STYLE, [Argument::Str(Some(style))]) => {
+                Some(Change::DesktopStyle(string(style)))
+            }
+            (look::object::LANGUAGES, [Argument::Str(Some(tags))]) => {
+                let tags = string(tags).split_whitespace().map(str::to_owned).collect();
+                Some(Change::Languages(tags))
+            }
+            (look::object::FORMATS, [Argument::Str(Some(locale))]) => {
+                Some(Change::Formats(string(locale)))
+            }
+            (look::object::UNITS, [Argument::Uint(measurement), Argument::Uint(temperature)]) => {
+                Some(Change::Units(Measurement::of(*measurement), Temperature::of(*temperature)))
+            }
+            (look::object::DONE, []) => {
+                self.0.lock().unwrap_or_else(PoisonError::into_inner).settle();
+                None
+            }
+            _ => None,
+        };
+        if let Some(change) = change {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).batch.push(change);
+        }
+        None
+    }
+
+    fn destroyed(&self, _object: ObjectId) {}
+}
+
+/// The look object: through it a program hears what the person's look
+/// is (dukovo-look(7)).
+#[derive(Debug)]
+pub struct Look {
+    backend: Backend,
+    object: ObjectId,
+    sees: Arc<Sees>,
+}
+
+impl Look {
+    /// Binds the look from the global `global` of `registry`, which the
+    /// window server offers every program.
+    ///
+    /// # Errors
+    ///
+    /// When the registry is gone.
+    pub fn bind(backend: &Backend, registry: &ObjectId, global: Global) -> Result<Look, NotSent> {
+        let sees = Arc::new(Sees::default());
+        let object = bind_with(backend, registry, global, &LOOK, sees.clone())?;
+        Ok(Look { backend: backend.clone(), object, sees })
+    }
+
+    /// What the window server said of the look, as of the last batch it
+    /// ended with `done`.
+    pub fn said(&self) -> LookSaid {
+        self.sees.0.lock().unwrap_or_else(PoisonError::into_inner).said.clone()
+    }
+
+    /// The file of tokens the window server last sent, as of the last
+    /// `done`: the compact form, for `dukui-tokens` to read. `None`
+    /// before one came.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read, or has fewer bytes than the event
+    /// said.
+    pub fn tokens(&self) -> io::Result<Option<Vec<u8>>> {
+        let seen = self.sees.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (Some(file), Some(size)) = (&seen.file, seen.said.tokens_size) else {
+            return Ok(None);
+        };
+        let file = File::from(file.try_clone()?);
+        let mut bytes = vec![0; size as usize];
+        file.read_exact_at(&mut bytes, 0)?;
+        Ok(Some(bytes))
+    }
+
+    /// Stops hearing of the look.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn stop(self) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, look::object::DESTROY, [], None, None).map(|_| ())
     }
 }

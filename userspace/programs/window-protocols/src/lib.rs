@@ -21,6 +21,7 @@ use wayland_backend::protocol::Interface;
 
 pub mod accessibility;
 pub mod client;
+pub mod look;
 pub mod reader;
 pub mod session;
 pub mod title_bar;

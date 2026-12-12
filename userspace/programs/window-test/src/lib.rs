@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+mod appearance;
 mod clipboard;
 mod described;
 
@@ -62,6 +63,7 @@ use wayland_protocols::xdg::shell::client::{
 };
 use window_protocols::client;
 
+pub use appearance::{LookSaid, WindowColor};
 pub use clipboard::KINDS;
 pub use described::ReaderTold;
 pub use window_protocols::accessibility::{Action, Spot};
@@ -255,6 +257,8 @@ struct Told {
     /// and the screen reader's, which only the reader is offered.
     describes: Option<client::Global>,
     reads: Option<client::Global>,
+    /// The global that tells a program the person's look.
+    looks: Option<client::Global>,
     /// The number of the global that names windows.
     names: Option<u32>,
     decorations: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
@@ -394,6 +398,8 @@ pub struct Client {
     mouse: Option<zwp_relative_pointer_v1::ZwpRelativePointerV1>,
     /// The screen reader's object, for a program that is the reader.
     reader: Option<client::Reader>,
+    /// The object the program hears the person's look through.
+    look: Option<client::Look>,
 }
 
 /// The object a window holds the pointer with.
@@ -447,7 +453,7 @@ impl Client {
         let connection = connection.clone();
         let (window, popup, pointer_shown) = (None, None, None);
         let (covers, asks_shown) = (None, false);
-        let (holds, mouse, reader) = (None, None, None);
+        let (holds, mouse, reader, look) = (None, None, None, None);
         Ok(Client {
             connection,
             queue,
@@ -460,6 +466,7 @@ impl Client {
             holds,
             mouse,
             reader,
+            look,
         })
     }
 
@@ -1614,6 +1621,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "dukovo_session_manager_v1" => told.names = Some(name),
                 "dukovo_accessibility_manager_v1" => told.describes = Some((name, version)),
                 "dukovo_reader_v1" => told.reads = Some((name, version)),
+                "dukovo_look_v1" => told.looks = Some((name, version)),
                 "zwp_input_timestamps_manager_v1" => {
                     told.times = Some(registry.bind(name, 1, handle, ()));
                 }
