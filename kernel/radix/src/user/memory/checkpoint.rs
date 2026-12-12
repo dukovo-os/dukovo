@@ -306,15 +306,23 @@ impl SpaceObject {
     /// its regions from the one that holds or follows `from`, as many as
     /// fit in `out`, as radix-address-space(2)'s `regions` does: where the
     /// next region starts (0 after the last), how many it wrote, and how
-    /// many bytes they took. A region whose record does not fit even alone
-    /// is invalid_argument.
+    /// many bytes they took. The vDSO's record names its build ID and the
+    /// entries of its table ([`crate::user::vdso::named`]), so that a
+    /// restore knows whether a thread inside it may go on. A region whose
+    /// record does not fit even alone is invalid_argument.
     pub fn region_records(&self, from: u64, out: &mut [u8]) -> Result<(u64, u32, usize)> {
         let vdso = self.vdso.load(Ordering::Relaxed);
+        let (build_id, entries) = crate::user::vdso::named(self);
         let regions = self.regions.lock();
         let (mut used, mut count) = (0, 0u32);
         for region in &regions[first_after(&regions, from)..] {
-            let (record, path) = self.record_of(region, vdso);
-            let Some(size) = write_region(&mut out[used..], &record, path, &[]) else {
+            let (mut record, path) = self.record_of(region, vdso);
+            let mut name: &[u8] = &[];
+            if record.kind == RegionKind::Vdso.raw() {
+                record.offset = u64::from(entries);
+                name = build_id;
+            }
+            let Some(size) = write_region(&mut out[used..], &record, path, name) else {
                 if count == 0 {
                     return Err(Kernel::InvalidArgument.status(1));
                 }

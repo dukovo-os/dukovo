@@ -1702,6 +1702,9 @@ impl SpaceObject {
             // The child maps what this space does, shared memory included.
             child.may_share.store(self.may_share.load(Ordering::Relaxed), Ordering::Release);
             child.vdso.store(self.vdso.load(Ordering::Relaxed), Ordering::Relaxed);
+            // The child's program knows the same old vDSO table this one's
+            // does, and a checkpoint of it names that table's entries.
+            child.vdso_moved.store(self.vdso_moved.load(Ordering::Relaxed), Ordering::Relaxed);
             child.stack.store(self.stack.load(Ordering::Relaxed), Ordering::Relaxed);
             // The child notes written pages as this space does, and its
             // pages keep their marks.

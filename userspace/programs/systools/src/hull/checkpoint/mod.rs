@@ -84,7 +84,8 @@ pub struct Area {
     pub end: u64,
     /// The radix-address-space(2) rights it is mapped with.
     pub rights: u64,
-    /// For a mapping of a file, the offset of its first page there.
+    /// For a mapping of a file, the offset of its first page there; for
+    /// the vDSO, how many entries of its table the process calls through.
     pub offset: u64,
     /// For shared pages, their token.
     pub token: u64,
@@ -95,7 +96,8 @@ pub struct Area {
     /// The path of the file it maps in the process's view, if the kernel
     /// kept it whole.
     pub path: Vec<u8>,
-    /// The name `PR_SET_VMA_ANON_NAME` gave it.
+    /// The name `PR_SET_VMA_ANON_NAME` gave it; for the vDSO, its build
+    /// ID, empty if the kernel names none.
     pub name: Vec<u8>,
 }
 

@@ -199,6 +199,19 @@ pub fn map_at(space: &SpaceObject, at: u64, build_id: &[u8], entries: u32) -> Re
     Ok(same)
 }
 
+/// What the region record of `space`'s vDSO names it by, for
+/// radix-address-space(2)'s `regions`: this kernel's vDSO's build ID,
+/// empty if it has none, and how many entries of its table the program
+/// calls through. That is all of them, but after a restore from another
+/// build ([`map_at`]): the program found its entries in the old build,
+/// so a restore elsewhere needs no more than the old table's.
+pub fn named(space: &SpaceObject) -> (&'static [u8], u32) {
+    let image = radix_vdso::IMAGE;
+    let build_id = radix_vdso::build_id(image).unwrap_or(&[]);
+    let entries = radix_vdso::entries(image).unwrap_or(0);
+    (build_id, space.vdso_moved().map_or(entries, |old| old.min(entries)))
+}
+
 /// Whether `address` is in `space`'s vDSO.
 pub fn holds(space: &SpaceObject, address: u64) -> bool {
     let code = space.vdso_code();

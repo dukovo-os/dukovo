@@ -135,7 +135,10 @@ struct RegionRecord {
     end: u64;
     /// The radix-address-space(2) rights it is mapped with.
     rights: u64;
-    /// For a mapping of a file, the offset in the file of its first page.
+    /// For a mapping of a file, the offset in the file of its first page;
+    /// for the vDSO, how many entries of its table the process calls
+    /// through, which a restore onto another build needs that build's
+    /// table to hold (radix-address-space(2)'s `map_vdso`).
     offset: u64;
     /// For shared pages (shared anonymous memory, a memory file, a
     /// segment), the token of the pages: two mappings with one token map
@@ -147,7 +150,8 @@ struct RegionRecord {
     flags: u32;
     /// The length of the file's path in the process's view, 0 for none.
     path_length: u32;
-    /// The length of its name, 0 for none.
+    /// The length of its name, 0 for none: for the vDSO, its build ID,
+    /// 0 for a build that has none.
     name_length: u32;
 }
 

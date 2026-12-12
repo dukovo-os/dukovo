@@ -214,6 +214,8 @@ struct Found {
     space: Option<u32>,
     /// Its mappings, before their runs.
     regions: Vec<Region>,
+    /// What the kernel names its vDSO by, if it maps one.
+    vdso: Option<Vdso>,
 }
 
 /// A System V segment of the container.
@@ -372,6 +374,7 @@ impl Walk<'_, '_> {
             threads: Vec::new(),
             space: None,
             regions: Vec::new(),
+            vdso: None,
         };
         if ended {
             return Ok(process);
@@ -380,6 +383,9 @@ impl Walk<'_, '_> {
         self.taken.push(space);
         process.space = Some(space);
         let areas = self.calls.regions(space)?;
+        let vdso =
+            areas.iter().find(|area| RegionKind::from_raw(area.kind) == Some(RegionKind::Vdso));
+        process.vdso = vdso.map(vdso_of);
         process.regions =
             areas.iter().map(|area| region_of(pid, area)).collect::<Result<_, _>>()?;
         if !self.request.options.pre_dump {
@@ -518,12 +524,14 @@ impl Walk<'_, '_> {
             .collect();
         let threads = found.iter().flat_map(|process| &process.threads);
         let xsave = threads.fold(0, |all, thread| all | thread.xsave);
-        // The kernel names no vDSO's build to a program: the image names
-        // none, which a restore maps as another build.
-        let vdso = found
-            .iter()
-            .any(|process| process.regions.iter().any(|region| region.kind == Mapping::Vdso))
-            .then(Vdso::default);
+        // Every process maps this kernel's vDSO, of one build. A restore
+        // onto another build needs a table that holds the most entries any
+        // of them calls through.
+        let mut named = found.iter().filter_map(|process| process.vdso.as_ref());
+        let vdso = named.next().map(|first| Vdso {
+            build_id: first.build_id.clone(),
+            entries: named.fold(first.entries, |most, vdso| most.max(vdso.entries)),
+        });
         Ok(Header {
             format: FORMAT,
             hull: env!("CARGO_PKG_VERSION").into(),
@@ -541,11 +549,16 @@ impl Walk<'_, '_> {
     }
 }
 
-/// Refuses a thread that a restore could not let go on: one inside the
-/// vDSO, or with a signal handler's frame there. The image cannot name the
-/// vDSO's build, so a restore maps the vDSO as another build, where the
-/// kernel lets a thread go on only outside it.
+/// Refuses a thread that no restore could let go on: one inside the vDSO,
+/// or with a signal handler's frame there, where the kernel names no build
+/// of the vDSO, as a restore then maps it as another build. Named, the
+/// thread goes on wherever it is after a restore onto the same build, and
+/// onto another the kernel refuses it then if it is outside the entry
+/// table (radix-process(2)'s `restore_thread`).
 fn check_vdso(process: &Found) -> Result<(), String> {
+    if process.vdso.as_ref().is_some_and(|vdso| !vdso.build_id.is_empty()) {
+        return Ok(());
+    }
     let vdso = process.regions.iter().find(|region| region.kind == Mapping::Vdso);
     for thread in &process.threads {
         if thread.vdso_frames != 0 || vdso.is_some_and(|vdso| vdso.holds(thread.rip)) {
@@ -586,6 +599,14 @@ fn tree_order(mut found: Vec<Found>) -> Result<Vec<Found>, String> {
     Ok(ordered)
 }
 
+/// What the vDSO's mapping `area` names it by: its record's name is the
+/// build ID, and its offset how many entries of its table the process
+/// calls through (radix-checkpoint(2)'s RegionRecord).
+fn vdso_of(area: &Area) -> Vdso {
+    let entries = u32::try_from(area.offset).unwrap_or(u32::MAX);
+    Vdso { build_id: image::hex(&area.name), entries }
+}
+
 /// The image's region of a mapping `regions` gave, before its runs.
 fn region_of(pid: u32, area: &Area) -> Result<Region, String> {
     let at = area.start;
@@ -614,12 +635,15 @@ fn region_of(pid: u32, area: &Area) -> Result<Region, String> {
             "process {pid} maps a file at {at:#x} whose path the kernel did not keep whole"
         ));
     }
-    let name = if area.name.is_empty() { None } else { Some(text(&area.name, "name")?) };
+    // The vDSO's name and offset are its build's, which the image's header
+    // keeps ([`vdso_of`]).
+    let vdso = kind == Mapping::Vdso;
+    let name = if area.name.is_empty() || vdso { None } else { Some(text(&area.name, "name")?) };
     Ok(Region {
         start: area.start,
         end: area.end,
         rights: area.rights,
-        offset: area.offset,
+        offset: if vdso { 0 } else { area.offset },
         token: area.token,
         kind,
         flags: area.flags,

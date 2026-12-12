@@ -261,12 +261,16 @@ interface address_space = 0x0003 version 6 {
     /// the file's path in the process's view (none if it was too long to
     /// keep whole) and the offset, for shared pages their token, and the
     /// name `PR_SET_VMA_ANON_NAME` gave it (flags and names the kernel
-    /// does not keep are 0 and none). A buffer too small for the first
-    /// record is invalid_argument. Only on a space of a frozen, settled
-    /// domain, not the caller's: invalid_argument otherwise. Needs the
-    /// control right. (Since version 6, ADR 0955.)
+    /// does not keep are 0 and none). The vDSO's record names its build
+    /// ID and how many entries of its table the process calls through, as
+    /// `map_vdso` takes them, so that a restore onto the same build lets a
+    /// thread inside it go on. A buffer too small for the first record is
+    /// invalid_argument. Only on a space of a frozen, settled domain, not
+    /// the caller's: invalid_argument otherwise. Needs the control right.
+    /// (Since version 6, ADR 0955.)
     method regions = 15 (from: addr, records: out bytes) -> (next: addr, count: u32)
-        raises [no_such_slot, empty_slot, missing_rights, invalid_argument, bad_address];
+        raises [no_such_slot, empty_slot, missing_rights, invalid_argument, bad_address,
+                no_memory];
     /// Writes the pages of the mapping at `address` that are the space's
     /// own, from `address` for `size` bytes, in order, to the file in the
     /// caller's slot `file` from `offset` (a page boundary), and a PageRun
@@ -334,7 +338,7 @@ interface address_space = 0x0003 version 6 {
     /// (Since version 6, ADR 0955.)
     method map_vdso = 20 (at: addr, build_id: in bytes, entries: u32) -> (same_build: bool)
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, already_mapped,
-                busy, not_supported, no_memory];
+                busy, not_supported, bad_address, no_memory];
     /// Starts noting, with `on`, which private pages are written from now
     /// on, as Linux's soft-dirty bits do, so that `save_pages` with
     /// written_only writes those alone; or stops. Each page costs one

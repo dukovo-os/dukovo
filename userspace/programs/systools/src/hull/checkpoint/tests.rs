@@ -904,6 +904,39 @@ fn the_thread_numbered_as_its_process_is_restored_first() {
     assert_eq!(threads, ["restore_thread 3 3", "restore_thread 3 8"]);
 }
 
+/// A vDSO the kernel names, of build `abcd0123`, at `at` in pages after
+/// the fake's others, whose table the process calls `entries` entries of.
+fn vdso_area(at: u64, entries: u64) -> Area {
+    Area {
+        offset: entries,
+        name: vec![0xab, 0xcd, 0x01, 0x23],
+        ..area(at, 1, RegionKind::Vdso, b"")
+    }
+}
+
+#[test]
+fn a_thread_inside_a_named_vdso_is_carried_and_the_build_mapped_again() {
+    let mut processes = container();
+    // Process 1's thread is at TEXT + 0x1000 (`thread_record`), in the
+    // vDSO after one page of its program.
+    processes[1].areas[0].end = TEXT + PAGE_SIZE;
+    processes[1].areas.insert(1, vdso_area(TEXT + PAGE_SIZE, 12));
+    // Process 2 was restored from a build whose table had more entries.
+    processes[2].areas.push(vdso_area(HEAP + 3 * PAGE_SIZE, 20));
+    let (image, dir) = image_of("vdso-named", processes);
+    let vdso = image.header.vdso.clone().unwrap();
+    assert_eq!((vdso.build_id.as_str(), vdso.entries), ("abcd0123", 20));
+    let first = image.processes.iter().find(|process| process.entry.pid == 1).unwrap();
+    let region = first.memory.regions.iter().find(|region| region.kind == Mapping::Vdso).unwrap();
+    assert_eq!((region.name.as_deref(), region.offset), (None, 0));
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    restored.unwrap();
+    let mapped = fake.system.all("map_vdso ");
+    assert_eq!(mapped.len(), 2, "{mapped:#?}");
+    assert!(mapped.iter().any(|call| call.ends_with(" 0x401000 4 20")), "{mapped:#?}");
+    assert!(mapped.iter().any(|call| call.ends_with(" 0x803000 4 20")), "{mapped:#?}");
+}
+
 /// Where the fake's processes attach System V segment 3, whose pages'
 /// token this is too.
 const SEGMENT: u64 = 0x200_0000;
