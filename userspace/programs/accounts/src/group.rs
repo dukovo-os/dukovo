@@ -23,18 +23,18 @@
 //! counts from each member's next sign-in, as on Linux.
 
 use crate::{
-    ADMINS, CONSOLE, FIRST_USER, Group, LAST_USER, LINE_MAX, SESSION, SOCKET_GROUP_SUFFIX, Table,
-    User, WITHOUT_PASSWORD, check_name, free_number, other_groups, shown,
+    ADMINS, CONSOLE, DISPLAY, FIRST_USER, Group, LAST_USER, LINE_MAX, SESSION, SOCKET_GROUP_SUFFIX,
+    Table, User, WITHOUT_PASSWORD, check_name, free_number, other_groups, shown,
 };
 
 /// The names of groups that the system keeps, which no group people make
-/// and no account takes: the system makes [`ADMINS`], [`WITHOUT_PASSWORD`]
-/// and [`CONSOLE`] when it first needs them, and would find another's
-/// group in their place; [`SESSION`] is sessiond's account's own;
-/// `nobody` and `nogroup` are the names other systems give the group of
-/// no one.
-pub const RESERVED: [&str; 7] =
-    ["root", ADMINS, WITHOUT_PASSWORD, CONSOLE, SESSION, "nobody", "nogroup"];
+/// and no account takes: the system makes [`ADMINS`], [`WITHOUT_PASSWORD`],
+/// [`CONSOLE`] and [`DISPLAY`] when it first needs them, and would find
+/// another's group in their place; [`SESSION`] is sessiond's account's
+/// own; `nobody` and `nogroup` are the names other systems give the group
+/// of no one.
+pub const RESERVED: [&str; 8] =
+    ["root", ADMINS, WITHOUT_PASSWORD, CONSOLE, DISPLAY, SESSION, "nobody", "nogroup"];
 
 /// What kind of group a group is, which says what changes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

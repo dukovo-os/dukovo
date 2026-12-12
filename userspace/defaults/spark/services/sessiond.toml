@@ -18,6 +18,10 @@ description = "Graphical sign-in"
 program = "/system/commands/sessiond"
 # The account it runs as, which owns nothing but its own folders.
 account = "session"
+# The group the kernel lets open the display's control file and read the
+# input layer's, which are root's otherwise; authd makes it with the
+# account.
+groups = ["display"]
 # `service sessiond enable` and `service sessiond disable` set this.
 enabled = false
 # After consoled, authd and inputd, whose screens, accounts and devices
@@ -41,13 +45,13 @@ memory = "64M"
 # its sockets; and its state, where it keeps which aids of the
 # accessibility menu are on.
 files.read-write = ["/devices/display/control", "/system/live/sessiond", "/system/state/sessiond"]
-# The input devices, to read the keys and the pointer, and their
-# control file within, for the time of the last input; every process,
-# to tell whose a session is; and the sockets of inputd, consoled and
-# authd, which it only connects to. The resources hold the fonts and
-# themes it draws with.
+# The input layer's control file, for the time of the last input (inputd
+# hands it the keyboards and pointers themselves); every process, to tell
+# whose a session is; and the sockets of inputd, consoled and authd, which
+# it only connects to. The resources hold the fonts and themes it draws
+# with.
 files.read = [
-    "/devices/input",
+    "/devices/input/control",
     "/processes",
     "/system/live/inputd",
     "/system/live/consoled",

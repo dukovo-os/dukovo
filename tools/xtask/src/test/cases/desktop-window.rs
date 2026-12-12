@@ -108,7 +108,7 @@ pub(super) fn first_window(vm: &mut Vm, case: &Case, card: &str) -> Result<(), S
     // before.
     watch.step(vm, "stayed")?;
     vm.expect_anywhere("consoled: the program that has the screens stands in tty1 again")?;
-    vm.expect_anywhere("desktop: the desktop stands in console 1 again")?;
+    vm.expect_anywhere("desktop: consoled lets it stand in console 1 again")?;
     vm.press(&["ctrl-alt-f2"])?;
     vm.expect_screen(&[&console_line(2)])?;
     vm.press(&["ctrl-alt-f1"])?;

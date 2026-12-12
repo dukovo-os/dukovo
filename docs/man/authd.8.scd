@@ -171,9 +171,10 @@ closes the connection, but for a session (below):
 	account's. _members_ are the names of people's accounts, with
 	commas between them, or empty. The name is one an account's may be
 	and that no group or account has, and is none of *root*, *admins*,
-	*elevate-without-password*, *console*, *nobody* and *nogroup*, nor
-	ends in *-socket* (*ACC-111*). A member is an account of a person,
-	a number from 1000 to 59999, in at most 32 groups besides its own
+	*elevate-without-password*, *console*, *display*, *session*, *nobody*
+	and *nogroup*, nor ends in *-socket* (*ACC-111*). A member is an
+	account of a person, a number from 1000 to 59999, in at most 32
+	groups besides its own
 	(*ACC-101*, *ACC-113*), and the group's line in the group file is
 	at most 510 bytes without its newline, as the C library reads no
 	more of a line (*ACC-113*). Answers *ok* and the number. Only root

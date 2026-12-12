@@ -111,6 +111,16 @@ pub const CONSOLE_GROUP: u32 = 12;
 /// service's: authd takes the requests that draw the sign-in, lock and
 /// secure screens from it alone, and no person's account takes its name.
 pub const SESSION: &str = "session";
+
+/// The group that may open the display's control file and read the input
+/// layer's, which are root's otherwise (radix-display(2), radix-input(2)):
+/// authd makes it for [`SESSION`] alone, and sessiond's service file
+/// names it (ADR 1120).
+pub const DISPLAY: &str = "display";
+
+/// The [`DISPLAY`] group's number, which the kernel gives the two control
+/// files.
+pub const DISPLAY_GROUP: u32 = 13;
 /// The folders a new home has, as the security design names them: each
 /// of the user's own, with `applications` for their bundles and
 /// `app-data` for apps' private data (Phase 13d).
@@ -653,6 +663,12 @@ pub fn set_without_password(
 /// it out.
 pub fn set_console(groups: &mut Table<Group>, name: &str, member: bool) -> Result<(), String> {
     set_member(groups, CONSOLE, CONSOLE_GROUP, name, member)
+}
+
+/// Lists `name` in the [`DISPLAY`] group, made if there is none, or takes
+/// it out.
+pub fn set_display(groups: &mut Table<Group>, name: &str, member: bool) -> Result<(), String> {
+    set_member(groups, DISPLAY, DISPLAY_GROUP, name, member)
 }
 
 /// Lists `name` among the members of the group `group`, made with the

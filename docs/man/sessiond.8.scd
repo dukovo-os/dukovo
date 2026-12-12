@@ -20,7 +20,10 @@ screens to the window server of the session in front (*windowd*(1), *A
 SCREEN SESSION*), and takes them back to lock it (ADR 1120). It runs as
 the account *session*, a service account that *authd* makes when it
 starts if it is missing, with the home _/system/state/sessiond_ and no
-password. It is started by *spark*(8), and Desktop installs turn it on
+password. The account is the one member of the group *display* (number
+13), which *authd* makes with it: the kernel lets that group open the
+display's control file and read the input layer's, which are root's
+otherwise, and _sessiond.toml_ names it. It is started by *spark*(8), and Desktop installs turn it on
 (ADR 1063); on any other install _sessiond.toml_ ships off.
 
 sessiond has console 7, the graphical console that *consoled*(8) lends

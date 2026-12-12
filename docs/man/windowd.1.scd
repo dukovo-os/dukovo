@@ -770,8 +770,8 @@ The window server waits for no service (ADR 0849):
   the keys. It then asks consoled to stand in its console again, on
   _/system/live/consoled/stands_, with a descriptor of its holder
   that consoled may read and pass on. From consoled's *stands* on,
-  Ctrl+Alt+F1 to F12 work as before, and windowd logs *the desktop
-  stands in console N again*. At *refused* it asks no more.
+  Ctrl+Alt+F1 to F12 work as before, and windowd logs *consoled lets
+  it stand in console N again*. At *refused* it asks no more.
 - When inputd's connection ends, it reads the devices it has until
   inputd answers again, then lets those go and reads the ones inputd
   hands it anew, and logs *inputd is back*. inputd is given a
