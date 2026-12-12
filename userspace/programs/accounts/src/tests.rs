@@ -1758,3 +1758,13 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
         assert!(Request::decode(malformed).is_err(), "{malformed:?}");
     }
 }
+
+#[test]
+fn a_password_typed_at_a_prompt_goes_with_its_request() {
+    let mut prompted = Request::Prompted { id: 3, typed: Prompted::Password(b"hunter2".to_vec()) };
+    prompted.wipe();
+    let Request::Prompted { typed: Prompted::Password(password), .. } = &prompted else {
+        panic!("{prompted:?}");
+    };
+    assert!(password.is_empty());
+}

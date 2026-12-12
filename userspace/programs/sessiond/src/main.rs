@@ -1473,7 +1473,12 @@ impl Sessiond {
         let in_front = self.sessions.shows_own();
         let magnifier = self.aids[Aid::Magnifier.index()];
         for (at, (left, size)) in self.display.screens().into_iter().enumerate() {
-            let look = draw::Look { theme: &theme, letters: &*self.letters, zoom: zoom_of(size) };
+            let look = draw::Look {
+                theme: &theme,
+                letters: &*self.letters,
+                zoom: zoom_of(size),
+                backdrop: None,
+            };
             let panel_here = at == 0;
             let drawn = draw::draw(&view, &look, size, panel_here);
             let mut pixels = drawn.pixels;

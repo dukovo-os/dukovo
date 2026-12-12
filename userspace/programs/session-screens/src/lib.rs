@@ -7,6 +7,8 @@
 //! are plain data, so the host tests check what each page shows and
 //! says without a screen.
 //!
+//! - [`backdrop`] is the blurred, dimmed picture of the desktop that
+//!   stays behind a prompt.
 //! - [`draw`] paints a view as pixels and says where each control
 //!   lies, for the pointer.
 //! - [`magnify`] shows a picture twice as large around a point, for
@@ -24,6 +26,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod backdrop;
 pub mod draw;
 pub mod magnify;
 pub mod secret;

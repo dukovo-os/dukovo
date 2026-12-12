@@ -5436,6 +5436,7 @@ dependencies = [
 name = "session-screens"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "png",
  "window-frame",
 ]
 

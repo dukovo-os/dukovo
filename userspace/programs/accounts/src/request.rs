@@ -2665,6 +2665,7 @@ impl Request {
                 wipe(ticket);
                 wipe(new);
             }
+            Request::Prompted { typed: Prompted::Password(password), .. } => wipe(password),
             Request::Passwd { current, new, .. } => {
                 wipe(current);
                 wipe(new);
@@ -2707,7 +2708,8 @@ impl Request {
             // Its own Drop wipes it.
             | Request::Console(_)
             | Request::Prompts { .. }
-            | Request::Prompted { .. }
+            | Request::Prompted { typed: Prompted::Chose(_) | Prompted::Cancelled, .. }
+            | Request::Prompted { typed: Prompted::Elsewhere, .. }
             | Request::Choose { .. }
             | Request::Disable { .. }
             | Request::Enable { .. }

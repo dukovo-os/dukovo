@@ -50,6 +50,10 @@ pub enum Page {
     PowerCheck(PowerCheck),
     /// A line alone: the desktop starts again, or did not start.
     Note(Note),
+    /// A password or an answer a program asks for, or a check that the
+    /// person is at the screen, on the secure screen (sections 4.8 and
+    /// 4.9 of the design).
+    Prompt(Prompt),
 }
 
 /// The tiles of the people.
@@ -241,6 +245,44 @@ pub struct PowerCheck {
     pub checking: bool,
 }
 
+/// A prompt of the secure screen, over the session's dimmed picture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    /// The heading: `Terminal wants to run a command as administrator`.
+    pub heading: String,
+    /// The command line the program runs, in monospace, if it says one.
+    pub command: Option<Command>,
+    /// Who asked, in plain words: `Asked by elevate, started in
+    /// Terminal by ana`.
+    pub asked_by: Option<String>,
+    /// The words over the field or the answers: `Type ana's password to
+    /// allow it.`, a question's words, or an app's reason in quotes.
+    pub words: String,
+    /// Whether the words are a warning: an app asks for what other apps
+    /// keep.
+    pub warning: bool,
+    /// The password field, with the arrow button beside it, when a
+    /// password is asked for.
+    pub password: Option<FieldView>,
+    /// What went wrong, and Caps Lock.
+    pub lines: Vec<Line>,
+    /// The answers, in order, each a button.
+    pub choices: Vec<Button>,
+    /// Whether the password is being checked: the field and the answers
+    /// wait.
+    pub checking: bool,
+}
+
+/// A command line shown in a prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    /// The words shown: the first line, cut to fit with `…`, until Show
+    /// all is chosen, and then all of them, wrapped.
+    pub shown: String,
+    /// Whether it is cut, so that Show all shows after it.
+    pub cut: bool,
+}
+
 /// A line alone in the middle, with the button under it, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
@@ -349,6 +391,22 @@ pub enum Button {
     Restart,
     /// Try again, after a desktop that did not start.
     TryAgain,
+    /// Allow, at a prompt for a password.
+    Allow,
+    /// Allow once, at an app's question.
+    AllowOnce,
+    /// Always allow, at an app's question.
+    AlwaysAllow,
+    /// Don't allow, at an app's question: the safe answer.
+    DontAllow,
+    /// Yes, at a question of `bundle grant`.
+    Yes,
+    /// No, at a question of `bundle grant`: the safe answer.
+    No,
+    /// Confirm, when an app asks to make sure it is the person.
+    Confirm,
+    /// Show all of a command line that was cut.
+    ShowAll,
 }
 
 impl Button {
@@ -366,6 +424,14 @@ impl Button {
             Button::ShutDown => "Shut down",
             Button::Restart => "Restart",
             Button::TryAgain => "Try again",
+            Button::Allow => "Allow",
+            Button::AllowOnce => "Allow once",
+            Button::AlwaysAllow => "Always allow",
+            Button::DontAllow => "Don't allow",
+            Button::Yes => "Yes",
+            Button::No => "No",
+            Button::Confirm => "Confirm",
+            Button::ShowAll => "Show all",
         }
     }
 }
@@ -448,9 +514,12 @@ impl View {
     /// The controls the person can reach, in the order Tab moves the
     /// focus: the page's, then the corners', each open menu's items
     /// after its button. A control that waits for authd's answer is
-    /// left out.
+    /// left out. A prompt has no corners: it asks one thing.
     pub fn controls(&self) -> Vec<Control> {
         let mut controls = self.page.controls();
+        if matches!(self.page, Page::Prompt(_)) {
+            return controls;
+        }
         controls.push(Control::Aids);
         if self.corners.aids.is_some() {
             controls.extend(Aid::ALL.map(Control::Aid));
@@ -527,6 +596,19 @@ impl Page {
                 controls
             }
             Page::Note(note) => note.button.map(Control::Button).into_iter().collect(),
+            Page::Prompt(prompt) => {
+                let mut controls = Vec::new();
+                if prompt.command.as_ref().is_some_and(|command| command.cut) {
+                    controls.push(Control::Button(Button::ShowAll));
+                }
+                if !prompt.checking {
+                    if let Some(field) = &prompt.password {
+                        controls.extend([Control::Field(field.field), Control::Go]);
+                    }
+                    controls.extend(prompt.choices.iter().copied().map(Control::Button));
+                }
+                controls
+            }
         }
     }
 }
