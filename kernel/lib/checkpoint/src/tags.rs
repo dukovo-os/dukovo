@@ -182,13 +182,49 @@ pub mod thread {
     pub const REPEATED: [u32; 1] = [PENDING];
 }
 
+/// A network socket's fields: a TCP connection, a listening TCP socket or
+/// a UDP socket of a network space (radix-network-space(2)'s
+/// `restore_socket`, ADR 0958). An endpoint is four `u64`s: the version
+/// of its address (0 for any, 4 or 6), the address's first and last 64
+/// bits, read in network order, and its port. The bytes a connection has
+/// to read and to send are in the data file, those to read first.
+pub mod socket {
+    /// What it is ([`crate::socket::SocketKind`]), whether it is an IPv6
+    /// socket, and whether it is shut for reading and for writing: four
+    /// `u64`s. Needed.
+    pub const SOCKET: u32 = 1;
+    /// The endpoint it is bound to. Needed for a listening socket.
+    pub const LOCAL: u32 = 2;
+    /// The endpoint a UDP socket is connected to.
+    pub const PEER: u32 = 3;
+    /// Its options, as radix-file(2)'s `socket_option` sets them
+    /// ([`crate::socket::Options`]).
+    pub const OPTIONS: u32 = 4;
+    /// A TCP connection ([`crate::socket::Connection`]). Needed for a
+    /// connection.
+    pub const CONNECTION: u32 = 5;
+    /// A listening socket's backlog. Needed for a listening socket.
+    pub const BACKLOG: u32 = 6;
+    /// A connection waiting at a listening socket for `accept`, as
+    /// [`CONNECTION`] holds one. One entry each, in the order `accept`
+    /// takes them; their bytes are in the data file in that order.
+    pub const WAITING: u32 = 7;
+
+    /// Every tag, in order.
+    pub const ALL: [u32; 7] = [SOCKET, LOCAL, PEER, OPTIONS, CONNECTION, BACKLOG, WAITING];
+
+    /// The tags that may appear more than once.
+    pub const REPEATED: [u32; 1] = [WAITING];
+}
+
 /// Whether records of `kind` have a field `tag`. The kinds whose fields
 /// are not listed yet have none.
 pub fn known(kind: RecordKind, tag: u32) -> bool {
     match kind {
         RecordKind::Process => process::ALL.contains(&tag),
         RecordKind::Thread => thread::ALL.contains(&tag),
-        RecordKind::File | RecordKind::Ipc | RecordKind::Socket => false,
+        RecordKind::Socket => socket::ALL.contains(&tag),
+        RecordKind::File | RecordKind::Ipc => false,
     }
 }
 
@@ -197,6 +233,7 @@ pub fn repeats(kind: RecordKind, tag: u32) -> bool {
     match kind {
         RecordKind::Process => process::REPEATED.contains(&tag),
         RecordKind::Thread => thread::REPEATED.contains(&tag),
-        RecordKind::File | RecordKind::Ipc | RecordKind::Socket => false,
+        RecordKind::Socket => socket::REPEATED.contains(&tag),
+        RecordKind::File | RecordKind::Ipc => false,
     }
 }

@@ -181,6 +181,11 @@ pub(crate) struct Oldest<'a> {
 }
 
 impl Oldest<'_> {
+    /// The packet, to look at before it is read.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.packet
+    }
+
     /// Reads the packet with `read`, then takes it out of the ring.
     pub(crate) fn read<R>(self, read: impl FnOnce(&[u8]) -> R) -> R {
         let result = read(self.packet);

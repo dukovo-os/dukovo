@@ -73,6 +73,7 @@ mod across;
 pub mod blocks;
 pub mod bpf;
 pub mod filter;
+pub mod hush;
 pub mod ipv6;
 pub mod layer2;
 mod loopback;
@@ -88,6 +89,8 @@ mod tests;
 mod tests6;
 #[cfg(test)]
 mod tests_full;
+#[cfg(test)]
+mod tests_hush;
 #[cfg(test)]
 mod tests_lan;
 #[cfg(test)]
@@ -106,6 +109,7 @@ mod tests_tap;
 mod tests_tunnel;
 
 pub use across::{Across, OtherEnd};
+pub use hush::Hush;
 pub use layer2::TAGGED_FRAME;
 pub use loopback::Loopback;
 pub use reports::{About, Reason, Report};
@@ -349,6 +353,8 @@ pub struct Stack<L: Link> {
     /// Since when its card has had no room for what it has to send
     /// ([`Stack::poll_delay`]).
     full_since: Option<u64>,
+    /// What it keeps quiet for a network space (ADR 0958).
+    hush: Hush,
 }
 
 /// How often a stack asks its card whether its link is up, in
@@ -468,6 +474,8 @@ struct Phy<'a, L: Link> {
     /// Who sees its frames: the stack's, lent, which keeps the tokens
     /// small.
     tap: Option<&'a Tap>,
+    /// What it keeps quiet, when it keeps anything quiet.
+    hush: Option<&'a Hush>,
 }
 
 impl<'a, L: Link> Phy<'a, L> {
@@ -490,6 +498,7 @@ impl<'a, L: Link> Phy<'a, L> {
             flows: None,
             hearing: None,
             tap: None,
+            hush: None,
         }
     }
 }
@@ -515,6 +524,8 @@ enum Sending<'a, L: Link> {
         tap: Option<&'a Tap>,
         /// What may take the frame for an interface above the link.
         hooks: Option<Hooks>,
+        /// What it keeps quiet, which is not sent.
+        hush: Option<&'a Hush>,
     },
     InPlace {
         link: &'a mut Loopback,
@@ -566,7 +577,7 @@ fn counted_write<R>(
 impl<L: Link> phy::TxToken for Sending<'_, L> {
     fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
         match self {
-            Sending::Copied { link, buffer, counted, flows, tap, hooks } => {
+            Sending::Copied { link, buffer, counted, flows, tap, hooks, hush } => {
                 // smoltcp asks for no more than the capabilities' largest
                 // frame, which is no longer than the buffer. Were it to ask
                 // for more, a frame cut short would be wrong: it is
@@ -575,6 +586,10 @@ impl<L: Link> phy::TxToken for Sending<'_, L> {
                 let fits = len <= room;
                 let frame = &mut buffer[..len.min(room)];
                 let result = f(frame);
+                if hush.is_some_and(|hush| hush.hushes(frame, link.medium())) {
+                    counted.dropped();
+                    return result;
+                }
                 let diverted =
                     fits && hooks.is_some_and(|hooks| (hooks.divert)(hooks.number, frame));
                 if diverted || (fits && link.send(frame)) {
@@ -613,6 +628,18 @@ impl<L: Link> phy::Device for Phy<'_, L> {
     fn receive(&mut self, _now: Instant) -> Option<(Received<'_>, Sending<'_, L>)> {
         let counted = self.counted;
         if self.in_place {
+            // A packet kept quiet is taken out of the ring unread: it was
+            // counted as sent, and is counted as dropped now.
+            if let Some(hush) = self.hush {
+                let link = self.link.loopback()?;
+                while let Some((packet, _)) = link.oldest() {
+                    if !hush.hushes(packet.bytes(), Medium::Ip) {
+                        break;
+                    }
+                    packet.read(|_| ());
+                    counted.dropped();
+                }
+            }
             let (packet, answer) = self.link.loopback()?.oldest()?;
             let answer = Sending::Answer { answer, spare: self.transmit, counted };
             return Some((Received::InPlace(packet, counted, self.hearing, self.tap), answer));
@@ -632,6 +659,9 @@ impl<L: Link> phy::Device for Phy<'_, L> {
             // frame its firewall drops.
             let medium = self.link.medium();
             Tap::saw(self.tap, frame, medium, false);
+            if self.hush.is_some_and(|hush| hush.hushes(frame, medium)) {
+                continue;
+            }
             let Some(hooks) = self.hooks else { break len };
             // A VLAN's, a bridge's or a LAN port's, or one the firewall
             // keeps out, goes no further. A tunnel's packets are for its
@@ -655,9 +685,9 @@ impl<L: Link> phy::Device for Phy<'_, L> {
             hearing.hear(&self.receive[..len], self.link.medium(), counted);
         }
         let flows = self.flows.map(|flows| (flows, self.now));
-        let (tap, hooks) = (self.tap, self.hooks);
-        let sending =
-            Sending::Copied { link: self.link, buffer: self.transmit, counted, flows, tap, hooks };
+        let (tap, hooks, hush) = (self.tap, self.hooks, self.hush);
+        let buffer = &mut *self.transmit;
+        let sending = Sending::Copied { link: self.link, buffer, counted, flows, tap, hooks, hush };
         Some((Received::Copied(&self.receive[..len]), sending))
     }
 
@@ -673,9 +703,9 @@ impl<L: Link> phy::Device for Phy<'_, L> {
         }
         if self.link.can_send() {
             let flows = self.flows.map(|flows| (flows, self.now));
-            let (tap, hooks) = (self.tap, self.hooks);
+            let (tap, hooks, hush) = (self.tap, self.hooks, self.hush);
             let buffer = &mut *self.transmit;
-            Some(Sending::Copied { link: self.link, buffer, counted, flows, tap, hooks })
+            Some(Sending::Copied { link: self.link, buffer, counted, flows, tap, hooks, hush })
         } else {
             None
         }
@@ -766,7 +796,15 @@ impl<L: Link> Stack<L> {
             carrier: true,
             carrier_at: now_ns,
             full_since: None,
+            hush: Hush::default(),
         }
+    }
+
+    /// What it keeps quiet for a network space (ADR 0958), to change: from
+    /// its next poll on, it drops the packets the hush names as they come
+    /// and as they go.
+    pub fn hush_mut(&mut self) -> &mut Hush {
+        &mut self.hush
     }
 
     /// Has `reporter` hear the errors the interface receives about what
@@ -1148,6 +1186,7 @@ impl<L: Link> Stack<L> {
                 verify,
             });
             phy.tap = self.tap.as_ref();
+            phy.hush = self.hush.is_on().then_some(&self.hush);
             if phy.link.medium() == Medium::Ethernet {
                 phy.ipv6 = Some(&mut self.ipv6);
             }

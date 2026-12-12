@@ -18,10 +18,10 @@
 //! is used, and padding must be zero, so that one record has one form.
 //! The fuzz target `checkpoint_record` feeds it random bytes.
 //!
-//! [`process`] and [`thread`] read a whole record of their kind into its
-//! values, each checked on its own as [`check`] says; what a value is
-//! checked against in the live system (a process's limits, its user map,
-//! the processor) the kernel checks as it applies them.
+//! [`process`], [`thread`] and [`socket`] read a whole record of their
+//! kind into its values, each checked on its own as [`check`] says; what
+//! a value is checked against in the live system (a process's limits, its
+//! user map, the processor) the kernel checks as it applies them.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -31,6 +31,7 @@ pub mod memory;
 pub mod process;
 #[cfg(kani)]
 mod proofs;
+pub mod socket;
 pub mod tags;
 pub mod thread;
 

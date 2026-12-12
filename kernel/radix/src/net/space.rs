@@ -503,6 +503,11 @@ pub struct NetworkSpace {
     /// [`publish`] gives its pools and parts to.
     hosted: Mutex<Vec<Weak<InetSocket, Kmalloc>, Kmalloc>>,
     settings: Mutex<Settings>,
+    /// Whether it is quiet ([`NetworkSpace::set_quiet`], ADR 0958).
+    quiet: AtomicBool,
+    /// Held while it is quieted or let speak, and while a place it joined
+    /// is quieted with it, so that every place is as the space is.
+    quieting: Mutex<()>,
 }
 
 /// A segment of a person's: its prefixes, its stack, and its members.
@@ -588,6 +593,8 @@ pub fn make(
         published: Mutex::new(published),
         hosted: Mutex::new(Vec::new_in(kmalloc())),
         settings: Mutex::new(Settings::DEFAULT),
+        quiet: AtomicBool::new(false),
+        quieting: Mutex::new(()),
     };
     let space = Arc::try_new_in(space, kmalloc()).map_err(|_| no_memory)?;
     info!(
@@ -840,6 +847,30 @@ fn next_eth(places: &[Place]) -> (TextBuf<16>, u32) {
 ///
 /// See [`JoinError`].
 pub fn join(space: &SpaceRef, segment: &SegmentRef, asked: &Request) -> Result<u32, JoinError> {
+    let index = join_place(space, segment, asked)?;
+    // A place a quiet space joins is quiet from the start (ADR 0958).
+    let quieting = space.quieting.lock();
+    if space.is_quiet()
+        && let Some(place) = space.places().find(|place| place.index == index)
+        && !hush(
+            &place.interface,
+            place.lan.is_some(),
+            place.serves_names,
+            place.v4,
+            place.v6,
+            true,
+        )
+    {
+        drop(quieting);
+        leave(space, index);
+        return Err(JoinError::NoRoom);
+    }
+    Ok(index)
+}
+
+/// Joins `space` to `segment` as `asked`, as [`join`] does, but for the
+/// quiet.
+fn join_place(space: &SpaceRef, segment: &SegmentRef, asked: &Request) -> Result<u32, JoinError> {
     // A name server answers every member's questions about names: only its
     // owner's space may, not one of another person's who was given the
     // segment's capability.
@@ -1403,6 +1434,10 @@ impl Place {
     /// gives the gateway's port 53 back to the machine's resolver.
     fn depart(self, space: &NetworkSpace) {
         let Place { segment, interface, lan, index, name, v4, v6, serves_names, .. } = self;
+        // A segment's stack lets its addresses speak again.
+        if space.is_quiet() {
+            hush(&interface, lan.is_some(), serves_names, v4, v6, false);
+        }
         {
             let mut members = segment.members.lock();
             if serves_names {
@@ -1431,6 +1466,44 @@ impl Place {
             );
         }
     }
+}
+
+/// Quiets the stack of one of a space's places, with `on`, or lets it
+/// speak (ADR 0958): a LAN port's (`own`), which is the space's alone,
+/// whole; a segment's, which others share, from and to the space's
+/// addresses there, `v4` and `v6`. A name server's place, at the gateway's
+/// addresses, which every member asks, stays as it is. False, with
+/// nothing changed, if the segment's stack keeps as many addresses quiet
+/// as it can ([`radix_net::hush::HUSHED_MAX`]).
+fn hush(
+    interface: &Interface,
+    own: bool,
+    serves_names: bool,
+    v4: Ipv4Address,
+    v6: Ipv6Address,
+    on: bool,
+) -> bool {
+    if serves_names {
+        return true;
+    }
+    let mut stack = interface.stack.lock();
+    let hush = stack.hush_mut();
+    if own {
+        hush.set_all(on);
+        return true;
+    }
+    let addresses = [IpAddress::Ipv4(v4), IpAddress::Ipv6(v6)];
+    let mut held = addresses.into_iter().filter(|address| !address.is_unspecified());
+    if !on {
+        held.for_each(|address| hush.remove(address));
+        return true;
+    }
+    let before = *hush;
+    if held.all(|address| hush.add(address)) {
+        return true;
+    }
+    *hush = before;
+    false
 }
 
 /// Where a packet from a space goes, and through which of its places.
@@ -1653,6 +1726,60 @@ impl NetworkSpace {
     /// Brings its `lo` up or down.
     pub fn set_up(&self, up: bool) {
         self.up.store(up, Ordering::Release);
+    }
+
+    /// Whether it is quiet ([`NetworkSpace::set_quiet`]).
+    pub fn is_quiet(&self) -> bool {
+        self.quiet.load(Ordering::Acquire)
+    }
+
+    /// Quiets it, with `quiet`, or lets it speak again (radix-network-
+    /// space(2)'s `set_quiet`, ADR 0958): the stacks of its `lo` and of its
+    /// LAN ports, its own, drop every packet as it comes and as it goes,
+    /// and a segment's stack those from and to its addresses there, so
+    /// that neither end of a connection hears anything from the other, not
+    /// even the reset of a socket that is gone. A place it joins while it
+    /// is quiet is quiet from the start, and one it leaves speaks again.
+    /// Its sockets on the machine's stacks, for what goes out through the
+    /// machine, are not quieted.
+    ///
+    /// # Errors
+    ///
+    /// busy if a segment it is on keeps as many addresses quiet as it can:
+    /// it stays as it was.
+    pub fn set_quiet(&self, quiet: bool) -> Result<(), Status> {
+        let _quieting = self.quieting.lock();
+        if self.is_quiet() == quiet {
+            return Ok(());
+        }
+        let place_hush = |place: &Where, on: bool| {
+            hush(&place.interface, place.lan.is_some(), place.serves_names, place.v4, place.v6, on)
+        };
+        // Quiet while its places are quieted or let speak, so that a place
+        // it leaves meanwhile speaks again as it goes.
+        self.quiet.store(true, Ordering::Release);
+        for (done, place) in self.places().enumerate() {
+            if !place_hush(&place, quiet) {
+                for earlier in self.places().take(done) {
+                    place_hush(&earlier, false);
+                }
+                self.quiet.store(false, Ordering::Release);
+                return Err(error(Kernel::Busy));
+            }
+        }
+        self.loopback.stack.lock().hush_mut().set_all(quiet);
+        self.quiet.store(quiet, Ordering::Release);
+        if quiet {
+            info!("Net: network space {} is quiet", self.id);
+        } else {
+            // What waited to be sent goes now.
+            self.loopback.kick();
+            for place in self.places() {
+                place.interface.kick();
+            }
+            info!("Net: network space {} speaks again", self.id);
+        }
+        Ok(())
     }
 
     /// Its `lo`.
