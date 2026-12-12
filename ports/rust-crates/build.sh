@@ -14,6 +14,13 @@ crates="$TOOLCHAIN/rust/crates"
 patches="$TOOLCHAIN/rust/patches"
 rm -rf "$crates"
 mkdir -p "$crates" "$patches"
+# A configuration this port wrote for a crate it no longer patches would
+# give programs a crate that is gone; the rust-std port's libc stays.
+for old in "$patches"/*.toml; do
+	if [ -f "$old" ] && head -n 1 "$old" | grep -q '^# Written by ports/rust-crates:'; then
+		rm -f "$old"
+	fi
+done
 for dir in "$PORT_SRC"/*/; do
 	crate=$(basename "$dir")
 	name=${crate%-*}
