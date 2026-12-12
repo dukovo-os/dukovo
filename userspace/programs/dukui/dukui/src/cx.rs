@@ -1,0 +1,380 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `Cx` and `ModelCx`: how `run` and `start` cause anything outside the
+//! state (section 8.4 of the design).
+//!
+//! `run` never waits. Every call here records what it asks for, and the
+//! runtime applies it after `run` returns, in the batch's order: the
+//! commands queued run before the views, the undo step is recorded, the
+//! views are rebuilt, focus and reveal apply to the rebuilt views, and the
+//! rest after the frame. `now`, `new_id`, `random`, `origin` and
+//! `sending_from` act at once.
+
+use std::any::{Any, TypeId};
+use std::fmt;
+use std::hash::Hash;
+use std::marker::PhantomData;
+use std::sync::Arc;
+
+use crate::chain::Chain;
+use crate::command::{AnyCommand, Returns};
+use crate::ids::Address;
+use crate::key::{ElementKey, ModelKey};
+use crate::log;
+use crate::model::{Model, Shared};
+use crate::part::Part;
+use crate::rng::Rng;
+use crate::{Commands, Component, DateTime, NewId, Origin, Reason, Text};
+
+/// What a `cx` holds for one `run` or `start`, and what it gathers.
+pub(crate) struct CxCore {
+    pub(crate) me: Address,
+    pub(crate) chain: Arc<Chain>,
+    /// The ID of the command running; `None` in `start`.
+    pub(crate) command: Option<&'static str>,
+    pub(crate) returns: Option<Returns>,
+    pub(crate) now: DateTime,
+    pub(crate) rng: Rng,
+
+    pub(crate) outgoing: Vec<Outgoing>,
+    pub(crate) apart: Vec<Box<dyn AnyCommand>>,
+    pub(crate) undo: Vec<Box<dyn AnyCommand>>,
+    pub(crate) reply: Option<Box<dyn Any>>,
+    pub(crate) failed: Option<Text>,
+    pub(crate) touched: Vec<ModelKey>,
+    pub(crate) touched_all: bool,
+    pub(crate) ui: Vec<UiCall>,
+}
+
+impl CxCore {
+    pub(crate) fn new(me: Address, chain: Arc<Chain>, now: DateTime, rng: Rng) -> CxCore {
+        CxCore {
+            me,
+            chain,
+            command: None,
+            returns: None,
+            now,
+            rng,
+            outgoing: Vec::new(),
+            apart: Vec::new(),
+            undo: Vec::new(),
+            reply: None,
+            failed: None,
+            touched: Vec::new(),
+            touched_all: false,
+            ui: Vec::new(),
+        }
+    }
+
+    /// The core for running the command `command`.
+    pub(crate) fn running(mut self, command: &dyn AnyCommand) -> CxCore {
+        self.command = Some(command.id());
+        self.returns = command.attributes().returns;
+        self
+    }
+
+    fn what(&self) -> &'static str {
+        self.command.unwrap_or("start")
+    }
+
+    fn queue(&mut self, to: Address, command: Box<dyn AnyCommand>) -> usize {
+        self.outgoing.push(Outgoing { to, command, then: None });
+        self.outgoing.len() - 1
+    }
+
+    fn reply(&mut self, value: Box<dyn Any>, type_id: TypeId, type_name: &'static str) {
+        let what = self.what();
+        let wrong = match self.returns {
+            None => Some(format!("{what} replied, but it is not marked `returns`")),
+            Some(returns) if returns.id() != type_id => {
+                Some(format!("{what} returns {}, but replied with {type_name}", returns.name()))
+            }
+            Some(_) if self.reply.is_some() => Some(format!("{what} replied twice")),
+            Some(_) => None,
+        };
+        match wrong {
+            Some(problem) => log::bug(format_args!("{problem}; the reply is dropped")),
+            None => self.reply = Some(value),
+        }
+    }
+
+    fn fail(&mut self, reason: Text) {
+        if self.failed.is_none() {
+            self.failed = Some(reason);
+        }
+    }
+}
+
+/// A command `run` queued for a component, a part or a model.
+pub(crate) struct Outgoing {
+    pub(crate) to: Address,
+    pub(crate) command: Box<dyn AnyCommand>,
+    pub(crate) then: Option<Then>,
+}
+
+/// How a `.then` turns the end of a command into a command for its sender.
+pub(crate) struct Then {
+    pub(crate) expects: TypeId,
+    pub(crate) expects_name: &'static str,
+    pub(crate) make: MakeAnswer,
+}
+
+/// Makes the sender's command from how a command ended.
+pub(crate) type MakeAnswer = Box<dyn FnOnce(Result<Box<dyn Any>, Text>) -> Box<dyn AnyCommand>>;
+
+/// A window call that applies to the rebuilt views (step 4 of the batch).
+#[derive(Debug)]
+pub(crate) enum UiCall {
+    Focus(ElementKey),
+    Reveal { list: ElementKey, key: ElementKey },
+    EditRow { list: ElementKey, key: ElementKey },
+}
+
+impl UiCall {
+    /// The element name the call needs in the rebuilt view.
+    pub(crate) fn name(&self) -> &ElementKey {
+        match self {
+            UiCall::Focus(name)
+            | UiCall::Reveal { list: name, .. }
+            | UiCall::EditRow { list: name, .. } => name,
+        }
+    }
+}
+
+/// Something a command can be sent to with `cx.send`: a model's handle or
+/// a part.
+pub trait Recipient {
+    /// The commands it takes.
+    type Command: Commands;
+
+    /// Where its commands go.
+    #[doc(hidden)]
+    fn destination(&self) -> Destination;
+}
+
+/// Where a [`Recipient`]'s commands go.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct Destination(pub(crate) Address);
+
+impl<M: Model> Recipient for Shared<M> {
+    type Command = M::Command;
+
+    fn destination(&self) -> Destination {
+        Destination(Address::Model(self.id()))
+    }
+}
+
+impl<P: Component> Recipient for Part<P> {
+    type Command = P::Command;
+
+    fn destination(&self) -> Destination {
+        Destination(Address::Instance(self.id()))
+    }
+}
+
+/// A command `cx.send` queued, which `.then` may ask to hear the end of.
+pub struct Sending<'a, C> {
+    core: &'a mut CxCore,
+    index: usize,
+    _sender: PhantomData<fn() -> C>,
+}
+
+impl<C: Commands> Sending<'_, C> {
+    /// Turns how the command ended into a command for the sender: `make`
+    /// gets `Ok` with the reply of a command that `returns` a value, or
+    /// `Ok(())` for one that does not, and `Err(reason)` when
+    /// `command_state` refused it or it failed. It runs before the views,
+    /// in the sender's chain.
+    pub fn then<V: 'static>(self, make: impl FnOnce(Result<V, Text>) -> C + 'static) {
+        let then = Then {
+            expects: TypeId::of::<V>(),
+            expects_name: std::any::type_name::<V>(),
+            make: Box::new(move |result: Result<Box<dyn Any>, Text>| {
+                let result = result.and_then(|value| {
+                    // The runtime checked the type before calling this.
+                    value.downcast::<V>().map(|value| *value).map_err(|_| crate::text::no_answer())
+                });
+                Box::new(make(result)) as Box<dyn AnyCommand>
+            }),
+        };
+        self.core.outgoing[self.index].then = Some(then);
+    }
+}
+
+/// The calls a component's `cx` and a model's `cx` share.
+macro_rules! shared_calls {
+    ($owner:ident, $bound:path) => {
+        impl<T: $bound> $owner<T> {
+            pub(crate) fn new(core: CxCore) -> $owner<T> {
+                $owner { core, _owner: PhantomData }
+            }
+
+            pub(crate) fn into_core(self) -> CxCore {
+                self.core
+            }
+
+            /// Runs `command` in this component or model after this one,
+            /// in the same chain and the same undo step, before the views.
+            pub fn run_next(&mut self, command: T::Command) {
+                let me = self.core.me;
+                self.core.queue(me, Box::new(command));
+            }
+
+            /// Runs `command` here in a new chain of the app's own, after
+            /// the frame, as a subscription's command arrives: for work the
+            /// app does on its own after this command, such as the next
+            /// send of a queue a client's command added to.
+            pub fn run_apart(&mut self, command: T::Command) {
+                self.core.apart.push(Box::new(command));
+            }
+
+            /// Sends `command` to a model or a part after this one, in the
+            /// same chain and undo step, before the views. It is checked
+            /// by the recipient's `command_state` like any command.
+            pub fn send<R: Recipient>(&mut self, to: &R, command: R::Command) -> Sending<'_, T::Command> {
+                let index = self.core.queue(to.destination().0, Box::new(command));
+                Sending { core: &mut self.core, index, _sender: PhantomData }
+            }
+
+            /// Records `inverse`, the command that undoes this one's
+            /// change. Everything one command and the commands it sends
+            /// record is one undo step; a command that fails records none.
+            pub fn undo(&mut self, inverse: T::Command) {
+                self.core.undo.push(Box::new(inverse));
+            }
+
+            /// Answers whoever sent this command, which is marked
+            /// `returns`: a sender's `.then`, a script or a client.
+            ///
+            /// # Panics
+            ///
+            /// In a debug build, if the command is not marked `returns`,
+            /// returns another type, or has replied already.
+            pub fn reply<V: Send + 'static>(&mut self, value: V) {
+                self.core.reply(Box::new(value), TypeId::of::<V>(), std::any::type_name::<V>());
+            }
+
+            /// Ends this command as failed, for `reason`, a whole sentence
+            /// a person reads ("The disk is full."). Nothing it recorded
+            /// becomes an undo step, and whoever waits on it learns why.
+            pub fn fail(&mut self, reason: impl Reason) {
+                self.core.fail(reason.reason());
+            }
+
+            /// The instant the current batch began, the same for every
+            /// command of the batch.
+            #[must_use]
+            pub fn now(&self) -> DateTime {
+                self.core.now
+            }
+
+            /// A new random ID, from DukUI's generator.
+            #[must_use]
+            pub fn new_id<I: NewId>(&mut self) -> I {
+                I::from_random(self.core.rng.next_u128())
+            }
+
+            /// A random number from DukUI's generator, to seed anything
+            /// the app draws by chance.
+            #[must_use]
+            pub fn random(&mut self) -> u64 {
+                self.core.rng.next_u64()
+            }
+
+            /// Who began the chain this command belongs to.
+            #[must_use]
+            pub fn origin(&self) -> &Origin {
+                self.core.chain.origin()
+            }
+
+            /// Names the item a later sending call in this chain sends: a
+            /// model and one of its keys. A chain of the app's own then
+            /// meets that key's marks and no others; in any other chain it
+            /// changes nothing.
+            pub fn sending_from<M, K>(&mut self, model: &Shared<M>, key: &K)
+            where
+                M: Model,
+                K: Hash + Eq + fmt::Debug + Clone + Send + Sync + 'static,
+            {
+                if *self.core.chain.origin() == Origin::App {
+                    self.core.chain.name_key(model.id(), ModelKey::new(key.clone()));
+                } else {
+                    log::debug(format_args!(
+                        "{} named what it sends in a chain that is not the app's own; it changes nothing",
+                        self.core.what()
+                    ));
+                }
+            }
+        }
+    };
+}
+
+/// What a component's `run` and `start` cause outside its state.
+pub struct Cx<T> {
+    pub(crate) core: CxCore,
+    _owner: PhantomData<fn() -> T>,
+}
+
+/// What a model's `run` and `start` cause outside its state: every call of
+/// [`Cx`] that needs no window, and what the model touched.
+pub struct ModelCx<T> {
+    pub(crate) core: CxCore,
+    _owner: PhantomData<fn() -> T>,
+}
+
+shared_calls!(Cx, Component);
+shared_calls!(ModelCx, Model);
+
+impl<T: Component> Cx<T> {
+    /// Moves the keyboard focus to the element named `name` with `.id`,
+    /// in the rebuilt view.
+    pub fn focus<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N) {
+        self.core.ui.push(UiCall::Focus(ElementKey::new(name)));
+    }
+
+    /// Scrolls the list named `list` to the row of `key`, in the rebuilt
+    /// view.
+    pub fn reveal<N, K>(&mut self, list: N, key: K)
+    where
+        N: Hash + Eq + fmt::Debug + 'static,
+        K: Hash + Eq + fmt::Debug + 'static,
+    {
+        self.core
+            .ui
+            .push(UiCall::Reveal { list: ElementKey::new(list), key: ElementKey::new(key) });
+    }
+
+    /// Starts renaming the row of `key` in the list named `list`, in the
+    /// rebuilt view.
+    pub fn edit_row<N, K>(&mut self, list: N, key: K)
+    where
+        N: Hash + Eq + fmt::Debug + 'static,
+        K: Hash + Eq + fmt::Debug + 'static,
+    {
+        self.core
+            .ui
+            .push(UiCall::EditRow { list: ElementKey::new(list), key: ElementKey::new(key) });
+    }
+}
+
+impl<T: Model> ModelCx<T> {
+    /// Says this command changed the item of `key`, for `changed_keys`
+    /// subscribers and for a client's mark (section 18.2).
+    pub fn touched<K>(&mut self, key: K)
+    where
+        K: Hash + Eq + fmt::Debug + Clone + Send + Sync + 'static,
+    {
+        let key = ModelKey::new(key);
+        if !self.core.touched.contains(&key) {
+            self.core.touched.push(key);
+        }
+    }
+
+    /// Says this command may have changed every item, as a load that
+    /// replaces them all does.
+    pub fn touched_all(&mut self) {
+        self.core.touched_all = true;
+    }
+}

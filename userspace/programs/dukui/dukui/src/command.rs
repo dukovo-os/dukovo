@@ -16,7 +16,7 @@
 //! [`CommandState`] is a command's answer to "can it run now", which
 //! every surface asks and shows alike.
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::fmt;
 
 use crate::Text;
@@ -48,9 +48,109 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
     message = "the views of `{Self}` cannot hold commands of `{G}`",
     note = "add `uses({G})` to the group's `#[commands(..)]`"
 )]
-pub trait Uses<G: Commands>: Commands {}
+pub trait Uses<G: Commands>: Commands {
+    /// Where a `G` held in a view of `Self` goes: `Route::Own` for a
+    /// group's own commands, `Route::model::<G>()` for a model's.
+    #[doc(hidden)]
+    fn route() -> Route;
+}
 
-impl<C: Commands> Uses<C> for C {}
+impl<C: Commands> Uses<C> for C {
+    fn route() -> Route {
+        Route::Own
+    }
+}
+
+/// Where a command held in a view goes when it is sent.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// To the component whose view holds it.
+    Own,
+    /// To a model of this type: the app's one, or else the one named by
+    /// the nearest `.model(&handle)` around it (section 8.8).
+    Model {
+        /// The model's type.
+        model: TypeId,
+        /// The model's type's name, for a debug build's message.
+        name: &'static str,
+    },
+}
+
+impl Route {
+    /// The route of a command of the model group `G`.
+    #[must_use]
+    pub fn model<G: ModelCommands>() -> Route {
+        Route::Model { model: TypeId::of::<G::Model>(), name: std::any::type_name::<G::Model>() }
+    }
+}
+
+/// A command whose group is not known where it is held: in the runtime's
+/// queue, in an element, in an undo step.
+pub(crate) trait AnyCommand: Send + 'static {
+    fn id(&self) -> &'static str;
+    fn attributes(&self) -> Attributes;
+    fn clone_command(&self) -> Box<dyn AnyCommand>;
+    fn same(&self, other: &dyn AnyCommand) -> bool;
+    fn as_any(&self) -> &dyn Any;
+    fn into_any(self: Box<Self>) -> Box<dyn Any>;
+    fn group_name(&self) -> &'static str;
+    fn fmt_command(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result;
+}
+
+impl<C: Commands> AnyCommand for C {
+    fn id(&self) -> &'static str {
+        Commands::id(self)
+    }
+
+    fn attributes(&self) -> Attributes {
+        Commands::attributes(self)
+    }
+
+    fn clone_command(&self) -> Box<dyn AnyCommand> {
+        Box::new(self.clone())
+    }
+
+    fn same(&self, other: &dyn AnyCommand) -> bool {
+        other.as_any().downcast_ref::<C>() == Some(self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
+
+    fn group_name(&self) -> &'static str {
+        std::any::type_name::<C>()
+    }
+
+    fn fmt_command(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
+impl fmt::Debug for dyn AnyCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_command(f)
+    }
+}
+
+/// Takes the command of group `C` out of `command`.
+///
+/// # Panics
+///
+/// If it is of another group: the runtime hands each component and model
+/// only its own group's commands.
+pub(crate) fn downcast<C: Commands>(command: Box<dyn AnyCommand>) -> C {
+    let group = command.group_name();
+    match command.into_any().downcast::<C>() {
+        Ok(command) => *command,
+        Err(_) => unreachable!("a {group} was handed to a {}", std::any::type_name::<C>()),
+    }
+}
 
 /// A model's commands, which name their model: `#[commands(model =
 /// Library)]`. A derive cannot see the `impl Model` that uses a group, so
@@ -110,6 +210,10 @@ impl Returns {
     #[must_use]
     pub fn is<T: 'static>(self) -> bool {
         (self.id)() == TypeId::of::<T>()
+    }
+
+    pub(crate) fn id(self) -> TypeId {
+        (self.id)()
     }
 
     /// The type's name, as `std::any::type_name` gives it, for the error

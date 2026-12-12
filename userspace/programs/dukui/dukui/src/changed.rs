@@ -50,13 +50,11 @@ impl<K> Changed<K> {
 
 impl<K> Changed<K> {
     /// A change of the keys `keys`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the runtime reports changes from step 2b"))]
     pub(crate) fn touched(keys: Keys<K>, own: bool, undo: bool) -> Changed<K> {
         Changed { keys, all: false, own, undo }
     }
 
     /// A change that may have touched every key.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the runtime reports changes from step 2b"))]
     pub(crate) fn everything(own: bool, undo: bool) -> Changed<K> {
         Changed { keys: Keys::new(), all: true, own, undo }
     }

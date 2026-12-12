@@ -1,0 +1,907 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The runtime's tests, with a small notes model and the components that
+//! show it, written as `#[derive(Commands)]` will write them.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use super::Runtime;
+use crate::command::uses;
+use crate::element::IntoElement;
+use crate::element::test_kind::boxed;
+use crate::ids::Address;
+use crate::{
+    App, Attributes, Changed, CommandState, Commands, Component, Cx, Declare, Element, Model,
+    ModelCommands, ModelCx, Origin, Part, Shared, Subscriptions, Text, changed_keys, changes, part,
+    subscriptions,
+};
+
+thread_local! {
+    static TRACE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn trace(line: impl Into<String>) {
+    TRACE.with_borrow_mut(|trace| trace.push(line.into()));
+}
+
+fn take_trace() -> Vec<String> {
+    TRACE.with_borrow_mut(std::mem::take)
+}
+
+const NOW: &str = "2026-12-12T12:00:00Z";
+
+// The model.
+
+#[derive(Default)]
+struct Library {
+    notes: BTreeMap<u64, String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum NoteCommand {
+    Add(u64, String),
+    Remove(u64),
+    Rename(u64, String),
+    Count,
+    Save,
+    Mail(u64),
+    Locked,
+}
+
+impl Commands for NoteCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            NoteCommand::Add(..) => "note.add",
+            NoteCommand::Remove(_) => "note.remove",
+            NoteCommand::Rename(..) => "note.rename",
+            NoteCommand::Count => "note.count",
+            NoteCommand::Save => "note.save",
+            NoteCommand::Mail(_) => "note.mail",
+            NoteCommand::Locked => "note.locked",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            NoteCommand::Count => Attributes::new().returns::<u64>(),
+            NoteCommand::Mail(_) => Attributes::new().uses(&[uses::MAIL_SEND]),
+            NoteCommand::Locked => Attributes::new().not_scriptable(),
+            _ => Attributes::new(),
+        }
+    }
+}
+
+impl ModelCommands for NoteCommand {
+    type Model = Library;
+}
+
+impl Model for Library {
+    type Command = NoteCommand;
+
+    fn declare(d: &mut Declare<Library>) {
+        d.reports_touched();
+    }
+
+    fn run(&mut self, command: NoteCommand, cx: &mut ModelCx<Library>) {
+        trace(format!("library {} from {:?}", command.id(), cx.origin()));
+        match command {
+            NoteCommand::Add(id, title) => {
+                self.notes.insert(id, title);
+                cx.touched(id);
+                cx.undo(NoteCommand::Remove(id));
+            }
+            NoteCommand::Remove(id) => {
+                if let Some(title) = self.notes.remove(&id) {
+                    cx.touched(id);
+                    cx.undo(NoteCommand::Add(id, title));
+                }
+            }
+            NoteCommand::Rename(id, title) => match self.notes.get_mut(&id) {
+                Some(found) => {
+                    let before = std::mem::replace(found, title);
+                    cx.touched(id);
+                    cx.undo(NoteCommand::Rename(id, before));
+                }
+                None => cx.fail(Text::message("note-missing")),
+            },
+            NoteCommand::Count => cx.reply(self.notes.len() as u64),
+            NoteCommand::Save | NoteCommand::Mail(_) | NoteCommand::Locked => {}
+        }
+    }
+
+    fn command_state(&self, command: &NoteCommand) -> CommandState {
+        match command {
+            NoteCommand::Remove(id) if !self.notes.contains_key(id) => {
+                CommandState::gone(Text::message("note-missing"))
+            }
+            _ => CommandState::available(),
+        }
+    }
+}
+
+// A window that shows the notes.
+
+struct NotesWindow {
+    library: Shared<Library>,
+    visible: Vec<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum WindowCommand {
+    Changed(Changed<u64>),
+    Add(u64),
+    Counted(Result<u64, Text>),
+    Done(Result<(), Text>),
+    Later,
+}
+
+impl Commands for WindowCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            WindowCommand::Changed(_) => "window.changed",
+            WindowCommand::Add(_) => "window.add",
+            WindowCommand::Counted(_) => "window.counted",
+            WindowCommand::Done(_) => "window.done",
+            WindowCommand::Later => "window.later",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            WindowCommand::Changed(_) | WindowCommand::Counted(_) | WindowCommand::Done(_) => {
+                Attributes::new().internal()
+            }
+            _ => Attributes::new(),
+        }
+    }
+}
+
+impl crate::Uses<NoteCommand> for WindowCommand {
+    fn route() -> crate::command::Route {
+        crate::command::Route::model::<NoteCommand>()
+    }
+}
+
+impl NotesWindow {
+    fn new(library: Shared<Library>) -> NotesWindow {
+        NotesWindow { library, visible: Vec::new() }
+    }
+}
+
+impl Component for NotesWindow {
+    type Command = WindowCommand;
+
+    fn view(&self) -> Element<WindowCommand> {
+        let library = self.library.get();
+        trace(format!("view of {} notes", library.notes.len()));
+        boxed("list", Vec::new()).id("notes").offer(NoteCommand::Save)
+    }
+
+    fn run(&mut self, command: WindowCommand, cx: &mut Cx<NotesWindow>) {
+        trace(format!("window {} from {:?}", command.id(), cx.origin()));
+        match command {
+            WindowCommand::Changed(change) => {
+                trace(format!(
+                    "changed {:?} all {} own {} undo {}",
+                    &change.keys()[..],
+                    change.is_all(),
+                    change.is_own(),
+                    change.is_undo()
+                ));
+                self.visible = self.library.get().notes.keys().copied().collect();
+            }
+            WindowCommand::Add(id) => {
+                cx.send(&self.library, NoteCommand::Add(id, format!("Note {id}")))
+                    .then(WindowCommand::Done);
+                cx.send(&self.library, NoteCommand::Count).then(WindowCommand::Counted);
+                cx.focus("notes");
+            }
+            WindowCommand::Counted(count) => trace(format!("counted {count:?}")),
+            WindowCommand::Done(done) => trace(format!("done {done:?}")),
+            WindowCommand::Later => cx.run_apart(WindowCommand::Done(Ok(()))),
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<WindowCommand> {
+        subscriptions![changed_keys(&self.library, WindowCommand::Changed)]
+    }
+}
+
+fn notes_app() -> (Runtime, Shared<Library>) {
+    let runtime = App::new("org.dukovo.test")
+        .model(Library::default())
+        .start(Box::new(|| NOW.parse().unwrap()), crate::rng::Rng::seeded(1));
+    (runtime, Shared::of_app())
+}
+
+fn to_model(library: &Shared<Library>) -> Address {
+    Address::Model(library.id())
+}
+
+#[test]
+fn a_model_s_subscribers_hear_its_change_before_the_views_and_then_answers() {
+    let (mut runtime, library) = notes_app();
+    let window = runtime.open_root(NotesWindow::new(library.clone()));
+    runtime.run_until_idle();
+    take_trace();
+
+    runtime.send(Address::Instance(window), Box::new(WindowCommand::Add(7)), Origin::Person);
+    runtime.run_until_idle();
+    assert_eq!(
+        take_trace(),
+        [
+            "window window.add from Person",
+            "library note.add from Person",
+            "library note.count from Person",
+            "window window.changed from Person",
+            "changed [7] all false own true undo false",
+            "window window.done from Person",
+            "done Ok(())",
+            "window window.counted from Person",
+            "counted Ok(1)",
+            "view of 1 notes",
+        ]
+    );
+    assert_eq!(runtime.history_len(), 1);
+}
+
+#[test]
+fn a_command_that_changes_nothing_reaches_no_subscriber_of_a_model_that_reports_its_keys() {
+    let (mut runtime, library) = notes_app();
+    let _window = runtime.open_root(NotesWindow::new(library.clone()));
+    runtime.run_until_idle();
+    take_trace();
+    runtime.send(to_model(&library), Box::new(NoteCommand::Save), Origin::Person);
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["library note.save from Person"]);
+}
+
+#[test]
+fn command_state_refuses_before_run_and_the_sender_hears_why() {
+    struct Asker {
+        library: Shared<Library>,
+    }
+    impl Component for Asker {
+        type Command = WindowCommand;
+        fn view(&self) -> Element<WindowCommand> {
+            Element::empty()
+        }
+        fn run(&mut self, command: WindowCommand, cx: &mut Cx<Asker>) {
+            match command {
+                WindowCommand::Add(id) => {
+                    cx.send(&self.library, NoteCommand::Remove(id)).then(WindowCommand::Done);
+                }
+                WindowCommand::Done(done) => trace(format!("done {done:?}")),
+                _ => {}
+            }
+        }
+    }
+    let (mut runtime, library) = notes_app();
+    let asker = runtime.open_root(Asker { library });
+    runtime.run_until_idle();
+    take_trace();
+    runtime.send(Address::Instance(asker), Box::new(WindowCommand::Add(3)), Origin::Person);
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), [format!("done Err({:?})", Text::message("note-missing"))]);
+}
+
+#[test]
+fn a_failed_command_records_no_undo_step_and_its_sender_hears_the_reason() {
+    let (mut runtime, library) = notes_app();
+    runtime.send(
+        to_model(&library),
+        Box::new(NoteCommand::Rename(1, "Plans".into())),
+        Origin::Person,
+    );
+    runtime.run_until_idle();
+    assert_eq!(runtime.history_len(), 0);
+    let lines = crate::log::take();
+    assert!(lines.iter().any(|line| line.contains("note.rename failed")), "{lines:?}");
+}
+
+#[test]
+fn undo_runs_the_inverses_and_its_change_says_so() {
+    let (mut runtime, library) = notes_app();
+    let window = runtime.open_root(NotesWindow::new(library.clone()));
+    runtime.run_until_idle();
+    runtime.send_offer(window, 0, Origin::Person);
+    runtime.send(to_model(&library), Box::new(NoteCommand::Add(4, "Plans".into())), Origin::Person);
+    runtime.run_until_idle();
+    assert_eq!(runtime.history_len(), 1);
+    take_trace();
+    assert!(runtime.undo());
+    runtime.run_until_idle();
+    let trace = take_trace();
+    assert!(trace.contains(&"library note.remove from Person".to_owned()), "{trace:?}");
+    assert!(trace.contains(&"changed [4] all false own false undo true".to_owned()), "{trace:?}");
+    assert!(library.get().notes.is_empty());
+}
+
+#[test]
+fn a_step_whose_inverse_is_its_own_command_is_dropped() {
+    let (mut runtime, library) = notes_app();
+    runtime.send(to_model(&library), Box::new(NoteCommand::Add(1, "Plans".into())), Origin::Person);
+    runtime.run_until_idle();
+    runtime.send(
+        to_model(&library),
+        Box::new(NoteCommand::Rename(1, "Plans".into())),
+        Origin::Person,
+    );
+    runtime.run_until_idle();
+    assert_eq!(runtime.history_len(), 1, "renaming to the same title is no step");
+}
+
+#[test]
+#[should_panic(expected = "note.count returns u64, but replied with u32")]
+fn a_reply_of_another_type_is_a_bug() {
+    struct Wrong;
+    #[derive(Clone, Debug, PartialEq)]
+    struct WrongCommand;
+    impl Commands for WrongCommand {
+        fn id(&self) -> &'static str {
+            "note.count"
+        }
+        fn attributes(&self) -> Attributes {
+            Attributes::new().returns::<u64>()
+        }
+    }
+    impl ModelCommands for WrongCommand {
+        type Model = Wrong;
+    }
+    impl Model for Wrong {
+        type Command = WrongCommand;
+        fn run(&mut self, _: WrongCommand, cx: &mut ModelCx<Wrong>) {
+            cx.reply(1_u32);
+        }
+    }
+    let mut runtime = Runtime::for_test(NOW);
+    runtime.add_app_model(Wrong);
+    let wrong = Shared::<Wrong>::of_app();
+    runtime.send(Address::Model(wrong.id()), Box::new(WrongCommand), Origin::Person);
+    runtime.run_until_idle();
+}
+
+#[test]
+#[should_panic(expected = "note.count returns u64, but its run neither replied nor failed")]
+fn a_missing_reply_is_a_bug() {
+    struct Silent;
+    #[derive(Clone, Debug, PartialEq)]
+    struct SilentCommand;
+    impl Commands for SilentCommand {
+        fn id(&self) -> &'static str {
+            "note.count"
+        }
+        fn attributes(&self) -> Attributes {
+            Attributes::new().returns::<u64>()
+        }
+    }
+    impl ModelCommands for SilentCommand {
+        type Model = Silent;
+    }
+    impl Model for Silent {
+        type Command = SilentCommand;
+        fn run(&mut self, _: SilentCommand, _: &mut ModelCx<Silent>) {}
+    }
+    let mut runtime = Runtime::for_test(NOW);
+    runtime.add_app_model(Silent);
+    let silent = Shared::<Silent>::of_app();
+    runtime.send(Address::Model(silent.id()), Box::new(SilentCommand), Origin::Person);
+    runtime.run_until_idle();
+}
+
+#[test]
+fn every_hand_on_keeps_the_origin_and_run_apart_begins_the_app_s_own() {
+    let (mut runtime, library) = notes_app();
+    let window = runtime.open_root(NotesWindow::new(library));
+    runtime.run_until_idle();
+    take_trace();
+    runtime.send(
+        Address::Instance(window),
+        Box::new(WindowCommand::Add(2)),
+        Origin::client("Terminal"),
+    );
+    runtime.send(Address::Instance(window), Box::new(WindowCommand::Later), Origin::Person);
+    runtime.run_until_idle();
+    let trace = take_trace();
+    for line in trace.iter().filter(|line| line.contains(" from ") && !line.contains("window.done"))
+    {
+        let expected =
+            if line.contains("window.later") { "Person" } else { "Client(\"Terminal\")" };
+        assert!(line.ends_with(expected), "{line}");
+    }
+    assert!(trace.contains(&"window window.done from App".to_owned()), "{trace:?}");
+}
+
+#[test]
+fn a_client_reaches_neither_an_undeclared_use_nor_a_person_s_own_command() {
+    let (mut runtime, library) = notes_app();
+    runtime.send(to_model(&library), Box::new(NoteCommand::Locked), Origin::client("Terminal"));
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), Vec::<String>::new());
+
+    // A client's chain that adds a note reaches a mail command it did not
+    // declare: refused, and the chain fails there.
+    struct Forwarder {
+        library: Shared<Library>,
+    }
+    impl Component for Forwarder {
+        type Command = WindowCommand;
+        fn view(&self) -> Element<WindowCommand> {
+            Element::empty()
+        }
+        fn run(&mut self, command: WindowCommand, cx: &mut Cx<Forwarder>) {
+            if let WindowCommand::Add(id) = command {
+                let _ = cx.send(&self.library, NoteCommand::Mail(id));
+                let _ = cx.send(&self.library, NoteCommand::Add(id, "after".into()));
+            }
+        }
+    }
+    let forwarder = runtime.open_root(Forwarder { library: library.clone() });
+    runtime.run_until_idle();
+    runtime.send(
+        Address::Instance(forwarder),
+        Box::new(WindowCommand::Add(5)),
+        Origin::client("Terminal"),
+    );
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), Vec::<String>::new());
+    assert!(library.get().notes.is_empty(), "the chain failed at the mail command");
+}
+
+/// A courier: a client adds an item, and a later chain of the app's own
+/// mails it.
+struct Courier {
+    library: Shared<Library>,
+}
+
+impl Component for Courier {
+    type Command = WindowCommand;
+
+    fn view(&self) -> Element<WindowCommand> {
+        Element::empty()
+    }
+
+    fn run(&mut self, command: WindowCommand, cx: &mut Cx<Courier>) {
+        if let WindowCommand::Add(id) = command {
+            cx.sending_from(&self.library, &id);
+            cx.send(&self.library, NoteCommand::Mail(id)).then(WindowCommand::Done);
+        } else if let WindowCommand::Done(done) = command {
+            trace(format!("mailed {done:?}"));
+        }
+    }
+}
+
+#[test]
+fn a_later_chain_that_meets_a_client_s_mark_is_held_for_the_card() {
+    let (mut runtime, library) = notes_app();
+    runtime.send(
+        to_model(&library),
+        Box::new(NoteCommand::Add(9, "From Terminal".into())),
+        Origin::client("Terminal"),
+    );
+    runtime.run_until_idle();
+    let marks = runtime.marks_on(to_model(&library));
+    assert_eq!(marks.len(), 1);
+    assert_eq!((marks[0].first, marks[0].command), ("note.add", "note.add"));
+
+    let courier = runtime.open_root(Courier { library: library.clone() });
+    runtime.run_until_idle();
+    take_trace();
+    // No card can be answered yet: the send is refused.
+    runtime.send(Address::Instance(courier), Box::new(WindowCommand::Add(9)), Origin::App);
+    runtime.run_until_idle();
+    assert_eq!(
+        take_trace(),
+        [format!("mailed Err({:?})", crate::chain::Refusal::Marked(uses::MAIL_SEND).reason())]
+    );
+
+    // A key the courier names without a mark goes on.
+    runtime.send(to_model(&library), Box::new(NoteCommand::Add(10, "Mine".into())), Origin::Person);
+    runtime.send(Address::Instance(courier), Box::new(WindowCommand::Add(10)), Origin::App);
+    runtime.run_until_idle();
+    assert!(take_trace().contains(&"mailed Ok(())".to_owned()));
+
+    // Allowed on the card, the mark lets this identifier through.
+    runtime
+        .set_consent(|request| request.identifier == uses::MAIL_SEND && request.marks.len() == 1);
+    runtime.send(Address::Instance(courier), Box::new(WindowCommand::Add(9)), Origin::App);
+    runtime.run_until_idle();
+    assert!(take_trace().contains(&"mailed Ok(())".to_owned()));
+}
+
+#[test]
+fn a_chain_that_names_nothing_meets_every_mark_on_what_it_read() {
+    struct Reader {
+        library: Shared<Library>,
+    }
+    impl Component for Reader {
+        type Command = WindowCommand;
+        fn view(&self) -> Element<WindowCommand> {
+            Element::empty()
+        }
+        fn run(&mut self, command: WindowCommand, cx: &mut Cx<Reader>) {
+            if let WindowCommand::Later = command {
+                let first = self.library.get().notes.keys().next().copied().unwrap_or_default();
+                cx.send(&self.library, NoteCommand::Mail(first)).then(WindowCommand::Done);
+            } else if let WindowCommand::Done(done) = command {
+                trace(format!("mailed {done:?}"));
+            }
+        }
+    }
+    let (mut runtime, library) = notes_app();
+    runtime.send(
+        to_model(&library),
+        Box::new(NoteCommand::Add(1, "From Terminal".into())),
+        Origin::client("Terminal"),
+    );
+    let reader = runtime.open_root(Reader { library });
+    runtime.run_until_idle();
+    take_trace();
+    runtime.send(Address::Instance(reader), Box::new(WindowCommand::Later), Origin::App);
+    runtime.run_until_idle();
+    let trace = take_trace();
+    assert!(trace.last().is_some_and(|line| line.starts_with("mailed Err")), "{trace:?}");
+}
+
+// Parts and the rebuild rule.
+
+struct Leaf {
+    name: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum LeafCommand {
+    Poke,
+    Unpoke,
+}
+
+impl Commands for LeafCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            LeafCommand::Poke => "leaf.poke",
+            LeafCommand::Unpoke => "leaf.unpoke",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl Component for Leaf {
+    type Command = LeafCommand;
+
+    fn view(&self) -> Element<LeafCommand> {
+        trace(format!("view {}", self.name));
+        Element::empty()
+    }
+
+    fn run(&mut self, command: LeafCommand, cx: &mut Cx<Leaf>) {
+        trace(format!("{} {}", command.id(), self.name));
+        if command == LeafCommand::Poke {
+            cx.undo(LeafCommand::Unpoke);
+        }
+    }
+
+    fn start(&self, _: &mut Cx<Leaf>) {
+        trace(format!("start {}", self.name));
+    }
+}
+
+struct Holder {
+    left: Part<Leaf>,
+    right: Option<Part<Leaf>>,
+    twice: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum HolderCommand {
+    Heard,
+    DropRight,
+}
+
+impl Commands for HolderCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            HolderCommand::Heard => "holder.heard",
+            HolderCommand::DropRight => "holder.drop-right",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl Component for Holder {
+    type Command = HolderCommand;
+
+    fn view(&self) -> Element<HolderCommand> {
+        trace("view holder");
+        let mut children = vec![
+            part!(self.left)
+                .on_command(|command| {
+                    (*command == LeafCommand::Unpoke).then_some(HolderCommand::Heard)
+                })
+                .into_element(),
+        ];
+        children.extend(part!(self.right).map(IntoElement::into_element));
+        if self.twice {
+            children.push(part!(self.left).into_element());
+        }
+        boxed("split", children)
+    }
+
+    fn run(&mut self, command: HolderCommand, _: &mut Cx<Holder>) {
+        trace(format!("holder {}", command.id()));
+        if command == HolderCommand::DropRight {
+            self.right = None;
+        }
+    }
+}
+
+fn holder() -> Holder {
+    Holder {
+        left: Part::new(Leaf { name: "left" }),
+        right: Some(Part::new(Leaf { name: "right" })),
+        twice: false,
+    }
+}
+
+#[test]
+fn a_part_starts_before_its_first_view_and_its_holder_hears_its_commands() {
+    let mut runtime = Runtime::for_test(NOW);
+    let window = runtime.open_root(holder());
+    runtime.run_until_idle();
+    assert_eq!(
+        take_trace(),
+        ["view holder", "start left", "start right", "view left", "view right"]
+    );
+    let [left, right] = runtime.parts(window) else { panic!("two parts") };
+    let (left, right) = (*left, *right);
+
+    // A command in the left part rebuilds it and its holder, not the right.
+    runtime.send(Address::Instance(left), Box::new(LeafCommand::Poke), Origin::Person);
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["leaf.poke left", "view holder", "view left"]);
+    assert!(!runtime.needs_view(right));
+
+    // The holder hears the part's command it listens for, after the part.
+    runtime.send(Address::Instance(left), Box::new(LeafCommand::Unpoke), Origin::Person);
+    runtime.run_until_idle();
+    assert_eq!(
+        take_trace(),
+        ["leaf.unpoke left", "holder holder.heard", "view holder", "view left", "view right"]
+    );
+}
+
+#[test]
+fn a_dropped_part_ends_and_its_steps_and_commands_go_with_it() {
+    let mut runtime = Runtime::for_test(NOW);
+    let window = runtime.open_root(holder());
+    runtime.run_until_idle();
+    let right = runtime.parts(window)[1];
+    runtime.send(Address::Instance(right), Box::new(LeafCommand::Poke), Origin::Person);
+    runtime.run_until_idle();
+    assert_eq!(runtime.history_len(), 1);
+    take_trace();
+
+    runtime.send(Address::Instance(window), Box::new(HolderCommand::DropRight), Origin::Person);
+    runtime.send(Address::Instance(right), Box::new(LeafCommand::Poke), Origin::Person);
+    runtime.run_until_idle();
+    assert!(!runtime.is_alive(right));
+    assert_eq!(runtime.history_len(), 0, "the ended part's step left the history");
+    assert_eq!(take_trace(), ["holder holder.drop-right", "view holder", "view left"]);
+    let lines = crate::log::take();
+    assert!(lines.iter().any(|line| line.contains("has ended")), "{lines:?}");
+}
+
+#[test]
+#[should_panic(expected = "shows twice in the view of")]
+fn a_part_shown_twice_is_a_bug() {
+    let mut runtime = Runtime::for_test(NOW);
+    let _window = runtime.open_root(Holder { twice: true, ..holder() });
+    runtime.run_until_idle();
+}
+
+#[test]
+fn closing_a_window_ends_its_parts() {
+    let mut runtime = Runtime::for_test(NOW);
+    let window = runtime.open_root(holder());
+    runtime.run_until_idle();
+    let parts = runtime.parts(window).to_vec();
+    runtime.close_root(window);
+    assert!(parts.iter().all(|part| !runtime.is_alive(*part)));
+}
+
+// Hidden windows.
+
+#[test]
+fn a_hidden_window_hears_its_changes_merged_when_it_shows() {
+    let (mut runtime, library) = notes_app();
+    let window = runtime.open_root(NotesWindow::new(library.clone()));
+    runtime.run_until_idle();
+    runtime.set_hidden(window, true);
+    take_trace();
+    for id in [1, 2, 1] {
+        runtime.send(
+            to_model(&library),
+            Box::new(NoteCommand::Add(id, "x".into())),
+            Origin::Person,
+        );
+    }
+    runtime.run_until_idle();
+    assert_eq!(
+        take_trace(),
+        ["library note.add from Person"; 3],
+        "no view and no change while hidden"
+    );
+
+    runtime.set_hidden(window, false);
+    runtime.run_until_idle();
+    assert_eq!(
+        take_trace(),
+        [
+            "window window.changed from Person",
+            "changed [1, 2] all false own false undo false",
+            "view of 2 notes"
+        ]
+    );
+}
+
+#[test]
+fn a_hidden_window_hears_its_changes_before_a_command_reaches_it() {
+    let (mut runtime, library) = notes_app();
+    let window = runtime.open_root(NotesWindow::new(library.clone()));
+    runtime.run_until_idle();
+    runtime.set_hidden(window, true);
+    runtime.send(to_model(&library), Box::new(NoteCommand::Add(3, "x".into())), Origin::Person);
+    runtime.run_until_idle();
+    take_trace();
+    runtime.send(Address::Instance(window), Box::new(WindowCommand::Done(Ok(()))), Origin::Person);
+    runtime.run_until_idle();
+    assert_eq!(
+        take_trace(),
+        [
+            "window window.changed from Person",
+            "changed [3] all false own false undo false",
+            "window window.done from Person",
+            "done Ok(())",
+        ]
+    );
+}
+
+// Models made more than once, and offers.
+
+struct Editor {
+    draft: Shared<Library>,
+}
+
+impl Component for Editor {
+    type Command = WindowCommand;
+
+    fn view(&self) -> Element<WindowCommand> {
+        boxed("editor", vec![Element::empty().offer(NoteCommand::Save)]).model(&self.draft)
+    }
+
+    fn run(&mut self, command: WindowCommand, _: &mut Cx<Editor>) {
+        if let WindowCommand::Add(id) = command {
+            let mut notes = BTreeMap::new();
+            notes.insert(id, String::new());
+            self.draft = Shared::new(Library { notes });
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<WindowCommand> {
+        Subscriptions::none().add(changes(&self.draft, WindowCommand::Later))
+    }
+}
+
+#[test]
+fn a_model_made_in_run_starts_and_ends_with_its_handles() {
+    let mut runtime = Runtime::for_test(NOW);
+    let editor = runtime.open_root(Editor { draft: Shared::new(Library::default()) });
+    runtime.run_until_idle();
+    let first = match runtime.offers(editor) {
+        [offer] => offer.to,
+        offers => panic!("one offer, not {}", offers.len()),
+    };
+    runtime.send(Address::Instance(editor), Box::new(WindowCommand::Add(1)), Origin::Person);
+    runtime.run_until_idle();
+    let second = runtime.offers(editor)[0].to;
+    assert_ne!(first, second, "the offer follows the editor's new draft");
+    let Address::Model(first) = first else { panic!("a model") };
+    assert!(runtime.model(first).is_none(), "the first draft ended with its last handle");
+    runtime.send(second, Box::new(NoteCommand::Save), Origin::Person);
+    runtime.send(Address::Model(first), Box::new(NoteCommand::Save), Origin::Person);
+    runtime.run_until_idle();
+    let lines = crate::log::take();
+    assert!(
+        lines.iter().any(|line| line.contains("the model it was sent to has ended")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_model_command_in_a_view_goes_to_the_app_s_one_model() {
+    let (mut runtime, library) = notes_app();
+    let window = runtime.open_root(NotesWindow::new(library.clone()));
+    runtime.run_until_idle();
+    assert_eq!(runtime.offers(window)[0].to, to_model(&library));
+    assert_eq!(runtime.offers(window)[0].name, Some(crate::key::ElementKey::new("notes")));
+}
+
+#[test]
+#[should_panic(expected = "but the app has none and no `.model(&handle)` around it names one")]
+fn a_model_command_with_nowhere_to_go_is_a_bug() {
+    struct Lost;
+    impl Component for Lost {
+        type Command = WindowCommand;
+        fn view(&self) -> Element<WindowCommand> {
+            Element::empty().offer(NoteCommand::Save)
+        }
+        fn run(&mut self, _: WindowCommand, _: &mut Cx<Lost>) {}
+    }
+    let mut runtime = Runtime::for_test(NOW);
+    let _lost = runtime.open_root(Lost);
+    runtime.run_until_idle();
+}
+
+#[test]
+#[should_panic(expected = "the app has no model of type")]
+fn an_app_without_the_model_says_what_to_add() {
+    let _ = Shared::<Library>::of_app();
+}
+
+#[test]
+fn focus_naming_nothing_is_logged() {
+    struct Focuser;
+    impl Component for Focuser {
+        type Command = LeafCommand;
+        fn view(&self) -> Element<LeafCommand> {
+            Element::empty().id("title")
+        }
+        fn run(&mut self, _: LeafCommand, cx: &mut Cx<Focuser>) {
+            cx.focus("title");
+            cx.focus("body");
+        }
+    }
+    let mut runtime = Runtime::for_test(NOW);
+    let focuser = runtime.open_root(Focuser);
+    runtime.run_until_idle();
+    let _ = crate::log::take();
+    runtime.send(Address::Instance(focuser), Box::new(LeafCommand::Poke), Origin::Person);
+    runtime.run_until_idle();
+    let lines = crate::log::take();
+    assert_eq!(lines.iter().filter(|line| line.contains("names nothing")).count(), 1, "{lines:?}");
+    assert!(lines.iter().any(|line| line.contains("focus(\"body\")")), "{lines:?}");
+}
+
+#[test]
+fn ids_and_numbers_come_from_the_seeded_generator() {
+    struct Drawer;
+    impl Component for Drawer {
+        type Command = LeafCommand;
+        fn view(&self) -> Element<LeafCommand> {
+            Element::empty()
+        }
+        fn run(&mut self, _: LeafCommand, cx: &mut Cx<Drawer>) {
+            let id: u64 = cx.new_id();
+            trace(format!("{id} {} {}", cx.random(), cx.now()));
+        }
+    }
+    let draw = || {
+        let mut runtime = Runtime::for_test(NOW);
+        let drawer = runtime.open_root(Drawer);
+        runtime.send(Address::Instance(drawer), Box::new(LeafCommand::Poke), Origin::Person);
+        runtime.send(Address::Instance(drawer), Box::new(LeafCommand::Poke), Origin::Person);
+        runtime.run_until_idle();
+        take_trace()
+    };
+    let first = draw();
+    assert_eq!(first, draw());
+    assert_ne!(first[0], first[1]);
+    assert!(first[0].ends_with(NOW));
+}

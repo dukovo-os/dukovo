@@ -24,6 +24,11 @@ pub struct DateTime(Timestamp);
 pub struct DateTimeError(jiff::Error);
 
 impl DateTime {
+    /// The instant now, by the system's clock.
+    pub(crate) fn now() -> DateTime {
+        DateTime(Timestamp::now())
+    }
+
     /// How long after `earlier` this is: zero when it is not after it.
     #[must_use]
     pub fn since(self, earlier: DateTime) -> Duration {
