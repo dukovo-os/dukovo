@@ -738,6 +738,8 @@ install-dvd tools/xtask/src/image.rs tools/xtask/src/release.rs userspace/progra
 install-dvd userspace/programs/installer/
 install-dvd userspace/programs/systools/src/efiboot.rs userspace/programs/systools/src/mkfs.rs
 install-dvd userspace/programs/systools/src/rdisk.rs
+install-iso-usb kernel/fs/iso9660/ kernel/drivers/xhci/ userspace/spark/src/main.rs tools/xtask/src/image.rs
+install-iso-usb userspace/programs/installer/ tools/xtask/src/config.rs tools/xtask/src/qemu.rs
 install-free image/grub/installed.cfg.in tools/xtask/src/grub.rs tools/xtask/src/grub_theme.rs
 install-free userspace/programs/consoled/ userspace/programs/disk/ userspace/programs/installer/
 install-free userspace/programs/systools/src/efiboot.rs userspace/programs/systools/src/mkfs.rs

@@ -414,8 +414,9 @@ _target/userspace/_).
 		Attach the image as *usb* (a USB stick on an xHCI controller, the
 		default), *cdrom* (a SATA CD-ROM, which holds the ISO that
 		*image --iso* makes), *ide-cdrom* (the same ISO in a CD-ROM on an
-		IDE controller's secondary channel, as an older PC has it) or
-		*disk* (a SATA hard disk).
+		IDE controller's secondary channel, as an older PC has it),
+		*disk* (a SATA hard disk) or *usb-iso* (the ISO written to a
+		USB stick, as people write a Linux ISO).
 
 	*--installed*
 		Boot the disk of an installed system that *image --installed*

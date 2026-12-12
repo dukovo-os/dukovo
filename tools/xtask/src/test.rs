@@ -4477,7 +4477,7 @@ fn test_images(
 ) -> Result<TestImages> {
     let mut images: TestImages = Vec::new();
     for case in cases {
-        let key = (case.image, case.media.is_cd());
+        let key = (case.image, case.media.is_iso());
         if images.iter().any(|(made, _)| *made == key) {
             continue;
         }
@@ -4555,7 +4555,7 @@ fn test_roots(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case]) -> Result<T
 /// signed release of the test build, if a case of `cases` boots the stick
 /// from a disk.
 fn test_live(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case]) -> Result<Option<PathBuf>> {
-    if !cases.iter().any(|case| case.image.is_stick() && !case.media.is_cd()) {
+    if !cases.iter().any(|case| case.image.is_stick() && !case.media.is_iso()) {
         return Ok(None);
     }
     let path = dir.join("live.btrfs");
@@ -5139,7 +5139,7 @@ fn append_own(
                 })
                 .map_err(|err| format!("growing {}: {err}", image.display()))?;
         }
-        TestImage::Live | TestImage::LiveMenu if !case.media.is_cd() => {
+        TestImage::Live | TestImage::LiveMenu if !case.media.is_iso() => {
             let live = live.ok_or("the DUKOVO_LIVE filesystem was not made")?;
             image::append_live(image, live).map_err(|err| err.to_string())?;
         }
@@ -5163,7 +5163,7 @@ fn case_images(ctx: &Ctx, built: &Built, cases: &[&Case]) -> Result<()> {
             step(&format!("{} boots {}, which it leaves as it is", case.name, ctx.display(&image)));
             continue;
         }
-        let iso = case.media.is_cd();
+        let iso = case.media.is_iso();
         let base = &images.iter().find(|(made, _)| *made == (case.image, iso)).expect("built").1;
         let path = dir.join(format!("{}.{}", case.name, if iso { "iso" } else { "img" }));
         let image = with_cmdline(base, case.cmdline).map_err(Error::new)?;
@@ -5217,7 +5217,7 @@ fn boot_tests(
     let mut failures = 0;
     let mut flaky = String::new();
     for case in cases {
-        let key = (case.image, case.media.is_cd());
+        let key = (case.image, case.media.is_iso());
         let base = &images.iter().find(|(made, _)| *made == key).expect("built above").1;
         let root = roots.of(case).map(|root| root.path.as_path());
         let budget = case_budget(case, timeout);
@@ -5917,7 +5917,7 @@ fn make_disks(
         }
         if matches!(disk.fat, ROOT | ROOT_ROOM) {
             let root = root.ok_or("the Dukovo root's filesystem was not made")?;
-            let first = if case.media.is_cd() {
+            let first = if case.media.is_iso() {
                 // A CD's test image is an ISO, with no GPT to add the
                 // root to: the root is the whole disk, which Spark finds
                 // as it finds a partition.

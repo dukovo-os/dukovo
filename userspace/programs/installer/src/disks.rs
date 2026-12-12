@@ -171,9 +171,10 @@ pub fn live_medium() -> Result<Medium, String> {
     for name in names()? {
         let stick =
             attribute(&name, "parttype").is_some_and(|kind| kind.eq_ignore_ascii_case(DUKOVO_LIVE));
-        let disc = !stick && is_live_disc(&name);
-        if stick || disc {
-            let disk = if disc { name.clone() } else { disk_of(&name) };
+        let iso = !stick && is_live_iso(&name);
+        if stick || iso {
+            let disk = if iso { name.clone() } else { disk_of(&name) };
+            let disc = iso && is_disc(&name);
             return Ok(Medium { mounted: mounted_at(&name), disk, disc, name });
         }
     }
@@ -183,11 +184,13 @@ pub fn live_medium() -> Result<Medium, String> {
         .into())
 }
 
-/// Whether `name` is a drive holding the install DVD: an optical drive
-/// whose disc has an ISO 9660 volume labelled DUKOVO_LIVE, as `ob image
-/// --iso` makes it (ADR 0433).
-fn is_live_disc(name: &str) -> bool {
-    if !is_disc(name) {
+/// Whether `name` holds the install ISO, an ISO 9660 volume labelled
+/// DUKOVO_LIVE as `ob image --iso` makes it: the install DVD in an
+/// optical drive (ADR 0433), or the ISO written whole to a disk, as to
+/// a USB stick, which the firmware starts as it starts the DVD (ADR
+/// 1117). A partition never holds it.
+fn is_live_iso(name: &str) -> bool {
+    if attribute(name, "partition").is_some() {
         return false;
     }
     let Ok(file) = std::fs::File::open(device(name)) else { return false };
