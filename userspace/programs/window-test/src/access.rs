@@ -36,7 +36,7 @@ use std::time::Duration;
 use display_pattern::said::Said;
 use reading::tree::{Node, Role, Say, State, Update};
 use window_protocols::accessibility::Action;
-use window_test::{Client, Heard, Open, Outcome};
+use window_test::{Asked, Client, Heard, Open, Outcome};
 
 use crate::{PATIENCE, say, say_in_log};
 
@@ -133,8 +133,9 @@ impl Held {
         match action {
             Action::Focus if ORDER.contains(&id) => self.focus = id,
             Action::Press => self.press(id),
-            // Nothing is drawn, so nothing scrolls into sight.
-            Action::Focus | Action::Show => {}
+            // Nothing is drawn, so nothing scrolls into sight, and
+            // nothing here takes a value or has children to show.
+            _ => {}
         }
     }
 
@@ -176,6 +177,14 @@ fn named(action: Action) -> &'static str {
         Action::Focus => "focus",
         Action::Press => "press",
         Action::Show => "show",
+        Action::SetValue => "set-value",
+        Action::Increment => "increment",
+        Action::Decrement => "decrement",
+        Action::Expand => "expand",
+        Action::Collapse => "collapse",
+        Action::SetSelection => "set-selection",
+        Action::ShowMenu => "show-menu",
+        Action::Run => "run",
     }
 }
 
@@ -205,7 +214,7 @@ pub fn run() -> Outcome {
             }
         }
         let (wanted, asked) = client.described_now()?;
-        for (id, action) in asked {
+        for Asked { node: id, action, .. } in asked {
             say(&Said::Step(format!("asked-{}-{id}", named(action))));
             held.asked(id, action);
         }

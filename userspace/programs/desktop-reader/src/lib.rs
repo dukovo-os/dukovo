@@ -118,6 +118,7 @@ fn hear(desk: &mut Desk, told: Told, now: Instant, wire: &mut Wire) {
             desk.typed(typed, now, wire);
         }
         Told::Front(front) => desk.front(front),
+        Told::TreePart { .. } | Told::Speaks { .. } => {}
     }
 }
 

@@ -42,6 +42,9 @@ pub enum NotSent {
     Gone,
     /// A name it carries has a zero byte in it.
     ZeroByte,
+    /// The window server speaks a version of the protocol that came
+    /// before the request.
+    Older,
 }
 
 impl fmt::Display for NotSent {
@@ -49,6 +52,7 @@ impl fmt::Display for NotSent {
         f.write_str(match self {
             NotSent::Gone => "the object is gone",
             NotSent::ZeroByte => "the name has a zero byte in it",
+            NotSent::Older => "the window server speaks an older version",
         })
     }
 }
@@ -165,6 +169,11 @@ pub fn request(
 ) -> Result<ObjectId, NotSent> {
     let request = Message { sender_id: object.clone(), opcode, args: args.into_iter().collect() };
     backend.send_request(request, makes, bound).map_err(|_| NotSent::Gone)
+}
+
+/// The version `object` is spoken in, or 1 for one that is gone.
+fn version(backend: &Backend, object: &ObjectId) -> u32 {
+    backend.info(object.clone()).map_or(1, |info| info.version)
 }
 
 /// A global of the registry: its number, and the version the window
@@ -298,6 +307,20 @@ fn text(text: &str) -> Argument<ObjectId, RawFd> {
     Argument::Str(Some(Box::new(CString::new(whole).unwrap_or_default())))
 }
 
+/// What the screen reader asked of a node of a window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// The node's number.
+    pub node: u32,
+    /// What to do with it.
+    pub action: Action,
+    /// What the action is done with, for those of version 2's `act_on`
+    /// that take something: the value, the selection's four numbers or
+    /// the command's ID. A program checks it as it checks what a person
+    /// types.
+    pub argument: String,
+}
+
 /// What a window's accessible object heard: what is wanted of the
 /// program, and what the screen reader asked of the window's nodes
 /// since the program last looked.
@@ -309,7 +332,7 @@ struct Wanted(Mutex<WantedNow>);
 #[derive(Debug, Default)]
 struct WantedNow {
     what: Option<u32>,
-    asked: Vec<(u32, Action)>,
+    asked: Vec<Asked>,
 }
 
 impl ObjectData for Wanted {
@@ -327,7 +350,28 @@ impl ObjectData for Wanted {
                 accessible::ACT,
                 &[Argument::Uint(node), Argument::Uint(action), Argument::Uint(_)],
             ) => {
-                heard.asked.extend(Action::of(action).map(|action| (node, action)));
+                let argument = String::new();
+                heard.asked.extend(Action::of(action).map(|action| Asked {
+                    node,
+                    action,
+                    argument,
+                }));
+            }
+            (
+                accessible::ACT_ON,
+                [
+                    Argument::Uint(node),
+                    Argument::Uint(action),
+                    Argument::Str(Some(argument)),
+                    Argument::Uint(_),
+                ],
+            ) => {
+                let (node, argument) = (*node, string(argument));
+                heard.asked.extend(Action::of(*action).map(|action| Asked {
+                    node,
+                    action,
+                    argument,
+                }));
             }
             _ => {}
         }
@@ -400,14 +444,22 @@ impl Accessible {
     }
 
     /// What the screen reader asked of the window's nodes since this
-    /// was last asked: each node's number, and what to do with it.
-    pub fn asked(&self) -> Vec<(u32, Action)> {
+    /// was last asked, in the order it asked.
+    pub fn asked(&self) -> Vec<Asked> {
         core::mem::take(&mut self.wanted.0.lock().unwrap_or_else(PoisonError::into_inner).asked)
     }
 
+    /// Whether the window server takes updates in pieces
+    /// ([`Accessible::update_part`]) and may ask actions with an
+    /// argument: both speak version 2.
+    pub fn takes_parts(&self) -> bool {
+        version(&self.backend, &self.object) >= accessible::PARTS_SINCE
+    }
+
     /// Sends the update in the first `size` bytes of `file`, which the
-    /// program has finished writing. The window server keeps a copy of
-    /// the descriptor, so the program's may be closed at once.
+    /// program has finished writing, or the last piece of one sent in
+    /// pieces. The window server keeps a copy of the descriptor, so the
+    /// program's may be closed at once.
     ///
     /// # Errors
     ///
@@ -415,6 +467,22 @@ impl Accessible {
     pub fn update(&self, file: BorrowedFd<'_>, size: u32) -> Result<(), NotSent> {
         let args = [Argument::Fd(file.as_raw_fd()), Argument::Uint(size)];
         request(&self.backend, &self.object, accessible::UPDATE, args, None, None).map(|_| ())
+    }
+
+    /// Sends a piece of an update that is not its last, from the first
+    /// `size` bytes of `file`, as [`Accessible::update`] does a whole
+    /// one: the update that ends it sends its last piece.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone, or the window server does not take
+    /// updates in pieces ([`Accessible::takes_parts`]).
+    pub fn update_part(&self, file: BorrowedFd<'_>, size: u32) -> Result<(), NotSent> {
+        if !self.takes_parts() {
+            return Err(NotSent::Older);
+        }
+        let args = [Argument::Fd(file.as_raw_fd()), Argument::Uint(size)];
+        request(&self.backend, &self.object, accessible::UPDATE_PART, args, None, None).map(|_| ())
     }
 
     /// Stops describing the window.
@@ -457,6 +525,26 @@ pub enum Told {
         size: u32,
         /// The serial to answer with once it is read.
         serial: u32,
+    },
+    /// A piece of the next update of a window's tree, which its
+    /// program sent in pieces: the update's [`Told::Tree`] follows,
+    /// with its last piece.
+    TreePart {
+        /// The window's number.
+        window: u32,
+        /// The file whose first `size` bytes hold the piece.
+        file: OwnedFd,
+        /// How long the piece is.
+        size: u32,
+    },
+    /// The program of a window describes it in this version of
+    /// `dukovo_accessible_v1`: from 2 on it takes the actions with an
+    /// argument ([`Reader::act_on`]).
+    Speaks {
+        /// The window's number.
+        window: u32,
+        /// The version.
+        version: u32,
     },
     /// A key was pressed with the reader key held.
     Key {
@@ -512,6 +600,16 @@ impl ObjectData for Tells {
                     Argument::Fd(file) => Some(Told::Tree { window, file, size, serial }),
                     _ => None,
                 }
+            }
+            (event::TREE_PART, [Argument::Uint(window), _, Argument::Uint(size)]) => {
+                let (window, size) = (*window, *size);
+                match event.args.swap_remove(1) {
+                    Argument::Fd(file) => Some(Told::TreePart { window, file, size }),
+                    _ => None,
+                }
+            }
+            (event::SPEAKS, [Argument::Uint(window), Argument::Uint(version)]) => {
+                Some(Told::Speaks { window: *window, version: *version })
             }
             (event::KEY, [Argument::Uint(code), Argument::Uint(held)]) => {
                 let code = u16::try_from(*code).ok();
@@ -638,6 +736,29 @@ impl Reader {
     /// When the connection is gone.
     pub fn act(&self, window: u32, node: u32, action: Action) -> Result<(), NotSent> {
         self.ask(asks::ACT, [window, node, action as u32].map(Argument::Uint))
+    }
+
+    /// Asks the program of `window` to do `action` with the node `node`
+    /// of the window's tree, with `argument`: an action of version 2's
+    /// `act_on`, which only a program that speaks that version is
+    /// passed ([`Told::Speaks`]).
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone, or the window server speaks
+    /// version 1 of the reader's protocol.
+    pub fn act_on(
+        &self,
+        window: u32,
+        node: u32,
+        action: Action,
+        argument: &str,
+    ) -> Result<(), NotSent> {
+        if version(&self.backend, &self.object) < reader::PARTS_SINCE {
+            return Err(NotSent::Older);
+        }
+        let args = [window, node, action as u32].map(Argument::Uint);
+        self.ask(asks::ACT_ON, args.into_iter().chain([text(argument)]))
     }
 
     /// Has a box drawn around the rectangle `at` (x, y, width, height)

@@ -39,6 +39,7 @@ fn role_word(role: Role) -> Option<&'static str> {
         | Role::Tabs
         | Role::Status
         | Role::Unknown => return None,
+        _ => return None,
     })
 }
 

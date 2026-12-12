@@ -9,12 +9,20 @@ use std::io::Write;
 use std::os::fd::AsFd;
 
 use wayland_client::Proxy;
-use window_protocols::accessibility::{Action, Spot};
-use window_protocols::client::{self, Reader};
+use window_protocols::accessibility::Spot;
+use window_protocols::client::{self, Asked, Reader};
 
 use crate::{Client, Outcome};
 
 pub use window_protocols::client::Told as ReaderTold;
+
+/// A memory file that holds `bytes`.
+fn filled(bytes: &[u8]) -> Outcome<std::fs::File> {
+    let file = sysapi::memory::MemoryFile::new().and_then(sysapi::memory::MemoryFile::into_fd);
+    let mut file = std::fs::File::from(file.map_err(|err| format!("a file: {err}"))?);
+    file.write_all(bytes).map_err(|err| format!("the update: {err}"))?;
+    Ok(file)
+}
 
 impl Client {
     /// Makes the window's accessible object, through which the program
@@ -25,10 +33,23 @@ impl Client {
     /// When there is no window, the window server does not offer the
     /// protocol, or it is gone.
     pub fn describe(&mut self) -> Outcome {
+        self.describe_in(u32::MAX)
+    }
+
+    /// Makes the window's accessible object as [`Client::describe`]
+    /// does, in `version` of the protocol at the most: a program of an
+    /// older version.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Client::describe`].
+    pub fn describe_in(&mut self, version: u32) -> Outcome {
         let backend = self.connection.backend();
-        let (Some(registry), Some(global)) = (&self.told.registry, self.told.describes) else {
+        let (Some(registry), Some((global, offered))) = (&self.told.registry, self.told.describes)
+        else {
             return Err("the window server does not ask what windows hold".into());
         };
+        let global = (global, offered.min(version));
         let toplevel = self.window()?.toplevel.id();
         let accessible = client::Accessible::of(&backend, &registry.id(), global, &toplevel)?;
         if let Some(window) = &mut self.window {
@@ -89,9 +110,7 @@ impl Client {
     /// made for the update, or the window server is gone or refuses
     /// it.
     pub fn update(&mut self, update: &str, size: Option<u32>) -> Outcome {
-        let file = sysapi::memory::MemoryFile::new().and_then(sysapi::memory::MemoryFile::into_fd);
-        let mut file = std::fs::File::from(file.map_err(|err| format!("a file: {err}"))?);
-        file.write_all(update.as_bytes()).map_err(|err| format!("the update: {err}"))?;
+        let file = filled(update.as_bytes())?;
         let size = size.unwrap_or(u32::try_from(update.len()).unwrap_or(u32::MAX));
         self.accessible()?.update(file.as_fd(), size)?;
         self.sent()
@@ -105,7 +124,7 @@ impl Client {
     ///
     /// When the program does not describe its window, or the window
     /// server is gone.
-    pub fn asked_of_nodes(&mut self) -> Outcome<Vec<(u32, Action)>> {
+    pub fn asked_of_nodes(&mut self) -> Outcome<Vec<Asked>> {
         self.sent()?;
         Ok(self.accessible()?.asked())
     }
@@ -119,7 +138,7 @@ impl Client {
     /// # Errors
     ///
     /// When the program does not describe its window.
-    pub fn described_now(&self) -> Outcome<(bool, Vec<(u32, Action)>)> {
+    pub fn described_now(&self) -> Outcome<(bool, Vec<Asked>)> {
         let accessible = self.accessible()?;
         Ok((accessible.wants_tree(), accessible.asked()))
     }
@@ -136,6 +155,27 @@ impl Client {
         self.sent()
     }
 
+    /// Sends `update` in pieces of `piece` bytes, the last of which may
+    /// be shorter, as version 2 of the protocol lets a program send an
+    /// update larger than one file may be. A piece may end within a
+    /// character.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Client::update`], and when the window server speaks an
+    /// older version.
+    pub fn update_in_pieces(&mut self, update: &str, piece: usize) -> Outcome {
+        let pieces: Vec<&[u8]> = update.as_bytes().chunks(piece.max(1)).collect();
+        let Some((last, parts)) = pieces.split_last() else { return self.update("", None) };
+        for part in parts {
+            let size = u32::try_from(part.len()).unwrap_or(u32::MAX);
+            self.accessible()?.update_part(filled(part)?.as_fd(), size)?;
+        }
+        let size = u32::try_from(last.len()).unwrap_or(u32::MAX);
+        self.accessible()?.update(filled(last)?.as_fd(), size)?;
+        self.sent()
+    }
+
     /// Binds the screen reader's object: the program is the reader.
     ///
     /// # Errors
@@ -144,10 +184,23 @@ impl Client {
     /// protocol, as it offers it to no program but the reader it
     /// started, or it is gone.
     pub fn read_desktop(&mut self) -> Outcome {
+        self.read_desktop_in(u32::MAX)
+    }
+
+    /// Binds the screen reader's object as [`Client::read_desktop`]
+    /// does, in `version` of the protocol at the most: a reader of an
+    /// older version.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Client::read_desktop`].
+    pub fn read_desktop_in(&mut self, version: u32) -> Outcome {
         let backend = self.connection.backend();
-        let (Some(registry), Some(global)) = (&self.told.registry, self.told.reads) else {
+        let (Some(registry), Some((global, offered))) = (&self.told.registry, self.told.reads)
+        else {
             return Err("the window server does not offer the screen reader's protocol".into());
         };
+        let global = (global, offered.min(version));
         self.reader = Some(Reader::bind(&backend, &registry.id(), global)?);
         self.sent()
     }

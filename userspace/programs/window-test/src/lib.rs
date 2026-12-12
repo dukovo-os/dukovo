@@ -68,6 +68,7 @@ pub use appearance::{LookSaid, WindowColor};
 pub use clipboard::KINDS;
 pub use described::ReaderTold;
 pub use window_protocols::accessibility::{Action, Spot};
+pub use window_protocols::client::Asked;
 pub use window_protocols::client::{BarSaid, ToneSaid};
 pub use window_protocols::title_bar::{Mode, Scheme};
 

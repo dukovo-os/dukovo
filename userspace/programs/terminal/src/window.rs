@@ -651,7 +651,7 @@ impl Window {
             return;
         };
         let (asked, wanted) = (accessible.asked(), accessible.wants_tree());
-        for (node, action) in asked {
+        for client::Asked { node, action, .. } in asked {
             // A tab that is pressed, or given the keyboard, comes to
             // the front. Its screen has the keyboard then.
             let at = self.tabs.iter().position(|tab| access::tab_id(tab.number()) == node);

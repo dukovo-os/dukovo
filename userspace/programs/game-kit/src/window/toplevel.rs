@@ -452,7 +452,8 @@ impl Window {
             self.outbox.push_back(Heard::Held(false));
         }
         let asked = shown.accessible.as_ref().map_or_default(Accessible::asked);
-        for (node, action) in asked {
+        for asked in asked {
+            let (node, action) = (asked.node, asked.action);
             self.outbox.push_back(Heard::Asked { node, action });
         }
     }

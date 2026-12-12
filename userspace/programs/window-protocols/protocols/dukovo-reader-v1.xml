@@ -26,9 +26,12 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     system's own words.
 
     The reader is never told what a person types into a program.
+
+    Version 2 passes on what version 2 of dukovo_accessibility_v1
+    adds: updates in pieces, and the actions that carry an argument.
   </description>
 
-  <interface name="dukovo_reader_v1" version="1">
+  <interface name="dukovo_reader_v1" version="2">
     <description summary="the screen reader's side of the desktop">
       The reader binds the global once. A window is named by a number
       the window server gives it, which is not used again while the
@@ -159,6 +162,19 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <description summary="show no mark"/>
     </request>
 
+    <request name="act_on" since="2">
+      <description summary="ask something of a node, with an argument">
+        Passed to the window's program as the act_on event of its
+        accessible object, if the program speaks version 2 of it, as
+        the speaks event said; to no program otherwise. The action and
+        its argument are as dukovo_accessible_v1's act_on has them.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="node" type="uint"/>
+      <arg name="action" type="uint"/>
+      <arg name="argument" type="string"/>
+    </request>
+
     <event name="window">
       <description summary="a window is there, or changed its title">
         Sent for each window when the reader binds the global, for each
@@ -221,6 +237,34 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         what the reader has said is dropped.
       </description>
       <arg name="yes" type="uint"/>
+    </event>
+
+    <event name="speaks" since="2">
+      <description summary="the version a window's program speaks">
+        The window's program describes the window in this version of
+        dukovo_accessible_v1. Sent before the window's first update,
+        once both the window was told of and its program made its
+        accessible object. A window the reader is not told this of has
+        said nothing of itself yet.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="version" type="uint"/>
+    </event>
+
+    <event name="tree_part" since="2">
+      <description summary="a piece of an update of a window's tree">
+        A piece of the window's next update, which its program sent in
+        pieces: the first size bytes of the file. The pieces come in
+        their order, and the tree event that follows them carries the
+        last; the reader reads them all as one update, and answers for
+        it with the read request of that event's serial. The reader
+        reads and closes each piece's file as it comes, as it does a
+        tree event's. A window's pieces that no tree event follows
+        before the window is gone are dropped.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="fd" type="fd"/>
+      <arg name="size" type="uint"/>
     </event>
   </interface>
 </protocol>

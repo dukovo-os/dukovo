@@ -8,10 +8,11 @@
 //! toolkit's own tools read. The window server and the desktop's own
 //! programs speak it from the tables here ([`client`] is a program's
 //! side): every interface's requests and events with their arguments,
-//! written out by hand and held to the XML by this crate's tests. The Wayland crates' tool that writes
-//! such tables from the XML writes `unsafe` code with them, for the C
-//! library neither side uses, and the desktop's programs have none
-//! (docs/coding-standard.md, ADR 0720).
+//! written out by hand and held to the XML by this crate's tests. The
+//! Wayland crates' tool that writes such tables from the XML writes
+//! `unsafe` code with them, for the C library neither side uses, and
+//! the desktop's programs have none (docs/coding-standard.md, ADR
+//! 0720).
 //!
 //! Requests and events are numbered in the order the XML has them.
 
@@ -21,6 +22,7 @@ use wayland_backend::protocol::Interface;
 
 pub mod accessibility;
 pub mod client;
+pub mod frame_clock;
 pub mod look;
 pub mod reader;
 pub mod session;
@@ -34,3 +36,13 @@ mod xml;
 /// protocol's.
 pub static XDG_TOPLEVEL: Interface =
     Interface { name: "xdg_toplevel", version: 1, requests: &[], events: &[], c_ptr: None };
+
+/// The interface a request names a surface by, as [`XDG_TOPLEVEL`] is
+/// held to its name alone.
+pub static WL_SURFACE: Interface =
+    Interface { name: "wl_surface", version: 1, requests: &[], events: &[], c_ptr: None };
+
+/// The interface an event names a screen by, as [`XDG_TOPLEVEL`] is
+/// held to its name alone.
+pub static WL_OUTPUT: Interface =
+    Interface { name: "wl_output", version: 1, requests: &[], events: &[], c_ptr: None };
