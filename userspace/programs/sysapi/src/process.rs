@@ -3,9 +3,10 @@
 
 //! Processes, for what `std::process` has no call for: a fork, sessions and
 //! a controlling terminal, waiting for and signalling a child by number,
-//! the process's ids, its scheduling priority and limits, a thread's name
-//! as the system keeps it, its environment while it has one thread, and a
-//! fault on purpose.
+//! the process's ids, its scheduling priority and limits, a thread's
+//! scheduling policy, the CPUs it may run on and its name as the system
+//! keeps them, its environment while it has one thread, and a fault on
+//! purpose.
 //!
 //! A fork, and a change to the environment, are sound only in a process
 //! with one thread: a fork copies only the thread that calls it, so a lock
@@ -380,7 +381,9 @@ pub fn set_thread_name(name: &str) -> io::Result<()> {
 /// Which processes [`priority`] and [`set_priority`] are of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Who {
-    /// Process `n`, or this one for 0 (PRIO_PROCESS).
+    /// Process `n`, or this one for 0 (PRIO_PROCESS). On Linux and on
+    /// Radix a nice level belongs to a thread: `n` names the process's
+    /// first thread, and 0 the calling thread alone.
     Process(u32),
     /// The processes of process group `n`, or of this one's for 0
     /// (PRIO_PGRP).
@@ -430,6 +433,117 @@ pub fn set_priority(who: Who, value: i32) -> io::Result<()> {
     let (which, id) = who.which();
     // SAFETY: setpriority takes three integers.
     checked(unsafe { libc::setpriority(which as _, id, value) })?;
+    Ok(())
+}
+
+/// A fair scheduling policy, as sched_setscheduler(2) names it
+/// (radix-scheduling(7)). The real-time policies need a limit no program
+/// is given (ADR 0074), so none is offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    /// The fair class at the thread's nice level (SCHED_OTHER), which a
+    /// program starts in.
+    Other,
+    /// The fair class at the thread's nice level, for work nobody waits
+    /// on (SCHED_BATCH).
+    Batch,
+    /// The fair class at its smallest share (SCHED_IDLE).
+    Idle,
+}
+
+/// Puts the calling thread in `policy`. A thread may always move to
+/// `Idle`, and back only where RLIMIT_NICE allows it: never on Radix, root
+/// included (ADR 0074). A thread starts in the policy of the thread that
+/// made it.
+///
+/// # Errors
+///
+/// EPERM for a move the limits refuse.
+pub fn set_policy(policy: Policy) -> io::Result<()> {
+    let number = match policy {
+        Policy::Other => libc::SCHED_OTHER,
+        Policy::Batch => libc::SCHED_BATCH,
+        Policy::Idle => libc::SCHED_IDLE,
+    };
+    // SAFETY: sched_param is integers (and private padding on Radix), for
+    // which all zeros is a value: real-time priority 0, as the fair
+    // policies take.
+    let param: libc::sched_param = unsafe { std::mem::zeroed() };
+    // SAFETY: sched_setscheduler reads the parameter it is given, which
+    // lives through the call; process 0 is the calling thread.
+    checked(unsafe { libc::sched_setscheduler(0, number, &raw const param) })?;
+    Ok(())
+}
+
+// mlibc exports these (its patch 0043), but the libc crate's Radix module
+// does not declare them.
+#[cfg(target_os = "radix")]
+unsafe extern "C" {
+    fn sched_getaffinity(
+        pid: libc::pid_t,
+        size: libc::size_t,
+        mask: *mut libc::cpu_set_t,
+    ) -> libc::c_int;
+    fn sched_setaffinity(
+        pid: libc::pid_t,
+        size: libc::size_t,
+        mask: *const libc::cpu_set_t,
+    ) -> libc::c_int;
+}
+
+#[cfg(not(target_os = "radix"))]
+use libc::{sched_getaffinity, sched_setaffinity};
+
+/// How many CPUs a `cpu_set_t` has a bit for.
+const CPU_SET_BITS: usize = size_of::<libc::cpu_set_t>() * 8;
+
+/// The CPUs the calling thread may run on, lowest first
+/// (sched_getaffinity(2)). On Radix that is the mask the thread asked
+/// for, narrowed by its resource domain's CPU set (ADR 0942); the
+/// standard library's `available_parallelism` counts the CPUs online
+/// there instead. Nothing tells a thread that its mask changed, so a
+/// caller that follows it reads it again.
+///
+/// # Errors
+///
+/// What the kernel says, which it does not for the calling thread.
+pub fn allowed_cpus() -> io::Result<Vec<usize>> {
+    // SAFETY: cpu_set_t is a bit set, for which all zeros is the empty set.
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    // SAFETY: thread 0 is the caller, and `set` is a writable cpu_set_t of
+    // the size given.
+    checked(unsafe { sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &raw mut set) })?;
+    // CPU_ISSET is a safe function in the libc crate on Linux and an unsafe
+    // one on Radix.
+    #[allow(unused_unsafe)]
+    // SAFETY: CPU_ISSET reads the bit of a CPU the set has a bit for.
+    let cpus = (0..CPU_SET_BITS).filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &set) }).collect();
+    Ok(cpus)
+}
+
+/// Lets the calling thread run only on `cpus` (sched_setaffinity(2)).
+///
+/// # Errors
+///
+/// EINVAL for a CPU the set has no bit for, or a list of none the
+/// machine has.
+pub fn set_allowed_cpus(cpus: &[usize]) -> io::Result<()> {
+    // SAFETY: as in `allowed_cpus`.
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    for &cpu in cpus {
+        if cpu >= CPU_SET_BITS {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        // As in `allowed_cpus`.
+        #[allow(unused_unsafe)]
+        // SAFETY: the set has a bit for the CPU.
+        unsafe {
+            libc::CPU_SET(cpu, &mut set);
+        }
+    }
+    // SAFETY: thread 0 is the caller, and `set` is a cpu_set_t of the size
+    // given, which the call only reads.
+    checked(unsafe { sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &raw const set) })?;
     Ok(())
 }
 
@@ -682,9 +796,9 @@ pub fn fault() -> ! {
 #[cfg(test)]
 mod tests {
     use super::{
-        UsageOf, Who, current_umask, euid, fork, kill, limit, priority, set_env, set_limit,
-        set_priority, set_thread_name, thread_count, thread_name, try_wait, uid, usage, wait_with,
-        with_umask,
+        CPU_SET_BITS, Policy, UsageOf, Who, allowed_cpus, current_umask, euid, fork, kill, limit,
+        priority, set_allowed_cpus, set_env, set_limit, set_policy, set_priority, set_thread_name,
+        thread_count, thread_name, try_wait, uid, usage, wait_with, with_umask,
     };
     use std::ffi::OsStr;
     use std::os::unix::process::ExitStatusExt;
@@ -700,6 +814,51 @@ mod tests {
             std::hint::black_box((0..1000u64).sum::<u64>());
         }
         assert!(usage(UsageOf::Children).is_ok());
+    }
+
+    /// The calling thread's policy, as sched_getscheduler(2) gives it.
+    fn policy_now() -> libc::c_int {
+        // SAFETY: sched_getscheduler takes a number; 0 is the calling thread.
+        unsafe { libc::sched_getscheduler(0) }
+    }
+
+    #[test]
+    fn a_thread_s_policy_is_its_own_and_its_new_threads() {
+        let made = std::thread::spawn(|| {
+            set_policy(Policy::Idle).unwrap();
+            let own = policy_now();
+            let child = std::thread::spawn(policy_now).join().unwrap();
+            (own, child)
+        });
+        assert_eq!(made.join().unwrap(), (libc::SCHED_IDLE, libc::SCHED_IDLE));
+        assert_eq!(policy_now(), libc::SCHED_OTHER, "only the thread that asked moved");
+    }
+
+    #[test]
+    fn a_thread_s_nice_level_is_its_own() {
+        let before = priority(Who::Process(0)).unwrap();
+        let lowered = (before + 5).min(19);
+        let set = std::thread::spawn(move || {
+            set_priority(Who::Process(0), lowered).unwrap();
+            priority(Who::Process(0)).unwrap()
+        });
+        assert_eq!(set.join().unwrap(), lowered);
+        assert_eq!(priority(Who::Process(0)).unwrap(), before);
+    }
+
+    #[test]
+    fn the_allowed_cpus_can_be_set_again() {
+        let narrowed = std::thread::spawn(|| {
+            let cpus = allowed_cpus().unwrap();
+            assert!(!cpus.is_empty());
+            set_allowed_cpus(&cpus[..1]).unwrap();
+            let one = allowed_cpus().unwrap();
+            assert!(set_allowed_cpus(&[CPU_SET_BITS]).is_err());
+            (cpus[0], one)
+        });
+        let (first, one) = narrowed.join().unwrap();
+        assert_eq!(one, [first]);
+        assert!(!allowed_cpus().unwrap().is_empty());
     }
 
     #[test]

@@ -1661,6 +1661,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "http",
+ "jiff",
+]
+
+[[package]]
 name = "dukui-driver"
 version = "1.0.0-alpha.1"
 dependencies = [
