@@ -30,6 +30,7 @@ tree = [
 	"userspace/programs/rubble",
 	"userspace/programs/game-kit",
 	"userspace/programs/sysapi",
+	"userspace/programs/dukui/dukui-tokens",
 	"userspace/programs/window-frame",
 	"userspace/programs/window-protocols",
 	"kernel/abi",

@@ -1,0 +1,436 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! DukUI's platform: what an app's windows are given and give back
+//! (ADR 1021).
+//!
+//! An app's UI thread works with its windows through a [`Platform`]:
+//! it opens windows, hands over each frame's pixels, and takes the
+//! events that came, as [`Event`]s, in the order they came. Two
+//! platforms serve it: Dukovo's window server, through Wayland and the
+//! protocols of Dukovo's own, and one with no screen at all, which tests
+//! drive. Nothing above this crate knows which it has.
+//!
+//! The UI thread waits in one place, the [`EventLoop`]: for the
+//! platform's connection, for any other descriptor it reads, for a wake
+//! from another thread, and for its next timer (section 38.1 of the
+//! design). It never blocks anywhere else.
+
+#![forbid(unsafe_code)]
+
+pub mod event_loop;
+pub mod headless;
+pub mod keys;
+pub mod wayland;
+
+use std::fmt;
+use std::io;
+use std::os::fd::BorrowedFd;
+use std::time::{Duration, Instant};
+
+pub use event_loop::{EventLoop, Source, Timer, Waker, Woke};
+pub use headless::Headless;
+pub use keys::{Key, KeyEvent, Modifiers, Named};
+pub use wayland::Wayland;
+
+/// A window of the app's, by the number its platform gave it, which is
+/// not given again while the platform lasts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WindowId(pub u32);
+
+/// A size in points: what a window is laid out in, before the
+/// screen's scale makes pixels of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Size {
+    /// How wide.
+    pub width: u32,
+    /// How tall.
+    pub height: u32,
+}
+
+impl Size {
+    /// The size in pixels at `scale` pixels to a point: each side
+    /// rounds to the nearest pixel, as `wp_fractional_scale_v1` has it,
+    /// which is the size a frame for a window of this size has.
+    pub fn pixels(self, scale: f64) -> Size {
+        let side = |points: u32| (f64::from(points) * scale).round() as u32;
+        Size { width: side(self.width), height: side(self.height) }
+    }
+}
+
+/// A rectangle of a window's pixels: what changed of a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    /// The left edge, from the window's left.
+    pub x: u32,
+    /// The top edge, from the window's top.
+    pub y: u32,
+    /// How wide.
+    pub width: u32,
+    /// How tall.
+    pub height: u32,
+}
+
+/// What an app asks of a window it opens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowOptions {
+    /// The title its frame and the window lists show.
+    pub title: String,
+    /// The app's ID, as its bundle names it (`org.example.notes`): what
+    /// the desktop groups the app's windows and finds its icon by.
+    pub app_id: String,
+    /// The size it asks to have at first; the window server may give
+    /// another.
+    pub size: Size,
+    /// The least size its content can be laid out in, if it has one.
+    pub min_size: Option<Size>,
+}
+
+/// How the window server has a window be, beside its size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowState {
+    /// It has the keyboard, and draws as the window in front.
+    pub active: bool,
+    /// It fills its screen's work area.
+    pub maximized: bool,
+    /// It fills its screen, with nothing of the desktop's around it.
+    pub fullscreen: bool,
+    /// It is snapped against an edge of its screen, or more, and draws
+    /// no shadow or rounded corner there.
+    pub tiled: bool,
+    /// Nothing of it can be seen (xdg-shell's `suspended`): it draws
+    /// nothing and keeps the buffer it shows (section 39.4).
+    pub suspended: bool,
+}
+
+/// What a frame shows: the window's pixels, as premultiplied BGRA in
+/// native-endian words (Wayland's ARGB8888), row by row.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame<'a> {
+    /// The frame's number, by which [`Event::Presented`] and
+    /// [`Event::Discarded`] name it: the app's own count.
+    pub number: u64,
+    /// Its width in pixels.
+    pub width: u32,
+    /// Its height in pixels.
+    pub height: u32,
+    /// The pixels: `width * height` words.
+    pub pixels: &'a [u32],
+    /// What changed since the frame before, or nothing for all of it.
+    pub damage: &'a [Rect],
+}
+
+/// The shape of the pointer over a window, as the person's cursor theme
+/// draws each (`wp_cursor_shape_v1`'s shapes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CursorShape {
+    /// The arrow.
+    #[default]
+    Default,
+    /// A hand, over a link.
+    Pointer,
+    /// The text cursor.
+    Text,
+    /// Work goes on, and the window still takes input.
+    Progress,
+    /// The window takes no input until work is done.
+    Wait,
+    /// What is under it cannot be done.
+    NotAllowed,
+    /// Something can be grabbed.
+    Grab,
+    /// Something is held.
+    Grabbing,
+    /// A column's edge, moved left and right.
+    ColumnResize,
+    /// A row's edge, moved up and down.
+    RowResize,
+    /// A crosshair, for picking a point.
+    Crosshair,
+    /// No pointer shows.
+    Hidden,
+}
+
+/// A button of a pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    /// The primary button, usually the left.
+    Primary,
+    /// The secondary button, usually the right.
+    Secondary,
+    /// The middle button, or a pressed wheel.
+    Middle,
+    /// The back button of a mouse with side buttons.
+    Back,
+    /// The forward button.
+    Forward,
+    /// Another, by its code (radix-input(2)).
+    Other(u32),
+}
+
+/// What a pointer did over a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PointerKind {
+    /// It came onto the window.
+    Enter,
+    /// It left the window.
+    Leave,
+    /// It moved.
+    Move,
+    /// A button went down, or up.
+    Button {
+        /// Which.
+        button: Button,
+        /// Whether it went down.
+        pressed: bool,
+    },
+    /// A wheel turned or a touchpad scrolled, in points: right and
+    /// down are positive.
+    Scroll {
+        /// How far across.
+        x: f64,
+        /// How far down.
+        y: f64,
+        /// Whether it came in a wheel's steps, rather than smoothly.
+        steps: bool,
+    },
+}
+
+/// A pointer's event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointerEvent {
+    /// The window it is over.
+    pub window: WindowId,
+    /// What it did.
+    pub kind: PointerKind,
+    /// Where it is, in points from the window's corner.
+    pub x: f64,
+    /// Where it is down from the window's top.
+    pub y: f64,
+    /// The modifiers held.
+    pub modifiers: Modifiers,
+    /// When it happened, on the monotonic clock, as finely as the
+    /// window server says.
+    pub time: Duration,
+}
+
+/// How a window's frames are timed (`dukovo_frame_clock_v1`, ADR 1078).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameTiming {
+    /// The screen's refresh, or none while it is not known: the
+    /// shortest one for a variable refresh.
+    pub refresh: Option<Duration>,
+    /// How long before a refresh a commit must arrive to show at it.
+    pub lead: Duration,
+    /// Whether the screen refreshes when a frame is ready.
+    pub variable: bool,
+}
+
+/// Which of the desktop's schemes shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scheme {
+    /// Light things on dark grounds.
+    #[default]
+    Dark,
+    /// Dark things on light grounds.
+    Light,
+    /// Black and white, with lines that show.
+    HighContrast,
+}
+
+/// The person's look, as the window server tells every app
+/// (`dukovo_look_v1`, ADR 1024).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    /// The theme's tokens for the scheme that shows, in the compact form
+    /// `dukui-tokens` reads (dukovo-look(7)); empty until they come.
+    pub tokens: Vec<u8>,
+    /// The scheme that shows.
+    pub scheme: Scheme,
+    /// The text size, in percent.
+    pub text_size: u32,
+    /// Nothing moves or fades on the way.
+    pub reduce_motion: bool,
+    /// Translucent surfaces are solid.
+    pub reduce_transparency: bool,
+    /// The person's languages, as BCP 47 tags, the first preferred.
+    pub languages: Vec<String>,
+    /// The locale numbers and dates are written in.
+    pub formats: String,
+}
+
+/// What the platform tells the app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// The person's look, when the app starts and whenever it changes:
+    /// the whole of it each time.
+    Look(Look),
+    /// The window server has the window be `size` (none to leave it to
+    /// the app) and `state`, at `scale` pixels to a point: the next
+    /// frame is drawn so.
+    Configure {
+        /// The window.
+        window: WindowId,
+        /// Its size, if the window server chose one.
+        size: Option<Size>,
+        /// How it is.
+        state: WindowState,
+        /// Pixels to a point, as a fraction: 1.25 at a scale of 125%.
+        scale: f64,
+    },
+    /// The person asked to close the window.
+    Close(WindowId),
+    /// A key, for the window with the keyboard.
+    Key(KeyEvent),
+    /// The window has the keyboard, or lost it.
+    Focus {
+        /// The window.
+        window: WindowId,
+        /// Whether it has it now.
+        focused: bool,
+    },
+    /// A pointer's event.
+    Pointer(PointerEvent),
+    /// How the window's frames are timed changed, or was first told.
+    Timing {
+        /// The window.
+        window: WindowId,
+        /// How.
+        timing: FrameTiming,
+    },
+    /// The frame of this number showed (`wp_presentation`).
+    Presented {
+        /// The window.
+        window: WindowId,
+        /// The frame's number.
+        frame: u64,
+        /// When it showed, on the monotonic clock.
+        time: Duration,
+        /// The screen's refresh then, if it is known.
+        refresh: Option<Duration>,
+    },
+    /// The frame of this number never showed: a later one took its
+    /// place, or the window could not be seen.
+    Discarded {
+        /// The window.
+        window: WindowId,
+        /// The frame's number.
+        frame: u64,
+    },
+    /// The window may be drawn again: the buffer it would be drawn into
+    /// is free, after a frame that waited for one.
+    Free(WindowId),
+}
+
+/// Why the platform could not do what was asked.
+#[derive(Debug)]
+pub enum PlatformError {
+    /// The window server is gone, or ended the connection.
+    Gone,
+    /// The window server lacks what the platform needs: its name.
+    Lacks(&'static str),
+    /// The window of this number is not open.
+    NoWindow(WindowId),
+    /// The system refused: memory, descriptors, or the connection.
+    Io(io::Error),
+}
+
+impl fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PlatformError::Gone => f.write_str("the window server is gone"),
+            PlatformError::Lacks(what) => write!(f, "the window server lacks {what}"),
+            PlatformError::NoWindow(window) => write!(f, "no window {} is open", window.0),
+            PlatformError::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for PlatformError {}
+
+impl From<io::Error> for PlatformError {
+    fn from(error: io::Error) -> PlatformError {
+        PlatformError::Io(error)
+    }
+}
+
+/// What the event loop waits for on a platform's descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interest {
+    /// Nothing: events wait already, and the loop does not sleep.
+    Nothing,
+    /// That it can be read.
+    Read,
+    /// That it can be read, or written: what the platform has to send
+    /// did not all fit.
+    ReadWrite,
+}
+
+/// Where an app's windows live: the window server, or no screen at all.
+///
+/// The UI thread calls it in a cycle, through [`EventLoop::wait_with`]:
+/// [`Platform::prepare`], a wait on [`Platform::fd`] with what else the
+/// thread waits for, [`Platform::ready`], then [`Platform::events`]; in
+/// between, it opens windows and hands over frames.
+pub trait Platform {
+    /// Gets ready for the UI thread to wait: handles what was read
+    /// already, sends what waits to be sent, and says what to wait for.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    fn prepare(&mut self) -> Result<Interest, PlatformError>;
+
+    /// The descriptor the event loop waits on, if the platform has one.
+    fn fd(&self) -> Option<BorrowedFd<'_>>;
+
+    /// When the platform is to be called again whatever comes, as for a
+    /// key that repeats while it is held.
+    fn deadline(&self) -> Option<Instant>;
+
+    /// The wait ended: its descriptor can be read if `readable`, and
+    /// written if `writable`. Reads what came, and handles it.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    fn ready(&mut self, readable: bool, writable: bool) -> Result<(), PlatformError>;
+
+    /// The events that came since this was last asked, in their order.
+    fn events(&mut self) -> Vec<Event>;
+
+    /// Opens a window as `options` ask. It shows once it has drawn its
+    /// first frame, after its first [`Event::Configure`].
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone, or lacks what a window needs.
+    fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError>;
+
+    /// Closes the window. Closing one that is not open does nothing.
+    fn close(&mut self, window: WindowId);
+
+    /// Gives the window another title.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open.
+    fn set_title(&mut self, window: WindowId, title: &str) -> Result<(), PlatformError>;
+
+    /// Has the pointer show as `shape` while it is over the window.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open.
+    fn set_cursor(&mut self, window: WindowId, shape: CursorShape) -> Result<(), PlatformError>;
+
+    /// Hands over the window's next frame. Returns whether it was taken:
+    /// with no buffer free, it is not, and [`Event::Free`] says when one
+    /// is.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open, the frame's pixels are not its size,
+    /// or the window server is gone.
+    fn present(&mut self, window: WindowId, frame: &Frame<'_>) -> Result<bool, PlatformError>;
+}

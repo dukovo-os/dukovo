@@ -3,7 +3,8 @@
 
 //! What the reader asks of the window server (`dukovo_reader_v1`): its
 //! words said, its page shown on a braille display, a mark drawn around
-//! what it reads, and a thing in a window done.
+//! what it reads, and a thing in a window done, with an argument where
+//! the window's program speaks version 2.
 //!
 //! [`Out`] is what the reader's rules ask through, so that they are
 //! tested with no window server; [`Wire`] is the protocol itself.
@@ -21,6 +22,9 @@ pub trait Out: Voice {
     fn show(&mut self, screen: &Screen);
     /// Asks the program of `window` to do `action` with its node `node`.
     fn act(&mut self, window: u32, node: u32, action: Action);
+    /// Asks the program of `window`, which speaks version 2, to do
+    /// `action` with its node `node` and `argument`.
+    fn act_on(&mut self, window: u32, node: u32, action: Action, argument: &str);
     /// Has a box drawn around the rectangle `at` (x, y, width, height)
     /// of `window`, or none.
     fn mark(&mut self, window: u32, at: Option<[i32; 4]>);
@@ -134,6 +138,11 @@ impl Out for Wire {
 
     fn act(&mut self, window: u32, node: u32, action: Action) {
         let sent = self.reader.act(window, node, action);
+        self.sent(sent);
+    }
+
+    fn act_on(&mut self, window: u32, node: u32, action: Action, argument: &str) {
+        let sent = self.reader.act_on(window, node, action, argument);
         self.sent(sent);
     }
 

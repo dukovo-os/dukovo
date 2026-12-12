@@ -52,6 +52,9 @@ _dukovo-accessibility-v1.xml_ of the window protocols. In short:
 . The event *act* asks something of a node for the person: 0, give it
   the keyboard; 1, do what a click on it does; 2, scroll it into sight.
   A program may ignore any of them.
+. Version 2 adds the request *update_part* and the event *act_on*,
+  which a program of version 1 neither sends nor is sent. The program
+  and the window server speak the lower of the two versions they have.
 . While the spot is wanted, the request *spot* says where in the window
   the thing with the keyboard is (0), or where the text cursor is (1):
   a rectangle in the window's own points, or one with no width or no
@@ -64,9 +67,74 @@ An update of more than 262144 bytes is a protocol error. One sent while
 the tree is not wanted is dropped, and so is one whose file does not
 hold that many bytes by its own length, as a pipe does not: the reader
 waits on no program. A program that sends updates faster
-than the reader reads them is told to stop when 64 wait, by a *wanted*
-without the tree, and to start again once they are read; it then starts
-over with the whole tree.
+than the reader reads them is told to stop when 64 updates, or more than
+64 pieces of updates (see below), wait, by a *wanted* without the tree,
+and to start again once they are read; it then starts over with the whole
+tree.
+
+# AN UPDATE IN PIECES
+
+A window whose whole tree does not fit one file of 262144 bytes sends it
+in pieces. Each piece but the last is an *update_part* request, which
+has the same two arguments as *update*: a file and how many of its first
+bytes are the piece. The *update* request that follows sends the last
+piece. The reader reads the pieces and that last file together, in their
+order, as one update, so a piece may end in the middle of a character,
+and the JSON is whole only once all of them are there. Nothing is said of
+the update before its last piece comes.
+
+A piece of more than 262144 bytes, or an update of more than 64 pieces,
+the last included, is the *too_large* protocol error: an update holds
+16 MiB at the most. Pieces sent while the tree is not wanted are dropped
+with the update they begin, and so is an update one of whose files is
+not at least as long as its piece says. A window that goes takes the
+pieces that were sent for it with it.
+
+The window server tells the reader which version each window's program
+speaks (*dukovo_reader_v1*), before the window's first update, and
+passes on each piece as it comes. A program asks the version of the
+window server's object first: *update_part* is a protocol error for one
+that speaks version 1.
+
+# WHAT THE READER ASKS
+
+The reader asks the person's wishes of a node with the events of the
+accessible object, and a program ignores any it cannot do. *act* carries
+the first three actions, which have no argument. *act_on* carries the
+others, each with its argument, a UTF-8 string, and only a program that
+speaks version 2 is sent it:
+
+[[ *Action*
+:[ *Value*
+:[ *Argument*
+|  *focus*, *press*, *show*
+:  0, 1, 2
+:  none (the event *act*)
+|  *set_value*
+:  3
+:  the value as the node's *value* key says it: a field's text, or a
+   slider's number as _37.5_
+|  *increment*, *decrement*
+:  4, 5
+:  none; the value goes a step up or down, by the *step* of its *range*
+|  *expand*, *collapse*
+:  6, 7
+:  none; the node's children show, or fold away
+|  *set_selection*
+:  8
+:  four numbers from 0 with a space between: the row and the character
+   of the selection's anchor, then those of its end, where the text
+   cursor goes, as *caret* counts them; both the same is no selection,
+   with the cursor there
+|  *show_menu*
+:  9
+:  none; the node's context menu opens
+|  *run*
+:  10
+:  the *id* of one of the node's *commands*
+
+A program checks an argument as it checks anything a person types. The
+node's *actions* key says which of them it takes.
 
 # AN UPDATE
 
@@ -134,6 +202,92 @@ A node is an object:
 	as a stream with its line ends. The reader says it as a console's
 	writing is said (*consoled*(8), *SCREEN READER*).
 
+Version 2 of the format holds version 1's, and a key of version 1 means
+what it meant. Every key below may be left out, and a program of
+version 1 may send them too: the reader reads both the same way. The
+roles and states of version 2 follow below.
+
+*description*
+	What more there is to know of the node, said after its value: a
+	list row's other texts.
+
+*placeholder*
+	For a field that is empty: what it shows in its place, which is said
+	when the field holds nothing.
+
+*reason*
+	Why the node cannot be used, or why what it holds is not accepted:
+	said after *unavailable* or *not accepted*.
+
+*level*
+	A *heading*'s level, from 1, or how deep a *tree-item* is, from 1.
+
+*range*
+	Where a node's value is in its range, as an object: *min* and *max*,
+	*step* where it moves by steps, and *now*, the value, which a
+	progress bar that does not know how far it has come leaves out. Said
+	as the value where *value* is empty, as a number: a program that
+	wants a unit said writes it in *value*.
+
+*set*
+	The node's place among the items of its set, from 1, and how many
+	those are, as two numbers: a list of a million rows that sends only
+	those in view says [37, 1000000] of the thirty-seventh. Said in
+	place of the place among the nodes sent.
+
+*count*
+	For a *list*, a *grid*, a *table* or a *tree*: how many items or
+	rows it holds in all, of which its *children* may be some.
+
+*columns*
+	For a *grid* or a *table*: how many columns it has.
+
+*cell*
+	For a *cell*, a *grid-cell*, a header or a *row*: its row and its
+	column, both from 1.
+
+*actions*
+	What the node takes beside the keyboard and being scrolled into
+	sight, which every node can: a list of *press*, *set-value*,
+	*increment*, *decrement*, *expand*, *collapse*, *set-selection* and
+	*show-menu*. The reader's keys that raise or lower a value, expand
+	or fold a node and open its menu ask only what the node lists;
+	*Enter* presses any node, and the reader runs a command from the
+	node's *commands*, whatever *actions* lists.
+
+*commands*
+	The commands the node offers, in the order of its menu, as a list of
+	objects with an *id* the program knows the command by and a *name*.
+	The action *run* runs one by its *id*. At most 256 are kept, and a
+	command whose *id* or *name* is longer than 256 bytes is dropped.
+
+*relations*
+	The other nodes it has to do with, each a list of numbers:
+	*labeled-by*, *described-by*, *controls*, *details*,
+	*error-message* and *flows-to*. At most 256 are kept of each.
+
+*live*
+	How the node is heard when it changes by itself: *polite*, after
+	what is being said, or *assertive*, at once.
+
+*language*
+	The language of the node's text as a BCP 47 tag, where it is not the
+	window's.
+
+*selection*
+	For text: where the selection begins and ends, as four numbers, the
+	row and the character of each, as *caret* counts them. The end is
+	where the text cursor is.
+
+*first-line*, *line-count*
+	For a long text of which the rows near its view are sent: the row of
+	the whole text that the first of *lines* is, from 0, and how many
+	rows the whole text has.
+
+A tree holds 8192 nodes at the most, and a node over that is dropped. Its
+nodes' text, as the reader counts it, is 32 MiB at the most, and a node
+that would take it over is dropped. A node keeps 1024 *lines*.
+
 # ROLES
 
 [[ *Role*
@@ -179,9 +333,99 @@ A node is an object:
 |  *progress*, *slider*
 :  How far something has come; a value set by sliding.
 :  progress, slider
+|  *alert-dialog*
+:  A dialog that tells of something wrong and asks what to do.
+:  alert dialog
+|  *toolbar*, *menu-bar*
+:  A row of commands; a window's menu bar.
+:  toolbar, menu bar
+|  *status-bar*, *navigation*
+:  A bar at a window's foot that says how things stand; a way to move
+   between the window's places, as a breadcrumb.
+:  status bar, navigation
+|  *check-menu-item*, *radio-menu-item*
+:  A row of a menu that is checked or not; one that is one choice of
+   several.
+:  a row by its place, checked or not checked
+|  *heading*
+:  Words that head what follows them, at a *level*.
+:  heading level 2; heading with no level
+|  *toggle-button*
+:  A button that stays pressed or not.
+:  toggle button, pressed or not pressed
+|  *popup-button*
+:  A button that opens a menu or a popup.
+:  popup button
+|  *switch*
+:  A switch that is on or off.
+:  switch, on or off
+|  *radio-group*
+:  The choices of which one is chosen, as *radio*s.
+:  radio group
+|  *combo-box*
+:  A choice of several shown one at a time, which opens a list.
+:  combo box
+|  *spin-button*
+:  A number set by steps, with buttons up and down.
+:  spin button
+|  *meter*
+:  A measure within a range, as a disk's fullness.
+:  meter
+|  *search-field*
+:  A line to type a search into.
+:  search edit
+|  *password-field*
+:  A line to type a password into: always protected, with or without
+   the state.
+:  password edit, protected
+|  *date-field*, *time-field*
+:  A field for a date; a field for a time of day.
+:  date edit, time edit
+|  *document*
+:  Text that is read and not typed into, as a page.
+:  document
+|  *grid*, *grid-cell*
+:  Items in rows and columns, and one of them.
+:  grid; a cell by its row and column
+|  *table*, *row*
+:  A table, and one row of it.
+:  table, with how many rows; a row as *row 4*
+|  *cell*
+:  A cell of a table's row.
+:  a cell by its row and column, as *row 4, column 2*
+|  *column-header*, *row-header*
+:  The heading of a table's column; of its row.
+:  column header, row header
+|  *tree*, *tree-item*
+:  Items that hold items, folded and unfolded, and one of them, at a
+   *level*.
+:  tree, with how many items; an item by its place and *level 3*
+|  *tab-panel*
+:  The page a tab shows.
+:  tab panel
+|  *chart*
+:  A chart, read by its series and points.
+:  chart
+|  *video*, *web-view*
+:  A video; a web page in the window.
+:  video, web view
+|  *tooltip*
+:  Words that show while the pointer is on something.
+:  tooltip
+|  *canvas*, *gpu-view*
+:  A picture a program draws itself, or the graphics card draws, with
+   its description.
+:  canvas, graphics view
 
 A role the reader does not know is one of a later version: the node is
 read by its name.
+
+An item of a *list*, a menu, a *tree* or a tab, and a *radio*, is said
+by its place among the nodes of its role within the node it is in,
+unless it has a *set*. A *list*, *grid*, *table* or *tree* with a
+*count* is said with how many items or rows it holds: _Files, list,
+1,000,000 items_. The numbers are written with a comma between the
+thousands.
 
 # STATES
 
@@ -191,9 +435,10 @@ with the node by their own words, *disabled* as *unavailable*,
 *check* or a *radio* without *checked* is said as *not checked*.
 
 *selected*
-	The node is the one chosen among its siblings. It is said of a tab.
-	Of an item of a list or a row of a menu nothing more is said: the
-	keyboard is on the one that is chosen.
+	The node is the one chosen among its siblings. It is said of a tab,
+	and of an item of a node that is *multiselectable*. Of an item of
+	another list or a row of a menu nothing more is said: the keyboard
+	is on the one that is chosen.
 
 *protected*
 	What the node holds is secret, as a password is. The node is named,
@@ -206,16 +451,70 @@ with the node by their own words, *disabled* as *unavailable*,
 	For a *terminal*: its program names what it shows, in *say*, and
 	what it draws is not to be read by its changes.
 
+Version 2 of the format adds these states, which a program of version 1
+may send too:
+
+*mixed*
+	A check that is neither checked nor not, as one for several things
+	of which some are checked. Said as *partly checked*, in place of
+	*checked* and *not checked*.
+
+*pressed*
+	A *toggle-button* that is pressed. A toggle button is said as
+	*pressed* or *not pressed*. A *switch* is said as *on* with *checked*
+	and *off* without it.
+
+*required*
+	It must be filled in. Said as *required*.
+
+*read-only*
+	What it holds can be read and not changed. Said as *read only*.
+
+*multiline*
+	A *field* of several lines. Said as *multiline edit*.
+
+*modal*
+	A dialog that keeps the rest of its window from being used. Said as
+	*modal*.
+
+*visited*
+	A *link* that was followed. Said as *visited*.
+
+*has-popup*
+	It opens a menu or a popup. Said as *has menu* for a *popup-button*
+	and for a node that has *commands*, and as *has popup* for any
+	other.
+
+*multiselectable*
+	More than one of its items can be selected. Said as
+	*multiselectable*.
+
+*read-as-one*
+	The node is read as one thing, with what is within it: a row of a
+	list whose parts are not reached one by one. The reader says the
+	node's own words and then those of each node in its *children*, in
+	one line, and its Tab steps over those nodes.
+
 # WHAT IS SAID
 
-Of a node the reader says its name, the word of its role, its value,
-its place among its siblings where the table says so, its states and
-its hint, in that order, with commas between: *Save, button*; *b.txt,
-2 of 5*; *Shell, tab, 1 of 2, selected*; *Passphrase, edit,
-protected*.
+Of a node the reader says its name, the word of its role, how many
+items it holds, its value, its description, its place, its level or its
+cell, its states and its hint, in that order, with commas between:
+*Save, button*; *b.txt, 2 of 5*; *Shell, tab, 1 of 2, selected*;
+*Passphrase, edit, protected*; *Your files, heading level 2*;
+*Pay rent, 37 of 1,000,000*; *Delete, button, Moves the file to the
+bin, unavailable, Nothing to delete*.
+
+Where *value* is empty, the value said is the *now* of *range*, as a
+number, and where that is empty too, the *placeholder* of a field. A
+node's *reason* follows *unavailable*, or *not accepted* where it is
+invalid. A *set* is said in place of the place among the nodes sent, and
+wins over the node's own count. *first-line* and *line-count* are not
+said.
 
 It says a node when the keyboard comes to it, and again when what it
-is or how it is changes while the keyboard is on it. A program moves
+is or how it is changes while the keyboard is on it, or only the value,
+for a slider whose value or *now* moved. A program moves
 *focus* as its keyboard focus moves, and sends a node again when its
 name, value or states change. Only the window with the keyboard is
 spoken for; updates of other windows are kept without a word.
@@ -240,6 +539,25 @@ The keyboard moves to the button, which is now busy:
   "at":[208,96,96,32]}]}
 ```
 
+A window of version 2, in pieces of which only the last is shown whole
+here, with a slider that takes a step and a row with two commands:
+
+```
+{"id":3,"role":"slider","name":"Volume",
+ "range":{"min":0,"max":100,"step":5,"now":40},
+ "actions":["increment","decrement"]}
+{"id":4,"role":"item","name":"Pay rent","set":[37,1000000],
+ "commands":[{"id":"task.pin","name":"Pin"},
+             {"id":"task.share","name":"Share"}]}
+```
+
+The reader says *Volume, slider, 40*, and with its Equal key sends
+*act_on* with the action 4, *increment*; the program sends the slider
+again with *now* at 45, and the reader says *45*. For the row it says
+*Pay rent, 37 of 1,000,000*; its C key chooses *Pin, command, 1 of 2*
+and its Enter sends *act_on* with the action 10, *run*, and the argument
+*task.pin* (*desktop-reader*(8), *KEYS*).
+
 # TRYING IT
 
 Start the computer with the kernel flags *speech reader-log*, and
@@ -247,6 +565,14 @@ Start the computer with the kernel flags *speech reader-log*, and
 what it holds and logs what the reader asks of it:
 
 	/system/tests/posix/window-test access
+
+It describes the window in version 1. With *v2* after *access* it
+describes a window with a heading, a slider, a button with a
+description and a list of a million rows, sends its first tree in
+pieces of 4096 bytes, and logs *step pieces-N* for how many pieces went
+and each action with its argument, as *step asked-run-136-task.pin*.
+
+	/system/tests/posix/window-test access v2
 
 # SEE ALSO
 

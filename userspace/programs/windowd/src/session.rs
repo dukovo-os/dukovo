@@ -216,7 +216,8 @@ impl Session {
     /// What is wrong in them is said on the standard error.
     fn lay_settings(&mut self) -> Result<(), String> {
         let files = [Some(Path::new(settings::SYSTEM)), self.personal.as_deref()];
-        let (settings, mut wrong) = Settings::read(files.into_iter().flatten());
+        let (mut settings, mut wrong) = Settings::read(files.into_iter().flatten());
+        settings.locale = settings.locale.following(&|name| std::env::var(name).ok());
         let (dress, more) = self.desktop.dress().as_set(&settings.look, &self.places);
         wrong.extend(more);
         let (pointers, more) =

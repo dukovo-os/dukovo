@@ -14,6 +14,9 @@
 //! ([`crate::manager`]): what it does not keep reaches the program
 //! whose surface is under the pointer, or which has the keyboard.
 
+#[cfg(feature = "test-input")]
+mod driven;
+
 use std::io;
 use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixStream;
@@ -50,6 +53,7 @@ use crate::banners::Banners;
 use crate::clients::{Clients, Who};
 use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
+use crate::frame_clock;
 use crate::key_aids::KeyAids;
 use crate::keys::{self, Aid, Ask, Chord};
 use crate::link::Link;
@@ -67,6 +71,8 @@ use crate::screens::{Failed, Magnifier, Pointing, Screens, Told};
 use crate::settings::screens::ScreensSet;
 use crate::settings::{Choice, Colors, Keys, Magnifying, Settings};
 use crate::shell::Shell;
+#[cfg(feature = "test-input")]
+use crate::test_input;
 use crate::windows::Under;
 use window_frame::filter::{self, Filter};
 
@@ -182,6 +188,9 @@ where
     /// The reader key, while a screen reader listens (ADR 0884), and
     /// the time the keys' times are counted from for it.
     reader_key: ReaderKey,
+    /// Whether the desktop was in front when it last settled which
+    /// windows nobody sees, if it did.
+    unseen_front: Option<bool>,
     began: Instant,
     /// The keys of the keyboard's layout, to type what a braille
     /// display types with.
@@ -305,6 +314,7 @@ where
             locks: false,
             spoiled: 0,
             reader_key: ReaderKey::default(),
+            unseen_front: None,
             began: Instant::now(),
             typing,
             marks: true,
@@ -342,6 +352,7 @@ where
         self.shell.title_bars = settings.title_bars.clone();
         self.shell.settle_bars();
         self.shell.windows.still = settings.look.still;
+        self.shell.appearance.set(settings);
         self.shell.changed.windows |= self.marks != settings.reader_mark;
         self.marks = settings.reader_mark;
         if self.colors != settings.colors {
@@ -406,6 +417,7 @@ where
             return;
         }
         self.banners.dress_in(&dress);
+        self.shell.appearance.dressed(&dress);
         self.shell.windows.dress_in(dress);
         // The programs that draw in a title bar hear its new tone.
         self.shell.settle_bars();
@@ -818,6 +830,8 @@ where
     /// `wrote` names.
     pub fn programs_wrote(&mut self, wrote: impl IntoIterator<Item = usize>) {
         self.clients.hear(&mut self.display, &mut self.shell, wrote);
+        #[cfg(feature = "test-input")]
+        self.drive();
         self.settle();
     }
 
@@ -831,12 +845,16 @@ where
         let _ = self.display.flush_clients();
         self.clients.let_go(&mut self.display, &mut self.shell);
         self.shell.refresh();
+        let unsent = self.shell.appearance.flush();
+        self.said.extend(unsent);
         if let Some(pointer) = self.shell.seat.get_pointer() {
             for asked in core::mem::take(&mut self.shell.asked) {
                 self.manager.asked(&mut self.shell, asked, pointer.current_location());
             }
         }
         self.manager.check(&mut self.shell);
+        #[cfg(feature = "test-input")]
+        test_input::settle(&mut self.shell);
         let (listens, views) = (self.shell.reader.listens(), self.screens.views());
         if listens || views {
             let own = Own::of(self.manager.showing(), &self.banners, &self.shell.windows);
@@ -864,6 +882,20 @@ where
         if stale {
             self.screens.stale();
         }
+        // After everything above that moves, draws or hides a window,
+        // and the frames drawn anew, whose pixels are what hides what
+        // lies under them. Nothing else changes who sees a window, and
+        // the reckoning is of every window's rectangles: it is skipped
+        // when none of that changed.
+        let front = self.screens.front();
+        if changed.windows || self.unseen_front != Some(front) {
+            self.unseen_front = Some(front);
+            self.shell.settle_suspended(front);
+        }
+        // After the windows are placed, and with the lead of the frames
+        // drawn so far.
+        let timings = self.screens.timings();
+        frame_clock::settle(&self.shell.windows, &self.display.handle(), &timings);
         self.constrain();
         // What the steps above sent, as the first flush.
         let _ = self.display.flush_clients();

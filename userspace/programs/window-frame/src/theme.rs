@@ -14,10 +14,17 @@
 //! in one window colour at one intensity (ADR 0872), which is what
 //! everything that draws takes. [`Theme::basic`] is the built-in theme
 //! as it is before a person chooses anything: dark, in Twilight.
+//!
+//! The `app` tables of the file (`[app]`, `[light.app]` and
+//! `[high-contrast.app]`) are the tokens of the programs' own windows.
+//! They are not part of a [`Theme`]: `dukui-tokens` reads them, so a
+//! wrong key is refused by file and key, and [`Source::app_tokens`]
+//! gives the table of one scheme.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+use dukui_tokens::Resolved;
 use serde::Deserialize;
 use toml::{Table, Value};
 
@@ -775,7 +782,12 @@ pub struct Refusal {
 
 /// The keys of a theme file that are tables of their own kind and no
 /// part of a scheme's sizes and colours.
-const APART: [&str; 3] = ["designed", "colors", "fonts"];
+const APART: [&str; 4] = ["designed", "colors", "fonts", APP];
+
+/// The table of the tokens every app draws with, in the dark scheme at
+/// the top of a file and in the others' tables (ADR 1024). It is read
+/// by `dukui-tokens`.
+const APP: &str = "app";
 
 /// How high the frame is whose bar a program is told the colour of
 /// ([`Theme::bar_tone`]).
@@ -910,6 +922,7 @@ impl Source {
         self.fonts_read()?;
         self.colours_read()?;
         for scheme in Scheme::ALL {
+            self.app_read(scheme)?;
             for (alternate, glass) in [(false, false), (true, false), (false, true), (true, true)] {
                 self.read(scheme, alternate, glass)?.sound()?;
             }
@@ -935,6 +948,34 @@ impl Source {
         self.apart("colors")
     }
 
+    /// The app tokens of `scheme`: the file's `app` table with the
+    /// scheme's own laid over it, key by key.
+    fn app_read(&self, scheme: Scheme) -> Result<Resolved, String> {
+        let table_of = |table: &Table| match table.get(APP) {
+            Some(Value::Table(app)) => Ok(app.clone()),
+            Some(_) => Err(format!("`{APP}` is not a table")),
+            None => Ok(Table::new()),
+        };
+        let mut app = table_of(&self.table)?;
+        if let Some(Value::Table(own)) = self.table.get(scheme.name()) {
+            lay(&mut app, &table_of(own)?);
+        }
+        Resolved::from_table(&app).map_err(|refused| refused.why)
+    }
+
+    /// The tokens every app draws with, in `scheme` (dukovo-look(7)).
+    ///
+    /// # Panics
+    ///
+    /// If the source is one that [`Source::laid_over`] did not make,
+    /// which cannot be.
+    pub fn app_tokens(&self, scheme: Scheme) -> Resolved {
+        match self.app_read(scheme) {
+            Ok(tokens) => tokens,
+            Err(why) => panic!("a theme that was checked has no app tokens: {why}"),
+        }
+    }
+
     /// The fonts of the theme's words.
     pub fn fonts(&self) -> Fonts {
         self.fonts_read().unwrap_or_else(|_| Fonts { family: String::new(), fallback: Vec::new() })
@@ -952,6 +993,11 @@ impl Source {
             Some(colour) => Some(*colour),
             None => Colour::written(name).filter(|colour| colour.cover == 255),
         }
+    }
+
+    /// The name of the window color the theme was designed for.
+    pub fn designed_name(&self) -> String {
+        self.design().map_or_else(|_| String::new(), |design| design.colour)
     }
 
     /// What a person has before choosing anything: the dark scheme, in
@@ -997,7 +1043,10 @@ impl Source {
         let over: Vec<Table> = Scheme::ALL
             .into_iter()
             .filter_map(|each| match table.remove(each.name()) {
-                Some(Value::Table(over)) if each == scheme => Some(over),
+                Some(Value::Table(mut over)) if each == scheme => {
+                    over.remove(APP);
+                    Some(over)
+                }
                 _ => None,
             })
             .collect();
@@ -1403,6 +1452,8 @@ impl Theme {
 
 #[cfg(test)]
 mod tests {
+    use dukui_tokens::Token;
+
     use super::*;
 
     #[test]
@@ -1807,5 +1858,55 @@ mod tests {
             assert_eq!(keys, [key], "{file}: {refused:?}");
             assert_eq!(&same, Source::built_in(), "{file}");
         }
+    }
+
+    #[test]
+    fn the_app_tokens_are_the_dark_ones_with_the_schemes_own_laid_over_them() {
+        let source = Source::built_in();
+        let (dark, light, high) = (
+            source.app_tokens(Scheme::Dark),
+            source.app_tokens(Scheme::Light),
+            source.app_tokens(Scheme::HighContrast),
+        );
+        assert_eq!(&dark, Resolved::built_in());
+        assert_eq!(dark.color(Token::Text), dukui_tokens::Color::rgb(0xe8, 0xf0, 0xfa));
+        assert_eq!(light.color(Token::Text), dukui_tokens::Color::rgb(0x1b, 0x1f, 0x24));
+        assert_eq!(high.color(Token::Background), dukui_tokens::Color::rgb(0, 0, 0));
+        // What a scheme does not say is the dark scheme's.
+        assert_eq!(light.size_named("space.related"), Some(7));
+        assert_eq!(high.get("font.mono"), dark.get("font.mono"));
+        // The tables are no keys of the frame.
+        assert_eq!(source.theme(source.first()), Theme::basic());
+    }
+
+    #[test]
+    fn a_file_changes_the_app_tokens_and_what_it_cannot_take_there_is_refused_by_key() {
+        let file = "[app]\nspace.label = 6\n[light.app]\nlink = \"#112233\"\n";
+        let (source, refused) = Source::built_in().laid_over(file);
+        assert_eq!(refused, []);
+        let light = source.app_tokens(Scheme::Light);
+        assert_eq!(light.color(Token::Link), dukui_tokens::Color::rgb(0x11, 0x22, 0x33));
+        assert_eq!(source.app_tokens(Scheme::Dark).size_named("space.label"), Some(6));
+        assert_eq!(light.size_named("space.label"), Some(6));
+        let wrong = "[app]\nbutton.fill.9 = \"#FFFFFF\"\ntext = \"red\"\nspace.tight = -1\n\
+                     [light.app]\nmuted = 4\n[high-contrast.app]\nsparkle = 1\n";
+        let (same, refused) = Source::built_in().laid_over(wrong);
+        let keys: Vec<&str> = refused.iter().map(|refusal| refusal.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "app.button.fill.9",
+                "app.space.tight",
+                "app.text",
+                "high-contrast.app.sparkle",
+                "light.app.muted"
+            ]
+        );
+        assert!(refused[0].why.contains("not an app token"), "{}", refused[0].why);
+        assert!(refused[2].why.contains("#RRGGBB"), "{}", refused[2].why);
+        assert_eq!(&same, Source::built_in());
+        let (same, refused) = Source::built_in().laid_over("app = 1\n");
+        assert_eq!(refused.len(), 1);
+        assert_eq!(&same, Source::built_in());
     }
 }

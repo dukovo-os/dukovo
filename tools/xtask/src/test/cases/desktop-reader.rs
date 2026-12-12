@@ -39,7 +39,7 @@ use super::desktop_windows::{REST, point};
 /// card's whose keys the case holds down one by one, and the sound
 /// card readerd plays on.
 const CARD: &str = "gpu0";
-const MACHINE: &[&str] = &[
+pub(super) const MACHINE: &[&str] = &[
     "-vga",
     "none",
     "-device",
@@ -86,7 +86,7 @@ const PASSWORD: &str = "queen of hearts";
 
 /// Waits until readerd says something with `words` in it, and gives
 /// all it said then.
-fn said(vm: &mut Vm, words: &str) -> Result<String, String> {
+pub(super) fn said(vm: &mut Vm, words: &str) -> Result<String, String> {
     loop {
         let waited = |error| format!("the reader did not say `{words}`: {error}");
         vm.expect(SAYS).map_err(waited)?;
@@ -100,7 +100,7 @@ fn said(vm: &mut Vm, words: &str) -> Result<String, String> {
 }
 
 /// Waits until readerd says `words` and nothing else.
-fn said_alone(vm: &mut Vm, words: &str) -> Result<(), String> {
+pub(super) fn said_alone(vm: &mut Vm, words: &str) -> Result<(), String> {
     vm.expect(&format!("{SAYS}{words}\n"))
         .map_err(|error| format!("the reader did not say `{words}` alone: {error}"))
 }

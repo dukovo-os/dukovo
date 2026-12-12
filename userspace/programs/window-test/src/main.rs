@@ -39,7 +39,8 @@
 //! `session` is the boot test of a person's desktop from their sign-in
 //! to its end, and `session alone` what of it needs nobody at the
 //! keyboard ([`session`]). `access` is a window that says what it holds,
-//! for the boot test of the desktop's screen reader ([`access`]).
+//! for the boot test of the desktop's screen reader, in version 2 of the
+//! accessibility protocol with `access v2` ([`access`]).
 //!
 //! `in-desktop` starts the desktop itself, with the program in it, once
 //! consoled is there to lend the screens. A boot test's command starts
@@ -491,14 +492,15 @@ fn main() -> ExitCode {
         [mode @ ("app" | "app-again" | "no-display" | "as-root")] => return apps::child(mode),
         ["session"] => session::run(),
         ["session", "alone"] => session::alone(),
-        ["access"] => access::run(),
+        ["access"] => access::run(false),
+        ["access", "v2"] => access::run(true),
         // The program in the desktop has said whether it passed.
         ["in-desktop", ref inside @ ..] => match in_desktop(inside) {
             Ok(()) => return ExitCode::SUCCESS,
             failed => failed,
         },
         _ => {
-            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | looks [alone] | seeing | keys | screens | panes | apps | session [alone] | access | alone | cost"
+            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | looks [alone] | seeing | keys | screens | panes | apps | session [alone] | access [v2] | alone | cost"
                 .into())
         }
     };

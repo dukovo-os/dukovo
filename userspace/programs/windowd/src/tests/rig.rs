@@ -102,6 +102,8 @@ pub struct FakeCard {
     /// Whether the card's device has stopped answering: nothing it is
     /// asked to show shows.
     pub fails: Cell<bool>,
+    /// How long before a beat the card needs a change to show it then.
+    pub latch_ns: Cell<u64>,
 }
 
 /// A picture of a program's own pixels.
@@ -164,6 +166,10 @@ impl frame::Card<Pixels> for Rc<FakeCard> {
     }
 
     fn put(&self, _picture: &Pixels, _rect: Rect, _rows: &[u8], _on: Option<&Frame<'_, Pixels>>) {}
+
+    fn latch_ns(&self) -> u64 {
+        self.latch_ns.get()
+    }
 
     fn wake_for(&self, _at_ns: u64) {}
 }

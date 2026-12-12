@@ -1,0 +1,589 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! DukUI's Wayland platform against the desktop (ADR 1021): an app's
+//! windows, frames, keys, pointer, look and timing, as the platform
+//! tells them, with the desktop on the other end of a socket pair.
+//!
+//! The app is a thread that holds a [`Wayland`] and runs the jobs a
+//! test sends it, waiting for the desktop with the platform's own event
+//! loop; the test runs the desktop meanwhile, as it does for the
+//! programs of the other tests.
+
+use std::collections::VecDeque;
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{self, Sender, TryRecvError};
+use std::time::{Duration, Instant};
+
+use display_pattern::pattern;
+use dukui_platform::{
+    Button, CursorShape, Event, EventLoop, Frame, Key, Platform, PointerKind, Rect, Scheme, Size,
+    Wayland, WindowId, WindowOptions, WindowState,
+};
+use dukui_tokens::{Resolved, Token};
+use input::abi::{
+    KEY_A, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_UP,
+};
+use window_frame::theme::Scheme as FrameScheme;
+use window_test::ReaderTold;
+
+use super::glass::dress;
+use super::screens::set;
+use super::{PATIENCE, PERSON, World, middle};
+use crate::clients::{Kind, Who};
+use crate::settings::Looks;
+
+/// The size of the windows' own pixels when they first show.
+const SIZE: Size = Size { width: 320, height: 200 };
+
+/// The name the app's bundle goes by.
+const APP_ID: &str = "org.example.notes";
+
+/// What a test asks the app to do, in the app's thread.
+type Job = Box<dyn FnOnce(&mut Pump) + Send>;
+
+/// An app: a thread with a platform on its end of a connection.
+struct App {
+    jobs: Sender<Job>,
+}
+
+/// What an app's thread has: its platform, the loop it waits in, and
+/// the events it was told that no job has asked for yet.
+struct Pump {
+    platform: Wayland,
+    waits: EventLoop,
+    told: VecDeque<Event>,
+}
+
+impl Pump {
+    /// Waits for the desktop for at most `patience`, in the platform's
+    /// own loop, and keeps what it told.
+    fn turn(&mut self, patience: Duration) {
+        let timer = self.waits.at(Instant::now() + patience);
+        self.waits.wait_with(&mut self.platform, &mut []).expect("the desktop is gone");
+        self.waits.cancel(timer);
+        self.told.extend(self.platform.events());
+    }
+
+    /// Everything the app was told up to the first event `last` takes,
+    /// which ends it.
+    fn until(&mut self, mut last: impl FnMut(&Event) -> bool) -> Vec<Event> {
+        let give_up = Instant::now() + PATIENCE;
+        let mut looked_at = 0;
+        loop {
+            while let Some(event) = self.told.get(looked_at) {
+                if last(event) {
+                    return self.told.drain(..=looked_at).collect();
+                }
+                looked_at += 1;
+            }
+            assert!(
+                Instant::now() < give_up,
+                "no such event came; the app was told {:?}",
+                self.told
+            );
+            self.turn(Duration::from_millis(20));
+        }
+    }
+
+    /// Sends what the app asked, and keeps what the desktop answered at
+    /// once.
+    fn send(&mut self) {
+        self.turn(Duration::ZERO);
+    }
+
+    /// Opens a window of `SIZE` and waits for its first configure,
+    /// which it returns with it.
+    fn open(&mut self, title: &str) -> (WindowId, Event) {
+        let options = WindowOptions {
+            title: title.to_owned(),
+            app_id: APP_ID.to_owned(),
+            size: SIZE,
+            min_size: Some(Size { width: 200, height: 100 }),
+        };
+        let window = self.platform.open(&options).unwrap();
+        let configure = self.until(|event| matches!(event, Event::Configure { .. })).pop();
+        (window, configure.unwrap())
+    }
+
+    /// Hands over frame `number` of `size` with the pattern of `seed`,
+    /// and waits for the window's first of what the desktop tells of
+    /// frames that showed.
+    fn show(&mut self, window: WindowId, size: Size, seed: u32, number: u64) -> Vec<Event> {
+        let pixels = pattern_of(size, seed);
+        assert!(self.platform.present(window, &whole(number, size, &pixels)).unwrap());
+        self.until(|event| matches!(event, Event::Presented { frame, .. } if *frame == number))
+    }
+}
+
+/// The frame `number` of `size` whose pixels are `pixels`, with no
+/// damage named: all of it changed.
+fn whole(number: u64, size: Size, pixels: &[u32]) -> Frame<'_> {
+    Frame { number, width: size.width, height: size.height, pixels, damage: &[] }
+}
+
+/// The pixel of the color `[red, green, blue]` that covers all.
+fn word([red, green, blue]: [u8; 3]) -> u32 {
+    0xff00_0000 | u32::from(red) << 16 | u32::from(green) << 8 | u32::from(blue)
+}
+
+/// The pixels of the pattern of `seed`, as a window of `size` draws
+/// them.
+fn pattern_of(size: Size, seed: u32) -> Vec<u32> {
+    let place = |at: u32| (at % size.width, at / size.width);
+    (0..size.width * size.height)
+        .map(|at| word(pattern::colour(seed, place(at).0, place(at).1)))
+        .collect()
+}
+
+/// An app on a connection the desktop took in.
+fn start(world: &mut World) -> App {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    world.desktop.take_in(ours, Who { user: PERSON, process: 0, kind: Kind::Own }).unwrap();
+    let (jobs, todo) = mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        let platform = Wayland::from_socket(theirs).expect("the app could not start");
+        let waits = EventLoop::new().unwrap();
+        let mut pump = Pump { platform, waits, told: VecDeque::new() };
+        for job in todo {
+            job(&mut pump);
+        }
+    });
+    App { jobs }
+}
+
+/// Has `app` do `job`, and runs the desktop until it has.
+fn ask<T: Send + 'static>(
+    world: &mut World,
+    app: &App,
+    job: impl FnOnce(&mut Pump) -> T + Send + 'static,
+) -> T {
+    let (answer, answered) = mpsc::channel();
+    let job = move |pump: &mut Pump| {
+        // The test that asked may have failed meanwhile.
+        let _ = answer.send(job(pump));
+    };
+    app.jobs.send(Box::new(job)).unwrap();
+    loop {
+        match answered.try_recv() {
+            Ok(answer) => return answer,
+            Err(TryRecvError::Empty) => world.turn(),
+            Err(TryRecvError::Disconnected) => panic!("the app ended"),
+        }
+    }
+}
+
+/// A desktop with an app's window of `SIZE` that shows the pattern of
+/// 7, and has the keyboard and the pointer.
+fn with_window() -> (World, App, WindowId) {
+    let mut world = World::one_screen();
+    let app = start(&mut world);
+    let window = ask(&mut world, &app, |pump| {
+        let (window, _) = pump.open("Notes");
+        let told = pump.show(window, SIZE, 7, 1);
+        if !told.iter().any(|event| matches!(event, Event::Focus { focused: true, .. })) {
+            pump.until(|event| matches!(event, Event::Focus { focused: true, .. }));
+        }
+        window
+    });
+    world.settle();
+    (world, app, window)
+}
+
+/// The keys, in the order they came, the app was told of up to the
+/// release of the one at `code`.
+fn keys_until_release(world: &mut World, app: &App, code: u32) -> Vec<dukui_platform::KeyEvent> {
+    let told = ask(world, app, move |pump| {
+        pump.until(|event| matches!(event, Event::Key(key) if key.code == code && !key.pressed))
+    });
+    told.into_iter()
+        .filter_map(|event| match event {
+            Event::Key(key) => Some(key),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_window_is_configured_and_its_frame_shows_pixel_for_pixel_and_is_told_presented() {
+    let mut world = World::one_screen();
+    let app = start(&mut world);
+    let (window, configure, presented) = ask(&mut world, &app, |pump| {
+        let (window, configure) = pump.open("Notes");
+        let presented = pump.show(window, SIZE, 7, 1);
+        (window, configure, presented)
+    });
+    let Event::Configure { window: configured, size, scale, .. } = configure else {
+        panic!("not a configure: {configure:?}");
+    };
+    assert_eq!((configured, scale), (window, 1.0));
+    // The desktop leaves the size of a window that has none to the app.
+    assert!(size.is_none_or(|size| size == SIZE), "{size:?}");
+    world.settle();
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    for (x, y) in [(0, 0), (319, 0), (0, 199), (319, 199), (160, 100)] {
+        assert_eq!(world.colour(left + x, top + y), pattern::colour(7, x, y), "({x}, {y})");
+    }
+    let Some(&Event::Presented { window: shown, frame, time, refresh }) = presented.last() else {
+        panic!("not a presented frame: {presented:?}");
+    };
+    assert_eq!(refresh, Some(Duration::from_nanos(16_666_666)));
+    assert_eq!((shown, frame), (window, 1));
+    assert!(time > Duration::ZERO, "{time:?}");
+}
+
+#[test]
+fn a_title_the_app_sets_is_the_one_the_window_list_and_the_reader_see() {
+    let mut world = World::one_screen();
+    let app = start(&mut world);
+    let window = ask(&mut world, &app, |pump| {
+        let (window, _) = pump.open("Notes");
+        pump.show(window, SIZE, 7, 1);
+        window
+    });
+    let reader = world.reader();
+    world.ask(&reader, |client| client.read_desktop().unwrap());
+    world.settle();
+    let titles = |world: &mut World| {
+        world.settle();
+        let told = world.ask(&reader, |client| client.reader_told().unwrap());
+        told.into_iter()
+            .filter_map(|told| match told {
+                ReaderTold::Window { title, program, .. } => Some((title, program)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&mut world), [("Notes".to_owned(), APP_ID.to_owned())]);
+    ask(&mut world, &app, move |pump| {
+        pump.platform.set_title(window, "Notes - draft").unwrap();
+        pump.send();
+    });
+    assert_eq!(titles(&mut world), [("Notes - draft".to_owned(), APP_ID.to_owned())]);
+    // A window that is closed is gone from the reader's.
+    ask(&mut world, &app, move |pump| {
+        pump.platform.close(window);
+        pump.send();
+    });
+    world.settle();
+    let told = world.ask(&reader, |client| client.reader_told().unwrap());
+    assert!(told.iter().any(|told| matches!(told, ReaderTold::WindowGone(_))), "{told:?}");
+}
+
+#[test]
+fn a_key_is_told_as_the_layout_reads_it_with_its_text_and_the_modifiers_held() {
+    let (mut world, app, window) = with_window();
+    world.tap(KEY_A);
+    let keys = keys_until_release(&mut world, &app, u32::from(KEY_A));
+    let [down, up] = &keys[..] else { panic!("not a press and a release: {keys:?}") };
+    assert_eq!(down.key, Key::Character("a".into()));
+    assert_eq!((down.window, down.code, down.text.as_deref()), (window, 30, Some("a")));
+    assert!(down.pressed && !down.repeat);
+    assert_eq!(down.modifiers, dukui_platform::Modifiers::default());
+    assert!(down.time > Duration::ZERO && up.time >= down.time);
+    assert!(!up.pressed && up.text.is_none());
+    // Shift makes a capital, Control a shortcut with no text.
+    world.chord(KEY_LEFTSHIFT, KEY_A);
+    let keys = keys_until_release(&mut world, &app, u32::from(KEY_A));
+    let capital = keys.iter().find(|key| key.pressed && key.code == 30).unwrap();
+    assert_eq!((&capital.key, capital.text.as_deref()), (&Key::Character("A".into()), Some("A")));
+    assert!(capital.modifiers.shift && !capital.modifiers.control);
+    world.chord(KEY_LEFTCTRL, KEY_A);
+    let keys = keys_until_release(&mut world, &app, u32::from(KEY_A));
+    let shortcut = keys.iter().find(|key| key.pressed && key.code == 30).unwrap();
+    assert_eq!((&shortcut.key, shortcut.text.as_deref()), (&Key::Character("a".into()), None));
+    assert!(shortcut.modifiers.control);
+}
+
+#[test]
+fn a_key_held_down_repeats_after_the_delay_until_it_goes_up() {
+    let (mut world, app, _) = with_window();
+    world.key(KEY_A, true);
+    let (told, due) = ask(&mut world, &app, |pump| {
+        // The desktop's rate and delay: 30 a second after 250
+        // milliseconds.
+        let mut seen = 0;
+        let told = pump.until(|event| {
+            seen += usize::from(matches!(event, Event::Key(key) if key.repeat));
+            seen == 2
+        });
+        (told, pump.platform.deadline().is_some())
+    });
+    assert!(due);
+    let keys: Vec<_> = told
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Key(key) => Some(key),
+            _ => None,
+        })
+        .collect();
+    let [down, first, second] = &keys[..] else { panic!("{keys:?}") };
+    assert!(down.pressed && !down.repeat);
+    for again in [first, second] {
+        assert!(again.pressed && again.repeat, "{again:?}");
+        assert_eq!((&again.key, again.text.as_deref()), (&Key::Character("a".into()), Some("a")));
+    }
+    assert!(first.time - down.time >= Duration::from_millis(250));
+    assert!(second.time > first.time);
+    world.key(KEY_A, false);
+    let (up, due) = ask(&mut world, &app, |pump| {
+        let told = pump.until(|event| matches!(event, Event::Key(key) if !key.pressed));
+        (told.len(), pump.platform.deadline())
+    });
+    assert!(up >= 1);
+    assert_eq!(due, None);
+}
+
+#[test]
+fn alt_and_f4_ask_the_window_to_close() {
+    let (mut world, app, window) = with_window();
+    world.chord(KEY_LEFTALT, KEY_F4);
+    let told = ask(&mut world, &app, |pump| pump.until(|event| matches!(event, Event::Close(_))));
+    assert_eq!(told.last(), Some(&Event::Close(window)));
+}
+
+#[test]
+fn a_window_that_is_maximized_or_snapped_to_a_side_is_configured_so() {
+    let (mut world, app, window) = with_window();
+    world.chord(KEY_LEFTMETA, KEY_UP);
+    let configured = |pump: &mut Pump, wanted: fn(&WindowState) -> bool| {
+        let told =
+            pump.until(|event| matches!(event, Event::Configure { state, .. } if wanted(state)));
+        told.last().cloned()
+    };
+    let told = ask(&mut world, &app, move |pump| configured(pump, |state| state.maximized));
+    let Some(Event::Configure { window: maximized, size, state, .. }) = told else {
+        panic!("{told:?}");
+    };
+    assert_eq!((maximized, size), (window, Some(Size { width: 1024, height: 732 })));
+    assert!(state.active && !state.tiled);
+    // Snapped to the left half, it is tiled and no longer maximized.
+    world.chord(KEY_LEFTMETA, KEY_LEFT);
+    let told = ask(&mut world, &app, move |pump| configured(pump, |state| state.tiled));
+    let Some(Event::Configure { size: Some(half), state, .. }) = told else { panic!("{told:?}") };
+    assert!(!state.maximized && half.width < 1024, "{half:?}");
+}
+
+#[test]
+fn a_click_is_told_as_the_pointer_coming_onto_the_window_moving_and_pressing() {
+    let (mut world, app, window) = with_window();
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    world.click(left as i32 + 10, top as i32 + 20);
+    let told = ask(&mut world, &app, |pump| {
+        pump.until(|event| {
+            matches!(event, Event::Pointer(pointer)
+                if matches!(pointer.kind, PointerKind::Button { pressed: false, .. }))
+        })
+    });
+    let kinds: Vec<_> = told
+        .iter()
+        .filter_map(|event| match event {
+            Event::Pointer(pointer) => Some(pointer),
+            _ => None,
+        })
+        .collect();
+    let last = kinds.last().unwrap();
+    assert_eq!(last.window, window);
+    assert!(matches!(last.kind, PointerKind::Button { button: Button::Primary, pressed: false }));
+    assert!((last.x - 10.5).abs() < 1.0 && (last.y - 20.5).abs() < 1.0, "{last:?}");
+    let pressed = kinds
+        .iter()
+        .position(|pointer| matches!(pointer.kind, PointerKind::Button { pressed: true, .. }));
+    let moved = kinds.iter().position(|pointer| pointer.kind == PointerKind::Move);
+    assert!(moved < pressed && pressed.is_some(), "{kinds:?}");
+    assert!(kinds.iter().all(|pointer| pointer.time > Duration::ZERO));
+    // Off the window the pointer leaves.
+    world.point(10, 10);
+    let told = ask(&mut world, &app, |pump| {
+        pump.until(
+            |event| matches!(event, Event::Pointer(pointer) if pointer.kind == PointerKind::Leave),
+        )
+    });
+    assert_eq!(told.len(), told.iter().filter(|event| matches!(event, Event::Pointer(_))).count());
+}
+
+#[test]
+fn the_wheel_scrolls_in_points_and_in_steps() {
+    let (mut world, app, _) = with_window();
+    let now = world.now();
+    world.desktop.wheel(now, 120, 0);
+    let told = ask(&mut world, &app, |pump| {
+        pump.until(|event| {
+            matches!(event, Event::Pointer(pointer) if matches!(pointer.kind, PointerKind::Scroll { .. }))
+        })
+    });
+    let Some(Event::Pointer(scroll)) = told.last() else { panic!("{told:?}") };
+    let PointerKind::Scroll { x, y, steps } = scroll.kind else { panic!("{scroll:?}") };
+    // Away from the person is up, which is negative.
+    assert!(steps && x == 0.0 && y < 0.0, "{scroll:?}");
+}
+
+#[test]
+fn the_shape_the_app_names_is_the_one_the_pointer_shows() {
+    let (mut world, app, window) = with_window();
+    // The arrow, over the window in the screen's middle.
+    assert_eq!(world.showed_since(0).last().unwrap().pointer_at, Some((512 - 4, 384 - 2)));
+    ask(&mut world, &app, move |pump| {
+        pump.platform.set_cursor(window, CursorShape::Text).unwrap();
+        pump.send();
+    });
+    world.settle();
+    // The beam points with its middle.
+    assert_eq!(world.showed_since(0).last().unwrap().pointer_at, Some((512 - 16, 384 - 16)));
+}
+
+#[test]
+fn the_look_is_told_with_its_tokens_when_the_app_starts_and_with_each_change() {
+    let mut world = World::one_screen();
+    let app = start(&mut world);
+    let first = ask(&mut world, &app, |pump| {
+        pump.until(|event| matches!(event, Event::Look(_))).pop().unwrap()
+    });
+    let Event::Look(look) = first else { panic!("{first:?}") };
+    assert_eq!((look.scheme, look.text_size), (Scheme::Dark, 100));
+    assert!(!look.reduce_transparency);
+    let tokens = Resolved::read(&look.tokens).expect("the tokens are no table");
+    assert_eq!(tokens.color(Token::Text), Resolved::built_in().color(Token::Text));
+    // A change is told whole, in a Look of its own.
+    dress(&mut world, Looks { scheme: FrameScheme::Light, ..Looks::default() });
+    let second = ask(&mut world, &app, |pump| {
+        pump.until(|event| matches!(event, Event::Look(_))).pop().unwrap()
+    });
+    let Event::Look(light) = second else { panic!("{second:?}") };
+    assert_eq!(light.scheme, Scheme::Light);
+    assert_ne!(light.tokens, look.tokens);
+}
+
+#[test]
+fn a_window_that_both_buffers_hold_waits_and_is_told_when_one_is_free() {
+    let mut world = World::one_screen();
+    let app = start(&mut world);
+    let told = ask(&mut world, &app, |pump| {
+        let (window, _) = pump.open("Notes");
+        let (one, two, three) = (pattern_of(SIZE, 1), pattern_of(SIZE, 2), pattern_of(SIZE, 3));
+        // Nothing reaches the desktop before the app waits for it, so
+        // both buffers are the app's and the third frame has none.
+        let took = [
+            pump.platform.present(window, &whole(1, SIZE, &one)).unwrap(),
+            pump.platform.present(window, &whole(2, SIZE, &two)).unwrap(),
+            pump.platform.present(window, &whole(3, SIZE, &three)).unwrap(),
+        ];
+        let free = pump.until(|event| matches!(event, Event::Free(_)));
+        let again = pump.platform.present(window, &whole(3, SIZE, &three)).unwrap();
+        (took, free, again)
+    });
+    assert_eq!(told.0, [true, true, false]);
+    assert_eq!(told.1.last(), Some(&Event::Free(WindowId(1))));
+    assert!(told.2);
+}
+
+#[test]
+fn a_window_of_one_color_shows_another_color_and_is_told_presented() {
+    let mut world = World::one_screen();
+    let app = start(&mut world);
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    for (number, rgb) in [(1, [64, 64, 64]), (2, [0x22, 0x66, 0xaa])] {
+        ask(&mut world, &app, move |pump| {
+            if number == 1 {
+                pump.open("Colors");
+            }
+            let pixels = vec![word(rgb); (SIZE.width * SIZE.height) as usize];
+            assert!(pump.platform.present(WindowId(1), &whole(number, SIZE, &pixels)).unwrap());
+            pump.until(|event| matches!(event, Event::Presented { frame, .. } if *frame == number));
+        });
+        world.settle();
+        assert_eq!(world.colour(left + 160, top + 100), rgb, "frame {number}");
+    }
+}
+
+#[test]
+fn damage_brings_the_buffer_that_was_not_written_up_to_date_and_a_frame_of_one_color_shows_whole() {
+    let mut world = World::one_screen();
+    let app = start(&mut world);
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    ask(&mut world, &app, |pump| {
+        let (window, _) = pump.open("Notes");
+        pump.show(window, SIZE, 1, 1);
+        pump.show(window, SIZE, 2, 2);
+        // The third frame is the second with a band changed: it goes
+        // into the buffer that holds the first, which lacks the rest.
+        let mut pixels = pattern_of(SIZE, 2);
+        let band = Rect { x: 0, y: 40, width: SIZE.width, height: 10 };
+        for row in 40..50 {
+            let at = (row * SIZE.width) as usize;
+            pixels[at..at + SIZE.width as usize].fill(word([200, 30, 30]));
+        }
+        let frame = Frame {
+            number: 3,
+            width: SIZE.width,
+            height: SIZE.height,
+            pixels: &pixels,
+            damage: &[band],
+        };
+        assert!(pump.platform.present(window, &frame).unwrap());
+        pump.until(|event| matches!(event, Event::Presented { frame: 3, .. }));
+    });
+    world.settle();
+    for (x, y) in [(0, 0), (319, 0), (5, 39), (5, 40), (100, 45), (5, 49), (5, 50), (319, 199)] {
+        let expected = if (40..50).contains(&y) { [200, 30, 30] } else { pattern::colour(2, x, y) };
+        assert_eq!(world.colour(left + x, top + y), expected, "({x}, {y})");
+    }
+    // A frame of one color is a buffer of one pixel, and the frame
+    // after it is the whole of its own pixels.
+    ask(&mut world, &app, |pump| {
+        let pixels = vec![word([10, 120, 60]); (SIZE.width * SIZE.height) as usize];
+        assert!(pump.platform.present(WindowId(1), &whole(4, SIZE, &pixels)).unwrap());
+        pump.until(|event| matches!(event, Event::Presented { frame: 4, .. }));
+    });
+    world.settle();
+    for (x, y) in [(0, 0), (319, 199), (160, 100)] {
+        assert_eq!(world.colour(left + x, top + y), [10, 120, 60], "({x}, {y})");
+    }
+    ask(&mut world, &app, |pump| {
+        pump.show(WindowId(1), SIZE, 5, 5);
+    });
+    world.settle();
+    for (x, y) in [(0, 0), (319, 199), (160, 100), (5, 45)] {
+        assert_eq!(world.colour(left + x, top + y), pattern::colour(5, x, y), "({x}, {y})");
+    }
+}
+
+#[test]
+fn a_window_is_configured_at_the_screen_s_scale_and_its_frame_at_that_scale_is_shown() {
+    for (scale, pixels) in [(2.0, (640, 400)), (1.5, (480, 300))] {
+        let mut world = World::one_screen();
+        set(&mut world, &format!(r#"{{"screens": {{"virtio0/0": {{"scale": {scale}}}}}}}"#));
+        let app = start(&mut world);
+        let (configured, presented) = ask(&mut world, &app, |pump| {
+            let (window, configure) = pump.open("Notes");
+            let Event::Configure { scale, .. } = configure else { panic!("{configure:?}") };
+            let told = pump.show(window, SIZE.pixels(scale), 7, 1);
+            (scale, told.last().cloned())
+        });
+        assert_eq!(configured, scale);
+        assert_eq!(SIZE.pixels(scale), Size { width: pixels.0, height: pixels.1 });
+        assert!(matches!(presented, Some(Event::Presented { frame: 1, .. })), "{presented:?}");
+    }
+}
+
+#[test]
+fn the_frame_clock_tells_the_window_s_refresh_and_lead() {
+    let mut world = World::one_screen();
+    let app = start(&mut world);
+    let timed = |event: &Event| matches!(event, Event::Timing { .. });
+    let told = ask(&mut world, &app, move |pump| {
+        let (window, _) = pump.open("Notes");
+        // The timing may come with the first frame, or after it.
+        let mut told = pump.show(window, SIZE, 7, 1);
+        if !told.iter().any(timed) {
+            told.extend(pump.until(timed));
+        }
+        told
+    });
+    let Some(Event::Timing { timing, .. }) = told.iter().find(|event| timed(event)) else {
+        panic!("{told:?}")
+    };
+    assert_eq!(timing.refresh, Some(Duration::from_nanos(16_666_667)), "{timing:?}");
+    assert!(timing.lead >= Duration::from_micros(500), "{timing:?}");
+    assert!(!timing.variable, "{timing:?}");
+}

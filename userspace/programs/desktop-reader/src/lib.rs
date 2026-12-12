@@ -76,23 +76,20 @@ impl Dispatch<WlRegistry, ()> for Offered {
     }
 }
 
-/// The update in the first `size` bytes of `file`, or nothing for one
-/// that is not there whole: read, and never mapped, so that a file a
-/// program cut short is a short read and no fault.
+/// The update in the first `size` bytes of `file`, or none for one that
+/// is not there whole: read, and never mapped, so that a file a program
+/// cut short is a short read and no fault.
 ///
 /// Only a file that holds the bytes by its own account is read. A
 /// pipe or a terminal, which a read could wait on for as long as its
 /// program liked, has no length, and the reader waits on no program.
-fn update_in(file: &File, size: u32) -> Vec<u8> {
+fn update_in(file: &File, size: u32) -> Option<Vec<u8>> {
     let holds = file.metadata().is_ok_and(|about| about.len() >= u64::from(size));
     if size > UPDATE_MOST || !holds {
-        return Vec::new();
+        return None;
     }
     let mut bytes = vec![0; size as usize];
-    match file.read_exact_at(&mut bytes, 0) {
-        Ok(()) => bytes,
-        Err(_) => Vec::new(),
-    }
+    file.read_exact_at(&mut bytes, 0).ok().map(|()| bytes)
 }
 
 /// Tells `desk` the thing the window server told, at `now`.
@@ -105,7 +102,7 @@ fn hear(desk: &mut Desk, told: Told, now: Instant, wire: &mut Wire) {
             // The file is closed before the window server hears that
             // the update was read.
             let bytes = update_in(&File::from(file), size);
-            desk.tree_update(window, serial, &bytes, now, wire);
+            desk.tree_update(window, serial, bytes.as_deref(), now, wire);
         }
         Told::Key { code, shift } => desk.key(code, shift, wire),
         Told::Typed(went) => {
@@ -118,6 +115,13 @@ fn hear(desk: &mut Desk, told: Told, now: Instant, wire: &mut Wire) {
             desk.typed(typed, now, wire);
         }
         Told::Front(front) => desk.front(front),
+        Told::TreePart { window, file, size } => {
+            // The file is closed here, as a tree's is: its piece is
+            // kept until the update's last piece comes.
+            let bytes = update_in(&File::from(file), size);
+            desk.tree_part(window, bytes.as_deref());
+        }
+        Told::Speaks { window, version } => desk.speaks(window, version),
     }
 }
 

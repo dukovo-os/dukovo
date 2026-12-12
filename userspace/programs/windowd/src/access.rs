@@ -2,25 +2,32 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What a window holds, as its program says it
-//! (`dukovo_accessibility_v1`, ADR 0880).
+//! (`dukovo_accessibility_v1`, ADRs 0880 and 1020).
 //!
 //! A program describes a window as a tree of nodes, in updates it
 //! pushes: files of JSON (dukovo-accessibility(7)). windowd reads none
 //! of them. It passes each file on to the desktop's screen reader
 //! ([`crate::reader`]) with the number the reader knows the window by,
-//! and counts how many the reader has not read yet.
+//! and counts how many the reader has not read yet. From version 2 an
+//! update may come in pieces, which are passed on as they come, the
+//! last with the update's serial.
 //!
 //! A program builds nothing until it is told that something listens,
 //! with the `wanted` event: while no reader runs every window is told
 //! 0, and an update that comes all the same is dropped. A program that
 //! sends updates faster than the reader reads them is told to stop
-//! once [`UNREAD_MOST`] wait, and to start over with the whole tree
-//! once they are read.
+//! once [`UNREAD_MOST`] updates wait, or more than [`PIECES_MOST`]
+//! pieces of them, and to start over with the whole tree once they are
+//! read. A whole tree in the most pieces an update has stops no
+//! program by itself, so a program that starts over is not stopped
+//! again for it alone.
 //!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 
 use std::cell::{RefCell, RefMut};
+use std::collections::VecDeque;
+use std::ffi::CStr;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
@@ -33,7 +40,9 @@ use smithay::reexports::wayland_server::backend::{
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER};
-use window_protocols::accessibility::{MANAGER, Spot, UPDATE_MOST, accessible, manager, wanted};
+use window_protocols::accessibility::{
+    Action, MANAGER, PIECES_MOST, Spot, UPDATE_MOST, accessible, manager, wanted,
+};
 
 use crate::reader::FAR;
 
@@ -47,15 +56,25 @@ pub const UNREAD_MOST: u32 = 64;
 #[derive(Debug, Default)]
 pub struct Accessible {
     /// The program's accessible object for the window, while it has
-    /// one.
+    /// one, and the version it is spoken in.
     object: Option<ObjectId>,
+    version: u32,
     /// What the object was last told is wanted; nothing yet for one
     /// that was just made.
     told: Option<u32>,
     /// The serial of the last update passed to the reader.
     serial: u32,
-    /// How many updates were passed to the reader and are not read.
-    unread: u32,
+    /// The updates passed to the reader and not read yet, the oldest
+    /// first: how many pieces each came in. The last is that of
+    /// [`Accessible::serial`].
+    waiting: VecDeque<u32>,
+    /// The pieces of the update the program is sending that came
+    /// before its last, and of them those passed to the reader.
+    parts: u32,
+    parts_passed: u32,
+    /// Whether a piece of that update was dropped, and so is the rest
+    /// of it.
+    torn: bool,
     /// Whether the program was told to stop until they are read.
     stopped: bool,
     /// Where in the window the thing with the keyboard is and where
@@ -80,24 +99,10 @@ impl Accessible {
     /// desktop wants of the window now, of which a program that is
     /// stopped is told all but the tree.
     pub fn want(&mut self, display: &DisplayHandle, listens: u32) {
-        let Some(object) = &self.object else { return };
-        if listens & wanted::TREE == 0 {
-            // No reader waits for what was passed on: a program that
-            // was stopped begins again when one listens.
-            (self.unread, self.stopped) = (0, false);
-        }
-        if listens & wanted::SPOT == 0 {
-            // What the program said while it was asked is out of date
-            // by the time it is asked again.
-            self.spots = [None; 2];
-        }
-        let what = if self.stopped { listens & !wanted::TREE } else { listens };
-        if self.told == Some(what) {
-            return;
-        }
-        self.told = Some(what);
+        let Some(object) = self.object.clone() else { return };
+        let Some(what) = self.listened(listens) else { return };
         let event = Message {
-            sender_id: object.clone(),
+            sender_id: object,
             opcode: accessible::WANTED,
             args: [Argument::Uint(what)].into_iter().collect(),
         };
@@ -105,10 +110,39 @@ impl Accessible {
         let _ = display.backend_handle().send_event(event);
     }
 
+    /// The desktop wants `listens` of the window now. Returns what the
+    /// program is to be told is wanted, if it was told otherwise.
+    fn listened(&mut self, listens: u32) -> Option<u32> {
+        if listens & wanted::TREE == 0 {
+            // No reader waits for what was passed on: a program that
+            // was stopped begins again when one listens. Of an update
+            // it is still sending, the rest is dropped.
+            self.waiting.clear();
+            self.stopped = false;
+            self.torn |= self.parts > 0;
+        }
+        if listens & wanted::SPOT == 0 {
+            // What the program said while it was asked is out of date
+            // by the time it is asked again.
+            self.spots = [None; 2];
+        }
+        let what = if self.stopped { listens & !wanted::TREE } else { listens };
+        (self.told != Some(what)).then(|| {
+            self.told = Some(what);
+            what
+        })
+    }
+
     /// Whether the program was told that updates of the tree are
     /// wanted.
     fn tree_wanted(&self) -> bool {
         self.told.is_some_and(|told| told & wanted::TREE != 0)
+    }
+
+    /// The version of `dukovo_accessible_v1` the window's program
+    /// describes it in, if it does.
+    pub fn speaks(&self) -> Option<u32> {
+        self.object.as_ref().map(|_| self.version)
     }
 
     /// Where in the window `spot` is, if the program said.
@@ -125,13 +159,39 @@ impl Accessible {
         }
     }
 
-    /// An update is passed to the reader. Returns its serial, and
-    /// whether the program is to be told to stop: as many wait now as
-    /// may.
-    fn passed(&mut self) -> (u32, bool) {
+    /// A piece of an update that is not its last came, with `takes`
+    /// saying whether the reader takes pieces: what becomes of it.
+    fn part(&mut self, takes: bool) -> Piece {
+        // The last piece is still to come.
+        if self.parts + 1 >= PIECES_MOST {
+            return Piece::TooMany;
+        }
+        self.parts += 1;
+        let pass = takes && self.tree_wanted() && !self.torn;
+        self.parts_passed += u32::from(pass);
+        self.torn |= !pass;
+        if pass { Piece::Passed } else { Piece::Dropped }
+    }
+
+    /// The last piece of an update came. Returns how many pieces the
+    /// update came in, if all those before it were passed to the reader
+    /// and it is to be: otherwise the update is dropped. Either way the
+    /// next piece begins another update.
+    fn last(&mut self) -> Option<u32> {
+        let pieces = self.parts_passed + 1;
+        let whole = self.tree_wanted() && !self.torn;
+        (self.parts, self.parts_passed, self.torn) = (0, 0, false);
+        whole.then_some(pieces)
+    }
+
+    /// An update of `pieces` pieces is passed to the reader. Returns
+    /// its serial, and whether the program is to be told to stop: as
+    /// many wait now as may.
+    fn passed(&mut self, pieces: u32) -> (u32, bool) {
         self.serial = self.serial.wrapping_add(1);
-        self.unread += 1;
-        self.stopped = self.unread >= UNREAD_MOST;
+        self.waiting.push_back(pieces);
+        let waiting = self.waiting.iter().sum::<u32>();
+        self.stopped = self.waiting.len() >= UNREAD_MOST as usize || waiting > PIECES_MOST;
         (self.serial, self.stopped)
     }
 
@@ -141,25 +201,48 @@ impl Accessible {
     pub fn read(&mut self, serial: u32) -> bool {
         // An answer for an update that was never passed, or was
         // answered already, counts for nothing.
-        let behind = self.serial.wrapping_sub(serial);
-        if behind < self.unread {
-            self.unread = behind;
+        let behind = self.serial.wrapping_sub(serial) as usize;
+        if behind < self.waiting.len() {
+            self.waiting.drain(..self.waiting.len() - behind);
         }
-        let again = self.stopped && self.unread == 0;
+        let again = self.stopped && self.waiting.is_empty();
         self.stopped &= !again;
         again
     }
 
     /// Asks the window's program to do `action` with the node `node` of
-    /// its tree (the protocol's `act` event), if it describes the
-    /// window.
-    pub fn act(&self, display: &DisplayHandle, node: u32, action: u32) {
+    /// its tree, if it describes the window: with the protocol's `act`
+    /// event, or with `act_on` and `argument` for an action of version
+    /// 2, which a program of version 1 is not asked.
+    pub fn act(&self, display: &DisplayHandle, node: u32, action: Action, argument: &CStr) {
         let Some(object) = self.object.as_ref().filter(|_| self.tree_wanted()) else { return };
         let serial = u32::from(SERIAL_COUNTER.next_serial());
-        let args = [node, action, serial].map(Argument::Uint).into_iter().collect();
-        let event = Message { sender_id: object.clone(), opcode: accessible::ACT, args };
+        let (opcode, args) = if action.has_argument() {
+            if self.version < accessible::PARTS_SINCE {
+                return;
+            }
+            let argument = Argument::Str(Some(Box::new(argument.to_owned())));
+            let args = [Argument::Uint(node), Argument::Uint(action as u32), argument];
+            (accessible::ACT_ON, args.into_iter().chain([Argument::Uint(serial)]).collect())
+        } else {
+            let args = [node, action as u32, serial].map(Argument::Uint);
+            (accessible::ACT, args.into_iter().collect())
+        };
+        let event = Message { sender_id: object.clone(), opcode, args };
         let _ = display.backend_handle().send_event(event);
     }
+}
+
+/// What becomes of a piece of an update that is not its last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Piece {
+    /// It is passed to the reader.
+    Passed,
+    /// It is dropped, with the rest of its update: the tree is not
+    /// wanted, or the reader takes no pieces.
+    Dropped,
+    /// The update has more pieces than one may have.
+    TooMany,
 }
 
 /// The global, and each program's bound manager: a manager keeps
@@ -229,11 +312,16 @@ impl ObjectData<Shell> for Manager {
             handle.post_error(request.sender_id, manager::ALREADY, said);
             return None;
         }
+        let version = handle.object_info(object.clone()).map_or(1, |info| info.version);
         *Accessible::of(&window) =
-            Accessible { object: Some(object.clone()), ..Accessible::default() };
+            Accessible { object: Some(object.clone()), version, ..Accessible::default() };
         // The program is answered at once, with what is wanted of a
         // window the reader knows, and with nothing for one it has yet
-        // to be told of ([`crate::reader::settle`]).
+        // to be told of ([`crate::reader::settle`]). The reader hears
+        // which version the window is described in first.
+        if let Some(number) = shell.reader.number_of(&window) {
+            shell.reader.speaks(number, version);
+        }
         let listens = shell.reader.listens_to(&window);
         Accessible::of(&window).want(&display, listens);
         let surface = window.toplevel().map(|toplevel| toplevel.wl_surface().clone());
@@ -256,7 +344,7 @@ impl ObjectData<Shell> for Object {
         handle: &Handle,
         shell: &mut Shell,
         _client: ClientId,
-        mut request: Message<ObjectId, OwnedFd>,
+        request: Message<ObjectId, OwnedFd>,
     ) -> Option<Arc<dyn ObjectData<Shell>>> {
         if request.opcode == accessible::SPOT {
             let &[
@@ -278,31 +366,13 @@ impl ObjectData<Shell> for Object {
             return None;
         }
         // `destroy` is told of in `destroyed`.
-        if request.opcode != accessible::UPDATE {
-            return None;
-        }
-        let [Argument::Fd(_), Argument::Uint(size)] = &request.args[..] else { return None };
-        let size = *size;
-        if size > UPDATE_MOST {
-            let said = c"an update is larger than the protocol allows".to_owned();
-            handle.post_error(request.sender_id, accessible::TOO_LARGE, said);
-            return None;
-        }
-        let Argument::Fd(file) = request.args.swap_remove(0) else { return None };
-        let window = self.window(shell, &request.sender_id)?;
-        let display = DisplayHandle::from(handle.clone());
-        let mut accessible = Accessible::of(&window);
-        // An update nothing asked for is dropped, and its file closed.
-        if !accessible.tree_wanted() {
-            return None;
-        }
-        let number = shell.reader.number_of(&window)?;
-        let (serial, stop) = accessible.passed();
-        shell.reader.pass(number, &file, size, serial);
-        if stop {
-            let listens = shell.reader.listens_to(&window);
-            accessible.want(&display, listens);
-        }
+        let last = match request.opcode {
+            accessible::UPDATE => true,
+            accessible::UPDATE_PART => false,
+            _ => return None,
+        };
+        // An update that is dropped is dropped whole: nothing is owed.
+        let _ = self.updated(handle, shell, request, last);
         None
     }
 
@@ -320,6 +390,58 @@ impl ObjectData<Shell> for Object {
     }
 }
 
+impl Object {
+    /// Passes the update or the piece of one that `request` carries to
+    /// the reader: the update's `last` piece, or one before it. None
+    /// where it went nowhere: its window is gone, or nothing reads it.
+    fn updated(
+        &self,
+        handle: &Handle,
+        shell: &mut Shell,
+        mut request: Message<ObjectId, OwnedFd>,
+        last: bool,
+    ) -> Option<()> {
+        let [Argument::Fd(_), Argument::Uint(size)] = &request.args[..] else { return None };
+        let size = *size;
+        let too_large = || {
+            let said = c"an update is larger than the protocol allows".to_owned();
+            handle.post_error(request.sender_id.clone(), accessible::TOO_LARGE, said);
+        };
+        if size > UPDATE_MOST {
+            too_large();
+            return None;
+        }
+        let Argument::Fd(file) = request.args.swap_remove(0) else { return None };
+        // A piece whose window is gone is dropped, and its file
+        // closed, as is one nothing asked for.
+        let window = self.window(shell, &request.sender_id)?;
+        let display = DisplayHandle::from(handle.clone());
+        let mut accessible = Accessible::of(&window);
+        if !last {
+            match accessible.part(shell.reader.takes_parts()) {
+                Piece::TooMany => too_large(),
+                Piece::Passed => {
+                    // The tree is wanted only of a window the reader
+                    // knows.
+                    let number = shell.reader.number_of(&window)?;
+                    shell.reader.pass_part(number, &file, size);
+                }
+                Piece::Dropped => {}
+            }
+            return None;
+        }
+        let pieces = accessible.last()?;
+        let number = shell.reader.number_of(&window)?;
+        let (serial, stop) = accessible.passed(pieces);
+        shell.reader.pass(number, &file, size, serial);
+        if stop {
+            let listens = shell.reader.listens_to(&window);
+            accessible.want(&display, listens);
+        }
+        Some(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,12 +455,12 @@ mod tests {
     fn a_program_is_stopped_when_too_many_updates_wait_and_started_when_all_are_read() {
         let mut accessible = listened_to();
         for serial in 1..UNREAD_MOST {
-            assert_eq!(accessible.passed(), (serial, false));
+            assert_eq!(accessible.passed(1), (serial, false));
         }
-        assert_eq!(accessible.passed(), (UNREAD_MOST, true));
+        assert_eq!(accessible.passed(1), (UNREAD_MOST, true));
         // Some are read: more wait still.
         assert!(!accessible.read(UNREAD_MOST - 1));
-        assert_eq!(accessible.unread, 1);
+        assert_eq!(accessible.waiting.len(), 1);
         assert!(accessible.read(UNREAD_MOST));
         assert!(!accessible.stopped);
         // It is told so once.
@@ -346,26 +468,71 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_tree_in_the_most_pieces_stops_no_program_but_more_pieces_waiting_do() {
+        let mut accessible = listened_to();
+        for _ in 1..PIECES_MOST {
+            assert_eq!(accessible.part(true), Piece::Passed);
+        }
+        let pieces = accessible.last();
+        assert_eq!(pieces, Some(PIECES_MOST));
+        assert_eq!(accessible.passed(PIECES_MOST), (1, false));
+        // One piece more, while those wait, is one too many.
+        assert_eq!(accessible.last(), Some(1));
+        assert_eq!(accessible.passed(1), (2, true));
+        assert!(!accessible.read(1));
+        assert!(accessible.read(2));
+    }
+
+    #[test]
+    fn an_update_of_more_pieces_than_it_may_have_is_an_error() {
+        let mut accessible = listened_to();
+        for _ in 1..PIECES_MOST {
+            assert_eq!(accessible.part(true), Piece::Passed);
+        }
+        assert_eq!(accessible.part(true), Piece::TooMany);
+    }
+
+    #[test]
+    fn an_update_a_piece_of_which_was_dropped_is_dropped_whole() {
+        // The reader takes no pieces.
+        let mut accessible = listened_to();
+        assert_eq!(accessible.part(false), Piece::Dropped);
+        assert_eq!(accessible.part(true), Piece::Dropped);
+        assert_eq!(accessible.last(), None);
+        // The next update is another.
+        assert_eq!(accessible.part(true), Piece::Passed);
+        assert_eq!(accessible.last(), Some(2));
+        // The reader goes while an update comes: of it, nothing more
+        // is passed, even to a reader that comes before its end.
+        let mut accessible = listened_to();
+        assert_eq!(accessible.part(true), Piece::Passed);
+        assert_eq!(accessible.listened(0), Some(0));
+        assert_eq!(accessible.listened(wanted::TREE), Some(wanted::TREE));
+        assert_eq!(accessible.part(true), Piece::Dropped);
+        assert_eq!(accessible.last(), None);
+    }
+
+    #[test]
     fn an_answer_for_no_update_that_waits_counts_for_nothing() {
         let mut accessible = listened_to();
-        accessible.passed();
-        accessible.passed();
+        accessible.passed(1);
+        accessible.passed(3);
         // Of an update that was never passed.
         assert!(!accessible.read(7));
-        assert_eq!(accessible.unread, 2);
+        assert_eq!(accessible.waiting, [1, 3]);
         assert!(!accessible.read(1));
-        assert_eq!(accessible.unread, 1);
+        assert_eq!(accessible.waiting, [3]);
         // Of one that was answered already.
         assert!(!accessible.read(1));
-        assert_eq!(accessible.unread, 1);
+        assert_eq!(accessible.waiting, [3]);
         assert!(!accessible.read(2));
-        assert_eq!(accessible.unread, 0);
+        assert!(accessible.waiting.is_empty());
     }
 
     #[test]
     fn a_window_with_no_object_is_told_and_asked_nothing() {
         let accessible = Accessible::default();
         assert!(!accessible.tree_wanted());
-        assert_eq!(accessible.told, None);
+        assert_eq!((accessible.told, accessible.speaks()), (None, None));
     }
 }

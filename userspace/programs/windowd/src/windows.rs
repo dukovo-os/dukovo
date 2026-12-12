@@ -31,6 +31,7 @@ mod glaze;
 mod known;
 pub use known::Known;
 pub mod resize;
+mod unseen;
 pub mod zones;
 
 use smithay::backend::renderer::element::Id;
@@ -949,16 +950,20 @@ impl Windows {
         most_of(&self.screens(), area).map_or_default(|(_, area)| *area)
     }
 
+    /// The screen most of `window` is on: the one whose zoom it is
+    /// drawn at and whose refreshes it follows.
+    pub fn main_screen(&self, window: &Window) -> Option<&Output> {
+        let framed = self.framed(window)?;
+        let screens = self.screens();
+        let (name, _) = most_of(&screens, Windows::on(framed))?;
+        self.space.outputs().find(|screen| screen.name() == *name)
+    }
+
     /// Tells the program of `window` the zoom and the turn of the
     /// screen most of the window is on, for it to draw the window's
     /// surfaces and its popups' so.
     pub fn tell(&self, window: &Window) {
-        let Some(framed) = self.framed(window) else { return };
-        let screens = self.screens();
-        let Some((name, _)) = most_of(&screens, Windows::on(framed)) else { return };
-        let Some(screen) = self.space.outputs().find(|screen| screen.name() == *name) else {
-            return;
-        };
+        let Some(screen) = self.main_screen(window) else { return };
         window.with_surfaces(|surface, states| told(surface, states, screen));
         let Some(surface) = window.wl_surface() else { return };
         for (popup, _) in PopupManager::popups_for_surface(&surface) {

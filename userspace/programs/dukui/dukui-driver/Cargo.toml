@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-driver"
+description = "Drives DukUI apps from outside their process in test images: lists windows and presses keys, moves and clicks the pointer and types through windowd's test input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The evdev codes of keys and buttons.
+input = { path = "../../input" }
+# Waiting for the connection with a time limit.
+sysapi = { path = "../../sysapi" }
+wayland-client = "0.31.14"
+# The test input's tables and its client (ADR 1039).
+window-protocols = { path = "../../window-protocols" }
+
+[lints]
+workspace = true

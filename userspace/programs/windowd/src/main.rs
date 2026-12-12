@@ -29,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 mod access;
+mod appearance;
 mod apps;
 mod banners;
 mod borrowed;
@@ -39,6 +40,7 @@ mod constraints;
 mod curve;
 mod desktop;
 mod devices;
+mod frame_clock;
 mod keeper;
 mod key_aids;
 mod keys;
@@ -67,6 +69,8 @@ mod shm;
 mod socket;
 mod stamps;
 mod tearing;
+#[cfg(feature = "test-input")]
+mod test_input;
 mod tips;
 mod titlebar;
 mod windows;
