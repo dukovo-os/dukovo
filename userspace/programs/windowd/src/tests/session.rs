@@ -233,7 +233,9 @@ fn the_sheet_goes_when_the_session_locks_and_a_forced_sign_out_never_shows_it() 
     let now = world.now();
     world.desktop.lock(true, now);
     assert!(world.desktop.sheet_rows().is_none());
-    assert!(world.desktop.take_says().is_empty());
+    // The lock ends the sign-out as a cancel would, and sessiond, which
+    // waits for its end, is told.
+    assert_eq!(world.desktop.take_says(), [Says::SignOutCanceled]);
     world.desktop.lock(false, now);
     let now = world.now();
     world.desktop.sign_out(now, true);
