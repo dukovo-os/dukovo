@@ -47,6 +47,8 @@ mod rng;
 mod runtime;
 mod subscription;
 pub mod task;
+#[cfg(test)]
+mod test_gate;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod text;

@@ -145,19 +145,26 @@ pub struct RangeIter<N> {
     end: N,
 }
 
-/// Ranges of integers become loops. The casts are right by construction: a
-/// position is below the range's length, which `input_len` has clamped.
+/// Ranges of integers become loops. The length is the distance between the
+/// ends (`abs_diff`, so the widest `i32` and `i64` ranges do not overflow),
+/// and a position is below it, so adding the position to the start with
+/// wrapping arithmetic gives the item: the sum is right modulo the type's
+/// width, and the item lies inside the range.
 macro_rules! range_loops {
     ($($int:ty),*) => {$(
         impl ParallelIterator for RangeIter<$int> {
             type Item = $int;
 
             fn input_len(&self) -> usize {
-                self.end.saturating_sub(self.start).max(0) as usize
+                if self.end <= self.start {
+                    return 0;
+                }
+                usize::try_from(self.end.abs_diff(self.start)).unwrap_or(usize::MAX)
             }
 
             fn piece(&self, range: Range<usize>) -> impl Iterator<Item = $int> {
-                (self.start + range.start as $int)..(self.start + range.end as $int)
+                self.start.wrapping_add(range.start as $int)
+                    ..self.start.wrapping_add(range.end as $int)
             }
         }
 
@@ -180,3 +187,33 @@ impl<T> Sealed for Owned<T> {}
 impl<T> Sealed for SliceIter<'_, T> {}
 impl<T> Sealed for Chunks<'_, T> {}
 impl<N> Sealed for RangeIter<N> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_widest_ranges_keep_every_item() {
+        let widest = (i32::MIN..i32::MAX).into_par_iter();
+        assert_eq!(widest.input_len(), u32::MAX as usize);
+        let len = widest.input_len();
+        assert_eq!(widest.piece(0..2).collect::<Vec<_>>(), [i32::MIN, i32::MIN + 1]);
+        assert_eq!(widest.piece(len - 2..len).collect::<Vec<_>>(), [i32::MAX - 2, i32::MAX - 1]);
+
+        let wide = (0..u32::MAX).into_par_iter();
+        assert_eq!(wide.input_len(), u32::MAX as usize);
+        assert_eq!(wide.piece(len - 1..len).collect::<Vec<_>>(), [u32::MAX - 1]);
+
+        let wide = (i64::MIN..i64::MAX).into_par_iter();
+        assert_eq!(wide.input_len(), u64::MAX as usize);
+        assert_eq!(wide.piece(0..1).collect::<Vec<_>>(), [i64::MIN]);
+    }
+
+    #[test]
+    fn an_empty_or_backward_range_has_no_items() {
+        assert_eq!((5usize..5).into_par_iter().input_len(), 0);
+        let (high, low) = (5i32, -5i32);
+        assert_eq!((high..low).into_par_iter().input_len(), 0);
+        assert_eq!((-3i64..4).into_par_iter().input_len(), 7);
+    }
+}

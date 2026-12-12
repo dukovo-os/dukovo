@@ -3,8 +3,6 @@
 
 //! The CPU pool's rules and the blocking pool's (section 38.3, ADR 1028).
 
-use std::collections::HashMap;
-
 use super::engine::Rules;
 use crate::Priority;
 
@@ -29,13 +27,22 @@ impl CpuRules {
         self.allowed
     }
 
-    pub(crate) fn set_allowed(&mut self, allowed: usize) {
-        self.allowed = allowed.max(1);
+    /// Sets the CPUs the app may use; returns whether that changed them.
+    pub(crate) fn set_allowed(&mut self, allowed: usize) -> bool {
+        let allowed = allowed.max(1);
+        let changed = allowed != self.allowed;
+        self.allowed = allowed;
+        changed
     }
 
     fn count(&mut self, priority: Priority) -> &mut usize {
-        if priority <= Priority::UserInitiated { &mut self.urgent } else { &mut self.lesser }
+        if is_urgent(priority) { &mut self.urgent } else { &mut self.lesser }
     }
+}
+
+/// Whether work at `priority` counts against the CPU pool's urgent cap.
+fn is_urgent(priority: Priority) -> bool {
+    priority <= Priority::UserInitiated
 }
 
 impl Rules for CpuRules {
@@ -46,7 +53,7 @@ impl Rules for CpuRules {
     }
 
     fn open(&self, priority: Priority) -> bool {
-        let running = if priority <= Priority::UserInitiated { self.urgent } else { self.lesser };
+        let running = if is_urgent(priority) { self.urgent } else { self.lesser };
         running < self.allowed
     }
 
@@ -60,6 +67,10 @@ impl Rules for CpuRules {
 
     fn threads(&self) -> usize {
         self.allowed
+    }
+
+    fn share_a_cap(more: Priority, less: Priority) -> bool {
+        is_urgent(more) == is_urgent(less)
     }
 }
 
@@ -91,12 +102,17 @@ const READS_PER_VOLUME: usize = 2;
 
 /// The blocking pool: the app's 64 threads, DukUI's reserve of 8 that
 /// the app's work never takes, and the limits on reads within it.
-#[derive(Clone, Debug, Default)]
+/// The blocking pool's counts. `Copy`, with room for the most volumes
+/// that reads can be on at once, so the engine's trial counts on a copy
+/// allocate nothing.
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct BlockingRules {
     app: usize,
     reserve: usize,
     reads: usize,
-    volumes: HashMap<u64, usize>,
+    /// The reads running on each volume: `(volume, reads)`, a free place
+    /// holding no reads.
+    volumes: [(u64, usize); READS],
 }
 
 impl BlockingRules {
@@ -108,13 +124,23 @@ impl BlockingRules {
             BlockingKind::PictureRead { volume } | BlockingKind::StartRead { volume } => {
                 add(&mut self.reserve);
                 add(&mut self.reads);
-                let on_volume = self.volumes.entry(volume).or_default();
-                add(on_volume);
-                if *on_volume == 0 {
-                    self.volumes.remove(&volume);
-                }
+                let at = self
+                    .volumes
+                    .iter()
+                    .position(|&(on, reads)| on == volume && reads > 0)
+                    .or_else(|| self.volumes.iter().position(|&(_, reads)| reads == 0))
+                    .unwrap_or_else(|| unreachable!("at most READS reads run, on READS volumes"));
+                self.volumes[at].0 = volume;
+                add(&mut self.volumes[at].1);
             }
         }
+    }
+
+    fn reads_on(&self, volume: u64) -> usize {
+        self.volumes
+            .iter()
+            .find(|&&(on, reads)| on == volume && reads > 0)
+            .map_or(0, |&(_, reads)| reads)
     }
 }
 
@@ -128,7 +154,7 @@ impl Rules for BlockingRules {
             BlockingKind::PictureRead { volume } | BlockingKind::StartRead { volume } => {
                 self.reserve < RESERVE_THREADS
                     && self.reads < READS
-                    && self.volumes.get(&volume).copied().unwrap_or(0) < READS_PER_VOLUME
+                    && self.reads_on(volume) < READS_PER_VOLUME
             }
         }
     }
@@ -149,6 +175,10 @@ impl Rules for BlockingRules {
         // Admission holds the blocking pool's threads to the caps, past
         // which only urgent jobs go.
         usize::MAX
+    }
+
+    fn share_a_cap(_: Priority, _: Priority) -> bool {
+        true
     }
 }
 

@@ -56,7 +56,8 @@ pub(crate) struct CxCore {
     pub(crate) touched_all: bool,
     pub(crate) ui: Vec<UiCall>,
     pub(crate) tasks: Vec<TaskRecord>,
-    pub(crate) cancels: Vec<(ElementKey, Option<Text>)>,
+    /// Each `cancel`, after how many of `tasks` it was asked.
+    pub(crate) cancels: Vec<(usize, ElementKey, Option<Text>)>,
     pub(crate) progress: Vec<Report>,
 }
 
@@ -438,7 +439,8 @@ macro_rules! shared_calls {
             /// Their `on_end` hears `TaskEnd::Canceled` with DukUI's
             /// reason, "The app stopped this work."
             pub fn cancel<K: Hash + Eq + Send + fmt::Debug + 'static>(&mut self, key: K) {
-                self.core.cancels.push((ElementKey::new(key), None));
+                let spawned = self.core.tasks.len();
+                self.core.cancels.push((spawned, ElementKey::new(key), None));
             }
 
             /// Cancels this owner's tasks with `key`, for `reason`, which
@@ -448,7 +450,8 @@ macro_rules! shared_calls {
                 key: K,
                 reason: impl Reason,
             ) {
-                self.core.cancels.push((ElementKey::new(key), Some(reason.reason())));
+                let spawned = self.core.tasks.len();
+                self.core.cancels.push((spawned, ElementKey::new(key), Some(reason.reason())));
             }
 
             /// Reports how far this command's own work has come, from 0

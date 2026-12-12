@@ -9,6 +9,8 @@
 //! counter has passed the last piece, the loop's thread waits only for the
 //! pieces helpers are running, and helpers still queued are taken back
 //! unrun. So a waiting loop helps only itself and never waits on a queue.
+//! A helper gives its place back between pieces when a more urgent job
+//! waits for it, and the loop's own thread finishes what is left.
 //! Results land in piece order, so they are the same bits however many
 //! threads took part. A loop on a blocking thread claims nothing: its
 //! pieces run on the CPU pool while it waits (section 38.3).
@@ -17,13 +19,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::Role;
+use super::{CpuRules, Engine, Role};
 use crate::{Priority, context, log};
 
 /// A loop on the UI thread longer than this holds up the frame.
 const LONG_ON_THE_UI_THREAD: Duration = Duration::from_millis(2);
 
-struct Shared<'a, T> {
+/// One loop's pieces, their results and who waits for them.
+struct Pieces<'a, T> {
     piece: &'a (dyn Fn(usize) -> T + Sync),
     next: AtomicUsize,
     results: Vec<Mutex<Option<T>>>,
@@ -33,20 +36,28 @@ struct Shared<'a, T> {
     panicked: AtomicBool,
 }
 
-impl<T> Shared<'_, T> {
-    /// Claims and runs pieces until the counter passes the last.
-    fn claim(&self) {
-        struct OnPanic<'s>(&'s AtomicBool, &'s Condvar);
-        impl Drop for OnPanic<'_> {
+impl<T> Pieces<'_, T> {
+    /// Claims and runs pieces until the counter passes the last, or, for
+    /// a helper (`gives_way` set), until a more urgent job waits for its
+    /// place.
+    fn claim(&self, gives_way: Option<(&Engine<CpuRules>, Priority)>) {
+        struct OnPanic<'s, 'a, T>(&'s Pieces<'a, T>);
+        impl<T> Drop for OnPanic<'_, '_, T> {
             fn drop(&mut self) {
                 if std::thread::panicking() {
-                    self.0.store(true, Ordering::Release);
-                    self.1.notify_all();
+                    // Under `done`'s lock, so a thread in `wait_all`
+                    // either sees the flag or is waiting for this wake.
+                    let _done = self.0.done.lock().unwrap_or_else(PoisonError::into_inner);
+                    self.0.panicked.store(true, Ordering::Release);
+                    self.0.finished.notify_all();
                 }
             }
         }
-        let _on_panic = OnPanic(&self.panicked, &self.finished);
+        let _on_panic = OnPanic(self);
         loop {
+            if gives_way.is_some_and(|(cpu, priority)| cpu.gives_way(priority)) {
+                return;
+            }
             let index = self.next.fetch_add(1, Ordering::Relaxed);
             let Some(slot) = self.results.get(index) else { return };
             let result = (self.piece)(index);
@@ -109,7 +120,7 @@ fn shared_out<T: Send>(
     waits: bool,
     piece: &(dyn Fn(usize) -> T + Sync),
 ) -> Vec<T> {
-    let shared = Shared {
+    let shared = Pieces {
         piece,
         next: AtomicUsize::new(0),
         results: (0..pieces).map(|_| Mutex::new(None)).collect(),
@@ -118,23 +129,30 @@ fn shared_out<T: Send>(
         panicked: AtomicBool::new(false),
     };
     let cpu = &super::pools().cpu;
+    let pieces = &shared;
     sysapi::scope::scope(|scope| {
-        for _ in 0..helpers {
-            let job = scope.job(|| shared.claim());
-            cpu.push(
-                priority,
-                (),
-                false,
-                Box::new(move || {
-                    job.run();
-                }),
-            );
-        }
+        let helpers: Vec<_> = (0..helpers)
+            .map(|_| {
+                // A helper of a loop whose thread waits never gives way:
+                // nothing else would run the pieces it leaves.
+                let gives_way = (!waits).then_some((&**cpu, priority));
+                let job = scope.job(move || pieces.claim(gives_way));
+                cpu.push(
+                    priority,
+                    (),
+                    false,
+                    Box::new(move || {
+                        job.run();
+                    }),
+                )
+            })
+            .collect();
         if waits {
             shared.wait_all();
         } else {
-            shared.claim();
+            shared.claim(None);
         }
+        cpu.withdraw(&helpers);
     });
     shared
         .results
@@ -147,23 +165,26 @@ fn shared_out<T: Send>(
         .collect()
 }
 
-/// Runs a frame's `pieces` pieces at `Interactive`: on the calling thread,
-/// which draws the frame, and on up to as many of the pool's threads as
-/// the app may use CPUs less two (section 38.2). The caller asks for this
-/// only for the activated window; the others draw on their thread alone.
+/// Runs a frame's `pieces` pieces at `Interactive` on at most as many
+/// threads as the app may use CPUs less two, the calling thread (which
+/// draws the frame) counted: on four CPUs, that thread and one helper
+/// (section 38.2). The caller asks for this only for the activated
+/// window; the others draw on their thread alone.
 pub(crate) fn frame<T: Send>(pieces: usize, piece: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let helpers = super::workers().saturating_sub(2);
+    let helpers = super::workers().saturating_sub(3);
     run_loop(Priority::Interactive, pieces, helpers, &piece)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
+    use std::time::Duration;
 
     use super::{frame, run_loop};
     use crate::Priority;
-    use crate::pool::{Role, with_role};
+    use crate::pool::{Role, with_role, with_workers};
 
     #[test]
     fn results_come_in_piece_order_for_any_number_of_helpers() {
@@ -217,10 +238,40 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_panic_reaches_a_loop_waiting_on_a_blocking_thread() {
+        // Many rounds: a panic's wake that the waiting thread could miss
+        // would hang one of them.
+        for _ in 0..100 {
+            let caught = std::panic::catch_unwind(|| {
+                with_role(Role::Blocking, Priority::Utility, || {
+                    run_loop(Priority::Utility, 4, 2, &|piece| {
+                        assert!(piece != 0, "piece 0 failed");
+                    });
+                });
+            });
+            assert!(caught.is_err());
+        }
+    }
+
+    #[test]
     fn a_frame_gives_its_pieces_in_order() {
         assert_eq!(
             frame(64, |piece| piece * 2),
             (0..64).map(|piece| piece * 2).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_frame_runs_on_at_most_the_cpus_less_two() {
+        for (workers, most) in [(4, 2), (6, 4), (2, 1)] {
+            let threads = with_workers(workers, || {
+                frame(32, |_| {
+                    thread::sleep(Duration::from_millis(1));
+                    thread::current().id()
+                })
+            });
+            let distinct: HashSet<_> = threads.into_iter().collect();
+            assert!(distinct.len() <= most, "{workers} workers: {} threads", distinct.len());
+        }
     }
 }

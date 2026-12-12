@@ -21,7 +21,8 @@
 //!    the batch's commands spawned.
 //!
 //! What tasks and senders hand back waits in the inbox, and joins the
-//! next batch's input first; a task's result runs in the task's chain,
+//! next batch's input, after what is already queued there; a task's
+//! result runs in the task's chain,
 //! and records its undo into the step of the command that spawned it
 //! (section 9.10).
 //!
@@ -48,7 +49,7 @@ use crate::part::{OnCommand, PartNode, Reach};
 use crate::reconcile::{Retained, reconcile};
 use crate::rng::Rng;
 use crate::subscription::{Delivery, ErasedSubscription, SubscriptionIdentity};
-use crate::task::tasks::{self, Outcome, Tasks};
+use crate::task::tasks::{self, Asked, Outcome, Tasks};
 use crate::{Attributes, CommandState, Component, DateTime, Origin, Priority, Text};
 
 /// The UI thread's runtime: every component and model of a running app,
@@ -65,6 +66,9 @@ pub(crate) struct Runtime {
     /// `run_apart`'s commands, which the batch after this one runs.
     later: Vec<Queued>,
     held: HashMap<InstanceId, Vec<Held>>,
+    /// Parts made and not yet shown, with the commands sent to them,
+    /// which run once a view shows them.
+    unshown: HashMap<InstanceId, Vec<Queued>>,
     history: Vec<UndoStep>,
     ui: Vec<(InstanceId, UiCall)>,
     clock: Box<dyn FnMut() -> DateTime>,
@@ -158,15 +162,36 @@ pub(crate) struct Queued {
     undo: bool,
     /// Who hears how it ended, and how.
     then: Option<(Address, Then)>,
-    /// Whether it tells a sender how its command ended, which the sender
-    /// hears even when the chain failed there.
-    answer: bool,
+    /// Whether it reports work already done: a change, a held change, a
+    /// task's result, item or end, a sender's command, or the answer that
+    /// tells a sender how its command ended. These run even after their
+    /// chain failed, since what they report happened; a chain that failed
+    /// drops only the commands its commands asked for next.
+    reports: bool,
     /// The priority it passes on to the tasks its `run` spawns: the one
     /// of the task whose work it continues, or else its chain's.
     priority: Option<Priority>,
     /// The undo step it records into, a task's result's: the step of the
     /// command that spawned the task.
     joins: Option<StepId>,
+}
+
+impl Queued {
+    /// `command` on its way to `to` in `chain`, outside any window and
+    /// undo, reporting nothing, at its chain's priority.
+    fn new(to: Address, command: Box<dyn AnyCommand>, chain: Arc<Chain>) -> Queued {
+        Queued {
+            to,
+            command,
+            chain,
+            window: None,
+            undo: false,
+            then: None,
+            reports: false,
+            priority: None,
+            joins: None,
+        }
+    }
 }
 
 /// A change held for a component in a window nobody can see.
@@ -237,6 +262,7 @@ impl Runtime {
             input: VecDeque::new(),
             later: Vec::new(),
             held: HashMap::new(),
+            unshown: HashMap::new(),
             history: Vec::new(),
             ui: Vec::new(),
             clock,
@@ -259,6 +285,9 @@ impl Runtime {
 
     /// Opens a window whose root is `component`, and starts it.
     pub(crate) fn open_root<C: Component>(&mut self, component: C) -> InstanceId {
+        // The models the window's constructor made, which its start and
+        // subscriptions may name.
+        self.take_lives();
         let id = InstanceId::new();
         self.roots.insert(id, Root { component: Box::new(component), hidden: false });
         self.instances.insert(id, Instance::new(None, id, 0, std::any::type_name::<C>()));
@@ -308,17 +337,7 @@ impl Runtime {
         window: Option<InstanceId>,
     ) {
         let chain = Arc::new(Chain::new(origin, command.id(), &command.attributes()));
-        self.input.push_back(vec![Queued {
-            to,
-            command,
-            chain,
-            window,
-            undo: false,
-            then: None,
-            answer: false,
-            priority: None,
-            joins: None,
-        }]);
+        self.input.push_back(vec![Queued { window, ..Queued::new(to, command, chain) }]);
     }
 
     /// Undoes the last step: its inverses run in the reverse of the order
@@ -336,15 +355,9 @@ impl Runtime {
             .into_iter()
             .rev()
             .map(|(to, command)| Queued {
-                to,
-                command,
-                chain: Arc::clone(&chain),
                 window: step.window,
                 undo: true,
-                then: None,
-                answer: false,
-                priority: None,
-                joins: None,
+                ..Queued::new(to, command, Arc::clone(&chain))
             })
             .collect();
         self.input.push_back(group);
@@ -360,10 +373,13 @@ impl Runtime {
         while let Some(group) = self.input.pop_front() {
             let Some(first) = group.first() else { continue };
             let (window, undo) = (first.window, first.undo);
-            let lead = (first.to, first.command.clone_command());
             // A task's result leads a group of its own, which records into
             // the step of the command that spawned the task.
             let joins = first.joins;
+            // What `record` compares the step with; an undo or a result
+            // records no step of its own.
+            let lead =
+                (!undo && joins.is_none()).then(|| (first.to, first.command.clone_command()));
             self.step = joins.unwrap_or_else(StepId::new);
             self.opening = 0;
             let mut queue: VecDeque<Queued> = group.into();
@@ -377,8 +393,11 @@ impl Runtime {
                     // The result has run: its task holds the step no more.
                     self.release_step(joins);
                 }
-                None if !undo => self.record(window, step, &lead),
-                None => {}
+                None => {
+                    if let Some(lead) = lead {
+                        self.record(window, step, &lead);
+                    }
+                }
             }
         }
         self.views();
@@ -400,15 +419,11 @@ impl Runtime {
             let tasks::Delivery { owner, command, chain, priority, joins } = delivery;
             let window = self.window_of(owner);
             self.input.push_back(vec![Queued {
-                to: owner,
-                command,
-                chain,
                 window,
-                undo: false,
-                then: None,
-                answer: false,
+                reports: true,
                 priority,
                 joins,
+                ..Queued::new(owner, command, chain)
             }]);
         }
         for step in outcome.released {
@@ -496,12 +511,15 @@ impl Runtime {
         lead: &(Address, Box<dyn AnyCommand>),
     ) {
         // A step whose inverse is the command that recorded it changes
-        // nothing, as when a client sets a value to what it was.
+        // nothing, as when a client sets a value to what it was. Tasks
+        // still open keep it, empty, for their results; `release_step`
+        // drops it if none records anything.
         let opening = std::mem::take(&mut self.opening);
-        let changes_nothing = opening == 0
-            && matches!(step.as_slice(), [(to, inverse)] if *to == lead.0 && inverse.same(&*lead.1));
-        if (!step.is_empty() || opening > 0) && !changes_nothing {
-            self.history.push(UndoStep { id: self.step, window, inverses: step, open: opening });
+        let changes_nothing =
+            matches!(step.as_slice(), [(to, inverse)] if *to == lead.0 && inverse.same(&*lead.1));
+        let inverses = if changes_nothing { Vec::new() } else { step };
+        if !inverses.is_empty() || opening > 0 {
+            self.history.push(UndoStep { id: self.step, window, inverses, open: opening });
         }
     }
 
@@ -561,7 +579,7 @@ impl Runtime {
         step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
     ) {
         let id = item.command.id();
-        if item.chain.has_failed() && !item.answer {
+        if item.chain.has_failed() && !item.reports {
             log::debug(format_args!("{id} is dropped: its chain failed before it"));
             return;
         }
@@ -569,9 +587,13 @@ impl Runtime {
             Address::Instance(instance) => match self.instances.get(&instance) {
                 Some(found) => Some(found.window),
                 None => {
-                    log::debug(format_args!(
-                        "{id} is dropped: the component it was sent to has ended"
-                    ));
+                    if let Some(waiting) = self.unshown.get_mut(&instance) {
+                        waiting.push(item);
+                    } else {
+                        log::debug(format_args!(
+                            "{id} is dropped: the component it was sent to has ended"
+                        ));
+                    }
                     return;
                 }
             },
@@ -589,6 +611,12 @@ impl Runtime {
             self.deliver_held(window, queue, step);
         }
 
+        // The command's own target is state the chain is about to change,
+        // so its marks are met before the command runs.
+        match item.to {
+            Address::Model(model) => item.chain.note_model(model),
+            Address::Instance(instance) => item.chain.note_instance(instance),
+        }
         let attributes = item.command.attributes();
         if let Some(refusal) = item
             .chain
@@ -644,6 +672,9 @@ impl Runtime {
         step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
     ) {
         let Queued { to, command, chain, window, undo, then, priority, .. } = item;
+        // `view` commands record nothing (section 9.5), so their tasks
+        // hold no step open either.
+        let view = command.attributes().view;
         let on_command = match to {
             Address::Instance(instance) => {
                 self.instances.get(&instance).and_then(|found| found.on_command.clone())
@@ -651,18 +682,7 @@ impl Runtime {
             Address::Model(_) => None,
         };
         let heard = on_command.as_ref().map(|_| command.clone_command());
-        let core = self.core(to, Arc::clone(&chain), priority).running(&*command);
-        context::start_reads();
-        let core = match to {
-            Address::Instance(instance) => {
-                reach(&mut self.roots, &self.instances, instance, |component| {
-                    component.run(command, core)
-                })
-            }
-            Address::Model(model) => self.model(model).map(|model| model.run(command, core)),
-        };
-        let reads = context::stop_reads();
-        let Some(core) = core else {
+        let Some((core, reads)) = self.call_run(to, id, command, &chain, priority) else {
             log::debug(format_args!(
                 "{id} is dropped: its part is no longer where its holder keeps it"
             ));
@@ -693,7 +713,6 @@ impl Runtime {
             Address::Instance(instance) => chain.note_instance(instance),
             Address::Model(model) => chain.note_model(model),
         }
-
         if let Some(returns) = returns
             && reply.is_none()
             && failed.is_none()
@@ -704,6 +723,9 @@ impl Runtime {
             ));
         }
         match &failed {
+            None if view && !inverses.is_empty() => log::debug(format_args!(
+                "{id} is a view command, which records no undo; its inverses are dropped"
+            )),
             None => step.extend(inverses.into_iter().map(|inverse| (to, inverse))),
             Some(reason) if then.is_none() => log::info(format_args!("{id} failed: {reason:?}")),
             Some(_) => {}
@@ -715,84 +737,100 @@ impl Runtime {
         }
         // Its tasks start after the frame; while their results are coming,
         // they hold the step this command records into (section 9.10).
-        let holds = (!undo).then_some(self.step);
-        let mut outcome = Outcome::default();
-        for task in tasks {
-            if let Some(step) = holds {
-                self.hold_step(step);
-            }
-            self.tasks.add(to, Arc::clone(&chain), task_priority, holds, task);
-        }
-        for (key, reason) in cancels {
-            self.tasks.cancel_key(to, key, reason, &mut outcome);
-        }
-        self.deliver(outcome);
+        let holds = (!undo && !view).then_some(self.step);
+        self.take_tasks(to, &chain, task_priority, holds, tasks::in_order(tasks, cancels));
         if chain.is_outside() && failed.is_none() {
             self.mark(to, &chain, id, &touched, touched_all);
         }
 
+        let next = |to, command| Queued {
+            window,
+            // What an undo forwards is part of the undo.
+            undo,
+            priority,
+            ..Queued::new(to, command, Arc::clone(&chain))
+        };
         for outgoing in outgoing {
-            queue.push_back(Queued {
-                to: outgoing.to,
-                command: outgoing.command,
-                chain: Arc::clone(&chain),
-                window,
-                undo: false,
-                then: outgoing.then.map(|then| (to, then)),
-                answer: false,
-                priority,
-                joins: None,
-            });
+            let then = outgoing.then.map(|then| (to, then));
+            queue.push_back(Queued { then, ..next(outgoing.to, outgoing.command) });
         }
         for command in apart {
             let chain = Arc::new(Chain::new(Origin::App, command.id(), &command.attributes()));
-            self.later.push(Queued {
-                to,
-                command,
-                chain,
-                window: None,
-                undo: false,
-                then: None,
-                answer: false,
-                priority: None,
-                joins: None,
-            });
+            self.later.push(Queued::new(to, command, chain));
         }
         if let Address::Model(model) = to {
             self.model_changed(model, &touched, touched_all, &chain, window, undo, queue);
         }
         if let Some((sender, then)) = then {
             let answer = answer(id, returns.map(Returns::name), then, reply, failed.clone());
-            queue.push_back(Queued {
-                to: sender,
-                command: answer,
-                chain: Arc::clone(&chain),
-                window,
-                undo: false,
-                then: None,
-                answer: true,
-                priority,
-                joins: None,
-            });
+            queue.push_back(Queued { undo: false, reports: true, ..next(sender, answer) });
         }
         if let (Some(hear), Some(heard), None) = (on_command, heard, &failed)
             && let Some(answer) = hear(&*heard)
             && let Address::Instance(instance) = to
             && let Some(holder) = self.instances.get(&instance).and_then(|found| found.parent)
         {
-            queue.push_back(Queued {
-                to: Address::Instance(holder),
-                command: answer,
-                chain: Arc::clone(&chain),
-                window,
-                undo: false,
-                then: None,
-                answer: false,
-                priority,
-                joins: None,
-            });
+            queue.push_back(next(Address::Instance(holder), answer));
         }
+        self.after_run(to, ui);
+    }
 
+    /// Calls `to`'s `run` with `command`, noting the models it reads; a
+    /// panic in it is named before it ends the app (section 7.6). `None`
+    /// when a part is no longer where its holder keeps it.
+    fn call_run(
+        &mut self,
+        to: Address,
+        id: &'static str,
+        command: Box<dyn AnyCommand>,
+        chain: &Arc<Chain>,
+        priority: Option<Priority>,
+    ) -> Option<(CxCore, Vec<ModelId>)> {
+        let _named = NamedPanic { of: self.type_name(to), running: Some(id) };
+        let core = self.core(to, Arc::clone(chain), priority).running(&*command);
+        context::start_reads();
+        let core = match to {
+            Address::Instance(instance) => {
+                reach(&mut self.roots, &self.instances, instance, |component| {
+                    component.run(command, core)
+                })
+            }
+            Address::Model(model) => self.model(model).map(|model| model.run(command, core)),
+        };
+        let reads = context::stop_reads();
+        core.map(|core| (core, reads))
+    }
+
+    /// Takes a command's spawns and cancels, in the order asked.
+    fn take_tasks(
+        &mut self,
+        to: Address,
+        chain: &Arc<Chain>,
+        priority: Priority,
+        holds: Option<StepId>,
+        asked: Vec<Asked>,
+    ) {
+        let mut outcome = Outcome::default();
+        for asked in asked {
+            match asked {
+                Asked::Spawn(task) => {
+                    if let Some(step) = holds {
+                        self.hold_step(step);
+                    }
+                    self.tasks.add(to, Arc::clone(chain), priority, holds, task);
+                }
+                Asked::Cancel(key, reason) => {
+                    self.tasks.cancel_key(to, key, reason, &mut outcome);
+                }
+            }
+        }
+        self.deliver(outcome);
+    }
+
+    /// What follows any command's run in its owner: a component's window
+    /// calls and the rebuild rule, the owner's subscriptions read again,
+    /// and the models and parts made or dropped.
+    fn after_run(&mut self, to: Address, ui: Vec<UiCall>) {
         match to {
             Address::Instance(instance) => {
                 self.ui.extend(ui.into_iter().map(|call| (instance, call)));
@@ -809,16 +847,18 @@ impl Runtime {
     // Chains and marks.
 
     /// Why `chain` may not reach a command declaring `attributes`' `uses`:
-    /// a chain other than the person's that met a mark whose first command
-    /// did not declare an identifier the command uses is held for the
-    /// marks' card, and fails when the card is not allowed.
+    /// a chain of the app's own that met a mark whose first command did
+    /// not declare an identifier the command uses is held for the marks'
+    /// card, and fails when the card is not allowed.
     fn marks_refusal(
         &mut self,
         chain: &Chain,
         command: &'static str,
         attributes: &Attributes,
     ) -> Option<Refusal> {
-        if *chain.origin() == Origin::Person {
+        // Only the app's own chains meet marks; a client's or a page's is
+        // held to its first command's `uses` (section 8.4).
+        if *chain.origin() != Origin::App {
             return None;
         }
         for &identifier in attributes.uses.iter().filter(|identifier| chain::guarded(identifier)) {
@@ -862,10 +902,15 @@ impl Runtime {
     fn visit_marks(&mut self, met: &Met, visit: &mut dyn FnMut(&mut Mark)) {
         match met {
             Met::Named(named) => {
+                // A named key meets its own marks and its model's whole
+                // ones (a keyless model's, or `touched_all`'s), each once.
+                let mut whole = HashSet::new();
                 for (model, key) in named {
-                    if let Some(marks) =
-                        self.models.get_mut(model).and_then(|entry| entry.key_marks.get_mut(key))
-                    {
+                    let Some(entry) = self.models.get_mut(model) else { continue };
+                    if whole.insert(*model) {
+                        entry.marks.iter_mut().for_each(&mut *visit);
+                    }
+                    if let Some(marks) = entry.key_marks.get_mut(key) {
                         marks.iter_mut().for_each(&mut *visit);
                     }
                 }
@@ -951,13 +996,19 @@ impl Runtime {
             return;
         }
         let all = touched_all || touched.is_empty();
-        let subscribers = entry.subscribers.clone();
+        // Taken out while the subscribers hear the change, which no
+        // subscription's `make` can reach, and put back after.
+        let subscribers = self
+            .models
+            .get_mut(&model)
+            .map_or_else(Vec::new, |entry| std::mem::take(&mut entry.subscribers));
         for instance in self.instances.values_mut() {
             if instance.reads.contains(&model) {
                 instance.needs_view = true;
             }
         }
-        for (subscriber, identity) in subscribers {
+        for (subscriber, identity) in &subscribers {
+            let (subscriber, identity) = (*subscriber, identity);
             let subscriber_window = self.window_of(subscriber);
             let delivery = Delivery {
                 all,
@@ -971,7 +1022,7 @@ impl Runtime {
                         hidden,
                         Held {
                             to: subscriber,
-                            identity,
+                            identity: identity.clone(),
                             chain: Arc::clone(chain),
                             window,
                             delivery,
@@ -979,21 +1030,18 @@ impl Runtime {
                     );
                 }
                 _ => {
-                    if let Some(command) = self.make(subscriber, &identity, &delivery) {
+                    if let Some(command) = self.make(subscriber, identity, &delivery) {
                         queue.push_back(Queued {
-                            to: subscriber,
-                            command,
-                            chain: Arc::clone(chain),
                             window,
-                            undo: false,
-                            then: None,
-                            answer: false,
-                            priority: None,
-                            joins: None,
+                            reports: true,
+                            ..Queued::new(subscriber, command, Arc::clone(chain))
                         });
                     }
                 }
             }
+        }
+        if let Some(entry) = self.models.get_mut(&model) {
+            entry.subscribers = subscribers;
         }
     }
 
@@ -1034,15 +1082,9 @@ impl Runtime {
     fn held_command(&self, held: Held) -> Option<Queued> {
         let command = self.make(held.to, &held.identity, &held.delivery)?;
         Some(Queued {
-            to: held.to,
-            command,
-            chain: held.chain,
             window: held.window,
-            undo: false,
-            then: None,
-            answer: false,
-            priority: None,
-            joins: None,
+            reports: true,
+            ..Queued::new(held.to, command, held.chain)
         })
     }
 
@@ -1139,6 +1181,8 @@ impl Runtime {
         {
             self.started(Address::Instance(id), core);
         }
+        // The models `start` made, which its subscriptions may name.
+        self.take_lives();
         self.read_subscriptions(Address::Instance(id));
     }
 
@@ -1149,12 +1193,14 @@ impl Runtime {
         self.rng = rng;
         // `start`'s tasks start at once, beside the first frame.
         let mut outcome = Outcome::default();
-        for task in tasks {
-            let id = self.tasks.add(me, Arc::clone(&chain), priority, None, task);
-            self.tasks.start_now(id, &mut outcome);
-        }
-        for (key, reason) in cancels {
-            self.tasks.cancel_key(me, key, reason, &mut outcome);
+        for asked in tasks::in_order(tasks, cancels) {
+            match asked {
+                Asked::Spawn(task) => {
+                    let id = self.tasks.add(me, Arc::clone(&chain), priority, None, task);
+                    self.tasks.start_now(id, &mut outcome);
+                }
+                Asked::Cancel(key, reason) => self.tasks.cancel_key(me, key, reason, &mut outcome),
+            }
         }
         self.deliver(outcome);
         if !undo.is_empty() {
@@ -1167,15 +1213,9 @@ impl Runtime {
         let group: Vec<Queued> = outgoing
             .into_iter()
             .map(|outgoing| Queued {
-                to: outgoing.to,
-                command: outgoing.command,
-                chain: Arc::clone(&chain),
                 window,
-                undo: false,
                 then: outgoing.then.map(|then| (me, then)),
-                answer: false,
-                priority: None,
-                joins: None,
+                ..Queued::new(outgoing.to, outgoing.command, Arc::clone(&chain))
             })
             .collect();
         if !group.is_empty() {
@@ -1183,17 +1223,7 @@ impl Runtime {
         }
         for command in apart {
             let chain = Arc::new(Chain::new(Origin::App, command.id(), &command.attributes()));
-            self.later.push(Queued {
-                to: me,
-                command,
-                chain,
-                window: None,
-                undo: false,
-                then: None,
-                answer: false,
-                priority: None,
-                joins: None,
-            });
+            self.later.push(Queued::new(me, command, chain));
         }
         if let Address::Instance(instance) = me {
             self.ui.extend(ui.into_iter().map(|call| (instance, call)));
@@ -1204,19 +1234,31 @@ impl Runtime {
     /// the last call.
     fn take_lives(&mut self) {
         loop {
-            let (born, ended_models, ended_parts) = context::take_lives();
-            if born.is_empty() && ended_models.is_empty() && ended_parts.is_empty() {
+            let lives = context::take_lives();
+            if lives.is_empty() {
                 return;
             }
-            for model in born {
+            for model in lives.born {
                 if let Some(model) = model.upgrade() {
                     self.register_model(&model);
                 }
             }
-            for model in ended_models {
+            for part in lives.born_parts {
+                self.unshown.entry(part).or_default();
+            }
+            for model in lives.ended_models {
                 self.end_model(model);
             }
-            for part in ended_parts {
+            for part in lives.ended_parts {
+                if let Some(waiting) = self.unshown.remove(&part)
+                    && !waiting.is_empty()
+                {
+                    log::debug(format_args!(
+                        "{} command(s) sent to a part are dropped: it ended before any view \
+                         showed it",
+                        waiting.len()
+                    ));
+                }
                 self.end_instance(part);
             }
         }
@@ -1271,24 +1313,15 @@ impl Runtime {
             found.needs_view = true;
             at = found.parent;
         }
-        let inside: Vec<InstanceId> =
-            self.instances.keys().copied().filter(|id| self.is_inside(*id, instance)).collect();
-        for id in inside {
+        // Every part inside it, down the parts each last view showed.
+        let mut inside =
+            self.instances.get(&instance).map_or_else(Vec::new, |found| found.parts.clone());
+        while let Some(id) = inside.pop() {
             if let Some(found) = self.instances.get_mut(&id) {
                 found.needs_view = true;
+                inside.extend(found.parts.iter().copied());
             }
         }
-    }
-
-    fn is_inside(&self, id: InstanceId, holder: InstanceId) -> bool {
-        let mut at = self.instances.get(&id).and_then(|found| found.parent);
-        while let Some(parent) = at {
-            if parent == holder {
-                return true;
-            }
-            at = self.instances.get(&parent).and_then(|found| found.parent);
-        }
-        false
     }
 
     /// Describes every view that needs it in a window that can be seen,
@@ -1319,7 +1352,9 @@ impl Runtime {
         let (type_name, depth, window) = (found.type_name, found.depth, found.window);
         context::set_memos(Some(std::mem::take(&mut found.memos)));
         context::start_reads();
+        let named = NamedPanic { of: type_name, running: None };
         let node = reach(&mut self.roots, &self.instances, id, |component| component.view());
+        drop(named);
         let reads = context::stop_reads();
         let mut memos = context::set_memos(None).unwrap_or_default();
         memos.finish();
@@ -1341,14 +1376,16 @@ impl Runtime {
             })
             .collect();
 
-        let mut shown: Vec<(InstanceId, String)> = Vec::new();
+        let mut shown: Vec<(InstanceId, Vec<usize>)> = Vec::new();
         let mut new_parts = Vec::new();
         for (part, place) in walk.parts {
             if let Some((_, first)) = shown.iter().find(|(shown, _)| *shown == part.id) {
                 log::bug(format_args!(
-                    "a part of type {} shows twice in the view of {type_name}: at {first} and at {place}; \
+                    "a part of type {} shows twice in the view of {type_name}: at {} and at {}; \
                      it shows at the first",
-                    part.type_name
+                    part.type_name,
+                    place_text(first),
+                    place_text(&place)
                 ));
                 continue;
             }
@@ -1371,6 +1408,10 @@ impl Runtime {
         }
         for part in new_parts {
             self.start_instance(part);
+            // Each in a group of its own: the steps they were sent in are
+            // closed.
+            let waiting = self.unshown.remove(&part).unwrap_or_default();
+            self.input.extend(waiting.into_iter().map(|item| vec![item]));
         }
         self.read_subscriptions(Address::Instance(id));
     }
@@ -1459,21 +1500,40 @@ impl Drop for Runtime {
 }
 
 /// Refuses a command: it never reaches `run`, and its sender hears why.
+/// A part's place in a view, as a bug report names it: `[0 > 2]`.
+fn place_text(place: &[usize]) -> String {
+    let steps: Vec<String> = place.iter().map(usize::to_string).collect();
+    format!("[{}]", steps.join(" > "))
+}
+
+/// Names, in the log, the owner and command of a `run` or the component of
+/// a `view` that panics, before the panic ends the app.
+struct NamedPanic {
+    of: &'static str,
+    /// The command `run` was running; `None` for a `view`.
+    running: Option<&'static str>,
+}
+
+impl Drop for NamedPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            match self.running {
+                Some(id) => log::info(format_args!("{} panicked in run, running {id}", self.of)),
+                None => log::info(format_args!("{} panicked in view", self.of)),
+            }
+        }
+    }
+}
+
 fn refuse(item: Queued, reason: Text, queue: &mut VecDeque<Queued>) {
     let id = item.command.id();
     log::debug(format_args!("{id} is refused: {reason:?}"));
     if let Some((sender, then)) = item.then {
         let answer = answer(id, None, then, None, Some(reason));
         queue.push_back(Queued {
-            to: sender,
-            command: answer,
-            chain: item.chain,
             window: item.window,
-            undo: false,
-            then: None,
-            answer: true,
-            priority: None,
-            joins: None,
+            reports: true,
+            ..Queued::new(sender, answer, item.chain)
         });
     }
 }
@@ -1507,7 +1567,8 @@ fn answer(
 /// What a view's tree holds, gathered in one walk.
 #[derive(Default)]
 struct Walk {
-    parts: Vec<(PartNode, String)>,
+    /// Each part shown, with its place: the child indexes down to it.
+    parts: Vec<(PartNode, Vec<usize>)>,
     names: Vec<ElementKey>,
     offers: Vec<(Option<ElementKey>, Act, Vec<ModelRoute>)>,
 }
@@ -1523,8 +1584,7 @@ impl Walk {
             self.offers.push((node.name.clone(), act.clone(), routes.clone()));
         }
         if let Kind::Part(part) = &node.kind {
-            let place = place.iter().map(usize::to_string).collect::<Vec<_>>().join(" > ");
-            self.parts.push((part.clone(), format!("[{place}]")));
+            self.parts.push((part.clone(), place.clone()));
         }
         for (index, child) in node.children.iter().enumerate() {
             place.push(index);

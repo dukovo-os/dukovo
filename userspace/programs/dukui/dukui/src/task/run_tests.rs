@@ -5,13 +5,15 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
 
 use crate::command::uses;
 use crate::ids::Address;
 use crate::outbound::{OutboundError, outbound};
 use crate::runtime::Runtime;
+use crate::test_gate::Gate;
 use crate::{
     App, Attributes, Commands, Component, Cx, Element, Model, ModelCommands, ModelCx, Origin,
     Priority, Report, Sender, Shared, TaskEnd, Text, Url, pool,
@@ -27,24 +29,6 @@ fn trace(line: impl Into<String>) {
 
 fn take_trace() -> Vec<String> {
     TRACE.with_borrow_mut(std::mem::take)
-}
-
-/// Holds work back until the test lets it go.
-#[derive(Clone, Default)]
-struct Gate(Arc<(Mutex<bool>, Condvar)>);
-
-impl Gate {
-    fn open(&self) {
-        *self.0.0.lock().unwrap() = true;
-        self.0.1.notify_all();
-    }
-
-    fn wait(&self) {
-        let mut open = self.0.0.lock().unwrap();
-        while !*open {
-            open = self.0.1.wait(open).unwrap();
-        }
-    }
 }
 
 /// Notes the thread it is dropped on.
@@ -87,6 +71,8 @@ enum JobCommand {
     Reach(&'static str),
     ReachDeclared(&'static str),
     Reached(Result<(), OutboundError>),
+    StopSearch,
+    StopThenSearch(u64),
 }
 
 impl Commands for JobCommand {
@@ -113,6 +99,8 @@ impl Commands for JobCommand {
             JobCommand::Reach(_) => "jobs.reach",
             JobCommand::ReachDeclared(_) => "jobs.reach-declared",
             JobCommand::Reached(_) => "jobs.reached",
+            JobCommand::StopSearch => "jobs.stop-search",
+            JobCommand::StopThenSearch(_) => "jobs.stop-then-search",
         }
     }
 
@@ -193,6 +181,11 @@ impl Model for Jobs {
                 cx.spawn_compute(|| -> u64 { panic!("the task failed") }, JobCommand::Note);
             }
             JobCommand::Hold => self.sender = Some(cx.sender()),
+            JobCommand::StopSearch => cx.cancel("search"),
+            JobCommand::StopThenSearch(n) => {
+                cx.cancel("search");
+                cx.spawn(async move { n }, JobCommand::Found).replacing("search");
+            }
             JobCommand::Reach(url) | JobCommand::ReachDeclared(url) => {
                 let url = Url::parse(url).unwrap();
                 cx.spawn(async move { outbound(&url).await }, JobCommand::Reached);
@@ -366,6 +359,7 @@ fn a_sender_delivers_in_order_and_refuses_once_its_owner_ended() {
 
 struct Viewer {
     gate: Gate,
+    wrote: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -392,6 +386,7 @@ impl Component for Viewer {
 
     fn start(&self, cx: &mut Cx<Viewer>) {
         let (first, second) = (self.gate.clone(), self.gate.clone());
+        let wrote = Arc::clone(&self.wrote);
         cx.spawn_blocking_with_progress(
             move |progress| {
                 first.wait();
@@ -402,7 +397,7 @@ impl Component for Viewer {
         cx.spawn_blocking(
             move || {
                 second.wait();
-                trace("the write finished");
+                wrote.store(true, Ordering::SeqCst);
                 2_u64
             },
             ViewerCommand::Done,
@@ -419,14 +414,15 @@ impl Component for Viewer {
 fn a_window_s_end_cancels_its_tasks_but_its_writes_finish() {
     let mut runtime = Runtime::for_test("2026-12-12T12:00:00Z");
     let gate = Gate::default();
-    let window = runtime.open_root(Viewer { gate: gate.clone() });
+    let wrote = Arc::new(AtomicBool::new(false));
+    let window = runtime.open_root(Viewer { gate: gate.clone(), wrote: Arc::clone(&wrote) });
     runtime.run_until_idle();
     runtime.close_root(window);
     assert_eq!(runtime.tasks_left(), 1);
     gate.open();
     runtime.settle();
-    // The trace is the pool thread's: the window heard nothing.
-    assert!(take_trace().is_empty());
+    assert!(wrote.load(Ordering::SeqCst), "the write ran to its end");
+    assert!(take_trace().is_empty(), "the window heard nothing");
 }
 
 #[test]
@@ -483,4 +479,20 @@ fn outbound_in_the_app_s_own_chain_asks_about_the_marks_it_met() {
     assert_eq!(reached.len(), 2);
     assert!(reached[0].contains("Marked(\"network.outbound\")"), "{reached:?}");
     assert!(reached[1].starts_with("Reached(Ok"), "{reached:?}");
+}
+
+#[test]
+fn a_cancel_reaches_a_task_spawned_earlier_in_the_same_batch_and_none_after_it() {
+    let (mut runtime, jobs) = jobs();
+    // Both run in one batch: the search has not begun when the stop runs.
+    send(&mut runtime, &jobs, JobCommand::Search(2));
+    send(&mut runtime, &jobs, JobCommand::StopSearch);
+    runtime.settle();
+    let trace = take_trace();
+    assert!(!trace.contains(&"Found(2) from Person".to_owned()), "{trace:?}");
+    assert!(trace.iter().any(|line| line.starts_with("Ended(Canceled(")), "{trace:?}");
+
+    send(&mut runtime, &jobs, JobCommand::StopThenSearch(5));
+    runtime.settle();
+    assert!(take_trace().contains(&"Found(5) from Person".to_owned()));
 }

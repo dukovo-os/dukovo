@@ -11,7 +11,7 @@
 //! changed starts fresh, as does every node that matched none.
 
 use std::any::{Any, TypeId};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use crate::element::{Kind, Node};
@@ -63,10 +63,10 @@ pub(crate) fn reconcile(last: Option<Retained>, root: &Rc<Node>, owner: &str) ->
 fn one(last: Option<Retained>, node: &Node, owner: &str) -> Retained {
     let target = target(node);
     let (state, last_children) = match last {
-        Some(last) if last.target == target => (last.state, last.children),
+        Some(last) if last.target == target => (last.state, Some(last.children)),
         // A value control acting on another target starts fresh, children
         // and all: they belong to the old target too.
-        Some(_) | None => (None, Vec::new()),
+        Some(_) | None => (None, None),
     };
     Retained {
         identity: identity(node),
@@ -77,9 +77,15 @@ fn one(last: Option<Retained>, node: &Node, owner: &str) -> Retained {
     }
 }
 
-fn children(last: Vec<Retained>, node: &Node, owner: &str) -> Vec<Retained> {
+/// The children of `node` matched to `last`, the children of the same node
+/// in the last view, or `None` when the node is new or starts fresh.
+fn children(last: Option<Vec<Retained>>, node: &Node, owner: &str) -> Vec<Retained> {
     let new = &node.children;
-    if node.from_iterator && last.len() != new.len() && new.iter().any(|child| child.key.is_none())
+    // A first view of a list has no earlier count to differ from.
+    if let Some(last) = &last
+        && node.from_iterator
+        && last.len() != new.len()
+        && new.iter().any(|child| child.key.is_none())
     {
         log::debug(format_args!(
             "{owner}: the {} rows of a {} made from an iterator have no keys, and their number changed \
@@ -90,6 +96,8 @@ fn children(last: Vec<Retained>, node: &Node, owner: &str) -> Vec<Retained> {
             new.len()
         ));
     }
+    let last = last.unwrap_or_default();
+    let duplicated = duplicated_keys(new);
     let mut keyed: HashMap<(Identity, ElementKey), usize> = HashMap::new();
     let mut unkeyed: HashMap<Identity, VecDeque<usize>> = HashMap::new();
     for (place, retained) in last.iter().enumerate() {
@@ -107,9 +115,7 @@ fn children(last: Vec<Retained>, node: &Node, owner: &str) -> Vec<Retained> {
             let place = match &child.key {
                 Some(key) => {
                     let place = keyed.remove(&(identity, key.clone()));
-                    if place.is_none()
-                        && new.iter().filter(|other| other.key.as_ref() == Some(key)).count() > 1
-                    {
+                    if place.is_none() && duplicated.contains(key) {
                         log::debug(format_args!("{owner}: two siblings have the key {key:?}"));
                     }
                     place
@@ -119,6 +125,21 @@ fn children(last: Vec<Retained>, node: &Node, owner: &str) -> Vec<Retained> {
             one(place.and_then(|place| last[place].take()), child, owner)
         })
         .collect()
+}
+
+/// The keys that more than one of `nodes` has. Only a debug build's warning
+/// reads them, so a release build skips the scan.
+fn duplicated_keys(nodes: &[Rc<Node>]) -> HashSet<&ElementKey> {
+    let mut duplicated = HashSet::new();
+    if cfg!(debug_assertions) {
+        let mut seen = HashSet::new();
+        for key in nodes.iter().filter_map(|node| node.key.as_ref()) {
+            if !seen.insert(key) {
+                duplicated.insert(key);
+            }
+        }
+    }
+    duplicated
 }
 
 #[cfg(test)]
@@ -191,6 +212,7 @@ mod tests {
     fn unkeyed_rows_from_an_iterator_that_change_in_number_are_warned_of() {
         let _ = log::take();
         let retained = reconcile(None, &root(vec![boxed("row", vec![])]), "List");
+        assert_eq!(log::take(), Vec::<String>::new(), "a first show has no count to differ from");
         let _ = reconcile(
             Some(retained),
             &root(vec![boxed("row", vec![]), boxed("row", vec![])]),
@@ -198,6 +220,17 @@ mod tests {
         );
         let lines = log::take();
         assert!(lines.iter().any(|line| line.contains("have no keys")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_first_show_of_an_unkeyed_list_from_an_iterator_logs_nothing() {
+        let _ = log::take();
+        let rows = || root(vec![boxed("row", vec![]), boxed("row", vec![])]);
+        let retained = reconcile(None, &rows(), "List");
+        assert_eq!(log::take(), Vec::<String>::new());
+        // The same count in a retained list is no change either.
+        let _ = reconcile(Some(retained), &rows(), "List");
+        assert_eq!(log::take(), Vec::<String>::new());
     }
 
     /// A random tree of keyed boxes, each keyed by a number unique in the

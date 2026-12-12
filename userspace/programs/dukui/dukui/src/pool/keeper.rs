@@ -54,10 +54,12 @@ impl Keeper {
     }
 
     pub(super) fn watch(&self) {
+        // As in `make`: the keeper outlives every sender.
         let _ = self.orders.send(Order::Watch);
     }
 
     pub(super) fn call(&self, call: Body) {
+        // As in `make`: the keeper outlives every sender.
         let _ = self.orders.send(Order::Call(call));
     }
 }

@@ -88,10 +88,11 @@ impl Chain {
         self.reached().used.clone()
     }
 
-    /// Whether the chain could have met a mark: it is not the person's,
-    /// and it named, read or changed something.
+    /// Whether the chain could have met a mark: it is the app's own (a
+    /// client's or a page's is held to its first command's `uses`
+    /// instead, section 8.4), and it named, read or changed something.
     pub(crate) fn may_meet_marks(&self) -> bool {
-        if self.origin == Origin::Person {
+        if self.origin != Origin::App {
             return false;
         }
         let reached = self.reached();
@@ -223,7 +224,9 @@ pub(crate) enum Met {
 
 /// What a client's or a page's chain left on a state it changed: who, by
 /// which first command, when, and through which command. A mark is never
-/// replaced; it ends with what it marks (section 8.4).
+/// replaced, and lives as long as the model or component it marks; ending
+/// it when its key is removed waits for a call that tells DukUI of the
+/// removal (docs/deferred.md).
 #[derive(Clone, Debug)]
 pub(crate) struct Mark {
     chain: u64,
@@ -252,10 +255,12 @@ impl Mark {
         }
     }
 
-    /// Whether `other` marks the same change: the same origin, first
-    /// command and changing command. The earlier is kept.
+    /// Whether `other` marks the same change: the same chain and
+    /// changing command, while the person has allowed nothing for this
+    /// one. The earlier is kept; a change after an allowing is marked
+    /// anew, so the allowing never covers it.
     pub(crate) fn same_as(&self, other: &Mark) -> bool {
-        self.origin == other.origin && self.first == other.first && self.command == other.command
+        self.chain == other.chain && self.command == other.command && self.allowed.is_empty()
     }
 }
 
@@ -319,15 +324,31 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_is_kept_once_and_never_replaced() {
+    fn a_chain_s_change_is_marked_once_and_never_replaced() {
+        let at = |text: &str| text.parse().unwrap();
         let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
-        let first = client.mark("outbox.add", "2026-12-12T11:00:00Z".parse().unwrap());
-        let again = client.mark("outbox.add", "2026-12-12T12:00:00Z".parse().unwrap());
         let mut marks = Vec::new();
-        add_mark(&mut marks, first);
-        add_mark(&mut marks, again);
+        add_mark(&mut marks, client.mark("outbox.add", at("2026-12-12T11:00:00Z")));
+        add_mark(&mut marks, client.mark("outbox.add", at("2026-12-12T12:00:00Z")));
         assert_eq!(marks.len(), 1);
         assert_eq!(marks[0].at.to_string(), "2026-12-12T11:00:00Z");
+        // The same client's next call is a chain of its own: its own mark.
+        let next = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
+        add_mark(&mut marks, next.mark("outbox.add", at("2026-12-12T13:00:00Z")));
+        assert_eq!(marks.len(), 2);
+    }
+
+    #[test]
+    fn a_change_after_an_allowing_is_marked_anew() {
+        let at = |text: &str| text.parse().unwrap();
+        let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
+        let later = Chain::of_app("timer");
+        let mut marks = Vec::new();
+        add_mark(&mut marks, client.mark("outbox.add", at("2026-12-12T11:00:00Z")));
+        marks[0].allow(uses::MAIL_SEND);
+        add_mark(&mut marks, client.mark("outbox.add", at("2026-12-12T12:00:00Z")));
+        assert_eq!(marks.len(), 2);
+        assert!(marks.iter().any(|mark| mark.holds(uses::MAIL_SEND, &later)));
     }
 
     #[test]

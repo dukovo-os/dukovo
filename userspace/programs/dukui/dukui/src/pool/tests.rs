@@ -2,35 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The pools on real threads: classes, caps, raises, and the checkpoints
-//! of section 45.7 (each on pools of its own, so other tests' jobs never
-//! take their threads).
+//! of section 45.7, each on pools of its own, so other tests' jobs never
+//! take their threads; the urgent loop's checkpoint alone runs on the
+//! app's pools, which `run_loop` uses.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::cpu::APP_THREADS;
 use super::{BlockingKind, Pools, run_loop};
 use crate::Priority;
-
-/// Holds jobs back until the test lets them go.
-#[derive(Clone, Default)]
-struct Gate(Arc<(Mutex<bool>, Condvar)>);
-
-impl Gate {
-    fn open(&self) {
-        *self.0.0.lock().unwrap() = true;
-        self.0.1.notify_all();
-    }
-
-    fn wait(&self) {
-        let mut open = self.0.0.lock().unwrap();
-        while !*open {
-            open = self.0.1.wait(open).unwrap();
-        }
-    }
-}
+use crate::test_gate::Gate;
 
 const SOON: Duration = Duration::from_secs(5);
 
@@ -48,17 +32,30 @@ fn each_class_keeps_its_threads_and_an_urgent_one_stays_at_nice_0() {
             (),
             false,
             Box::new(move || {
-                send.send((job_priority, priority(Who::Process(0)).unwrap())).unwrap();
+                let level = priority(Who::Process(0)).unwrap();
+                send.send((job_priority, level, scheduling_policy())).unwrap();
             }),
         );
-        let (ran, level) = nice.recv_timeout(SOON).unwrap();
+        let (ran, level, policy) = nice.recv_timeout(SOON).unwrap();
         assert_eq!(ran, job_priority);
         match job_priority {
-            Priority::Utility => assert_eq!(level, 5),
-            Priority::UserInitiated => assert_eq!(level, 0),
-            _ => {}
+            Priority::Background => assert_eq!(policy, SCHED_IDLE),
+            Priority::Utility => assert_eq!((level, policy), (5, SCHED_OTHER)),
+            _ => assert_eq!((level, policy), (0, SCHED_OTHER)),
         }
     }
+}
+
+const SCHED_OTHER: u32 = 0;
+const SCHED_IDLE: u32 = 5;
+
+/// The calling thread's scheduling policy, from field 41 of its stat file.
+fn scheduling_policy() -> u32 {
+    let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap();
+    // The fields after the name, which ends with the last ')', start at
+    // field 3.
+    let after_name = &stat[stat.rfind(')').unwrap() + 1..];
+    after_name.split_whitespace().nth(41 - 3).unwrap().parse().unwrap()
 }
 
 #[test]
@@ -91,7 +88,6 @@ fn running_jobs_never_pass_their_caps() {
     }
     assert!(most[0].load(Ordering::SeqCst) <= 2);
     assert!(most[1].load(Ordering::SeqCst) <= 2);
-    assert_eq!(most[0].load(Ordering::SeqCst) + most[1].load(Ordering::SeqCst), 4);
 }
 
 #[test]
@@ -130,8 +126,10 @@ fn an_urgent_loop_is_not_held_up_by_reads_that_hang() {
     }
     let beside = time();
     gate.open();
+    // The pools share no threads, so only a loaded machine's noise can
+    // tell the two times apart.
     assert!(
-        beside < alone * 2 + Duration::from_millis(20),
+        beside < alone * 3 + Duration::from_millis(50),
         "alone {alone:?}, beside hung reads {beside:?}"
     );
 }

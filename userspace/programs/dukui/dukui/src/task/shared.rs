@@ -117,6 +117,7 @@ impl Inbox {
     /// launch (PR 2e).
     #[expect(dead_code, reason = "the launch of PR 2e sets it")]
     pub(crate) fn set_wake(&self, wake: Box<dyn Fn() + Send + Sync>) {
+        // The launch sets it once; a second setting keeps the first.
         let _ = self.wake.set(wake);
     }
 }

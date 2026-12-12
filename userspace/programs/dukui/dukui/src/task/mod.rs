@@ -58,6 +58,10 @@ pub enum Priority {
 }
 
 impl Priority {
+    /// Every priority, the most urgent first.
+    pub(crate) const ALL: [Priority; 4] =
+        [Priority::Interactive, Priority::UserInitiated, Priority::Utility, Priority::Background];
+
     pub(crate) fn index(self) -> usize {
         self as usize
     }

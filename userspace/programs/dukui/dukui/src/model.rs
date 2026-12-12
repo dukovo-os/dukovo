@@ -89,8 +89,9 @@ impl<T> Drop for ModelCell<T> {
 impl<T: Model> Shared<T> {
     /// A model that is not the app's one of its type: a document's draft,
     /// an account's mailbox. In a running app its `start` runs and its
-    /// subscriptions open after the command that made it, before the
-    /// views; it ends when its last handle goes.
+    /// subscriptions open right after the command, the window's opening
+    /// or the `start` that made it, before the views; it ends when its
+    /// last handle goes.
     #[must_use]
     pub fn new(model: T) -> Shared<T> {
         let shared = Shared(Rc::new(ModelCell { id: ModelId::new(), state: RefCell::new(model) }));

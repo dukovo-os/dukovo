@@ -29,6 +29,7 @@ struct Context {
     /// The memo table of the component whose view runs.
     memos: Option<Memos>,
     born: Vec<Weak<dyn AnyModel>>,
+    born_parts: Vec<InstanceId>,
     ended_models: Vec<ModelId>,
     ended_parts: Vec<InstanceId>,
 }
@@ -118,18 +119,40 @@ pub(crate) fn model_ended(model: ModelId) {
     with(|context| context.ended_models.push(model));
 }
 
+pub(crate) fn part_born(part: InstanceId) {
+    with(|context| context.born_parts.push(part));
+}
+
 pub(crate) fn part_ended(part: InstanceId) {
     with(|context| context.ended_parts.push(part));
 }
 
-/// The models made, and the models and parts dropped, since the last call.
-pub(crate) fn take_lives() -> (Vec<Weak<dyn AnyModel>>, Vec<ModelId>, Vec<InstanceId>) {
-    with(|context| {
-        (
-            std::mem::take(&mut context.born),
-            std::mem::take(&mut context.ended_models),
-            std::mem::take(&mut context.ended_parts),
-        )
+/// The models and parts made, and the models and parts dropped, since the
+/// last call.
+#[derive(Default)]
+pub(crate) struct Lives {
+    pub(crate) born: Vec<Weak<dyn AnyModel>>,
+    pub(crate) born_parts: Vec<InstanceId>,
+    pub(crate) ended_models: Vec<ModelId>,
+    pub(crate) ended_parts: Vec<InstanceId>,
+}
+
+impl Lives {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.born.is_empty()
+            && self.born_parts.is_empty()
+            && self.ended_models.is_empty()
+            && self.ended_parts.is_empty()
+    }
+}
+
+/// Takes what [`Lives`] holds.
+pub(crate) fn take_lives() -> Lives {
+    with(|context| Lives {
+        born: std::mem::take(&mut context.born),
+        born_parts: std::mem::take(&mut context.born_parts),
+        ended_models: std::mem::take(&mut context.ended_models),
+        ended_parts: std::mem::take(&mut context.ended_parts),
     })
     .unwrap_or_default()
 }

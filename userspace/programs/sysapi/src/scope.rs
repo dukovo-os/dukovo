@@ -92,7 +92,8 @@ impl<'env> Scope<'env> {
         // SAFETY: only the lifetime bound changes, which has no effect on
         // the box's layout. The box is used only before `scope` returns:
         // `end` runs on every path out of `scope`, including a panic of
-        // the body, and returns only once each slot's work has been run
+        // the body, and neither returns nor unwinds before each slot's
+        // work has been run
         // (by `Job::run`, which drops it there) or taken out and dropped
         // by `end` itself. Each slot is in `slots` from the moment it is
         // made, and a `Job` that outlives the scope finds its slot ended
@@ -107,8 +108,13 @@ impl<'env> Scope<'env> {
 
     /// Takes back every job still waiting and waits for every job
     /// running; returns the first panic of a job.
+    ///
+    /// Nothing in it unwinds, so every slot has ended before `end`
+    /// returns: the other jobs' panics are dropped only after the loop,
+    /// each caught, since a panic's payload may itself panic as it drops.
     fn end(&self) -> Option<Panic> {
         let mut first_panic = None;
+        let mut other_panics = Vec::new();
         for slot in self.slots.take() {
             let mut state = slot.lock();
             while matches!(*state, State::Running) {
@@ -123,8 +129,18 @@ impl<'env> Scope<'env> {
                 State::Ended(panic) => panic,
                 State::Running => None,
             };
-            if first_panic.is_none() {
-                first_panic = panic;
+            match panic {
+                Some(panic) if first_panic.is_none() => first_panic = Some(panic),
+                Some(panic) => other_panics.push(panic),
+                None => {}
+            }
+        }
+        for panic in other_panics {
+            // A payload that panics as it drops would otherwise unwind
+            // through the first panic's: forgetting the second payload
+            // costs its memory, where unwinding twice aborts.
+            if let Err(again) = panic::catch_unwind(AssertUnwindSafe(move || drop(panic))) {
+                std::mem::forget(again);
             }
         }
         first_panic
@@ -247,5 +263,34 @@ mod tests {
         });
         let panic = caught.unwrap_err();
         assert_eq!(panic.downcast_ref::<&str>(), Some(&"piece 3 failed"));
+    }
+
+    /// A panic payload whose own drop panics.
+    struct LoudPayload;
+
+    impl Drop for LoudPayload {
+        fn drop(&mut self) {
+            panic!("a payload that panics as it drops");
+        }
+    }
+
+    #[test]
+    fn a_second_panic_that_panics_as_it_drops_leaves_no_job_behind() {
+        let mut late = None;
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let borrowed = 7_u64;
+            scope(|scope| {
+                let first = scope.job(|| panic!("the first job failed"));
+                assert!(thread::spawn(move || first.run()).join().unwrap());
+                let second = scope.job(|| std::panic::panic_any(LoudPayload));
+                assert!(thread::spawn(move || second.run()).join().unwrap());
+                // Taken back by the scope, so it must never run once the
+                // scope has ended, however the scope ends.
+                late = Some(scope.job(move || assert_eq!(borrowed, 7)));
+            });
+        }));
+        let panic = caught.unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"the first job failed"));
+        assert!(!late.take().unwrap().run());
     }
 }

@@ -34,8 +34,17 @@
 //!
 //! The prelude holds the traits that give slices, `Vec`s and ranges their
 //! `par_iter` and friends, and the iterators their adapters and consumers.
-//! DukUI's shared lists (`Keys`, `Rows`) do not exist yet, so they have no
-//! parallel iterators here yet.
+//! DukUI's `Keys` dereferences to a slice, so it gets its loops through
+//! that slice (`keys.par_iter()`):
+//!
+//! ```
+//! use dukui::Keys;
+//! use dukui::par::prelude::*;
+//!
+//! let keys: Keys<u32> = [1, 2, 3].into();
+//! let total: u32 = keys.par_iter().sum();
+//! assert_eq!(total, 6);
+//! ```
 //!
 //! # Where to look
 //!

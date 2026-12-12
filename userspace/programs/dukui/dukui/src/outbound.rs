@@ -10,16 +10,21 @@
 //! identifier the send uses (`network.local` for this machine and the
 //! local network, `network.outbound` for anything else), refuses it in a
 //! client's or a page's chain whose first command did not declare that
-//! identifier, and, in any chain but the person's that met a mark, asks
-//! the runtime on the UI thread, which holds the marks and the card that
-//! asks about them (section 8.4). Until that card comes (PR 23b), a mark
-//! that would need it refuses, as DukUI's own sending calls do.
+//! identifier, and, in a chain of `Origin::App` that met a mark, asks the
+//! runtime on the UI thread, which holds the marks and the card that asks
+//! about them (section 8.4). Only a chain of `Origin::App` meets marks: a
+//! client's or a page's chain is held to its first command's `uses` alone
+//! (sections 8.4 and 42.3). Until that card comes (PR 23b), a mark that
+//! would need it refuses, as DukUI's own sending calls do.
 //!
 //! "Local" is decided from the address as written, with no lookup: a
 //! literal loopback, link-local, private or unique-local address, and
 //! `localhost`, names under `localhost` and `local`, and names of one
-//! label. The identifier states what the app means to reach; the bundle's
-//! network rights are what the system enforces.
+//! label. A host made only of numbers is read as `getaddrinfo` reads it,
+//! as an IPv4 address in the forms of `inet_aton` (`127.1`, `0x7f.1`,
+//! `2130706433`), and is local only if that address is. The identifier
+//! states what the app means to reach; the bundle's network rights are
+//! what the system enforces.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -74,6 +79,14 @@ impl std::error::Error for OutboundError {}
 /// app's own network code makes, in a task or in the stream a
 /// subscription makes.
 ///
+/// Only a chain of `Origin::App` meets marks; a client's or a page's chain
+/// is held to its first command's `uses` alone.
+///
+/// # Panics
+///
+/// In a debug build, when it is awaited where no task runs: the chain the
+/// send belongs to was lost on the way.
+///
 /// # Errors
 ///
 /// An [`OutboundError`] when the chain may not send there: a client's or
@@ -82,8 +95,8 @@ impl std::error::Error for OutboundError {}
 pub async fn outbound(url: &Url) -> Result<(), OutboundError> {
     let identifier = identifier_of(url);
     let Some(chain) = task::current_chain() else {
-        log::debug(format_args!(
-            "outbound({}) was called outside a task, so nothing is charged",
+        log::bug(format_args!(
+            "outbound({}) was called outside a task, so its chain was lost",
             url.as_str()
         ));
         return Ok(());
@@ -131,6 +144,11 @@ fn is_local(host: &str) -> bool {
     match literal.parse::<IpAddr>() {
         Ok(IpAddr::V4(address)) => is_local_v4(address),
         Ok(IpAddr::V6(address)) => is_local_v6(address),
+        // `getaddrinfo` reads a host of numbers as an IPv4 address, so a
+        // host that is not one is never a name on the local network.
+        Err(_) if host.split('.').all(|label| label.starts_with(|c: char| c.is_ascii_digit())) => {
+            inet_aton(&host).is_some_and(is_local_v4)
+        }
         // A name of one label (`localhost`, a search-domain name), or one
         // under `.localhost` or the link-local `.local`.
         Err(_) => match host.rsplit_once('.') {
@@ -138,6 +156,42 @@ fn is_local(host: &str) -> bool {
             Some((_, last)) => last == "localhost" || last == "local",
         },
     }
+}
+
+/// An IPv4 address as `inet_aton` reads it: one to four parts split by
+/// dots, each decimal, octal (a leading 0) or hex (`0x`), the last part
+/// filling the bytes the others leave.
+fn inet_aton(text: &str) -> Option<Ipv4Addr> {
+    let parts = text.split('.').map(number_part).collect::<Option<Vec<u64>>>()?;
+    let (last, leading) = parts.split_last()?;
+    if leading.len() > 3 || leading.iter().any(|&part| part > 0xff) {
+        return None;
+    }
+    let last_bytes = 4 - u32::try_from(leading.len()).ok()?;
+    if *last >= 1 << (8 * last_bytes) {
+        return None;
+    }
+    let high = leading.iter().fold(0u64, |address, &part| address << 8 | part);
+    let address = high << (8 * last_bytes) | last;
+    Some(Ipv4Addr::from(u32::try_from(address).ok()?))
+}
+
+/// One part of an `inet_aton` address, `None` when it is empty, has a
+/// digit its base lacks, or does not fit in 32 bits.
+fn number_part(part: &str) -> Option<u64> {
+    let (digits, base) =
+        if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+            (hex, 16)
+        } else if part.len() > 1 && part.starts_with('0') {
+            (&part[1..], 8)
+        } else {
+            (part, 10)
+        };
+    // `from_str_radix` accepts a leading `+`, which `inet_aton` does not.
+    if !digits.chars().all(|c| c.is_digit(base)) {
+        return None;
+    }
+    u32::from_str_radix(digits, base).ok().map(u64::from)
 }
 
 fn is_local_v4(address: Ipv4Addr) -> bool {
@@ -162,7 +216,9 @@ fn is_local_v6(address: Ipv6Addr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{identifier_of, is_local};
+    use std::future::Future;
+
+    use super::{identifier_of, inet_aton, is_local};
     use crate::Url;
     use crate::command::uses;
 
@@ -188,6 +244,18 @@ mod tests {
             "notes.localhost",
             "printer.local",
             "nas",
+            "2130706433",
+            "0x7f.1",
+            "127.1",
+            "017700000001",
+            "0x7f000001",
+            "0177.0.0.1",
+            "10.1",
+            "192.168.257",
+            "0xA.0.0.1",
+            "127.1.",
+            "127.256",
+            "0",
         ] {
             assert!(is_local(host), "{host} is local");
         }
@@ -202,6 +270,29 @@ mod tests {
             "example.org",
             "local.example.org",
             "localhost.example.org",
+            "16843009",
+            "0x01010101",
+            "1.1.1",
+            "1.0x10101",
+            "01.01.01.01",
+            "010.1.1.1",
+            "1.1.1.1.",
+            "4294967295",
+            "4294967296",
+            "256.1.1.1",
+            "127.0.0.256",
+            "127.16777216",
+            "1.2.3.4.5",
+            "1..2",
+            "0x",
+            "08.1",
+            "0xg",
+            "+1.1.1.1",
+            "127.0.0.1x",
+            "1e100",
+            "1e100.net",
+            "3com.com",
+            "1.example.org",
         ] {
             assert!(!is_local(host), "{host} is not local");
         }
@@ -213,5 +304,31 @@ mod tests {
         assert_eq!(identifier("https://example.org/feed"), uses::NETWORK_OUTBOUND);
         assert_eq!(identifier("http://localhost:8080/"), uses::NETWORK_LOCAL);
         assert_eq!(identifier("http://[::1]:9000/"), uses::NETWORK_LOCAL);
+    }
+
+    #[test]
+    fn inet_aton_reads_one_to_four_parts_in_three_bases() {
+        let read = |text| inet_aton(text).map(|address| address.to_string());
+        assert_eq!(read("16843009").as_deref(), Some("1.1.1.1"));
+        assert_eq!(read("0x7f.1").as_deref(), Some("127.0.0.1"));
+        assert_eq!(read("0X7F.0.1").as_deref(), Some("127.0.0.1"));
+        assert_eq!(read("127.1").as_deref(), Some("127.0.0.1"));
+        assert_eq!(read("017700000001").as_deref(), Some("127.0.0.1"));
+        assert_eq!(read("0177.0.0.1").as_deref(), Some("127.0.0.1"));
+        assert_eq!(read("1.2.65535").as_deref(), Some("1.2.255.255"));
+        assert_eq!(read("1.2.65536"), None);
+        assert_eq!(read("1.2.3.256"), None);
+        assert_eq!(read("4294967295").as_deref(), Some("255.255.255.255"));
+        assert_eq!(read("4294967296"), None);
+        assert_eq!(read(""), None);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "its chain was lost")]
+    fn a_send_outside_a_task_is_a_bug() {
+        let url = Url::parse("http://localhost/").unwrap();
+        let mut send = std::pin::pin!(super::outbound(&url));
+        let _ = send.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
     }
 }

@@ -25,6 +25,8 @@ mod cpu;
 mod engine;
 mod keeper;
 #[cfg(test)]
+mod stress;
+#[cfg(test)]
 mod tests;
 mod work;
 
@@ -56,6 +58,15 @@ pub(crate) enum Class {
 
 impl Class {
     pub(crate) const ALL: [Class; 3] = [Class::Normal, Class::Utility, Class::Idle];
+
+    /// The class whose threads run work at `priority`.
+    fn of(priority: Priority) -> Class {
+        match priority {
+            Priority::Interactive | Priority::UserInitiated => Class::Normal,
+            Priority::Utility => Class::Utility,
+            Priority::Background => Class::Idle,
+        }
+    }
 
     fn index(self) -> usize {
         self as usize
@@ -176,11 +187,17 @@ impl Pools {
     /// Pools for `cpus` CPUs, with a keeper that follows the CPU set when
     /// `follow`.
     fn start(cpus: usize, follow: bool) -> Pools {
+        Pools::start_with(cpus, follow, BLOCKING_IDLE_END)
+    }
+
+    /// As `start`, with the blocking pool's threads ending after
+    /// `blocking_idle_end` without a job.
+    fn start_with(cpus: usize, follow: bool, blocking_idle_end: Duration) -> Pools {
         let (keeper, orders) = Keeper::channel();
         let cpu = Engine::new(Role::Cpu, None, follow, CpuRules::new(cpus), keeper.clone());
         let blocking = Engine::new(
             Role::Blocking,
-            Some(BLOCKING_IDLE_END),
+            Some(blocking_idle_end),
             false,
             BlockingRules::default(),
             keeper.clone(),
@@ -227,6 +244,7 @@ fn async_runtime() -> &'static tokio::runtime::Runtime {
                 .thread_name("dukui async")
                 .enable_all()
                 .build();
+            // The caller waits on the other end until this send.
             let _ = send.send(runtime);
         }));
         match built.recv() {

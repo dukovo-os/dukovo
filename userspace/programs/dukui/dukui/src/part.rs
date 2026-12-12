@@ -35,7 +35,10 @@ impl<T: Component> Part<T> {
     /// `component`, as a part with an identity of its own.
     #[must_use]
     pub fn new(component: T) -> Part<T> {
-        Part { id: InstanceId::new(), component }
+        let id = InstanceId::new();
+        // Commands sent to it before its first view wait for it.
+        context::part_born(id);
+        Part { id, component }
     }
 
     pub(crate) fn id(&self) -> InstanceId {

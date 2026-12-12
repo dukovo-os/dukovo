@@ -14,8 +14,8 @@ use std::fmt;
 use crate::command::{AnyCommand, downcast};
 use crate::cx::{CxCore, UiCall};
 use crate::key::{ElementKey, ModelKey};
-use crate::task::TaskRecord;
 use crate::task::tasks::task_priority;
+use crate::task::{KeyMode, TaskRecord};
 use crate::{Commands, Priority, Report, Text};
 
 /// What a command run alone asked for: see the module's `testing::run`.
@@ -168,7 +168,7 @@ impl<C> fmt::Debug for Effects<C> {
 /// A task `run` spawned, which `testing::run` records and does not start.
 #[derive(Debug)]
 pub struct SpawnedTask {
-    key: Option<ElementKey>,
+    key: Option<(ElementKey, KeyMode)>,
     priority: Priority,
     reports_progress: bool,
 }
@@ -176,7 +176,7 @@ pub struct SpawnedTask {
 impl SpawnedTask {
     fn of(task: TaskRecord, chain_priority: Priority) -> SpawnedTask {
         SpawnedTask {
-            key: task.key.map(|(key, _mode)| key),
+            key: task.key,
             priority: task_priority(task.priority, chain_priority),
             reports_progress: task.reports_progress,
         }
@@ -186,7 +186,14 @@ impl SpawnedTask {
     /// type `K`.
     #[must_use]
     pub fn key<K: Clone + 'static>(&self) -> Option<K> {
-        self.key.as_ref()?.downcast::<K>().cloned()
+        self.key.as_ref()?.0.downcast::<K>().cloned()
+    }
+
+    /// Whether the task's key is from `.latest`, which saving uses; false
+    /// for a key from `.replacing` and for a task with no key.
+    #[must_use]
+    pub fn latest(&self) -> bool {
+        matches!(self.key, Some((_, KeyMode::Latest)))
     }
 
     /// The priority the task runs at: the one it asked, or else its

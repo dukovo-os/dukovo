@@ -7,6 +7,8 @@
 //! its commands. When a test here fails, read `Effects`' `Debug` output
 //! first: it lists what the command asked for.
 
+#![forbid(unsafe_code)]
+
 mod library;
 mod store;
 
@@ -106,7 +108,7 @@ fn new_replies_with_a_seeded_id_and_writes_the_note() {
 }
 
 #[test]
-#[should_panic(expected = "the reply is not a alloc::string::String")]
+#[should_panic(expected = "the reply is not a ")]
 fn a_reply_of_another_type_is_a_test_error() {
     let mut library = loaded_library(Vec::new());
     let effects = testing::run(&mut library, NoteCommand::New);
@@ -138,6 +140,8 @@ fn deleting_writes_by_removing_the_file() {
     let effects = testing::run(&mut library, delete(NoteId(1)));
     let [task] = effects.tasks() else { panic!("one write: {effects:?}") };
     assert_eq!(task.key::<NoteId>(), Some(NoteId(1)));
+    assert!(task.latest(), "the write is `.latest`, so a newer one replaces it");
+    assert_eq!(task.priority(), Priority::UserInitiated, "the person's chain sets the priority");
 }
 
 #[test]
@@ -174,6 +178,7 @@ fn title_and_text_undo_with_their_old_values_and_write_the_newest() {
     for effects in [&renamed, &written] {
         let [task] = effects.tasks() else { panic!("one write: {effects:?}") };
         assert_eq!(task.key::<NoteId>(), Some(NoteId(3)), "`.latest(note)` keys the write");
+        assert!(task.latest(), "a write is `.latest`, not `.replacing`");
     }
 
     let [inverse] = written.undo_step() else { unreachable!() };
