@@ -78,7 +78,12 @@ sources. In brief:
   cubic flattening's `mul_add`, made the same on every level; until a
   release has it, a golden image taken at a SIMD level allows 1 in a
   channel. Section 36.3's upstream list loses the `hypot` change and
-  keeps the feature by which `libm` wins in kurbo and color.
+  keeps the feature by which `libm` wins in kurbo and color (amended
+  2026-12-12 by ADR 1029: the flattening change makes only the lines a
+  curve flattens into the same on every level, since other `mul_add`
+  calls remain in `vello_common` and `vello_cpu`; only the scalar path is
+  the same on every processor, and the SIMD paths stay within 1 in a
+  channel).
 
 ## Alternatives
 
@@ -104,3 +109,12 @@ sources. In brief:
   the thresholds and cache sizes.
 - A vello_cpu release that gains a half-float linear target may take the
   own fine stage's place (fact 2 of section 49).
+- Glyph coverage is cached as dense bitmaps, 1 byte a pixel in gray and 3
+  in LCD text, and each tile gathers a run's coverage into one mask and
+  fills it as strips through the patched `fill_strips` (amended
+  2026-12-12: the cache does not hold coverage in `vello_common`'s strip
+  form, and the mask stage is plain Rust, with vello_cpu's fine stage
+  painting on fearless_simd).
+- Color glyphs come with bitmap strikes in PR 4b (amended 2026-12-12: PR
+  2b draws a COLR glyph's outline, if it has one, and no emoji font ships
+  until then).

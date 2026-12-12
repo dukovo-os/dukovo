@@ -20,7 +20,7 @@ use std::process::Command;
 use crate::config::Profile;
 use crate::ports::{self, Ports};
 use crate::process::{self, step};
-use crate::{Context, Ctx, Error, Result, doctor};
+use crate::{Context, Ctx, Error, Result, doctor, patched};
 
 /// The user programs' target specification, relative to the repository
 /// root.
@@ -525,8 +525,14 @@ pub fn cargo(ctx: &Ctx, subcommand: &str) -> std::process::Command {
 /// place of crates.io's, linked by the Radix C compiler (ADR 0070). It
 /// points libsqlite3-sys at the sqlite port's library ([`sqlite_env`]),
 /// builds at the ports' time ([`ports::PORT_TIME`]), and runs rustc
-/// through `ob` ([`crate::rustc_wrapper`]).
-pub fn std_cargo(ctx: &Ctx, subcommand: &str, toolchain: &ports::Toolchain) -> Command {
+/// through `ob` ([`crate::rustc_wrapper`]). The crates the workspace
+/// patches are in place first ([`patched::PROGRAMS`]).
+///
+/// # Errors
+///
+/// If a patched crate cannot be made.
+pub fn std_cargo(ctx: &Ctx, subcommand: &str, toolchain: &ports::Toolchain) -> Result<Command> {
+    patched::ensure(ctx, &patched::PROGRAMS)?;
     let mut cmd = Command::new(toolchain.cargo());
     cmd.current_dir(&ctx.root)
         .args([subcommand, "--manifest-path", STD_MANIFEST])
@@ -541,7 +547,7 @@ pub fn std_cargo(ctx: &Ctx, subcommand: &str, toolchain: &ports::Toolchain) -> C
     // this workspace, whose identity Cargo would take from where the
     // checkout is (ADR 0535).
     crate::rustc_wrapper::configure(ctx, &mut cmd);
-    cmd
+    Ok(cmd)
 }
 
 /// The variables that make libsqlite3-sys, without its `bundled` feature,
@@ -654,6 +660,7 @@ pub const HOST_TESTED: &[&str] = &[
     "dukui-driver",
     "dukui-macros",
     "dukui-platform",
+    "dukui-render",
     "dukui-test",
     "dukui-tokens",
     "game-kit",
@@ -701,13 +708,23 @@ pub const HOST_LOCK: &str = "userspace/programs/host/Cargo.lock";
 
 /// A Cargo command for the workspace of programs on Rust's standard
 /// library, building for the host, writing to `target/programs-host`:
-/// for their unit tests.
-pub fn host_cargo(ctx: &Ctx, subcommand: &str) -> Command {
+/// for their unit tests, once the crates it patches are in place
+/// ([`patched::PROGRAMS`]).
+///
+/// # Errors
+///
+/// If a patched crate cannot be made.
+pub fn host_cargo(ctx: &Ctx, subcommand: &str) -> Result<Command> {
     host_cargo_of(ctx, subcommand, HOST_TESTED)
 }
 
 /// [`host_cargo`] for `packages` alone.
-pub fn host_cargo_of(ctx: &Ctx, subcommand: &str, packages: &[&str]) -> Command {
+///
+/// # Errors
+///
+/// If a patched crate cannot be made.
+pub fn host_cargo_of(ctx: &Ctx, subcommand: &str, packages: &[&str]) -> Result<Command> {
+    patched::ensure(ctx, &patched::PROGRAMS)?;
     let mut cmd = process::cargo(ctx);
     cmd.args([subcommand, "--manifest-path", STD_MANIFEST])
         .arg("--config")
@@ -717,7 +734,7 @@ pub fn host_cargo_of(ctx: &Ctx, subcommand: &str, packages: &[&str]) -> Command 
     for package in packages {
         cmd.args(["-p", package]);
     }
-    cmd
+    Ok(cmd)
 }
 
 /// Builds the program `package` of the workspace of programs on Rust's
@@ -733,7 +750,7 @@ pub fn std_program(ctx: &Ctx, package: &str) -> Result<PathBuf> {
     let ports = ports::build_all(ctx, &[])?;
     forget_stale_std(ctx, &ports.toolchain)?;
     step(&format!("Building {package} for Radix"));
-    let mut cmd = std_cargo(ctx, "build", &ports.toolchain);
+    let mut cmd = std_cargo(ctx, "build", &ports.toolchain)?;
     cmd.args(["-p", package, "--release"]);
     process::run(ctx, &mut cmd)?;
     check_patched(ctx, &ports.toolchain)?;
@@ -1232,7 +1249,7 @@ fn build_std(
     forget_stale_std(ctx, toolchain)?;
     let routes = if lab { ", with the lab's routes" } else { "" };
     step(&format!("Building the programs on Rust's standard library ({profile}{routes})"));
-    let mut cmd = std_cargo(ctx, "build", toolchain);
+    let mut cmd = std_cargo(ctx, "build", toolchain)?;
     cmd.args(std_build_args(profile, lab));
     process::run(ctx, &mut cmd)?;
     check_patched(ctx, toolchain)?;

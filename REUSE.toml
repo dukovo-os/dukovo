@@ -91,6 +91,14 @@ path = "releases/notes/*.md"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# Noto Sans Regular 2.015, the pinned file of the noto-sans port, cut to
+# the printable ASCII letters with fontTools' subsetter (hinting kept): the
+# face DukUI's renderer tests and golden images set their words in.
+[[annotations]]
+path = "userspace/programs/dukui/dukui-render/testdata/NotoSans-Ascii.ttf"
+SPDX-FileCopyrightText = "2022 The Noto Project Authors (https://github.com/notofonts/)"
+SPDX-License-Identifier = "OFL-1.1"
+
 # Spleen 2.1.0 by Frederic Cambus, https://github.com/fcambus/spleen, unmodified
 # (ADR 0015). Its license file is fonts/LICENSE-spleen.
 [[annotations]]
@@ -481,6 +489,13 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # (userspace/programs/systools/src/storage/show.rs).
 [[annotations]]
 path = "userspace/programs/systools/src/storage/show.golden.json"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The pictures DukUI's renderer is expected to draw from its golden-image
+# scenes (userspace/programs/dukui/dukui-render/tests/golden.rs).
+[[annotations]]
+path = "userspace/programs/dukui/dukui-render/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

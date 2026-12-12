@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The layout macros (sections 11.3 and 11.5 of the design): `col!`,
-//! `row!`, `button_row!`, `wrap!` and `wrap(iter)`, `stack!` and `split!`.
+//! `row!`, `button_row!`, `wrap!` and `wrap(iter)`, `stack!` and `split!`;
+//! and the shapes, places and sizes in logical pixels that a canvas's
+//! painter fills, strokes and clips to (sections 11 and 22.1).
 //!
 //! Each makes an element node that records its kind and its children and
 //! lays out nothing: sizes, spacing and alignment come with the layout
@@ -15,6 +17,10 @@ use std::rc::Rc;
 
 use crate::IntoElement;
 use crate::element::{Element, ElementKind, Kind};
+
+pub use dukui_render::geometry::{
+    Circle, Line, Path, Point, Rect, RoundedRect, Shape, Size, Transform, Vector,
+};
 
 /// How a layout node arranges its children.
 #[doc(hidden)]

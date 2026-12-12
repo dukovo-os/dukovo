@@ -102,7 +102,7 @@ pub(crate) fn tool(ctx: &Ctx) -> Result<PathBuf> {
 /// server's when `release`, and gives its path.
 pub fn tool_for(ctx: &Ctx, release: bool) -> Result<PathBuf> {
     step("Building system-release for this machine");
-    let mut cmd = crate::userspace::host_cargo_of(ctx, "build", &["system-release"]);
+    let mut cmd = crate::userspace::host_cargo_of(ctx, "build", &["system-release"])?;
     cmd.args(["--bin", "system-release"]);
     if release {
         cmd.arg("--release");

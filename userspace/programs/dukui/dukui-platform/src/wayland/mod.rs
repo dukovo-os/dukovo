@@ -58,7 +58,7 @@ use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::{
     CursorShape, Event, Frame, FrameTiming, Interest, Look, Platform, PlatformError, Scheme,
-    WindowId, WindowOptions,
+    Subpixel, WindowId, WindowOptions,
 };
 
 /// The platform of an app whose windows are windowd's.
@@ -230,6 +230,22 @@ fn look_of(said: &window_protocols::client::LookSaid, tokens: Vec<u8>) -> Look {
         reduce_transparency: said.reduce & reduce::TRANSPARENCY != 0,
         languages: said.languages.clone(),
         formats: said.formats.clone(),
+        subpixels: said
+            .subpixels
+            .iter()
+            .map(|(output, order)| (output.protocol_id(), subpixel_of(*order)))
+            .collect(),
+    }
+}
+
+/// The platform's name for the subpixel order the window server told.
+const fn subpixel_of(order: look::Subpixel) -> Subpixel {
+    match order {
+        look::Subpixel::None => Subpixel::None,
+        look::Subpixel::HorizontalRgb => Subpixel::HorizontalRgb,
+        look::Subpixel::HorizontalBgr => Subpixel::HorizontalBgr,
+        look::Subpixel::VerticalRgb => Subpixel::VerticalRgb,
+        look::Subpixel::VerticalBgr => Subpixel::VerticalBgr,
     }
 }
 
@@ -495,6 +511,7 @@ delegate_noop!(Told: wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wayland_client::backend::ObjectId;
 
     #[test]
     fn a_tokens_file_that_cannot_be_read_leaves_the_built_in_tokens() {
@@ -505,5 +522,24 @@ mod tests {
             tokens_or_built_in(Ok(Some(b"dukovo-tokens 1\n".to_vec()))),
             b"dukovo-tokens 1\n"
         );
+    }
+
+    #[test]
+    fn each_order_the_window_server_tells_is_kept_for_its_output() {
+        let mut said = window_protocols::client::LookSaid::default();
+        said.subpixels.push((ObjectId::null(), look::Subpixel::VerticalBgr));
+        let look = look_of(&said, Vec::new());
+        assert_eq!(look.subpixel(0), Some(Subpixel::VerticalBgr));
+        assert_eq!(look.subpixel(7), None);
+        let orders = [
+            (look::Subpixel::None, Subpixel::None),
+            (look::Subpixel::HorizontalRgb, Subpixel::HorizontalRgb),
+            (look::Subpixel::HorizontalBgr, Subpixel::HorizontalBgr),
+            (look::Subpixel::VerticalRgb, Subpixel::VerticalRgb),
+            (look::Subpixel::VerticalBgr, Subpixel::VerticalBgr),
+        ];
+        for (told, kept) in orders {
+            assert_eq!(subpixel_of(told), kept);
+        }
     }
 }

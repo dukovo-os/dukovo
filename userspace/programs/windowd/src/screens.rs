@@ -860,6 +860,11 @@ where
         self.shown.iter_mut().for_each(|screen| screen.pace.stale());
     }
 
+    /// The output of each screen that shows.
+    pub fn outputs(&self) -> Vec<Output> {
+        self.shown.iter().map(|screen| screen.output.clone()).collect()
+    }
+
     /// When each screen's frames must arrive, as the frame clock tells
     /// programs (`crate::frame_clock`): its refresh, and its lead. No
     /// screen of windowd's refreshes when a frame is ready, so no flag

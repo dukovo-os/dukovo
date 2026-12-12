@@ -40,10 +40,11 @@ mod element;
 #[doc(hidden)]
 pub mod folder;
 pub mod gates;
+pub mod gpu;
 mod ids;
+pub mod image;
 mod key;
 mod keys;
-#[doc(hidden)]
 pub mod layout;
 mod log;
 mod model;
@@ -55,8 +56,10 @@ mod pool;
 pub mod prelude;
 mod query;
 mod reconcile;
+pub mod render;
 mod rng;
 mod runtime;
+pub mod style;
 mod subscription;
 pub mod system;
 pub mod task;
