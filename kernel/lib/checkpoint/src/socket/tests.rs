@@ -105,7 +105,22 @@ fn a_connections_record_reads_back_whole() {
     assert!(!read.v6 && !read.shut_read && read.shut_write);
     assert_eq!(read.options, Some(options()));
     assert_eq!(read.connection, Some(connection()));
+    assert!(!read.own_port);
     assert_eq!(read.data_len(), 47);
+}
+
+#[test]
+fn a_connection_that_connected_reads_back_holding_its_own_port() {
+    let record_of = |own: u64| {
+        record(|writer| {
+            write_socket(writer, SocketKind::Connection, false, false, false);
+            connection().write(writer, tag::CONNECTION);
+            writer.u64(tag::OWN_PORT, own);
+        })
+    };
+    assert!(SocketRecord::read(&record_of(1)).unwrap().own_port);
+    assert!(!SocketRecord::read(&record_of(0)).unwrap().own_port);
+    assert_eq!(SocketRecord::read(&record_of(2)).err(), Some(RecordError::Invalid(tag::OWN_PORT)));
 }
 
 #[test]
@@ -190,6 +205,18 @@ fn a_socket_record_with_a_field_its_kind_has_not_is_refused() {
         v6(1, 53).write(writer, tag::LOCAL);
     });
     assert_eq!(ipv6_on_ipv4, Some(RecordError::Invalid(tag::LOCAL)));
+    let listener_owning_a_port = refusal(|writer| {
+        write_socket(writer, SocketKind::Listener, false, false, false);
+        v4([0, 0, 0, 0], 80).write(writer, tag::LOCAL);
+        writer.u32(tag::BACKLOG, 4);
+        writer.u64(tag::OWN_PORT, 0);
+    });
+    assert_eq!(listener_owning_a_port, Some(RecordError::Invalid(tag::OWN_PORT)));
+    let datagrams_owning_a_port = refusal(|writer| {
+        write_socket(writer, SocketKind::Datagram, false, false, false);
+        writer.u64(tag::OWN_PORT, 1);
+    });
+    assert_eq!(datagrams_owning_a_port, Some(RecordError::Invalid(tag::OWN_PORT)));
 }
 
 #[test]

@@ -515,7 +515,10 @@ interface network_space = 0x003a version 4 {
     /// options and the bytes not yet read, acknowledged or sent, which goes
     /// on without a handshake. A connection only while the space is quiet
     /// (busy otherwise), and only on an address the space holds
-    /// (address_not_available). Fails with invalid_argument, detail the
+    /// (address_not_available). A connection that held its own port, as
+    /// one that connected does, holds it again (address_in_use if another
+    /// socket of the space holds it); one a listening socket took holds
+    /// none, as its listener holds the port. Fails with invalid_argument, detail the
     /// tag of the field, for a record that is not one or a connection whose
     /// numbers do not agree, and for a data file that holds fewer bytes.
     /// The keeper then gives the file in `to` its status flags, owner and

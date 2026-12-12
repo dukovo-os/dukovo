@@ -38,7 +38,7 @@ use radix_checkpoint::tags::socket as tag;
 use radix_checkpoint::{RecordError, Writer};
 use radix_mm::Kmalloc;
 use radix_net::Stack;
-use radix_net::ports::Ranges;
+use radix_net::ports::{Protocol, Ranges, Reuse, Tables, Versions};
 use radix_net::smoltcp::iface::SocketHandle;
 use radix_net::smoltcp::socket::tcp;
 use radix_net::smoltcp::time::Instant;
@@ -141,6 +141,7 @@ fn describe_connection(
     write_socket(writer, SocketKind::Connection, state.v6, state.shut_read, state.shut_write);
     kept_of(&state.options).write(writer);
     connection.write(writer, tag::CONNECTION);
+    writer.u64(tag::OWN_PORT, u64::from(state.held.is_some()));
     Ok(true)
 }
 
@@ -366,7 +367,7 @@ pub fn restore(
         SocketKind::Listener => socket.restore_listener(&read, &authority, &mut data)?,
         SocketKind::Connection => {
             let connection = read.connection.ok_or(status(Kernel::InvalidArgument))?;
-            socket.restore_connection(&connection, &mut data)?;
+            socket.restore_connection(&connection, read.own_port, &mut data)?;
         }
     }
     super::install(user, to, made, PipeFlags::NONE)
@@ -576,10 +577,12 @@ impl InetSocket {
     }
 
     /// Has a new stream socket go on with `connection`, whose bytes `data`
-    /// holds, at the address it had, which the space must hold.
+    /// holds, at the address it had, which the space must hold, holding
+    /// its port in the space's tables again if `own_port`.
     fn restore_connection(
         &self,
         connection: &Connection,
+        own_port: bool,
         data: &mut Data<'_>,
     ) -> Result<(), Status> {
         let bytes = data.take(connection.receive_len.saturating_add(connection.send_len))?;
@@ -596,9 +599,23 @@ impl InetSocket {
                 .next()
                 .ok_or(status(Kernel::AddressNotAvailable))?;
         state.parts.try_reserve_exact(1).map_err(|_| status(Kernel::NoMemory))?;
-        // It holds no port in the space's tables, as a connection a
-        // listening socket took holds none: a listening socket made again
-        // after it takes its port as before.
+        // One that connected holds its port, so that no socket of the space
+        // binds it or is given it while the connection lasts, in the
+        // version of IP the connection is on. One a listening socket took
+        // holds none, as the listener holds it, whether the listener is
+        // made again before it or after.
+        let held = if own_port {
+            let version = match local {
+                IpAddress::Ipv4(_) => Versions::Ipv4,
+                IpAddress::Ipv6(_) => Versions::Ipv6,
+            };
+            let tables = state.tables(Protocol::Tcp);
+            let reuse = Reuse::NONE;
+            let held = Tables::take_on(tables, Protocol::Tcp, version, port, device, reuse);
+            Some(held.ok_or(status(Kernel::AddressInUse))?)
+        } else {
+            None
+        };
         let own = (connection, tag::CONNECTION);
         let wakers = Some(&state.wakers);
         let mut part = repaired_part(interface.clone(), own, &bytes, &state.options, wakers)?;
@@ -609,6 +626,7 @@ impl InetSocket {
         // Room was reserved above.
         let _ = state.parts.push_within_capacity(part);
         state.local = Some((Some(local), port));
+        state.held = held;
         state.peer = Some((remote, remote_port));
         state.scope = interface.index();
         state.phase = Phase::Connected;

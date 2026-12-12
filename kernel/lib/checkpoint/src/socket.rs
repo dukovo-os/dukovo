@@ -448,6 +448,8 @@ pub struct SocketRecord<'a> {
     pub options: Option<Options>,
     /// A connection's state.
     pub connection: Option<Connection>,
+    /// Whether a connection holds its port in the space's tables.
+    pub own_port: bool,
     /// A listening socket's backlog.
     pub backlog: u32,
     /// How many connections wait at a listening socket.
@@ -458,9 +460,10 @@ impl<'a> SocketRecord<'a> {
     /// Reads the socket record at the start of `bytes`, checking each value
     /// as [`Connection`] and [`Options`] say, and that it has the fields
     /// its kind has and no other: a connection its [`tag::CONNECTION`]
-    /// alone of the endpoints, a listening socket its [`tag::LOCAL`] and
-    /// [`tag::BACKLOG`], and only it [`tag::WAITING`] connections; an IPv4
-    /// socket's addresses are IPv4 ones.
+    /// alone of the endpoints, and only it [`tag::OWN_PORT`]; a listening
+    /// socket its [`tag::LOCAL`] and [`tag::BACKLOG`], and only it
+    /// [`tag::WAITING`] connections; an IPv4 socket's addresses are IPv4
+    /// ones.
     ///
     /// # Errors
     ///
@@ -479,10 +482,11 @@ impl<'a> SocketRecord<'a> {
             peer: None,
             options: None,
             connection: None,
+            own_port: false,
             backlog: 0,
             waiting_count: 0,
         };
-        let (mut has_socket, mut has_backlog) = (false, false);
+        let (mut has_socket, mut has_backlog, mut has_own_port) = (false, false, false);
         each_field(bytes, RecordKind::Socket, |field| {
             let invalid = RecordError::Invalid(field.tag);
             match field.tag {
@@ -522,6 +526,10 @@ impl<'a> SocketRecord<'a> {
                     Connection::read(&field)?;
                     record.waiting_count += 1;
                 }
+                tag::OWN_PORT => {
+                    record.own_port = field.yes_or_no()?;
+                    has_own_port = true;
+                }
                 other => return Err(RecordError::Tag(other)),
             }
             Ok(())
@@ -529,13 +537,13 @@ impl<'a> SocketRecord<'a> {
         if !has_socket {
             return Err(RecordError::Missing(tag::SOCKET));
         }
-        record.check(has_backlog)?;
+        record.check(has_backlog, has_own_port)?;
         Ok(record)
     }
 
     /// Checks that it has the fields its kind has and no other, and that
     /// an IPv4 socket's addresses are IPv4 ones.
-    fn check(&self, has_backlog: bool) -> Result<(), RecordError> {
+    fn check(&self, has_backlog: bool, has_own_port: bool) -> Result<(), RecordError> {
         let fits = |endpoint: Option<Endpoint>| endpoint.is_none_or(|ends| ends.fits(self.v6));
         if !fits(self.local) {
             return Err(RecordError::Invalid(tag::LOCAL));
@@ -573,6 +581,9 @@ impl<'a> SocketRecord<'a> {
                 if self.connection.is_some() {
                     return Err(RecordError::Invalid(tag::CONNECTION));
                 }
+                if has_own_port {
+                    return Err(RecordError::Invalid(tag::OWN_PORT));
+                }
                 if self.waiting().any(|waiting| !waiting.fits(self.v6)) {
                     return Err(RecordError::Invalid(tag::WAITING));
                 }
@@ -582,6 +593,7 @@ impl<'a> SocketRecord<'a> {
                     (self.connection.is_some(), tag::CONNECTION),
                     (has_backlog, tag::BACKLOG),
                     (waits, tag::WAITING),
+                    (has_own_port, tag::OWN_PORT),
                 ];
                 if let Some(&(_, tag)) = extra.iter().find(|(has, _)| *has) {
                     return Err(RecordError::Invalid(tag));

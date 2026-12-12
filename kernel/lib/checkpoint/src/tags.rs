@@ -215,9 +215,15 @@ pub mod socket {
     /// [`CONNECTION`] holds one. One entry each, in the order `accept`
     /// takes them; their bytes are in the data file in that order.
     pub const WAITING: u32 = 7;
+    /// Whether a connection holds its port in the space's tables, a `u64`
+    /// of 0 or 1: one that connected holds its own, and one a listening
+    /// socket took holds none, as the listener holds it. Only a
+    /// connection's; none is 0.
+    pub const OWN_PORT: u32 = 8;
 
     /// Every tag, in order.
-    pub const ALL: [u32; 7] = [SOCKET, LOCAL, PEER, OPTIONS, CONNECTION, BACKLOG, WAITING];
+    pub const ALL: [u32; 8] =
+        [SOCKET, LOCAL, PEER, OPTIONS, CONNECTION, BACKLOG, WAITING, OWN_PORT];
 
     /// The tags that may appear more than once.
     pub const REPEATED: [u32; 1] = [WAITING];
