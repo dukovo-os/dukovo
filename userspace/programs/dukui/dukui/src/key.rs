@@ -36,6 +36,12 @@ impl ElementKey {
     pub(crate) fn new<K: Hash + Eq + fmt::Debug + 'static>(key: K) -> ElementKey {
         ElementKey(Rc::new(key))
     }
+
+    /// The key as a `K`, when it is one.
+    #[cfg(feature = "testing")]
+    pub(crate) fn downcast<K: 'static>(&self) -> Option<&K> {
+        (&*self.0 as &dyn Any).downcast_ref()
+    }
 }
 
 /// A key a model's command touched, which travels with commands and chains

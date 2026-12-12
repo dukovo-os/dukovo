@@ -46,9 +46,9 @@ mod reconcile;
 mod rng;
 mod runtime;
 mod subscription;
+pub mod task;
 #[cfg(feature = "testing")]
 pub mod testing;
-pub mod task;
 mod text;
 mod time;
 mod url;

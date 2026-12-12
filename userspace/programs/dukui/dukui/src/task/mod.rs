@@ -5,16 +5,16 @@
 //! 18.5 of the design, ADR 1028), and the values they hand back.
 //!
 //! `cx.spawn` and its kin record a task in the `cx`; the runtime starts it
-//! after the frame that shows the command's change ([`tasks`]), on the
+//! after the frame that shows the command's change (`tasks.rs`), on the
 //! async runtime or a pool, wrapped so that its result, its items, its
-//! progress and its panic come back through the runtime's [`Inbox`] and
-//! that what it owns is dropped on the UI thread ([`shared`]). When a task
-//! misbehaves, [`tasks::Tasks`] holds what the runtime knows of it.
+//! progress and its panic come back through the runtime's `Inbox` and
+//! that what it owns is dropped on the UI thread (`shared.rs`). When a task
+//! misbehaves, `tasks::Tasks` holds what the runtime knows of it.
 
-mod shared;
-pub(crate) mod tasks;
 #[cfg(test)]
 mod run_tests;
+mod shared;
+pub(crate) mod tasks;
 
 use std::any::Any;
 use std::fmt;
@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_core::Stream;
 
-pub(crate) use shared::{Event, Inbox, TaskShared, current_chain};
+pub(crate) use shared::{Event, Inbox, TaskShared, current_chain, current_inbox};
 
 use crate::chain::Chain;
 use crate::command::AnyCommand;
@@ -370,7 +370,8 @@ impl TaskRecord {
         S: Stream + Send + 'static,
         S::Item: Into<V> + Send + 'static,
     {
-        let begin: Begin = Box::new(move |_| Work::Stream(Box::pin(shared::Items(Box::pin(stream)))));
+        let begin: Begin =
+            Box::new(move |_| Work::Stream(Box::pin(shared::Items(Box::pin(stream)))));
         let make = Make::Each(Box::new(move |item: Box<dyn Any + Send>| {
             Box::new(make(unbox::<S::Item>(item).into())) as Box<dyn AnyCommand>
         }));

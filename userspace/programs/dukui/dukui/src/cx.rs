@@ -13,8 +13,8 @@
 
 use std::any::{Any, TypeId};
 use std::fmt;
-use std::hash::Hash;
 use std::future::Future;
+use std::hash::Hash;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

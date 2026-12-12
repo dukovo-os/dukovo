@@ -37,7 +37,7 @@ use std::time::Duration;
 pub(crate) use cpu::{BlockingKind, BlockingRules, CpuRules};
 pub(crate) use engine::{Engine, Job, JobId};
 use keeper::Keeper;
-pub(crate) use work::{frame, run_loop};
+pub(crate) use work::run_loop;
 
 use crate::{Priority, log};
 
@@ -85,9 +85,9 @@ impl Class {
         let refused = match self {
             Class::Normal => None,
             Class::Utility => set_priority(Who::Process(0), 5).err(),
-            Class::Idle => set_policy(Policy::Idle)
-                .or_else(|_| set_priority(Who::Process(0), 19))
-                .err(),
+            Class::Idle => {
+                set_policy(Policy::Idle).or_else(|_| set_priority(Who::Process(0), 19)).err()
+            }
         };
         if let Some(error) = refused {
             log::debug(format_args!(

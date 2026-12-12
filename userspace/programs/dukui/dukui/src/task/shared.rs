@@ -24,9 +24,10 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use futures_core::Stream;
+use tokio::sync::oneshot;
 
 use super::{Priority, Report};
-use crate::chain::Chain;
+use crate::chain::{Chain, Refusal};
 use crate::command::AnyCommand;
 use crate::ids::Address;
 use crate::pool::{self, Job, Role};
@@ -59,6 +60,13 @@ pub(crate) enum Event {
     Leftover(Box<dyn Any + Send>),
     /// A `Sender`'s command.
     Sent { owner: Address, command: Box<dyn AnyCommand>, chain: Option<Arc<Chain>> },
+    /// `dukui::outbound` asks whether the marks `chain` met allow it to
+    /// use `identifier`; the runtime answers with its refusal, if any.
+    Outbound {
+        chain: Arc<Chain>,
+        identifier: &'static str,
+        answer: oneshot::Sender<Option<Refusal>>,
+    },
 }
 
 /// The queue of what comes back to the UI thread, with how to wake it.
@@ -99,7 +107,8 @@ impl Inbox {
             if left == Duration::ZERO {
                 return false;
             }
-            events = self.arrived.wait_timeout(events, left).unwrap_or_else(PoisonError::into_inner).0;
+            events =
+                self.arrived.wait_timeout(events, left).unwrap_or_else(PoisonError::into_inner).0;
         }
         true
     }
@@ -247,9 +256,13 @@ thread_local! {
 }
 
 /// The chain of the task whose work runs on this thread now.
-#[cfg_attr(not(test), expect(dead_code, reason = "dukui::outbound reads it"))]
 pub(crate) fn current_chain() -> Option<Arc<Chain>> {
     CURRENT.with(|current| current.borrow().as_ref().map(|task| Arc::clone(&task.chain)))
+}
+
+/// The inbox of the runtime whose task runs on this thread now.
+pub(crate) fn current_inbox() -> Option<Arc<Inbox>> {
+    CURRENT.with(|current| current.borrow().as_ref().map(|task| Arc::clone(&task.inbox)))
 }
 
 enum Polled {
@@ -286,7 +299,9 @@ impl Future for Watched {
         let Some(work) = this.work.as_mut() else { return Poll::Ready(()) };
         let task = Arc::clone(&this.task);
         let polled = pool::with_role(Role::Async, task.priority, || {
-            task.within(|| panic::catch_unwind(AssertUnwindSafe(|| poll_work(work, &task, context))))
+            task.within(|| {
+                panic::catch_unwind(AssertUnwindSafe(|| poll_work(work, &task, context)))
+            })
         });
         match polled {
             Ok(Poll::Pending) => Poll::Pending,

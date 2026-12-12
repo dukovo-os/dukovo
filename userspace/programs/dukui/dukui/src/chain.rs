@@ -39,6 +39,9 @@ struct Reached {
     models: Vec<ModelId>,
     /// The components it changed.
     instances: Vec<InstanceId>,
+    /// The identifiers its work used where DukUI could see it: each
+    /// `dukui::outbound` call's, for tests to read.
+    used: Vec<&'static str>,
 }
 
 static NEXT_CHAIN: AtomicU64 = AtomicU64::new(1);
@@ -64,6 +67,35 @@ impl Chain {
 
     pub(crate) fn origin(&self) -> &Origin {
         &self.origin
+    }
+
+    /// The ID of the chain's first command.
+    pub(crate) fn first(&self) -> &'static str {
+        self.first
+    }
+
+    /// Records that the chain's work used `identifier`.
+    pub(crate) fn note_use(&self, identifier: &'static str) {
+        let mut reached = self.reached();
+        if !reached.used.contains(&identifier) {
+            reached.used.push(identifier);
+        }
+    }
+
+    /// The identifiers the chain's work used, in the order first used.
+    #[cfg_attr(not(test), expect(dead_code, reason = "dukui::testing's TestApp reads it (PR 2d)"))]
+    pub(crate) fn used(&self) -> Vec<&'static str> {
+        self.reached().used.clone()
+    }
+
+    /// Whether the chain could have met a mark: it is not the person's,
+    /// and it named, read or changed something.
+    pub(crate) fn may_meet_marks(&self) -> bool {
+        if self.origin == Origin::Person {
+            return false;
+        }
+        let reached = self.reached();
+        !(reached.named.is_empty() && reached.models.is_empty() && reached.instances.is_empty())
     }
 
     fn reached(&self) -> MutexGuard<'_, Reached> {
@@ -296,5 +328,14 @@ mod tests {
         add_mark(&mut marks, again);
         assert_eq!(marks.len(), 1);
         assert_eq!(marks[0].at.to_string(), "2026-12-12T11:00:00Z");
+    }
+
+    #[test]
+    fn a_use_is_noted_once_in_the_order_first_used() {
+        let chain = Chain::of_app("sync");
+        chain.note_use("network.outbound");
+        chain.note_use("network.local");
+        chain.note_use("network.outbound");
+        assert_eq!(chain.used(), ["network.outbound", "network.local"]);
     }
 }

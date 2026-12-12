@@ -68,9 +68,8 @@ pub(super) struct Orders(Receiver<Order>);
 /// Starts the keeper from the calling thread, which should be the UI
 /// thread, in the class the program started in.
 pub(super) fn start(orders: Orders, cpu: Arc<Engine<CpuRules>>) {
-    let started = thread::Builder::new()
-        .name("dukui keeper".to_owned())
-        .spawn(move || keep(&orders.0, &cpu));
+    let started =
+        thread::Builder::new().name("dukui keeper".to_owned()).spawn(move || keep(&orders.0, &cpu));
     if let Err(error) = started {
         panic!("DukUI could not start its pools' keeper: {error}");
     }

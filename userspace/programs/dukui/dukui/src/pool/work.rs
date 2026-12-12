@@ -81,12 +81,13 @@ pub(crate) fn run_loop<T: Send>(
     helpers: usize,
     piece: &(dyn Fn(usize) -> T + Sync),
 ) -> Vec<T> {
+    if pieces == 0 {
+        return Vec::new();
+    }
     let started = Instant::now();
     let waits = super::role() == Role::Blocking;
     let helpers = if waits { helpers.clamp(1, pieces) } else { helpers.min(pieces - 1) };
-    let results = if pieces == 0 {
-        Vec::new()
-    } else if helpers == 0 {
+    let results = if helpers == 0 {
         (0..pieces).map(piece).collect()
     } else {
         shared_out(priority, pieces, helpers, waits, piece)
@@ -120,9 +121,14 @@ fn shared_out<T: Send>(
     sysapi::scope::scope(|scope| {
         for _ in 0..helpers {
             let job = scope.job(|| shared.claim());
-            cpu.push(priority, (), false, Box::new(move || {
-                job.run();
-            }));
+            cpu.push(
+                priority,
+                (),
+                false,
+                Box::new(move || {
+                    job.run();
+                }),
+            );
         }
         if waits {
             shared.wait_all();
@@ -202,7 +208,19 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_of_no_pieces_gives_nothing() {
+        assert!(run_loop(Priority::UserInitiated, 0, 4, &|piece| piece).is_empty());
+        let empty = with_role(Role::Blocking, Priority::Utility, || {
+            run_loop(Priority::Utility, 0, 4, &|piece| piece)
+        });
+        assert!(empty.is_empty());
+    }
+
+    #[test]
     fn a_frame_gives_its_pieces_in_order() {
-        assert_eq!(frame(64, |piece| piece * 2), (0..64).map(|piece| piece * 2).collect::<Vec<_>>());
+        assert_eq!(
+            frame(64, |piece| piece * 2),
+            (0..64).map(|piece| piece * 2).collect::<Vec<_>>()
+        );
     }
 }

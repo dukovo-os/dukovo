@@ -98,10 +98,9 @@ impl<'env> Scope<'env> {
         // made, and a `Job` that outlives the scope finds its slot ended
         // and runs nothing. What the work borrows outlives 'env, and
         // 'env outlives the call to `scope`.
-        let work = unsafe {
-            std::mem::transmute::<Box<dyn FnOnce() + Send + 'env>, Work>(work)
-        };
-        let slot = Arc::new(Slot { state: Mutex::new(State::Waiting(work)), ended: Condvar::new() });
+        let work = unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + 'env>, Work>(work) };
+        let slot =
+            Arc::new(Slot { state: Mutex::new(State::Waiting(work)), ended: Condvar::new() });
         self.slots.borrow_mut().push(Arc::clone(&slot));
         Job { slot }
     }
@@ -180,7 +179,8 @@ mod tests {
         let numbers: Vec<u64> = (1..=100).collect();
         let total = AtomicUsize::new(0);
         let (send, receive) = mpsc::channel::<Job>();
-        let runner = thread::spawn(move || receive.into_iter().map(Job::run).filter(|ran| *ran).count());
+        let runner =
+            thread::spawn(move || receive.into_iter().map(Job::run).filter(|ran| *ran).count());
         scope(|scope| {
             for chunk in numbers.chunks(10) {
                 let total = &total;
@@ -203,9 +203,11 @@ mod tests {
     #[test]
     fn a_job_still_waiting_is_taken_back_and_never_runs() {
         let ran = AtomicUsize::new(0);
-        let waiting = scope(|scope| scope.job(|| {
-            ran.fetch_add(1, Ordering::Relaxed);
-        }));
+        let waiting = scope(|scope| {
+            scope.job(|| {
+                ran.fetch_add(1, Ordering::Relaxed);
+            })
+        });
         assert!(!waiting.run());
         assert_eq!(ran.into_inner(), 0);
     }

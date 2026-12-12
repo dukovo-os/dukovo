@@ -414,6 +414,12 @@ impl Runtime {
         for step in outcome.released {
             self.release_step(step);
         }
+        for ask in outcome.asks {
+            let attributes = crate::outbound::attributes_of(ask.identifier);
+            let refusal = self.marks_refusal(&ask.chain, "dukui::outbound", &attributes);
+            // A task that stopped waiting has nothing to hear.
+            let _ = ask.answer.send(refusal);
+        }
     }
 
     /// A task spawned in `step` holds it open until its result runs: a

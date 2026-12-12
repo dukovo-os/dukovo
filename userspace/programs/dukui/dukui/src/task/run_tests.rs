@@ -8,11 +8,13 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, ThreadId};
 
+use crate::command::uses;
 use crate::ids::Address;
+use crate::outbound::{OutboundError, outbound};
 use crate::runtime::Runtime;
 use crate::{
     App, Attributes, Commands, Component, Cx, Element, Model, ModelCommands, ModelCx, Origin,
-    Priority, Report, Sender, Shared, TaskEnd, Text, pool,
+    Priority, Report, Sender, Shared, TaskEnd, Text, Url, pool,
 };
 
 thread_local! {
@@ -82,6 +84,9 @@ enum JobCommand {
     Panic,
     Hold,
     Note(u64),
+    Reach(&'static str),
+    ReachDeclared(&'static str),
+    Reached(Result<(), OutboundError>),
 }
 
 impl Commands for JobCommand {
@@ -105,11 +110,17 @@ impl Commands for JobCommand {
             JobCommand::Panic => "jobs.panic",
             JobCommand::Hold => "jobs.hold",
             JobCommand::Note(_) => "jobs.note",
+            JobCommand::Reach(_) => "jobs.reach",
+            JobCommand::ReachDeclared(_) => "jobs.reach-declared",
+            JobCommand::Reached(_) => "jobs.reached",
         }
     }
 
     fn attributes(&self) -> Attributes {
-        Attributes::new()
+        match self {
+            JobCommand::ReachDeclared(_) => Attributes::new().uses(&[uses::NETWORK_OUTBOUND]),
+            _ => Attributes::new(),
+        }
     }
 }
 
@@ -179,12 +190,13 @@ impl Model for Jobs {
                 }
             }
             JobCommand::Panic => {
-                cx.spawn_compute(
-                    || -> u64 { panic!("the task failed") },
-                    JobCommand::Note,
-                );
+                cx.spawn_compute(|| -> u64 { panic!("the task failed") }, JobCommand::Note);
             }
             JobCommand::Hold => self.sender = Some(cx.sender()),
+            JobCommand::Reach(url) | JobCommand::ReachDeclared(url) => {
+                let url = Url::parse(url).unwrap();
+                cx.spawn(async move { outbound(&url).await }, JobCommand::Reached);
+            }
             JobCommand::Fetched(_)
             | JobCommand::Found(_)
             | JobCommand::Ended(_)
@@ -192,7 +204,8 @@ impl Model for Jobs {
             | JobCommand::Progressed(_)
             | JobCommand::Imported(_)
             | JobCommand::Ran(_)
-            | JobCommand::Note(_) => {}
+            | JobCommand::Note(_)
+            | JobCommand::Reached(_) => {}
         }
         trace(format!("{command:?} from {:?}", cx.origin()));
     }
@@ -212,14 +225,15 @@ fn send(runtime: &mut Runtime, jobs: &Shared<Jobs>, command: JobCommand) {
 #[test]
 fn a_task_s_output_comes_back_in_its_chain() {
     let (mut runtime, jobs) = jobs();
-    runtime.send(Address::Model(jobs.id()), Box::new(JobCommand::Fetch(4)), Origin::client("Terminal"));
+    runtime.send(
+        Address::Model(jobs.id()),
+        Box::new(JobCommand::Fetch(4)),
+        Origin::client("Terminal"),
+    );
     runtime.settle();
     assert_eq!(
         take_trace(),
-        [
-            "Fetch(4) from Client(\"Terminal\")",
-            "Fetched(8) from Client(\"Terminal\")"
-        ]
+        ["Fetch(4) from Client(\"Terminal\")", "Fetched(8) from Client(\"Terminal\")"]
     );
 }
 
@@ -428,4 +442,45 @@ fn quit_ends_every_task_but_the_writes_it_waits_for() {
     runtime.settle();
     assert_eq!(runtime.tasks_left(), 0);
     assert!(take_trace().contains(&"Saved(1) from Person".to_owned()));
+}
+
+#[test]
+fn outbound_holds_a_client_to_what_its_first_command_declared() {
+    let (mut runtime, jobs) = jobs();
+    let to = Address::Model(jobs.id());
+    let client = || Origin::client("Terminal");
+    // One at a time: each client's command marks the model, and a later
+    // chain that meets the mark is asked about (the next test).
+    runtime.send(to, Box::new(JobCommand::ReachDeclared("https://example.org/")), client());
+    runtime.settle();
+    runtime.send(to, Box::new(JobCommand::Reach("https://example.org/")), Origin::Person);
+    runtime.settle();
+    runtime.send(to, Box::new(JobCommand::Reach("https://example.org/")), client());
+    runtime.settle();
+    let reached: Vec<String> =
+        take_trace().into_iter().filter(|line| line.starts_with("Reached")).collect();
+    assert_eq!(reached.len(), 3);
+    assert_eq!(reached.iter().filter(|line| line.starts_with("Reached(Ok")).count(), 2);
+    assert!(reached[2].contains("Undeclared(\"network.outbound\")"), "{reached:?}");
+}
+
+#[test]
+fn outbound_in_the_app_s_own_chain_asks_about_the_marks_it_met() {
+    let (mut runtime, jobs) = jobs();
+    let to = Address::Model(jobs.id());
+    // A client's change marks the model...
+    runtime.send(to, Box::new(JobCommand::PutBack(1)), Origin::client("Terminal"));
+    runtime.run_until_idle();
+    // ...so the app's own send from it waits on the marks' card, which
+    // refuses until it exists, and lets it go once allowed.
+    runtime.send(to, Box::new(JobCommand::Reach("https://example.org/")), Origin::App);
+    runtime.settle();
+    runtime.set_consent(|_| true);
+    runtime.send(to, Box::new(JobCommand::Reach("http://printer.local/")), Origin::App);
+    runtime.settle();
+    let reached: Vec<String> =
+        take_trace().into_iter().filter(|line| line.starts_with("Reached")).collect();
+    assert_eq!(reached.len(), 2);
+    assert!(reached[0].contains("Marked(\"network.outbound\")"), "{reached:?}");
+    assert!(reached[1].starts_with("Reached(Ok"), "{reached:?}");
 }

@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::shared::TaskId;
 use super::{
-    Begin, Event, Inbox, KeyMode, Make, OnEnd, OnProgress, Priority, Progress, TaskEnd,
-    TaskRecord, TaskShared, Work,
+    Begin, Event, Inbox, KeyMode, Make, OnEnd, OnProgress, Priority, Progress, TaskEnd, TaskRecord,
+    TaskShared, Work,
 };
 use crate::chain::Chain;
 use crate::command::AnyCommand;
@@ -44,6 +44,16 @@ pub(crate) struct Outcome {
     pub(crate) deliveries: Vec<Delivery>,
     /// Undo steps a task no longer holds open.
     pub(crate) released: Vec<StepId>,
+    /// `dukui::outbound`'s questions for the marks a chain met.
+    pub(crate) asks: Vec<Ask>,
+}
+
+/// Whether the marks `chain` met allow it to use `identifier`, and where
+/// the answer goes.
+pub(crate) struct Ask {
+    pub(crate) chain: Arc<Chain>,
+    pub(crate) identifier: &'static str,
+    pub(crate) answer: tokio::sync::oneshot::Sender<Option<crate::chain::Refusal>>,
 }
 
 /// Which pool runs a closure task's job.
@@ -132,17 +142,7 @@ impl Tasks {
         task: TaskRecord,
     ) -> TaskId {
         let TaskRecord { begin, make, key, priority: asked, on_progress, on_end, .. } = task;
-        let priority = match asked {
-            Some(Priority::Interactive) => {
-                log::debug(format_args!(
-                    "a task asked for Priority::Interactive, which is DukUI's own; it runs as \
-                     UserInitiated"
-                ));
-                Priority::UserInitiated
-            }
-            Some(asked) => asked,
-            None => priority,
-        };
+        let priority = task_priority(asked, priority);
         let id = TaskId::new();
         let state = State::Waiting(begin);
         let live = Live { owner, chain, priority, joins, key, make, on_progress, on_end, state };
@@ -208,9 +208,10 @@ impl Tasks {
             priority = priority.min(Priority::UserInitiated);
         }
         let task = TaskShared::new(id, priority, Arc::clone(&live.chain), Arc::clone(&self.inbox));
-        let State::Waiting(begin) =
-            std::mem::replace(&mut live.state, State::Running { task: Arc::clone(&task), job: None })
-        else {
+        let State::Waiting(begin) = std::mem::replace(
+            &mut live.state,
+            State::Running { task: Arc::clone(&task), job: None },
+        ) else {
             return;
         };
         let job = match begin(Progress::new(Arc::clone(&task))) {
@@ -312,7 +313,11 @@ impl Tasks {
                 self.run(next);
             }
         }
-        if self.keys.get(&slot).is_some_and(|keyed| keyed.running.is_none() && keyed.waiting.is_none()) {
+        if self
+            .keys
+            .get(&slot)
+            .is_some_and(|keyed| keyed.running.is_none() && keyed.waiting.is_none())
+        {
             self.keys.remove(&slot);
         }
     }
@@ -411,7 +416,16 @@ impl Tasks {
                     let chain = chain.unwrap_or_else(|| {
                         Arc::new(Chain::new(Origin::App, command.id(), &command.attributes()))
                     });
-                    out.deliveries.push(Delivery { owner, command, chain, priority: None, joins: None });
+                    out.deliveries.push(Delivery {
+                        owner,
+                        command,
+                        chain,
+                        priority: None,
+                        joins: None,
+                    });
+                }
+                Event::Outbound { chain, identifier, answer } => {
+                    out.asks.push(Ask { chain, identifier, answer });
                 }
             }
         }
@@ -434,6 +448,23 @@ impl Tasks {
                 joins: None,
             });
         }
+    }
+}
+
+/// The priority a task runs at: the one it asked for, or else `chain`'s.
+/// `Interactive` is DukUI's own, so a task that asks for it runs as
+/// `UserInitiated` (section 18.1).
+pub(crate) fn task_priority(asked: Option<Priority>, chain: Priority) -> Priority {
+    match asked {
+        Some(Priority::Interactive) => {
+            log::debug(format_args!(
+                "a task asked for Priority::Interactive, which is DukUI's own; it runs as \
+                 UserInitiated"
+            ));
+            Priority::UserInitiated
+        }
+        Some(asked) => asked,
+        None => chain,
     }
 }
 

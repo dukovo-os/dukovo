@@ -47,7 +47,9 @@ fn each_class_keeps_its_threads_and_an_urgent_one_stays_at_nice_0() {
             job_priority,
             (),
             false,
-            Box::new(move || send.send((job_priority, priority(Who::Process(0)).unwrap())).unwrap()),
+            Box::new(move || {
+                send.send((job_priority, priority(Who::Process(0)).unwrap())).unwrap();
+            }),
         );
         let (ran, level) = nice.recv_timeout(SOON).unwrap();
         assert_eq!(ran, job_priority);
@@ -99,7 +101,8 @@ fn a_raised_job_leaves_the_queue_it_waited_in() {
     let (send, ran) = mpsc::channel();
     let held = gate.clone();
     pools.cpu.push(Priority::Utility, (), false, Box::new(move || held.wait()));
-    let raised = pools.cpu.push(Priority::Background, (), false, Box::new(move || send.send(()).unwrap()));
+    let raised =
+        pools.cpu.push(Priority::Background, (), false, Box::new(move || send.send(()).unwrap()));
     assert!(ran.recv_timeout(Duration::from_millis(50)).is_err());
     assert!(pools.cpu.raise(raised, Priority::UserInitiated, false));
     ran.recv_timeout(SOON).unwrap();
@@ -118,11 +121,19 @@ fn an_urgent_loop_is_not_held_up_by_reads_that_hang() {
     let alone = time();
     for _ in 0..8 {
         let held = gate.clone();
-        super::pools().blocking.push(Priority::UserInitiated, BlockingKind::App, false, Box::new(move || held.wait()));
+        super::pools().blocking.push(
+            Priority::UserInitiated,
+            BlockingKind::App,
+            false,
+            Box::new(move || held.wait()),
+        );
     }
     let beside = time();
     gate.open();
-    assert!(beside < alone * 2 + Duration::from_millis(20), "alone {alone:?}, beside hung reads {beside:?}");
+    assert!(
+        beside < alone * 2 + Duration::from_millis(20),
+        "alone {alone:?}, beside hung reads {beside:?}"
+    );
 }
 
 #[test]
@@ -172,7 +183,12 @@ fn an_urgent_job_starts_past_the_caps() {
     let gate = Gate::default();
     for _ in 0..APP_THREADS {
         let held = gate.clone();
-        pools.blocking.push(Priority::UserInitiated, BlockingKind::App, false, Box::new(move || held.wait()));
+        pools.blocking.push(
+            Priority::UserInitiated,
+            BlockingKind::App,
+            false,
+            Box::new(move || held.wait()),
+        );
     }
     let (send, done) = mpsc::channel();
     let waiting = send.clone();
