@@ -22,6 +22,7 @@ pub mod glyph;
 pub mod gpu;
 pub mod gradient;
 pub mod image;
+pub mod motion;
 pub mod painter;
 pub mod scene;
 pub mod stroke;
