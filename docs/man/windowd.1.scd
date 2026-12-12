@@ -709,16 +709,75 @@ screens, and it says *up* on the link, not on a pipe. It speaks to
 - It gives the front back when *sessiond* asks, and says what the person
   set of locking (*windowd.json*(5), *session.lock_after* and
   *session.lock_on_lid*), once it is up and each time the settings
-  change.
+  change. It says how the person's desktop looks too, in a *look* line
+  with the scheme, the window color and intensity as written
+  (*-* for one that is not set) and the text size, so that the lock
+  screen looks as the desktop does. It says it again whenever the
+  settings are read and the look changed.
 - It asks for the screen to lock with Super+L, and for a text console
   with Ctrl+Alt+F1 to F6. *sessiond* shows the console and gives the screens
   back. Ctrl+Alt+Backspace does not end a screen session, whose person
   signs out instead, and goes to the focused program.
 - If *sessiond* ends, the link hangs up, and the window server goes on
-  with what it has and says nothing more.
+  with what it has. It connects to *sessiond*'s socket
+  _/system/live/sessiond/screens_, a second after the hang-up and then ever
+  more slowly up to a minute, until *sessiond* is there. It says *up* on
+  the connection with one descriptor, its display holder, and that
+  connection is the link from then on: the window server says what the
+  person set of locking and of the look again, and *sessiond* answers
+  with *locked* or *unlocked*, as it does on every link.
 
 *sessiond* tells the window server when the session is locked and
-unlocked; the window server hears it, and does not act on it yet.
+unlocked (*LOCKED*), that the session is to sign out, and what was on in
+the accessibility menu of the sign-in.
+
+# LOCKED
+
+While *sessiond* says that the session is locked, every window is told
+that it is suspended (the *suspended* state of xdg_toplevel, from version
+6 of the protocol; a program of an earlier version is configured as it
+was), and the window server configures it. A window that opens meanwhile
+is suspended from its first configure on. A program may stop drawing a
+window that is suspended. The windows stay as they are, and nothing is
+drawn over them: *sessiond* has the screens. No notification shows
+either: those that show wait again, those that come wait, and when the
+session is unlocked the windows are told that they are not suspended and
+the notifications show in the order they came.
+
+# SIGN-OUT
+
+When *sessiond* says that the session is to sign out, the window server
+answers at once that it may. A later release asks the programs whether
+they hold it back, and shows the person the windows that do.
+
+# THE SIGN-IN'S ACCESSIBILITY MENU
+
+What was on in the accessibility menu of the sign-in is on in the
+session, so that a person who needed the screen reader to sign in has it
+on the desktop. *sessiond* says it in lines, *access* AID *on* or *off*,
+once the window server is up, and only the window server that starts with
+the session hears them, not one that is started again after a fault. For
+each aid that is on:
+
+*screen-reader*
+	The desktop's screen reader is wanted (*SCREEN READER*,
+	*desktop*(1)).
+
+*sticky-keys*
+	Sticky keys are on (*keyboard.sticky_keys*).
+
+*magnifier*
+	The magnifier is on (*magnifier.on*).
+
+*high-contrast*
+	The high contrast scheme is the scheme (*look.theme*).
+
+*larger-text*
+	The larger text size is the size (*look.size*).
+
+A setting the person's own file, _~/.config/windowd.json_, has is theirs
+and stays, whatever the sign-in had: the aid is only turned on where that
+file does not set the key. An aid that was off changes nothing.
 
 # SERVICES THAT GO AWAY
 
@@ -728,8 +787,8 @@ The window server waits for no service (ADR 0849):
   the keys. It then asks consoled to stand in its console again, on
   _/system/live/consoled/stands_, with a descriptor of its holder
   that consoled may read and pass on. From consoled's *stands* on,
-  Ctrl+Alt+F1 to F12 work as before, and windowd logs *the desktop
-  stands in console N again*. At *refused* it asks no more.
+  Ctrl+Alt+F1 to F12 work as before, and windowd logs *consoled lets
+  it stand in console N again*. At *refused* it asks no more.
 - When inputd's connection ends, it reads the devices it has until
   inputd answers again, then lets those go and reads the ones inputd
   hands it anew, and logs *inputd is back*. inputd is given a

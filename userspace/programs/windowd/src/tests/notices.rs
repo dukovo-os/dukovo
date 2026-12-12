@@ -463,3 +463,26 @@ fn the_notice_of_what_is_asked_for_is_nearest_the_corner_and_stays_while_it_is()
     shows_notice(&mut world, &plain, TOP_RIGHT);
     assert!(bare(&mut world, under));
 }
+
+#[test]
+fn no_banner_shows_while_the_screen_is_locked_and_those_that_came_show_once_it_is_not() {
+    let mut world = World::one_screen();
+    let shown = notice("Backup finished");
+    notify(&mut world, shown.clone());
+    shows_notice(&mut world, &shown, TOP_RIGHT);
+    // The one that shows goes, and one that comes meanwhile waits.
+    let now = world.now();
+    world.desktop.lock(true, now);
+    world.settle();
+    assert!(bare(&mut world, TOP_RIGHT));
+    let came = notice("Backup started");
+    notify(&mut world, came.clone());
+    assert!(bare(&mut world, TOP_RIGHT));
+    // Both show, the first to come nearest the corner's far end.
+    let now = world.now();
+    world.desktop.lock(false, now);
+    world.settle();
+    shows_notice(&mut world, &came, TOP_RIGHT);
+    let under = (TOP_RIGHT.0, TOP_RIGHT.1 + rows(&banner_of(&shown, &[Run::Words(BODY)])) + GAP);
+    shows_notice(&mut world, &shown, under);
+}

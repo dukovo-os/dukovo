@@ -1,0 +1,212 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What a command run alone asked for, read back by type.
+//!
+//! `CxCore` holds each call as `run` made it, without types: boxed
+//! commands, keys of any type, a reply of any type. `Effects` keeps them
+//! so and gives each back as the type the test names, and skips what is of
+//! another type, as a subscription's filter would.
+
+use std::any::Any;
+use std::fmt;
+
+use crate::command::{AnyCommand, downcast};
+use crate::cx::{CxCore, UiCall};
+use crate::key::{ElementKey, ModelKey};
+use crate::task::tasks::task_priority;
+use crate::task::{KeyMode, TaskRecord};
+use crate::{Commands, Priority, Report, Text};
+
+/// What a command run alone asked for: see the module's `testing::run`.
+/// `C` is the owner's command group, the type of its undo step.
+pub struct Effects<C> {
+    undo: Vec<C>,
+    reply: Option<Box<dyn Any>>,
+    tasks: Vec<SpawnedTask>,
+    progress: Vec<Report>,
+    sent: Vec<Box<dyn AnyCommand>>,
+    touched: Vec<ModelKey>,
+    touched_all: bool,
+    failed: Option<Text>,
+    ui: Vec<UiCall>,
+}
+
+impl<C: Commands> Effects<C> {
+    /// What `core` holds after `run`; `chain_priority` is the priority its
+    /// tasks have when they ask for none.
+    pub(super) fn of(core: CxCore, chain_priority: Priority) -> Effects<C> {
+        let CxCore {
+            outgoing,
+            apart,
+            undo,
+            reply,
+            failed,
+            touched,
+            touched_all,
+            ui,
+            tasks,
+            progress,
+            ..
+        } = core;
+        // `run_apart` sends are recorded with the others: the test reads
+        // everything the command sent, and the order of each kind is kept.
+        let sent = outgoing.into_iter().map(|out| out.command).chain(apart).collect();
+        Effects {
+            undo: undo.into_iter().map(downcast::<C>).collect(),
+            reply,
+            tasks: tasks.into_iter().map(|task| SpawnedTask::of(task, chain_priority)).collect(),
+            progress,
+            sent,
+            touched,
+            touched_all,
+            failed,
+            ui,
+        }
+    }
+
+    /// The inverses the step holds, in the order recorded (an undo runs
+    /// them in reverse, section 9.10); empty when nothing was recorded.
+    #[must_use]
+    pub fn undo_step(&self) -> &[C] {
+        &self.undo
+    }
+
+    /// The value given to `cx.reply`, as the command's `returns` type;
+    /// `None` if there was none.
+    ///
+    /// # Panics
+    ///
+    /// If the reply was another type than `T`.
+    #[must_use]
+    pub fn reply<T: Clone + 'static>(&self) -> Option<T> {
+        let reply = self.reply.as_ref()?;
+        match reply.downcast_ref::<T>() {
+            Some(value) => Some(value.clone()),
+            None => panic!("the reply is not a {}", std::any::type_name::<T>()),
+        }
+    }
+
+    /// Each task `run` spawned, in the order spawned.
+    #[must_use]
+    pub fn tasks(&self) -> &[SpawnedTask] {
+        &self.tasks
+    }
+
+    /// Each `cx.progress` report, in order.
+    #[must_use]
+    pub fn progress(&self) -> &[Report] {
+        &self.progress
+    }
+
+    /// The commands of the group `G` sent to models or parts with
+    /// `cx.send`, or queued with `cx.run_next` or `cx.run_apart`, in the
+    /// order sent; a component's test names its model's group, as
+    /// `sent::<NoteCommand>()`.
+    #[must_use]
+    pub fn sent<G: Commands>(&self) -> Vec<G> {
+        self.sent
+            .iter()
+            .filter_map(|command| command.as_any().downcast_ref::<G>().cloned())
+            .collect()
+    }
+
+    /// The keys of type `K` that a model's `run` marked with
+    /// `cx.touched`, in order.
+    #[must_use]
+    pub fn touched<K: Clone + 'static>(&self) -> Vec<K> {
+        self.touched.iter().filter_map(|key| key.downcast::<K>().cloned()).collect()
+    }
+
+    /// Whether `run` called `cx.touched_all`.
+    #[must_use]
+    pub fn touched_all(&self) -> bool {
+        self.touched_all
+    }
+
+    /// The reason given to `cx.fail`, when the command failed.
+    #[must_use]
+    pub fn failed(&self) -> Option<Text> {
+        self.failed.clone()
+    }
+
+    /// The ID given to `cx.focus` last, when it is of type `I`.
+    #[must_use]
+    pub fn focus<I: Clone + 'static>(&self) -> Option<I> {
+        self.ui.iter().rev().find_map(|call| match call {
+            UiCall::Focus(name) => name.downcast::<I>().cloned(),
+            _ => None,
+        })
+    }
+
+    /// The keys of type `K` given to `cx.reveal`, in order.
+    #[must_use]
+    pub fn reveals<K: Clone + 'static>(&self) -> Vec<K> {
+        self.ui
+            .iter()
+            .filter_map(|call| match call {
+                UiCall::Reveal { key, .. } => key.downcast::<K>().cloned(),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl<C> fmt::Debug for Effects<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Effects")
+            .field("undo", &self.undo.len())
+            .field("tasks", &self.tasks)
+            .field("sent", &self.sent)
+            .field("touched", &self.touched)
+            .field("failed", &self.failed)
+            .field("ui", &self.ui)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A task `run` spawned, which `testing::run` records and does not start.
+#[derive(Debug)]
+pub struct SpawnedTask {
+    key: Option<(ElementKey, KeyMode)>,
+    priority: Priority,
+    reports_progress: bool,
+}
+
+impl SpawnedTask {
+    fn of(task: TaskRecord, chain_priority: Priority) -> SpawnedTask {
+        SpawnedTask {
+            key: task.key,
+            priority: task_priority(task.priority, chain_priority),
+            reports_progress: task.reports_progress,
+        }
+    }
+
+    /// The task's key, from `.latest` or `.replacing`, when it has one of
+    /// type `K`.
+    #[must_use]
+    pub fn key<K: Clone + 'static>(&self) -> Option<K> {
+        self.key.as_ref()?.0.downcast::<K>().cloned()
+    }
+
+    /// Whether the task's key is from `.latest`, which saving uses; false
+    /// for a key from `.replacing` and for a task with no key.
+    #[must_use]
+    pub fn latest(&self) -> bool {
+        matches!(self.key, Some((_, KeyMode::Latest)))
+    }
+
+    /// The priority the task runs at: the one it asked, or else its
+    /// chain's.
+    #[must_use]
+    pub fn priority(&self) -> Priority {
+        self.priority
+    }
+
+    /// Whether the task was spawned with a `Progress` (a `*_with_progress`
+    /// call).
+    #[must_use]
+    pub fn reports_progress(&self) -> bool {
+        self.reports_progress
+    }
+}

@@ -127,10 +127,11 @@ refused (*ACC-113*).
 
 A group's name is one that no group and no account has (*ACC-111*), and
 is none of *root*, *admins*, *elevate-without-password*, *console*,
-*nobody* and *nogroup*, which the system keeps for its own groups, nor
-ends in *-socket*, which apps' socket groups take (*ACC-111*). The
-system makes *admins*, *elevate-without-password* and *console* when it
-first needs them, and would find a person's group in their place.
+*display*, *session*, *nobody* and *nogroup*, which the system keeps for
+its own groups, nor ends in *-socket*, which apps' socket groups take
+(*ACC-111*). The system makes *admins*, *elevate-without-password*,
+*console* and *display* when it first needs them, and would find a
+person's group in their place.
 
 # THE LENGTH OF A LINE
 

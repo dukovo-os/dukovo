@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "screen-loan"
+description = "The borrower's end of consoled's loan of the screens: asking for them, hearing consoled, standing in a console again, and when a service that went away is asked again"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+display = { path = "../display" }
+radix-abi = { path = "../../../kernel/abi" }
+sysapi = { path = "../sysapi" }
+
+[lints]
+workspace = true

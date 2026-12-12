@@ -84,15 +84,18 @@ pub struct Graphical {
     waiting_until: Option<Instant>,
     /// Whether the console is lent as soon as sessiond has asked for
     /// it: at start, after the person chose it, and after sessiond
-    /// ended.
+    /// ended while it was the console the person was at.
     wanted: bool,
+    /// Whether it is the console the person is at: from the start and
+    /// from when they choose it, until they choose a text console.
+    shown: bool,
 }
 
 impl Graphical {
     /// The console of index `index`, with consoled waiting for sessiond
     /// from `now` for [`WAIT`].
     pub fn new(index: usize, now: Instant) -> Graphical {
-        Graphical { index, waiting_until: Some(now + WAIT), wanted: true }
+        Graphical { index, waiting_until: Some(now + WAIT), wanted: true, shown: true }
     }
 
     /// Whether consoled draws nothing yet, for sessiond to take the
@@ -118,7 +121,7 @@ impl Graphical {
         if self.waiting_until.is_none_or(|until| now < until) {
             return false;
         }
-        (self.waiting_until, self.wanted) = (None, false);
+        (self.waiting_until, self.wanted, self.shown) = (None, false, false);
         true
     }
 
@@ -128,16 +131,20 @@ impl Graphical {
     pub fn stop_waiting(&mut self, keeps: bool) {
         self.waiting_until = None;
         self.wanted &= keeps;
+        self.shown &= keeps;
     }
 
     /// The person chose the graphical console.
     pub fn chosen(&mut self) {
-        (self.waiting_until, self.wanted) = (None, true);
+        (self.waiting_until, self.wanted, self.shown) = (None, true, true);
     }
 
-    /// sessiond ended: a new one that asks has the console at once.
-    pub fn lost(&mut self) {
-        self.wanted = true;
+    /// sessiond ended: a new one that asks has the console at once if
+    /// it was the console the person was at, and a person at a text
+    /// console stays there. Returns whether it was.
+    pub fn lost(&mut self) -> bool {
+        self.wanted = self.shown;
+        self.shown
     }
 
     /// The console is lent, or the screens are another's already.
@@ -215,8 +222,22 @@ mod tests {
         let mut graphical = Graphical::new(6, Instant::now());
         graphical.lent();
         assert!(!graphical.waiting() && !graphical.wanted());
-        graphical.lost();
+        assert!(graphical.lost());
         assert!(graphical.wanted() && !graphical.waiting());
+    }
+
+    #[test]
+    fn a_person_at_a_text_console_stays_there_when_sessiond_ends() {
+        let mut graphical = Graphical::new(6, Instant::now());
+        graphical.lent();
+        graphical.stop_waiting(false);
+        assert!(!graphical.lost());
+        assert!(!graphical.wanted());
+        // The secure key's menu over the graphical console keeps it.
+        graphical.chosen();
+        graphical.lent();
+        graphical.stop_waiting(true);
+        assert!(graphical.lost() && graphical.wanted());
     }
 
     #[test]

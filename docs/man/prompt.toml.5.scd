@@ -38,6 +38,11 @@ there.
 	same. The key clears the line for typing, and the prompt is then as
 	any other. *Esc* and *Ctrl+C* close a prompt before the key too.
 
+	The setting covers the sign-in and lock screens of *sessiond*(8)
+	too: they say _Press Ctrl+Alt+Delete to sign in_ (or _to unlock_)
+	and take no character of a password until the key was pressed
+	while they showed.
+
 	With *"optional"*, a password is typed as soon as its prompt shows.
 	The key still clears what was typed and shows the prompt as
 	consoled's own. *"optional"* is the default, and what holds with no
@@ -74,5 +79,5 @@ _/system/settings/console/prompt.toml_
 
 # SEE ALSO
 
-*consoled*(8), *elevate*(8), *authd*(8), *desktop*(1),
+*consoled*(8), *sessiond*(8), *elevate*(8), *authd*(8), *desktop*(1),
 *accessibility.toml*(5)

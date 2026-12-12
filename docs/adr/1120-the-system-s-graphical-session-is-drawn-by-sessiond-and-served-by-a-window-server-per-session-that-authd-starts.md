@@ -41,6 +41,15 @@ the parts for the same shape: the display layer's stack of holders (ADR
   sessiond's request is answered `lent N` with a holder of its own, and
   the front is lent when consoled has the screens and the console is
   asked for.
+- **The display group.** sessiond runs as its account, and Spark opens
+  the files its service file names as that account. The display's
+  `control` file is root's and group 13's, `display`, mode 0660, and the
+  input layer's `control` file, which tells the devices and the time of
+  the last input but nothing typed, root's and the same group's, mode
+  0640; every other display and input file stays root's alone. authd
+  makes the group with the account, with the account its one member,
+  and refuses a group of that name with another number; the name is
+  reserved, and the service file names the group.
 - **A window server for each session, started by the system.** When a
   person signs in at the graphical console, sessiond sends authd the
   person's name and password with a display holder and one end of a link.

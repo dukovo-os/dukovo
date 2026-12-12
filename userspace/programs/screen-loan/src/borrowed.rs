@@ -3,22 +3,22 @@
 
 //! The screens, borrowed from consoled (consoled(8), ADR 0713).
 //!
-//! consoled has the screens and lends them to the desktop, which then
-//! stands in the console that showed. windowd keeps the connection it
-//! asked on: through it consoled knows the desktop still wants its
-//! console, and windowd says which console is to show when it gives the
-//! screens back for one. When the person chooses the desktop's console
-//! again, consoled lends the screens again and the display layer says
-//! EVENT_FRONT.
+//! consoled has the screens and lends them to a borrower, a desktop or
+//! the graphical sign-in, which then stands in the console that showed.
+//! The borrower keeps the connection it asked on: through it consoled
+//! knows the borrower still wants its console, and the borrower says
+//! which console is to show when it gives the screens back for one.
+//! When the person chooses the borrower's console again, consoled lends
+//! the screens again and the display layer says EVENT_FRONT.
 //!
 //! On the same connection consoled says what is asked for on the
-//! desktop's console: a password, an answer, or nothing any more (ADR
-//! 0846). windowd never reads one: it shows that one waits, and the
+//! borrower's console: a password, an answer, or nothing any more (ADR
+//! 0846). A desktop never reads one: it shows that one waits, and the
 //! person presses the secure key to give it at consoled's own prompt.
 //!
 //! consoled also says whether something reads the screens to the
 //! person: readerd, a braille display, or both (ADR 0882). While
-//! something does, windowd writes on the connection what the desktop's
+//! something does, the borrower writes on the connection what its
 //! screen reader has said and the text screen it shows in braille,
 //! which consoled passes on as it does its own. Nothing here waits for
 //! consoled to read: what cannot be written at once is kept
@@ -27,12 +27,15 @@
 //! is written, so a consoled that does not know them never reads one.
 //!
 //! When the connection ends, as when consoled is started again, the
-//! desktop keeps the screens, and asks the consoled that is there to
+//! borrower keeps the screens, and asks the consoled that is there to
 //! stand in its console again (ADR 0849): on consoled's other socket,
-//! with a descriptor of its holder to lend to ([`lendable`]), a second after the
-//! connection went and then ever more slowly ([`Retry`]). Once consoled
-//! lets it, that connection is the loan's as the first was. A consoled
-//! that refuses is not asked again.
+//! with a descriptor of its holder to lend to ([`lendable`]), a second
+//! after the connection went and then ever more slowly ([`Retry`]).
+//! Once consoled lets it, that connection is the loan's as the first
+//! was. A consoled that refuses is not asked again.
+//!
+//! The log lines start with the borrower's name, `desktop:` or
+//! `sessiond:`, then `consoled`.
 
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
@@ -61,7 +64,8 @@ const SPEECH_MOST: usize = 64;
 /// What a thing that waits to be written is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    /// The console the desktop leaves for.
+    /// The console the borrower leaves for, or another line that
+    /// asks consoled to act ([`Borrowed::tell`]).
     Console,
     /// A line of speech.
     Speech,
@@ -111,7 +115,7 @@ impl Out {
     }
 }
 
-/// A copy of the description `holder` of the desktop's holder of the
+/// A copy of the description `holder` of the borrower's holder of the
 /// screens for consoled to lend the screens to. The display layer lets
 /// a program lend to a description it may read, so the copy can be
 /// read and passed on and no more: less than consoled has of the
@@ -134,12 +138,44 @@ fn answer_and_rest(bytes: &[u8]) -> (&str, &[u8]) {
     }
 }
 
+/// Why consoled did not lend the screens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unlent {
+    /// Another program has the screens, or no screen shows the
+    /// consoles.
+    Busy,
+    /// consoled does not lend them to this program, or not from the
+    /// console it was started at.
+    Refused,
+    /// consoled could not lend them; its log says why.
+    Failed,
+    /// No answer of consoled's came: what went wrong, in words.
+    Other(String),
+}
+
+impl Unlent {
+    /// What went wrong, for the log, for each kind but
+    /// [`Unlent::Refused`], whose words are the borrower's to say.
+    pub fn words(&self) -> String {
+        match self {
+            Unlent::Busy => {
+                "another program has the screens, or no screen shows the consoles".to_owned()
+            }
+            Unlent::Refused => "consoled does not lend this program the screens".to_owned(),
+            Unlent::Failed => "consoled could not lend the screens; its log says why".to_owned(),
+            Unlent::Other(words) => words.clone(),
+        }
+    }
+}
+
 /// The loan.
 #[derive(Debug)]
 pub struct Borrowed {
+    /// The borrower's name, which starts its log lines.
+    who: &'static str,
     /// The connection to consoled, until consoled ends.
     consoled: Option<UnixStream>,
-    /// The console the desktop stands in.
+    /// The console the borrower stands in.
     console: u32,
     /// What consoled wrote of a line that is not whole yet.
     line: Vec<u8>,
@@ -154,7 +190,7 @@ pub struct Borrowed {
     screen: Option<Screen>,
     /// What waits to be written to consoled.
     out: Out,
-    /// Where consoled is asked to let the desktop stand in its console
+    /// Where consoled is asked to let the borrower stand in its console
     /// again.
     stands: PathBuf,
     /// The connection it was asked on, until it answers.
@@ -164,39 +200,34 @@ pub struct Borrowed {
 }
 
 impl Borrowed {
-    /// Asks consoled for the screens. Returns the loan and the holder
-    /// of the screens, which is in front.
+    /// Asks consoled for the screens for the borrower `who`, whose name
+    /// starts the log lines. Returns the loan and the holder of the
+    /// screens, which is in front.
     ///
     /// # Errors
     ///
-    /// Why the screens were not lent, for the person to read.
-    pub fn ask() -> Result<(Borrowed, OwnedFd), String> {
-        let consoled = UnixStream::connect(SOCKET).map_err(|err| format!("{SOCKET}: {err}"))?;
+    /// Why the screens were not lent.
+    pub fn ask(who: &'static str) -> Result<(Borrowed, OwnedFd), Unlent> {
+        let failed = |err: io::Error| Unlent::Other(format!("{SOCKET}: {err}"));
+        let consoled = UnixStream::connect(SOCKET).map_err(failed)?;
         let mut line = [0u8; LINE_MAX];
         let mut passed = Vec::new();
-        let read = net::receive_with_fds(&consoled, &mut line, &mut passed, 1)
-            .map_err(|err| format!("{SOCKET}: {err}"))?;
+        let read = net::receive_with_fds(&consoled, &mut line, &mut passed, 1).map_err(failed)?;
         // Its first lines, as who reads the screens, may come with the
         // answer.
         let (answer, rest) = answer_and_rest(&line[..read]);
         match (Answer::parse(answer), passed.pop()) {
             (Some(Answer::Lent(console)), Some(holder)) => {
                 // Its lines from here on are read when they come.
-                consoled.set_nonblocking(true).map_err(|err| format!("{SOCKET}: {err}"))?;
-                let mut borrowed = Borrowed::over(consoled, console, Path::new(STANDS));
+                consoled.set_nonblocking(true).map_err(failed)?;
+                let mut borrowed = Borrowed::over(who, consoled, console, Path::new(STANDS));
                 borrowed.early = rest.to_vec();
                 Ok((borrowed, holder))
             }
-            (Some(Answer::Busy), _) => {
-                Err("another program has the screens, or no screen shows the consoles".to_owned())
-            }
-            (Some(Answer::Refused), _) => Err("the desktop is started by root, or from the \
-                 console that shows on the screens"
-                .to_owned()),
-            (Some(Answer::Failed), _) => {
-                Err("consoled could not lend the screens; its log says why".to_owned())
-            }
-            _ => Err(format!("consoled answered `{answer}`")),
+            (Some(Answer::Busy), _) => Err(Unlent::Busy),
+            (Some(Answer::Refused), _) => Err(Unlent::Refused),
+            (Some(Answer::Failed), _) => Err(Unlent::Failed),
+            _ => Err(Unlent::Other(format!("consoled answered `{answer}`"))),
         }
     }
 
@@ -205,6 +236,7 @@ impl Borrowed {
     /// or to ask again. Every call on it does nothing.
     pub fn none() -> Borrowed {
         Borrowed {
+            who: "desktop",
             consoled: None,
             console: 0,
             line: Vec::new(),
@@ -218,11 +250,12 @@ impl Borrowed {
         }
     }
 
-    /// The loan of a desktop that stands in `console`, over the
+    /// The loan of borrower `who` that stands in `console`, over the
     /// connection `consoled`, which asks at `stands` to stand there
     /// again.
-    fn over(consoled: UnixStream, console: u32, stands: &Path) -> Borrowed {
+    fn over(who: &'static str, consoled: UnixStream, console: u32, stands: &Path) -> Borrowed {
         Borrowed {
+            who,
             consoled: Some(consoled),
             console,
             line: Vec::new(),
@@ -265,7 +298,7 @@ impl Borrowed {
         }
     }
 
-    /// Has `speech`, which the desktop's screen reader asked for, said
+    /// Has `speech`, which the borrower's screen reader asked for, said
     /// to the person, if readerd listens: at once and in the place of
     /// the speech that waits if it is not plain.
     pub fn say(&mut self, speech: Speech) {
@@ -289,7 +322,7 @@ impl Borrowed {
         self.write();
     }
 
-    /// Has `screen`, the text screen of the desktop's screen reader,
+    /// Has `screen`, the text screen of the borrower's screen reader,
     /// show on the braille display, in the place of a screen that
     /// waits. With no display connected it is kept for one that is
     /// connected later.
@@ -317,16 +350,16 @@ impl Borrowed {
         self.write();
     }
 
-    /// When consoled is next asked to let the desktop stand in its
+    /// When consoled is next asked to let the borrower stand in its
     /// console again, on the monotonic clock, while the connection is
     /// gone.
     pub fn due(&self) -> Option<u64> {
         self.retry.due()
     }
 
-    /// Asks consoled to let the desktop stand in its console again, if
+    /// Asks consoled to let the borrower stand in its console again, if
     /// that is due at `now_ns`. `holder` gives a descriptor of the
-    /// desktop's holder of the screens for consoled to lend them to
+    /// borrower's holder of the screens for consoled to lend them to
     /// ([`lendable`]). The answer is read when it comes
     /// ([`Borrowed::hear`]).
     pub fn stand_again(&mut self, now_ns: u64, holder: impl FnOnce() -> io::Result<OwnedFd>) {
@@ -351,7 +384,7 @@ impl Borrowed {
 
     /// Reads consoled's answer to [`Borrowed::stand_again`], at
     /// `now_ns`. Returns what it wrote after an answer that lets the
-    /// desktop stand, which is the loan's connection from then on.
+    /// borrower stand, which is the loan's connection from then on.
     fn answered(&mut self, now_ns: u64) -> Vec<u8> {
         let Some(mut asking) = self.asking.take() else { return Vec::new() };
         let mut bytes = [0u8; 4 * LINE_MAX];
@@ -366,15 +399,15 @@ impl Borrowed {
         };
         let (answer, rest) = answer_and_rest(&bytes[..read]);
         if Stands::parse(answer) == Some(Stands(self.console)) {
-            eprintln!("desktop: the desktop stands in console {} again", self.console);
+            eprintln!("{}: consoled lets it stand in console {} again", self.who, self.console);
             (self.consoled, self.retry) = (Some(asking), Retry::none());
             return rest.to_vec();
         }
         if Answer::parse(answer) == Some(Answer::Refused) {
             eprintln!(
-                "desktop: consoled does not let the desktop stand in console {} again: the \
-                 consoles show when the desktop ends",
-                self.console
+                "{}: consoled does not let it stand in console {} again: the consoles show \
+                 when it ends",
+                self.who, self.console
             );
             self.retry = Retry::none();
         } else {
@@ -389,9 +422,9 @@ impl Borrowed {
     /// told.
     ///
     /// When consoled ended, or wrote what is no line of its, the
-    /// connection is closed. The desktop keeps the screens, and the
+    /// connection is closed. The borrower keeps the screens, and the
     /// consoled that starts in its place stands under it
-    /// (radix-display(2), STAND_UNDER), and is asked to let the desktop
+    /// (radix-display(2), STAND_UNDER), and is asked to let the borrower
     /// stand in its console again. The prompts of the consoled that
     /// ended are gone with it, so nothing is asked for.
     pub fn hear(&mut self, now_ns: u64) -> Vec<Told> {
@@ -427,9 +460,9 @@ impl Borrowed {
         }
         if ended {
             eprintln!(
-                "desktop: consoled is away: the desktop keeps the screens, and asks to stand in \
-                 console {} again",
-                self.console
+                "{}: consoled is away: it keeps the screens, and asks to stand in console {} \
+                 again",
+                self.who, self.console
             );
             (self.consoled, self.retry) = (None, Retry::away(now_ns));
             self.line.clear();
@@ -458,10 +491,10 @@ impl Borrowed {
         told
     }
 
-    /// Whether the desktop is to give the screens back so that
+    /// Whether the borrower is to give the screens back so that
     /// `console` shows, which this tells consoled. Not for the
-    /// desktop's own console, and not while consoled is away: until one
-    /// lets the desktop stand in its console again, none would lend
+    /// borrower's own console, and not while consoled is away: until one
+    /// lets the borrower stand in its console again, none would lend
     /// the screens back.
     ///
     /// # Errors
@@ -473,12 +506,36 @@ impl Borrowed {
             return Ok(false);
         };
         // After the line that is written in part, and before the
-        // speech that waits: the desktop is leaving.
+        // speech that waits: the borrower is leaving.
         let line = (Kind::Console, Ask::Console(console).line().into_bytes());
         let after = usize::from(self.out.written > 0).min(self.out.waits.len());
         self.out.waits.insert(after, line);
         self.out.write(consoled)?;
         Ok(true)
+    }
+
+    /// Asks consoled for `ask`, which is not speech or a text screen:
+    /// that the borrower's console show ([`Ask::Show`]), or that the
+    /// machine power off or restart ([`Ask::Power`]). It goes before the
+    /// speech that waits. Nothing is asked while consoled is away.
+    /// Returns whether it was asked: false if consoled is away or its
+    /// connection failed.
+    #[must_use]
+    pub fn tell(&mut self, ask: &Ask) -> bool {
+        let Some(consoled) = &self.consoled else { return false };
+        let line = (Kind::Console, ask.line().into_bytes());
+        let after = usize::from(self.out.written > 0).min(self.out.waits.len());
+        self.out.waits.insert(after, line);
+        if self.out.write(consoled).is_err() {
+            self.out = Out::default();
+            return false;
+        }
+        true
+    }
+
+    /// What reads the screens to the person, as consoled last said.
+    pub fn readers(&self) -> Readers {
+        self.readers
     }
 }
 
@@ -502,7 +559,7 @@ mod tests {
     fn lent_at(stands: &Path) -> (Borrowed, UnixStream) {
         let (ours, consoled) = UnixStream::pair().unwrap();
         ours.set_nonblocking(true).unwrap();
-        (Borrowed::over(ours, 2, stands), consoled)
+        (Borrowed::over("desktop", ours, 2, stands), consoled)
     }
 
     #[test]
