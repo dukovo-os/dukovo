@@ -25,9 +25,10 @@ pub struct Machine {
     /// The longest any session stays unlocked without input, whatever
     /// the person set and whatever holds idle off; none by default.
     pub lock_after_most: Option<u32>,
-    /// Screens off without input while a session is in front.
+    /// Screens off without input while a session is in front; 0 never.
     pub screen_off: u32,
-    /// Screens off without input at the sign-in and lock screens.
+    /// Screens off without input at the sign-in and lock screens; 0
+    /// never.
     pub sign_in_screen_off: u32,
 }
 
@@ -87,7 +88,7 @@ pub fn next(
     let after = |base: u64, seconds: u32| base.saturating_add(u64::from(seconds) * SECOND);
     let mut steps: Vec<(u64, Step)> = Vec::new();
     match showing {
-        Showing::Own if !screens_off => {
+        Showing::Own if !screens_off && machine.sign_in_screen_off > 0 => {
             steps.push((after(last, machine.sign_in_screen_off), Step::ScreensOff));
         }
         Showing::Own | Showing::Nothing => {}
@@ -100,7 +101,7 @@ pub fn next(
             if let Some(most) = machine.lock_after_most {
                 steps.push((after(last, most), Step::Lock(number)));
             }
-            if !inhibited && !screens_off {
+            if !inhibited && !screens_off && machine.screen_off > 0 {
                 steps.push((after(last, machine.screen_off), Step::ScreensOff));
             }
         }
@@ -168,6 +169,15 @@ mod tests {
         assert_eq!(next(&machine, Showing::Own, 5 * S, false), Some((65 * S, Step::ScreensOff)));
         assert_eq!(next(&machine, Showing::Own, 5 * S, true), None);
         assert_eq!(next(&machine, Showing::Nothing, 5 * S, false), None);
+    }
+
+    #[test]
+    fn screens_set_to_0_never_turn_off() {
+        let machine = Machine { screen_off: 0, sign_in_screen_off: 0, ..Machine::default() };
+        assert_eq!(next(&machine, Showing::Own, 5 * S, false), None);
+        assert_eq!(next(&machine, front(0, false), 0, false), None);
+        // The lock still comes on the person's time.
+        assert_eq!(next(&machine, front(300, false), 0, false), Some((300 * S, Step::Lock(40))));
     }
 
     #[test]

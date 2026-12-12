@@ -85,16 +85,21 @@ impl Settings {
                 return;
             }
         };
-        let seconds = |key: &str, value: &toml::Value, problems: &mut Vec<String>| match value
-            .as_integer()
-            .filter(|s| (1..=SECONDS_MOST).contains(s))
-        {
-            Some(seconds) => u32::try_from(seconds).ok(),
-            None => {
-                problems.push(format!("{SESSION}: {key}: not seconds from 1 to {SECONDS_MOST}"));
-                None
-            }
-        };
+        // A time of the screens may be 0, which is never; a session's
+        // longest time may not.
+        let seconds =
+            |key: &str, value: &toml::Value, least: i64, problems: &mut Vec<String>| match value
+                .as_integer()
+                .filter(|s| (least..=SECONDS_MOST).contains(s))
+            {
+                Some(seconds) => u32::try_from(seconds).ok(),
+                None => {
+                    problems.push(format!(
+                        "{SESSION}: {key}: not seconds from {least} to {SECONDS_MOST}"
+                    ));
+                    None
+                }
+            };
         for (key, value) in &table {
             match key.as_str() {
                 "show-people" => match value.as_bool() {
@@ -108,14 +113,14 @@ impl Settings {
                         "{SESSION}: power-at-sign-in: not \"anyone\" or \"administrators\""
                     )),
                 },
-                "lock-after-most" => self.idle.lock_after_most = seconds(key, value, problems),
+                "lock-after-most" => self.idle.lock_after_most = seconds(key, value, 1, problems),
                 "screen-off" => {
-                    if let Some(s) = seconds(key, value, problems) {
+                    if let Some(s) = seconds(key, value, 0, problems) {
                         self.idle.screen_off = s;
                     }
                 }
                 "sign-in-screen-off" => {
-                    if let Some(s) = seconds(key, value, problems) {
+                    if let Some(s) = seconds(key, value, 0, problems) {
                         self.idle.sign_in_screen_off = s;
                     }
                 }
@@ -196,17 +201,17 @@ mod tests {
     #[test]
     fn each_key_is_read_and_a_mistake_costs_that_key_alone() {
         let session = "show-people = false\npower-at-sign-in = \"administrators\"\n\
-                       lock-after-most = 900\nscreen-off = 0\nsign-in-screen-off = 30\n\
+                       lock-after-most = 0\nscreen-off = 0\nsign-in-screen-off = 30\n\
                        screen-off-on-battery = 300\nwallpaper = \"x\"\n";
         let (settings, problems) = Settings::of(session, "secure-key = \"required\"\n", "");
         assert!(!settings.show_people);
         assert_eq!(settings.power_at_sign_in, AtSignIn::Administrators);
-        assert_eq!(settings.idle.lock_after_most, Some(900));
-        assert_eq!(settings.idle.screen_off, 600);
+        assert_eq!(settings.idle.lock_after_most, None);
+        assert_eq!(settings.idle.screen_off, 0);
         assert_eq!(settings.idle.sign_in_screen_off, 30);
         assert!(settings.secure_key_required);
         assert_eq!(problems.len(), 2, "{problems:?}");
-        assert!(problems[0].contains("screen-off: not seconds"), "{problems:?}");
+        assert!(problems[0].contains("lock-after-most: not seconds from 1"), "{problems:?}");
         assert!(problems[1].contains("wallpaper: no such key"), "{problems:?}");
         let (settings, problems) = Settings::of("show-people = ", "", "");
         assert!(settings.show_people);
