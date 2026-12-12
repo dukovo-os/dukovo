@@ -306,7 +306,8 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 # AFTER SESSIOND STARTS AGAIN
 
 *consoled* recalls the graphical console when sessiond ends, and lends
-it to the next one. The sessions keep running, since their domains are
+it to the next one: at once if the person was at it, otherwise when they
+choose it. The sessions keep running, since their domains are
 not under sessiond's. The new sessiond locks every session and takes
 each back when its window server connects to
 _/system/live/sessiond/screens_, says *up* with its display holder, and

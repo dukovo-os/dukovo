@@ -138,8 +138,8 @@
 //! and numbered as a service's (`crate::graphical`). Its request is
 //! answered `lent N` with a holder of its own, as `stands` is, and the
 //! screens are lent to it when consoled has them and the console is
-//! asked for (at start, by the person, or after a sessiond ended). It
-//! ends, for consoled, by the loan's hang-up.
+//! asked for (at start, by the person, or after a sessiond ended while
+//! the person was at it). It ends, for consoled, by the loan's hang-up.
 
 use std::fs::{File, Permissions};
 use std::io::{self, ErrorKind, Read, Write};

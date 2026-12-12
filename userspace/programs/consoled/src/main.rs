@@ -502,10 +502,11 @@ impl Consoled {
 
     /// sessiond ended, as its loan's hang-up says: the layer tells a
     /// lender nothing of a holder over its borrower, so consoled takes
-    /// the front back from whatever stands over it and shows console 1.
-    /// A new sessiond that asks has the console at once.
+    /// the front back from whatever stands over it. A person at the
+    /// graphical console sees console 1 until a new sessiond asks, which
+    /// then has the console at once; a person at a text console stays.
     fn sessiond_ended(&mut self) {
-        eprintln!("consoled: sessiond ended; the graphical console is shown again when it asks");
+        eprintln!("consoled: sessiond ended");
         match self.screen.recall() {
             Ok(()) => {}
             // Nobody stands over consoled: its end was told, and waited
@@ -513,10 +514,11 @@ impl Consoled {
             Err(err) if err.raw_os_error() == Some(libc::EBUSY) => {}
             Err(err) => eprintln!("consoled: cannot take the screens back: {err}"),
         }
-        if let Some(graphical) = self.graphical.as_mut() {
-            graphical.lost();
+        // Console 1 shows until a new sessiond asks, if the graphical
+        // console was the one the person was at; a text console stays.
+        if self.graphical.as_mut().is_none_or(Graphical::lost) {
+            self.switch(0);
         }
-        self.switch(0);
     }
 
     /// Takes in what the desktop that stands in a console wrote: the

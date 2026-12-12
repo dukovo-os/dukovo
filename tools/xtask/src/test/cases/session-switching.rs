@@ -16,12 +16,13 @@
 //! locked or unlocked.
 //!
 //! From console 1, sessiond, consoled and authd are restarted in turn.
-//! After sessiond restarts, each window server connects again and
-//! sessiond takes the session back, locked (the `took back` lines);
-//! after consoled and authd restart the sessions stay, which `session
-//! list` says, and authd takes them back from the kernel. Alice unlocks
-//! hers at her tile, and `session end` ends both sessions (`ended:
-//! forced`).
+//! After sessiond restarts, console 1 stays in front, each window server
+//! connects again and sessiond takes the session back, locked (the lines
+//! saying `took back`). A consoled that starts again lends the graphical
+//! console at once, as at boot. After consoled and authd restart the
+//! sessions stay, which `session list` says, and authd takes them back
+//! from the kernel. Alice unlocks hers at her tile, and `session end`
+//! ends both sessions (`ended: forced`).
 //!
 //! Not checked here: the ninth sign-in's refusal with SES-101, which
 //! takes nine accounts with their passwords for little more than the
@@ -170,8 +171,12 @@ fn restarts(vm: &mut Vm, alice: u64, bob: u64) -> Result<(), String> {
     took_back(vm, one, other)?;
     both_locked(vm)?;
 
-    // consoled's end ends the consoles' shells, so alice signs in again.
+    // consoled's end ends the consoles' shells, and a consoled that
+    // starts again lends the graphical console to sessiond at once, as at
+    // boot: alice goes back to console 1 and signs in again.
     answer_prompt(vm, "$", "clear; elevate service consoled restart")?;
+    vm.expect("consoled: the graphical console is lent to sessiond")?;
+    vm.press(&["ctrl-alt-f1"])?;
     alice_at_console(vm)?;
     both_locked(vm)?;
 

@@ -545,8 +545,10 @@ more lines from it, and from the graphical borrower only:
 	first (*session.toml*(5), *power-at-sign-in*); consoled does not.
 
 When *sessiond* ends, its loan's hang-up tells consoled, which takes the
-screens back from whatever stands over them, shows console 1, and lends the
-graphical console to the next *sessiond* that asks.
+screens back from whatever stands over them. If the person was at the
+graphical console, consoled shows console 1 and lends the graphical console
+to the next *sessiond* that asks; a person at a text console stays there,
+and the next *sessiond* has the graphical console when they choose it.
 
 # BRAILLE DISPLAYS
 
