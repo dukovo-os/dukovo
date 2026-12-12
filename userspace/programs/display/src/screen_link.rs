@@ -411,7 +411,7 @@ fn plain(text: &str, most: usize, with: char) -> String {
 
 /// A bundle's ID or a version: letters, digits, `.`, `-`, `_` and `+`,
 /// at most [`ID_MAX`] bytes.
-fn is_id(text: &str) -> bool {
+pub fn is_id(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= ID_MAX
         && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))

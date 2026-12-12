@@ -25,6 +25,7 @@ mod access;
 mod authd;
 mod decode;
 mod display;
+mod follow;
 mod idle;
 mod input;
 mod link;
@@ -66,6 +67,7 @@ use window_frame::theme::{Scheme, Size, Source, Theme};
 
 use crate::authd::{Authd, For};
 use crate::display::Display;
+use crate::follow::Followers;
 use crate::idle::{Showing, Step};
 use crate::input::{Heard as Input, Input as Devices};
 use crate::link::Link;
@@ -118,6 +120,8 @@ const WRONG_PASSWORD: &str = "That password is not right.";
 const CONSOLED_AWAY: &str = "consoled is not reachable now";
 const NOT_ADMINISTRATOR: &str = "That account is not an administrator's.";
 const BUSY: &str = "Another sign-in is being checked. Try again in a moment.";
+/// Made at sessiond's first start since the boot, in its live folder.
+const BOOTED: &str = "/system/live/sessiond/booted";
 const NOT_STARTED: &str = "The sign-in could not start. The log says why.";
 
 /// SIGTERM, SIGINT or SIGHUP: sessiond ends.
@@ -303,6 +307,8 @@ struct Sessiond {
     kept: Option<(Number, Password)>,
     /// The people's pictures, decoded at the sides drawn.
     pictures: Pictures,
+    /// The services that follow the sessions.
+    followers: Followers,
 }
 
 impl Sessiond {
@@ -371,6 +377,7 @@ impl Sessiond {
             frozen: BTreeMap::new(),
             kept: None,
             pictures: Pictures::new(),
+            followers: Followers::default(),
         }
     }
 
@@ -386,6 +393,7 @@ impl Sessiond {
         self.devices.connect(self.display.waited_on(), now);
         // consoled lends the front when the graphical console shows,
         // which the layer says (EVENT_FRONT).
+        self.sign_in_by_itself(now);
     }
 
     /// Serves until sessiond is asked to end, with the signals' pipe
@@ -508,6 +516,7 @@ impl Sessiond {
                     match lent {
                         Some(Ok(())) => {
                             eprintln!("sessiond: session {number} is in front");
+                            self.followers.tell(&format!("front {number}"));
                             // The secure key counts while sessiond's own
                             // screens show, and is pressed again after.
                             self.ui.secure_key_forgotten();
@@ -530,10 +539,14 @@ impl Sessiond {
                     match said {
                         Said::Locked => {
                             eprintln!("sessiond: session {number} is locked");
+                            self.followers.tell(&format!("locked {number}"));
                             self.verify_ends(number, "The session is locked.");
                             self.shows_locked(number, now);
                         }
-                        Said::Unlocked => eprintln!("sessiond: session {number} is unlocked"),
+                        Said::Unlocked => {
+                            eprintln!("sessiond: session {number} is unlocked");
+                            self.followers.tell(&format!("unlocked {number}"));
+                        }
                         Said::SignOut { .. } => {
                             self.verify_ends(number, "The session is signing out.");
                         }
@@ -813,7 +826,9 @@ impl Sessiond {
             (For::SignIn(name) | For::NewPassword(name), answer) => {
                 let opening = self.opening.take_if(|opening| opening.name == name);
                 match (answer, opening) {
-                    (Answer::Done(text), Some(opening)) => self.opened(&text, opening, now),
+                    (Answer::Done(text), Some(opening)) => {
+                        self.opened(&text, opening, now);
+                    }
                     (Answer::Done(_), None) => {
                         eprintln!("sessiond: authd opened a session sessiond did not ask for");
                     }
@@ -824,6 +839,27 @@ impl Sessiond {
                             self.ui.refused(ScreenRefusal::decode(&words), now);
                         }
                     }
+                }
+            }
+            (For::Start { name, client }, answer) => {
+                let opening = self.opening.take_if(|opening| opening.name == name);
+                let answer = match (answer, opening) {
+                    (Answer::Done(text), Some(opening)) => match self.opened(&text, opening, now) {
+                        Some(number) => Answer::Done(number.to_string()),
+                        None => {
+                            Answer::Refused("the session's window server is not reached".into())
+                        }
+                    },
+                    (Answer::Done(_), None) => {
+                        Answer::Refused("sessiond did not ask for the session authd opened".into())
+                    }
+                    (Answer::Refused(words), _) => Answer::Refused(refusal_words(&words)),
+                };
+                if let Answer::Refused(why) = &answer {
+                    eprintln!("sessiond: {name}'s session did not start: {why}");
+                }
+                if let Some(client) = client {
+                    self.requests.answer(client, &answer);
                 }
             }
             (For::Unlock(number, generation), Answer::Done(_)) => {
@@ -902,18 +938,19 @@ impl Sessiond {
 
     /// authd opened the session of `opening`, and answered `text`, its
     /// number, at `now`.
-    fn opened(&mut self, text: &str, opening: Opening, now: u64) {
+    fn opened(&mut self, text: &str, opening: Opening, now: u64) -> Option<Number> {
         let Ok(number) = text.trim().parse::<Number>() else {
             eprintln!("sessiond: authd answered `{text}` for a session's number");
-            return;
+            return None;
         };
-        match Link::new(number, opening.link, opening.holder) {
+        let linked = match Link::new(number, opening.link, opening.holder) {
             Ok(link) => {
                 eprintln!("sessiond: session {number} of {} opened", opening.name);
                 self.links.insert(number, link);
                 self.opened.insert(number, unix_seconds());
                 let done = self.sessions.opened(number, &opening.name, now);
                 self.perform(done, now);
+                Some(number)
             }
             Err(err) => {
                 // A session sessiond cannot reach is of no use to the
@@ -922,9 +959,11 @@ impl Sessiond {
                 let request = Request::EndScreenSession { number, forced: true };
                 self.authd.ask(request, &[], For::End(number), now);
                 self.ui.failed(DID_NOT_START);
+                None
             }
-        }
+        };
         self.ask_tiles(now);
+        linked
     }
 
     /// authd keeps the sessions `kept` of those `asked` about: the others
@@ -959,6 +998,7 @@ impl Sessiond {
         let name = self.sessions.get(number).map(|session| session.name.clone());
         if name.is_some() {
             eprintln!("sessiond: session {number} ended: {}", how.word());
+            self.followers.tell(&format!("ended {number}"));
         }
         let chosen = self.sessions.chosen() == Some(number);
         self.links.remove(&number);
@@ -1018,9 +1058,10 @@ impl Sessiond {
     fn heard_requests(&mut self, now: u64) {
         for heard in self.requests.requests(now) {
             let answer = match heard.request {
-                Ok(request) => self.request(request, heard.peer, now),
-                Err(why) => Answer::Refused(why),
+                Ok(request) => self.request(request, heard.peer, heard.id, now),
+                Err(why) => Some(Answer::Refused(why)),
             };
+            let Some(answer) = answer else { continue };
             if let Answer::Refused(why) = &answer {
                 eprintln!("sessiond: refused process {}: {why}", heard.peer.process);
             }
@@ -1028,11 +1069,12 @@ impl Sessiond {
         }
     }
 
-    /// The answer to `request` of `peer`, at `now`.
-    fn request(&mut self, request: Asking, peer: Peer, now: u64) -> Answer {
+    /// The answer to `request` of `peer` on connection `id`, at `now`;
+    /// none when it comes later, or the connection is kept.
+    fn request(&mut self, request: Asking, peer: Peer, id: u64, now: u64) -> Option<Answer> {
         let own = peer.screen().filter(|&number| self.sessions.get(number).is_some());
         let refused = |words: &str| Answer::Refused(words.to_owned());
-        match request {
+        let answer = match request {
             Asking::State => match own {
                 Some(number) => Answer::Done(format!("screen {number} {}", self.state_of(number))),
                 None => Answer::Done("not a screen session".to_owned()),
@@ -1058,7 +1100,34 @@ impl Sessiond {
                 self.perform(done, now);
                 Answer::Done(String::new())
             }
-            Asking::List | Asking::End(_) if !peer.is_root() => refused("only root may ask that"),
+            Asking::List
+            | Asking::End(_)
+            | Asking::Start { .. }
+            | Asking::Follow
+            | Asking::Updated { .. }
+                if !peer.is_root() =>
+            {
+                refused("only root may ask that")
+            }
+            Asking::Start { name, command } => {
+                return self.start_session(name, command, Some(id), now);
+            }
+            Asking::Follow => {
+                if let Some(stream) = self.requests.take_stream(id) {
+                    let lines = self.standing();
+                    if let Err(why) = self.followers.add(stream, &lines) {
+                        eprintln!("sessiond: refused process {}: {why}", peer.process);
+                    }
+                }
+                return None;
+            }
+            Asking::Updated { app, version } => {
+                eprintln!("sessiond: {app} is updated to {version}");
+                for link in self.links.values_mut() {
+                    link.say(&Said::Updated { app: app.clone(), version: version.clone() });
+                }
+                Answer::Done(String::new())
+            }
             Asking::List => Answer::Done(self.list()),
             Asking::End(number) if self.sessions.get(number).is_none() => {
                 Answer::Refused(format!("there is no screen session {number}"))
@@ -1073,7 +1142,7 @@ impl Sessiond {
             }
             Asking::Show => {
                 if !self.borrowed.tell(&Ask::Show) {
-                    return refused(CONSOLED_AWAY);
+                    return Some(refused(CONSOLED_AWAY));
                 }
                 // The person who typed it finds their own tile chosen
                 // (section 4.4).
@@ -1086,7 +1155,8 @@ impl Sessiond {
                 }
                 Answer::Done(String::new())
             }
-        }
+        };
+        Some(answer)
     }
 
     /// The sessions sessiond knows, with `new` if one is: each is named
@@ -1281,11 +1351,15 @@ impl Sessiond {
             Intent::SignIn { name, password } => {
                 let request =
                     Request::ScreenSession { name: name.clone(), password: password.take() };
-                self.open(name.clone(), request, For::SignIn(name), now);
+                if let Err(words) = self.open(name.clone(), request, For::SignIn(name), now) {
+                    self.ui.failed(words);
+                }
             }
             Intent::NewPassword { name, ticket, new } => {
                 let request = Request::ScreenNewPassword { ticket, new: new.take() };
-                self.open(name.clone(), request, For::NewPassword(name), now);
+                if let Err(words) = self.open(name.clone(), request, For::NewPassword(name), now) {
+                    self.ui.failed(words);
+                }
             }
             Intent::Unlock { number, password } => match self.sessions.generation(number) {
                 Some(generation) => {
@@ -1560,10 +1634,15 @@ impl Sessiond {
     /// Asks authd to open the session of `name` with `request`, sent with
     /// a new holder of the screens and the window server's end of a new
     /// link, at `now`.
-    fn open(&mut self, name: String, request: Request, asked: For, now: u64) {
+    fn open(
+        &mut self,
+        name: String,
+        request: Request,
+        asked: For,
+        now: u64,
+    ) -> Result<(), &'static str> {
         if self.opening.is_some() {
-            self.ui.failed(BUSY);
-            return;
+            return Err(BUSY);
         }
         let made = File::options()
             .read(true)
@@ -1574,13 +1653,67 @@ impl Sessiond {
             Ok((holder, (ours, theirs))) => {
                 self.authd.ask(request, &[holder.as_fd(), theirs.as_fd()], asked, now);
                 self.opening = Some(Opening { name, link: OwnedFd::from(ours), holder });
+                Ok(())
             }
             Err(err) => {
                 drop(request);
                 eprintln!("sessiond: cannot start a sign-in: {err}");
-                self.ui.failed(NOT_STARTED);
+                Err(NOT_STARTED)
             }
         }
+    }
+
+    /// Opens `name`'s screen session with no password, its first program
+    /// `command` (the account's own when it is empty), for root's `session
+    /// start` on connection `client`, or by itself at the boot when there
+    /// is none. The answer when it cannot be asked; authd's comes later.
+    fn start_session(
+        &mut self,
+        name: String,
+        command: Vec<String>,
+        client: Option<u64>,
+        now: u64,
+    ) -> Option<Answer> {
+        let request = Request::ScreenStart { name: name.clone(), auto: client.is_none(), command };
+        let asked = For::Start { name: name.clone(), client };
+        match self.open(name, request, asked, now) {
+            Ok(()) => None,
+            Err(BUSY) => Some(Answer::Refused("another session is being opened: try again".into())),
+            Err(_) => Some(Answer::Refused("the session could not start: the log says why".into())),
+        }
+    }
+
+    /// The first start since the boot opens the session that
+    /// session.toml's `auto-sign-in` names, if it does; a start after
+    /// sessiond ended does not, as the person may have signed out since.
+    fn sign_in_by_itself(&mut self, now: u64) {
+        // sessiond's live folder is new at each boot.
+        match File::options().write(true).create_new(true).open(BOOTED) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return,
+            Err(err) => {
+                eprintln!("sessiond: {BOOTED}: {err}");
+                return;
+            }
+        }
+        let Some(name) = self.settings.auto_sign_in.clone() else { return };
+        eprintln!("sessiond: signs {name} in by itself");
+        if let Some(Answer::Refused(why)) = self.start_session(name.clone(), Vec::new(), None, now)
+        {
+            eprintln!("sessiond: cannot sign {name} in by itself: {why}");
+        }
+    }
+
+    /// How the sessions stand, as a new follower is told: `unlocked N` or
+    /// `locked N` for each, then `front N` for the one in front.
+    fn standing(&self) -> Vec<String> {
+        let each =
+            self.sessions.all().filter(|session| session.phase != Phase::Ending).map(|session| {
+                let state = if session.locked { "locked" } else { "unlocked" };
+                format!("{state} {}", session.number)
+            });
+        let front = self.sessions.front().map(|number| format!("front {number}"));
+        each.chain(front).collect()
     }
 
     /// The person asked to shut down or restart, at `now`: what that
@@ -2024,6 +2157,21 @@ fn to_i32(value: u32) -> i32 {
 }
 
 /// The name of the account numbered `uid`, if there is one.
+/// The words of authd's refusal `words` of a session opened with no
+/// password, for whoever asked for it.
+fn refusal_words(words: &str) -> String {
+    match ScreenRefusal::decode(words) {
+        ScreenRefusal::Closed(words)
+        | ScreenRefusal::NotNow(words)
+        | ScreenRefusal::Busy(words)
+        | ScreenRefusal::Failed(words) => words,
+        ScreenRefusal::Wrong { .. } => "authd refused it".to_owned(),
+        ScreenRefusal::ChangePassword(_) => {
+            "the account chooses a new password at the sign-in screen first".to_owned()
+        }
+    }
+}
+
 /// The size of the picture asked for under a prompt: the first of
 /// `screens`, scaled down by a whole number until each side is at most
 /// [`PICTURE_SIDE_MOST`].

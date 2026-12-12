@@ -1116,6 +1116,11 @@ fn install_in(
             Err(e) => format!("{installed}; but {why}, and it could not go back: {e}"),
         });
     }
+    // The app's copies running on the screens are told, so that they may
+    // offer to restart into the new version.
+    if previous.is_some() {
+        crate::session::tell_updated(&id, &version);
+    }
     Ok(installed)
 }
 

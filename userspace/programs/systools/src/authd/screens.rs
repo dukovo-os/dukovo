@@ -769,10 +769,14 @@ impl Authd {
             };
             return (refused(&refusal), now);
         }
-        if let Some(user) = files.user(&name)
-            && let Err(why) = managing::may_sign_in(user, Where::Screen)
-        {
-            return (refused(&ScreenRefusal::NotNow(why)), now);
+        if let Some(user) = files.user(&name) {
+            if let Err(why) = managing::may_sign_in(user, Where::Screen) {
+                return (refused(&ScreenRefusal::NotNow(why)), now);
+            }
+            // A session opened with no password, by itself at the boot or
+            // by root's `session start`, has its keyring opened by its
+            // first unlock; one already open stays as it is.
+            self.open_keyring_at_sign_in(files, user, password);
         }
         audit!("{name} unlocked screen session {number}, for process {}", peer.process);
         (Answer::Done(String::new()), now)

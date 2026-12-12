@@ -267,6 +267,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
                 .into(),
         ));
     }
+    if let Some(Wanted::Is(name)) = &asked.auto_sign_in {
+        let text =
+            |path: &str| std::fs::read_to_string(path).map_err(|err| util::failed(&path, err));
+        if let Some(why) = auto_refusal(name, &text(accounts::PASSWD)?, &text(accounts::GROUP)?) {
+            return Err(fail(why));
+        }
+    }
     if !set(path, &asked)? {
         println!("{PATH} says so already.");
         return Ok(0);
@@ -275,11 +282,54 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         "{PATH} is changed. The sign-in screen uses it after the next restart of the machine, \
          or of sessiond, which locks every session."
     );
+    if let Some(Wanted::Is(name)) = &asked.auto_sign_in {
+        println!("{name}'s session opens by itself from the next start of the machine.");
+    }
     Ok(0)
+}
+
+/// Why the account `name` may not sign in by itself at the boot, if it may
+/// not, by the passwd file `passwd` and the group file `group`: it is no
+/// person's, it is the guest's, or it is an administrator's (SES-104).
+/// authd checks again at each boot, as an account may become an
+/// administrator after.
+fn auto_refusal(name: &str, passwd: &str, group: &str) -> Option<String> {
+    let users = accounts::users(passwd);
+    let Some(user) = users.entries().find(|user| user.name == name) else {
+        return Some(format!("there is no account {name}"));
+    };
+    if !user.is_person()
+        || accounts::guest::BLOCK.contains(&user.uid)
+        || name == accounts::guest::NAME
+    {
+        return Some(format!("{name} is not a person's account that signs in at the screen"));
+    }
+    if accounts::is_admin(user, &accounts::groups(group)) {
+        return Some(format!(
+            "{name} is an administrator, whose session never opens by itself: an unattended \
+             machine would be root's to anyone who walks up (SES-104)"
+        ));
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_administrator_or_the_guest_never_signs_in_by_itself() {
+        let passwd = "root:x:0:0:root:/root:/system/commands/nukesh\n\
+                      ana:x:1000:1000:Ana Lima:/users/ana:/system/commands/nukesh\n\
+                      bo:x:1001:1001:Bo:/users/bo:/system/commands/nukesh\n\
+                      guest:x:59000:59000:Guest:/users/guest:/system/commands/nukesh\n";
+        let group = "ana:x:1000:\nbo:x:1001:\nadmins:x:10:bo\n";
+        assert_eq!(super::auto_refusal("ana", passwd, group), None);
+        let refused = |name: &str| super::auto_refusal(name, passwd, group).unwrap_or_default();
+        assert!(refused("bo").contains("SES-104"));
+        assert!(refused("root").contains("not a person's"));
+        assert!(refused("guest").contains("not a person's"));
+        assert!(refused("cy").contains("no account cy"));
+    }
+
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;

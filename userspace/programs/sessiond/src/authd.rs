@@ -72,6 +72,15 @@ pub enum For {
     Verify(Number, u32),
     /// More time asked at session `number`'s time-up lock.
     AskTime(Number),
+    /// A session of the account of this name opened with no password, for
+    /// root's `session start` on the connection `client`, or by itself at
+    /// the boot when there is none.
+    Start {
+        /// The account's name.
+        name: String,
+        /// The request's connection, to answer.
+        client: Option<u64>,
+    },
 }
 
 /// What authd said.
