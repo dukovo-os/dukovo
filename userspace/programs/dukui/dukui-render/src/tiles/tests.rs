@@ -10,6 +10,8 @@ use vello_common::kurbo::{BezPath, Circle, Point, Rect, Shape as _};
 use vello_common::peniko::{self, Fill as FillRule};
 
 use super::{PixelRect, Pixels, Renderer, TILE, TileWorkers};
+use crate::glyph::tests::run;
+use crate::glyph::{Antialias, Subpixel};
 use crate::scene::{BlendMode, Bounds, Brush, Fill, Geometry, GroupKind, Scene, Shadow};
 
 /// `count` threads taking pieces in turn: the calling one and the rest
@@ -48,7 +50,8 @@ fn circle(x: f64, y: f64, radius: f64) -> Geometry {
     Geometry::Path(Arc::new(Circle::new(Point::new(x, y), radius).to_path(0.1)))
 }
 
-/// A scene with a little of everything, crossing tile edges at fractions.
+/// A scene with a little of everything, crossing tile edges at fractions:
+/// LCD text across a tile corner, and gray text in a layer and a blur.
 fn gallery() -> Scene {
     let mut scene = Scene::new(1.0);
     scene.fill(solid(Geometry::Rect(Rect::new(0.0, 0.0, 700.0, 530.0)), AlphaColor::WHITE));
@@ -69,15 +72,18 @@ fn gallery() -> Scene {
         brush: Brush::Gradient(Arc::new(gradient), vello_common::kurbo::Affine::IDENTITY),
     });
     scene.end();
+    scene.glyphs(run("Hamburgefonstiv", 230.3, 262.0, Antialias::Lcd(Subpixel::HorizontalRgb)));
     scene.begin(GroupKind::Layer {
         opacity: 0.7,
         blend: BlendMode::Multiply,
         mask: Some(solid(circle(500.0, 150.0, 90.0), AlphaColor::WHITE)),
     });
     scene.fill(solid(Geometry::Rect(Rect::new(380.0, 40.0, 690.0, 260.0)), BLUE));
+    scene.glyphs(run("in a layer", 420.7, 130.0, Antialias::Gray));
     scene.end();
     scene.begin(GroupKind::Blur { sigma: 3.0 });
     scene.fill(solid(circle(120.0, 440.0, 50.0), BLUE));
+    scene.glyphs(run("blurred", 90.2, 445.0, Antialias::Gray));
     scene.end();
     scene
 }

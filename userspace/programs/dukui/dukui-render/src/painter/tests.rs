@@ -116,6 +116,7 @@ fn nested_clip_transform_and_opacity_restore_the_transform_and_balance_the_group
             },
             Item::End => "end",
             Item::Shadow(..) => "shadow",
+            Item::Glyphs(..) => "glyphs",
         })
         .collect();
     assert_eq!(kinds, ["clip", "layer", "fill", "end", "fill", "fill", "end", "fill"]);
@@ -379,4 +380,43 @@ fn a_picture_is_sampled_as_finely_as_its_mapping_needs() {
     assert_eq!(low(0.5, 0.5, 0.0), ImageQuality::Medium);
     assert_eq!(low(0.49, 1.0, 0.0), ImageQuality::High);
     assert_eq!(low(1.0, 0.25, 0.0), ImageQuality::High);
+}
+
+fn glyph_run(size: f32) -> GlyphRun {
+    let font = crate::glyph::tests::font();
+    let glyphs = crate::glyph::tests::line(&font, size, "Tx", 10.0, 20.0);
+    GlyphRun::new(font, size, glyphs)
+}
+
+#[test]
+fn text_moved_and_scaled_evenly_is_drawn_from_the_glyph_cache_in_device_pixels() {
+    let mut scene = Scene::new(2.0);
+    let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 100.0, 100.0));
+    let run = glyph_run(12.0);
+    painter.transform(Transform::translate(Vector::new(5.0, 0.5)), |p| {
+        p.glyphs(&run, BLACK, Antialias::Lcd(crate::glyph::Subpixel::HorizontalRgb));
+    });
+    let [Item::Glyphs(drawn, _)] = scene.items() else { panic!("one run") };
+    assert_eq!(drawn.size, 24.0);
+    assert_eq!((drawn.glyphs[0].x, drawn.glyphs[0].y), (30.0, 41.0));
+    assert_eq!(drawn.antialias, Antialias::Gray, "LCD text is gray at scale 2");
+}
+
+#[test]
+fn rotated_and_very_large_text_is_filled_from_outlines() {
+    for (transform, size) in [(Transform::rotate(0.3), 12.0), (Transform::identity(), 300.0)] {
+        let mut scene = Scene::new(1.0);
+        let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 100.0, 100.0));
+        painter.transform(transform, |p| p.glyphs(&glyph_run(size), BLACK, Antialias::Gray));
+        assert_eq!(scene.items().len(), 2, "two glyphs");
+        assert!(scene.items().iter().all(|item| matches!(item, Item::Fill(..))));
+    }
+}
+
+#[test]
+fn invisible_text_records_nothing() {
+    let mut scene = Scene::new(1.0);
+    let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 100.0, 100.0));
+    painter.glyphs(&glyph_run(12.0), BLACK.with_alpha(0.0), Antialias::Gray);
+    assert!(scene.is_empty());
 }

@@ -19,6 +19,8 @@ use vello_common::kurbo::{Affine, BezPath, Rect, Shape as _};
 use vello_common::paint::Image;
 use vello_common::peniko::{self, Compose, Fill as FillRule, Mix};
 
+use crate::glyph::{Antialias, Run};
+
 /// How a group's pixels combine with what is under them: the sixteen
 /// modes of CSS Compositing, each composited source over.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -248,6 +250,7 @@ pub(crate) struct Shadow {
 #[derive(Clone, Debug)]
 pub(crate) enum Item {
     Fill(Fill, Bounds),
+    Glyphs(Run, Bounds),
     Shadow(Shadow, Bounds),
     Begin(Group),
     End,
@@ -257,7 +260,7 @@ impl Item {
     /// The pixels it can touch.
     pub(crate) fn bounds(&self) -> Bounds {
         match self {
-            Self::Fill(_, bounds) | Self::Shadow(_, bounds) => *bounds,
+            Self::Fill(_, bounds) | Self::Glyphs(_, bounds) | Self::Shadow(_, bounds) => *bounds,
             Self::Begin(group) => group.bounds,
             Self::End => Bounds::EMPTY,
         }
@@ -326,6 +329,26 @@ impl Scene {
         let bounds = Bounds::around(fill.geometry.bounding_box());
         if !bounds.is_empty() {
             self.items.push(Item::Fill(fill, bounds));
+        }
+    }
+
+    /// Records a glyph run. LCD text is drawn only where it can be right
+    /// (section 36.2): at a scale under 1.5, and outside any layer or blur,
+    /// which may fade it or show it over what is not opaque; elsewhere the
+    /// run is gray.
+    pub(crate) fn glyphs(&mut self, mut run: Run) {
+        let in_layer = self.open.iter().any(|&begin| {
+            matches!(
+                &self.items[begin],
+                Item::Begin(Group { kind: GroupKind::Layer { .. } | GroupKind::Blur { .. }, .. })
+            )
+        });
+        if self.scale >= 1.5 || in_layer {
+            run.antialias = Antialias::Gray;
+        }
+        let bounds = run.bounds();
+        if !bounds.is_empty() && !run.glyphs.is_empty() {
+            self.items.push(Item::Glyphs(run, bounds));
         }
     }
 

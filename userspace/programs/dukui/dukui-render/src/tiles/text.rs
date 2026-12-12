@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The mask stage: a glyph run painted into a context from its glyphs'
+//! cached coverage.
+//!
+//! The coverage of the run's glyphs that fall in the context is gathered
+//! into one mask, overlapping glyphs combined as source over combines
+//! them, so the run is the same as each glyph painted in turn. The mask
+//! becomes strips of the fine stage's shape, four rows high, which the
+//! context fills in the run's color, in order with everything else; LCD
+//! text keeps each pixel's three coverages beside the strips.
+
+use std::sync::Arc;
+use std::vec::Vec;
+
+use vello_common::encode::ComponentCoverage;
+use vello_common::paint::PaintType;
+use vello_common::strip::Strip;
+use vello_cpu::RenderContext;
+
+use crate::glyph::{Antialias, Placed, Run};
+use crate::scene::Bounds;
+
+/// The fine stage's strips are this many rows high, and start on a column
+/// that is a multiple of it.
+const STRIP: i32 = 4;
+
+/// Buffers a thread paints runs with, kept between runs and frames.
+#[derive(Debug, Default)]
+pub(super) struct TextTools {
+    mask: Vec<u8>,
+    strips: Vec<Strip>,
+    alphas: Vec<u8>,
+}
+
+/// Paints `run`, whose glyphs `placed` holds, into `context`, whose top
+/// left is at `origin` in the scene's pixels.
+pub(super) fn paint(
+    context: &mut RenderContext,
+    run: &Run,
+    placed: &[Placed],
+    origin: (i32, i32),
+    tools: &mut TextTools,
+) {
+    let canvas =
+        Bounds { x0: 0, y0: 0, x1: i32::from(context.width()), y1: i32::from(context.height()) };
+    let local = |glyph: &Placed| Bounds {
+        x0: glyph.x.saturating_sub(origin.0),
+        y0: glyph.y.saturating_sub(origin.1),
+        x1: glyph.x.saturating_sub(origin.0).saturating_add(i32::from(glyph.coverage.width)),
+        y1: glyph.y.saturating_sub(origin.1).saturating_add(i32::from(glyph.coverage.height)),
+    };
+    let touched = placed.iter().fold(Bounds::EMPTY, |all, glyph| all.union(local(glyph)));
+    let touched = touched.intersect(canvas);
+    if touched.is_empty() {
+        return;
+    }
+    // Whole strips, which the context's size (a multiple of four) holds.
+    let area = Bounds {
+        x0: touched.x0 - touched.x0 % STRIP,
+        y0: touched.y0 - touched.y0 % STRIP,
+        x1: round_up(touched.x1).min(canvas.x1),
+        y1: round_up(touched.y1).min(canvas.y1),
+    };
+    let depth: usize = match run.antialias {
+        Antialias::Gray => 1,
+        Antialias::Lcd(_) => 3,
+    };
+    let width = area.width() as usize;
+    let height = area.height() as usize;
+    let TextTools { mask, strips, alphas } = tools;
+    mask.clear();
+    mask.resize(width * height * depth, 0);
+    for glyph in placed {
+        add(mask, width, depth, area, local(glyph), glyph);
+    }
+    strips.clear();
+    alphas.clear();
+    for band in 0..height / 4 {
+        let row =
+            |y: usize| &mask[(band * 4 + y) * width * depth..(band * 4 + y + 1) * width * depth];
+        let lit =
+            |x: usize| (0..4).any(|y| row(y)[x * depth..(x + 1) * depth].iter().any(|&v| v > 0));
+        let Some(first) = (0..width).find(|&x| lit(x)) else { continue };
+        let last = (first..width).rev().find(|&x| lit(x)).unwrap_or(first);
+        let (start, end) = (first / 4 * 4, ((last + 4) / 4 * 4).min(width));
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "inside a context, whose sides are u16"
+        )]
+        #[expect(clippy::cast_sign_loss, reason = "inside a context, so not negative")]
+        let (x, y) = ((area.x0 + start as i32) as u16, (area.y0 + band as i32 * 4) as u16);
+        strips.push(Strip::new(x, y, alpha_index(alphas.len()), false));
+        for column in start..end {
+            for y in 0..4 {
+                alphas.push(match run.antialias {
+                    Antialias::Gray => row(y)[column],
+                    Antialias::Lcd(_) => 255,
+                });
+            }
+        }
+    }
+    let Some(last) = strips.last() else { return };
+    let last_y = last.y;
+    strips.push(Strip::sentinel(last_y, alpha_index(alphas.len())));
+    match run.antialias {
+        Antialias::Gray => {
+            context.reset_paint_transform();
+            context.set_paint(PaintType::Solid(run.color));
+            context.fill_strips(strips, alphas);
+        }
+        Antialias::Lcd(_) => {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "inside a context, whose sides are u16"
+            )]
+            let coverage = ComponentCoverage {
+                values: Arc::from(mask.as_slice()),
+                x: area.x0,
+                y: area.y0,
+                width: width as u16,
+                height: height as u16,
+            };
+            context.fill_strips_with_component_coverage(strips, alphas, run.color, coverage);
+        }
+    }
+}
+
+/// Adds one glyph's coverage, whose pixels lie at `at`, into the mask over
+/// `area`: `a + b - ab`, rounded, for each value.
+fn add(mask: &mut [u8], width: usize, depth: usize, area: Bounds, at: Bounds, glyph: &Placed) {
+    let meet = at.intersect(area);
+    if meet.is_empty() {
+        return;
+    }
+    let glyph_width = usize::from(glyph.coverage.width);
+    let columns = meet.width() as usize * depth;
+    for y in meet.y0..meet.y1 {
+        let from = (to_usize(y - at.y0) * glyph_width + to_usize(meet.x0 - at.x0)) * depth;
+        let to = (to_usize(y - area.y0) * width + to_usize(meet.x0 - area.x0)) * depth;
+        let source = &glyph.coverage.values[from..from + columns];
+        for (into, &value) in mask[to..to + columns].iter_mut().zip(source) {
+            *into = union(*into, value);
+        }
+    }
+}
+
+/// Two coverages combined as source over combines them.
+fn union(a: u8, b: u8) -> u8 {
+    let (a, b) = (u32::from(a), u32::from(b));
+    // a·b/255, rounded, in integers; at most 255.
+    let product = a * b + 128;
+    let both = (product + (product >> 8)) >> 8;
+    #[expect(clippy::cast_possible_truncation, reason = "a + b - ab/255 is at most 255")]
+    let out = (a + b - both) as u8;
+    out
+}
+
+fn round_up(value: i32) -> i32 {
+    value.saturating_add(STRIP - 1) / STRIP * STRIP
+}
+
+/// A non-negative length or offset inside a context.
+fn to_usize(value: i32) -> usize {
+    usize::try_from(value).expect("inside a context, so not negative")
+}
+
+/// An index into a context's alphas, which holds at most a context's pixels.
+fn alpha_index(len: usize) -> u32 {
+    u32::try_from(len).expect("a context's pixels number fewer than 2³¹")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn union_is_source_over_on_coverage() {
+        assert_eq!(union(0, 0), 0);
+        assert_eq!(union(255, 0), 255);
+        assert_eq!(union(0, 255), 255);
+        assert_eq!(union(255, 255), 255);
+        assert_eq!(union(128, 128), 192);
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                let exact = f64::from(a) + f64::from(b) - f64::from(a) * f64::from(b) / 255.0;
+                assert!((f64::from(union(a, b)) - exact).abs() <= 0.5 + 1e-9, "{a} {b}");
+                assert_eq!(union(a, b), union(b, a));
+            }
+        }
+    }
+}

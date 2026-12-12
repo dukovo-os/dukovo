@@ -20,6 +20,7 @@ use vello_common::peniko::{self, Extend, Fill as FillRule, ImageQuality, ImageSa
 
 use crate::color::Color;
 use crate::geometry::{Path, Point, Rect, Shape, Transform, Vector};
+use crate::glyph::{Antialias, Glyph, GlyphRun, Run, outline_path};
 use crate::gradient::{Gradient, Kind};
 use crate::image::Image;
 use crate::scene::{BlendMode, Brush, Fill, Geometry, GroupKind, Scene, Shadow as SceneShadow};
@@ -186,6 +187,60 @@ impl<'a> Painter<'a> {
         let geometry = geometry(&rect.to_path(), &self.device());
         let brush = self.image_brush(image, Some(rect));
         self.scene.fill(Fill { geometry, rule: FillRule::NonZero, brush });
+    }
+
+    /// Draws `run` in `color`, each glyph's origin where the painter's space
+    /// puts it. Where the transform only moves and scales evenly, the
+    /// glyphs come from the cache of rasterized coverage, smoothed by
+    /// `antialias` (LCD only where it can be right, section 36.2);
+    /// elsewhere, and for glyphs too large to cache, each glyph's outline is
+    /// filled, in gray.
+    pub fn glyphs(&mut self, run: &GlyphRun, color: Color, antialias: Antialias) {
+        let color = standard(color);
+        if color.components[3] == 0.0 || run.glyphs.is_empty() {
+            return;
+        }
+        let device = self.device();
+        let [a, b, c, d, e, f] = device.to_kurbo().as_coeffs();
+        #[expect(clippy::cast_possible_truncation, reason = "a text size is a small number")]
+        let size = (f64::from(run.size) * a) as f32;
+        let cached =
+            b == 0.0 && c == 0.0 && a == d && a > 0.0 && size > 0.0 && size <= LARGEST_CACHED;
+        if cached {
+            #[expect(clippy::cast_possible_truncation, reason = "device pixels fit an f32")]
+            let glyphs: Vec<Glyph> = run
+                .glyphs
+                .iter()
+                .map(|glyph| Glyph {
+                    id: glyph.id,
+                    x: (a * f64::from(glyph.x) + e) as f32,
+                    y: (d * f64::from(glyph.y) + f) as f32,
+                })
+                .filter(|glyph| glyph.x.is_finite() && glyph.y.is_finite())
+                .collect();
+            self.scene.glyphs(Run {
+                font: run.font.clone(),
+                size,
+                coords: Arc::clone(&run.coords),
+                glyphs: glyphs.into(),
+                one_position: run.one_position,
+                color,
+                antialias,
+            });
+            return;
+        }
+        for glyph in &run.glyphs {
+            let Some(outline) = outline_path(&run.font, glyph.id, run.size, &run.coords) else {
+                continue;
+            };
+            let at = Vector::new(f64::from(glyph.x), f64::from(glyph.y));
+            let path = map_path(&outline, &Transform::translate(at).then(&device));
+            self.scene.fill(Fill {
+                geometry: Geometry::Path(Arc::new(path)),
+                rule: FillRule::NonZero,
+                brush: Brush::Solid(color),
+            });
+        }
     }
 
     /// Strokes the outline of `shape` with `paint` in the style `style`.
@@ -376,6 +431,11 @@ fn sampling(to_device: &Affine) -> ImageQuality {
     let (across, down) = ((a * a + b * b).sqrt(), (c * c + d * d).sqrt());
     if across < 0.5 || down < 0.5 { ImageQuality::High } else { ImageQuality::Medium }
 }
+
+/// The largest text, in device pixels an em, drawn from cached coverage:
+/// larger glyphs are filled from their outlines, which costs little at
+/// that size and keeps the cache for the many small ones.
+const LARGEST_CACHED: f32 = 256.0;
 
 /// `fraction` held from 0 to 1, where not a number is 0.
 fn held(fraction: f32) -> f32 {
