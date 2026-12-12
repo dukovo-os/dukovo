@@ -30,10 +30,12 @@ to plan on.
 - **The gates come early.** `cargo semver-checks` runs in CI on `dukui`
   and `dukui-macros` from the first crates, as advice until 1.0 and as a
   gate from it; the C interface's soname carries its major version.
-- **The API leaves room from the start.** Public enums and option
-  structs are non-exhaustive, options are builder methods, traits apps
-  must not implement are sealed, and no dependency's type appears in
-  the public API.
+- **The API leaves room from the start.** In the crates apps depend
+  on, `dukui` and `dukui-macros`, public enums and option structs are
+  non-exhaustive, options are builder methods, traits apps must not
+  implement are sealed, and no dependency's type appears in the public
+  API. The crates beneath them, such as `dukui-platform` and
+  `dukui-tokens`, are seen by no app and change with them.
 - **Protocols follow Wayland's rule** in every version: a new version
   adds, never changes (ADR 1020).
 

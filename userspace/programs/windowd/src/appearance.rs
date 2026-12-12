@@ -14,7 +14,9 @@
 //! What a change touches is noted as it happens ([`Appearance::dressed`]
 //! and [`Appearance::set`]) and sent once, when the desktop settles
 //! ([`Appearance::flush`]), so that a theme change and a setting read
-//! together are one batch.
+//! together are one batch. The desktop settles after every event, and
+//! the look seldom changes: nothing is looked at then unless the look
+//! changed or a program bound since.
 //!
 //! The table of tokens goes to each program in a memory file of its
 //! own, which windowd writes once and never changes: a program that
@@ -46,7 +48,7 @@ use crate::shell::Shell;
 /// say: the same for all but their languages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Told {
-    tokens: String,
+    tokens: Arc<str>,
     scheme: look::Scheme,
     window: (String, u32, u32),
     text_size: u32,
@@ -72,14 +74,19 @@ struct Bound {
 #[derive(Debug)]
 pub struct Appearance {
     display: DisplayHandle,
-    /// The theme's side of it, as the desktop is drawn with it.
+    /// The theme's side of it, as the desktop is drawn with it, and
+    /// its table of tokens written out, which every program is sent.
     dress: Dress,
+    tokens: Arc<str>,
     /// The settings' side: what is reduced, the desktop style, and the
     /// person's languages, formats and units.
     reduce: u32,
     style: &'static str,
     locale: Locale,
     objects: Vec<Bound>,
+    /// The look changed, or a program bound, since programs were last
+    /// told.
+    stale: bool,
 }
 
 /// `text` as an argument of an event, cut to [`TEXT_MOST`] bytes.
@@ -91,6 +98,23 @@ fn text(text: &str) -> Argument<ObjectId, RawFd> {
     // A zero byte ends a string of the protocol's.
     let whole: Vec<u8> = text.as_bytes()[..end].iter().copied().filter(|&byte| byte != 0).collect();
     Argument::Str(Some(Box::new(CString::new(whole).unwrap_or_default())))
+}
+
+/// `languages` as the event lists them, a space between each: as many
+/// whole tags as [`TEXT_MOST`] bytes hold, so that none is cut.
+fn listed(languages: &[String]) -> String {
+    let mut listed = String::new();
+    for language in languages {
+        let space = usize::from(!listed.is_empty());
+        if listed.len() + space + language.len() > TEXT_MOST {
+            break;
+        }
+        if space == 1 {
+            listed.push(' ');
+        }
+        listed.push_str(language);
+    }
+    listed
 }
 
 /// The percent of the size a theme is designed for that `size` makes
@@ -117,19 +141,24 @@ impl Appearance {
     /// one that is built in.
     pub fn new(display: &DisplayHandle) -> Appearance {
         let settings = Settings::default();
+        let dress = Dress::default();
         Appearance {
             display: display.clone(),
-            dress: Dress::default(),
+            tokens: dress.tokens.write().into(),
+            dress,
             reduce: 0,
             style: settings.look.style.word(),
             locale: settings.locale,
             objects: Vec::new(),
+            stale: false,
         }
     }
 
     /// The desktop is drawn with `dress` from now on.
     pub fn dressed(&mut self, dress: &Dress) {
         self.dress = dress.clone();
+        self.tokens = dress.tokens.write().into();
+        self.stale = true;
     }
 
     /// The person's settings are `settings` from now on.
@@ -139,6 +168,7 @@ impl Appearance {
         self.reduce |= if look.opaque { reduce::TRANSPARENCY } else { 0 };
         self.style = look.style.word();
         self.locale = settings.locale.clone();
+        self.stale = true;
     }
 
     /// What a program of the application `app` is told now.
@@ -161,14 +191,14 @@ impl Appearance {
         }
         let formats = self.locale.formats.clone().unwrap_or_else(|| languages[0].clone());
         Told {
-            tokens: dress.tokens.write(),
+            tokens: self.tokens.clone(),
             scheme,
-            window: (dress.colour_name.clone(), rgb, intensity),
+            window: (dress.color_name.clone(), rgb, intensity),
             text_size: percent_of(dress.size),
             reduce: self.reduce,
             renderer: if glass { Renderer::Glass } else { Renderer::Basic },
             style: self.style.to_owned(),
-            languages: languages.join(" "),
+            languages: listed(&languages),
             formats,
             units: (self.locale.measurement, self.locale.temperature),
         }
@@ -191,6 +221,9 @@ impl Appearance {
     /// batch that ends in `done`. Returns what could not be sent, a
     /// line for each thing.
     pub fn flush(&mut self) -> Vec<String> {
+        if !core::mem::take(&mut self.stale) {
+            return Vec::new();
+        }
         let mut said = Vec::new();
         let mut objects = core::mem::take(&mut self.objects);
         for bound in &mut objects {
@@ -263,6 +296,7 @@ impl Appearance {
     /// is an app: it is told everything when the desktop next settles.
     fn bound(&mut self, object: ObjectId, app: Option<String>) {
         self.objects.push(Bound { object, app, told: None });
+        self.stale = true;
     }
 
     /// `object` is gone: nothing more is sent to it.

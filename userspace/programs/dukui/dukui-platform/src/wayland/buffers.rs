@@ -104,6 +104,9 @@ struct Entry {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Ledger {
     entries: [Entry; BUFFERS],
+    /// The size of the last frame sent, whose damage the next frame's
+    /// is told against.
+    last: Option<(u32, u32)>,
 }
 
 impl Ledger {
@@ -128,9 +131,12 @@ impl Ledger {
         }
         let rows = entry.stale.with(&changed).rows(size.1);
         *entry = Entry { busy: true, stale: Stale::Nothing, ..*entry };
+        // A frame of another size than the last says nothing of what
+        // it changed in the buffers of the last: they lack all of it.
+        let resized = self.last.replace(size) != Some(size);
         for (other, entry) in self.entries.iter_mut().enumerate() {
             if other != at {
-                entry.stale = entry.stale.with(&changed);
+                entry.stale = if resized { Stale::All } else { entry.stale.with(&changed) };
             }
         }
         rows
@@ -150,11 +156,19 @@ impl Ledger {
     }
 }
 
-/// A buffer, made of a file the window server maps.
+/// A buffer, made of a file the window server maps. Dropping it
+/// destroys it, so that the window server lets go of its memory: a
+/// buffer is dropped only while the window server does not read it.
 #[derive(Debug)]
 struct Buffer {
     object: wl_buffer::WlBuffer,
     file: File,
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        self.object.destroy();
+    }
 }
 
 /// A window's buffers.
@@ -210,14 +224,6 @@ impl Buffers {
     /// another kind.
     pub(super) fn sent_elsewhere(&mut self) {
         self.ledger.sent_elsewhere();
-    }
-}
-
-impl Drop for Buffers {
-    fn drop(&mut self) {
-        for buffer in self.buffers.iter().flatten() {
-            buffer.object.destroy();
-        }
     }
 }
 
@@ -319,6 +325,33 @@ mod tests {
         ledger.send(0, SIZE, &[]);
         ledger.released(0);
         assert_eq!(ledger.send(0, (100, 60), &[rect(1, 1)]), 0..60);
+    }
+
+    #[test]
+    fn a_frame_of_another_size_leaves_a_buffer_of_that_size_wholly_behind() {
+        let mut ledger = Ledger::default();
+        ledger.send(0, SIZE, &[]);
+        ledger.send(1, (100, 60), &[]);
+        ledger.released(0);
+        ledger.released(1);
+        // Back to the first size: buffer 1 is of the other size, and
+        // buffer 0 holds a frame two frames old.
+        ledger.send(0, SIZE, &[rect(1, 1)]);
+        ledger.send(1, SIZE, &[rect(2, 1)]);
+        ledger.released(0);
+        assert_eq!(ledger.send(0, SIZE, &[rect(3, 1)]), 2..4);
+        let mut resized = Ledger::default();
+        resized.send(0, SIZE, &[]);
+        resized.send(1, SIZE, &[]);
+        resized.released(0);
+        resized.released(1);
+        // A frame of the first size comes between two of the second:
+        // buffer 0 is of the second size, and lacks all of the frame
+        // after it.
+        resized.send(0, (100, 60), &[rect(1, 1)]);
+        resized.send(1, SIZE, &[rect(1, 1)]);
+        resized.released(0);
+        assert_eq!(resized.send(0, (100, 60), &[rect(5, 1)]), 0..60);
     }
 
     #[test]

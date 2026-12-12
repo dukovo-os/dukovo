@@ -37,6 +37,29 @@ fn a_window_s_clock_names_its_screen_its_refresh_and_the_lead() {
 }
 
 #[test]
+fn the_lead_holds_the_time_the_card_needs_before_a_beat() {
+    let mut world = World::one_screen();
+    // Longer than windowd takes to draw any frame of these tests.
+    world.card.latch_ns.set(12_000_000);
+    let program = world.program();
+    world.show(&program, (320, 200), 7);
+    world.ask(&program, |client| client.hear_frame_clock().unwrap());
+    world.show(&program, (320, 200), 8);
+    world.settle();
+    let timing = heard(&mut world, &program).timing.unwrap();
+    assert!((12_500_000..PERIOD_NS).contains(&timing.lead_ns), "{timing:?}");
+}
+
+#[test]
+fn a_clock_for_a_surface_that_is_no_toplevel_s_ends_the_program() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    let asked = world.ask(&program, window_test::Client::hear_frame_clock_of_a_plain_surface);
+    let why = asked.unwrap_err();
+    assert!(why.contains("not an xdg_toplevel's"), "{why}");
+}
+
+#[test]
 fn a_clock_asked_for_before_the_window_shows_is_told_once_it_does() {
     let mut world = World::one_screen();
     let program = world.program();

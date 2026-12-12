@@ -27,7 +27,7 @@
 
 use std::cell::{RefCell, RefMut};
 use std::collections::VecDeque;
-use std::ffi::CString;
+use std::ffi::CStr;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
@@ -214,14 +214,14 @@ impl Accessible {
     /// its tree, if it describes the window: with the protocol's `act`
     /// event, or with `act_on` and `argument` for an action of version
     /// 2, which a program of version 1 is not asked.
-    pub fn act(&self, display: &DisplayHandle, node: u32, action: Action, argument: &CString) {
+    pub fn act(&self, display: &DisplayHandle, node: u32, action: Action, argument: &CStr) {
         let Some(object) = self.object.as_ref().filter(|_| self.tree_wanted()) else { return };
         let serial = u32::from(SERIAL_COUNTER.next_serial());
         let (opcode, args) = if action.has_argument() {
             if self.version < accessible::PARTS_SINCE {
                 return;
             }
-            let argument = Argument::Str(Some(Box::new(argument.clone())));
+            let argument = Argument::Str(Some(Box::new(argument.to_owned())));
             let args = [Argument::Uint(node), Argument::Uint(action as u32), argument];
             (accessible::ACT_ON, args.into_iter().chain([Argument::Uint(serial)]).collect())
         } else {
@@ -344,7 +344,7 @@ impl ObjectData<Shell> for Object {
         handle: &Handle,
         shell: &mut Shell,
         _client: ClientId,
-        mut request: Message<ObjectId, OwnedFd>,
+        request: Message<ObjectId, OwnedFd>,
     ) -> Option<Arc<dyn ObjectData<Shell>>> {
         if request.opcode == accessible::SPOT {
             let &[
@@ -371,6 +371,36 @@ impl ObjectData<Shell> for Object {
             accessible::UPDATE_PART => false,
             _ => return None,
         };
+        // An update that is dropped is dropped whole: nothing is owed.
+        let _ = self.updated(handle, shell, request, last);
+        None
+    }
+
+    fn destroyed(
+        self: Arc<Self>,
+        _handle: &Handle,
+        shell: &mut Shell,
+        _client: ClientId,
+        object: ObjectId,
+    ) {
+        let Some(window) = self.window(shell, &object) else { return };
+        *Accessible::of(&window) = Accessible::default();
+        // The reader forgets what the window held.
+        shell.reader.undescribed(&window);
+    }
+}
+
+impl Object {
+    /// Passes the update or the piece of one that `request` carries to
+    /// the reader: the update's `last` piece, or one before it. None
+    /// where it went nowhere: its window is gone, or nothing reads it.
+    fn updated(
+        &self,
+        handle: &Handle,
+        shell: &mut Shell,
+        mut request: Message<ObjectId, OwnedFd>,
+        last: bool,
+    ) -> Option<()> {
         let [Argument::Fd(_), Argument::Uint(size)] = &request.args[..] else { return None };
         let size = *size;
         let too_large = || {
@@ -408,20 +438,7 @@ impl ObjectData<Shell> for Object {
             let listens = shell.reader.listens_to(&window);
             accessible.want(&display, listens);
         }
-        None
-    }
-
-    fn destroyed(
-        self: Arc<Self>,
-        _handle: &Handle,
-        shell: &mut Shell,
-        _client: ClientId,
-        object: ObjectId,
-    ) {
-        let Some(window) = self.window(shell, &object) else { return };
-        *Accessible::of(&window) = Accessible::default();
-        // The reader forgets what the window held.
-        shell.reader.undescribed(&window);
+        Some(())
     }
 }
 

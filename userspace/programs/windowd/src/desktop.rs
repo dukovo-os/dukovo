@@ -188,6 +188,9 @@ where
     /// The reader key, while a screen reader listens (ADR 0884), and
     /// the time the keys' times are counted from for it.
     reader_key: ReaderKey,
+    /// Whether the desktop was in front when it last settled which
+    /// windows nobody sees, if it did.
+    unseen_front: Option<bool>,
     began: Instant,
     /// The keys of the keyboard's layout, to type what a braille
     /// display types with.
@@ -311,6 +314,7 @@ where
             locks: false,
             spoiled: 0,
             reader_key: ReaderKey::default(),
+            unseen_front: None,
             began: Instant::now(),
             typing,
             marks: true,
@@ -880,8 +884,14 @@ where
         }
         // After everything above that moves, draws or hides a window,
         // and the frames drawn anew, whose pixels are what hides what
-        // lies under them.
-        self.shell.settle_suspended(self.screens.front());
+        // lies under them. Nothing else changes who sees a window, and
+        // the reckoning is of every window's rectangles: it is skipped
+        // when none of that changed.
+        let front = self.screens.front();
+        if changed.windows || self.unseen_front != Some(front) {
+            self.unseen_front = Some(front);
+            self.shell.settle_suspended(front);
+        }
         // After the windows are placed, and with the lead of the frames
         // drawn so far.
         let timings = self.screens.timings();

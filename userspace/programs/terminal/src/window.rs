@@ -249,7 +249,10 @@ impl Window {
             let name = format!("window-{}", self.number);
             let _ = client::name_window(&backend, registry, global, &toplevel.id(), &name);
         }
+        // The program describes its windows in version 1, whose three
+        // actions are all it takes.
         let accessible = registry.as_ref().zip(told.describes).and_then(|(registry, global)| {
+            let global = (global.0, global.1.min(1));
             Accessible::of(&backend, registry, global, &toplevel.id()).ok()
         });
         // A commit with no picture asks for the first configure.

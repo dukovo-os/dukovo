@@ -615,7 +615,7 @@ pub fn run_screen() -> Result<ExitCode, String> {
         taken(SCREEN_HANDED[3])?,
     ];
     let woken = catch_signals().map_err(|err| format!("the signals could not be caught: {err}"))?;
-    let mut keeper = Keeper::for_screen(held, SERVER.into());
+    let mut keeper = Keeper::for_screen(held, server()?);
     let kept = keep(&mut keeper, &woken);
     keeper.over();
     kept.map(ExitCode::from)

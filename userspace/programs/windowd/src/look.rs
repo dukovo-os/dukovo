@@ -3,7 +3,7 @@
 
 //! What windowd draws its own things with (windowd(1), LOOKS): the
 //! theme the person's settings name, in the scheme and the window
-//! colour they chose, and the letters of the fonts it names. The
+//! color they chose, and the letters of the fonts it names. The
 //! tokens of the theme's `app` tables, resolved for the scheme, are
 //! part of it: they are what every program is told it looks like
 //! ([`crate::appearance`], ADR 1024).
@@ -84,7 +84,7 @@ pub struct Dress {
     pub tokens: Resolved,
     /// What the person chose of the window color: the name they gave
     /// it, or the theme's for the color it was designed in.
-    pub colour_name: String,
+    pub color_name: String,
     /// The window color as it is drawn with, its intensity, and
     /// whether the frames are of glass.
     pub chosen: Chosen,
@@ -104,7 +104,7 @@ impl Default for Dress {
             theme: Theme::basic(),
             letters: Rc::new(Fixed::new()),
             tokens: Resolved::built_in().clone(),
-            colour_name: Source::built_in().designed_name(),
+            color_name: Source::built_in().designed_name(),
             chosen: Source::built_in().first(),
             size: Size::Normal,
             named: theme::Fonts { family: String::new(), fallback: Vec::new() },
@@ -119,7 +119,7 @@ impl PartialEq for Dress {
         self.scheme == other.scheme
             && self.theme == other.theme
             && self.tokens == other.tokens
-            && self.colour_name == other.colour_name
+            && self.color_name == other.color_name
             && self.chosen == other.chosen
             && self.size == other.size
             && Rc::ptr_eq(&self.letters, &other.letters)
@@ -182,7 +182,7 @@ impl Dress {
         let chosen = source.chosen(looks.scheme, looks.colour.as_deref(), looks.intensity);
         // Reduced transparency leaves no frame translucent.
         let chosen = Chosen { glass: looks.glass && !looks.opaque, ..chosen };
-        let colour_name = match looks.colour.as_deref().filter(|name| source.colour(name).is_some())
+        let color_name = match looks.colour.as_deref().filter(|name| source.colour(name).is_some())
         {
             Some(name) => name.to_owned(),
             None => source.designed_name(),
@@ -202,16 +202,8 @@ impl Dress {
         let theme = source.theme(chosen).sized(looks.size);
         let tokens = source.app_tokens(looks.scheme);
         let size = looks.size;
-        let dress = Dress {
-            scheme: looks.scheme,
-            theme,
-            letters,
-            tokens,
-            colour_name,
-            chosen,
-            size,
-            named,
-        };
+        let dress =
+            Dress { scheme: looks.scheme, theme, letters, tokens, color_name, chosen, size, named };
         (dress, wrong)
     }
 }

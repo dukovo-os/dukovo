@@ -85,9 +85,11 @@ one of those is closed.
   not that the release image has no way in. The release image's
   absence of the global is checked by a unit test of windowd, which
   lists every global each kind of program is offered.
-- The `test-input` build of windowd is one more build in a test run. It
-  shares every crate below windowd with the other, so what it costs is
-  windowd's own compile.
+- The `test-input` build of windowd is one more build in a test run:
+  windowd, the driver and the test window, with their crates, in a
+  target directory of their own, so that the image's windowd is never
+  the one with test input. Its host tests and Clippy run with the
+  feature on as well, so the code no release image holds is checked.
 - What the driver later does beyond input, such as reading a window's
   tree to find a control by its role and name as the screen reader does,
   is served by the same feature, and ADR 0881 says that a release

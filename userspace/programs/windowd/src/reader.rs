@@ -462,8 +462,7 @@ impl Reader {
     fn act(&self, number: u32, node: u32, action: Option<Action>, argument: &CStr) {
         let Some(action) = action else { return };
         if let Some(known) = self.known.iter().find(|known| known.number == number) {
-            let argument = argument.to_owned();
-            Accessible::of(&known.window).act(&self.display, node, action, &argument);
+            Accessible::of(&known.window).act(&self.display, node, action, argument);
         }
     }
 

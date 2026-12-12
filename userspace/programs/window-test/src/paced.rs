@@ -47,6 +47,26 @@ impl Client {
         self.sent()
     }
 
+    /// Asks for the frame clock of a surface that has no role, which
+    /// only a program that breaks the protocol does.
+    ///
+    /// # Errors
+    ///
+    /// Always, when the window server keeps to the protocol: the error
+    /// it ends the connection with.
+    pub fn hear_frame_clock_of_a_plain_surface(&mut self) -> Outcome {
+        let backend = self.connection.backend();
+        let (Some(registry), Some(global), Some(compositor)) =
+            (&self.told.registry, self.told.clocks, &self.told.compositor)
+        else {
+            return Err("the window server offers no frame clock".into());
+        };
+        let surface = compositor.create_surface(&self.queue.handle(), ());
+        // The clock is let go of with the connection.
+        let _clock = FrameClock::of(&backend, &registry.id(), global, &surface.id())?;
+        self.sent()
+    }
+
     /// What the window server said of the window's frame clock, once
     /// the program has all it sent.
     ///

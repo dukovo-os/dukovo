@@ -178,22 +178,20 @@ impl Wayland {
     /// that hear them took in a batch.
     fn gather(&mut self) -> Result<(), PlatformError> {
         let told = &mut self.told;
-        if let Some(object) = &told.look {
+        // What an object heard is taken only once it heard another
+        // batch, which is seldom: this runs after every wait.
+        if let Some(object) = told.look.as_ref().filter(|object| object.batches() != told.looked) {
             let said = object.said();
-            if said.batches != told.looked {
-                told.looked = said.batches;
-                let tokens = tokens_or_built_in(object.tokens());
-                told.events.push_back(Event::Look(look_of(&said, tokens)));
-            }
+            told.looked = said.batches;
+            let tokens = tokens_or_built_in(object.tokens());
+            told.events.push_back(Event::Look(look_of(&said, tokens)));
         }
         for (window, shown) in &mut told.windows {
-            let Some(said) = shown.clock.as_ref().map(window_protocols::client::FrameClock::said)
+            let Some(clock) = shown.clock.as_ref().filter(|clock| clock.batches() != shown.timed)
             else {
                 continue;
             };
-            if said.batches == shown.timed {
-                continue;
-            }
+            let said = clock.said();
             shown.timed = said.batches;
             if let Some(timing) = said.timing {
                 let timing = FrameTiming {

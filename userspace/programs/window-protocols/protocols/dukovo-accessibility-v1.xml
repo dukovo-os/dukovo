@@ -179,7 +179,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         holds 16 MiB at the most. Pieces sent while the wanted event
         does not ask for the tree are dropped with the update they
         begin, and so is an update one of whose files is not at least
-        size bytes long.
+        size bytes long. An update sent in pieces is dropped, too,
+        while the desktop's screen reader is one that takes no pieces.
       </description>
       <arg name="fd" type="fd"/>
       <arg name="size" type="uint"/>

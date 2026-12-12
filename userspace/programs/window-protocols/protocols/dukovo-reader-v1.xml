@@ -136,8 +136,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <request name="act">
       <description summary="ask something of a node of a window">
         Passed to the window's program as the act event of its
-        accessible object. The action is one of
-        dukovo_accessible_v1's.
+        accessible object. The action is one of dukovo_accessible_v1's
+        that takes no argument: focus, click or show; an action that
+        takes one comes only by act_on, and is dropped here.
       </description>
       <arg name="window" type="uint"/>
       <arg name="node" type="uint"/>
@@ -167,7 +168,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         Passed to the window's program as the act_on event of its
         accessible object, if the program speaks version 2 of it, as
         the speaks event said; to no program otherwise. The action and
-        its argument are as dukovo_accessible_v1's act_on has them.
+        its argument are as dukovo_accessible_v1's act_on has them; an
+        argument is at most 1024 bytes.
       </description>
       <arg name="window" type="uint"/>
       <arg name="node" type="uint"/>

@@ -18,6 +18,11 @@ pub const UPDATE_MOST: u32 = 256 * 1024;
 /// `update_part` requests and the `update` that ends them.
 pub const PIECES_MOST: u32 = 64;
 
+/// The most bytes the argument of an `act_on` has: a command's ID, a
+/// value or a selection is far shorter, and a message of the protocol
+/// holds no more than 4096 bytes.
+pub const ARGUMENT_MOST: usize = 1024;
+
 /// `dukovo_accessibility_manager_v1`: the global that gives windows
 /// their accessible objects.
 pub static MANAGER: Interface = Interface {

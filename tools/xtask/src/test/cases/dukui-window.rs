@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A DukUI window driven from outside its process (ADR 1039). alice signs
-//! in and starts a window server built for test images, with the feature
-//! `test-input`, from a disk: it is the desktop's keeper and its server
-//! both, and runs a script as the desktop's command. The script starts
-//! `dukui-test window --name one`, a DukUI window that says what it hears,
-//! and drives it with `dukui-driver`; everything they say goes to the
-//! kernel's log, where the host reads it:
+//! in and starts a window server built for test images, with the
+//! feature `test-input`, from a disk: it is the desktop's keeper and its
+//! server both, and runs a script as the desktop's command. The script
+//! starts the test window, `dukui-test window --name one`, a DukUI
+//! window that says what it hears, and drives it with `dukui-driver`;
+//! everything they say goes to the kernel's log, where the host reads
+//! it:
 //!
 //! - the window is listed with its app ID and title, and has the keyboard;
 //! - a key the driver presses reaches the window as a key of its own;
@@ -36,13 +37,16 @@ const PACKAGES: [&str; 3] = ["windowd", "dukui-driver", "dukui-test"];
 const FEATURE: &str = "windowd/test-input";
 
 /// The script the desktop runs. Each tool's output goes to the kernel's
-/// log, after a line that says which step it is.
+/// log, after a line that says which step it is. The first window of a
+/// boot is given a minute, as the first program of its kind starts
+/// slowly on an emulated processor; the script waits for the window to
+/// end before it does, so that the desktop outlives it.
 const SCRIPT: &str = "\
 D=/volumes/vdb
 L=/devices/kmsg
 $D/dukui-test window --name one >$L 2>&1 &
 echo 'dukui-window: waiting' >$L
-$D/dukui-driver wait org.dukovo.DukuiTest >$L 2>&1
+$D/dukui-driver wait org.dukovo.DukuiTest 60 >$L 2>&1
 echo 'dukui-window: windows' >$L
 $D/dukui-driver windows >$L 2>&1
 echo 'dukui-window: keys' >$L
@@ -51,6 +55,7 @@ echo 'dukui-window: color' >$L
 $D/dukui-driver tell one color 2266aa >$L 2>&1
 echo 'dukui-window: quit' >$L
 $D/dukui-driver tell one quit >$L 2>&1
+wait
 echo 'dukui-window: done' >$L
 ";
 
@@ -82,6 +87,7 @@ pub const CASE: Case = Case {
 pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     let toolchain = crate::ports::find_toolchain(ctx).map_err(|err| err.to_string())?;
     let target = ctx.target.join(TARGET);
+    userspace::forget_stale_std_in(ctx, &toolchain, &target).map_err(|err| err.to_string())?;
     let mut cmd = userspace::std_cargo(ctx, "build", &toolchain);
     cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", FEATURE]);
     for package in PACKAGES {

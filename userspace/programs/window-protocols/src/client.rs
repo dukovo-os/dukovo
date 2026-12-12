@@ -53,6 +53,8 @@ pub enum NotSent {
     /// The window server speaks a version of the protocol that came
     /// before the request.
     Older,
+    /// A text it carries is longer than the protocol allows.
+    TooLong,
 }
 
 impl fmt::Display for NotSent {
@@ -61,6 +63,7 @@ impl fmt::Display for NotSent {
             NotSent::Gone => "the object is gone",
             NotSent::ZeroByte => "the name has a zero byte in it",
             NotSent::Older => "the window server speaks an older version",
+            NotSent::TooLong => "a text is longer than the protocol allows",
         })
     }
 }
@@ -753,8 +756,9 @@ impl Reader {
     ///
     /// # Errors
     ///
-    /// When the connection is gone, or the window server speaks
-    /// version 1 of the reader's protocol.
+    /// When the connection is gone, the window server speaks version 1
+    /// of the reader's protocol, or `argument` is longer than
+    /// [`accessibility::ARGUMENT_MOST`].
     pub fn act_on(
         &self,
         window: u32,
@@ -764,6 +768,9 @@ impl Reader {
     ) -> Result<(), NotSent> {
         if version(&self.backend, &self.object) < reader::PARTS_SINCE {
             return Err(NotSent::Older);
+        }
+        if argument.len() > accessibility::ARGUMENT_MOST {
+            return Err(NotSent::TooLong);
         }
         let args = [window, node, action as u32].map(Argument::Uint);
         self.ask(asks::ACT_ON, args.into_iter().chain([text(argument)]))
@@ -991,6 +998,13 @@ impl Look {
         self.sees.0.lock().unwrap_or_else(PoisonError::into_inner).said.clone()
     }
 
+    /// How many batches the window server ended with `done`: a program
+    /// that looks after each wait takes [`Look::said`] only when this
+    /// changed.
+    pub fn batches(&self) -> u32 {
+        self.sees.0.lock().unwrap_or_else(PoisonError::into_inner).said.batches
+    }
+
     /// The file of tokens the window server last sent, as of the last
     /// `done`: the compact form, for `dukui-tokens` to read. `None`
     /// before one came.
@@ -1025,8 +1039,10 @@ impl Look {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClockSaid {
     /// The screen the window follows, as the program's own `wl_output`
-    /// for it names it; none while the window server has not said, and
-    /// for a screen the program bound no `wl_output` for.
+    /// for it last named it; none while none was named. A window that
+    /// moves to a screen the program bound no `wl_output` for is not
+    /// told of it, and this still names the screen before: the timing
+    /// is what such a program follows (dukovo-frame-clock(7)).
     pub output: Option<ObjectId>,
     /// How the screen refreshes and how long before that a commit must
     /// arrive.
@@ -1123,6 +1139,13 @@ impl FrameClock {
     /// it ended with `done`.
     pub fn said(&self) -> ClockSaid {
         self.paces.0.lock().unwrap_or_else(PoisonError::into_inner).said.clone()
+    }
+
+    /// How many batches the window server ended with `done`: a program
+    /// that looks after each wait takes [`FrameClock::said`] only when
+    /// this changed.
+    pub fn batches(&self) -> u32 {
+        self.paces.0.lock().unwrap_or_else(PoisonError::into_inner).said.batches
     }
 
     /// Stops hearing of the window's frames.

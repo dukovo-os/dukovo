@@ -41,7 +41,10 @@ pub struct TestWindow {
     /// handed over: no buffer was free, or the window is not configured.
     owed: bool,
     configured: bool,
-    /// What is said when the frame of the number is presented.
+    /// What is said when the frame of the number is presented: always
+    /// the newest frame handed over, or the next, since a frame carries
+    /// what the frames before it showed and the window server may show
+    /// only the newest of those that came within one refresh.
     saying: Vec<(u64, Said)>,
     /// Whether a frame has been handed over yet.
     drawn: bool,
@@ -117,6 +120,12 @@ impl TestWindow {
             return Ok(());
         }
         self.frame += 1;
+        for (frame, said) in &mut self.saying {
+            *frame = self.frame;
+            if let Said::Shown(..) = said {
+                *said = Said::Shown(width, height);
+            }
+        }
         if !self.drawn {
             self.drawn = true;
             self.saying.insert(0, (self.frame, Said::Shown(width, height)));
@@ -138,10 +147,14 @@ impl TestWindow {
         let mut said = Vec::new();
         match event {
             Event::Configure { window, size, scale, .. } if window == self.id => {
-                self.size = size.unwrap_or(self.size);
-                self.scale = scale;
-                self.configured = true;
-                self.draw(platform)?;
+                let size = size.unwrap_or(self.size);
+                // A configure that changes only the window's state, as
+                // its activation does, changes none of its pixels.
+                let changed = !self.configured || size != self.size || scale != self.scale;
+                (self.size, self.scale, self.configured) = (size, scale, true);
+                if changed {
+                    self.draw(platform)?;
+                }
             }
             Event::Free(window) if window == self.id && self.owed => self.draw(platform)?,
             Event::Presented { window, frame, .. } if window == self.id => {
@@ -172,6 +185,8 @@ impl TestWindow {
         match told {
             Told::Color(rgb) => {
                 self.color = rgb;
+                // A color that never showed is not said.
+                self.saying.retain(|(_, said)| !matches!(said, Said::Color(_)));
                 self.saying.push((self.frame + 1, Said::Color(rgb)));
                 self.draw(platform)?;
                 Ok(Vec::new())
@@ -180,8 +195,7 @@ impl TestWindow {
         }
     }
 
-    /// The frame `number` was presented: says what waited for it, and
-    /// drops what waited for an earlier frame, which never showed.
+    /// The frame `number` was presented: says what waited for it.
     fn presented(&mut self, number: u64) -> Vec<String> {
         let (now, later): (Vec<_>, Vec<_>) =
             core::mem::take(&mut self.saying).into_iter().partition(|(frame, _)| *frame <= number);
@@ -191,7 +205,7 @@ impl TestWindow {
             Said::Shown(width, height) => format!("shown {name} {width}x{height}"),
             Said::Color(rgb) => format!("color {name} {rgb:06x}"),
         };
-        now.into_iter().filter(|(frame, _)| *frame == number).map(|(_, said)| line(said)).collect()
+        now.into_iter().map(|(_, said)| line(said)).collect()
     }
 
     /// Closes the window. Returns the line that says so.
@@ -256,6 +270,49 @@ mod tests {
         assert_eq!((shown.width, shown.height), (320, 200));
         assert!(shown.pixels.iter().all(|&pixel| pixel == 0xff40_4040));
         assert_eq!(platform.title(window.id), Some("DukUI test one"));
+    }
+
+    #[test]
+    fn a_first_frame_the_next_replaces_before_a_refresh_is_said_with_the_next() {
+        let mut platform = Headless::default();
+        let mut window = TestWindow::open(&mut platform, "one").unwrap();
+        let mut said = Vec::new();
+        for event in platform.events() {
+            said.extend(window.heard(&mut platform, event).unwrap());
+        }
+        // The window server resizes it before the first frame shows:
+        // only the second is presented.
+        let configure = Event::Configure {
+            window: window.id,
+            size: Some(Size { width: 400, height: 300 }),
+            state: WindowState { active: true, ..WindowState::default() },
+            scale: 1.0,
+        };
+        said.extend(window.heard(&mut platform, configure).unwrap());
+        said.extend(pump(&mut platform, &mut window));
+        assert_eq!(said, ["shown one 400x300"]);
+    }
+
+    #[test]
+    fn a_configure_that_changes_only_the_state_draws_nothing() {
+        let (mut platform, mut window, _) = opened();
+        let frame = window.frame;
+        let configure = Event::Configure {
+            window: window.id,
+            size: None,
+            state: WindowState { active: true, ..WindowState::default() },
+            scale: 1.0,
+        };
+        window.heard(&mut platform, configure).unwrap();
+        assert_eq!(window.frame, frame);
+    }
+
+    #[test]
+    fn of_two_colors_before_a_refresh_only_the_one_that_shows_is_said() {
+        let (mut platform, mut window, _) = opened();
+        window.told(&mut platform, Told::Color(0x11_2233)).unwrap();
+        window.told(&mut platform, Told::Color(0x22_66aa)).unwrap();
+        assert_eq!(pump(&mut platform, &mut window), ["color one 2266aa"]);
     }
 
     #[test]

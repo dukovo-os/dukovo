@@ -1516,7 +1516,7 @@ const fn bundle_files_disk(kib: u64, label: &'static str) -> Disk {
     Disk { fat: BUNDLE_FILES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
 }
 
-/// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding the test
+/// A FAT32 virtio disk of `kib` KiB, labeled `label`, holding the test
 /// programs of the `dukui-window` test ([`DUKUI_FILES`]), which Spark mounts
 /// at `/volumes/<disk>`.
 const fn dukui_files_disk(kib: u64, label: &'static str) -> Disk {
@@ -4143,7 +4143,14 @@ fn unit_tests(ctx: &Ctx) -> Result<()> {
 
     step("Running unit tests for the programs on Rust's standard library on the host");
     let mut cmd = userspace::host_cargo(ctx, "test");
-    process::run(ctx, &mut cmd)
+    process::run(ctx, &mut cmd)?;
+    for (package, feature) in userspace::TEST_FEATURES {
+        step(&format!("Running {package}'s unit tests with the feature {feature}"));
+        let mut cmd = userspace::host_cargo_of(ctx, "test", &[package]);
+        cmd.args(["--features", feature]);
+        process::run(ctx, &mut cmd)?;
+    }
+    Ok(())
 }
 
 /// The kernel libraries with Kani proof harnesses (ADR 0019).
