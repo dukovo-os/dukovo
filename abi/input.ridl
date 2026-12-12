@@ -70,6 +70,21 @@
 //! _/devices/input/control_ says which devices there are: INPUT_LIST
 //! lists them, and a read returns InputChange structures, one for each
 //! device that came or went since the description was opened.
+//!
+//! A touchpad (Phase 22, ADR 1131) reports its fingers as Linux's type B
+//! multi-touch protocol does, so that a program written for evdev reads
+//! them unchanged. Each finger has a slot, from 0 to one less than
+//! INPUT_SLOTS_MAX at most. ABS_MT_SLOT says which slot the ABS_MT_*
+//! events after it are about, and comes only before a change in another
+//! slot than the last one named; INPUT_AXIS on ABS_MT_SLOT answers the
+//! slot named last. A finger that lands gets a new ABS_MT_TRACKING_ID,
+//! and -1 when it lifts. BTN_TOUCH, BTN_TOOL_FINGER to BTN_TOOL_QUINTTAP,
+//! ABS_X and ABS_Y say the same as for a pointer with one finger: what
+//! is down, how many fingers, and where the first one is. A reader that
+//! starts again, after SYN_DROPPED or SYN_RESUMED, asks INPUT_SLOTS for
+//! each ABS_MT_* axis. INPUT_PROPS says what kind of surface it is, and
+//! INPUT_AXIS gives each position axis's resolution, so that a reader
+//! works in millimeters.
 
 module input;
 
@@ -201,6 +216,32 @@ const REL_HWHEEL_HI_RES: u16 = 0x0c;
 const ABS_X: u16 = 0;
 /// From the top edge.
 const ABS_Y: u16 = 1;
+/// How hard the first finger presses. (Since Phase 22, ADR 1131.)
+const ABS_PRESSURE: u16 = 0x18;
+/// Which slot the ABS_MT_* events after it are about.
+const ABS_MT_SLOT: u16 = 0x2f;
+/// The contact's longer side, in the position axes' units.
+const ABS_MT_TOUCH_MAJOR: u16 = 0x30;
+/// Its shorter side.
+const ABS_MT_TOUCH_MINOR: u16 = 0x31;
+/// How the contact's longer side is turned.
+const ABS_MT_ORIENTATION: u16 = 0x34;
+/// Where the contact is, from the left edge.
+const ABS_MT_POSITION_X: u16 = 0x35;
+/// From the top edge.
+const ABS_MT_POSITION_Y: u16 = 0x36;
+/// What touches: MT_TOOL_FINGER or MT_TOOL_PALM.
+const ABS_MT_TOOL_TYPE: u16 = 0x37;
+/// The contact's number while it stays down, or -1 once the slot is
+/// empty.
+const ABS_MT_TRACKING_ID: u16 = 0x39;
+/// How hard the contact presses.
+const ABS_MT_PRESSURE: u16 = 0x3a;
+
+/// ABS_MT_TOOL_TYPE's value for a finger.
+const MT_TOOL_FINGER: i32 = 0;
+/// For a palm, or a contact the device is not sure is a finger.
+const MT_TOOL_PALM: i32 = 2;
 
 /// The lid of a laptop: on when it is shut.
 const SW_LID: u16 = 0;
@@ -233,6 +274,52 @@ const BTN_TASK: u16 = 0x117;
 const BTN_TOOL_PEN: u16 = 0x140;
 /// A finger on a touch screen or a touchpad.
 const BTN_TOUCH: u16 = 0x14a;
+/// One finger is down on a touchpad. (Since Phase 22, ADR 1131.)
+const BTN_TOOL_FINGER: u16 = 0x145;
+/// Five fingers are down.
+const BTN_TOOL_QUINTTAP: u16 = 0x148;
+/// Two fingers are down.
+const BTN_TOOL_DOUBLETAP: u16 = 0x14d;
+/// Three fingers are down.
+const BTN_TOOL_TRIPLETAP: u16 = 0x14e;
+/// Four fingers are down.
+const BTN_TOOL_QUADTAP: u16 = 0x14f;
+/// A device's first numbered button, as a touchpad's extra buttons are
+/// named; BTN_1 to BTN_7 follow it.
+const BTN_0: u16 = 0x100;
+/// The second.
+const BTN_1: u16 = 0x101;
+/// The third.
+const BTN_2: u16 = 0x102;
+/// The fourth.
+const BTN_3: u16 = 0x103;
+/// The fifth.
+const BTN_4: u16 = 0x104;
+/// The sixth.
+const BTN_5: u16 = 0x105;
+/// The seventh.
+const BTN_6: u16 = 0x106;
+/// The eighth.
+const BTN_7: u16 = 0x107;
+
+/// What a device's surface is, in INPUT_PROPS's answer: a pointer moved
+/// by fingers on it, as a touchpad. Linux's numbers. (Since Phase 22,
+/// ADR 1131.)
+const INPUT_PROP_POINTER: u16 = 0;
+/// A surface over what it points at, as a touch screen.
+const INPUT_PROP_DIRECT: u16 = 1;
+/// A touchpad whose button is under its surface: pressing the surface
+/// clicks.
+const INPUT_PROP_BUTTONPAD: u16 = 2;
+/// A touchpad that counts its fingers but says only the box around them.
+const INPUT_PROP_SEMI_MT: u16 = 3;
+/// A clickpad whose buttons are a strip at its top.
+const INPUT_PROP_TOPBUTTONPAD: u16 = 4;
+/// A pointing stick, such as a TrackPoint.
+const INPUT_PROP_POINTING_STICK: u16 = 5;
+/// How many properties there are: INPUT_PROPS's answer has a bit for
+/// each.
+const INPUT_PROP_CODES: u32 = 0x20;
 
 /// How many codes each kind has: INPUT_BITS's and INPUT_STATE's answers
 /// have a bit for each, the code's eighth in the byte and the rest the
@@ -258,6 +345,9 @@ const BUS_VIRTUAL: u16 = 0x06;
 const BUS_I8042: u16 = 0x11;
 /// I2C, as a laptop's touchpad is.
 const BUS_I2C: u16 = 0x18;
+/// The machine itself, through its firmware: a laptop's lid, the keys
+/// that its graphics device tells of. (Since Phase 22, ADR 1134.)
+const BUS_HOST: u16 = 0x19;
 
 /// radix-file(2)'s `control` request on _/devices/input/N_ that fills the
 /// buffer with the device's InputInfo. Returns its size.
@@ -311,6 +401,20 @@ const INPUT_LIST: u32 = 0x494e0010;
 /// count. The graphical session's service measures idleness by it (ADR
 /// 1124). (Since Phase 22, ADR 1122.)
 const INPUT_LAST: u32 = 0x494e0011;
+/// Fills the buffer with a bit for each INPUT_PROP_* the device has, as
+/// INPUT_BITS does: INPUT_PROP_CODES bits. Returns the bytes of the whole
+/// answer. (Since Phase 22, ADR 1131.)
+const INPUT_PROPS: u32 = 0x494e0012;
+/// For the ABS_MT_* code `argument` names, fills the buffer with one i32
+/// for each of the device's slots, the axis's value in that slot, as many
+/// as fit, and returns the bytes of the whole answer. A paused
+/// description is told that every slot is empty: ABS_MT_TRACKING_ID -1,
+/// and each other axis its least. Fails with invalid_argument for a
+/// device with no slots or an axis it does not have. (Since Phase 22,
+/// ADR 1131.)
+const INPUT_SLOTS: u32 = 0x494e0013;
+/// The most slots a device has.
+const INPUT_SLOTS_MAX: u32 = 10;
 
 /// InputChange's `what`: the device came.
 const DEVICE_ADDED: u32 = 1;
@@ -703,3 +807,12 @@ const KEY_BRIGHTNESSDOWN: u16 = 224;
 const KEY_BRIGHTNESSUP: u16 = 225;
 /// Media.
 const KEY_MEDIA: u16 = 226;
+/// Step through the screen's brightness levels, from the brightest back
+/// to the dimmest. (Since Phase 22, ADR 1135.)
+const KEY_BRIGHTNESS_CYCLE: u16 = 243;
+/// Dim the screen to its least.
+const KEY_BRIGHTNESS_ZERO: u16 = 244;
+/// Turn the screen off.
+const KEY_DISPLAY_OFF: u16 = 245;
+/// Turn the touchpad off or on. (Since Phase 22, ADR 1131.)
+const KEY_TOUCHPAD_TOGGLE: u16 = 0x212;

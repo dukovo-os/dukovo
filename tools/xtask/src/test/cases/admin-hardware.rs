@@ -58,10 +58,12 @@
 //! The input devices. `GET /api/1/hardware/inputs` is one document for bob
 //! and for alice, and what `hardware inputs --json` prints in alice's pane
 //! but for the counts of open input files, which move as programs open
-//! them. The machine has its PS/2 keyboard and no other input device: it
-//! is device 0, a keyboard on the PS/2 bus with no numbers of a maker,
-//! with its three lock lights; Ctrl+Alt+Delete holds nothing; and no
-//! member of the document is a serial number.
+//! them. The machine has its PS/2 keyboard and PS/2 mouse and no other
+//! input device: device 0 is a keyboard on the PS/2 bus with no numbers of
+//! a maker, with its three lock lights, and device 1 the mouse on the
+//! second PS/2 port, with five buttons and a wheel (ADR 1133);
+//! Ctrl+Alt+Delete holds nothing; and no member of the document is a
+//! serial number.
 //!
 //! What the pane's commands print reaches the host through nc, to a port on
 //! the host's loopback that QEMU's user network gives the guest at
@@ -89,7 +91,7 @@ const CHECK_SECONDS: u64 = 420;
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-hardware",
-    about: "The web console's Hardware: GET /api/1/hardware is what hardware show --json prints in alice's pane, for bob and for alice, with no memory modules, no sockets and no serial number; hardware.inventory is ADM-122 for bob and ADM-106 for alice locked, and unlocked the same document with the memory's slots and modules and the one socket from the tables of QEMU's SMBIOS; before any check hardware.last is null and hardware last --json prints null and ends with status 3, and hardware.history is the empty list; hardware.check is ADM-122 for bob and ADM-106 for alice locked, an area that is none, an area named twice and a disk with another area are ADM-125 with their fields, none of them starts a check, and for the sensors and the processors it is a task that counts each check as a step, to the last; bob then reads the result it kept, as hardware last --json prints it in alice's pane, and the history has its one line, as hardware history --json prints it; hardware.sensors, hardware.highest, hardware.devices and hardware.errors are the same document for bob and for alice, as the commands print it in alice's pane with status 0: QEMU has no sensor, and its virtio network card is driven by radix-virtio and working; hardware.bmc-sensors, hardware.bmc-events and hardware.identify are ADM-122 for bob and ADM-106 for alice locked; hardware.screens is the same document for both, as hardware screens --json prints it: the firmware's card with its one screen in the one mode it has, consoled in front, and no serial number; hardware.inputs is the same document for both, as hardware inputs --json prints it: the PS/2 keyboard with its lock lights, and no serial number",
+    about: "The web console's Hardware: GET /api/1/hardware is what hardware show --json prints in alice's pane, for bob and for alice, with no memory modules, no sockets and no serial number; hardware.inventory is ADM-122 for bob and ADM-106 for alice locked, and unlocked the same document with the memory's slots and modules and the one socket from the tables of QEMU's SMBIOS; before any check hardware.last is null and hardware last --json prints null and ends with status 3, and hardware.history is the empty list; hardware.check is ADM-122 for bob and ADM-106 for alice locked, an area that is none, an area named twice and a disk with another area are ADM-125 with their fields, none of them starts a check, and for the sensors and the processors it is a task that counts each check as a step, to the last; bob then reads the result it kept, as hardware last --json prints it in alice's pane, and the history has its one line, as hardware history --json prints it; hardware.sensors, hardware.highest, hardware.devices and hardware.errors are the same document for bob and for alice, as the commands print it in alice's pane with status 0: QEMU has no sensor, and its virtio network card is driven by radix-virtio and working; hardware.bmc-sensors, hardware.bmc-events and hardware.identify are ADM-122 for bob and ADM-106 for alice locked; hardware.screens is the same document for both, as hardware screens --json prints it: the firmware's card with its one screen in the one mode it has, consoled in front, and no serial number; hardware.inputs is the same document for both, as hardware inputs --json prints it: the PS/2 keyboard with its lock lights and the PS/2 mouse with five buttons and a wheel, and no serial number",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, admind among them.
@@ -300,6 +302,8 @@ fn admin_hardware(vm: &mut Vm, case: &Case) -> Result<(), String> {
     a_check(vm, &mut test)?;
     sensors_and_devices(vm, &mut test)?;
     the_screens(vm, &mut test)?;
+    // The PS/2 mouse is probed once the firmware's USB is handed off.
+    vm.expect_anywhere(super::input_follow::PS2_MOUSE)?;
     the_inputs(vm, &mut test)?;
     //
     // Step 5 goes after it, and ends the test in place of the power button
@@ -671,7 +675,7 @@ fn the_inputs(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
         return Err(format!("hardware inputs has the document {inputs}"));
     }
     let devices = inputs["devices"].as_array().map_or_default(Vec::as_slice);
-    let [keyboard] = devices else {
+    let [keyboard, mouse] = devices else {
         return Err(format!("hardware inputs lists the devices {}", inputs["devices"]));
     };
     // A PS/2 keyboard has no numbers of a maker, sends when a key moves,
@@ -686,6 +690,19 @@ fn the_inputs(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     });
     if !same || keyboard["keys"].as_u64().is_none_or(|keys| keys < 80) {
         return Err(format!("the PS/2 keyboard is shown as {keyboard}"));
+    }
+    // QEMU's PS/2 mouse answers the Explorer knock: five buttons and a
+    // wheel, and like the keyboard no numbers and no rate of its own.
+    let wanted = json!({
+        "number": 1, "name": "PS/2 mouse", "kinds": ["pointer"], "bus": "ps2", "ids": null,
+        "where": "ps2-aux", "rate_hz": null, "buttons": 5, "wheel": true,
+        "sideways_wheel": false, "lights": [],
+    });
+    let same = wanted.as_object().is_some_and(|wanted| {
+        wanted.iter().all(|(member, value)| &mouse[member.as_str()] == value)
+    });
+    if !same {
+        return Err(format!("the PS/2 mouse is shown as {mouse}"));
     }
     Ok(())
 }

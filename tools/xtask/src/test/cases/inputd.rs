@@ -8,7 +8,8 @@
 //! that speaks a version inputd does not know. Having borrowed the
 //! screens from consoled, it asks as their holder, with a copy of its
 //! description that can only be passed on, and is handed the PS/2
-//! keyboard, the USB keyboard and the USB mouse, each with what it is.
+//! keyboard and mouse, the USB keyboard and the USB mouse, each with what
+//! it is.
 //! What it was handed reads the keys while its holder is in front, and
 //! reads `paused` once the screens are lent on. A tablet plugged in is
 //! handed out as it comes and reads where it points; pulled out, it is
@@ -83,10 +84,11 @@ fn inputd(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "inputd",
         &[
             "input: inputd handed out PS/2 keyboard, keyboard",
+            "input: inputd handed out PS/2 mouse, pointer",
             "input: inputd handed out QEMU USB Keyboard, keyboard",
             "input: inputd handed out QEMU USB Mouse, pointer",
         ],
-        "input: inputd handed out 3 devices",
+        "input: inputd handed out 4 devices",
     )?;
     vm.type_on(VIDEO, "a")?;
     vm.input_events(VIDEO, &[rel("x", 10), rel("y", -5)])?;
@@ -94,6 +96,7 @@ fn inputd(vm: &mut Vm, case: &Case) -> Result<(), String> {
         vm,
         &[
             ("PS/2 keyboard, from inputd", "nothing"),
+            ("PS/2 mouse, from inputd", "nothing"),
             ("QEMU USB Keyboard, from inputd", "+30 -30"),
             ("QEMU USB Mouse, from inputd", "rel0:10 rel1:-5"),
         ],

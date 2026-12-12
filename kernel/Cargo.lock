@@ -254,6 +254,7 @@ dependencies = [
  "radix-arch-x86_64",
  "radix-atheros-net",
  "radix-audio",
+ "radix-backlight",
  "radix-bitlocker",
  "radix-block",
  "radix-bootfs",
@@ -418,6 +419,10 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "radix-abi",
 ]
+
+[[package]]
+name = "radix-backlight"
+version = "1.0.0-alpha.1"
 
 [[package]]
 name = "radix-bitlocker"

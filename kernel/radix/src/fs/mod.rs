@@ -201,6 +201,8 @@ enum Special {
     Display,
     /// `/kernel/device_changes` (ADR 0821).
     DeviceChanges,
+    /// `/kernel/supply_changes` (ADR 1136).
+    SupplyChanges,
     /// `/devices/ipmi0` (ADR 0661).
     Ipmi,
 }
@@ -497,6 +499,9 @@ impl FileObject {
             Kind::CharDevice if device_changes::is_device_changes(&at.node) => {
                 Special::DeviceChanges
             }
+            Kind::CharDevice if device_changes::is_supply_changes(&at.node) => {
+                Special::SupplyChanges
+            }
             Kind::CharDevice if ipmi::is_ipmi(&at.node) => Special::Ipmi,
             _ => Special::No,
         };
@@ -694,6 +699,11 @@ impl FileObject {
     /// Whether it is of `/kernel/device_changes`.
     pub fn is_device_changes(&self) -> bool {
         self.special == Special::DeviceChanges
+    }
+
+    /// Whether it is of `/kernel/supply_changes`.
+    pub fn is_supply_changes(&self) -> bool {
+        self.special == Special::SupplyChanges
     }
 
     /// Whether it is of `/devices/ipmi0`.

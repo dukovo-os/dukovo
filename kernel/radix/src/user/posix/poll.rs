@@ -389,7 +389,9 @@ pub(crate) fn polled_by(object: &Object, each: &mut dyn FnMut(&Polled)) {
             } else if file.is_display() {
                 each(crate::display::polled(file));
             } else if file.is_device_changes() {
-                each(&crate::fs::device_changes::POLLED);
+                each(crate::fs::device_changes::DEVICES.polled());
+            } else if file.is_supply_changes() {
+                each(crate::fs::device_changes::SUPPLIES.polled());
             } else if file.is_ipmi() {
                 each(&crate::fs::ipmi::POLLED);
             // The kernel's own files (ADR 0613).
@@ -539,7 +541,9 @@ fn file_events(file: &FileObject) -> u16 {
     } else if file.is_display() {
         crate::display::events(file)
     } else if file.is_device_changes() {
-        crate::fs::device_changes::events(file)
+        crate::fs::device_changes::DEVICES.events(file)
+    } else if file.is_supply_changes() {
+        crate::fs::device_changes::SUPPLIES.events(file)
     } else if file.is_ipmi() {
         crate::fs::ipmi::events(file)
     // The kernel's own files (ADR 0613).

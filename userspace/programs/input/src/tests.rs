@@ -10,13 +10,15 @@ use std::cell::Cell;
 use std::io;
 
 use radix_abi::input::{
-    ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_TOOL_PEN, BTN_TOUCH, BUS_I8042, BUS_USB,
-    BUS_VIRTUAL, BUTTON_LEFT, BUTTON_MIDDLE, DEVICE_ADDED, DEVICE_REMOVED, EV_ABS, EV_KEY, EV_LED,
-    EV_REL, EV_SW, EV_SYN, Event, INPUT_AXIS, INPUT_BITS, INPUT_INFO, INPUT_LIGHTS, INPUT_LIST,
-    INPUT_NAME, INPUT_PLACE, INPUT_SERIAL, INPUT_STATE, INPUT_TIE, InputAxis, InputChange,
-    InputEvent, InputInfo, KEY_A, KEY_KP1, KEY_MUTE, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP,
-    LED_CAPS_LOCK, LED_CAPSL, LED_NUM_LOCK, LED_NUML, MOTION_ABSOLUTE, Motion, POSITION_MAX,
-    PRESSED, REL_WHEEL_HI_RES, REL_X, REL_Y, RELEASED, SW_LID, SYN_REPORT,
+    ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT,
+    BTN_TOOL_FINGER, BTN_TOOL_PEN, BTN_TOUCH, BUS_I8042, BUS_USB, BUS_VIRTUAL, BUTTON_LEFT,
+    BUTTON_MIDDLE, DEVICE_ADDED, DEVICE_REMOVED, EV_ABS, EV_KEY, EV_LED, EV_REL, EV_SW, EV_SYN,
+    Event, INPUT_AXIS, INPUT_BITS, INPUT_INFO, INPUT_LIGHTS, INPUT_LIST, INPUT_NAME, INPUT_PLACE,
+    INPUT_PROP_BUTTONPAD, INPUT_PROP_CODES, INPUT_PROP_DIRECT, INPUT_PROP_POINTER, INPUT_PROPS,
+    INPUT_SERIAL, INPUT_STATE, INPUT_TIE, InputAxis, InputChange, InputEvent, InputInfo, KEY_A,
+    KEY_KP1, KEY_MUTE, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, LED_CAPS_LOCK, LED_CAPSL,
+    LED_NUM_LOCK, LED_NUML, MOTION_ABSOLUTE, Motion, POSITION_MAX, PRESSED, REL_WHEEL_HI_RES,
+    REL_X, REL_Y, RELEASED, SW_LID, SYN_REPORT,
 };
 use radix_input::device::{About, Axis, Device as Kept, Few, Keys, padded};
 use radix_input::event::{Record as Written, Said, mark};
@@ -133,6 +135,8 @@ struct File {
     tied: Cell<Option<u64>>,
     /// The lock lights it last lit.
     lit: Cell<Option<u64>>,
+    /// The bytes of the properties INPUT_PROPS answers.
+    props: Vec<u8>,
 }
 
 impl File {
@@ -142,8 +146,25 @@ impl File {
             heard: true,
             tied: Cell::new(None),
             lit: Cell::new(None),
+            props: Vec::new(),
         }
     }
+
+    /// The same device, with a surface that is each of `props`.
+    fn with_props(mut self, props: &[u16]) -> File {
+        self.props = prop_bytes(props);
+        self
+    }
+}
+
+/// The bytes INPUT_PROPS answers for a device that has `props`: a bit
+/// for each of INPUT_PROP_CODES.
+fn prop_bytes(props: &[u16]) -> Vec<u8> {
+    let mut bytes = vec![0; INPUT_PROP_CODES as usize / 8];
+    for &code in props {
+        bytes[usize::from(code / 8)] |= 1 << (code % 8);
+    }
+    bytes
 }
 
 fn errno(number: i32) -> io::Error {
@@ -170,6 +191,11 @@ impl Control for File {
                 InputAxis::SIZE
             }
             INPUT_BITS => about.bits(code?, &mut answer).ok_or_else(|| errno(EINVAL))?,
+            INPUT_PROPS => {
+                let props = prop_bytes(&[]).len();
+                answer[..self.props.len()].copy_from_slice(&self.props);
+                props
+            }
             INPUT_STATE => {
                 self.device.state(code?, self.heard, &mut answer).ok_or_else(|| errno(EINVAL))?
             }
@@ -317,7 +343,19 @@ fn has_of(about: &About) -> Has {
         let whole = about.bits(kind, &mut out).unwrap();
         out[..whole].to_vec()
     };
-    Has { keys: bits(EV_KEY), moves: bits(EV_REL), places: bits(EV_ABS), switches: bits(EV_SW) }
+    Has {
+        keys: bits(EV_KEY),
+        moves: bits(EV_REL),
+        places: bits(EV_ABS),
+        switches: bits(EV_SW),
+        props: Vec::new(),
+    }
+}
+
+/// `has` of a device whose surface is each of `props`.
+fn on_surface(has: Has, props: &[u16]) -> Has {
+    let used = prop_bytes(props).iter().rposition(|&byte| byte != 0).map_or(0, |last| last + 1);
+    Has { props: prop_bytes(props)[..used].to_vec(), ..has }
 }
 
 /// `about`, which says where it points, with `keys`.
@@ -349,11 +387,16 @@ fn each_device_is_called_what_it_is() {
     assert_eq!(named(&media), "keys");
 
     // A pen is a tablet's, with or without its tip's touch; a finger
-    // alone is a touch device's, with or without a button under it.
+    // alone is a touch device's if the surface is pointed at directly,
+    // with or without a button under it.
+    let screen =
+        |about: &About| on_surface(has_of(about), &[INPUT_PROP_DIRECT]).kinds().to_string();
     assert_eq!(named(&pointing(&[BTN_TOOL_PEN, BTN_TOUCH])), "tablet");
     assert_eq!(named(&pointing(&[BTN_TOOL_PEN])), "tablet");
-    assert_eq!(named(&pointing(&[BTN_TOUCH])), "touch");
-    assert_eq!(named(&pointing(&[BTN_TOUCH, BTN_LEFT])), "touch");
+    assert_eq!(screen(&pointing(&[BTN_TOUCH])), "touch");
+    assert_eq!(screen(&pointing(&[BTN_TOUCH, BTN_LEFT])), "touch");
+    // Without the property a finger's place is no touch screen's.
+    assert_eq!(named(&pointing(&[BTN_TOUCH])), "other");
     // A place with nothing to press is none of them.
     assert_eq!(named(&pointing(&[])), "other");
 
@@ -386,6 +429,48 @@ fn a_device_can_be_several_kinds_and_they_cross_a_wire_as_bits() {
     assert_eq!(Kinds::from_bits(Kinds::TABLET.bits() | 1 << 20), Kinds::TABLET);
     assert_eq!(Kinds::from_bits(1 << 20).to_string(), "other");
     assert_eq!(Kinds::from_bits(63).names().count(), 6);
+    assert_eq!(Kinds::from_bits(127).names().count(), 7);
+    assert_eq!(Kinds::TOUCHPAD.bits(), 64);
+}
+
+/// A touchpad that reports its fingers: two slots, as the kernel lists it.
+fn touchpad() -> About {
+    let mut about = tablet();
+    about.name = padded("Dell Touchpad");
+    about.keys = Keys::of(&[BTN_LEFT, BTN_TOUCH, BTN_TOOL_FINGER]);
+    for code in [ABS_MT_POSITION_X, ABS_MT_POSITION_Y] {
+        assert!(about.add_axis(Axis { code, max: 1000, ..Axis::default() }));
+    }
+    about
+}
+
+#[test]
+fn a_touchpad_is_not_a_touch_screen() {
+    let pad = has_of(&touchpad());
+    // Its properties make it one; the places and the fingers alone do not.
+    assert_eq!(pad.kinds(), Kinds::OTHER);
+    let clickpad = on_surface(pad.clone(), &[INPUT_PROP_POINTER, INPUT_PROP_BUTTONPAD]);
+    assert_eq!(clickpad.kinds(), Kinds::TOUCHPAD);
+    assert_eq!(clickpad.kinds().to_string(), "touchpad");
+    assert!(!clickpad.kinds().is(Kinds::TOUCH));
+    // A touch screen has the same fingers on a surface pointed at directly,
+    // and one with no finger count is not a touchpad.
+    let screen = on_surface(pad.clone(), &[INPUT_PROP_DIRECT]);
+    assert_eq!(screen.kinds(), Kinds::TOUCH);
+    let mut single = touchpad();
+    single.keys = Keys::of(&[BTN_LEFT, BTN_TOUCH]);
+    assert_eq!(on_surface(has_of(&single), &[INPUT_PROP_POINTER]).kinds(), Kinds::OTHER);
+    // A pad whose firmware reports as a mouse stays a pointer.
+    let mut mouse_pad = mouse();
+    mouse_pad.keys.set(BTN_TOUCH, true);
+    assert_eq!(on_surface(has_of(&mouse_pad), &[INPUT_PROP_POINTER]).kinds(), Kinds::POINTER);
+    // A device through its file: the properties come as asked, without
+    // the zero bytes at the end.
+    let file = File::of(3, &touchpad()).with_props(&[INPUT_PROP_POINTER, INPUT_PROP_BUTTONPAD]);
+    let device = Device::new(file);
+    assert_eq!(device.props().unwrap(), [0b101]);
+    assert_eq!(device.kinds().unwrap(), Kinds::TOUCHPAD);
+    assert!(Device::new(File::of(3, &touchpad())).props().unwrap().is_empty());
 }
 
 #[test]

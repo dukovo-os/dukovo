@@ -13,15 +13,15 @@
 //! and as 0 to 65,535 on _/devices/mouse_. Given back, the consoles are
 //! typed into on the virtio keyboard, and `hardware inputs` lists the
 //! three as a virtual machine's own, which `hardware show` counts with
-//! the PS/2 keyboard.
+//! the PS/2 keyboard and QEMU's PS/2 mouse.
 
 use super::super::*;
-use super::input_follow::{CMDLINE, Told, VIDEO, abs, button, rel};
+use super::input_follow::{CMDLINE, PS2_MOUSE, Told, VIDEO, abs, button, rel};
 
 /// The test.
 pub const CASE: Case = Case {
     name: "input-devices",
-    about: "a virtual machine's virtio keyboard, mouse and tablet (ADR 0706): each is a file of its own that says what it is, a key reads on the keyboard's file and on /devices/kbd, the mouse reads its motion, a button and a notch of its wheel as 120, the tablet reads where it points, the consoles are typed into on the virtio keyboard, and hardware inputs lists the three, which hardware show counts",
+    about: "a virtual machine's virtio keyboard, mouse and tablet (ADR 0706): each is a file of its own that says what it is, a key reads on the keyboard's file and on /devices/kbd, the mouse reads its motion, a button and a notch of its wheel as 120, the tablet reads where it points, the consoles are typed into on the virtio keyboard, and hardware inputs lists the three, which hardware show counts with the PS/2 keyboard and mouse",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: CMDLINE,
@@ -63,12 +63,14 @@ const TABLET: &str = "QEMU Virtio Tablet";
 
 fn input_devices(vm: &mut Vm, case: &Case) -> Result<(), String> {
     let found = [KEYBOARD, MOUSE, TABLET].map(|name| format!("Input: {name} at "));
-    let found: Vec<&str> = found.iter().map(String::as_str).collect();
+    let found: Vec<&str> =
+        found.iter().map(String::as_str).chain([PS2_MOUSE]).collect();
     let mut told = Told::start_with(vm, case, &found)?;
     // Each is a device of its own, and says what it is and where.
     let said = told.tell(vm, "borrow", "input: ours has the screens")?;
     for device in [
         "PS/2 keyboard is keyboard, at ps2".to_string(),
+        "PS/2 mouse is pointer, at ps2-aux".to_string(),
         format!("{KEYBOARD} is keyboard, at pci-"),
         format!("{MOUSE} is pointer, at pci-"),
         format!("{TABLET} is tablet, at pci-"),
@@ -125,7 +127,7 @@ fn on_the_consoles(vm: &mut Vm) -> Result<(), String> {
         return Err(format!("hardware inputs lists {virtual_ones} virtual devices, not 3"));
     }
     vm.type_on(VIDEO, "hardware show | grep Inputs\n")?;
-    vm.expect_screen(&["Inputs     4 devices"])?;
+    vm.expect_screen(&["Inputs     5 devices"])?;
     vm.type_on(VIDEO, "poweroff\n")?;
     vm.expect("spark: asked to power off the machine")?;
     vm.expect("spark: every service has stopped")?;

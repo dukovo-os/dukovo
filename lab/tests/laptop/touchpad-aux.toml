@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Whether anything answers on a laptop's PS/2 pointing port when the
+# touchpad on I2C is left alone, which says if the touchpad is also wired
+# to that port. The kernel's flags are the image's, not a test's, so this
+# test runs on a boot of an image made with them:
+#
+#     ./ob image --lab --cmdline "i8042.aux=on i2c-hid.touchpads=off"
+#
+# and is skipped on any other boot, as it is on a virtual machine. It
+# saves the input list and the kernel log's lines of the PS/2 controller
+# and of HID over I2C in its log, and says in a line of its own whether a
+# PS/2 pointing device came up. Nothing is asked of a person: a device on
+# the port answers its reset without a finger on it. It changes nothing,
+# so the next test shares the boot.
+about = "On a boot with i8042.aux=on and i2c-hid.touchpads=off, the input list and the kernel log's PS/2 and HID over I2C lines are saved, with whether a PS/2 pointing device answered"
+time = "5m"
+
+# The two flags, as the kernel was given them.
+[[step]]
+run = '''sh -c 'grep -q "i8042.aux=on" /kernel/cmdline && grep -q "i2c-hid.touchpads=off" /kernel/cmdline && cat /kernel/cmdline' '''
+or_skip = "needs the kernel flags i8042.aux=on i2c-hid.touchpads=off: make the image with ob image --lab --cmdline"
+
+[[step]]
+run = '''sh -c 'if cat /kernel/class/dmi/id/sys_vendor /kernel/class/dmi/id/product_name | grep -q -i -E "[q]emu|[v]irtual|[v]mware|[b]ochs|[h]yper-v"; then exit 1; fi; echo "a real machine"' '''
+expect = "a real machine"
+or_skip = "needs a real laptop: a virtual machine has no PS/2 touchpad"
+
+[[step]]
+run = '''sh -c 'cat /kernel/class/dmi/id/sys_vendor /kernel/class/dmi/id/product_name /kernel/class/dmi/id/bios_version' '''
+
+# What the kernel lists, and so whether the touchpad on I2C is left out, as
+# the flags ask.
+[[step]]
+run = "hardware inputs"
+[[step]]
+run = "hardware inputs --json"
+
+# The device that answered, if one did: a PS/2 device whose first kind is
+# pointer, which is how `hardware inputs` says a mouse or a touchpad. The
+# keyboard is PS/2 too, and says keyboard.
+[[step]]
+run = '''sh -c 'n=$(hardware inputs | grep -B1 "Connected: PS/2" | grep -c "Is:  *pointer"); if [ "$n" -gt 0 ]; then echo "something answered on the PS/2 aux port: $n pointing device(s)"; else echo "nothing answered on the PS/2 aux port: no PS/2 pointing device"; fi' '''
+expect = "on the PS/2 aux port: "
+
+# The log lines of the PS/2 controller and of HID over I2C, whose lines say
+# what the probe of the aux port found and whether the touchpad was left
+# alone.
+[[step]]
+run = '''sh -c 'dmesg | grep -i -E "[i]8042|[p]s/2|[i]2c-hid|[H]ID:"; echo "end of the log lines"' '''
+root = true
+expect = "end of the log lines"

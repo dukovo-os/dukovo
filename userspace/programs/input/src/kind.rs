@@ -4,8 +4,9 @@
 //! What an input device is, from what it has.
 //!
 //! A device says which keys, moving axes, positions and switches it has
-//! (radix-input(2)'s INPUT_BITS), and nothing of what it is for. The
-//! rules here turn the one into the other, in one place, so that
+//! (radix-input(2)'s INPUT_BITS) and what its surface is (INPUT_PROPS),
+//! and nothing of what it is for. The rules here turn the one into the
+//! other, in one place, so that
 //! inputd(8), `hardware inputs` and every program that reads a device
 //! call it the same:
 //!
@@ -17,8 +18,11 @@
 //! - a **tablet** says where it points both ways, and has a pen, or a
 //!   left button and no finger: a drawing tablet, and the pointer of a
 //!   virtual machine;
-//! - a **touch** device says where a finger is, and has no pen: a touch
-//!   screen, or a touchpad that reports its fingers;
+//! - a **touch** device says where a finger is, has no pen, and is
+//!   pointed at directly (INPUT_PROP_DIRECT): a touch screen;
+//! - a **touchpad** says where each finger is and how many are down, and
+//!   drives a pointer away from the finger (INPUT_PROP_POINTER), so it
+//!   is never a touch device;
 //! - a **switch** has a switch, as the lid of a laptop.
 //!
 //! A device can be several of them, and one that is none is **other**.
@@ -26,9 +30,10 @@
 use core::fmt;
 
 use radix_abi::input::{
-    ABS_X, ABS_Y, BTN_LEFT, BTN_TOOL_PEN, BTN_TOUCH, KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F,
-    KEY_G, KEY_H, KEY_I, KEY_J, KEY_K, KEY_L, KEY_M, KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S,
-    KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z, REL_X, REL_Y,
+    ABS_MT_POSITION_X, ABS_X, ABS_Y, BTN_LEFT, BTN_TOOL_FINGER, BTN_TOOL_PEN, BTN_TOUCH,
+    INPUT_PROP_DIRECT, INPUT_PROP_POINTER, KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H,
+    KEY_I, KEY_J, KEY_K, KEY_L, KEY_M, KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S, KEY_T, KEY_U,
+    KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z, REL_X, REL_Y,
 };
 
 /// The keys of the letters.
@@ -67,6 +72,8 @@ pub struct Has {
     pub places: Vec<u8>,
     /// Its switches (EV_SW).
     pub switches: Vec<u8>,
+    /// What its surface is (INPUT_PROPS): a bit for each INPUT_PROP_*.
+    pub props: Vec<u8>,
 }
 
 impl Has {
@@ -85,6 +92,7 @@ impl Has {
     pub fn kinds(&self) -> Kinds {
         let key = |code| has(&self.keys, code);
         let places = has(&self.places, ABS_X) && has(&self.places, ABS_Y);
+        let prop = |code| has(&self.props, code);
         let (pen, finger) = (key(BTN_TOOL_PEN), key(BTN_TOUCH));
         let keyboard = LETTERS.iter().all(|&letter| key(letter));
         let other_keys = codes(&self.keys).any(|code| !(BUTTONS..BUTTONS_END).contains(&code));
@@ -93,7 +101,13 @@ impl Has {
             (other_keys && !keyboard, Kinds::KEYS),
             (has(&self.moves, REL_X) && has(&self.moves, REL_Y) && key(BTN_LEFT), Kinds::POINTER),
             (places && (pen || (key(BTN_LEFT) && !finger)), Kinds::TABLET),
-            (places && finger && !pen, Kinds::TOUCH),
+            (places && finger && !pen && prop(INPUT_PROP_DIRECT), Kinds::TOUCH),
+            (
+                key(BTN_TOOL_FINGER)
+                    && has(&self.places, ABS_MT_POSITION_X)
+                    && prop(INPUT_PROP_POINTER),
+                Kinds::TOUCHPAD,
+            ),
             (self.switches.iter().any(|&byte| byte != 0), Kinds::SWITCH),
         ];
         let bits = is.iter().filter(|(is, _)| *is).fold(0, |bits, (_, kind)| bits | kind.0);
@@ -102,7 +116,7 @@ impl Has {
 }
 
 /// What a device is: any of a keyboard, keys, a pointer, a tablet, a
-/// touch device and a switch, or none of them.
+/// touch device, a touchpad and a switch, or none of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Kinds(u32);
 
@@ -118,18 +132,23 @@ impl Kinds {
     pub const POINTER: Kinds = Kinds(4);
     /// Says where it points, with a pen, or a left button and no finger.
     pub const TABLET: Kinds = Kinds(8);
-    /// Says where a finger is, with no pen.
+    /// Says where a finger is, with no pen, on a surface pointed at
+    /// directly.
     pub const TOUCH: Kinds = Kinds(16);
     /// Has a switch.
     pub const SWITCH: Kinds = Kinds(32);
+    /// Says where each finger is and how many are down, and drives a
+    /// pointer.
+    pub const TOUCHPAD: Kinds = Kinds(64);
 
     /// Each kind and its name, in the order they are named in.
-    const NAMES: [(Kinds, &'static str); 6] = [
+    const NAMES: [(Kinds, &'static str); 7] = [
         (Kinds::KEYBOARD, "keyboard"),
         (Kinds::KEYS, "keys"),
         (Kinds::POINTER, "pointer"),
         (Kinds::TABLET, "tablet"),
         (Kinds::TOUCH, "touch"),
+        (Kinds::TOUCHPAD, "touchpad"),
         (Kinds::SWITCH, "switch"),
     ];
 

@@ -1556,6 +1556,34 @@ fn synthetic_links_lead_to_their_targets() {
 }
 
 #[test]
+fn a_synthetic_filesystem_takes_writes_only_to_files_that_take_them() {
+    let root = FixedDir::new(1).unwrap();
+    root.add(
+        "value",
+        Generated::from_fn(2, |text| core::fmt::Write::write_str(text, "1\n")).unwrap(),
+    )
+    .unwrap();
+    root.add("hook", mem::arc(Null(3)).unwrap()).unwrap();
+    // What the kernel checks before every write to an open file.
+    let writes = OpenFlags { want: want::WRITE, ..OpenFlags::default() };
+    let sys = Vfs::new(SyntheticFs::make(FsKind::Sys, root.clone()).unwrap(), "sys").unwrap();
+    assert!(sys.root().read_only());
+    let hook = sys.open(&K, &sys.root(), "hook", writes).unwrap();
+    assert_eq!(hook.writable(), Err(Error::ReadOnly));
+    let sys = Vfs::new(SyntheticFs::written(FsKind::Sys, root).unwrap(), "sys").unwrap();
+    let top = sys.root();
+    assert!(!top.read_only());
+    let hook = sys.open(&K, &top, "hook", writes).unwrap();
+    assert_eq!(hook.writable(), Ok(()));
+    assert_eq!(hook.node.write(0, &Slice(b"x\n")), Ok(2));
+    // The rest refuse writes themselves, and the tree never changes.
+    let value = sys.open(&K, &top, "value", writes).unwrap();
+    assert_eq!(value.node.write(0, &Slice(b"2\n")), Err(Error::ReadOnly));
+    assert_eq!(sys.open(&K, &top, "new", create()).err(), Some(Error::ReadOnly));
+    assert_eq!(names(&sys, &top).len(), 2);
+}
+
+#[test]
 fn the_boot_archive_as_a_filesystem() {
     let mut writer = radix_bootfs::write::Writer::new();
     writer.directory("system", 0o755, 1).unwrap();

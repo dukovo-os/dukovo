@@ -49,6 +49,8 @@ mod select {
     pub const SERIAL: u8 = 0x02;
     /// Its bus, maker's, model's and version numbers.
     pub const IDS: u8 = 0x03;
+    /// A bit for each INPUT_PROP_* it has.
+    pub const PROP_BITS: u8 = 0x10;
     /// A bit for each code it has of the kind `subsel` names.
     pub const CODES: u8 = 0x11;
     /// The range of the axis `subsel` names.
@@ -276,6 +278,13 @@ impl Input {
     pub fn codes(&self, kind: u16) -> [u8; ANSWER_MAX] {
         let Ok(kind) = u8::try_from(kind) else { return [0; ANSWER_MAX] };
         self.ask(select::CODES, kind).0
+    }
+
+    /// The properties of the device's surface: a bit for each
+    /// INPUT_PROP_* it has, as [`Input::codes`] has them. All clear if it
+    /// says none.
+    pub fn properties(&self) -> [u8; ANSWER_MAX] {
+        self.ask(select::PROP_BITS, 0).0
     }
 
     /// The range of the axis `code` (an ABS_*), if the device gives one.

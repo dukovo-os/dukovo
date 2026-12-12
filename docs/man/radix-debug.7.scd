@@ -849,6 +849,14 @@ boots.
 	descriptor the memory never answers (ADR 0235). Reports
 	*selftest i2c: passed*.
 
+*acpi-method*
+	Checks nothing. Needs the SSDT of the *acpi-power* case of *ob
+	test*, whose test device _\_SB.TEST_ has methods that change what
+	the firmware answers and raise the notify. Gives the kernel the
+	root's file _/kernel/test/acpi-method_ (*radix-sysfs*(5)), which
+	runs the method whose path is written to it in the thread
+	_acpi-notify_. Logs *selftest acpi-method*.
+
 # TRACE POINTS
 
 A trace point is a named place in the kernel code that records an event

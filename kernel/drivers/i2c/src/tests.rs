@@ -658,17 +658,26 @@ fn lpss_reset() {
 
 /// A HID over I2C device: its registers as a touchpad's firmware lays
 /// them out, and the reports it has queued. It interrupts while it has a
-/// report, or has reset and not been read since.
+/// report, or has reset and not been read since. It refuses a request for
+/// a Feature report while asleep, one for a report it does not have, one
+/// whose report ID differs from the report's own, and a report of another
+/// length than its own.
 struct HidDevice {
     descriptor: [u8; hid::DESCRIPTOR_LENGTH],
     report_descriptor: Vec<u8>,
     reports: VecDeque<Vec<u8>>,
+    /// Its Feature reports: each one's ID, 0 for a device whose reports
+    /// have none, and its data, which does not hold the ID.
+    features: Vec<(u8, Vec<u8>)>,
     powered: bool,
     reset: bool,
     commands: Vec<Vec<u8>>,
 }
 
 const HID_DESCRIPTOR: u16 = 0x0020;
+const COMMAND_REGISTER: [u8; 2] = [0x24, 0x00];
+const DATA_REGISTER: [u8; 2] = [0x25, 0x00];
+const FEATURE: u8 = 3;
 
 impl HidDevice {
     fn new(report_descriptor: &[u8]) -> HidDevice {
@@ -695,6 +704,7 @@ impl HidDevice {
             descriptor,
             report_descriptor: report_descriptor.to_vec(),
             reports: VecDeque::new(),
+            features: Vec::new(),
             powered: false,
             reset: false,
             commands: Vec::new(),
@@ -704,11 +714,84 @@ impl HidDevice {
     fn interrupting(&self) -> bool {
         self.reset || !self.reports.is_empty()
     }
+
+    /// The Feature report a request asks for or sends, written as `bytes`
+    /// from the command register on: its place among `features`, its ID,
+    /// and the bytes that follow the request.
+    fn feature_of<'a>(&self, bytes: &'a [u8]) -> Result<(usize, u8, &'a [u8]), Error> {
+        let (kind, low) = (bytes[2] >> 4, bytes[2] & 0x0f);
+        if !self.powered || kind != FEATURE {
+            return Err(Error::Nack);
+        }
+        // An ID of 15 or more is its own byte, which is never below 15.
+        let (id, rest) = if low == 0x0f {
+            match bytes.get(4) {
+                Some(&id) if id >= 0x0f => (id, &bytes[5..]),
+                _ => return Err(Error::Nack),
+            }
+        } else {
+            (low, &bytes[4..])
+        };
+        let at = self.features.iter().position(|(have, _)| *have == id).ok_or(Error::Nack)?;
+        Ok((at, id, rest))
+    }
+
+    /// GET_REPORT: the report's length, which counts its own two bytes,
+    /// its ID if it has one, and its data, as far as `out` reads.
+    fn get_report(&mut self, bytes: &[u8], out: &mut [u8]) -> Result<(), Error> {
+        self.commands.push(bytes.to_vec());
+        let (at, id, rest) = self.feature_of(bytes)?;
+        if rest != DATA_REGISTER {
+            return Err(Error::Nack);
+        }
+        let mut reply = Vec::new();
+        reply.extend_from_slice(&[0, 0]);
+        if id != 0 {
+            reply.push(id);
+        }
+        reply.extend_from_slice(&self.features[at].1);
+        let length = reply.len() as u16;
+        reply[..2].copy_from_slice(&length.to_le_bytes());
+        for (at, byte) in out.iter_mut().enumerate() {
+            *byte = reply.get(at).copied().unwrap_or(0);
+        }
+        Ok(())
+    }
+
+    /// SET_REPORT: the data register, the length of what follows it,
+    /// which counts its own two bytes, the report's ID if it has one, and
+    /// its data.
+    fn set_report(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let (at, id, rest) = self.feature_of(bytes)?;
+        let [a, b, c, d, report @ ..] = rest else { return Err(Error::Nack) };
+        let length = usize::from(u16::from_le_bytes([*c, *d]));
+        if [*a, *b] != DATA_REGISTER || length != report.len() + 2 {
+            return Err(Error::Nack);
+        }
+        let data = match report {
+            [first, data @ ..] if id != 0 && *first == id => data,
+            _ if id == 0 => report,
+            _ => return Err(Error::Nack),
+        };
+        if data.len() != self.features[at].1.len() {
+            return Err(Error::Nack);
+        }
+        self.features[at].1 = data.to_vec();
+        Ok(())
+    }
 }
 
 impl hid::Device for HidDevice {
     fn transfer(&mut self, messages: &mut [Message<'_>]) -> Result<(), Error> {
         match messages {
+            [Message::Write(command), Message::Read(out)]
+                if command.starts_with(&COMMAND_REGISTER) =>
+            {
+                match command.get(3) {
+                    Some(0x02) => self.get_report(command, out),
+                    _ => Err(Error::Nack),
+                }
+            }
             [Message::Write(register), Message::Read(out)] => {
                 let from: &[u8] = match u16::from_le_bytes([register[0], register[1]]) {
                     HID_DESCRIPTOR => &self.descriptor,
@@ -721,7 +804,7 @@ impl hid::Device for HidDevice {
                 }
                 Ok(())
             }
-            [Message::Write(bytes)] if bytes.len() >= 4 && bytes[..2] == [0x24, 0x00] => {
+            [Message::Write(bytes)] if bytes.len() >= 4 && bytes[..2] == COMMAND_REGISTER => {
                 self.commands.push(bytes.to_vec());
                 match (bytes[2], bytes[3]) {
                     (0, 0x01) => {
@@ -729,6 +812,7 @@ impl hid::Device for HidDevice {
                         self.reports.clear();
                     }
                     (state, 0x08) => self.powered = state == 0,
+                    (_, 0x03) => return self.set_report(bytes),
                     _ => return Err(Error::Nack),
                 }
                 Ok(())
@@ -822,4 +906,131 @@ fn hid_descriptors_refused() {
         hid::Failed::InputLength(2).to_string(),
         "its longest input report (2 bytes) is not one that is read"
     );
+}
+
+/// A device, powered on, whose Feature reports are a touchpad's Input
+/// Mode (ID 3, one byte) and two whose IDs need the request's third byte:
+/// 0x30 with four bytes and 0x20 with two.
+fn feature_device() -> (HidDevice, hid::Descriptor) {
+    let mut device = HidDevice::new(&[0x05, 0x01]);
+    device.features = vec![(3, vec![0x00]), (0x30, vec![1, 2, 3, 4]), (0x20, vec![0xaa, 0xbb])];
+    let descriptor = hid::Descriptor::read(&mut device, HID_DESCRIPTOR).unwrap();
+    descriptor.set_power(&mut device, true).unwrap();
+    device.commands.clear();
+    (device, descriptor)
+}
+
+#[test]
+fn get_report() {
+    let (mut device, descriptor) = feature_device();
+    let mut buffer = [0xff; 8];
+    // The report as the host reads it: its ID, then its data, behind a
+    // length that counts itself.
+    assert_eq!(
+        descriptor.get_feature(&mut device, 3, &mut buffer[..4]),
+        Ok(hid::Reply::Report(&[3, 0]))
+    );
+    assert_eq!(device.commands, [vec![0x24, 0, 0x33, 0x02, 0x25, 0]]);
+    // A report may be shorter than the room for it.
+    assert_eq!(
+        descriptor.get_feature(&mut device, 3, &mut buffer),
+        Ok(hid::Reply::Report(&[3, 0]))
+    );
+    // An ID below 15 is the request's low nibble alone; 15 and over put
+    // 15 there and the ID in the third byte.
+    assert_eq!(
+        descriptor.get_feature(&mut device, 0x30, &mut buffer),
+        Ok(hid::Reply::Report(&[0x30, 1, 2, 3, 4]))
+    );
+    assert_eq!(device.commands[2], [0x24, 0, 0x3f, 0x02, 0x30, 0x25, 0]);
+    device.features.push((14, vec![7]));
+    device.features.push((15, vec![8]));
+    assert_eq!(
+        descriptor.get_feature(&mut device, 14, &mut buffer),
+        Ok(hid::Reply::Report(&[14, 7]))
+    );
+    assert_eq!(device.commands[3], [0x24, 0, 0x3e, 0x02, 0x25, 0]);
+    assert_eq!(
+        descriptor.get_feature(&mut device, 15, &mut buffer),
+        Ok(hid::Reply::Report(&[15, 8]))
+    );
+    assert_eq!(device.commands[4], [0x24, 0, 0x3f, 0x02, 0x0f, 0x25, 0]);
+}
+
+#[test]
+fn get_report_without_ids() {
+    let (mut device, descriptor) = feature_device();
+    device.features = vec![(0, vec![5, 6])];
+    let mut buffer = [0; 8];
+    assert_eq!(
+        descriptor.get_feature(&mut device, 0, &mut buffer),
+        Ok(hid::Reply::Report(&[5, 6]))
+    );
+    assert_eq!(device.commands, [vec![0x24, 0, 0x30, 0x02, 0x25, 0]]);
+    // A device with nothing to say answers a length of 2.
+    device.features = vec![(0, vec![])];
+    assert_eq!(descriptor.get_feature(&mut device, 0, &mut buffer), Ok(hid::Reply::Empty));
+}
+
+#[test]
+fn get_report_refused() {
+    let (mut device, descriptor) = feature_device();
+    let mut buffer = [0; 8];
+    // A report it does not have.
+    assert_eq!(descriptor.get_feature(&mut device, 4, &mut buffer), Err(Error::Nack));
+    assert_eq!(descriptor.get_feature(&mut device, 0x21, &mut buffer), Err(Error::Nack));
+    // A report longer than the room for it is cut to the room.
+    let cut = descriptor.get_feature(&mut device, 0x30, &mut buffer[..4]);
+    assert!(
+        matches!(cut, Ok(hid::Reply::Report(report)) if report.len() == 2 && report[0] == 0x30)
+    );
+    // No room for a length: nothing is sent.
+    let sent = device.commands.len();
+    assert_eq!(descriptor.get_feature(&mut device, 3, &mut buffer[..1]), Err(Error::Invalid));
+    assert_eq!(device.commands.len(), sent);
+    // Asleep.
+    descriptor.set_power(&mut device, false).unwrap();
+    assert_eq!(descriptor.get_feature(&mut device, 3, &mut buffer), Err(Error::Nack));
+}
+
+#[test]
+fn set_report() {
+    let (mut device, descriptor) = feature_device();
+    // Input Mode to 3: the request, the data register, a length of 2 and
+    // the report's 2 bytes, 4, then the report with its ID.
+    descriptor.set_feature(&mut device, 3, &[3, 3]).unwrap();
+    assert_eq!(device.commands, [vec![0x24, 0, 0x33, 0x03, 0x25, 0, 4, 0, 3, 3]]);
+    assert_eq!(device.features[0], (3, vec![3]));
+    // An ID of 15 or more is its own byte, and the report's too.
+    descriptor.set_feature(&mut device, 0x20, &[0x20, 1, 2]).unwrap();
+    assert_eq!(device.commands[1], [0x24, 0, 0x3f, 0x03, 0x20, 0x25, 0, 5, 0, 0x20, 1, 2]);
+    assert_eq!(device.features[2], (0x20, vec![1, 2]));
+    // Without IDs there is none in the report.
+    device.features = vec![(0, vec![0, 0])];
+    descriptor.set_feature(&mut device, 0, &[9, 8]).unwrap();
+    assert_eq!(device.commands[2], [0x24, 0, 0x30, 0x03, 0x25, 0, 4, 0, 9, 8]);
+    assert_eq!(device.features[0], (0, vec![9, 8]));
+}
+
+#[test]
+fn set_report_refused() {
+    let (mut device, descriptor) = feature_device();
+    // A report it does not have, one of another length, and one whose
+    // own ID is not the request's.
+    assert_eq!(descriptor.set_feature(&mut device, 4, &[4, 1]), Err(Error::Nack));
+    assert_eq!(descriptor.set_feature(&mut device, 3, &[3, 1, 1]), Err(Error::Nack));
+    assert_eq!(descriptor.set_feature(&mut device, 3, &[4, 1]), Err(Error::Nack));
+    assert_eq!(device.features[0], (3, vec![0]));
+    // None that holds nothing or more than is sent.
+    let sent = device.commands.len();
+    assert_eq!(descriptor.set_feature(&mut device, 3, &[]), Err(Error::Invalid));
+    assert_eq!(
+        descriptor.set_feature(&mut device, 3, &[0; hid::MAX_SET_FEATURE + 1]),
+        Err(Error::Invalid)
+    );
+    assert_eq!(device.commands.len(), sent);
+    // Asleep.
+    descriptor.set_power(&mut device, false).unwrap();
+    assert_eq!(descriptor.set_feature(&mut device, 3, &[3, 3]), Err(Error::Nack));
+    assert_eq!(device.features[0], (3, vec![0]));
 }

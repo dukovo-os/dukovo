@@ -8,6 +8,7 @@
 //! ```text
 //! display-test virtio | beat | handover | recall | panic | input SERIAL | cost
 //! display-test own-login | new-login | peer-listen PATH | peer-connect PATH
+//! display-test backlight NAME LEVEL | video-keys SECONDS
 //! ```
 //!
 //! Each word of the first line but the last is one test, which a boot
@@ -32,6 +33,10 @@
 //! a process's own login session, the refusal of `new_login` to a program
 //! that is not authd, and a socket's peer's login session ([`peer`]).
 //!
+//! `backlight NAME LEVEL` sets a backlight with BACKLIGHT_SET, and
+//! `video-keys SECONDS` says the brightness keys of the firmware's video
+//! bus, for the boot test `acpi-power` ([`backlight`]).
+//!
 //! `cost` is for `ob bench`: it prints what a change, a check and a
 //! pointer's move cost on each card ([`cost`]), and waits for no key.
 //!
@@ -43,6 +48,7 @@
 
 #![forbid(unsafe_code)]
 
+mod backlight;
 mod beat;
 mod cost;
 mod handover;
@@ -74,8 +80,11 @@ fn main() -> ExitCode {
         ["panic"] => panic::run(),
         ["input", line] => input::run(line),
         ["cost"] => cost::run(),
+        ["backlight", name, level] => backlight::run(name, level),
+        ["video-keys", seconds] => backlight::video_keys(seconds),
         _ => Err("usage: display-test virtio | beat | handover | recall | panic | input SERIAL | \
-                 cost | own-login | new-login | peer-listen PATH | peer-connect PATH"
+                 cost | own-login | new-login | peer-listen PATH | peer-connect PATH | \
+                 backlight NAME LEVEL | video-keys SECONDS"
             .into()),
     };
     match outcome {

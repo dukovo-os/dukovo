@@ -54,6 +54,7 @@ extern crate alloc;
 mod acpi;
 mod apei;
 mod audio;
+mod backlight;
 mod caps;
 mod captest;
 mod console;
@@ -316,6 +317,8 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     fs::writeback::start();
     fs::kmsg::start();
     input::start();
+    // Its own thread waits for ACPI and for the USB controllers' handoff.
+    input::start_mouse(flags.value("i8042.aux"));
     // After the PCI scan, which the AML's PCI regions reach through, and
     // before the power button.
     acpi::start(flags.value("aml") == Some("off"));
@@ -331,8 +334,11 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     fs::disk::find_floppy_drives();
     watchdog::find();
     gpio::find();
-    i2c::find();
+    i2c::find(flags.value("i2c-hid.touchpads") == Some("off"));
     crosec::find();
+    // After uACPI, whose video bus is one of the choices, and the PCI scan,
+    // which finds the graphics device.
+    backlight::start(flags.value("backlight"));
     mce::start(flags.value("mce-poll"));
     // After uACPI asked the host bridges who handles PCIe errors, and
     // before the firmware's error sources are read, which count them.
