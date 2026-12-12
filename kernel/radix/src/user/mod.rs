@@ -45,6 +45,7 @@
 //! a thread's IPC state; a ring's queues. None is held across a block.
 
 pub(crate) mod account;
+mod checkpoint;
 mod clock;
 pub mod crash;
 pub(crate) mod credentials;
@@ -267,6 +268,7 @@ fn thread_main(_: usize) {
     match start {
         Start::Fresh([entry, stack, arg]) => Arch::enter_user(entry, stack, arg),
         Start::Registers(regs) => Arch::enter_user_registers(&regs),
+        Start::Restored(regs, _) => Arch::enter_user_restored(&regs),
     }
 }
 

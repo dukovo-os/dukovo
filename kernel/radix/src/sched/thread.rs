@@ -461,6 +461,25 @@ impl Thread {
         <crate::Arch as radix_hal::UserMode>::copy_extended_state(&self.context);
     }
 
+    /// Its user registers as it last came into the kernel, if it is not
+    /// running (radix-process(2)'s `save_thread`): settled only while it
+    /// is kept from running, which the caller sees to.
+    pub fn parked_registers(&self) -> Option<<crate::Arch as radix_hal::UserMode>::UserRegisters> {
+        <crate::Arch as radix_hal::UserMode>::parked_registers(&self.context)
+    }
+
+    /// Copies its extended state into `into`, if it is not running;
+    /// returns the length, or 0.
+    pub fn extended_image(&self, into: &mut [u8]) -> usize {
+        <crate::Arch as radix_hal::UserMode>::extended_image(&self.context, into)
+    }
+
+    /// Gives it, before it first runs, an extended state a checkpoint
+    /// saved (radix-process(2)'s `restore_thread`).
+    pub fn set_extended_image(&self, image: &[u8]) -> Result<(), radix_hal::ExtendedError> {
+        <crate::Arch as radix_hal::UserMode>::set_extended_image(&self.context, image)
+    }
+
     /// Its name.
     pub fn name(&self) -> Name {
         self.name.get()

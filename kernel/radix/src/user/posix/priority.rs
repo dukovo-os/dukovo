@@ -24,6 +24,8 @@ use alloc::vec::Vec;
 
 use radix_abi::errors::Kernel;
 use radix_abi::process::{self, IO_LEVELS, IoClass, LimitKind, PriorityWhich, SchedulingPolicy};
+use radix_checkpoint::Writer;
+use radix_checkpoint::thread as checkpoint;
 use radix_hal::{MAX_CPUS, UserMode};
 use radix_mm::Kmalloc;
 use radix_posix::tree::Life;
@@ -68,6 +70,38 @@ impl Scheduling {
             SchedulingPolicy::Fifo => Policy::Fifo { prio: self.priority },
             SchedulingPolicy::RoundRobin => Policy::RoundRobin { prio: self.priority },
         }
+    }
+}
+
+impl Scheduling {
+    /// Writes it as a thread's checkpoint record's.
+    pub fn save(self, writer: &mut Writer<'_>) {
+        let Scheduling { policy, priority, nice } = self;
+        checkpoint::Scheduling { policy: policy.raw(), priority, nice }.write(writer);
+    }
+
+    /// The scheduling a thread record has (checked), as `scheduling` and
+    /// `setpriority` let a thread without privileges set it under
+    /// `limits`: a real-time priority no higher than RLIMIT_RTPRIO, a nice
+    /// level no lower than RLIMIT_NICE allows.
+    ///
+    /// # Errors
+    ///
+    /// invalid_argument for a policy unknown; not_permitted past a limit.
+    pub fn load(
+        saved: checkpoint::Scheduling,
+        limits: &super::limits::Limits,
+    ) -> Result<Scheduling> {
+        let checkpoint::Scheduling { policy, priority, nice } = saved;
+        let policy = SchedulingPolicy::from_raw(policy).ok_or(error(Kernel::InvalidArgument))?;
+        let realtime_limit = limits.get(LimitKind::RealtimePriority).current;
+        let nice_limit = limits.get(LimitKind::Nice).current.min(40);
+        if u64::from(priority) > realtime_limit
+            || (nice < 0 && (20 - i64::from(nice)) as u64 > nice_limit)
+        {
+            return Err(error(Kernel::NotPermitted));
+        }
+        Ok(Scheduling { policy, priority, nice })
     }
 }
 

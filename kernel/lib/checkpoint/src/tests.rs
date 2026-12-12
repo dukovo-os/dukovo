@@ -7,10 +7,23 @@ extern crate std;
 
 use std::vec::Vec;
 
+use radix_abi::address_space::USER_TOP;
 use radix_abi::checkpoint::RecordKind;
+use radix_abi::process::{ClockKind, LimitKind, TimerNotify};
+use radix_abi::signal::StackFlags;
+use radix_posix::signal::{Action, Info};
+use radix_posix::status::Ended;
 
-use super::tags::{process, thread};
-use super::{HEADER, MAX, RecordError, Writer, header, read};
+use super::check::{FS_BASE, REGISTERS, RFLAGS, RIP, RSP};
+use super::process::{
+    Ending, Filter, LIMITS, Limit, Numbers, PosixTimer, ProcessRecord, Timer, Tree, write_actions,
+    write_itimers, write_limits, write_numbers,
+};
+use super::tags::{known, process, repeats, thread};
+use super::thread::{
+    Linux, Restart, Scheduling, Seccomp, ThreadRecord, Trap, write_masks, write_restart, write_trap,
+};
+use super::{HEADER, MAX, RecordError, Signal, Writer, header, read};
 
 /// A process record with a name, numbers and words.
 fn sample(buf: &mut [u8]) -> usize {
@@ -135,4 +148,455 @@ fn no_bytes_make_the_reader_go_out_of_bounds() {
             }
         }
     }
+}
+
+/// Writes a record of `kind` with `write`'s fields into a new buffer.
+fn record(kind: RecordKind, write: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
+    let mut buf = std::vec![0u8; 4096];
+    let mut writer = Writer::new(&mut buf, kind);
+    write(&mut writer);
+    let len = writer.finish().unwrap();
+    buf.truncate(len);
+    buf
+}
+
+/// A process record with its numbers, then `write`'s fields.
+fn process_record(write: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
+    record(RecordKind::Process, |writer| {
+        let numbers = Numbers { pid: 7, parent: 1, group: 7, session: 1 };
+        write_numbers(writer, &numbers);
+        write(writer);
+    })
+}
+
+/// A thread record with its number and registers, then `write`'s fields.
+fn thread_record(write: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
+    record(RecordKind::Thread, |writer| {
+        writer.u64(thread::NUMBER, 9);
+        writer.words(thread::REGISTERS, &registers());
+        write(writer);
+    })
+}
+
+/// Registers a thread may go on with.
+fn registers() -> [u64; REGISTERS] {
+    let mut registers = core::array::from_fn(|at| at as u64);
+    registers[RIP] = 0x40_1000;
+    registers[RSP] = 0x7fff_0000;
+    registers[FS_BASE] = 0x7000_0000;
+    registers
+}
+
+/// What reading a process record with `write`'s fields fails with.
+fn process_refusal(write: impl FnOnce(&mut Writer<'_>)) -> Option<RecordError> {
+    ProcessRecord::read(&process_record(write)).err()
+}
+
+/// What reading a thread record with `write`'s fields fails with.
+fn thread_refusal(write: impl FnOnce(&mut Writer<'_>)) -> Option<RecordError> {
+    ThreadRecord::read(&thread_record(write)).err()
+}
+
+#[test]
+fn a_process_record_reads_back_whole() {
+    let timer = PosixTimer {
+        number: 3,
+        clock: ClockKind::Monotonic,
+        notify: TimerNotify::Thread,
+        signal: 34,
+        value: 77,
+        thread: 9,
+        timer: Timer { set: true, until_ns: -5, interval_ns: 1000 },
+        fired: true,
+        overrun: 2,
+    };
+    let tree = Tree {
+        subreaper: true,
+        parent_death: 9,
+        execed: true,
+        stopped: Some(20),
+        continued: false,
+    };
+    let ending = Ending { ended: Ended::Killed(15), times: (10, 20) };
+    let mut limits = [Limit { current: 8, max: 9 }; LIMITS];
+    limits[LimitKind::Files as usize] = Limit { current: 1024, max: 4096 };
+    let itimers =
+        [Timer { set: true, until_ns: 50, interval_ns: 0 }, Timer::default(), Timer::default()];
+    let signals = [
+        Signal { number: 10, info: Info { code: -1, errno: 0, pid: 5, status: 1 } },
+        Signal { number: 34, info: Info { code: -2, errno: 3, pid: 0, status: 2 } },
+    ];
+    let bytes = process_record(|writer| {
+        writer.bytes(process::NAME, b"sleep");
+        writer.bytes(process::DIRECTORY, b"/home");
+        writer.words(process::LINUX, &[1, 1]);
+        writer.words(process::BREAK, &[0x1000, 0x3000]);
+        writer.u32(process::FILE_MASK, 0o027);
+        write_limits(writer, &limits);
+        write_actions(writer, |signal| Action {
+            handler: if signal == 10 { 0x40_2000 } else { 0 },
+            flags: u64::from(signal),
+            mask: 0,
+            restorer: 0,
+        });
+        for signal in &signals {
+            signal.write(writer, process::PENDING);
+        }
+        writer.u32(process::STOPPED, 19);
+        write_itimers(writer, &itimers);
+        timer.write(writer);
+        tree.write(writer);
+        writer.words(process::JIT, &[0, 1]);
+        Filter::write(writer, None, false, 1, [[6, 0, 0, 0, 0, 0, 0xff, 0x7f]].into_iter());
+        Filter::write(writer, Some(0), true, 2, [[1; 8], [2; 8]].into_iter());
+        ending.write(writer);
+        writer.words(process::CHILDREN_TIMES, &[3, 4]);
+        writer.words(process::IO_PRIORITY, &[2, 4]);
+    });
+    let record = ProcessRecord::read(&bytes).unwrap();
+    assert_eq!(record.numbers, Numbers { pid: 7, parent: 1, group: 7, session: 1 });
+    assert_eq!(record.name, b"sleep");
+    assert_eq!(record.directory, b"/home");
+    assert!(record.linux && record.execed);
+    assert_eq!(record.program_break, (0x1000, 0x3000));
+    assert_eq!(record.file_mask, 0o027);
+    assert_eq!(record.limits, Some(limits));
+    let actions: Vec<_> = record.actions().unwrap().collect();
+    assert_eq!(actions.len(), 64);
+    assert_eq!(actions[9], (10, Action { handler: 0x40_2000, flags: 10, mask: 0, restorer: 0 }));
+    assert_eq!(record.pending().collect::<Vec<_>>(), signals);
+    assert_eq!(record.stopped, Some(19));
+    assert_eq!(record.itimers, itimers);
+    assert_eq!(record.posix_timers().collect::<Vec<_>>(), [timer]);
+    assert_eq!(record.tree, tree);
+    assert!(!record.jit && record.jit_refused);
+    let filters: Vec<_> = record.filters().collect();
+    assert_eq!(filters.len(), 2);
+    assert_eq!((filters[0].parent, filters[0].log), (None, false));
+    assert_eq!(filters[0].program, [6, 0, 0, 0, 0, 0, 0xff, 0x7f]);
+    assert_eq!((filters[1].parent, filters[1].log, filters[1].program.len()), (Some(0), true, 16));
+    assert_eq!(record.ended, Some(ending));
+    assert_eq!(record.children_times, (3, 4));
+    assert_eq!(record.io_priority, (2, 4));
+}
+
+#[test]
+fn a_process_record_leaves_out_what_a_new_process_has() {
+    let bytes = process_record(|_| ());
+    let found = ProcessRecord::read(&bytes).unwrap();
+    assert_eq!(found.file_mask, 0o022);
+    assert!(found.limits.is_none() && found.actions().is_none() && found.ended.is_none());
+    assert_eq!(found.pending().count() + found.filters().count(), 0);
+    let bytes = record(RecordKind::Process, |writer| writer.bytes(process::NAME, b"x"));
+    assert_eq!(ProcessRecord::read(&bytes).err(), Some(RecordError::Missing(process::NUMBERS)));
+}
+
+#[test]
+fn a_process_record_with_a_value_no_call_sets_is_refused() {
+    let invalid = |tag| Some(RecordError::Invalid(tag));
+    assert_eq!(
+        process_refusal(|writer| writer.bytes(process::NAME, b"x")).and(None),
+        None::<RecordError>
+    );
+    assert_eq!(
+        process_refusal(|writer| {
+            writer.bytes(process::NAME, b"a");
+            writer.bytes(process::NAME, b"b");
+        }),
+        Some(RecordError::Twice(process::NAME))
+    );
+    assert_eq!(
+        process_refusal(|writer| writer.bytes(process::NAME, &[b'a'; 16])),
+        invalid(process::NAME)
+    );
+    let numbers = |numbers: [u64; 4]| {
+        let bytes = record(RecordKind::Process, |writer| writer.words(process::NUMBERS, &numbers));
+        ProcessRecord::read(&bytes).err()
+    };
+    assert_eq!(numbers([0, 1, 1, 1]), invalid(process::NUMBERS));
+    assert_eq!(numbers([5, 1, 0, 1]), invalid(process::NUMBERS));
+    assert_eq!(numbers([5, 1, 5, 4_194_304]), invalid(process::NUMBERS));
+    assert_eq!(numbers([1, 0, 1, 1]), None);
+    assert_eq!(
+        process_refusal(|writer| writer.bytes(process::DIRECTORY, b"home")),
+        invalid(process::DIRECTORY)
+    );
+    assert_eq!(
+        process_refusal(|writer| writer.words(process::BREAK, &[0x2000, 0x1000])),
+        invalid(process::BREAK)
+    );
+    assert_eq!(
+        process_refusal(|writer| writer.words(process::BREAK, &[0x1000, USER_TOP + 1])),
+        invalid(process::BREAK)
+    );
+    assert_eq!(
+        process_refusal(|writer| writer.u32(process::FILE_MASK, 0o1000)),
+        invalid(process::FILE_MASK)
+    );
+    let mut limits = [Limit::default(); LIMITS];
+    limits[3] = Limit { current: 2, max: 1 };
+    assert_eq!(process_refusal(|writer| write_limits(writer, &limits)), invalid(process::LIMITS));
+    let handler_for = |at: u32, handler: u64| {
+        process_refusal(|writer| {
+            write_actions(writer, |signal| Action {
+                handler: if signal == at { handler } else { 0 },
+                ..Action::default()
+            });
+        })
+    };
+    assert_eq!(handler_for(10, USER_TOP), invalid(process::ACTIONS));
+    assert_eq!(handler_for(9, 1), invalid(process::ACTIONS));
+    assert_eq!(handler_for(19, 0x1000), invalid(process::ACTIONS));
+    assert_eq!(handler_for(10, USER_TOP - 1), None);
+    let pending = |number: u64, code: u64| {
+        process_refusal(|writer| writer.words(process::PENDING, &[number, code, 0, 0, 0]))
+    };
+    assert_eq!(pending(0, 0), invalid(process::PENDING));
+    assert_eq!(pending(65, 0), invalid(process::PENDING));
+    assert_eq!(pending(10, 1 << 40), invalid(process::PENDING));
+    assert_eq!(pending(10, -6i64 as u64), None);
+    assert_eq!(
+        process_refusal(|writer| writer.u32(process::STOPPED, 15)),
+        invalid(process::STOPPED)
+    );
+    let timer = |clock: u32, notify: u32, signal: u32| {
+        process_refusal(|writer| {
+            writer.words(
+                process::POSIX_TIMER,
+                &[0, clock.into(), notify.into(), signal.into(), 0, 0, 0, 0, 0, 0, 0],
+            );
+        })
+    };
+    assert_eq!(timer(ClockKind::Thread.raw(), 0, 10), invalid(process::POSIX_TIMER));
+    assert_eq!(timer(0, TimerNotify::Alarm.raw(), 14), invalid(process::POSIX_TIMER));
+    assert_eq!(timer(0, 0, 0), invalid(process::POSIX_TIMER));
+    assert_eq!(timer(0, TimerNotify::None.raw(), 0), None);
+    let filter = |parent: u64, program: &[u8]| {
+        process_refusal(|writer| {
+            let mut value = Vec::new();
+            value.extend_from_slice(&parent.to_le_bytes());
+            value.extend_from_slice(&0u64.to_le_bytes());
+            value.extend_from_slice(program);
+            writer.bytes(process::FILTER, &value);
+        })
+    };
+    assert_eq!(filter(1, &[0; 8]), invalid(process::FILTER));
+    assert_eq!(filter(0, &[0; 5]), Some(RecordError::Size(process::FILTER)));
+    assert_eq!(filter(0, &[]), Some(RecordError::Size(process::FILTER)));
+    assert_eq!(filter(0, &[0; 8]), None);
+    let ended = |killed: u64, value: u64| {
+        process_refusal(|writer| writer.words(process::ENDED, &[killed, value, 0, 0]))
+    };
+    assert_eq!(ended(0, 256), invalid(process::ENDED));
+    assert_eq!(ended(1, 0), invalid(process::ENDED));
+    assert_eq!(ended(2, 0), invalid(process::ENDED));
+    assert_eq!(ended(0, 255), None);
+    assert_eq!(
+        process_refusal(|writer| writer.words(process::TREE, &[0, 0, 0, 9, 0])),
+        invalid(process::TREE)
+    );
+    assert_eq!(
+        process_refusal(|writer| writer.words(process::JIT, &[2, 0])),
+        invalid(process::JIT)
+    );
+    assert_eq!(
+        process_refusal(|writer| writer.bytes(process::CREDENTIALS, &[0; 8])),
+        Some(RecordError::Size(process::CREDENTIALS))
+    );
+}
+
+#[test]
+fn a_thread_record_reads_back_whole() {
+    let restart = Restart { call: core::array::from_fn(|at| at as u64 * 3), no_handler: true };
+    let linux = Linux { set_child_tid: 1, clear_child_tid: 2, robust_list: 3, robust_len: 24 };
+    let seccomp = Seccomp { mode: Seccomp::FILTER, no_new_privs: true, head: Some(4) };
+    let scheduling = Scheduling { policy: 0, priority: 0, nice: -5 };
+    let trap = Trap { signal: 11, vector: 14, error: 6, address: 0x1234 };
+    let signal = Signal { number: 12, info: Info { code: -6, errno: 0, pid: 3, status: 0 } };
+    let mut image = std::vec![0u8; 8 + 576];
+    image[..8].copy_from_slice(&7u64.to_le_bytes());
+    let bytes = thread_record(|writer| {
+        writer.bytes(thread::NAME, b"worker");
+        writer.bytes(thread::EXTENDED, &image);
+        write_restart(writer, &restart);
+        write_masks(writer, 0x200, Some(0x400));
+        signal.write(writer, thread::PENDING);
+        writer.words(thread::STACK, &[0x10_0000, 8192, 0]);
+        linux.write(writer);
+        seccomp.write(writer);
+        scheduling.write(writer);
+        write_trap(writer, &trap);
+        writer.u64(thread::POLL_LEFT, 501);
+        writer.words(thread::AFFINITY, &[0b1010, 0]);
+    });
+    let record = ThreadRecord::read(&bytes).unwrap();
+    assert_eq!(record.number, 9);
+    assert_eq!(record.name, b"worker");
+    assert_eq!(record.registers, registers());
+    assert_eq!(record.extended.map(|(xcr0, image)| (xcr0, image.len())), Some((7, 576)));
+    assert_eq!(record.restart, Some(restart));
+    assert_eq!((record.mask, record.saved_mask), (0x200, Some(0x400)));
+    assert_eq!(record.pending().collect::<Vec<_>>(), [signal]);
+    assert_eq!(record.stack, (0x10_0000, 8192, 0));
+    assert_eq!(record.linux, linux);
+    assert_eq!(record.seccomp, seccomp);
+    assert_eq!(record.scheduling, Some(scheduling));
+    assert_eq!(record.trap, Some(trap));
+    assert_eq!(record.poll_left, 501);
+    assert_eq!(record.affinity().unwrap().collect::<Vec<_>>(), [0b1010, 0]);
+}
+
+#[test]
+fn a_thread_record_needs_its_number_and_registers() {
+    let bytes = thread_record(|_| ());
+    let found = ThreadRecord::read(&bytes).unwrap();
+    assert_eq!(found.stack, (0, 0, StackFlags::DISABLED.0));
+    assert!(found.restart.is_none() && found.extended.is_none() && found.affinity().is_none());
+    let bytes = record_of_thread(|writer| writer.u64(thread::NUMBER, 3));
+    assert_eq!(ThreadRecord::read(&bytes).err(), Some(RecordError::Missing(thread::REGISTERS)));
+    let bytes = record_of_thread(|writer| writer.words(thread::REGISTERS, &registers()));
+    assert_eq!(ThreadRecord::read(&bytes).err(), Some(RecordError::Missing(thread::NUMBER)));
+    let bytes = record_of_thread(|writer| {
+        writer.u64(thread::NUMBER, 0);
+        writer.words(thread::REGISTERS, &registers());
+    });
+    assert_eq!(ThreadRecord::read(&bytes).err(), Some(RecordError::Invalid(thread::NUMBER)));
+}
+
+/// A thread record with only `write`'s fields.
+fn record_of_thread(write: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
+    record(RecordKind::Thread, write)
+}
+
+#[test]
+fn a_thread_record_with_an_address_past_user_memory_is_refused() {
+    let with = |at: usize, value: u64| {
+        let mut registers = registers();
+        registers[at] = value;
+        let bytes = record_of_thread(|writer| {
+            writer.u64(thread::NUMBER, 3);
+            writer.words(thread::REGISTERS, &registers);
+        });
+        ThreadRecord::read(&bytes).err()
+    };
+    let invalid = Some(RecordError::Invalid(thread::REGISTERS));
+    assert_eq!(with(RIP, USER_TOP), invalid);
+    assert_eq!(with(RIP, u64::MAX), invalid);
+    assert_eq!(with(FS_BASE, USER_TOP), invalid);
+    assert_eq!(with(RSP, USER_TOP + 1), invalid);
+    assert_eq!(with(RSP, USER_TOP), None);
+    assert_eq!(with(RIP, USER_TOP - 1), None);
+    // The flags may be any: the kernel keeps those a program may hold.
+    assert_eq!(with(RFLAGS, u64::MAX), None);
+}
+
+#[test]
+fn a_thread_record_with_a_value_no_call_sets_is_refused() {
+    let invalid = |tag| Some(RecordError::Invalid(tag));
+    let restart_at = |rip: u64, kind: u64| {
+        let mut registers = registers();
+        registers[RIP] = rip;
+        let bytes = record_of_thread(|writer| {
+            let mut words = [0u64; 12];
+            words[11] = kind;
+            writer.words(thread::RESTART, &words);
+            writer.u64(thread::NUMBER, 3);
+            writer.words(thread::REGISTERS, &registers);
+        });
+        ThreadRecord::read(&bytes).err()
+    };
+    assert_eq!(restart_at(1, 0), invalid(thread::RESTART));
+    assert_eq!(restart_at(0x1000, 2), invalid(thread::RESTART));
+    assert_eq!(restart_at(2, 1), None);
+    assert_eq!(thread_refusal(|writer| write_masks(writer, 1 << 8, None)), invalid(thread::MASKS));
+    assert_eq!(
+        thread_refusal(|writer| writer.words(thread::MASKS, &[0, 0, 4])),
+        invalid(thread::MASKS)
+    );
+    assert_eq!(
+        thread_refusal(|writer| write_masks(writer, 0, Some(1 << 18))),
+        invalid(thread::MASKS)
+    );
+    let stack = |words: [u64; 3]| thread_refusal(|writer| writer.words(thread::STACK, &words));
+    assert_eq!(stack([0x1000, 2047, 0]), invalid(thread::STACK));
+    assert_eq!(stack([USER_TOP - 4096, 8192, 0]), invalid(thread::STACK));
+    assert_eq!(stack([u64::MAX - 100, 8192, 0]), invalid(thread::STACK));
+    assert_eq!(stack([0x1000, 8192, 1]), invalid(thread::STACK));
+    assert_eq!(stack([0x1000, 8192, 4]), invalid(thread::STACK));
+    let disabled = u64::from(StackFlags::DISABLED.0);
+    assert_eq!(stack([0x1000, 8192, disabled]), invalid(thread::STACK));
+    assert_eq!(stack([0, 0, disabled]), None);
+    assert_eq!(stack([USER_TOP - 8192, 8192, 0]), None);
+    assert_eq!(
+        thread_refusal(|writer| writer.words(thread::LINUX, &[0, 0, 0, 16])),
+        invalid(thread::LINUX)
+    );
+    let seccomp = |words: [u64; 3]| thread_refusal(|writer| writer.words(thread::SECCOMP, &words));
+    assert_eq!(seccomp([2, 1, 0]), invalid(thread::SECCOMP));
+    assert_eq!(seccomp([1, 0, 1]), invalid(thread::SECCOMP));
+    assert_eq!(seccomp([3, 0, 0]), invalid(thread::SECCOMP));
+    assert_eq!(seccomp([0, 2, 0]), invalid(thread::SECCOMP));
+    assert_eq!(seccomp([1, 0, 0]), None);
+    let scheduling =
+        |words: [u64; 3]| thread_refusal(|writer| writer.words(thread::SCHEDULING, &words));
+    assert_eq!(scheduling([1, 0, 0]), invalid(thread::SCHEDULING));
+    assert_eq!(scheduling([2, 100, 0]), invalid(thread::SCHEDULING));
+    assert_eq!(scheduling([0, 5, 0]), invalid(thread::SCHEDULING));
+    assert_eq!(scheduling([0, 0, 20]), invalid(thread::SCHEDULING));
+    assert_eq!(scheduling([4, 0, 0]), invalid(thread::SCHEDULING));
+    assert_eq!(scheduling([0, 0, -20i64 as u64]), None);
+    assert_eq!(scheduling([1, 99, 0]), None);
+    assert_eq!(
+        thread_refusal(|writer| writer.words(thread::TRAP, &[0, 14, 0, 0])),
+        invalid(thread::TRAP)
+    );
+    assert_eq!(
+        thread_refusal(|writer| writer.words(thread::TRAP, &[11, 256, 0, 0])),
+        invalid(thread::TRAP)
+    );
+    assert_eq!(
+        thread_refusal(|writer| writer.bytes(thread::EXTENDED, &[0; 64])),
+        Some(RecordError::Size(thread::EXTENDED))
+    );
+    assert_eq!(
+        thread_refusal(|writer| writer.bytes(thread::AFFINITY, &[1; 4])),
+        Some(RecordError::Size(thread::AFFINITY))
+    );
+    assert_eq!(thread_refusal(|writer| writer.u64(thread::NAME, 1)).and(None), None::<RecordError>);
+}
+
+#[test]
+fn a_field_written_in_parts_must_be_as_long_as_it_says() {
+    let mut buf = [0u8; 128];
+    let mut writer = Writer::new(&mut buf, RecordKind::Process);
+    writer.parts(process::NAME, 6, [&b"ab"[..], b"cdef"].into_iter());
+    let len = writer.finish().unwrap();
+    let field = read(&buf[..len], RecordKind::Process).unwrap().next().unwrap().unwrap();
+    assert_eq!(field.value, b"abcdef");
+    for parts in [&[&b"ab"[..], b"cd"][..], &[b"abcd", b"efg"]] {
+        let mut writer = Writer::new(&mut buf, RecordKind::Process);
+        writer.parts(process::NAME, 6, parts.iter());
+        assert_eq!(writer.finish(), Err(RecordError::Full));
+    }
+    let mut writer = Writer::new(&mut buf, RecordKind::Process);
+    writer.word_iter(process::ACTIONS, 3, [1u64, 2].into_iter());
+    assert_eq!(writer.finish(), Err(RecordError::Full));
+}
+
+#[test]
+fn every_tag_is_known_once_and_below_64() {
+    for (all, kind) in
+        [(&process::ALL[..], RecordKind::Process), (&thread::ALL[..], RecordKind::Thread)]
+    {
+        for (at, &tag) in all.iter().enumerate() {
+            assert!(tag < 64 && tag > 0);
+            assert!(known(kind, tag));
+            assert!(!all[at + 1..].contains(&tag));
+        }
+        assert!(!known(kind, 0) && !known(kind, 64));
+    }
+    assert!(repeats(RecordKind::Process, process::FILTER));
+    assert!(!repeats(RecordKind::Process, process::NAME));
+    assert!(repeats(RecordKind::Thread, thread::PENDING));
+    assert!(!known(RecordKind::File, 1));
 }

@@ -23,7 +23,9 @@
 use alloc::sync::Arc;
 
 use radix_abi::errors::Kernel;
-use radix_linux::credentials::Credentials as Linux;
+use radix_checkpoint::Writer;
+use radix_checkpoint::tags::process as tag;
+use radix_linux::credentials::{BLOCK_SIZE, Credentials as Linux};
 use radix_linux::errno::{EINVAL, ENOMEM};
 use radix_mm::{Flags, HEAP, Kmalloc};
 
@@ -35,6 +37,39 @@ use super::{Result, error};
 /// A process's credentials, shared. Its allocator is a reference, so that
 /// the process object holds it in 16 bytes.
 pub type CredentialsRef = Arc<Credentials, &'static Kmalloc>;
+
+/// Writes `process`'s credentials in its user map as its checkpoint
+/// record's, as `set_credentials` takes them. A process in no map has
+/// none to write: its identity is the one its keeper makes it with.
+pub fn save(process: &ProcessObject, writer: &mut Writer<'_>) {
+    let now = process.credentials();
+    // The identity in the machine's map is the keeper's to give the
+    // restored process, as it gave the first.
+    let Credentials { identity: _, inside } = &*now;
+    // The map is the one the restored process is made in.
+    if let Some(Inside { map: _, credentials }) = inside {
+        let mut block = [0u8; BLOCK_SIZE];
+        credentials.write(&mut block);
+        writer.bytes(tag::CREDENTIALS, &block);
+    }
+}
+
+/// Gives `process`, which has not started, the credentials `block` of
+/// its checkpoint record, as `set_credentials` sets another process's:
+/// each id in its user map, and the capability sets Linux allows.
+///
+/// # Errors
+///
+/// invalid_argument for credentials that do not fit the map, or a
+/// process in no map; no_memory.
+pub fn load(process: &ProcessObject, block: &[u8]) -> Result<()> {
+    let block: &[u8; BLOCK_SIZE] = block.try_into().map_err(|_| error(Kernel::InvalidArgument))?;
+    let new = Linux::read(block);
+    change_inside(process, |inside| if new.fit(&*inside.map) { Ok(((), new)) } else { Err(EINVAL) })
+        .map_err(|errno| {
+            error(if errno == ENOMEM { Kernel::NoMemory } else { Kernel::InvalidArgument })
+        })
+}
 
 /// The heap records are made on.
 static RECORDS: Kmalloc = HEAP.with(Flags::MAY_SLEEP);

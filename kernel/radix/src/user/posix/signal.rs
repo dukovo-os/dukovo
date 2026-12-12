@@ -37,6 +37,8 @@ use radix_abi::signal::{
     SIGSTOP, SIGTRAP, SIGTTIN, SignalInfo, StackFlags,
 };
 use radix_abi::trace::TraceSignal;
+use radix_checkpoint::thread::{self as checkpoint, ThreadRecord};
+use radix_checkpoint::{Signal, Writer, tags};
 use radix_hal::{CpuLocal, SignalFrame, SyscallRegs, UserFault, UserFaultKind, UserMode};
 use radix_klog::warn;
 use radix_posix::signal::{
@@ -91,6 +93,82 @@ impl ThreadSignals {
             trap: None,
         })
     }
+}
+
+impl ThreadSignals {
+    /// Writes its part of a thread's checkpoint record: its masks, the
+    /// signals pending for it alone, its alternate stack, the call it runs
+    /// again and a fault's signal it has yet to take.
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        let ThreadSignals { mask, pending, stack, saved_mask, restart, trap } = self;
+        checkpoint::write_masks(writer, *mask, *saved_mask);
+        save_pending(pending, writer, tags::thread::PENDING);
+        let &(base, size, flags) = stack;
+        writer.words(tags::thread::STACK, &[base, size, u64::from(flags)]);
+        // A call that never runs again has failed with EINTR already.
+        if let Some((regs, kind @ (Restart::Always | Restart::NoHandler))) = restart {
+            let SyscallRegs { number, args } = *regs;
+            let mut call = [0u64; 11];
+            call[0] = number;
+            call[1..].copy_from_slice(&args);
+            let restart = checkpoint::Restart { call, no_handler: *kind == Restart::NoHandler };
+            checkpoint::write_restart(writer, &restart);
+        }
+        if let &Some((signal, vector, error, address)) = trap {
+            checkpoint::write_trap(writer, &checkpoint::Trap { signal, vector, error, address });
+        }
+    }
+
+    /// Takes a thread record's part, which the record checked: for a
+    /// thread that has not run yet, whose signals are as `new` makes them.
+    ///
+    /// # Errors
+    ///
+    /// As [`load_pending`].
+    pub fn load(&mut self, record: &ThreadRecord<'_>) -> Result<()> {
+        let ThreadSignals { mask, pending, stack, saved_mask, restart, trap } = self;
+        *mask = record.mask;
+        *saved_mask = record.saved_mask;
+        *stack = record.stack;
+        *restart = record.restart.map(|restart| {
+            let checkpoint::Restart { call, no_handler } = restart;
+            let mut args = [0u64; 10];
+            args.copy_from_slice(&call[1..]);
+            let kind = if no_handler { Restart::NoHandler } else { Restart::Always };
+            (SyscallRegs { number: call[0], args }, kind)
+        });
+        *trap = record.trap.map(|checkpoint::Trap { signal, vector, error, address }| {
+            (signal, vector, error, address)
+        });
+        load_pending(pending, record.pending())
+    }
+}
+
+/// Writes the signals of `pending` as entries of `tag`, in an order that
+/// makes the same set again ([`radix_posix::signal::Pending::each`]).
+pub fn save_pending(pending: &PendingSignals, writer: &mut Writer<'_>, tag: u32) {
+    for (number, info) in pending.each() {
+        Signal { number, info }.write(writer, tag);
+    }
+}
+
+/// Adds `signals`, a record's, to `pending`.
+///
+/// # Errors
+///
+/// invalid_argument for a standard signal twice; no_memory for a
+/// real-time one past the queue or the memory it takes.
+pub fn load_pending(
+    pending: &mut PendingSignals,
+    signals: impl Iterator<Item = Signal>,
+) -> Result<()> {
+    for Signal { number, info } in signals {
+        if !pending.add(number, info) {
+            let twice = pending.set() & bit(number) != 0 && bit(number) & rules::REAL_TIME == 0;
+            return Err(error(if twice { Kernel::InvalidArgument } else { Kernel::NoMemory }));
+        }
+    }
+    Ok(())
 }
 
 /// When a system call a signal interrupted runs again, as Linux's

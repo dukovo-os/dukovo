@@ -47,7 +47,7 @@ use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
 use radix_klog::info;
 use radix_mm::{Flags, HEAP, Kmalloc};
-use radix_posix::numbers::{self as rules, LEVEL_MAX, Numbers};
+use radix_posix::numbers::{self as rules, LEVEL_MAX, Numbers, NumbersError};
 use radix_sync::SpinLock;
 
 use super::methods::{Answer, answer};
@@ -224,6 +224,26 @@ impl NumberSpace {
         Ok(number)
     }
 
+    /// [`NumberSpace::take_from`], at `number` here: a process restored at
+    /// the number it had. Returns that number.
+    ///
+    /// # Errors
+    ///
+    /// As [`Room::claim`], and then it keeps the numbers it had.
+    pub fn claim_from(
+        &self,
+        room: Room<'_>,
+        number: u32,
+        machine: u64,
+        from: Option<&NumberSpace>,
+    ) -> Result<u32> {
+        room.claim(number, machine, true, false)?;
+        if let Some(from) = from {
+            from.release_apart(machine, Some(self));
+        }
+        Ok(number)
+    }
+
     /// Lets go of the numbers `machine` has here and in each space above
     /// that `kept` does not share: `kept` and those above it keep theirs.
     fn release_apart(&self, machine: u64, kept: Option<&NumberSpace>) {
@@ -269,6 +289,24 @@ impl NumberSpace {
         for space in self.chain() {
             space.ids.lock().let_go_unused(named);
         }
+    }
+
+    /// The machine number held for number `number` here: a process
+    /// group's or session's whose leader has gone, or is still to be
+    /// restored.
+    pub fn held(&self, number: u32) -> Option<u64> {
+        self.ids.lock().held().find(|entry| entry.number == number).map(|entry| entry.machine)
+    }
+
+    /// Lets go of `machine`'s held numbers here and in each space above,
+    /// as the leader restored at that number takes it.
+    pub fn let_go_held(&self, machine: u64) {
+        self.let_go_unnamed(&|held| held != machine);
+    }
+
+    /// The space it was made below, `None` for one below the machine's.
+    pub fn parent(&self) -> Option<&NumbersRef> {
+        self.parent.as_ref()
     }
 
     /// It and the spaces above it, nearest first.
@@ -348,6 +386,77 @@ impl Room<'_> {
             let _ = first.first.compare_exchange(0, machine, Ordering::AcqRel, Ordering::Acquire);
         }
         Ok(number)
+    }
+}
+
+impl Room<'_> {
+    /// Gives `machine` the number `number` in the room's first space, and
+    /// numbers in the spaces above as [`Room::take`] does: a process's
+    /// (`process`) restored at the number it had, or with `held` the number
+    /// of a process group or session whose leader is gone, kept as a
+    /// reaped leader's is ([`NumberSpace::hold`]). A process given number
+    /// 1 in a space no process has joined yet is its process 1.
+    ///
+    /// # Errors
+    ///
+    /// occupied if `number` is in use in the first space; invalid_argument
+    /// if it is 0 or past NUMBER_LIMIT; no_memory as [`Room::take`]. Then
+    /// it is given none.
+    pub fn claim(mut self, number: u32, machine: u64, process: bool, held: bool) -> Result<()> {
+        let levels = core::mem::replace(&mut self.levels, [None; LEVEL_MAX as usize]);
+        let count = core::mem::take(&mut self.count);
+        let mut failed = None;
+        let mut given = 0;
+        for (index, space) in levels[..count].iter().flatten().enumerate() {
+            let mut ids = space.ids.lock();
+            if failed.is_some() || space.has_ended() {
+                ids.unreserve();
+                failed.get_or_insert(error(Kernel::NoMemory));
+                continue;
+            }
+            let claimed = if index == 0 {
+                ids.claim(number, machine, process, held).map_err(|why| match why {
+                    NumbersError::InUse => error(Kernel::Occupied),
+                    NumbersError::OutOfRange => error(Kernel::InvalidArgument),
+                    NumbersError::NotReserved | NumbersError::Full | NumbersError::Exists => {
+                        error(Kernel::NoMemory)
+                    }
+                })
+            } else {
+                // Above, a held number is held as a reaped leader's is.
+                ids.commit(machine, process)
+                    .map(|_| {
+                        if held {
+                            ids.hold(machine);
+                        }
+                    })
+                    .map_err(|_| error(Kernel::NoMemory))
+            };
+            match claimed {
+                Ok(()) => {
+                    given += 1;
+                    space.count.store(ids.process_count(), Ordering::Release);
+                }
+                Err(why) => {
+                    ids.unreserve();
+                    failed = Some(why);
+                }
+            }
+        }
+        if let Some(why) = failed {
+            for space in levels[..given].iter().flatten() {
+                space.forget(machine);
+            }
+            return Err(why);
+        }
+        if process
+            && !held
+            && number == 1
+            && let Some(first) = levels[0]
+        {
+            let _ = first.first.compare_exchange(0, machine, Ordering::AcqRel, Ordering::Acquire);
+        }
+        Ok(())
     }
 }
 

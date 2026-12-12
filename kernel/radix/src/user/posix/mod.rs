@@ -62,6 +62,8 @@ use radix_abi::process::{self, ChildWaitFlags, ClockKind};
 use radix_abi::signal::{SIGCHLD, SIGKILL, SIGNALS, SIGSTOP};
 use radix_abi::startup;
 use radix_cap::Rights;
+use radix_checkpoint::process::{self as checkpoint, ProcessRecord};
+use radix_checkpoint::{Writer, tags};
 use radix_hal::UserMode;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_posix::signal::{Action, Actions, Info, Pending};
@@ -246,6 +248,74 @@ impl PosixState {
         })
     }
 
+    /// Writes its part of its process's checkpoint record: signal actions
+    /// and pending signals, a job-control stop, its children's CPU time,
+    /// its timers by what is left of them at `clocks`, its limits, file
+    /// mode mask and working folder.
+    pub fn save(&self, process: &ProcessObject, clocks: &timer::Clocks, writer: &mut Writer<'_>) {
+        // How it ended is written with its code, by the checkpoint; it is
+        // in the tree as it is restored into one; its timers are written
+        // by `timer::save`, which reads them here; its terminal and
+        // program are open files, the files part's; its firewall program
+        // is the keeper's to set again; and the limits its maker set
+        // before it started are its own once it runs.
+        let PosixState {
+            actions,
+            pending,
+            stopped,
+            ended_by: _,
+            in_tree: _,
+            children_ns,
+            timers: _,
+            posix_timers: _,
+            terminal: _,
+            limits,
+            started_limits: _,
+            file_mask,
+            directory,
+            program: _,
+            image: _,
+        } = self;
+        checkpoint::write_actions(writer, |signal| actions.get(signal));
+        signal::save_pending(pending, writer, tags::process::PENDING);
+        if let Some(signal) = *stopped {
+            writer.u32(tags::process::STOPPED, signal);
+        }
+        let (user, all) = *children_ns;
+        writer.words(tags::process::CHILDREN_TIMES, &[user, all]);
+        timer::save(process, self, clocks, writer);
+        limits.save(writer);
+        writer.u32(tags::process::FILE_MASK, *file_mask);
+        if let Some(directory) = directory {
+            writer.bytes(tags::process::DIRECTORY, directory);
+        }
+    }
+
+    /// Takes its part of a process record, which the record checked, but
+    /// its timers ([`timer::load`]) and working folder, which take memory:
+    /// for a process that has not started.
+    ///
+    /// # Errors
+    ///
+    /// invalid_argument for an action `sigaction` refuses or a standard
+    /// signal pending twice; not_permitted for a hard limit raised;
+    /// no_memory.
+    pub fn load(&mut self, record: &ProcessRecord<'_>) -> Result<()> {
+        if let Some(limits) = &record.limits {
+            self.limits.load(limits)?;
+        }
+        if let Some(actions) = record.actions() {
+            for (signal, action) in actions {
+                self.actions.set(signal, action).map_err(|_| error(Kernel::InvalidArgument))?;
+            }
+        }
+        signal::load_pending(&mut self.pending, record.pending())?;
+        self.stopped = record.stopped;
+        self.children_ns = record.children_times;
+        self.file_mask = record.file_mask;
+        Ok(())
+    }
+
     /// Takes what a child has of its parent's `parent` (`fork`, or `exec`
     /// on a created process): its resource limits but those its maker
     /// set before it started, file mode mask and, unless `exec` noted its
@@ -302,6 +372,121 @@ fn join(tree: &mut Tree<ProcessRef, Kmalloc>, process: &ProcessRef) -> Result<()
     }
     tree.insert_root(process.number(), process.clone()).map_err(tree_error)?;
     tree.set_space(process.number(), process.space_first());
+    process.posix.lock().in_tree = true;
+    Ok(())
+}
+
+/// Writes `process`'s place in the process tree as its checkpoint
+/// record's: its numbers in `space`, 0 for a parent outside it, the rest
+/// of its member, and how it ended if it is a zombie.
+///
+/// # Errors
+///
+/// invalid_argument for a process not in the tree.
+pub fn save_tree(
+    process: &ProcessObject,
+    space: &numbers::NumberSpace,
+    writer: &mut Writer<'_>,
+) -> Result<()> {
+    with_tree(|tree| {
+        let member = tree.get(process.number()).ok_or(error(Kernel::InvalidArgument))?;
+        // Its machine number and space's process 1 are the space's to
+        // give again, and its handle is the process itself.
+        let radix_posix::tree::Member {
+            pid,
+            parent,
+            group,
+            session,
+            execed,
+            life,
+            report,
+            subreaper,
+            parent_death,
+            space_first: _,
+            handle: _,
+        } = member;
+        let local = |machine: &u64| space.local(*machine).unwrap_or(0);
+        let numbers = checkpoint::Numbers {
+            pid: local(pid),
+            parent: local(parent),
+            group: local(group),
+            session: local(session),
+        };
+        checkpoint::write_numbers(writer, &numbers);
+        let radix_posix::tree::Report { stopped, continued } = *report;
+        let place = checkpoint::Tree {
+            subreaper: *subreaper,
+            parent_death: *parent_death,
+            execed: *execed,
+            stopped,
+            continued,
+        };
+        place.write(writer);
+        if let radix_posix::tree::Life::Zombie { ended, times } = *life {
+            let ended = match ended {
+                Ended::Exited(code) => Ended::Exited(code & 0xff),
+                Ended::Killed(signal) => Ended::Killed(signal),
+            };
+            checkpoint::Ending { ended, times }.write(writer);
+        }
+        Ok(())
+    })
+}
+
+/// Puts `process`, restored, in the process tree as its record says: a
+/// child of `parent`, in process group `group` and session `session`
+/// (machine numbers), with the rest of its member. Members whose group or
+/// session was the number `held` kept for it until now take its own.
+///
+/// # Errors
+///
+/// As the tree refuses a child, and no_memory.
+pub fn restore_tree(
+    process: &ProcessRef,
+    parent: &ProcessRef,
+    record: &ProcessRecord<'_>,
+    (group, session): (u64, u64),
+    held: Option<u64>,
+) -> Result<()> {
+    let pid = process.number();
+    with_tree(|tree| -> Result<()> {
+        join(tree, parent)?;
+        tree.reserve().map_err(tree_error)?;
+        tree.insert_child(pid, parent.number(), process.clone()).map_err(tree_error)?;
+        tree.set_space(pid, process.space_first());
+        if let Some(member) = tree.get_mut(pid) {
+            let checkpoint::Tree { subreaper, parent_death, execed, stopped, continued } =
+                record.tree;
+            member.group = group;
+            member.session = session;
+            member.execed = execed;
+            member.subreaper = subreaper;
+            member.parent_death = parent_death;
+            member.report = radix_posix::tree::Report { stopped, continued };
+            if record.stopped.is_some() {
+                member.life = radix_posix::tree::Life::Stopped;
+            }
+        }
+        let Some(held) = held else { return Ok(()) };
+        let mut named: Vec<u64, Kmalloc> = Vec::new_in(kmalloc());
+        let count = tree.members().filter(|m| m.group == held || m.session == held).count();
+        named.try_reserve(count).map_err(|_| error(Kernel::NoMemory))?;
+        for member in tree.members().filter(|m| m.group == held || m.session == held) {
+            let _ = named.push_within_capacity(member.pid);
+        }
+        for other in named {
+            if let Some(member) = tree.get_mut(other) {
+                if member.group == held {
+                    member.group = pid;
+                }
+                if member.session == held {
+                    member.session = pid;
+                }
+            }
+        }
+        Ok(())
+    })?;
+    process.make_posix_child();
     process.posix.lock().in_tree = true;
     Ok(())
 }

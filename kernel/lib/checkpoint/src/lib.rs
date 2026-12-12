@@ -17,14 +17,25 @@
 //! takes any bytes: each length is checked against what is left before it
 //! is used, and padding must be zero, so that one record has one form.
 //! The fuzz target `checkpoint_record` feeds it random bytes.
+//!
+//! [`process`] and [`thread`] read a whole record of their kind into its
+//! values, each checked on its own as [`check`] says; what a value is
+//! checked against in the live system (a process's limits, its user map,
+//! the processor) the kernel checks as it applies them.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod check;
 pub mod memory;
+pub mod process;
+#[cfg(kani)]
+mod proofs;
 pub mod tags;
+pub mod thread;
 
 use radix_abi::checkpoint::{RECORD_MAGIC, RECORD_MAX, RECORD_VERSION, RecordHeader, RecordKind};
+use radix_posix::signal::Info;
 
 /// The size of a record's header.
 pub const HEADER: usize = RecordHeader::SIZE;
@@ -58,6 +69,35 @@ pub enum RecordError {
     Size(u32),
     /// More than fits in the writer's buffer, or past [`MAX`].
     Full,
+    /// A second entry of a field that appears once.
+    Twice(u32),
+    /// No entry of a field a record of its kind needs.
+    Missing(u32),
+    /// A field whose value a restore refuses ([`check`]).
+    Invalid(u32),
+}
+
+impl RecordError {
+    /// The tag of the field that is wrong, 0 for the record as a whole:
+    /// what the kernel's invalid_argument carries, so that a keeper can
+    /// name the field.
+    pub fn tag(self) -> u32 {
+        match self {
+            RecordError::Tag(tag)
+            | RecordError::Size(tag)
+            | RecordError::Twice(tag)
+            | RecordError::Missing(tag)
+            | RecordError::Invalid(tag) => tag,
+            RecordError::Truncated
+            | RecordError::Magic
+            | RecordError::Version
+            | RecordError::Kind
+            | RecordError::Length
+            | RecordError::Entry
+            | RecordError::Padding
+            | RecordError::Full => 0,
+        }
+    }
 }
 
 /// Rounds `len` up to a multiple of 8.
@@ -143,6 +183,51 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Appends the field `tag` with `count` 64-bit numbers taken from
+    /// `values`, each little-endian: for a field too big to gather on the
+    /// stack first. Fewer or more than `count` marks the writer full, so
+    /// that a wrong length never reaches a record.
+    pub fn word_iter(&mut self, tag: u32, count: usize, values: impl Iterator<Item = u64>) {
+        self.parts(tag, count * 8, values.map(u64::to_le_bytes));
+    }
+
+    /// Appends the field `tag`, `len` bytes long, from `parts` in order:
+    /// for a value kept in pieces. Parts that are not `len` bytes in all
+    /// mark the writer full.
+    pub fn parts<P: AsRef<[u8]>>(&mut self, tag: u32, len: usize, parts: impl Iterator<Item = P>) {
+        let room = padded(len);
+        let Ok(len32) = u32::try_from(len) else {
+            self.full = true;
+            return;
+        };
+        if self.full || self.len + ENTRY + room > self.buf.len().min(MAX) {
+            self.full = true;
+            return;
+        }
+        let start = self.len;
+        let mut head = [0u8; ENTRY];
+        head[..4].copy_from_slice(&tag.to_le_bytes());
+        head[4..].copy_from_slice(&len32.to_le_bytes());
+        self.buf[start..start + ENTRY].copy_from_slice(&head);
+        let value = &mut self.buf[start + ENTRY..start + ENTRY + room];
+        let mut at = 0usize;
+        for part in parts {
+            let part = part.as_ref();
+            let Some(end) = at.checked_add(part.len()).filter(|&end| end <= len) else {
+                self.full = true;
+                return;
+            };
+            value[at..end].copy_from_slice(part);
+            at = end;
+        }
+        if at != len {
+            self.full = true;
+            return;
+        }
+        value[len..].fill(0);
+        self.len = start + ENTRY + room;
+    }
+
     /// Ends the record: writes its length into the header and gives it.
     ///
     /// # Errors
@@ -206,6 +291,35 @@ pub fn read(bytes: &[u8], kind: RecordKind) -> Result<Reader<'_>, RecordError> {
         return Err(RecordError::Kind);
     }
     Ok(Reader { rest: &bytes[HEADER..len], kind })
+}
+
+/// Reads the record of `kind` at the start of `bytes` and gives `each`
+/// its fields in order, refusing a second entry of a field that appears
+/// once ([`tags::repeats`]).
+///
+/// # Errors
+///
+/// As [`read`] and its entries, [`RecordError::Twice`], and what `each`
+/// fails with.
+pub fn each_field<'a>(
+    bytes: &'a [u8],
+    kind: RecordKind,
+    mut each: impl FnMut(Field<'a>) -> Result<(), RecordError>,
+) -> Result<(), RecordError> {
+    // Every tag is below 64 (`tags`).
+    let mut seen = 0u64;
+    for field in read(bytes, kind)? {
+        let field = field?;
+        if !tags::repeats(kind, field.tag) {
+            let bit = 1u64 << (field.tag % 64);
+            if seen & bit != 0 {
+                return Err(RecordError::Twice(field.tag));
+            }
+            seen |= bit;
+        }
+        each(field)?;
+    }
+    Ok(())
 }
 
 /// The entries of a record ([`read`]).
@@ -298,6 +412,20 @@ impl Field<'_> {
         Ok(words)
     }
 
+    /// Its value as a 64-bit number that says yes (1) or no (0).
+    ///
+    /// # Errors
+    ///
+    /// [`RecordError::Size`] if it is not 8 bytes, [`RecordError::Invalid`]
+    /// if it is neither.
+    pub fn yes_or_no(&self) -> Result<bool, RecordError> {
+        match self.u64()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(RecordError::Invalid(self.tag)),
+        }
+    }
+
     /// Its value as 64-bit numbers, as many as it holds.
     ///
     /// # Errors
@@ -309,6 +437,43 @@ impl Field<'_> {
             return Err(RecordError::Size(self.tag));
         }
         Ok(words.iter().map(|bytes| u64::from_le_bytes(*bytes)))
+    }
+}
+
+/// A signal pending for a process or a thread, with what it carries: a
+/// [`tags::process::PENDING`] or [`tags::thread::PENDING`] entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signal {
+    /// Its number.
+    pub number: u32,
+    /// What it carries.
+    pub info: Info,
+}
+
+impl Signal {
+    /// Writes it as an entry of `tag`.
+    pub fn write(&self, writer: &mut Writer<'_>, tag: u32) {
+        let Signal { number, info: Info { code, errno, pid, status } } = *self;
+        writer.words(
+            tag,
+            &[u64::from(number), i64::from(code) as u64, i64::from(errno) as u64, pid, status],
+        );
+    }
+
+    /// The signal an entry holds, checked as [`check::pending`] says.
+    ///
+    /// # Errors
+    ///
+    /// [`RecordError::Size`] for an entry of another size, and
+    /// [`RecordError::Invalid`] for a value no signal carries.
+    pub fn read(field: &Field<'_>) -> Result<Signal, RecordError> {
+        let [number, code, errno, pid, status] = field.words::<5>()?;
+        if !check::pending(number, code, errno) {
+            return Err(RecordError::Invalid(field.tag));
+        }
+        // Checked above: each fits.
+        let info = Info { code: code as i64 as i32, errno: errno as i64 as i32, pid, status };
+        Ok(Signal { number: number as u32, info })
     }
 }
 

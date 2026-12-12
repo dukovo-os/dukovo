@@ -131,6 +131,37 @@ fn faults_come_first_and_real_time_signals_queue() {
 }
 
 #[test]
+fn what_is_pending_added_again_makes_the_same_set() {
+    let mut pending = pending();
+    let info = |pid| Info { code: signal::SI_QUEUE, errno: 0, pid, status: pid * 2 };
+    assert!(pending.add(SIGRTMIN + 1, info(1)));
+    assert!(pending.add(SIGTERM, info(2)));
+    assert!(pending.add(SIGRTMIN, info(3)));
+    assert!(pending.add(SIGRTMIN + 1, info(4)));
+    assert!(pending.add(SIGINT, info(5)));
+    let each: std::vec::Vec<_> = pending.each().collect();
+    assert_eq!(
+        each,
+        [
+            (SIGINT, info(5)),
+            (SIGTERM, info(2)),
+            (SIGRTMIN + 1, info(1)),
+            (SIGRTMIN, info(3)),
+            (SIGRTMIN + 1, info(4)),
+        ]
+    );
+    let mut again = self::pending();
+    for (signal, info) in each {
+        assert!(again.add(signal, info));
+    }
+    assert_eq!(again.set(), pending.set());
+    while let Some(taken) = pending.take(u64::MAX) {
+        assert_eq!(again.take(u64::MAX), Some(taken));
+    }
+    assert_eq!(again.take(u64::MAX), None);
+}
+
+#[test]
 fn real_time_signals_go_lowest_first_and_queue_up_to_the_limit() {
     let mut pending = pending();
     let info = |status| Info { code: signal::SI_QUEUE, errno: 0, pid: 1, status };

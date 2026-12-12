@@ -1219,6 +1219,45 @@ impl UserMode for Arch {
         context.copy_extended_state();
     }
 
+    fn parked_registers(context: &Self::Context) -> Option<Self::UserRegisters> {
+        user::parked_registers(context)
+    }
+
+    fn fresh_registers(entry: u64, stack_top: u64, arg: u64) -> Option<Self::UserRegisters> {
+        Some(user::fresh_registers(entry, stack_top, arg))
+    }
+
+    fn registers_to_words(regs: &Self::UserRegisters, words: &mut [u64]) -> usize {
+        user::registers_to_words(regs, words)
+    }
+
+    fn registers_from_words(words: &[u64]) -> Option<Self::UserRegisters> {
+        user::registers_from_words(words)
+    }
+
+    fn extended_components() -> u64 {
+        fpu::components()
+    }
+
+    fn extended_image_size() -> usize {
+        fpu::image_size()
+    }
+
+    fn extended_image(context: &Self::Context, into: &mut [u8]) -> usize {
+        context.extended_image(into)
+    }
+
+    fn set_extended_image(
+        context: &Self::Context,
+        image: &[u8],
+    ) -> Result<(), radix_hal::ExtendedError> {
+        context.set_extended_image(image)
+    }
+
+    fn enter_user_restored(regs: &Self::UserRegisters) -> ! {
+        user::enter_user_restored(regs)
+    }
+
     fn user_stack_pointer() -> u64 {
         user::user_stack_pointer()
     }

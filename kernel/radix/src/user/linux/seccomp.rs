@@ -48,6 +48,9 @@ use radix_bpf::calls::{CALLS, WORDS};
 use radix_bpf::seccomp::{AUDIT_ARCH_X86_64, Action, RET_ALLOW, RET_KILL_PROCESS, is_stricter};
 use radix_bpf::{Calls, INSTRUCTION, Instruction, MAX_INSTRUCTIONS, Program, SeccompData};
 use radix_cap::{ObjectKind, Rights};
+use radix_checkpoint::Writer;
+use radix_checkpoint::process::{Filter as CheckpointFilter, ProcessRecord};
+use radix_checkpoint::thread::Seccomp as CheckpointSeccomp;
 use radix_hal::{SyscallRegs, UserMode};
 use radix_klog::info;
 use radix_linux::errno::{EACCES, EINVAL, ENOMEM, ENOSYS, EOPNOTSUPP, ESRCH};
@@ -195,6 +198,196 @@ impl Seccomp {
             walker = filter.parent.as_ref();
         }
         false
+    }
+}
+
+/// The seccomp filters of a process's threads, each once and after the
+/// one it was added to: the list its checkpoint record keeps, in which
+/// each thread's record names its chain's newest filter by place.
+pub struct Filters(Vec<Chain, Kmalloc>);
+
+impl Filters {
+    /// The filters of `process`'s threads, which a frozen domain keeps
+    /// from changing; `None` without the memory for the list.
+    pub fn of(process: &ProcessObject) -> Option<Filters> {
+        // The chains' heads, gathered under the thread list's lock in
+        // room found before it.
+        let mut heads: Vec<Chain, Kmalloc> = Vec::new_in(kmalloc());
+        heads.try_reserve(process.thread_count() + 1).ok()?;
+        process.with_threads(&mut |threads| {
+            for user in threads.iter().filter_map(|thread| thread.user()) {
+                if let Some(head) = user.linux.seccomp.chain.lock().clone() {
+                    // A thread made meanwhile, which a frozen domain has
+                    // not, would miss its chain: its record then names
+                    // none, and `save_thread` refuses it as busy.
+                    let _ = heads.push_within_capacity(head);
+                }
+            }
+        });
+        let mut list: Vec<Chain, Kmalloc> = Vec::new_in(kmalloc());
+        for head in &heads {
+            // Its filters not listed yet, then each from the oldest.
+            let missing = core::iter::successors(Some(head), |filter| filter.parent.as_ref())
+                .take_while(|filter| !list.iter().any(|listed| Arc::ptr_eq(listed, filter)))
+                .count();
+            list.try_reserve(missing).ok()?;
+            for depth in (0..missing).rev() {
+                let filter = core::iter::successors(Some(head), |filter| filter.parent.as_ref())
+                    .nth(depth)?;
+                let _ = list.push_within_capacity(filter.clone());
+            }
+        }
+        Some(Filters(list))
+    }
+
+    /// The place of `chain`'s newest filter in the list.
+    fn place(&self, chain: &Chain) -> Option<usize> {
+        self.0.iter().position(|listed| Arc::ptr_eq(listed, chain))
+    }
+
+    /// Writes the list as the process's checkpoint record's filters.
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        for filter in &self.0 {
+            let parent = filter.parent.as_ref().and_then(|parent| self.place(parent));
+            let instructions = filter.program.instructions();
+            let program = instructions.iter().map(|&Instruction { code, jt, jf, k }| {
+                let mut bytes = [0u8; INSTRUCTION];
+                bytes[..2].copy_from_slice(&code.to_le_bytes());
+                bytes[2] = jt;
+                bytes[3] = jf;
+                bytes[4..].copy_from_slice(&k.to_le_bytes());
+                bytes
+            });
+            CheckpointFilter::write(writer, parent, filter.log, instructions.len(), program);
+        }
+    }
+}
+
+/// The filters `restore` rebuilt from a process's checkpoint record, in
+/// its order, for its threads' records to name, and whether the first of
+/// each chain is the container's own.
+pub struct RestoredFilters {
+    chains: Vec<Chain, Kmalloc>,
+    base: bool,
+}
+
+/// Rebuilds the filters of a process's checkpoint record, each checked as
+/// `seccomp` checks one a thread installs: the filter checker, and the
+/// most instructions along a chain. With `base` not empty, the first
+/// filter of every chain is the container's own, `base`.
+///
+/// # Errors
+///
+/// invalid_argument for a program the checker refuses, or a chain that
+/// does not start with `base`; no_memory, also for a chain too long.
+pub fn restore_filters(
+    record: &ProcessRecord<'_>,
+    base: &[u8],
+) -> core::result::Result<RestoredFilters, Status> {
+    let mut list: Vec<Chain, Kmalloc> = Vec::new_in(kmalloc());
+    for saved in record.filters() {
+        if saved.parent.is_none() && !base.is_empty() && saved.program != base {
+            return Err(Kernel::InvalidArgument.status(0));
+        }
+        let len = saved.program.len() / INSTRUCTION;
+        if len == 0 || len > MAX_INSTRUCTIONS {
+            return Err(Kernel::InvalidArgument.status(0));
+        }
+        let no_memory = |_| Kernel::NoMemory.status(0);
+        let mut instructions = Vec::new_in(kmalloc());
+        instructions.try_reserve_exact(len).map_err(no_memory)?;
+        for word in saved.program.as_chunks::<INSTRUCTION>().0 {
+            // Room was reserved above.
+            let _ = instructions.push_within_capacity(Instruction::from_bytes(*word));
+        }
+        let mut masks = Vec::new_in(kmalloc());
+        masks.try_reserve_exact(len).map_err(no_memory)?;
+        for _ in 0..len {
+            // Room was reserved above.
+            let _ = masks.push_within_capacity(0u16);
+        }
+        let program = Program::check(instructions, &mut masks)
+            .map_err(|_| Kernel::InvalidArgument.status(0))?;
+        // The record names an earlier filter as the parent (checked).
+        let parent = saved.parent.and_then(|at| list.get(at)).cloned();
+        let length = program.converted_len()
+            + parent.as_ref().map_or(0, |parent| parent.length + FILTER_PENALTY);
+        if length > MAX_INSTRUCTIONS_PER_PATH {
+            return Err(Kernel::NoMemory.status(0));
+        }
+        let allows = program.always_allows(AUDIT_ARCH_X86_64);
+        let filter = Filter {
+            program,
+            allows: parent.as_ref().map_or(allows, |parent| parent.allows.meet(&allows)),
+            log: saved.log,
+            length,
+            count: parent.as_ref().map_or(1, |parent| parent.count + 1),
+            parent,
+        };
+        list.try_reserve(1).map_err(no_memory)?;
+        let chain = Arc::try_new_in(filter, kmalloc()).map_err(|_| Kernel::NoMemory.status(0))?;
+        let _ = list.push_within_capacity(chain);
+    }
+    Ok(RestoredFilters { chains: list, base: !base.is_empty() })
+}
+
+impl Seccomp {
+    /// Writes a thread's seccomp as its checkpoint record's, naming its
+    /// chain's newest filter by its place in `filters`. Returns `false`
+    /// for a chain the list misses.
+    pub fn save(&self, filters: &Filters, writer: &mut Writer<'_>) -> bool {
+        // The calls allowed whatever their arguments follow from the
+        // chain, and are worked out again from it.
+        let Seccomp { mode, chain, allowed: _, no_new_privs } = self;
+        let chain = chain.lock().clone();
+        let head = match &chain {
+            Some(chain) => match filters.place(chain) {
+                Some(place) => Some(place),
+                None => return false,
+            },
+            None => None,
+        };
+        let saved = CheckpointSeccomp {
+            mode: mode.load(Ordering::Acquire),
+            no_new_privs: no_new_privs.load(Ordering::Relaxed),
+            head,
+        };
+        saved.write(writer);
+        true
+    }
+
+    /// Gives a thread that has not run yet the seccomp of its checkpoint
+    /// record, from its process's `filters`: as a thread would set it, a
+    /// filter needs `no_new_privs` but for the container's own, alone.
+    ///
+    /// # Errors
+    ///
+    /// invalid_argument for a filter the list does not have; not_permitted
+    /// for filters without `no_new_privs`.
+    pub fn load(
+        &self,
+        saved: &CheckpointSeccomp,
+        filters: Option<&RestoredFilters>,
+    ) -> core::result::Result<(), Status> {
+        let &CheckpointSeccomp { mode, no_new_privs, head } = saved;
+        self.no_new_privs.store(no_new_privs, Ordering::Relaxed);
+        match (mode, head) {
+            (SECCOMP_MODE_DISABLED, None) => Ok(()),
+            (SECCOMP_MODE_STRICT, None) => {
+                self.mode.store(SECCOMP_MODE_STRICT, Ordering::Release);
+                Ok(())
+            }
+            (SECCOMP_MODE_FILTER, Some(at)) => {
+                let filters = filters.ok_or(Kernel::InvalidArgument.status(0))?;
+                let chain = filters.chains.get(at).ok_or(Kernel::InvalidArgument.status(0))?;
+                if !no_new_privs && (!filters.base || chain.count != 1) {
+                    return Err(Kernel::NotPermitted.status(0));
+                }
+                self.set_chain(chain);
+                Ok(())
+            }
+            _ => Err(Kernel::InvalidArgument.status(0)),
+        }
     }
 }
 

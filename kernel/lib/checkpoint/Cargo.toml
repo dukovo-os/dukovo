@@ -15,6 +15,7 @@ bench = false
 
 [dependencies]
 radix-abi = { path = "../../abi" }
+radix-posix = { path = "../posix" }
 
 [lints]
 workspace = true

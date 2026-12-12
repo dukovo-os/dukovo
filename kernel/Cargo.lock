@@ -494,6 +494,7 @@ name = "radix-checkpoint"
 version = "1.0.0-alpha.1"
 dependencies = [
  "radix-abi",
+ "radix-posix",
 ]
 
 [[package]]

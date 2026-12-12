@@ -51,6 +51,7 @@
 use core::ops::Range;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use radix_hal::ExtendedError;
 use radix_sync::{Once, SpinLock};
 
 use crate::cpu::{self, msr};
@@ -316,6 +317,18 @@ extern "C" fn radix_thread_start(entry: fn(usize) -> !, arg: usize, block: usize
     entry(arg)
 }
 
+/// Where a context that is not running left its user registers
+/// ([`Context::parked`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Parked {
+    /// How it came into the kernel, which says what frame it saved.
+    pub entry: UserEntry,
+    /// The top of its kernel stack, where that frame ends.
+    pub top: usize,
+    /// The RCX and R11 a full return gives back, if one is asked for.
+    pub full: Option<(u64, u64)>,
+}
+
 /// A thread's saved context.
 pub struct Context {
     block: usize,
@@ -509,6 +522,64 @@ impl Context {
     }
 
     /// Whether the context is on a CPU.
+    /// How it last came into the kernel from user mode, if it is not
+    /// running and has been there: where its frame is, at the top of its
+    /// stack, and the RCX and R11 a full return gives back. What it holds
+    /// is only settled while its thread is kept from running, as a held
+    /// thread is (the caller's check).
+    pub fn parked(&self) -> Option<Parked> {
+        if self.is_running() {
+            return None;
+        }
+        let word = |offset| block_word(self.block, offset).load(Ordering::Relaxed);
+        let entry = match word(USER_ENTRY) {
+            1 => UserEntry::Syscall,
+            2 => UserEntry::Trap,
+            _ => return None,
+        };
+        let full = (word(FULL_RETURN) != 0).then(|| (word(FULL_RCX), word(FULL_R11)));
+        Some(Parked { entry, top: self.stack.end, full })
+    }
+
+    /// Copies its extended state into `into`, if it is not running and
+    /// `into` holds an image: the state it saved as it last left a CPU.
+    /// Returns the image's length, or 0.
+    pub fn extended_image(&self, into: &mut [u8]) -> usize {
+        let size = fpu::image_size();
+        if self.is_running()
+            || block_word(self.block, EXTENDED).load(Ordering::Relaxed) == 0
+            || into.len() < size
+            || size > fpu::AREA_MAX
+        {
+            return 0;
+        }
+        // SAFETY: the save area is AREA_MAX bytes of the block, mapped for
+        // as long as the context lives, and at least `size` (checked);
+        // the context is not running, so nothing saves into it meanwhile.
+        let area = unsafe { core::slice::from_raw_parts((self.block + AREA) as *const u8, size) };
+        into[..size].copy_from_slice(area);
+        size
+    }
+
+    /// Makes `image`, which another CPU may have saved, its extended state
+    /// before it first runs: checked ([`fpu::check_image`]), cut or padded
+    /// to this CPU's size, and made safe to load ([`fpu::sanitize`]).
+    pub fn set_extended_image(&self, image: &[u8]) -> Result<(), ExtendedError> {
+        assert!(!self.is_running(), "setting extended state of a context that runs");
+        fpu::check_image(image)?;
+        let size = fpu::image_size().min(fpu::AREA_MAX);
+        // SAFETY: as in `extended_image`; the context has not run, so
+        // nothing else reads or writes the area.
+        let area = unsafe { core::slice::from_raw_parts_mut((self.block + AREA) as *mut u8, size) };
+        let len = image.len().min(size);
+        area[..len].copy_from_slice(&image[..len]);
+        area[len..].fill(0);
+        fpu::sanitize(area);
+        // No CPU holds this state yet: the first switch in loads it.
+        block_word(self.block, FPU_HERE).store(0, Ordering::Relaxed);
+        Ok(())
+    }
+
     pub fn is_running(&self) -> bool {
         self.on_cpu().load(Ordering::Acquire) != 0
     }

@@ -4174,6 +4174,7 @@ pub const PROVED_LIBRARIES: &[&str] = &[
     "radix-nvme",
     "radix-net",
     "radix-bpf",
+    "radix-checkpoint",
     "radix-display",
 ];
 

@@ -57,7 +57,7 @@ mod paths;
 mod poll;
 mod process;
 mod robust;
-mod seccomp;
+pub(super) mod seccomp;
 mod signals;
 mod sockets;
 mod state;

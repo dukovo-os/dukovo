@@ -39,6 +39,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use radix_abi::errors::Kernel;
 use radix_abi::process::{self, ClockKind, TIMERS_MAX, TimerKind, TimerNotify};
 use radix_abi::signal::{SIGALRM, SIGNALS, SIGPROF, SIGVTALRM};
+use radix_checkpoint::Writer;
+use radix_checkpoint::process::{self as checkpoint, ProcessRecord};
 use radix_klog::error;
 use radix_mm::Kmalloc;
 use radix_posix::signal::{Info, SI_KERNEL, SI_TIMER, bit};
@@ -183,6 +185,160 @@ fn now_for(process: &ProcessObject, index: usize) -> u64 {
         0 => sched::now_ns(),
         1 => process.cpu_times().0,
         _ => cpu_ns(process),
+    }
+}
+
+/// What a process's clocks read, taken before its POSIX lock for a
+/// checkpoint of its timers ([`save`]).
+pub struct Clocks {
+    /// What each interval timer counts.
+    itimers: [u64; 3],
+    /// The kernel's clock, which every POSIX timer but a CPU time one
+    /// counts.
+    kernel: u64,
+    /// The process's CPU time.
+    cpu: u64,
+}
+
+/// What `process`'s clocks read now.
+pub fn clocks(process: &ProcessObject) -> Clocks {
+    Clocks {
+        itimers: core::array::from_fn(|index| now_for(process, index)),
+        kernel: sched::now_ns(),
+        cpu: cpu_ns(process),
+    }
+}
+
+/// Marks the thread a restored POSIX timer signals until `restore_thread`
+/// makes it ([`thread_restored`]): its number in the number space, not a
+/// machine number, which never has this bit.
+const THREAD_TO_COME: u64 = 1 << 63;
+
+/// What is left of `timer` at `now`, as a checkpoint keeps it.
+fn left_of(timer: Timer, now: u64) -> checkpoint::Timer {
+    let Timer { expires, interval } = timer;
+    if expires == 0 {
+        return checkpoint::Timer { set: false, until_ns: 0, interval_ns: 0 };
+    }
+    let until = i128::from(expires) - i128::from(now);
+    let until_ns = i64::try_from(until).unwrap_or(if until < 0 { i64::MIN } else { i64::MAX });
+    checkpoint::Timer { set: true, until_ns, interval_ns: interval }
+}
+
+/// When a restored timer is next due: as long after now as it was after
+/// the checkpoint, and one past due at once.
+fn until(timer: &checkpoint::Timer) -> u64 {
+    u64::try_from(timer.until_ns).unwrap_or(0).max(1)
+}
+
+/// Writes the timers of `posix`, `process`'s, as its checkpoint record's,
+/// each by what is left of it at `clocks`. A timer that signals a thread
+/// names it by its number in the process's number space.
+pub fn save(process: &ProcessObject, posix: &PosixState, clocks: &Clocks, writer: &mut Writer<'_>) {
+    let mut itimers = [checkpoint::Timer::default(); 3];
+    for ((saved, timer), now) in itimers.iter_mut().zip(&posix.timers).zip(clocks.itimers) {
+        *saved = left_of(*timer, now);
+    }
+    checkpoint::write_itimers(writer, &itimers);
+    for (number, timer) in posix.posix_timers.iter().enumerate() {
+        let Some(timer) = timer else { continue };
+        let PosixTimer { clock, notify, signal, value, thread, timer: when, fired, overrun } =
+            *timer;
+        let now = if timer.on_cpu_time() { clocks.cpu } else { clocks.kernel };
+        // The thread's number, read under the thread list's lock, which
+        // comes after the POSIX lock.
+        let thread = match notify {
+            TimerNotify::Thread => find_thread(process, thread)
+                .map_or(0, |(_, user)| u64::from(user.local.load(Ordering::Acquire))),
+            TimerNotify::Signal | TimerNotify::None | TimerNotify::Alarm => 0,
+        };
+        let saved = checkpoint::PosixTimer {
+            // At most TIMERS_MAX.
+            number: number as u32,
+            clock,
+            notify,
+            signal,
+            value,
+            thread,
+            timer: left_of(when, now),
+            fired,
+            overrun,
+        };
+        saved.write(writer);
+    }
+}
+
+/// Sets a restored process's timers as its checkpoint record has them.
+///
+/// # Errors
+///
+/// invalid_argument for a POSIX timer's number twice; no_memory.
+pub fn load(process: &ProcessRef, record: &ProcessRecord<'_>) -> Result<()> {
+    for (raw, timer) in (0u32..).zip(&record.itimers) {
+        if let Some(kind) = TimerKind::from_raw(raw)
+            && timer.set
+        {
+            set(process, kind, until(timer), timer.interval_ns)?;
+        }
+    }
+    for saved in record.posix_timers() {
+        let checkpoint::PosixTimer {
+            number,
+            clock,
+            notify,
+            signal,
+            value,
+            thread,
+            timer,
+            fired,
+            overrun,
+        } = saved;
+        {
+            let mut posix = process.posix.lock();
+            let timers = &mut posix.posix_timers;
+            // Below TIMERS_MAX (checked).
+            let at = number as usize;
+            if timers.len() <= at {
+                timers.try_reserve(at + 1 - timers.len()).map_err(|_| error(Kernel::NoMemory))?;
+                while timers.len() <= at {
+                    // Room was reserved above.
+                    let _ = timers.push_within_capacity(None);
+                }
+            }
+            if timers[at].is_some() {
+                return Err(error(Kernel::InvalidArgument));
+            }
+            let thread = match notify {
+                TimerNotify::Thread => THREAD_TO_COME | thread,
+                TimerNotify::Signal | TimerNotify::None | TimerNotify::Alarm => thread,
+            };
+            let off = Timer::OFF;
+            let made =
+                PosixTimer { clock, notify, signal, value, thread, timer: off, fired, overrun };
+            timers[at] = Some(made);
+        }
+        if timer.set {
+            set_posix(process, number, false, until(&timer), timer.interval_ns)?;
+            // Setting it starts its count again; the record's goes on.
+            let mut posix = process.posix.lock();
+            if let Ok(made) = posix_timer(&mut posix, number) {
+                (made.fired, made.overrun) = (fired, overrun);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Points the restored timers of `process` that signal its thread
+/// numbered `local` in its number space at that thread, `machine`, which
+/// `restore_thread` has just made.
+pub fn thread_restored(process: &ProcessObject, local: u32, machine: u64) {
+    let mut posix = process.posix.lock();
+    for timer in posix.posix_timers.iter_mut().flatten() {
+        if timer.notify == TimerNotify::Thread && timer.thread == THREAD_TO_COME | u64::from(local)
+        {
+            timer.thread = machine;
+        }
     }
 }
 

@@ -13,8 +13,13 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use radix_sync::{Mutex, SpinLock};
 
+use radix_checkpoint::Writer;
+use radix_checkpoint::process::ProcessRecord;
+use radix_checkpoint::tags;
+use radix_checkpoint::thread::{Linux, ThreadRecord};
+
 use super::forward::Forwarding;
-use super::seccomp::Seccomp;
+use super::seccomp::{RestoredFilters, Seccomp};
 
 /// A process's Linux side.
 pub struct LinuxProcess {
@@ -32,6 +37,9 @@ pub struct LinuxProcess {
     /// filter and another's TSYNC do not cross (ADR 0623): taken before
     /// the process's list of threads.
     pub installing: Mutex<()>,
+    /// The seccomp filters `restore` rebuilt from the process's checkpoint
+    /// record, for `restore_thread` to give its threads.
+    pub restored_filters: Mutex<Option<RestoredFilters>>,
 }
 
 /// Where a Linux program's break starts and where it is: the end of the
@@ -52,7 +60,28 @@ impl LinuxProcess {
             execed: AtomicBool::new(false),
             brk: Mutex::new(Break { start: 0, end: 0 }),
             installing: Mutex::new(()),
+            restored_filters: Mutex::new(None),
         }
+    }
+
+    /// Writes its part of the process's checkpoint record: whether it runs
+    /// a Linux program, whether it has run `exec`, and its break.
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        // The lock is only held while a filter is installed, and the
+        // restored filters are only kept until the threads are made.
+        let LinuxProcess { on, execed, brk, installing: _, restored_filters: _ } = self;
+        let flags = [on.load(Ordering::Relaxed), execed.load(Ordering::Acquire)];
+        writer.words(tags::process::LINUX, &flags.map(u64::from));
+        let Break { start, end } = *brk.lock();
+        writer.words(tags::process::BREAK, &[start, end]);
+    }
+
+    /// Takes its part of a process record, which the record checked.
+    pub fn load(&self, record: &ProcessRecord<'_>) {
+        let (start, end) = record.program_break;
+        *self.brk.lock() = Break { start, end };
+        self.on.store(record.linux, Ordering::Relaxed);
+        self.execed.store(record.execed, Ordering::Release);
     }
 
     /// Whether its program is a Linux program.
@@ -124,6 +153,40 @@ impl LinuxThread {
             forwarded: SpinLock::new(None),
             seccomp: Seccomp::new(),
         }
+    }
+
+    /// Writes its part of the thread's checkpoint record: its Linux
+    /// addresses and an interrupted `poll`'s time.
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        // A forwarded call has ended once the thread settled, and the
+        // seccomp is written beside the process's list of filters.
+        let LinuxThread {
+            set_child_tid,
+            clear_child_tid,
+            robust_list,
+            robust_len,
+            poll_left,
+            forwarded: _,
+            seccomp: _,
+        } = self;
+        let linux = Linux {
+            set_child_tid: set_child_tid.load(Ordering::Relaxed),
+            clear_child_tid: clear_child_tid.load(Ordering::Relaxed),
+            robust_list: robust_list.load(Ordering::Relaxed),
+            robust_len: robust_len.load(Ordering::Relaxed),
+        };
+        linux.write(writer);
+        writer.u64(tags::thread::POLL_LEFT, poll_left.load(Ordering::Relaxed));
+    }
+
+    /// Takes its part of a thread record, which the record checked.
+    pub fn load(&self, record: &ThreadRecord<'_>) {
+        let Linux { set_child_tid, clear_child_tid, robust_list, robust_len } = record.linux;
+        self.set_child_tid.store(set_child_tid, Ordering::Relaxed);
+        self.clear_child_tid.store(clear_child_tid, Ordering::Relaxed);
+        self.robust_list.store(robust_list, Ordering::Relaxed);
+        self.robust_len.store(robust_len, Ordering::Relaxed);
+        self.poll_left.store(record.poll_left, Ordering::Relaxed);
     }
 
     /// The `poll` that fails with an interrupt is to run again waiting

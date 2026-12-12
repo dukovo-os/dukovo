@@ -245,6 +245,16 @@ impl fmt::Display for UserFault {
     }
 }
 
+/// Why a context cannot take an extended state image a checkpoint saved
+/// ([`UserMode::set_extended_image`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtendedError {
+    /// The image is too short for its head, or for a component it names.
+    Invalid,
+    /// It names a state component this processor does not have enabled.
+    NotSupported,
+}
+
 /// User mode, implemented by the architecture alongside
 /// [`crate::Threads`], whose contexts user threads run in.
 ///
@@ -573,6 +583,84 @@ pub trait UserMode: crate::Threads {
     /// Gives `context`, which has not run yet, the running thread's
     /// extended state (x86-64: x87, SSE, AVX).
     fn copy_extended_state(context: &Self::Context);
+
+    /// The user registers of `context`, which is not running, as it
+    /// last came into the kernel from user mode (its thread pointer
+    /// included): what a checkpoint saves of a thread held on its way back
+    /// there. `None` if it runs, or has not been in user mode. The default
+    /// is for an architecture without checkpoints.
+    fn parked_registers(context: &Self::Context) -> Option<Self::UserRegisters> {
+        let _ = context;
+        None
+    }
+
+    /// The registers a thread [`UserMode::enter_user`] starts at `entry`
+    /// with `stack_top` and `arg` would have: those of one that has not
+    /// run yet, for a checkpoint.
+    fn fresh_registers(entry: u64, stack_top: u64, arg: u64) -> Option<Self::UserRegisters> {
+        let _ = (entry, stack_top, arg);
+        None
+    }
+
+    /// Writes `regs` into `words` as a checkpoint keeps them (x86-64: the
+    /// general registers in `mcontext_t`'s order, then the FS base).
+    /// Returns how many words it wrote, 0 if `words` is too short.
+    fn registers_to_words(regs: &Self::UserRegisters, words: &mut [u64]) -> usize {
+        let _ = (regs, words);
+        0
+    }
+
+    /// The registers [`UserMode::registers_to_words`] wrote as `words`, or
+    /// `None` for too few. A thread goes on with them only through
+    /// [`UserMode::enter_user_restored`], which keeps the flags a program
+    /// may hold; the caller checks the addresses.
+    fn registers_from_words(words: &[u64]) -> Option<Self::UserRegisters> {
+        let _ = words;
+        None
+    }
+
+    /// The state components the processor saves for user threads (x86-64:
+    /// XCR0, but those the kernel holds off), as a checkpoint notes them.
+    fn extended_components() -> u64 {
+        0
+    }
+
+    /// The bytes an extended state image takes ([`UserMode::extended_image`]).
+    fn extended_image_size() -> usize {
+        0
+    }
+
+    /// Copies the extended state of `context`, which is not running, into
+    /// `into` (x86-64: XSAVE's standard form). Returns its length, 0 if it
+    /// runs, has none, or `into` is too short.
+    fn extended_image(context: &Self::Context, into: &mut [u8]) -> usize {
+        let _ = (context, into);
+        0
+    }
+
+    /// Gives `context`, which has not run yet, the extended state `image`
+    /// that [`UserMode::extended_image`] copied, possibly on another
+    /// processor: made safe to load as a signal frame's is.
+    ///
+    /// # Errors
+    ///
+    /// [`ExtendedError::NotSupported`] for a component this processor
+    /// lacks, [`ExtendedError::Invalid`] for an image too short for what it
+    /// names.
+    fn set_extended_image(context: &Self::Context, image: &[u8]) -> Result<(), ExtendedError> {
+        let _ = (context, image);
+        Err(ExtendedError::NotSupported)
+    }
+
+    /// Leaves the kernel for user mode in the running context with every
+    /// register as `regs` has it, as a restored thread first does: through
+    /// the return path a system call takes, so that the return handler
+    /// runs first (signals pending, a call to run again) and its result
+    /// lands in the registers as for any call. The default enters user
+    /// mode at once, without it.
+    fn enter_user_restored(regs: &Self::UserRegisters) -> ! {
+        Self::enter_user_registers(regs)
+    }
 
     /// The running thread's stack pointer in user mode.
     fn user_stack_pointer() -> u64;
