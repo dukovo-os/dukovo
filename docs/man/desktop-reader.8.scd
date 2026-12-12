@@ -69,6 +69,15 @@ A thing its program marks protected, as a field for a password, is
 named and never read. Windows that do not have the keyboard are not
 spoken for, and nothing is said while a console is in front.
 
+A program that describes its window in version 2 of the protocol says
+more of each thing: a heading's level, a list's size, a slider's value
+in its range, a row's place in a long list as *37 of 1,000,000*, a
+description after the value, and a reason after *unavailable*
+(*dukovo-accessibility*(7), *WHAT IS SAID*). A thing marked as read as
+one is said with the words of what is within it, which Tab steps over.
+A program's update that comes in pieces is read when its last piece
+comes.
+
 # KEYS
 
 The reader key is *Caps Lock* or *Insert*. Keys pressed while it is
@@ -99,6 +108,33 @@ desktop adds:
 
 *H*
 	The reader's keys.
+
+The keys below ask the program of the window the reader is on to do
+something with the thing the reader is on, through *dukovo_accessibility_v1*
+of version 2 (*dukovo-accessibility*(7), *WHAT THE READER ASKS*). They
+work on a window whose program describes it in version 2, and on a thing
+whose *actions* list the action. Otherwise they say *Not available*, as
+they do when the reader is on none of a window's things or on one of the
+window server's own.
+
+*C*, *Shift+C*
+	Choose the next, or the one before, of the commands the thing
+	offers, and say it as *Pin, command, 1 of 3*. After the last comes
+	the first. *Enter* then runs the chosen command through the program
+	instead of pressing the thing. The choice is forgotten when the
+	reader moves to another thing, and a command the program no longer
+	offers is not run.
+
+*Equal*, *Minus*
+	Raise or lower the thing's value a step, as a slider or a spin
+	button takes it. The program sends the thing again, and the reader
+	says the new value when the thing has the keyboard.
+
+*E*
+	Expand the thing, or fold it away if it shows what is within it.
+
+*Menu*
+	Open the thing's context menu.
 
 # THE MARK
 

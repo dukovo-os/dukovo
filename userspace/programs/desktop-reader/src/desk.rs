@@ -33,6 +33,7 @@ use std::time::Instant;
 use display::loan::reader::Screen;
 use reading::tree::{Node, Role, Say, State, Tree, Update};
 use reading::{Reading, Typed, says};
+use window_protocols::accessibility::{PIECES_MOST, UPDATE_MOST};
 use window_protocols::reader::{Kind, OWN};
 
 use crate::sheet::Sheet;
@@ -44,8 +45,16 @@ const DESKTOP: &str = "Desktop";
 /// What a window without a title is called.
 const UNTITLED: &str = "Window";
 
+/// The most bytes of pieces of one update a window keeps while the
+/// update's last piece is yet to come: what a program may send in all.
+const PENDING_MOST: usize = UPDATE_MOST as usize * PIECES_MOST as usize;
+
+/// The first version of `dukovo_accessible_v1` that has the actions
+/// with an argument, and the commands the reader runs.
+const ACTS_SINCE: u32 = 2;
+
 /// A window the reader was told of.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Window {
     title: String,
     /// The name its program goes by, as `org.dukovo.terminal`.
@@ -53,6 +62,29 @@ struct Window {
     kind: Kind,
     /// What it holds, as its program has said so far.
     tree: Tree,
+    /// The version of `dukovo_accessible_v1` its program describes it
+    /// in: 1 until the window server says otherwise.
+    version: u32,
+    /// The pieces of the update its program is sending that came so
+    /// far, which the update's last piece follows.
+    pending: Vec<u8>,
+    /// Whether the pieces were more than a program may send: the
+    /// update they belong to is dropped.
+    overflowed: bool,
+}
+
+impl Default for Window {
+    fn default() -> Window {
+        Window {
+            title: String::new(),
+            program: String::new(),
+            kind: Kind::default(),
+            tree: Tree::default(),
+            version: 1,
+            pending: Vec::new(),
+            overflowed: false,
+        }
+    }
 }
 
 impl Window {
@@ -94,7 +126,7 @@ impl Thing {
         Thing {
             role: node.role,
             name: node.name.clone(),
-            value: node.value.clone(),
+            value: says::value_of(node),
             states: node.states.clone(),
         }
     }
@@ -120,6 +152,9 @@ pub struct Desk {
     /// said.
     front: bool,
     pub(crate) place: Place,
+    /// The ID of the command of the place's node that the person chose
+    /// with the command keys, which Enter runs instead of pressing.
+    pub(crate) chosen: Option<String>,
     /// The rules that read the place's page.
     pub(crate) reading: Reading,
     /// Whether the keyboard came to another window, or the desktop to
@@ -141,6 +176,7 @@ impl Default for Desk {
             keyboard: OWN,
             front: false,
             place: Place::default(),
+            chosen: None,
             reading: Reading::default(),
             arrived: false,
             marks: true,
@@ -184,6 +220,7 @@ impl Desk {
     /// page.
     pub(crate) fn go(&mut self, place: Place) {
         self.place = place;
+        self.chosen = None;
         self.reading.start(&self.sheet());
     }
 
@@ -209,6 +246,37 @@ impl Desk {
     pub fn window(&mut self, id: u32, title: String, program: String, kind: Kind) {
         let window = self.windows.entry(id).or_default();
         (window.title, window.program, window.kind) = (title, program, kind);
+    }
+
+    /// The program of the window `id` describes it in `version` of
+    /// `dukovo_accessible_v1`.
+    pub fn speaks(&mut self, id: u32, version: u32) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.version = version;
+        }
+    }
+
+    /// Whether the program of `window` describes it in a version that
+    /// takes the actions with an argument.
+    pub(crate) fn takes_acts(&self, window: u32) -> bool {
+        self.windows.get(&window).is_some_and(|window| window.version >= ACTS_SINCE)
+    }
+
+    /// A piece of the next update of the tree of `window` came, in
+    /// `bytes`, or `None` for one that could not be read whole: the
+    /// update's last piece follows it. The pieces of a window the
+    /// reader was not told of are dropped, and so are those of an
+    /// update that is longer than a program may send or has a piece
+    /// that was not read, with the update.
+    pub fn tree_part(&mut self, window: u32, bytes: Option<&[u8]>) {
+        let Some(window) = self.windows.get_mut(&window) else { return };
+        let too_long = bytes.is_some_and(|bytes| window.pending.len() + bytes.len() > PENDING_MOST);
+        let Some(bytes) = bytes.filter(|_| !window.overflowed && !too_long) else {
+            window.pending = Vec::new();
+            window.overflowed = true;
+            return;
+        };
+        window.pending.extend_from_slice(bytes);
     }
 
     /// The window `id` is gone.
@@ -240,7 +308,8 @@ impl Desk {
     }
 
     /// An update of the tree of `window` came, in `bytes`, with the
-    /// serial `serial`, at `now`.
+    /// serial `serial`, at `now`: `bytes` hold its last piece, after
+    /// those [`Desk::tree_part`] kept.
     pub fn tree_update(
         &mut self,
         window: u32,
@@ -251,7 +320,7 @@ impl Desk {
     ) {
         // Read or not, the window server counts it as waiting no more.
         out.read(window, serial);
-        let Some(update) = Update::read(bytes) else { return };
+        let Some(update) = self.whole(window, bytes) else { return };
         let was = self.keyboard_place();
         let before = self.keyboard_thing().map(Thing::of);
         let tree = match self.windows.get_mut(&window) {
@@ -305,6 +374,25 @@ impl Desk {
         }
     }
 
+    /// The update of `window` that its pieces and its last piece `last`
+    /// make, if they make one a program may send, and take the pieces
+    /// kept.
+    fn whole(&mut self, window: u32, last: &[u8]) -> Option<Update> {
+        let Some(held) = self.windows.get_mut(&window) else {
+            return Update::read(last);
+        };
+        let overflowed = std::mem::take(&mut held.overflowed);
+        let mut bytes = std::mem::take(&mut held.pending);
+        if overflowed || bytes.len() + last.len() > PENDING_MOST {
+            return None;
+        }
+        if bytes.is_empty() {
+            return Update::read(last);
+        }
+        bytes.extend_from_slice(last);
+        Update::read(&bytes)
+    }
+
     /// The thing that has the keyboard.
     fn keyboard_thing(&self) -> Option<&Node> {
         let Place { window, node } = self.keyboard_place();
@@ -321,12 +409,21 @@ impl Desk {
         let Place { window, node } = self.keyboard_place();
         let Some((tree, node)) = self.tree(window).zip(node) else { return };
         let Some(now) = tree.node(node) else { return };
-        let typed_into = matches!(now.role, Role::Field | Role::Text | Role::Terminal);
+        let typed_into = matches!(
+            now.role,
+            Role::Field
+                | Role::SearchField
+                | Role::PasswordField
+                | Role::DateField
+                | Role::TimeField
+                | Role::Text
+                | Role::Terminal
+        );
         let renamed = now.name != before.name && !typed_into;
         if now.role != before.role || now.states != before.states || renamed {
             out.say(&says::of(tree, node));
-        } else if now.value != before.value && !typed_into && !now.is(State::Protected) {
-            out.say(now.value.trim());
+        } else if says::value_of(now) != before.value && !typed_into && !says::is_protected(now) {
+            out.say(&says::value_of(now));
         }
     }
 

@@ -100,6 +100,18 @@ impl Client {
         self.sent()
     }
 
+    /// Whether the window server takes updates in pieces
+    /// ([`Client::update_in_pieces`]) and actions with an argument:
+    /// it speaks version 2 of the protocol, and the program described
+    /// its window in that version.
+    ///
+    /// # Errors
+    ///
+    /// When the program does not describe its window.
+    pub fn takes_parts(&self) -> Outcome<bool> {
+        Ok(self.accessible()?.takes_parts())
+    }
+
     /// Sends `update`, an update of the window's tree as JSON
     /// (dukovo-accessibility(7)), said to be `size` bytes long, or as
     /// long as it is.

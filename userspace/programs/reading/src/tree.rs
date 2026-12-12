@@ -466,8 +466,9 @@ impl Node {
 
     /// What of the node is said when the keyboard comes to it: a node
     /// given anew with these as they were has nothing new to say.
-    fn spoken(&self) -> (Role, &str, &str, &[State]) {
-        (self.role, &self.name, &self.value, &self.states)
+    fn spoken(&self) -> (Role, &str, &str, Option<f64>, &[State]) {
+        let now = self.range.and_then(|range| range.now);
+        (self.role, &self.name, &self.value, now, &self.states)
     }
 
     /// How many bytes of the reader's memory the node takes, near

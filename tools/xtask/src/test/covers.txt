@@ -634,6 +634,15 @@ dukovo-check userspace/programs/systools/src/elevate.rs userspace/programs/systo
 dukovo-check userspace/programs/systools/src/snap.rs userspace/programs/systools/src/alerts/command.rs
 dukovo-check userspace/programs/systools/src/timed.rs userspace/programs/systools/src/sysupdate/checked.rs
 dukovo-check userspace/programs/sshd/
+dukui-reader-v2 userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/jetbrains-mono/ tools/xtask/src/userspace.rs
+dukui-reader-v2 userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/consoled/ userspace/programs/window-protocols/
+dukui-reader-v2 userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+dukui-reader-v2 kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+dukui-reader-v2 kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ userspace/programs/window-frame/
+dukui-reader-v2 tools/xtask/src/test/cases/desktop-reader.rs tools/xtask/src/test/cases/desktop-terminal.rs tools/xtask/src/test/cases/desktop-windows.rs tools/xtask/src/screen.rs
+dukui-reader-v2 tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/nukesh/ userspace/programs/systools/src/logger.rs
+dukui-reader-v2 kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml userspace/programs/audio/
+dukui-reader-v2 userspace/programs/systools/src/reader.rs userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/notifyd.rs
 efi-boot-entries kernel/arch/ kernel/lib/bootinfo/ userspace/programs/systools/src/efiboot.rs
 elevate userspace/posix/authd.h userspace/posix/signintest.c userspace/programs/accounts/
 elevate userspace/programs/consoled/ userspace/programs/systools/src/authd.rs

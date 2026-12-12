@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use display::loan::reader::Screen;
 use radix_abi::input::{
-    KEY_A, KEY_DOWN, KEY_ENTER, KEY_F, KEY_H, KEY_L, KEY_M, KEY_N, KEY_PAGEUP, KEY_RIGHT, KEY_T,
-    KEY_TAB, KEY_UP,
+    KEY_A, KEY_C, KEY_COMPOSE, KEY_DOWN, KEY_E, KEY_ENTER, KEY_EQUAL, KEY_F, KEY_H, KEY_L, KEY_M,
+    KEY_MINUS, KEY_N, KEY_PAGEUP, KEY_RIGHT, KEY_T, KEY_TAB, KEY_UP,
 };
 use reading::{SETTLE, Typed, Voice};
-use window_protocols::accessibility::{Action, UPDATE_MOST};
+use window_protocols::accessibility::{Action, PIECES_MOST, UPDATE_MOST};
 use window_protocols::reader::Kind;
 
 use crate::desk::Desk;
@@ -33,6 +33,8 @@ enum Did {
     /// The rows of a text screen, and its cursor's column and row.
     Show(Vec<String>, (u32, u32)),
     Act(u32, u32, Action),
+    /// An action with its argument, asked of a program of version 2.
+    ActOn(u32, u32, Action, String),
     Mark(u32, Option<[i32; 4]>),
 }
 
@@ -81,6 +83,10 @@ impl Out for Asks {
 
     fn act(&mut self, window: u32, node: u32, action: Action) {
         self.0.push(Did::Act(window, node, action));
+    }
+
+    fn act_on(&mut self, window: u32, node: u32, action: Action, argument: &str) {
+        self.0.push(Did::ActOn(window, node, action, argument.to_owned()));
     }
 
     fn mark(&mut self, window: u32, at: Option<[i32; 4]>) {
@@ -135,6 +141,31 @@ impl World {
         self.settle();
     }
 
+    /// The program of `window` says it describes it in `version`.
+    fn speaks(&mut self, window: u32, version: u32) {
+        self.desk.speaks(window, version);
+    }
+
+    /// The window server passes a piece of the next update of `window`.
+    fn part(&mut self, window: u32, piece: &[u8]) {
+        self.desk.tree_part(window, Some(piece));
+    }
+
+    /// A key is pressed with the reader key and Shift held.
+    fn shift_key(&mut self, code: u16) {
+        self.desk.key(code, true, &mut self.asks);
+        self.settle();
+    }
+
+    /// What the reader asked of the windows' programs since this was
+    /// last asked, leaving what else it asked.
+    fn acts(&mut self) -> Vec<Did> {
+        let acts = |did: &Did| matches!(did, Did::Act(..) | Did::ActOn(..));
+        let (acts, rest) = self.asks.0.drain(..).partition(acts);
+        self.asks.0 = rest;
+        acts
+    }
+
     /// `long` passes with nothing from the window server.
     fn pass(&mut self, long: Duration) {
         self.now += long;
@@ -164,7 +195,10 @@ impl World {
     /// what it asked for, but for what it read, showed and marked.
     fn said(&mut self) -> Vec<Did> {
         let speech = |did: &Did| {
-            !matches!(did, Did::Read(..) | Did::Show(..) | Did::Mark(..) | Did::Act(..))
+            !matches!(
+                did,
+                Did::Read(..) | Did::Show(..) | Did::Mark(..) | Did::Act(..) | Did::ActOn(..)
+            )
         };
         self.asked().into_iter().filter(speech).collect()
     }
@@ -600,4 +634,242 @@ fn a_file_with_no_length_is_not_waited_on() {
     let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
     let file = File::from(std::os::fd::OwnedFd::from(ours));
     assert_eq!(update_in(&file, 10), b"");
+}
+
+/// A window of version 2 with a slider that has the keyboard, a tree
+/// item that folds and has a menu and three commands, a button, and a
+/// list row read as one with a button within it.
+const TASKS: &str = r#"{"root":1,"focus":2,"nodes":[
+    {"id":1,"role":"window","name":"Tasks","children":[2,3,4,5]},
+    {"id":2,"role":"slider","name":"Volume","value":"40",
+     "range":{"min":0,"max":100,"step":5,"now":40},"actions":["increment","decrement"]},
+    {"id":3,"role":"tree-item","name":"Folders","level":1,"states":["collapsed"],
+     "actions":["expand","collapse","show-menu"],
+     "commands":[{"id":"task.pin","name":"Pin"},{"id":"task.share","name":"Share"},
+                 {"id":"task.delete","name":"Delete"}]},
+    {"id":4,"role":"button","name":"Close"},
+    {"id":5,"role":"item","name":"Pay rent","states":["read-as-one"],"children":[6,7]},
+    {"id":6,"role":"label","name":"Due Friday"},
+    {"id":7,"role":"button","name":"Pin"}]}"#;
+
+fn acted(window: u32, node: u32, action: Action, argument: &str) -> Did {
+    Did::ActOn(window, node, action, argument.to_owned())
+}
+
+#[test]
+fn the_pieces_of_an_update_are_read_as_one_with_its_last() {
+    let mut world = World::with_window("Save");
+    let (first, rest) = DIALOG.as_bytes().split_at(40);
+    let (middle, last) = rest.split_at(30);
+    world.part(1, first);
+    world.part(1, middle);
+    // Nothing of the update is said before its last piece, which is
+    // answered with the serial of its own event.
+    assert_eq!(world.asked(), []);
+    world.update(1, std::str::from_utf8(last).unwrap());
+    assert_eq!(world.asked()[..2], [Did::Read(1, 1), say("OK, button")]);
+    // The pieces were used: the next update stands alone.
+    world.update(1, r#"{"focus":3}"#);
+    assert_eq!(world.said(), [say("Keep a copy, check box, not checked")]);
+}
+
+#[test]
+fn the_pieces_of_a_window_that_goes_are_dropped() {
+    let mut world = World::with_window("Save");
+    world.part(1, &DIALOG.as_bytes()[..40]);
+    world.desk.gone(1);
+    // A window of the same number that is told of again starts with no
+    // pieces, so the rest of the update is no update.
+    world.window(1, "Save", Kind::Own);
+    world.desk.keyboard(1);
+    world.settle();
+    world.asked();
+    world.update(1, &DIALOG[40..]);
+    assert_eq!(world.asked(), [Did::Read(1, 1)]);
+    // Nothing of the window's tree is known: the window is all there is.
+    world.key(KEY_F);
+    assert_eq!(world.said(), [now("Save, editor, window")]);
+    // Pieces of a window the reader never heard of are kept nowhere.
+    world.part(7, b"{");
+    world.window(7, "Late", Kind::Own);
+    world.update(7, DIALOG);
+    assert_eq!(world.asked(), [Did::Read(7, 2)]);
+}
+
+#[test]
+fn pieces_past_what_a_program_may_send_are_dropped_with_their_update() {
+    let mut world = World::with_window("Save");
+    let piece = vec![b' '; UPDATE_MOST as usize];
+    for _ in 0..PIECES_MOST {
+        world.part(1, &piece);
+    }
+    // One piece more than the most: the update is dropped, answered
+    // all the same.
+    world.part(1, &piece);
+    world.update(1, DIALOG);
+    assert_eq!(world.asked(), [Did::Read(1, 1)]);
+    // The next update is read as any is.
+    world.update(1, DIALOG);
+    assert_eq!(world.asked()[..2], [Did::Read(1, 2), say("OK, button")]);
+    // A piece that could not be read whole drops its update too.
+    world.desk.tree_part(1, None);
+    world.update(1, r#"{"focus":3}"#);
+    assert_eq!(world.asked(), [Did::Read(1, 3)]);
+    world.update(1, r#"{"focus":3}"#);
+    assert_eq!(world.said(), [say("Keep a copy, check box, not checked")]);
+}
+
+#[test]
+fn the_keys_of_version_2_ask_the_thing_the_reader_is_on() {
+    let mut world = World::with_window("Tasks");
+    world.speaks(1, 2);
+    world.update(1, TASKS);
+    assert_eq!(world.said(), [say("Volume, slider, 40")]);
+    world.key(KEY_EQUAL);
+    world.key(KEY_MINUS);
+    assert_eq!(
+        world.acts(),
+        [acted(1, 2, Action::Increment, ""), acted(1, 2, Action::Decrement, "")]
+    );
+    // A slider neither folds nor has a menu.
+    world.key(KEY_E);
+    world.key(KEY_COMPOSE);
+    world.key(KEY_C);
+    assert_eq!(world.acts(), []);
+    assert_eq!(world.said(), vec![now("Not available"); 3]);
+    // A thing that folds is expanded, and once it shows, folded away.
+    world.key(KEY_TAB);
+    world.asked();
+    world.key(KEY_E);
+    world.key(KEY_COMPOSE);
+    world.key(KEY_EQUAL);
+    assert_eq!(world.acts(), [acted(1, 3, Action::Expand, ""), acted(1, 3, Action::ShowMenu, "")]);
+    world.update(
+        1,
+        r#"{"nodes":[{"id":3,"role":"tree-item","name":"Folders","level":1,
+            "states":["expanded"],"actions":["expand","collapse","show-menu"]}]}"#,
+    );
+    world.asked();
+    world.key(KEY_E);
+    assert_eq!(world.acts(), [acted(1, 3, Action::Collapse, "")]);
+    assert_eq!(world.said(), []);
+}
+
+#[test]
+fn the_command_keys_choose_a_command_and_enter_runs_it_until_the_reader_moves() {
+    let mut world = World::with_window("Tasks");
+    world.speaks(1, 2);
+    world.update(1, TASKS);
+    world.key(KEY_TAB);
+    world.asked();
+    world.key(KEY_C);
+    world.key(KEY_C);
+    world.shift_key(KEY_C);
+    assert_eq!(
+        world.said(),
+        [now("Pin, command, 1 of 3"), now("Share, command, 2 of 3"), now("Pin, command, 1 of 3")]
+    );
+    // Before the first is the last, and after the last the first.
+    world.shift_key(KEY_C);
+    world.key(KEY_C);
+    assert_eq!(world.said(), [now("Delete, command, 3 of 3"), now("Pin, command, 1 of 3")]);
+    world.key(KEY_C);
+    world.acts();
+    world.key(KEY_ENTER);
+    assert_eq!(world.acts(), [acted(1, 3, Action::Run, "task.share")]);
+    // The reader on another thing, and back: Enter presses.
+    world.key(KEY_TAB);
+    world.desk.key(KEY_TAB, true, &mut world.asks);
+    world.acts();
+    world.key(KEY_ENTER);
+    assert_eq!(world.acts(), [Did::Act(1, 3, Action::Press)]);
+    // A command that its program no longer offers is not run.
+    world.key(KEY_C);
+    world.update(
+        1,
+        r#"{"nodes":[{"id":3,"role":"tree-item","name":"Folders","level":1,
+            "commands":[{"id":"task.share","name":"Share"}]}]}"#,
+    );
+    world.acts();
+    world.key(KEY_ENTER);
+    assert_eq!(world.acts(), [Did::Act(1, 3, Action::Press)]);
+    world.key(KEY_C);
+    assert_eq!(world.said().last(), Some(&now("Share, command, 1 of 1")));
+}
+
+#[test]
+fn the_keys_of_version_2_are_not_available_in_a_window_of_version_1() {
+    let mut world = World::with_window("Tasks");
+    world.update(1, TASKS);
+    world.key(KEY_TAB);
+    world.asked();
+    for code in [KEY_C, KEY_EQUAL, KEY_MINUS, KEY_E, KEY_COMPOSE] {
+        world.key(code);
+    }
+    world.shift_key(KEY_C);
+    assert_eq!(world.said(), vec![now("Not available"); 6]);
+    assert_eq!(world.acts(), []);
+    // A window the reader has no thing in either.
+    let mut world = World::with_window("Tasks");
+    world.speaks(1, 2);
+    world.key(KEY_EQUAL);
+    assert_eq!(world.said(), [now("Not available")]);
+    // The reader says them, among the keys it has.
+    world.key(KEY_H);
+    let Some(Did::Now(keys)) = world.said().pop() else { panic!("the keys were not said") };
+    for word in ["C and Shift C", "Equal and Minus", "E, expand", "menu key"] {
+        assert!(keys.contains(word), "{word} in {keys}");
+    }
+}
+
+#[test]
+fn the_window_s_own_things_take_none_of_the_keys_of_version_2() {
+    let mut world = World::with_window("Notes");
+    world.speaks(0, 2);
+    world.desk.keyboard(0);
+    world.update(
+        0,
+        r#"{"root":1,"focus":2,"nodes":[
+            {"id":1,"role":"pane","children":[2]},
+            {"id":2,"role":"slider","name":"Volume","actions":["increment"]}]}"#,
+    );
+    world.asked();
+    world.key(KEY_EQUAL);
+    assert_eq!(world.said(), [now("Not available")]);
+    assert_eq!(world.acts(), []);
+}
+
+#[test]
+fn a_thing_read_as_one_is_said_whole_and_its_parts_are_not_stepped_through() {
+    let mut world = World::with_window("Tasks");
+    world.update(1, TASKS);
+    world.asked();
+    world.key(KEY_TAB);
+    world.key(KEY_TAB);
+    world.key(KEY_TAB);
+    assert_eq!(
+        world.said(),
+        [
+            now("Folders, 1 of 1, level 1, collapsed"),
+            now("Close, button"),
+            now("Pay rent, 1 of 1, Due Friday, Pin, button")
+        ]
+    );
+    world.key(KEY_TAB);
+    assert_eq!(world.said(), [now("bottom")]);
+}
+
+#[test]
+fn a_value_that_moves_in_its_range_is_said_when_the_thing_has_the_keyboard() {
+    let mut world = World::with_window("Tasks");
+    world.speaks(1, 2);
+    world.update(1, TASKS);
+    world.asked();
+    // A program that writes no value says it by its range.
+    world.update(
+        1,
+        r#"{"nodes":[{"id":2,"role":"slider","name":"Volume",
+            "range":{"min":0,"max":100,"step":5,"now":45},"actions":["increment"]}]}"#,
+    );
+    assert_eq!(world.said(), [say("45")]);
 }

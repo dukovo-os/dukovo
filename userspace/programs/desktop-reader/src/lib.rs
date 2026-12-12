@@ -118,7 +118,13 @@ fn hear(desk: &mut Desk, told: Told, now: Instant, wire: &mut Wire) {
             desk.typed(typed, now, wire);
         }
         Told::Front(front) => desk.front(front),
-        Told::TreePart { .. } | Told::Speaks { .. } => {}
+        Told::TreePart { window, file, size } => {
+            // The file is closed here, as a tree's is: its piece is
+            // kept until the update's last piece comes.
+            let bytes = update_in(&File::from(file), size);
+            desk.tree_part(window, (size == 0 || !bytes.is_empty()).then_some(&bytes[..]));
+        }
+        Told::Speaks { window, version } => desk.speaks(window, version),
     }
 }
 
