@@ -73,12 +73,15 @@ fn prompts(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     alice_at_console(vm)?;
     unlock(vm)?;
     // The follower runs as root, in the background of a shell that ends at
-    // once, and writes to a file in alice's home.
+    // once, and writes to a file in alice's home. elevate has no terminal
+    // for its input and output, so the command gets no pseudo-terminal of
+    // its own, whose end with the shell would hang the follower up
+    // (elevate(8)).
     answer_prompt(
         vm,
         "$",
-        "clear; elevate sh -c 'session follow > /users/alice/follow 2>&1 &'; \
-         touch ~/ask-elevate; echo \"asked $?\"",
+        "clear; elevate sh -c 'session follow > /users/alice/follow 2>&1 &' \
+         < /dev/null > /dev/null 2>&1; touch ~/ask-elevate; echo \"asked $?\"",
     )?;
     vm.expect_screen(&["asked 0"])?;
     asked_on_the_screens(vm, alice)?;
