@@ -123,6 +123,7 @@ the exact chips.
 | Device | Status | Driver |
 | --- | --- | --- |
 | Built-in PS/2 keyboards | Works | i8042 |
+| PS/2 mice, with a wheel and five buttons | Works | i8042 |
 | A virtual machine's virtio keyboard, mouse and tablet | Works | virtio |
 | Touchpads and touchscreens: I2C-HID, Synaptics, Elantech and ALPS, TrackPoints | Planned | |
 | Fingerprint readers and the Fingerprint app | Planned | |

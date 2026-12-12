@@ -414,6 +414,10 @@ fn a_touchpad_is_a_mouse_until_told_otherwise() {
     assert_eq!(layout.applications(), [usage::MOUSE, usage::TOUCH_PAD, 0x000d_000e]);
     assert!(layout.is_pointer() && !layout.has_keys());
     assert_eq!(layout.input_bytes(), 1 + 2 * 6 + 4);
+    // Its fingers are the touchpad decoder's: as a mouse it moves, and
+    // points nowhere.
+    let says = layout.says();
+    assert!(says.moves && !says.points, "{says:?}");
     let mut decoder = Decoder::new();
     // Its mouse's report moves and clicks as a mouse's does.
     assert_eq!(

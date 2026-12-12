@@ -3,8 +3,9 @@
 
 //! Input follows the screens (ADR 0706), on a machine with a PS/2
 //! keyboard, a USB keyboard and a USB mouse, whose consoles consoled
-//! shows. display-test (userspace/programs/display-test) runs as its
-//! command `display-test input`: the test tells it what to do on a
+//! shows, and QEMU's PS/2 mouse, which reads nothing of what the USB
+//! mouse takes. display-test (userspace/programs/display-test) runs as
+//! its command `display-test input`: the test tells it what to do on a
 //! serial port of its own, COM2, and it says what each of its
 //! descriptions of the input files read. It borrows the screens from
 //! consoled, as a desktop does, and ties a description of every
@@ -73,6 +74,11 @@ const FAILED: &str = "display-test: FAILED";
 /// What display-test says after the last line of an answer of several.
 pub(super) const ALL: &str = "input: that is all";
 
+/// What the kernel logs once QEMU's PS/2 mouse is probed (ADR 1133): after
+/// the firmware's USB is handed off, so a test that counts the devices
+/// waits for it.
+pub(super) const PS2_MOUSE: &str = "Mouse: PS/2 mouse with five buttons and a wheel reads into ";
+
 /// display-test, told what to do on COM2.
 pub(super) struct Told {
     line: SocketLine,
@@ -80,11 +86,13 @@ pub(super) struct Told {
 
 impl Told {
     /// Connects to COM2, and waits for the boot to end, for the two USB
-    /// devices, for display-test to read the port and for the consoles.
+    /// devices and the PS/2 mouse, for display-test to read the port and
+    /// for the consoles.
     pub(super) fn start(vm: &mut Vm, case: &Case) -> Result<Told, String> {
         let found = [
             "USB: 1-6: interface 0: a keyboard, read into /devices/kbd",
             "USB: 1-7: interface 0: a mouse, read into /devices/mouse",
+            PS2_MOUSE,
         ];
         Told::start_with(vm, case, &found)
     }
@@ -197,6 +205,7 @@ fn input_follow(vm: &mut Vm, case: &Case) -> Result<(), String> {
             ("PS/2 keyboard, tied to ours", "+48 -48"),
             ("QEMU USB Keyboard, tied to ours", "+30 -30"),
             ("QEMU USB Mouse, tied to ours", "rel0:10 rel1:-5"),
+            ("PS/2 mouse, tied to ours", "nothing"),
         ],
     )?;
     // Lent on, the screens take the keys with them: c (46).
@@ -213,6 +222,7 @@ fn input_follow(vm: &mut Vm, case: &Case) -> Result<(), String> {
             ("PS/2 keyboard, tied to ours", "paused"),
             ("QEMU USB Keyboard, tied to ours", "paused"),
             ("QEMU USB Mouse, tied to ours", "paused"),
+            ("PS/2 mouse, tied to ours", "paused"),
             ("kbd, tied to theirs", "+46 -46"),
             ("mouse, tied to theirs", "3,0,0,0,0,0,0,0"),
         ],

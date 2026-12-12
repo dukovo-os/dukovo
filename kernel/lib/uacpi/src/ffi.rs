@@ -134,6 +134,7 @@ unsafe extern "C" {
     fn uacpi_namespace_load() -> Status;
     fn uacpi_namespace_initialize() -> Status;
     fn uacpi_finalize_gpe_initialization() -> Status;
+    fn uacpi_latest_queried_vendor_interface() -> u32;
     fn uacpi_install_fixed_event_handler(
         event: u32,
         handler: InterruptHandler,
@@ -316,6 +317,19 @@ pub fn start(host: &'static dyn Host) -> Result<(), StartError> {
 pub fn finish_events() -> Result<(), Error> {
     // SAFETY: called after `start`, from a thread that may sleep.
     check(unsafe { uacpi_finalize_gpe_initialization() })
+}
+
+/// `uacpi_vendor_interface`: the `_OSI` string `Windows 2012` (Windows 8),
+/// the first of the interfaces Windows 8 firmware asks for.
+pub const VENDOR_INTERFACE_WINDOWS_8: u32 = 12;
+
+/// The latest `uacpi_vendor_interface` the AML asked about with `_OSI`,
+/// 0 if it asked about none: the newer Windows it knows how to serve.
+/// Firmware asks while the namespace is initialized, so it is read after
+/// [`start`].
+pub fn latest_queried_vendor_interface() -> u32 {
+    // SAFETY: reads an atomic of uACPI's; no state is needed.
+    unsafe { uacpi_latest_queried_vendor_interface() }
 }
 
 static POWER_BUTTON: Once<fn()> = Once::new();

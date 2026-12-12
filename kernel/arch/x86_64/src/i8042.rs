@@ -16,12 +16,24 @@
 //! turns the first port's interrupt on.
 //!
 //! The interrupt handler reads every byte waiting and passes the
-//! keyboard's to the kernel's function; a mouse's go nowhere until a
-//! driver wants them. A controller whose status port reads 0xFF is not
-//! there. USB keyboards that the firmware emulates as PS/2 ones (until a
-//! USB driver takes the controller, Phase 11) come through here too.
+//! keyboard's to the kernel's function; a mouse's go nowhere until
+//! [`start_aux`] turns the second port on, which the kernel does when ACPI
+//! names a PS/2 mouse or `i8042.aux=on` says so (ADR 1133): then they go
+//! to that driver's function, and [`send_to_mouse`] sends it bytes. A
+//! controller whose status port reads 0xFF is not there. USB keyboards
+//! that the firmware emulates as PS/2 ones (until a USB driver takes the
+//! controller, Phase 11) come through here too.
+//!
+//! The keyboard and the mouse share the controller's two ports: a byte
+//! for the mouse is the command 0xD4 and then the byte, which no byte for
+//! the keyboard may come between, so [`WRITING`] is held for each. The
+//! configuration byte is written from the value this module kept and is
+//! never read back once the interrupts run, as an interrupt would take
+//! it for a keyboard's byte.
 
-use radix_sync::Once;
+use core::sync::atomic::{AtomicU8, Ordering};
+
+use radix_sync::{Once, SpinLock};
 
 use crate::io::{inb, outb};
 use crate::{acpi, apic, devices, smp, time};
@@ -55,13 +67,17 @@ const WRITE_CONFIG: u8 = 0x60;
 const DISABLE_PORT2: u8 = 0xa7;
 const DISABLE_PORT1: u8 = 0xad;
 const ENABLE_PORT1: u8 = 0xae;
+const ENABLE_PORT2: u8 = 0xa8;
+/// The next byte written to the data port goes to the second port's device.
+const WRITE_TO_AUX: u8 = 0xd4;
 
 /// The keyboard's command to scan keys, and its answer.
 const ENABLE_SCANNING: u8 = 0xf4;
 const ACK: u8 = 0xfa;
 
-/// The ISA interrupt of the first port.
+/// The ISA interrupt of the first port, and of the second.
 const IRQ_KEYBOARD: u8 = 1;
+const IRQ_MOUSE: u8 = 12;
 
 /// How long to wait for the controller, in steps of [`STEP_US`].
 const TRIES: u32 = 2_000;
@@ -69,6 +85,13 @@ const STEP_US: u64 = 10;
 
 /// The kernel's function for the keyboard's bytes.
 static BYTE: Once<fn(u8)> = Once::new();
+/// The kernel's function for the second port's bytes, once it is on.
+static AUX_BYTE: Once<fn(u8)> = Once::new();
+/// The configuration byte as last written.
+static CONFIG: AtomicU8 = AtomicU8::new(0);
+/// Held while a byte, or a command and its byte, goes to a device: the
+/// keyboard's thread and the mouse's write to the same ports.
+static WRITING: SpinLock<()> = SpinLock::new(());
 
 fn status() -> u8 {
     // SAFETY: reading the 8042's status register has no side effects.
@@ -128,7 +151,16 @@ fn configure(change: impl FnOnce(u8) -> u8) -> bool {
         return false;
     }
     let Some(config) = read_waiting() else { return false };
-    write(STATUS, WRITE_CONFIG) && write(DATA, change(config))
+    write_config(change(config))
+}
+
+/// Writes the configuration byte, and keeps what it was.
+fn write_config(config: u8) -> bool {
+    let written = write(STATUS, WRITE_CONFIG) && write(DATA, config);
+    if written {
+        CONFIG.store(config, Ordering::Release);
+    }
+    written
 }
 
 /// Sets up the controller and its keyboard, with `byte` for what the
@@ -181,12 +213,66 @@ pub fn start(byte: fn(u8)) -> Option<&'static str> {
 
 /// Sends `byte` to the keyboard.
 pub fn send(byte: u8) -> bool {
-    BYTE.get().is_some() && write(DATA, byte)
+    if BYTE.get().is_none() {
+        return false;
+    }
+    let _writing = WRITING.lock_irq();
+    write(DATA, byte)
 }
 
-/// The keyboard's interrupt: passes every byte waiting on.
+/// Turns on the second port, and the interrupt of its device, with `byte`
+/// for what the device sends. Returns what the port is, for the log, or
+/// `None` if the controller is not set up, the port is on already, or no
+/// interrupt is to be had for it.
+pub fn start_aux(byte: fn(u8)) -> Option<&'static str> {
+    if BYTE.get().is_none() || AUX_BYTE.get().is_some() {
+        return None;
+    }
+    let Some((vector, _)) = devices::allocate(None, 0, interrupt, 0) else {
+        radix_klog::warn!("Mouse: no interrupt vector is free");
+        return None;
+    };
+    let destination = smp::info(0).map_or(0, |cpu| cpu.hardware_id);
+    let madt = acpi::get().and_then(|acpi| acpi.madt.as_ref());
+    let Some(gsi) = apic::route_isa(madt, IRQ_MOUSE, vector as u8, destination) else {
+        radix_klog::warn!("Mouse: ISA interrupt {IRQ_MOUSE} could not be routed");
+        devices::free(vector);
+        return None;
+    };
+    // Set before the port is on, so that its first bytes reach the mouse;
+    // once set, the port counts as started, and is not tried again.
+    AUX_BYTE.call_once(|| byte);
+    let on = {
+        let _writing = WRITING.lock_irq();
+        let config = (CONFIG.load(Ordering::Acquire) & !CONFIG_CLOCK2_OFF) | CONFIG_IRQ12;
+        write(STATUS, ENABLE_PORT2) && write_config(config)
+    };
+    if !on {
+        radix_klog::warn!("Mouse: the i8042 controller does not turn its second port on");
+        // Nothing is to come on it: its interrupt goes, and its vector.
+        apic::mask_gsi(gsi);
+        devices::free(vector);
+        return None;
+    }
+    radix_klog::info!(
+        "Mouse: i8042 second port on, interrupt {IRQ_MOUSE} (GSI {gsi}, vector {vector:#x})"
+    );
+    Some("PS/2 aux port (i8042)")
+}
+
+/// Sends `byte` to the device on the second port.
+pub fn send_to_mouse(byte: u8) -> bool {
+    if AUX_BYTE.get().is_none() {
+        return false;
+    }
+    let _writing = WRITING.lock_irq();
+    write(STATUS, WRITE_TO_AUX) && write(DATA, byte)
+}
+
+/// The controller's interrupts: pass every byte waiting to the function
+/// of the port it came from.
 fn interrupt(_: usize) {
-    let Some(&byte) = BYTE.get() else { return };
+    let Some(&keyboard) = BYTE.get() else { return };
     for _ in 0..16 {
         let status = status();
         if status & OUTPUT_FULL == 0 {
@@ -196,7 +282,9 @@ fn interrupt(_: usize) {
         // this handler reads it once the controller is set up.
         let data = unsafe { inb(DATA) };
         if status & AUX_DATA == 0 {
-            byte(data);
+            keyboard(data);
+        } else if let Some(&mouse) = AUX_BYTE.get() {
+            mouse(data);
         }
     }
 }

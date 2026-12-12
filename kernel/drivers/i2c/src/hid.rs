@@ -11,7 +11,12 @@
 //! or written to it. The descriptor ([`Descriptor`]) says where the rest
 //! are: the report descriptor's, the input register, and the command
 //! register, which takes the requests RESET and SET_POWER as two bytes
-//! after it. The device says it has a report by its interrupt, a GPIO
+//! after it, and GET_REPORT and SET_REPORT ([`Descriptor::get_feature`],
+//! [`Descriptor::set_feature`]), which carry a Feature report through the
+//! data register: the host writes the request, the register's address and,
+//! for SET_REPORT, the report behind a two-byte length that counts itself;
+//! a GET_REPORT's answer is read in the same transfer, in the same form.
+//! The device says it has a report by its interrupt, a GPIO
 //! pin or an interrupt line, held low until the report is read: the host
 //! then reads the input register, as many bytes as the descriptor allows,
 //! with no register written first, and the report's length is its first
@@ -37,9 +42,24 @@ pub const DESCRIPTOR_LENGTH: usize = 30;
 pub const MAX_REPORT_DESCRIPTOR: usize = 4096;
 /// The longest input report read.
 pub const MAX_INPUT: usize = 512;
+/// The longest Feature report sent, its ID counted.
+pub const MAX_SET_FEATURE: usize = 64;
 
 const OPCODE_RESET: u8 = 0x1;
+const OPCODE_GET_REPORT: u8 = 0x2;
+const OPCODE_SET_REPORT: u8 = 0x3;
 const OPCODE_SET_POWER: u8 = 0x8;
+/// A Feature report's type, in bits 5:4 of a request's first byte.
+const TYPE_FEATURE: u8 = 3;
+/// What bits 3:0 of a request's first byte hold for a report whose ID is
+/// that or more; the report's own ID is the byte after the opcode.
+const ID_IN_THIRD_BYTE: u8 = 0xf;
+/// The most bytes of a GET_REPORT's or SET_REPORT's request: the command
+/// register's address, its two bytes, and an ID of its own.
+const REQUEST_MAX: usize = 5;
+/// What a SET_REPORT puts between its request and the report: the data
+/// register's address and the two bytes of length.
+const SET_REPORT_FRAME: usize = 4;
 const POWER_ON: u8 = 0;
 const POWER_SLEEP: u8 = 1;
 
@@ -176,6 +196,73 @@ impl Descriptor {
         self.command(device, 0, OPCODE_RESET)
     }
 
+    /// The first bytes of the request `opcode` for the Feature report `id`:
+    /// the command register's address, the report's type and the low
+    /// four bits of its ID, the opcode, and an ID of 15 or more as a byte
+    /// of its own. Returns them and how many are used.
+    fn feature_request(&self, id: u8, opcode: u8) -> ([u8; REQUEST_MAX], usize) {
+        let [a, b] = self.command_register.to_le_bytes();
+        let low = id.min(ID_IN_THIRD_BYTE) | (TYPE_FEATURE << 4);
+        let used = if id >= ID_IN_THIRD_BYTE { REQUEST_MAX } else { REQUEST_MAX - 1 };
+        ([a, b, low, opcode, id], used)
+    }
+
+    /// Reads the Feature report `id` (GET_REPORT), 0 for a device whose
+    /// reports have no IDs. `buffer` has room for the report, its ID
+    /// counted, and the two bytes of length that come before it. A report
+    /// longer than that is cut to it, as Linux cuts one: devices pad what
+    /// they answer.
+    ///
+    /// # Errors
+    ///
+    /// The transfer's, if it failed, as it does at a device that has no
+    /// such report; [`Error::Invalid`] if `buffer` cannot hold a length.
+    pub fn get_feature<'a>(
+        &self,
+        device: &mut dyn Device,
+        id: u8,
+        buffer: &'a mut [u8],
+    ) -> Result<Reply<'a>, Error> {
+        if buffer.len() < 2 {
+            return Err(Error::Invalid);
+        }
+        let (head, used) = self.feature_request(id, OPCODE_GET_REPORT);
+        let mut request = [0; REQUEST_MAX + 2];
+        request[..used].copy_from_slice(&head[..used]);
+        request[used..used + 2].copy_from_slice(&self.data_register.to_le_bytes());
+        device.transfer(&mut [Message::Write(&request[..used + 2]), Message::Read(buffer)])?;
+        let length = usize::from(word(buffer, 0));
+        Ok(match length {
+            0..=2 => Reply::Empty,
+            _ => Reply::Report(&buffer[2..length.min(buffer.len())]),
+        })
+    }
+
+    /// Sends `report`, a Feature report with its ID first if the device
+    /// numbers its reports (`id`, else 0), to the device (SET_REPORT).
+    ///
+    /// # Errors
+    ///
+    /// The transfer's, if it failed, as it does at a device that has no
+    /// such report or takes one of another length; [`Error::Invalid`] if
+    /// `report` is empty or longer than [`MAX_SET_FEATURE`].
+    pub fn set_feature(&self, device: &mut dyn Device, id: u8, report: &[u8]) -> Result<(), Error> {
+        if report.is_empty() || report.len() > MAX_SET_FEATURE {
+            return Err(Error::Invalid);
+        }
+        let (head, used) = self.feature_request(id, OPCODE_SET_REPORT);
+        let mut bytes = [0; REQUEST_MAX + SET_REPORT_FRAME + MAX_SET_FEATURE];
+        bytes[..used].copy_from_slice(&head[..used]);
+        bytes[used..used + 2].copy_from_slice(&self.data_register.to_le_bytes());
+        // The length counts its own two bytes; the report is at most
+        // MAX_SET_FEATURE long, so it fits.
+        let length = report.len() as u16 + 2;
+        bytes[used + 2..used + SET_REPORT_FRAME].copy_from_slice(&length.to_le_bytes());
+        let end = used + SET_REPORT_FRAME + report.len();
+        bytes[used + SET_REPORT_FRAME..end].copy_from_slice(report);
+        device.transfer(&mut [Message::Write(&bytes[..end])])
+    }
+
     /// Reads the report descriptor into `out`, which holds at least
     /// [`report_length`](Self::report_length) bytes; returns them.
     pub fn read_report_descriptor<'a>(
@@ -209,6 +296,16 @@ impl Descriptor {
             _ => Input::Bad(length),
         })
     }
+}
+
+/// What a GET_REPORT's data register held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply<'a> {
+    /// The report: its ID first, if the device numbers them, then its data.
+    Report(&'a [u8]),
+    /// A length of 2 or less, as the length counts itself: the device has
+    /// nothing to say for the report.
+    Empty,
 }
 
 /// What the input register read.

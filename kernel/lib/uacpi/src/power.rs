@@ -175,6 +175,31 @@ impl Info {
     }
 }
 
+/// What a battery does, as Linux's `status` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// It charges.
+    Charging,
+    /// It powers the machine.
+    Discharging,
+    /// It holds its last full charge.
+    Full,
+    /// On the mains, neither charging nor full.
+    NotCharging,
+}
+
+impl Status {
+    /// Its name in `status`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Charging => "Charging",
+            Status::Discharging => "Discharging",
+            Status::Full => "Full",
+            Status::NotCharging => "Not charging",
+        }
+    }
+}
+
 /// What a battery does now, from `_BST`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct State {
@@ -225,17 +250,22 @@ impl State {
             || info.design_capacity.is_some_and(|d| d <= remaining)
     }
 
+    /// What it does, as Linux's `status` names it.
+    pub fn kind(&self, info: &Info) -> Status {
+        if self.discharging {
+            Status::Discharging
+        } else if self.charging {
+            Status::Charging
+        } else if self.limited || !self.is_full(info) {
+            Status::NotCharging
+        } else {
+            Status::Full
+        }
+    }
+
     /// Linux's `status`: Charging, Discharging, Full or Not charging.
     pub fn status(&self, info: &Info) -> &'static str {
-        if self.discharging {
-            "Discharging"
-        } else if self.charging {
-            "Charging"
-        } else if self.limited || !self.is_full(info) {
-            "Not charging"
-        } else {
-            "Full"
-        }
+        self.kind(info).as_str()
     }
 
     /// Linux's `capacity`: what is left, in percent of a full charge.

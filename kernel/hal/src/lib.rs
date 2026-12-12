@@ -887,6 +887,26 @@ pub trait Devices {
     /// not take it in time.
     fn keyboard_send(byte: u8) -> bool;
 
+    /// Turns on the port of the machine's built-in pointing device, if it
+    /// has one: on a PC the PS/2 controller's second port and its
+    /// interrupt (ADR 1133). `byte` is called, in an interrupt handler
+    /// with interrupts masked, with each byte the device sends. Returns
+    /// what the port is, for the log, or `None` if there is none or it
+    /// would not turn on.
+    fn start_mouse_port(byte: fn(u8)) -> Option<&'static str> {
+        let _ = byte;
+        None
+    }
+
+    /// Sends `byte` to the device on the port [`Devices::start_mouse_port`]
+    /// turned on: a command, or a command's argument, which the device
+    /// answers through that `byte` function. Returns false if the
+    /// controller did not take it in time.
+    fn mouse_send(byte: u8) -> bool {
+        let _ = byte;
+        false
+    }
+
     /// Makes the machine's own serial port the line of a terminal, if it
     /// has one: on a PC, COM1, which the kernel log and `kdb` already use
     /// unless `serial-log=` leaves it out (ADRs 0318 and 0480). `byte` is

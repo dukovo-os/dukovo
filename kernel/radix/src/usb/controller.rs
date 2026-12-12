@@ -355,8 +355,10 @@ pub fn run(index: usize) {
         if controller.dbc {
             super::dbc::poll(controller.bus);
         }
+        let touchpads = controller.touchpads();
         if !busy {
-            sched::block_until(sched::now_ns().saturating_add(sleep), "usb");
+            let wake = sched::now_ns().saturating_add(sleep);
+            sched::block_until(touchpads.map_or(wake, |due| due.min(wake)), "usb");
             slept = true;
         }
     }

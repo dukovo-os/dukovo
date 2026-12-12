@@ -1,0 +1,87 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A laptop's touchpad, which is a HID device on an I2C bus (a Dell
+# Inspiron 15 5570's is) or on USB. What the input code is written from is
+# saved in this test's log, as the lab keeps no file a test makes: the
+# list of input devices, the touchpad's report descriptor, every HID device
+# the kernel keeps one of, and every ACPI table the firmware lists, each as
+# `xxd -p` writes it (`xxd -r -p` makes the table's file again). They are
+# saved before anything is asked of the touchpad, so that a laptop whose
+# touchpad the decoder cannot read still gives its descriptor.
+#
+# The last step needs a person at the laptop: it asks on the console and
+# in the serial log (`touchpad test:`), and waits two minutes for a finger
+# moved on the touchpad, which has to reach the touchpad's own input file
+# as a finger's place (kind 3, ABS_MT_POSITION_X or ABS_MT_POSITION_Y;
+# radix-input(2), ADR 1131). A run
+# nobody attends fails there, after the saves. The test is skipped on a
+# virtual machine and on a machine with no touchpad HID device, and
+# changes nothing, so the next test shares the boot.
+about = "A laptop's touchpad: the input list, its HID report descriptor and the firmware's ACPI tables are saved in the log, and a finger moved on it is read on its input file as the finger's place"
+time = "10m"
+
+# Not a virtual machine: the DMI names of QEMU, VMware, VirtualBox,
+# Hyper-V and Azure say so.
+[[step]]
+run = '''sh -c 'if cat /kernel/class/dmi/id/sys_vendor /kernel/class/dmi/id/product_name | grep -q -i -E "[q]emu|[v]irtual|[v]mware|[b]ochs|[h]yper-v"; then exit 1; fi; echo "a real machine"' '''
+expect = "a real machine"
+or_skip = "needs a real laptop: a virtual machine has no touchpad"
+
+# A HID device whose report descriptor opens an Application collection of
+# the Touch Pad usage on the Digitizers page (05 0d, 09 05, a1 01): its ID
+# is kept for the steps after.
+[[step]]
+run = '''sh -c 'for dir in /kernel/bus/hid/devices/*; do if od -An -v -tx1 $dir/report_descriptor | tr -d "\n" | grep -q "05 0d 09 05 a1 01"; then basename $dir; exit 0; fi; done; exit 1' '''
+or_skip = "needs a laptop with a touchpad on I2C or USB"
+save = "pad"
+
+# Which machine this is, and the kernel flags it started with.
+[[step]]
+run = "sh -c 'cat /kernel/class/dmi/id/sys_vendor /kernel/class/dmi/id/product_name /kernel/class/dmi/id/bios_version /kernel/cmdline'"
+
+# The input devices as the kernel lists them. It needs nothing of the
+# touchpad: a touchpad whose layout the decoder cannot read is not in it,
+# which is what this is to show.
+[[step]]
+run = "hardware inputs"
+[[step]]
+run = "hardware inputs --json"
+
+# Every HID device the kernel keeps a descriptor of: its ID, where it is
+# plugged in and its input device, if it is one.
+[[step]]
+run = '''sh -c 'for dir in /kernel/bus/hid/devices/*; do echo "$(basename $dir) at $(cat $dir/place), input device: $(cat $dir/input 2>/dev/null)"; done' '''
+expect = "{saved:pad} at "
+
+# The touchpad's report descriptor, 16 bytes a line.
+[[step]]
+run = "hardware inputs --hid {saved:pad}"
+expect = ["ID:     {saved:pad}", "Report descriptor, ", "0000  05 "]
+
+# The firmware's tables, whose files only root reads: their names and sizes
+# first, then each one's bytes after its name. A DSDT, a FADT (FACP) and a
+# FACS are on every machine with ACPI.
+[[step]]
+run = "ls -l /kernel/firmware/acpi/tables"
+expect = ["DSDT", "FACP", "FACS"]
+[[step]]
+run = '''sh -c 'for file in /kernel/firmware/acpi/tables/*; do echo "== $(basename $file)"; xxd -p $file; done' '''
+root = true
+expect = ["== DSDT", "== FACP", "== FACS"]
+
+# The touchpad's input device: the file of the HID device says which. A
+# touchpad the kernel does not read has none, and the test fails here, with
+# everything above saved.
+[[step]]
+run = "cat /kernel/bus/hid/devices/{saved:pad}/input"
+save = "padinput"
+
+# The person's part. The first records of the touchpad's file, 16 bytes
+# each (the time, kind, code, value): a finger's place is kind 3, code 0x35
+# (ABS_MT_POSITION_X) or 0x36 (ABS_MT_POSITION_Y), and hexdump puts the kind
+# after the first eight bytes. 160 bytes are ten records, a report or two.
+[[step]]
+run = '''sh -c 'echo "touchpad test: move a finger on the touchpad now, for up to two minutes" > /devices/kmsg; dump=$(timeout 120 head -c 160 /devices/input/{saved:padinput} | hexdump -Cv); echo "$dump"; if echo "$dump" | grep -q "  03 00 3[56] 00 "; then echo "the touchpad said where the finger is"; fi' '''
+root = true
+expect = "the touchpad said where the finger is"

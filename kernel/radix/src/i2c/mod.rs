@@ -55,8 +55,10 @@ struct Read {
 
 /// Asks the platform for the SMBus host controller, which logs it, then
 /// looks for the memory modules' SPD EEPROMs on it; then finds the
-/// DesignWare controllers, and starts the HID over I2C devices on them.
-pub fn find() {
+/// DesignWare controllers, and starts the HID over I2C devices on them,
+/// leaving the touchpads among them alone if `touchpads_off` (the boot
+/// setting `i2c-hid.touchpads=off`).
+pub fn find(touchpads_off: bool) {
     if Arch::find_smbus(wait) {
         FOUND.store(true, Ordering::Release);
         find_spds();
@@ -64,7 +66,7 @@ pub fn find() {
         info!("SMBus: none the kernel drives");
     }
     designware::find();
-    hid::start();
+    hid::start(touchpads_off);
 }
 
 /// Whether there is one.

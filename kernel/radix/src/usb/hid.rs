@@ -21,6 +21,21 @@
 //! Output report ([`Controller::hid_lights`]).
 //! A device unplugged lets go of every key and button it held.
 //!
+//! A Precision Touchpad (ADR 1131) is turned on as it starts
+//! (`crate::hid::touchpad_on`, over the control transfers that carry
+//! `crate::hid::Feature`) and its fingers read as a touchpad
+//! (`crate::hid::TouchpadPort`); one without an Input Mode, or that
+//! refuses it, stays a mouse, and the log says which. While its fingers
+//! are down the thread wakes by [`Controller::touchpads`], so that a
+//! lost lift is let go after 100 ms.
+//!
+//! The report descriptor of each interface that gives one is kept for as
+//! long as the device is plugged in (`crate::hid::keep`), at
+//! `/kernel/bus/hid/devices`, whether or not anything of it is read: an
+//! interface whose descriptor the decoder cannot read keeps it to show
+//! why, and so does one whose reports hold nothing the decoder reads: each
+//! has a [`Hid`] that is never listened to, which holds the entry.
+//!
 //! A UPS (`Layout::is_ups`, ADR 0741) is not listened to: its state is
 //! in Feature reports, which the thread asks for every
 //! [`crate::ups::POLL_NS`] ([`Controller::upses`]) and gives
@@ -32,16 +47,17 @@ use core::fmt::Write;
 
 use radix_abi::input::BUS_USB;
 use radix_hid::power::State;
+use radix_hid::touchpad::Pad;
 use radix_hid::{BOOT_KEYBOARD, BOOT_MOUSE, Decoder, Layout};
 use radix_klog::{TextBuf, info, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_usb::hid::{self, HidDescriptor};
 use radix_usb::{Setup, Speed};
-use radix_xhci::{BUFFER_SIZE, code, endpoint_index};
+use radix_xhci::{BUFFER_SIZE, Device, Host, Xhci, code, endpoint_index};
 
 use super::controller::{Attached, Controller, Name, Path, Why};
 use super::shown;
-use crate::hid::{Feature, Identity, Port};
+use crate::hid::{BoxedLayout, Feature, Identity, Kept, Port, TouchpadPort};
 use crate::sched;
 
 /// What the log says of a mouse that took its Resolution Multipliers
@@ -103,10 +119,16 @@ pub(super) struct Hid {
     pub(super) pending: u64,
     /// The bytes each transfer asks for: its longest report.
     length: usize,
-    layout: Layout<Kmalloc>,
+    /// How its reports are laid out; none for an interface whose report
+    /// descriptor the decoder cannot read, which is kept to show it.
+    layout: Option<BoxedLayout>,
     decoder: Decoder,
     /// Its input device, which goes when this does; none for a UPS.
     port: Option<Port>,
+    /// Its touchpad, if it is one and was turned on.
+    touchpad: Option<TouchpadPort>,
+    /// Its report descriptor, shown until it goes.
+    kept: Option<Kept>,
     /// Errors in a row on its endpoint.
     errors: u8,
     /// The lights its keyboard was last sent, if it has lights.
@@ -131,20 +153,31 @@ fn rate_hz(speed: Speed, interval: u8) -> u32 {
 /// itself, or `name` if it has no product string, and plugged in at
 /// `usb-1-2/0`, its interface after the device. `interval` is its
 /// interrupt endpoint's bInterval. `None` if the hub has no room.
+pub(super) fn port(
+    bus: usize,
+    path: Path,
+    plugged: (u8, u8),
+    name: &str,
+    layout: &Layout<Kmalloc>,
+) -> Option<Port> {
+    with_identity(bus, path, plugged, name, &mut |identity| Port::add(layout, identity))
+}
+
+/// Calls `add` with what HID interface `interface` of the device at
+/// `path` on bus `bus` is, as [`port`] names it.
 ///
 /// Not inlined: what the device said of itself, and what the hub is told
 /// of it, are a frame of their own (ADR 0058).
 #[inline(never)]
-pub(super) fn port(
+fn with_identity<T>(
     bus: usize,
     path: Path,
     (interface, interval): (u8, u8),
     name: &str,
-    layout: &Layout<Kmalloc>,
-) -> Option<Port> {
+    add: &mut dyn FnMut(&Identity<'_>) -> Option<T>,
+) -> Option<T> {
     let shown = shown::of(bus, path);
-    let mut place = TextBuf::<32>::new();
-    let _ = write!(place, "usb-{}/{interface}", Name(bus, path));
+    let place = place(bus, path, interface);
     let product = shown.as_ref().map(|shown| shown.product.as_str()).filter(|p| !p.is_empty());
     let identity = Identity {
         bus: BUS_USB,
@@ -156,7 +189,46 @@ pub(super) fn port(
         version: shown.as_ref().map_or(0, |shown| shown.device.release),
         rate_hz: shown.as_ref().map_or(0, |shown| rate_hz(shown.speed, interval)),
     };
-    Port::add(layout, &identity)
+    add(&identity)
+}
+
+/// Asks HID interface `interface` of `device` for a Feature report, or
+/// sends it one, by a control transfer: how many bytes came, 0 for one
+/// sent, `None` if the device refused.
+fn ask_feature(
+    device: &mut Device,
+    (xhci, host): (&mut Xhci, &mut dyn Host),
+    interface: u8,
+    feature: Feature<'_>,
+) -> Option<usize> {
+    match feature {
+        Feature::Get(id, report) => {
+            let setup = Setup::get_report(interface, hid::REPORT_FEATURE, id, report.len() as u16);
+            device.control_in(xhci, host, setup, report).ok()
+        }
+        Feature::Set(id, report) => {
+            let setup = Setup::set_report(interface, hid::REPORT_FEATURE, id, report.len() as u16);
+            device.control_out(xhci, host, setup, report).ok().map(|()| 0)
+        }
+    }
+}
+
+/// Where HID interface `interface` of the device at `path` on bus `bus`
+/// is plugged in: `usb-1-2/0`.
+fn place(bus: usize, path: Path, interface: u8) -> TextBuf<32> {
+    let mut place = TextBuf::<32>::new();
+    let _ = write!(place, "usb-{}/{interface}", Name(bus, path));
+    place
+}
+
+/// Keeps the report descriptor `bytes` of HID interface `interface` of
+/// the device at `path` on bus `bus`, for as long as the caller holds
+/// what it gives. Not inlined, for the same reason as [`port`].
+#[inline(never)]
+fn keep(bus: usize, path: Path, interface: u8, bytes: &[u8]) -> Option<Kept> {
+    let shown = shown::of(bus, path);
+    let ids = shown.as_ref().map_or((0, 0), |shown| (shown.device.vendor, shown.device.product));
+    crate::hid::keep(BUS_USB, ids, place(bus, path, interface).as_str(), bytes)
 }
 
 /// A UPS's interface, which the thread reads its reports from.
@@ -180,15 +252,20 @@ impl Controller {
     #[inline(never)]
     pub(super) fn start_hid(&mut self, slot: u8, plan: HidPlan) -> Result<(), Why> {
         let at = self.find(slot).ok_or(Why::Device("it is gone"))?;
-        let Some(layout) = self.hid_layout(at, &plan)? else { return Ok(()) };
+        let (layout, kept) = self.hid_layout(at, &plan)?;
         let (bus, path, interface) = (self.bus, self.devices[at].path, plan.interface);
+        let Some(layout) = layout else { return hold(&mut self.devices[at], interface, kept) };
         if layout.is_ups() {
-            return start_ups(&mut self.devices[at], bus, interface, layout);
+            return start_ups(&mut self.devices[at], bus, interface, layout, kept);
         }
         let (what, read) = crate::hid::what(&layout);
-        info!("USB: {}: interface {interface}: {what}", Name(bus, path));
+        let plugged = (interface, plan.interval);
+        let touchpad = if read { self.touchpad(at, plugged, &layout) } else { None };
+        if touchpad.is_none() {
+            info!("USB: {}: interface {interface}: {what}", Name(bus, path));
+        }
         if !read {
-            return Ok(());
+            return hold(&mut self.devices[at], interface, kept);
         }
         let mut decoder = Decoder::new();
         if self.fine_wheels(at, interface, &layout, &mut decoder) {
@@ -196,14 +273,22 @@ impl Controller {
         }
         let attached = &mut self.devices[at];
         attached.hids.try_reserve(1).map_err(|_| Why::Device("out of memory"))?;
+        let port = port(bus, path, plugged, attached.name.as_str(), &layout);
+        let number =
+            touchpad.as_ref().map(TouchpadPort::number).or(port.as_ref().map(Port::number));
+        if let (Some(kept), Some(number)) = (&kept, number) {
+            kept.set_input(number);
+        }
         let _ = attached.hids.push_within_capacity(Hid {
             interface,
             endpoint: endpoint_index(plan.endpoint),
             pending: 0,
             length: layout.input_bytes().clamp(1, BUFFER_SIZE),
             lights: layout.has_lights().then_some(u32::MAX),
-            port: port(bus, path, (interface, plan.interval), attached.name.as_str(), &layout),
-            layout,
+            port,
+            touchpad,
+            kept,
+            layout: Some(layout),
             decoder,
             errors: 0,
             ups: None,
@@ -216,23 +301,29 @@ impl Controller {
     /// How HID interface `plan` of the device at `at` lays its reports
     /// out: as its own report descriptor says; a boot interface that has
     /// none to give, or one too much for the decoder, falls back on the
-    /// boot protocol. `None`, with a line in the log, for an interface
-    /// whose descriptor says nothing that can be read.
+    /// boot protocol. No layout, with a line in the log, for an interface
+    /// whose descriptor says nothing that can be read. With it comes the
+    /// descriptor's entry in [`crate::hid`], if it could be read at all.
     #[inline(never)]
-    fn hid_layout(&mut self, at: usize, plan: &HidPlan) -> Result<Option<Layout<Kmalloc>>, Why> {
+    fn hid_layout(
+        &mut self,
+        at: usize,
+        plan: &HidPlan,
+    ) -> Result<(Option<BoxedLayout>, Option<Kept>), Why> {
         let Controller { xhci, host, devices, buffer, bus, .. } = self;
         let attached = &mut devices[at];
         let (path, device) = (attached.path, &mut attached.device);
         let heap = HEAP.with(Flags::MAY_SLEEP);
         let interface = plan.interface;
         let length = usize::from(plan.report_length).min(BUFFER_SIZE);
-        let own = (length > 0)
+        let came = (length > 0)
             .then(|| {
                 let setup = Setup::report_descriptor(interface, length as u16);
                 device.control_in(xhci, host, setup, &mut buffer[..length]).ok()
             })
-            .flatten()
-            .map(|came| Layout::parse(&buffer[..came], heap));
+            .flatten();
+        let kept = came.and_then(|came| keep(*bus, path, interface, &buffer[..came]));
+        let own = came.map(|came| Layout::parse_boxed(&buffer[..came], heap));
         let layout = match (own, plan.boot) {
             (Some(Ok(layout)), _) => layout,
             (own, Some(protocol @ (hid::PROTOCOL_KEYBOARD | hid::PROTOCOL_MOUSE))) => {
@@ -245,18 +336,18 @@ impl Controller {
                 device.control_out(xhci, host, Setup::set_protocol(interface, false), &[])?;
                 let boot =
                     if protocol == hid::PROTOCOL_KEYBOARD { BOOT_KEYBOARD } else { BOOT_MOUSE };
-                Layout::parse(boot, heap).map_err(|_| Why::Device("out of memory"))?
+                Layout::parse_boxed(boot, heap).map_err(|_| Why::Device("out of memory"))?
             }
             (Some(Err(err)), _) => {
                 warn!("USB: {}: interface {interface}: {err}", Name(*bus, path));
-                return Ok(None);
+                return Ok((None, kept));
             }
             (None, _) => return Err(Why::Device("its report descriptor could not be read")),
         };
         // Reports only when something changes; a device that wants to
         // send them anyway may refuse.
         let _ = device.control_out(xhci, host, Setup::set_idle(interface), &[]);
-        Ok(Some(layout))
+        Ok((Some(layout), kept))
     }
 
     /// Asks the wheels of HID interface `interface` of the device at
@@ -271,19 +362,61 @@ impl Controller {
     ) -> bool {
         let Controller { xhci, host, devices, buffer, .. } = self;
         let device = &mut devices[at].device;
-        let mut ask = |feature: Feature<'_>| match feature {
-            Feature::Get(id, report) => {
-                let setup =
-                    Setup::get_report(interface, hid::REPORT_FEATURE, id, report.len() as u16);
-                device.control_in(xhci, host, setup, report).ok()
-            }
-            Feature::Set(id, report) => {
-                let setup =
-                    Setup::set_report(interface, hid::REPORT_FEATURE, id, report.len() as u16);
-                device.control_out(xhci, host, setup, report).ok().map(|()| 0)
-            }
-        };
+        let mut ask = |feature: Feature<'_>| ask_feature(device, (xhci, host), interface, feature);
         crate::hid::fine_wheels(layout, decoder, &mut buffer[..], &mut ask)
+    }
+
+    /// Turns on the touchpad of HID interface `interface` of the device
+    /// at `at`, if it is one (`crate::hid::touchpad_on`), and makes it an
+    /// input device; `interval` is as [`port`] has it. `None`, with a
+    /// line in the log if it is a touchpad, if it stays a mouse. Not
+    /// inlined: where its fingers are is a frame of its own (ADR 0058).
+    #[inline(never)]
+    fn touchpad(
+        &mut self,
+        at: usize,
+        (interface, interval): (u8, u8),
+        layout: &Layout<Kmalloc>,
+    ) -> Option<TouchpadPort> {
+        let mut pad = Pad::find(layout)?;
+        let Controller { xhci, host, devices, buffer, bus, .. } = self;
+        let attached = &mut devices[at];
+        let (path, device) = (attached.path, &mut attached.device);
+        let mut ask = |feature: Feature<'_>| ask_feature(device, (xhci, host), interface, feature);
+        if let Err(why) = crate::hid::touchpad_on(layout, &mut pad, &mut buffer[..], &mut ask) {
+            info!(
+                "USB: {}: interface {interface}: a touchpad that stays a mouse: {why}",
+                Name(*bus, path)
+            );
+            return None;
+        }
+        let fingers = pad.surface().slots;
+        let mut pad = Some(pad);
+        let name = attached.name.as_str();
+        let touchpad = with_identity(*bus, path, (interface, interval), name, &mut |identity| {
+            TouchpadPort::add(pad.take()?, identity)
+        })?;
+        info!(
+            "USB: {}: interface {interface}: a touchpad of {fingers} fingers, read into /devices/mouse",
+            Name(*bus, path)
+        );
+        Some(touchpad)
+    }
+
+    /// Lets go of the fingers of each touchpad that has said nothing for
+    /// 100 ms while they were down; gives when the next is to be looked
+    /// at, if any has fingers down.
+    pub(super) fn touchpads(&mut self) -> Option<u64> {
+        let now = sched::now_ns();
+        let hids = self.devices.iter_mut().flat_map(|attached| attached.hids.iter_mut());
+        let mut next: Option<u64> = None;
+        for touchpad in hids.filter_map(|hid| hid.touchpad.as_mut()) {
+            touchpad.expire(now);
+            if let Some(due) = touchpad.deadline() {
+                next = Some(next.map_or(due, |next| next.min(due)));
+            }
+        }
+        next
     }
 
     /// Starts the transfer on HID interface `index` of the device at `at`.
@@ -310,8 +443,10 @@ impl Controller {
                 if attached.device.received(hid.endpoint, &mut buffer[..came]).is_err() {
                     return;
                 }
-                if let Some(port) = &mut hid.port {
-                    port.report(&mut hid.decoder, &hid.layout, &buffer[..came], *came_ns);
+                let report = &buffer[..came];
+                let touched = hid.touchpad.as_mut().is_some_and(|t| t.report(report, *came_ns));
+                if !touched && let (Some(port), Some(layout)) = (&mut hid.port, &hid.layout) {
+                    port.report(&mut hid.decoder, layout, report, *came_ns);
                 }
             }
             // Stopped by the driver.
@@ -347,7 +482,8 @@ impl Controller {
         let attached = &mut devices[at];
         for hid in attached.hids.iter_mut().filter(|h| h.lights.is_some_and(|l| l != leds)) {
             hid.lights = Some(leds);
-            let Some((id, len)) = hid.layout.lights_report(leds, &mut buffer[..]) else { continue };
+            let Some(layout) = &hid.layout else { continue };
+            let Some((id, len)) = layout.lights_report(leds, &mut buffer[..]) else { continue };
             let setup = Setup::set_report(hid.interface, hid::REPORT_OUTPUT, id, len as u16);
             // A keyboard that will not take them is not asked again until
             // they change.
@@ -364,7 +500,8 @@ fn start_ups(
     attached: &mut Attached,
     bus: usize,
     interface: u8,
-    layout: Layout<Kmalloc>,
+    layout: BoxedLayout,
+    kept: Option<Kept>,
 ) -> Result<(), Why> {
     let path = attached.path;
     let (model, maker) = shown::strings(bus, path);
@@ -387,12 +524,40 @@ fn start_ups(
         endpoint: NO_ENDPOINT,
         pending: NO_TRANSFER,
         length: 0,
-        layout,
+        layout: Some(layout),
         decoder: Decoder::new(),
         port: None,
+        touchpad: None,
+        kept,
         errors: 0,
         lights: None,
         ups: Some(UpsRead { slot, state: State::default(), next_ns: 0 }),
+    });
+    Ok(())
+}
+
+/// Keeps `kept`, the report descriptor of HID interface `interface` of
+/// `attached`, which nothing is read from, with the device: it shows what
+/// the interface says of itself, or why it is not read.
+#[inline(never)]
+fn hold(attached: &mut Attached, interface: u8, kept: Option<Kept>) -> Result<(), Why> {
+    if kept.is_none() {
+        return Ok(());
+    }
+    attached.hids.try_reserve(1).map_err(|_| Why::Device("out of memory"))?;
+    let _ = attached.hids.push_within_capacity(Hid {
+        interface,
+        endpoint: NO_ENDPOINT,
+        pending: NO_TRANSFER,
+        length: 0,
+        layout: None,
+        decoder: Decoder::new(),
+        port: None,
+        touchpad: None,
+        kept,
+        errors: 0,
+        lights: None,
+        ups: None,
     });
     Ok(())
 }
@@ -401,8 +566,10 @@ fn start_ups(
 /// interfaces, held, and of its UPS: the device is gone.
 pub(super) fn gone(hids: &mut [Hid]) {
     for hid in hids {
-        // Its input device goes, with what it held down.
+        // Its input devices go, with what they held down.
+        hid.touchpad = None;
         hid.port = None;
+        hid.kept = None;
         if let Some(ups) = hid.ups.take() {
             crate::ups::remove(ups.slot);
         }
@@ -424,7 +591,7 @@ impl Controller {
                 };
                 any = true;
                 ups.next_ns = now.saturating_add(crate::ups::POLL_NS);
-                let (layout, interface) = (&hid.layout, hid.interface);
+                let (Some(layout), interface) = (&hid.layout, hid.interface) else { continue };
                 let mut answered = false;
                 let mut each = |report: radix_hid::power::Report| {
                     let length = report.bytes.clamp(1, buffer.len());

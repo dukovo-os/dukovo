@@ -15,6 +15,14 @@
 //!   shows, or what is mounted, have changed, which a service polls to
 //!   wait for the next change (Radix's own, ADR 0821,
 //!   [`super::device_changes`]);
+//! - `/kernel/supply_changes`: how many times a power supply has
+//!   changed, read and polled as `device_changes` is (Radix's own, ADR
+//!   1136): an adapter went online or offline, a battery's status or
+//!   whole percent changed, a battery came or went, or a UPS did one of
+//!   them;
+//! - `/kernel/test/acpi-method`, the root's, in a kernel started with
+//!   `selftest=acpi-method` only: the path of an AML method written to it
+//!   is run ([`crate::acpi::hook`]);
 //! - `/kernel/settings/<name>`: each of the kernel's settings' value
 //!   ([`crate::settings`], ADR 0476);
 //! - `/kernel/block/<name>/size` (in 512-byte sectors) and `ro` (0 or 1),
@@ -54,6 +62,13 @@
 //!   memory module's SPD EEPROM on it (ADR 0232): its kind, as Linux
 //!   names its driver (`spd`, `ee1004` or `spd5118`), and its bytes,
 //!   read the first time the file is opened ([`crate::i2c`]);
+//! - `/kernel/bus/hid/devices/<bus>:<vendor>:<product>.<n>`, as
+//!   `0018:04F3:30C4.0001` (upper-case hexadecimal; `n` counts from 1 and
+//!   is never given again), for each HID device whose report descriptor a
+//!   driver keeps ([`crate::hid::keep`], [`hid`]): `report_descriptor`,
+//!   its bytes as the device gave them, `place` (`i2c-1-002c`,
+//!   `usb-1-2/0`) and `input`, its input device's number, for a device
+//!   the kernel reads input from;
 //! - `/kernel/bus/i2c/devices/i2c-<n>/name` for each DesignWare I2C bus
 //!   from 1 (ADR 0234), `Synopsys DesignWare I2C adapter` as on Linux,
 //!   and `i2c-<_HID>:<nn>/name` for each device the firmware names on
@@ -74,6 +89,12 @@
 //!   boot loader handed over, if it handed any (ADRs 0468, 0792): its
 //!   `size`, the `vendor` whose pieces this CPU reads, how many
 //!   `updates` of that vendor it holds, and the `result`;
+//! - `/kernel/firmware/acpi/tables/<signature>`, where the firmware has
+//!   ACPI tables: each table the XSDT (or the RSDT) lists, and the DSDT and
+//!   FACS the FADT points to, as the firmware gave it, header and bytes
+//!   unchanged, read from the firmware's memory when read (`SSDT1`,
+//!   `SSDT2`... for a signature that more than one table has); only root
+//!   reads them ([`acpi_tables`]);
 //! - `/kernel/fs/btrfs/<uuid>`, for each Btrfs filesystem mounted, by its
 //!   ID as Linux's `/sys/fs/btrfs` names it (ADR 0484): its `label`, and
 //!   how many `disks` it has, how many of them are `missing` (missing at
@@ -111,6 +132,15 @@
 //!   `ucsi-source-psy-USBC000:00<n>`: its `type` (`USB`), `online` (a
 //!   supply powers the machine through it), `voltage_now` (µV),
 //!   `current_now` and `current_max` (µA);
+//! - `/kernel/class/backlight/<name>`, for the one backlight the kernel
+//!   drives the laptop panel with (ADR 1135, [`crate::backlight`]):
+//!   `acpi_video0` or `intel_backlight`, with Linux's `type`
+//!   (`firmware` or `raw`), `max_brightness`, `brightness` (the level
+//!   last set) and `actual_brightness` (what the hardware says, which
+//!   fails to read when it does not say). The levels are indexes into
+//!   ACPI video's list for `acpi_video0`, and the PWM's duty for
+//!   `intel_backlight`. The files are read-only, as the whole tree is; a
+//!   level is set through `/devices/backlight/<name>`;
 //! - `/kernel/class/typec/port<n>`, for each such port, from 0: its
 //!   `data_role` (`[host] device`), `power_role` (`[source] sink`),
 //!   `port_type` (`[dual] source sink`) and `power_operation_mode`
@@ -177,7 +207,9 @@
 //!   kind, recorded and dropped, and for each memory device (its SMBIOS
 //!   handle and locator) ([`crate::ras`]).
 //!
-//! Every file ends with a newline. The tree is read-only.
+//! Every file but `report_descriptor` and the ACPI tables, whose bytes are
+//! the device's and the firmware's own, ends with a newline. The tree is
+//! read-only.
 
 use core::fmt::{self, Write};
 
@@ -196,6 +228,8 @@ use super::disk;
 use super::disk::removable::Disc;
 use crate::acpi::{devices, thermal, ucsi};
 
+mod acpi_tables;
+mod hid;
 mod net;
 mod raid;
 mod usb;
@@ -225,8 +259,13 @@ pub fn make() -> Result<FsRef> {
     root.add("cpus", Generated::from_fn(next_id(), cpus)?)?;
     let security = root.add_dir("security", next_id())?;
     security.add("lockdown", Generated::from_fn(next_id(), lockdown_levels)?)?;
-    let device_changes: NodeRef = mem::arc(super::device_changes::DeviceChanges(next_id()))?;
-    root.add("device_changes", device_changes)?;
+    root.add("device_changes", super::device_changes::ChangesFile::make(next_id(), false)?)?;
+    root.add("supply_changes", super::device_changes::ChangesFile::make(next_id(), true)?)?;
+    // Only a kernel started with `selftest=acpi-method` has it, for the
+    // `acpi-power` boot test.
+    if crate::acpi::hook::allowed() {
+        root.add_dir("test", next_id())?.add("acpi-method", crate::acpi::hook::node()?)?;
+    }
     let boot = root.add_dir("boot", next_id())?;
     boot.add("times", Generated::from_fn(next_id(), boot_times)?)?;
     // The memory test's result, there only when `memtest=` ran it.
@@ -250,6 +289,7 @@ pub fn make() -> Result<FsRef> {
     let devices: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(PciDevices)?;
     pci.add("devices", ListedDir::make(next_id(), devices)?)?;
     usb::add(&bus)?;
+    hid::add(&bus)?;
     if i2c::found() {
         i2c_bus(&bus)?;
     }
@@ -281,6 +321,9 @@ pub fn make() -> Result<FsRef> {
     // Always there, as a UPS may be plugged in at any time.
     let supplies: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(PowerSupplies)?;
     class.add("power_supply", ListedDir::make(next_id(), supplies)?)?;
+    // Always there, as the backlight is chosen after the tree may be made.
+    let backlights: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(Backlights)?;
+    class.add("backlight", ListedDir::make(next_id(), backlights)?)?;
     if thermal {
         thermal_class(&class)?;
     }
@@ -499,6 +542,37 @@ impl Listing for PowerSupplies {
     }
 }
 
+/// `/kernel/class/backlight`: the panel's backlight, once the kernel has
+/// chosen one.
+struct Backlights;
+
+impl Listing for Backlights {
+    fn list(&self, f: &mut dyn FnMut(&str, Kind) -> bool) {
+        if let Some(backlight) = crate::backlight::chosen() {
+            f(backlight.name(), Kind::Directory);
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Result<NodeRef> {
+        let backlight = crate::backlight::chosen().filter(|backlight| backlight.name() == name);
+        let backlight = backlight.ok_or(Error::NotFound)?;
+        let dir = FixedDir::new(next_id())?;
+        dir.add("type", value(move |text| writeln!(text, "{}", backlight.class_text()))?)?;
+        dir.add(
+            "max_brightness",
+            value(move |text| writeln!(text, "{}", backlight.max_brightness()))?,
+        )?;
+        dir.add("brightness", value(move |text| writeln!(text, "{}", backlight.brightness()))?)?;
+        dir.add(
+            "actual_brightness",
+            value(move |text| {
+                writeln!(text, "{}", backlight.actual_brightness().ok_or(fmt::Error)?)
+            })?,
+        )?;
+        Ok(dir)
+    }
+}
+
 /// A UPS's file: writes its value, or fails, as Linux's do, for one the
 /// UPS does not say or has not said yet.
 type UpsFile = fn(&crate::ups::Ups, &mut Text) -> fmt::Result;
@@ -545,9 +619,10 @@ fn read(ups: &crate::ups::Ups) -> core::result::Result<radix_hid::power::State, 
 }
 
 /// `/kernel/firmware`: the memory map, what became of the CPU microcode
-/// the boot loader handed over, if it handed any (ADR 0468), and the
-/// slots the firmware's tables list. Out of line, so that the report's
-/// buffer is not in [`make`]'s frame, which a mount's system call has.
+/// the boot loader handed over, if it handed any (ADR 0468), the slots the
+/// firmware's tables list, and its ACPI tables. Out of line, so that the
+/// report's buffer is not in [`make`]'s frame, which a mount's system call
+/// has.
 #[inline(never)]
 fn firmware(root: &FixedDir) -> Result<()> {
     let firmware = root.add_dir("firmware", next_id())?;
@@ -559,6 +634,7 @@ fn firmware(root: &FixedDir) -> Result<()> {
     if crate::dmi::found() {
         firmware.add("slots", value(slots)?)?;
     }
+    acpi_tables::add(&firmware)?;
     Ok(())
 }
 

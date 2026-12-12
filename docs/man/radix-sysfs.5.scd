@@ -13,9 +13,10 @@ value per file in /kernel
 A *sys* filesystem, which Spark mounts at _/kernel_ (*spark*(8)), with
 _/sys_, Linux's name for it, a link to it (*radix-files*(7)), holds the
 kernel's view of the hardware and its settings, one value per file, each
-ending in a newline. It is read-only. Every file is written when it is
-opened, and its size in *stat* is 0 until then, so read a file to its end
-rather than by its size.
+ending in a newline, but for the bytes of a HID device's report descriptor
+and of the firmware's ACPI tables. It is read-only. Every file is written
+when it is opened, and its size in *stat* is 0 until then, so read a file
+to its end rather than by its size; an ACPI table's file says its length.
 
 Wherever Linux has the same thing, the path beneath the folder and the
 format are Linux's, so that ported tools find it where they look through
@@ -67,6 +68,33 @@ _/kernel/device_changes_
 	cannot be written or sought in. *volumed*(8), *audiod*(8) and
 	*brailled*(8) wait on it. Radix's own: Linux tells udev of each
 	change in a message.
+
+_/kernel/supply_changes_
+	How many times a power supply has changed since the kernel started
+	(ADR 1136): an AC adapter went online or offline, a battery's
+	status (_Charging_, _Discharging_, _Full_ or _Not charging_) or
+	whole percent changed, a battery came or went, or a UPS did one of
+	these. Read and polled as _/kernel/device_changes_ is, with a count
+	of its own: a program reads the count, reads the files of
+	_/kernel/class/power_supply_, and polls, and a change made at any
+	time after the read ends the poll. The first look at an adapter or
+	a battery is not a change, and a look that finds the same status
+	and percent counts nothing, so a notify of the firmware that
+	changes nothing does not move it. The kernel looks at a battery
+	again when the firmware notifies it, when it notifies an adapter
+	(much firmware notifies only the adapter when the charger is
+	pulled), and on a timer while a battery is charging or
+	discharging: every 60 seconds, every 20 under 10 percent. A
+	battery that is full or not charging has no timer. Radix's own.
+
+_/kernel/test/acpi-method_
+	Only in a kernel started with *selftest=acpi-method* (*radix-debug*(7)),
+	which only boot tests do: a file of the root's, mode 200. The path of
+	a method of the firmware's AML written to it, as _\_SB.TEST.LIDC_,
+	is run in the thread _acpi-notify_, and the write ends once it has
+	run. It fails with *ENOENT* for a path that names no method and with
+	*EIO* for one that fails, or that does not end in five seconds. Radix's
+	own, for the *acpi-power* test of *ob*(1).
 
 _/kernel/boot/times_
 	How long starting took before Spark (ADR 0474), in nanoseconds, a line
@@ -335,6 +363,23 @@ _/kernel/bus/usb/devices/usb_*n*
 	PCI address. Linux gives a root hub the Linux Foundation's IDs;
 	Radix gives it none. *lsusb*(8) reads all of these (ADR 0230).
 
+_/kernel/bus/hid/devices/BUS:VENDOR:PRODUCT.N/report_descriptor_, _place_, _input_
+	A directory for each HID device whose report descriptor a driver
+	keeps, named as Linux names a HID device: its bus (*0003* for USB,
+	*0018* for I2C), its maker's number and its model's number, four
+	upper-case hexadecimal digits each, and a number the kernel gave it,
+	counted from *0001* and never given again, as *0018:04F3:30C4.0001*.
+	_report_descriptor_ is the bytes the device gave to say what its
+	reports hold, unchanged and with no newline after them, which anyone
+	may read. _place_ is where it is plugged in: *i2c-1-002c* for the
+	device at address 2c on I2C bus 1, *usb-1-2/0* for interface 0 of the
+	USB device at port 2 of bus 1. _input_, only for a device the kernel
+	reads input from, is the N of its input device, _/devices/input/N_.
+	A device whose descriptor the kernel could not keep, for lack of
+	memory or because it keeps those of 32 devices already, has no
+	directory, and the log says so; the device works all the same. The
+	directory goes with the device. *hardware inputs --hid* prints it.
+
 _/kernel/bus/i2c/devices/i2c-0/name_
 	When the kernel drives the chipset's SMBus controller (ADR 0206),
 	its adapter's name, as Linux gives it: *SMBus I801 adapter at 0700*
@@ -375,6 +420,21 @@ _/kernel/firmware/microcode_
 	did not take it); *revision*, the revision the processor runs; and
 	with *refused*, *refused*, the revision it was asked to take. The
 	health check of *sysupdate*(8) reads it.
+
+_/kernel/firmware/acpi/tables/_*signature*
+	Where the firmware has ACPI tables, a file for each table its XSDT
+	lists (its RSDT, when its RSDP names no XSDT), and for the DSDT
+	and the FACS that the first FADT points to, as Linux's
+	_/sys/firmware/acpi/tables_ has them: *APIC*, *DSDT*, *FACP*, *FACS*,
+	*MCFG*, *SSDT*. A signature that more than one table has numbers each
+	of them from *1*, *SSDT1*, *SSDT2*, in the order the firmware lists
+	them. A file holds the table's bytes as the firmware gave them, its
+	header and a checksum that does not add up included, read from the
+	firmware's memory each time it is read; only root may read it, as
+	Linux's are. A table whose address or length is not in memory the
+	firmware's memory map lists, or whose signature is not four printable
+	characters, is left out, and the log says how many. They are what a
+	report of a machine's firmware needs.
 
 _/kernel/firmware/slots_
 	The system slots the firmware's SMBIOS tables list (their type 9),
@@ -645,7 +705,10 @@ _/kernel/class/power_supply/_*name*_/type_, _present_, _status_
 	*BAT0*, as Linux's ACPI battery shows it: *Battery*; *1* while it is
 	in its bay, else *0*; and *Charging*, *Discharging*, *Full* or *Not
 	charging*. Its state is read again when a file is read a second
-	after the last read, or after the firmware notifies a change.
+	after the last read, after the firmware notifies a change of it or
+	of an adapter, and while it charges or discharges every 60 seconds,
+	every 20 under 10 percent; _/kernel/supply_changes_ counts what
+	the reads find.
 
 _/kernel/class/power_supply/_*name*_/capacity_, _capacity_level_
 	What it has left, in percent of its last full charge (or, without
@@ -669,6 +732,27 @@ _/kernel/class/power_supply/_*name*_/model_name_, _manufacturer_, _serial_number
 	A value the battery does not know, and any but _type_ and _present_
 	while its bay is empty, fails to read with EIO, as Linux's fail with
 	ENODEV.
+
+_/kernel/class/backlight/_*name*_/type_, _max_brightness_, _brightness_, _actual_brightness_
+	The one backlight the kernel drives the laptop panel with (ADR 1135),
+	as Linux's _/sys/class/backlight_ shows it: *acpi_video0*, the
+	firmware's ACPI video (_type_ *firmware*), or *intel_backlight*,
+	Intel's panel PWM when the firmware left it on (_type_ *raw*). A
+	machine has one at most, and none when neither works: the kernel
+	logs which it chose and why in one *Backlight:* line, and the boot
+	setting *backlight*=*video* or *native* overrides the choice
+	(*dukovo-boot*(7)). _max_brightness_ is the highest level: the
+	number of levels less one for *acpi_video0*, whose levels are the
+	firmware's _\_BCL_ list after its first two entries, sorted and
+	without repeats, and the PWM's period for *intel_backlight*.
+	_brightness_ is the level last set, or the level at boot.
+	_actual_brightness_ is the level the hardware says it has now, read
+	with _\_BQC_ or from the PWM's register, which differs when the
+	firmware changed it; it fails to read (EIO) when the hardware does not
+	say. The files are read-only, as the whole tree is: a level is set
+	through _/devices/backlight/_*name* (*radix-files*(7)), with the
+	request *BACKLIGHT_SET*, which returns at once and is written soon
+	after on the ACPI notify thread.
 
 _/kernel/class/typec/port_*n*_/data_role_, _power_role_, _port_type_, _power_operation_mode_
 	For each USB-C port the firmware's UCSI device (_USBC000_, through
@@ -912,18 +996,24 @@ _/kernel/class/input/state_
 
 	```
 	hub readers=3 hold=0
-	device 2 bus=usb vendor=1234 product=abcd version=0111 rate=125 readers=1 place=usb-1-2/0 key=0000000000000000000000000000000000000000000000000000000000000000000007 rel=0308 abs= sw= led= name=Example Optical Mouse
+	device 2 bus=usb vendor=1234 product=abcd version=0111 rate=125 readers=1 place=usb-1-2/0 key=0000000000000000000000000000000000000000000000000000000000000000000007 rel=0308 abs= sw= led= prop= slots=0 size= name=Example Optical Mouse
 	```
 
-	_bus_ is *usb*, *ps2*, *i2c*, *virtual* or the number of a bus with
-	no name here; _vendor_, _product_ and _version_ are four
+	_bus_ is *usb*, *ps2*, *i2c*, *virtual*, *host* (the machine's own,
+	as the lid) or the number of a bus with no name here; _vendor_, _product_ and _version_ are four
 	hexadecimal digits each; _rate_ is how many times a second the
 	device asks to be read, 0 for one that sends when it likes;
 	_readers_ how many times its own file is open; and _place_ where it
 	is plugged in. _key_, _rel_, _abs_, _sw_ and _led_ are the codes of
 	each kind the device has, as *radix-input*(2)'s INPUT_BITS answers:
 	a bit for each code, each byte as two hexadecimal digits, the first
-	byte first and without the zero bytes at the end. A device's serial
+	byte first and without the zero bytes at the end; _prop_ is its
+	INPUT_PROPS the same way (*1* a touchpad, *5* a clickpad). _slots_
+	is how many fingers it tells apart, 0 for a device without
+	multi-touch, and _size_ its surface's width and height in whole
+	millimeters, as *102x68*, from ABS_X's and ABS_Y's range and
+	resolution: empty when it has no such axes or does not say their
+	resolution. A device's serial
 	number is not here, so that everyone may read the file and its
 	words can go in a report as they are; a program that is handed the
 	device's own file asks that for it.

@@ -475,7 +475,8 @@ The boot tests are:
   aml-off          the same with aml=off, without uACPI, under UEFI
   acpi-power       a battery, AC adapter, lid and power button of an ACPI
                    table of the test's, in /sys/class/power_supply and
-                   /proc/acpi/button/lid
+                   /proc/acpi/button/lid; the lid as an input device and
+                   /kernel/supply_changes, moved by the table's test methods
   acpi-thermal     a thermal zone of an ACPI table of the test's, in
                    /sys/class/thermal, warms past its trip points to the
                    critical one, which powers the machine off

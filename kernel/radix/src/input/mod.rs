@@ -13,7 +13,7 @@
 //! only the kernel has: the lock, the files and their requests
 //! (`requests`, radix-input(2)), what wakes a reader, and the thread that
 //! keeps a held key repeating (`keyboard`). The drivers are with their
-//! buses (PS/2 in `keyboard`, `crate::usb`, `crate::i2c`,
+//! buses (PS/2 in `keyboard` and `ps2mouse`, `crate::usb`, `crate::i2c`,
 //! `crate::hyperv`), but for virtio's devices, which are only input
 //! devices and are in [`virtio`].
 //!
@@ -38,6 +38,7 @@
 //! gone ([`frame`]).
 
 mod keyboard;
+mod ps2mouse;
 mod requests;
 pub mod virtio;
 
@@ -59,6 +60,7 @@ use radix_vfs::synthetic::FixedDir;
 use radix_vfs::{Access, In, KArc, Kind, Node, NodeRef, Out, Stat, Text, mem, next_id};
 
 pub use self::keyboard::{lights, set1_byte, start};
+pub use self::ps2mouse::start as start_mouse;
 pub use self::requests::{Call, control};
 use crate::fs::FileObject;
 use crate::sched::{self, wait::WaitCount};

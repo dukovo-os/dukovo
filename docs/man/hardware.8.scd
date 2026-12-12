@@ -31,6 +31,10 @@ for faults, and say what the machine is and has
 
 *hardware inputs* [*--json*]
 
+*hardware inputs --hid* _name_
+
+*hardware inputs --record* _name_ _seconds_
+
 *hardware server* [*--json*]
 
 *hardware server set rack* _text_ | *--none*
@@ -165,12 +169,24 @@ running. No serial number of a monitor is read. It needs no rights. See
 *SCREENS*.
 
 *hardware inputs* lists every input device the kernel reads, as the
-Hardware page shows them: the keyboards, mice, tablets, touch devices
-and switches, each with what it is, how and where it is connected, how
+Hardware page shows them: the keyboards, mice, tablets, touch devices,
+touchpads and switches, each with what it is, how and where it is connected, how
 often it is read, and the keys, buttons, wheels and lights it has. It
 reads the kernel's own account and opens no device, so it reads no key,
 and works with no console and no desktop running. No serial number of a
 device is read. It needs no rights. See *INPUT DEVICES*.
+
+*hardware inputs --hid* _name_ prints the report descriptor of one HID
+device, the bytes it gave to say what its reports hold, which a report of
+a keyboard or a touchpad that the system reads wrongly needs. _name_ is
+an input device's number or its name as *hardware inputs* lists it, or
+the HID device's own ID, _0018:04F3:30C4.0001_. It needs no rights. See
+*INPUT DEVICES*.
+
+*hardware inputs --record* _name_ _seconds_ writes the events of one input
+device for that many seconds to a file, which is how a touchpad's
+fingers are kept to be read back later. It needs an administrator. See
+*INPUT DEVICES*.
 
 *hardware server* says what the console's Server page draws of a server:
 the machine and how long it has been up, the BMC and what it last said,
@@ -356,6 +372,17 @@ person to look at them. Name one or more to check only those: *memory*,
 	*RESULT*. With *last*, *history*, *show*, *server* and *firmware*,
 	print JSON instead of text. See *HISTORY*, *WHAT THE MACHINE IS*,
 	*SERVER* and *FIRMWARE*.
+
+*--hid* _name_
+	With *inputs*, print the report descriptor of the HID device
+	_name_ stands for, instead of the list. Not with *--json*. See
+	*INPUT DEVICES*.
+
+*--record* _name_ _seconds_
+	With *inputs*, write the events of the input device _name_ stands
+	for, a number or a name as the list has it, for _seconds_ seconds,
+	from 1 to 3600, to a file, instead of the list. Not with *--json*
+	or *--hid*. See *INPUT DEVICES*.
 
 *--none*
 	With *server set*, take the rack location, or the rate and its
@@ -805,7 +832,7 @@ the document, _format_ 1, and the input devices, _devices_, the one with
 the lowest number first. What a device does not say is _null_.
 
 ```
-{"format":1,"held":false,"readers":3,"devices":[{"number":0,"name":"PS/2 keyboard","kinds":["keyboard"],"bus":"ps2","ids":null,"where":"ps2","rate_hz":null,"readers":1,"keys":104,"buttons":0,"wheel":false,"sideways_wheel":false,"lights":["num-lock","caps-lock","scroll-lock"]},{"number":2,"name":"Example Optical Mouse","kinds":["pointer"],"bus":"usb","ids":"1234:abcd","where":"usb-1-2/0","rate_hz":125,"readers":0,"keys":0,"buttons":3,"wheel":true,"sideways_wheel":false,"lights":[]}]}
+{"format":1,"held":false,"readers":3,"devices":[{"number":0,"name":"PS/2 keyboard","kinds":["keyboard"],"bus":"ps2","ids":null,"where":"ps2","rate_hz":null,"readers":1,"keys":104,"buttons":0,"wheel":false,"sideways_wheel":false,"lights":["num-lock","caps-lock","scroll-lock"],"fingers":0,"clickpad":false,"size_mm":null},{"number":2,"name":"Example Optical Mouse","kinds":["pointer"],"bus":"usb","ids":"1234:abcd","where":"usb-1-2/0","rate_hz":125,"readers":0,"keys":0,"buttons":3,"wheel":true,"sideways_wheel":false,"lights":[],"fingers":0,"clickpad":false,"size_mm":null}]}
 ```
 
 *held*
@@ -828,16 +855,20 @@ the lowest number first. What a device does not say is _null_.
 	*keyboard*, which has the keys of the 26 letters; *keys*, which has
 	keys without them, as a power button or a row of media keys;
 	*pointer*, which moves both ways and has a left button; *tablet*,
-	which says where it points; *touch*, which says where a finger is;
-	and *switch*, as a laptop's lid. A device that is none of them is
-	*other* alone. *inputd*(8) calls each device the same.
+	which says where it points; *touch*, which says where a finger is
+	on a surface that is pointed at, as a touch screen; *touchpad*,
+	which says where each finger is and moves a pointer; and *switch*,
+	as a laptop's lid. A device that is none of them is *other* alone.
+	*inputd*(8) calls each device the same.
 
 *bus*, *ids*, *where*
-	How the device is connected, *usb*, *ps2*, *i2c* or, for a virtual
+	How the device is connected, *usb*, *ps2*, *i2c*, *host* for the
+	machine's own, as the lid and the keys ACPI says, or, for a virtual
 	machine's own, *virtual*; its maker's number and its own, four
 	hexadecimal digits each, or _null_ for one that has none, as a PS/2
-	keyboard; and where it is plugged in, as _usb-1-2/0_ for interface 0
-	of the device at port 2 of USB bus 1.
+	keyboard or mouse; and where it is plugged in, as _usb-1-2/0_ for
+	interface 0 of the device at port 2 of USB bus 1, or _ps2-aux_ for
+	the mouse on the PS/2 controller's second port.
 
 *rate_hz*
 	How many times a second the device asks to be read, or _null_ for
@@ -848,9 +879,78 @@ the lowest number first. What a device does not say is _null_.
 	wheel and one that turns sideways, and its lights: any of
 	*num-lock*, *caps-lock* and *scroll-lock*.
 
+*fingers*, *clickpad*, *size_mm*
+	For a touchpad, how many fingers it follows at once, whether its
+	buttons are under its surface, and the width and height of its
+	surface in whole millimeters, or _null_ where it does not say. A
+	device that has no fingers has 0 and _false_.
+
 The text says the same of each device under its name: what it is, how
-it is connected, what it has, and its file. A machine with no input
-device says so.
+it is connected, what it has, and its file. A touchpad is what it is
+with its fingers, its buttons and its size: *touchpad, 5 fingers,
+clickpad, 102 x 68 mm*. A machine with no input device says so.
+
+*hardware inputs --hid* prints text only. A HID device is a keyboard, a
+mouse, a touchpad or another device that describes its reports to the
+system in a report descriptor, which the kernel keeps for as long as the
+device is there, whether or not it reads anything from it. The text has
+the device's ID, which is its bus, its maker's number, its model's number
+and a number of the kernel's own, in hexadecimal; where it is plugged in,
+as _i2c-1-002c_ for the device at address 2c of the second I2C bus, or as
+_usb-1-2/0_ is for *where* above; and the descriptor's length with its
+bytes, 16 to a line, each line starting with the offset of its first byte
+in hexadecimal.
+
+```
+ID:     0018:04F3:30C4.0001
+Place:  i2c-1-002c
+Report descriptor, 32 bytes:
+0000  05 0d 09 05 a1 01 85 01 09 22 a1 02 15 00 25 01
+0010  09 42 95 01 75 01 81 02 95 07 81 03 c0 c0 05 0d
+```
+
+An input device that has no HID device, as a PS/2 keyboard or mouse or a
+virtual machine's, and a name that no input device or HID device has,
+are mistakes: the command says which and ends with status 3. The same
+bytes are in _/kernel/bus/hid/devices_ (*radix-sysfs*(5)).
+
+*hardware inputs --record* opens the device's own file, _/devices/input/N_
+(*radix-input*(2)), for the time given, and keeps what it reads in
+_/system/state/hardware/input-N-DATE-TIME.events_, with the date and time
+the recording began in UTC; it prints the file's name when it ends. The
+description it opens is tied to no holder of the screens, so it hears the
+device whoever has them in front and takes nothing from them, except
+while Ctrl+Alt+Delete has the consoles in front, when it hears nothing.
+The file is its administrator's alone, as a keyboard's holds the keys
+that were typed. Its lines that start with *#* say what the device is,
+how it is connected and, for each axis it says its place along, the
+axis's code, least, most, fuzz, flat, resolution in units a millimeter
+and value when the recording began; for a touchpad, a *# slots* line
+for each axis it keeps per finger gives the axis's code and its value in
+each slot, slot 0 first, so that a finger down when the recording began
+is where it was; the others are one event each, as four decimal numbers
+separated by a space: the time the report came in nanoseconds since boot
+(the clock of *radix-process*(2)'s *clock*), the kind of event (one of
+radix-input(2)'s EV codes), its code and its value. A report ends with the
+event of kind 0, code 0.
+
+```
+# input device 7: DELL0A3F:00 04F3:30C4 Touchpad
+# is: touchpad, 5 fingers, clickpad, 102 x 68 mm
+# connected: I2C, 04f3:30c4, at i2c-1-002c
+# axis 53 min 0 max 3000 fuzz 0 flat 0 resolution 29 value 1500
+# slots 53 1500 0 0 0 0
+# events: time in nanoseconds since boot, kind, code, value
+81230455102 3 47 0
+81230455102 3 57 12
+81230455102 3 53 1500
+81230455102 0 0 0
+```
+
+The recording ends early, with a line on the standard error, if the
+device goes away. A _name_ that is no input device, a time that is not 1
+to 3600 seconds, and a caller who is not an administrator are mistakes:
+the command ends with status 3.
 
 # SERVER
 
@@ -1248,7 +1348,9 @@ support center says what it means and what to do.
 none is saved. *hardware history*, *hardware show*, *hardware sensors*,
 *hardware devices*, *hardware errors*, *hardware power*, *hardware screens*,
 *hardware inputs*, *hardware server* and *hardware firmware* give 0, or 3
-when the command line is wrong or what they read cannot be read.
+when the command line is wrong or what they read cannot be read; for
+*hardware inputs --hid* that includes a _name_ that is no HID device, and
+for *hardware inputs --record* a caller who is not an administrator.
 *hardware server set* gives 0 when it wrote the file; 3 for a mistake in
 the command line, for a person who is not an administrator, and for a
 file it cannot read or write.
@@ -1323,6 +1425,17 @@ _/kernel/class/input/state_
 	What *hardware inputs* reads, and *hardware show* counts the input
 	devices from (*radix-sysfs*(5)).
 
+_/kernel/bus/hid/devices_
+	The HID devices and their report descriptors, which *hardware
+	inputs --hid* prints (*radix-sysfs*(5)).
+
+_/devices/input/N_
+	The device whose events *hardware inputs --record* writes
+	(*radix-input*(2)).
+
+_/system/state/hardware/input-N-DATE-TIME.events_
+	A recording of input device N that *hardware inputs --record* made.
+
 _/kernel/devices/system/edac_, _/kernel/class/hwmon_,
 _/kernel/class/power_supply_, _/kernel/class/net_, _/kernel/block_
 	What the checks and *hardware power* read (*radix-sysfs*(5)).
@@ -1395,6 +1508,20 @@ The keyboards, mice and other input devices:
 
 ```
 hardware inputs
+```
+
+The report descriptor of input device 3, to attach to a report of a
+touchpad that does not work:
+
+```
+hardware inputs --hid 3
+```
+
+Ten seconds of what input device 3 says, to move a finger over it
+meanwhile:
+
+```
+elevate hardware inputs --record 3 10
 ```
 
 The hardware errors of the last hour:
