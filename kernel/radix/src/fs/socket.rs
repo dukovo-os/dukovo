@@ -71,6 +71,7 @@ use crate::user::Fifo;
 use crate::user::posix::poll::{self, Polled};
 use crate::user::posix::signal::{Restart, interrupted};
 
+pub mod checkpoint;
 mod datagram;
 mod flight;
 
@@ -111,9 +112,9 @@ pub struct End {
     shut_read: AtomicBool,
     shut_write: AtomicBool,
     /// The name of the socket at the other end, and its process, as they
-    /// were when the connection was made.
-    peer_name: Name,
-    peer: Peer,
+    /// were when the connection was made: a restore sets them again as
+    /// they were before the checkpoint (ADR 0957).
+    peer: SpinLock<(Name, Peer)>,
 }
 
 /// The process at one end of a connection, as it was when the connection
@@ -193,13 +194,12 @@ impl End {
         // Each pipe starts with one reader and one writer, which the ends
         // are from here.
         let (one, other) = (Pipe::of_socket(records)?, Pipe::of_socket(records)?);
-        let end = |rx: &KArc<Pipe>, tx: &KArc<Pipe>, (peer_name, peer)| End {
+        let end = |rx: &KArc<Pipe>, tx: &KArc<Pipe>, peer| End {
             rx: rx.clone(),
             tx: tx.clone(),
             shut_read: AtomicBool::new(false),
             shut_write: AtomicBool::new(false),
-            peer_name,
-            peer,
+            peer: SpinLock::new(peer),
         };
         Ok((end(&one, &other, first_peer), end(&other, &one, second_peer)))
     }
@@ -321,9 +321,9 @@ pub struct Listener {
     /// Whether the socket has gone.
     closed: AtomicBool,
     /// The socket's name, and its process, as they were when it began to
-    /// listen.
+    /// listen (a restore sets the process again).
     name: Name,
-    process: Peer,
+    process: SpinLock<Peer>,
     /// Its pollers.
     polled: Polled,
 }
@@ -632,7 +632,8 @@ impl Socket {
         }
         let end = self.connected()?;
         let (count, size, files) = end.receive(out, non_blocking, peek)?;
-        Ok(Received { count, size, files, from: end.peer_name, sender: end.peer })
+        let (from, sender) = *end.peer.lock();
+        Ok(Received { count, size, files, from, sender })
     }
 
     /// Sends `data`, with `files`, for `sender`, waiting for room unless
@@ -709,7 +710,7 @@ impl Socket {
     pub fn peer(&self) -> Peer {
         match &self.datagram {
             Some(datagram) => datagram.pair_maker(),
-            None => self.end.get().map_or(Peer::NONE, |end| end.peer),
+            None => self.end.get().map_or(Peer::NONE, |end| end.peer.lock().1),
         }
     }
 
@@ -720,7 +721,7 @@ impl Socket {
         }
         match &self.datagram {
             Some(datagram) => datagram.peer_name(),
-            None => Ok(self.connected()?.peer_name),
+            None => Ok(self.connected()?.peer.lock().0),
         }
     }
 
@@ -1070,7 +1071,7 @@ pub fn listen(socket: &Socket, backlog: u32, process: Peer) -> Result<(), Status
         connecting: WaitCount::new(),
         closed: AtomicBool::new(false),
         name,
-        process,
+        process: SpinLock::new(process),
         polled: Polled::new(),
     })
     .map_err(|_| Kernel::NoMemory.status(0))?;
@@ -1153,7 +1154,8 @@ fn connect_to(
     }
     let listener = binding.listener.lock().clone().ok_or(Kernel::Refused.status(0))?;
     let ours = (name, process);
-    let (end, theirs) = End::pair(socket.records, (listener.name, listener.process), ours)?;
+    let process_there = *listener.process.lock();
+    let (end, theirs) = End::pair(socket.records, (listener.name, process_there), ours)?;
     // Once the other side is queued, it can be accepted and write to the
     // pipe this end reads.
     socket.state.lock().connecting = Some(end.rx.clone());

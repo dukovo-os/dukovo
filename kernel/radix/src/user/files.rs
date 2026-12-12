@@ -532,7 +532,7 @@ pub(super) fn vfs() -> Result<&'static radix_vfs::mount::Vfs> {
     fs::vfs().ok_or(error(Kernel::Gone))
 }
 
-fn file_kind(kind: Kind) -> FileKind {
+pub(super) fn file_kind(kind: Kind) -> FileKind {
     match kind {
         Kind::File => FileKind::File,
         Kind::Directory => FileKind::Directory,
@@ -1678,6 +1678,10 @@ pub(super) fn directory_call(
         | directory::SEMAPHORE_CONTROL
         | directory::SEMAPHORE_VALUES
         | directory::SET_SEMAPHORE_VALUES => ipc_method(user, found, label, args),
+        directory::IPC_RECORDS | directory::IPC_RESTORE => {
+            ipc_checkpoint_method(user, found, label, args)
+        }
+        directory::PTS_INSTANCE => pts_instance_method(user, found, label, args),
         _ => Err(error(Kernel::NoSuchMethod)),
     }
 }
@@ -2174,6 +2178,79 @@ fn ipc_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Res
     }
 }
 
+/// The most bytes of records one `ipc_records` writes: room for a few of
+/// the largest a record may be.
+const IPC_RECORDS_MAX: usize = 4 * radix_checkpoint::MAX;
+
+/// A checkpoint's System V methods (ADR 0957), out of
+/// [`directory_method`]: `ipc_records` writes a record of each segment
+/// and set of the memory filesystem a path leads to, and `ipc_restore`
+/// makes one again from its record. Both need the bypass right, which a
+/// container's keeper holds on the container's own memory filesystem:
+/// they read and make objects whatever their modes say.
+#[inline(never)]
+fn ipc_checkpoint_method(
+    user: &UserRef,
+    found: &Found,
+    label: u32,
+    args: &[u64; 8],
+) -> Result<Answer> {
+    use radix_checkpoint::ipc::{IpcKind, IpcRecord};
+
+    let me = Caller::new();
+    match label {
+        directory::IPC_RECORDS => {
+            let a = directory::IpcRecordsArgs::decode(args)?;
+            let needs = Rights::READ.union(Rights::BYPASS);
+            let (ipc, _) = ipc_of(&me, found, needs, a.path, Paths::Caller)?;
+            let len = usize::try_from(a.records.len).unwrap_or(usize::MAX).min(IPC_RECORDS_MAX);
+            let mut out = alloc::vec::Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+            out.try_reserve_exact(len).map_err(|_| error(Kernel::NoMemory))?;
+            while out.len() < len {
+                // Room was reserved above.
+                let _ = out.push_within_capacity(0u8);
+            }
+            let (used, count, next) = ipc.records(a.from, &mut out)?;
+            if used > 0
+                && (!radix_ipc::range::user_bytes(a.records.address, used as u64)
+                    || !Arch::copy_to_user(a.records.address, &out[..used]))
+            {
+                return Err(error(Kernel::BadAddress));
+            }
+            let results = directory::IpcRecordsResults { next, count };
+            answer(label, directory::IpcRecordsResults::WORDS, results.encode())
+        }
+        directory::IPC_RESTORE => {
+            let a = directory::IpcRestoreArgs::decode(args)?;
+            let needs = Rights::WRITE.union(Rights::BYPASS);
+            let (ipc, _) = ipc_of(&me, found, needs, a.path, Paths::Caller)?;
+            let bytes = copy_in(a.record, radix_checkpoint::MAX as u64)?;
+            let record =
+                IpcRecord::read(&bytes).map_err(|why| Kernel::InvalidArgument.status(why.tag()))?;
+            match record.head.kind {
+                IpcKind::Segment => {
+                    let (_, data) = objects::file(user.cspace, a.data, Rights::READ)?;
+                    if data.is_special() || data.at.node.stat().kind != radix_vfs::Kind::File {
+                        return Err(error(Kernel::WrongKind));
+                    }
+                    let pages = record.head.size.div_ceil(radix_abi::address_space::PAGE_SIZE);
+                    ipc.restore_segment(&record, |shared| {
+                        crate::user::memory::checkpoint::fill_shared(
+                            shared,
+                            &data.at.node,
+                            a.offset,
+                            pages,
+                        )
+                    })?;
+                }
+                IpcKind::Set => ipc.restore_set(&record, objects::process_by_number)?,
+            }
+            answer(label, 0, [0; 8])
+        }
+        _ => Err(error(Kernel::NoSuchMethod)),
+    }
+}
+
 /// `mount`, out of [`directory_method`]: Spark's mount of a Btrfs root is
 /// the deepest path of the kernel's stack, and it then has this frame
 /// instead of the one every directory method shares.
@@ -2328,6 +2405,33 @@ fn memory_filesystem_method(
     let object = FileObject::new(Location::new(mount, root), dir.name.clone())
         .ok_or(error(Kernel::NoMemory))?;
     // Never control: nothing is mounted on it, and it makes no views.
+    let rights = Rights::READ.union(Rights::WRITE).union(Rights::COPY).union(Rights::TRANSFER);
+    install_file(user, to, ObjectKind::Directory, rights, object, false)?;
+    answer(label, 0, [0; 8])
+}
+
+/// `pts_instance`: a folder of pseudo-terminals of its own (ADR 0957),
+/// on a mount in no tree, with a capability to it for a view to attach at
+/// a container's `/dev/pts`, as `memory_filesystem` gives one. It needs no
+/// right, for the same reason.
+#[inline(never)]
+fn pts_instance_method(
+    user: &UserRef,
+    found: &Found,
+    label: u32,
+    args: &[u64; 8],
+) -> Result<Answer> {
+    let a = directory::PtsInstanceArgs::decode(args)?;
+    let dir = directory_of(found, Rights::NONE)?;
+    let to = SlotRef::new(user.cspace, a.to);
+    match caps::get(to) {
+        Err(radix_cap::CapError::Empty) => {}
+        Ok(_) => return Err(error(Kernel::Occupied)),
+        Err(err) => return Err(cap_error(err)),
+    }
+    let (root, mount) = tty::instance().map_err(fs::status)?;
+    let object = FileObject::new(Location::new(mount, root), dir.name.clone())
+        .ok_or(error(Kernel::NoMemory))?;
     let rights = Rights::READ.union(Rights::WRITE).union(Rights::COPY).union(Rights::TRANSFER);
     install_file(user, to, ObjectKind::Directory, rights, object, false)?;
     answer(label, 0, [0; 8])
@@ -3463,6 +3567,9 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
         file::TIMER_SET | file::TIMER_GET | file::SET_SIGNAL_MASK | file::PROCESS_OF => {
             kernel_file_method(user, found, label, args)
         }
+        file::RESTORE => {
+            super::checkpoint::restore_file(user, file_of(found, Rights::NONE)?, label, args)
+        }
         _ => Err(error(Kernel::NoSuchMethod)),
     }
 }
@@ -3499,7 +3606,14 @@ fn watch_add_of(
         return Err(fs::status(radix_vfs::Error::NotDirectory));
     }
     who.check(&*at.node, want::READ).map_err(fs::status)?;
-    fs::watch_file::add(user, file, &at.node, events)
+    // The path the watch was added by, as an open would note it, for a
+    // checkpoint (ADR 0957).
+    let named = if path.starts_with('/') {
+        fs::Opened::from_root(path.as_bytes())
+    } else {
+        dir.opened.beneath(path.as_bytes())
+    };
+    fs::watch_file::add(user, file, (&at.node, &named), events)
 }
 
 /// [`watch_add_of`] for the Linux table (ADR 0610): the path in the

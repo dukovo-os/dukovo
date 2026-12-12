@@ -182,6 +182,9 @@ pub enum TableError {
     Full,
     /// Memory ran out.
     NoMemory,
+    /// The place or the key [`Table::insert_at`] was given is another
+    /// object's (EEXIST).
+    Taken,
 }
 
 struct Entry<T> {
@@ -284,6 +287,40 @@ impl<T, A: Allocator> Table<T, A> {
         self.slots[index] = Some(Entry { key, seq, value });
         self.count += 1;
         Ok(Self::id(index, seq))
+    }
+
+    /// Puts `value` in at the number `id`, with `key`, as a restore makes
+    /// an object again where it was: the place `id` names must be free and
+    /// `key` ([`PRIVATE`] aside) found nowhere, and the next number made
+    /// takes the sequence on from `id`'s. With an error, `value` back:
+    /// `Taken` if the place or the key is another's.
+    pub fn insert_at(&mut self, id: u32, key: i32, value: T) -> Result<(), (TableError, T)> {
+        let index = (id % IPCMNI) as usize;
+        let seq = id / IPCMNI;
+        if seq > SEQ_MAX {
+            return Err((TableError::Taken, value));
+        }
+        if self.count >= self.max || index >= self.max {
+            return Err((TableError::Full, value));
+        }
+        if self.slots.get(index).is_some_and(Option::is_some) || self.find(key).is_some() {
+            return Err((TableError::Taken, value));
+        }
+        if index >= self.slots.len() {
+            let more = index + 1 - self.slots.len();
+            if self.slots.try_reserve(more).is_err() {
+                return Err((TableError::NoMemory, value));
+            }
+            for _ in 0..more {
+                // Room was made above.
+                let _ = self.slots.push_within_capacity(None);
+            }
+        }
+        self.slots[index] = Some(Entry { key, seq, value });
+        self.count += 1;
+        // The next object made goes on from here, as it would have.
+        self.seq = if seq >= SEQ_MAX { 0 } else { seq + 1 };
+        Ok(())
     }
 
     /// Takes out the object numbered `id`.

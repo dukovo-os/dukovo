@@ -217,7 +217,40 @@ pub struct State {
     value: i64,
 }
 
+/// What a checkpoint keeps of a watch's [`State`] (ADR 0957), which a
+/// restore gives a watch again through the changes that add it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Saved {
+    /// Its `oneshot`, `clear` and `dispatch`, as QueueFlags' bits.
+    pub options: u32,
+    /// A `poll` watch's events asked for.
+    pub asked: u32,
+    /// Whether it may be reported.
+    pub enabled: bool,
+    /// The program's own value.
+    pub udata: u64,
+    /// A user event's: whether it is triggered, its flags and its value.
+    pub triggered: bool,
+    /// See `triggered`.
+    pub fflags: u32,
+    /// See `triggered`.
+    pub value: i64,
+}
+
 impl State {
+    /// What a checkpoint keeps of it.
+    pub fn saved(&self) -> Saved {
+        Saved {
+            options: self.options.0,
+            asked: self.asked,
+            enabled: self.enabled,
+            udata: self.udata,
+            triggered: self.triggered,
+            fflags: self.fflags,
+            value: self.value,
+        }
+    }
+
     /// The watch `change` adds, of `filter`: enabled unless the change has
     /// `disable` without `enable`, as [`State::change`] has it.
     pub fn added(change: &QueueEvent, filter: QueueFilter) -> State {

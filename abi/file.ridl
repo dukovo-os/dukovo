@@ -846,13 +846,17 @@ interface file = 0x000c version 16 {
     /// radix-process(2)'s `describe` wrote it), which no other call sets: a
     /// pipe's or socket's queued bytes and records, read from the file in
     /// slot `data` at `offset`, with the descriptors in flight in them, the
-    /// slots of which `passed` lists in order (u32 each); a socket's names
-    /// and options; a timer file's time left and expirations; a counter's
-    /// value; a terminal's settings, queues and number; the offset of a
-    /// file read by position. The file must be of the record's kind:
+    /// slots of which `passed` lists in order (u32 each); a socket's names,
+    /// options and peers; a timer file's time left and expirations; a
+    /// counter's value; a terminal's settings, queues, number and session;
+    /// a watch file's numbers; its locks; the offset of a file read by
+    /// position. The record's process numbers are those of the number
+    /// space in slot `numbers` (radix-number-space(2), with the control
+    /// right), the container's. The file must be of the record's kind:
     /// wrong_kind otherwise, and busy once it has been read or written.
     /// (Since version 16, ADR 0957.)
-    method restore = 47 (record: in bytes, data: slot, offset: u64, passed: in bytes) -> ()
+    method restore = 47 (record: in bytes, data: slot, offset: u64, passed: in bytes,
+                         numbers: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, invalid_argument, busy, occupied,
                 bad_address, no_memory, too_many];
 }

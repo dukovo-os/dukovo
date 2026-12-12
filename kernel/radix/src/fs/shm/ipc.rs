@@ -30,7 +30,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use radix_abi::Status;
 use radix_abi::address_space::PAGE_SIZE;
+use radix_abi::checkpoint::RecordKind;
 use radix_abi::errors::{File as FileError, Kernel};
+use radix_checkpoint::ipc::{self as record, IpcHead, IpcKind, IpcRecord, Times};
+use radix_checkpoint::{Writer, tags};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_posix::ipc::{
     self as rules, Caller, GetError, OpError, Operation, Outcome, Perm, Table, TableError,
@@ -309,6 +312,7 @@ fn table_error(err: TableError) -> Status {
     match err {
         TableError::Full => FileError::NoSpace.status(0),
         TableError::NoMemory => no_memory(),
+        TableError::Taken => Kernel::Occupied.status(0),
     }
 }
 
@@ -919,5 +923,257 @@ pub fn process_gone(process: u64) {
         state.operated = radix_vfs::now();
         drop(state);
         set.changed();
+    }
+}
+
+/// Where [`Ipc::records`] goes on from: the place of a segment, or
+/// IPCMNI and the place of a set.
+fn cursor(kind: Kind, place: u32) -> u32 {
+    match kind {
+        Kind::Segment => place,
+        Kind::Semaphores => rules::IPCMNI + place,
+    }
+}
+
+impl Segment {
+    /// Writes its ipc record (radix-checkpoint(2)), numbered `id` with
+    /// `key`. With its table locked.
+    fn write_record(&self, id: u32, writer: &mut Writer<'_>) {
+        let state = self.state.lock();
+        let head = IpcHead {
+            kind: IpcKind::Segment,
+            id,
+            perm: state.perm,
+            size: self.size,
+            times: Times {
+                used: state.attached_at,
+                detached: state.detached_at,
+                changed: state.changed,
+            },
+        };
+        head.write(writer);
+        let segment = record::SegmentState {
+            creator_pid: state.creator_pid,
+            last_pid: state.last_pid,
+            locked: state.locked,
+            removed: state.removed,
+        };
+        segment.write(writer);
+        drop(state);
+        record::write_pages(writer, crate::user::checkpoint::token::pages(&self.pages));
+    }
+}
+
+impl SemSet {
+    /// Writes its ipc record, numbered `id`: its values, last changers and
+    /// each process's undo adjustments. With its table locked.
+    fn write_record(&self, id: u32, writer: &mut Writer<'_>) {
+        let state = self.state.lock();
+        let head = IpcHead {
+            kind: IpcKind::Set,
+            id,
+            perm: state.perm,
+            size: self.count as u64,
+            times: Times { used: state.operated, detached: 0, changed: state.changed },
+        };
+        head.write(writer);
+        record::write_values(writer, &state.values);
+        record::write_pids(writer, self.count, state.pids.iter().copied());
+        for (pid, adjust) in &state.undos {
+            record::write_undo(writer, *pid, adjust);
+        }
+    }
+}
+
+impl Ipc {
+    /// Writes an ipc record for each of its objects from `from` on (a
+    /// segment's place, or IPCMNI and a set's), one after another into
+    /// `out`, as many as fit: how many bytes and records that took, and
+    /// where to go on from, 0 after the last. not_supported for an object
+    /// whose record is larger than a record may be (a set of thousands of
+    /// semaphores with many undo entries).
+    pub fn records(&self, from: u32, out: &mut [u8]) -> Result<(usize, u32, u32)> {
+        let mut used = 0usize;
+        let mut count = 0u32;
+        for kind in [Kind::Segment, Kind::Semaphores] {
+            let start = match kind {
+                Kind::Segment if from >= rules::IPCMNI => continue,
+                Kind::Segment => from,
+                Kind::Semaphores => from.saturating_sub(rules::IPCMNI),
+            };
+            // Each record is written whole or not at all, at the end of
+            // those before it.
+            let mut write = |place: u32, write: &dyn Fn(&mut Writer<'_>)| -> Result<bool> {
+                let room = &mut out[used..];
+                let whole = room.len() >= radix_checkpoint::MAX;
+                let mut writer = Writer::new(room, RecordKind::Ipc);
+                write(&mut writer);
+                match writer.finish() {
+                    Ok(len) => {
+                        used += len;
+                        count += 1;
+                        Ok(true)
+                    }
+                    Err(_) if whole => Err(Kernel::NotSupported.status(place)),
+                    Err(_) => Ok(false),
+                }
+            };
+            let stopped = match kind {
+                Kind::Segment => {
+                    let table = self.segments.lock();
+                    let mut stopped = None;
+                    for (id, _, segment) in
+                        table.iter().filter(|(id, ..)| id % rules::IPCMNI >= start)
+                    {
+                        if !write(id % rules::IPCMNI, &|writer| segment.write_record(id, writer))? {
+                            stopped = Some(id % rules::IPCMNI);
+                            break;
+                        }
+                    }
+                    stopped
+                }
+                Kind::Semaphores => {
+                    let table = self.sets.lock();
+                    let mut stopped = None;
+                    for (id, _, set) in table.iter().filter(|(id, ..)| id % rules::IPCMNI >= start)
+                    {
+                        if !write(id % rules::IPCMNI, &|writer| set.write_record(id, writer))? {
+                            stopped = Some(id % rules::IPCMNI);
+                            break;
+                        }
+                    }
+                    stopped
+                }
+            };
+            if let Some(place) = stopped {
+                return Ok((used, count, cursor(kind, place)));
+            }
+        }
+        Ok((used, count, 0))
+    }
+
+    /// Makes again the segment `record` describes, at its number and with
+    /// its key, its pages filled by `fill`: occupied if its number's place
+    /// or its key is another's.
+    pub fn restore_segment(
+        &self,
+        record: &IpcRecord<'_>,
+        fill: impl FnOnce(&SharedPages) -> Result<()>,
+    ) -> Result<()> {
+        let head = &record.head;
+        let pages = head.size.div_ceil(PAGE_SIZE);
+        if pages > self.room.max() {
+            return Err(Kernel::InvalidArgument.status(tags::ipc::SIZE));
+        }
+        let shared = SharedPages::in_room(self.room.clone(), pages)?;
+        fill(&shared)?;
+        let state = SegmentState {
+            perm: head.perm,
+            id: head.id,
+            creator_pid: record.segment.creator_pid,
+            last_pid: record.segment.last_pid,
+            attached_at: head.times.used,
+            detached_at: head.times.detached,
+            changed: head.times.changed,
+            removed: record.segment.removed,
+            locked: record.segment.locked,
+        };
+        let segment = Segment {
+            pages: shared,
+            size: head.size,
+            attached: AtomicU64::new(0),
+            state: Mutex::new(state),
+            ipc: self.me.get().cloned(),
+        };
+        let segment = Arc::try_new_in(segment, kmalloc()).map_err(|_| no_memory())?;
+        let put = self.segments.lock().insert_at(head.id, head.perm.key, segment);
+        // What was not put in goes with no lock held.
+        put.map_err(|(err, segment)| {
+            drop(segment);
+            table_error(err)
+        })
+    }
+
+    /// Makes again the set `record` describes, at its number and with its
+    /// key, values and undo entries: `process` finds the process each
+    /// entry names, which must be there, and notes that it keeps them.
+    pub fn restore_set(
+        &self,
+        record: &IpcRecord<'_>,
+        process: impl Fn(u64) -> Option<crate::user::process::ProcessRef>,
+    ) -> Result<()> {
+        let head = &record.head;
+        let len = head.size as usize;
+        let total = self.semaphores.load(Ordering::Relaxed);
+        if total + head.size > SEMAPHORES_MAX {
+            return Err(FileError::NoSpace.status(0));
+        }
+        let (Some(mut values), Some(mut pids), Some(waiting), Some(zero_waiting)) =
+            (filled(len, 0u16), filled(len, 0u64), filled(len, 0u32), filled(len, 0u32))
+        else {
+            return Err(no_memory());
+        };
+        for (value, kept) in values.iter_mut().zip(record.values()) {
+            *value = kept;
+        }
+        for (pid, kept) in pids.iter_mut().zip(record.pids()) {
+            *pid = kept;
+        }
+        let mut undos = Vec::new_in(kmalloc());
+        let mut keepers = Vec::new_in(kmalloc());
+        for undo in record.undos() {
+            let invalid = Kernel::InvalidArgument.status(tags::ipc::UNDO);
+            if undos.iter().any(|(pid, _): &(u64, Vec<i32, Kmalloc>)| *pid == undo.pid) {
+                return Err(invalid);
+            }
+            let keeper = process(undo.pid).ok_or(invalid)?;
+            let mut adjust = filled(len, 0i32).ok_or(no_memory())?;
+            for (slot, kept) in adjust.iter_mut().zip(undo.adjustments()) {
+                *slot = kept;
+            }
+            undos.try_reserve(1).map_err(|_| no_memory())?;
+            keepers.try_reserve(1).map_err(|_| no_memory())?;
+            let _ = undos.push_within_capacity((undo.pid, adjust));
+            let _ = keepers.push_within_capacity(keeper);
+        }
+        let state = SetState {
+            perm: head.perm,
+            id: head.id,
+            removed: false,
+            values,
+            pids,
+            waiting,
+            zero_waiting,
+            operated: head.times.used,
+            changed: head.times.changed,
+            undos,
+        };
+        let set = SemSet { count: len, state: Mutex::new(state), changes: AtomicU64::new(0) };
+        let set = Arc::try_new_in(set, kmalloc()).map_err(|_| no_memory())?;
+        // Each keeper's end finds the set, which it may then pass over if
+        // the set never went in.
+        {
+            let mut all = UNDOS.lock();
+            let all = all.get_or_insert_with(|| Vec::new_in(kmalloc()));
+            all.retain(|(_, set)| set.strong_count() > 0);
+            all.try_reserve(keepers.len()).map_err(|_| no_memory())?;
+            for keeper in &keepers {
+                let _ = all.push_within_capacity((keeper.number(), Arc::downgrade(&set)));
+            }
+        }
+        for keeper in &keepers {
+            keeper.note_sem_undo();
+        }
+        let put = self.sets.lock().insert_at(head.id, head.perm.key, set);
+        match put {
+            Ok(()) => {
+                self.semaphores.fetch_add(head.size, Ordering::Relaxed);
+                Ok(())
+            }
+            Err((err, set)) => {
+                drop(set);
+                Err(table_error(err))
+            }
+        }
     }
 }

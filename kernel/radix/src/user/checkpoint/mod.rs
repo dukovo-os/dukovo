@@ -20,6 +20,11 @@
 //! it takes its pending signals, then runs again the call a settle ended,
 //! then goes on at its record's registers.
 
+mod files;
+pub mod token;
+
+pub use files::{copy_out, describe, restore as restore_file};
+
 use alloc::vec::Vec;
 
 use radix_abi::checkpoint::{CheckpointRefusal, RecordKind};
@@ -163,9 +168,19 @@ pub fn save(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Result<Answer> 
     let mut buf = buffer(MAX)?;
     let clocks = timer::clocks(target);
     let filters = Filters::of(target).ok_or(error(Kernel::NoMemory))?;
+    let image = target.posix.lock().image.clone();
+    let terminal = crate::fs::tty::controlling(target);
     let mut writer = Writer::new(&mut buf, RecordKind::Process);
     posix::save_tree(target, &space, &mut writer)?;
     target.save(&mut writer);
+    if let Some((path, false)) = image.as_deref().and_then(crate::fs::Opened::path)
+        && path.first() == Some(&b'/')
+    {
+        writer.bytes(tags::process::IMAGE, path);
+    }
+    if let Some(tty) = terminal {
+        writer.u64(tags::process::TERMINAL, token::token(token::Named::Terminal, tty.id()));
+    }
     target.linux.save(&mut writer);
     credentials::save(target, &mut writer);
     target.posix.lock().save(target, &clocks, &mut writer);
@@ -314,6 +329,11 @@ pub fn restore(user: &UserRef, target: &ProcessRef, label: u32, args: &[u64; 8])
         target.set_file_size_limit(posix.limits.get(process::LimitKind::FileSize).current);
     }
     if !record.directory.is_empty() && !posix::set_directory(target, record.directory) {
+        return Err(error(Kernel::NoMemory));
+    }
+    // The controlling terminal comes back with the terminal's own record
+    // (`files::restore`), which names its session.
+    if record.image.first() == Some(&b'/') && !posix::set_image(target, record.image) {
         return Err(error(Kernel::NoMemory));
     }
     let filters = restore_filters(&record, &base)?;

@@ -639,3 +639,130 @@ impl Drop for Datagram {
         self.inbox.close();
     }
 }
+
+/// A datagram waiting in a queue, as a checkpoint finds it (ADR 0957).
+pub(crate) struct Waiting {
+    /// How many bytes it holds, which follow those before it in the
+    /// bytes the snapshot copied.
+    pub(crate) length: usize,
+    /// The name of the socket that sent it, and its process.
+    pub(crate) from: Name,
+    pub(crate) sender: Peer,
+}
+
+impl Inbox {
+    /// How many datagrams, bytes and files in flight it holds: room for
+    /// what [`Inbox::snapshot`] copies.
+    pub(crate) fn held(&self) -> (usize, usize, usize) {
+        (
+            self.count.load(Ordering::Acquire),
+            self.bytes.load(Ordering::Acquire),
+            self.files.load(Ordering::Acquire),
+        )
+    }
+
+    /// Whether its socket was shut for reading.
+    pub(crate) fn is_shut_for_reading(&self) -> bool {
+        self.shut_read.load(Ordering::Acquire)
+    }
+
+    /// What a checkpoint keeps of what waits in it, oldest first: each
+    /// datagram's length and sender to `waiting`, its bytes to `bytes`,
+    /// and the files riding with it, by its place, to `riding`. Each was
+    /// given room for them all ([`Inbox::held`]): busy if one was not.
+    pub(crate) fn snapshot(
+        &self,
+        waiting: &mut Vec<Waiting, Kmalloc>,
+        bytes: &mut Vec<u8, Kmalloc>,
+        riding: &mut Vec<pipe::Riding, Kmalloc>,
+    ) -> Result<(), Status> {
+        let queue = self.queue.lock();
+        let len: usize = queue.iter().map(|message| message.data.len()).sum();
+        let files: usize = queue.iter().map(|m| m.files.as_ref().map_or(0, Vec::len)).sum();
+        if waiting.capacity() - waiting.len() < queue.len()
+            || bytes.capacity() - bytes.len() < len
+            || riding.capacity() - riding.len() < files
+        {
+            return Err(Kernel::Busy.status(0));
+        }
+        for (place, message) in queue.iter().enumerate() {
+            // Room was looked for above.
+            let at =
+                Waiting { length: message.data.len(), from: message.from, sender: message.sender };
+            let _ = waiting.push_within_capacity(at);
+            for &byte in &message.data {
+                let _ = bytes.push_within_capacity(byte);
+            }
+            for passed in message.files.iter().flatten() {
+                let file = passed.file.clone();
+                let rides = pipe::Riding { place: place as u64, file, rights: passed.rights };
+                let _ = riding.push_within_capacity(rides);
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts back a datagram a checkpoint found waiting, with `files`, as a
+    /// restore does: from whichever socket sent it, past the rule that
+    /// takes a connected socket's from its peer alone, but through the one
+    /// for sockets on their way. busy if it does not fit.
+    pub(crate) fn put_restored(
+        &self,
+        data: &[u8],
+        files: Option<Files>,
+        from: Name,
+        sender: Peer,
+    ) -> Result<(), Status> {
+        let message = Message::new(&radix_vfs::Slice(data), files, from, sender)?;
+        let mut queue = self.queue.lock();
+        let len = message.data.len();
+        let files = message.files.as_ref().map_or(0, Vec::len);
+        if self.full(len) {
+            return Err(Kernel::Busy.status(0));
+        }
+        if self.files.load(Ordering::Acquire) + files > FILES_IN_FLIGHT_MAX as usize {
+            return Err(Kernel::TooMany.status(0));
+        }
+        if !queue.reserve_one() {
+            return Err(Kernel::NoMemory.status(0));
+        }
+        let sending = match message.files.as_ref().filter(|_| message.sockets > 0) {
+            Some(sent) => {
+                let sending = flight::hold();
+                flight::check(sent, Queue::inbox(self))?;
+                Some(sending)
+            }
+            None => None,
+        };
+        if self.count.fetch_add(1, Ordering::AcqRel) == 0 {
+            self.first.store(len, Ordering::Release);
+        }
+        self.bytes.fetch_add(len, Ordering::AcqRel);
+        self.files.fetch_add(files, Ordering::AcqRel);
+        self.sockets.fetch_add(message.sockets, Ordering::AcqRel);
+        // Room was reserved.
+        let _ = queue.push_back(message);
+        drop(sending);
+        drop(queue);
+        self.changed();
+        Ok(())
+    }
+}
+
+impl Datagram {
+    /// Its inbox, shared.
+    pub(crate) fn inbox_ref(&self) -> &KArc<Inbox> {
+        &self.inbox
+    }
+
+    /// The inbox of the socket it is connected to, if it is and that one
+    /// is still there.
+    pub(crate) fn peer_inbox(&self) -> Option<KArc<Inbox>> {
+        self.peer().and_then(|peer| peer.upgrade())
+    }
+
+    /// Whether it was shut for writing.
+    pub(crate) fn is_shut_for_writing(&self) -> bool {
+        self.shut_write.load(Ordering::Acquire)
+    }
+}

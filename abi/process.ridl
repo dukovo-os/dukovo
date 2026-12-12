@@ -56,6 +56,10 @@ const EXIT_STOPPED: u64 = 0xdead0001;
 const MIN_SLOTS: u32 = 16;
 /// The most slots a process's capability space may have.
 const MAX_SLOTS: u32 = 4096;
+/// The bit of a slot number given to `describe` or `copy_out` that names
+/// a file in flight in a Unix socket's queues rather than a slot (ADR
+/// 0957). (Since version 19.)
+const IN_FLIGHT: u32 = 0x80000000;
 /// How many capabilities a process keeps for its maker (see `keep`).
 const KEEP_SLOTS: u32 = 32;
 /// The longest name a process may have, in bytes.
@@ -1194,16 +1198,23 @@ interface process = 0x000a version 19 {
     /// data) written to the file in the caller's slot `data` at `offset`:
     /// `data_size` bytes. The file's token says which open file it is: two
     /// slots, in one process or two, that answer the same token hold the
-    /// same open file. empty_slot for a slot that holds nothing. As
-    /// `save`, on a process of a frozen, settled domain. (Since version 19,
-    /// ADR 0957.)
+    /// same open file. empty_slot for a slot that holds nothing. A `slot`
+    /// with its top bit set names a file in flight instead (IN_FLIGHT):
+    /// bits 0 to 15 are the slot of the Unix socket whose queues carry it,
+    /// and bits 16 to 30 its place among the files in flight there, counted
+    /// from 0 in the order the socket's record lists them. A slot below
+    /// SLOT_FD_BASE, and a capability to anything but a file, a directory
+    /// or an event queue, is refused with native_object; a kind of file no
+    /// record carries with file_kind. As `save`, on a process of a frozen,
+    /// settled domain. (Since version 19, ADR 0957.)
     method describe = 84 (slot: u32, record: out bytes, data: slot, offset: u64)
         -> (size: u64, data_size: u64, refused: CheckpointRefusal)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 bad_address, no_memory, no_room];
     /// Copies the capability in this process's slot `from` to the caller's
     /// slot `to`, so that a keeper reads a memory file or a deleted file
-    /// the process holds. Only on a process of a frozen domain:
+    /// the process holds; a `from` with its top bit set names a file in
+    /// flight, as `describe`'s `slot` does. Only on a process of a frozen domain:
     /// invalid_argument otherwise. Needs the control right. (Since version
     /// 19, ADR 0957.)
     method copy_out = 85 (from: u32, to: slot) -> ()

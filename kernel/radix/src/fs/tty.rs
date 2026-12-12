@@ -59,7 +59,8 @@ use radix_abi::signal::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGT
 use radix_abi::terminal::{self as abi, TOSTOP, WindowSize};
 use radix_hal::UserMode;
 use radix_mm::Kmalloc;
-use radix_sync::{Mutex, Once};
+use radix_sync::Mutex;
+use radix_tty::numbers::{self, Place};
 use radix_tty::{Ldisc, Received, Ring, Settings, TERMIOS_SIZE, termios_size};
 use radix_vfs::synthetic::FixedDir;
 use radix_vfs::{In, KArc, Kind, Node, NodeRef, Out, Stat, mem, next_id};
@@ -90,8 +91,11 @@ const MAX_PTYS: usize = 256;
 
 /// A pseudo-terminal.
 pub struct Tty {
-    /// N, of `/devices/pts/N`.
-    number: u32,
+    /// N, of `/devices/pts/N`: a restore may give it another
+    /// ([`Tty::take_number`]).
+    number: AtomicU32,
+    /// The folder of terminals it is in; none for a serial line.
+    instance: Option<InstanceRef>,
     /// The node number `/devices/pts/N` shows.
     id: u64,
     state: Mutex<State>,
@@ -109,6 +113,9 @@ pub struct Tty {
     masters: AtomicU32,
     slaves: AtomicU32,
     opened: AtomicBool,
+    /// Whether a restore gave it a checkpoint's state: through one side's
+    /// record, once ([`Tty::restore`]).
+    restored: AtomicBool,
     /// The session it controls (0: none) and that session's foreground
     /// process group.
     session: AtomicU64,
@@ -142,11 +149,24 @@ struct State {
     locked: bool,
 }
 
-/// The pseudo-terminals, by number, made when first needed.
-static PTYS: Mutex<Option<Vec<Weak<Tty, Kmalloc>, Kmalloc>>> = Mutex::new(None);
+/// A folder of pseudo-terminals, as Linux's devpts: the machine's
+/// `/devices/pts`, or one of a container's own (radix-directory(2)'s
+/// `pts_instance`, ADR 0957), whose `ptmx` numbers its terminals among its
+/// own alone, from 0.
+///
+/// The folder holds its `ptmx` and an entry for each terminal; the
+/// `ptmx` and each terminal hold the instance, which holds the folder
+/// weakly, so it all goes with the last capability to the folder or to
+/// anything in it.
+pub struct Instance {
+    /// Its folder.
+    dir: Weak<FixedDir, Kmalloc>,
+    /// Its terminals, by number.
+    ptys: Mutex<Vec<Weak<Tty, Kmalloc>, Kmalloc>>,
+}
 
-/// `/devices/pts`.
-static PTS: Once<KArc<FixedDir>> = Once::new();
+/// A folder of pseudo-terminals, shared.
+type InstanceRef = KArc<Instance>;
 
 fn heap() -> Kmalloc {
     radix_mm::HEAP.with(radix_mm::Flags::MAY_SLEEP)
@@ -203,9 +223,14 @@ impl Tty {
         self.opened.load(Ordering::Acquire) && self.slaves.load(Ordering::Acquire) == 0
     }
 
+    /// Its node's number, which names it in a checkpoint's records.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// N, of its `/devices/pts/N`.
     pub fn number(&self) -> u32 {
-        self.number
+        self.number.load(Ordering::Acquire)
     }
 
     /// The session it controls, 0 for none.
@@ -766,7 +791,7 @@ impl Tty {
             }
             // Both sides tell, the terminal's for `ttyname`.
             // A serial line is no pseudo-terminal.
-            abi::GET_PTY_NUMBER if this.line.is_none() => put(&this.number.to_le_bytes()),
+            abi::GET_PTY_NUMBER if this.line.is_none() => put(&this.number().to_le_bytes()),
             // A serial line tells its own name instead, for `ttyname`.
             abi::GET_LINE_NAME => {
                 let line = this.line.as_ref().ok_or(Kernel::NotTerminal.status(0))?;
@@ -960,12 +985,15 @@ impl Node for Entry {
     }
 }
 
-/// `/devices/ptmx`: opening it makes a pseudo-terminal.
-pub struct Ptmx(pub u64);
+/// `/devices/ptmx`: opening it makes a pseudo-terminal in its folder.
+struct Ptmx {
+    id: u64,
+    instance: InstanceRef,
+}
 
 impl Node for Ptmx {
     fn stat(&self) -> Stat {
-        char_device(self.0, radix_vfs::device_number(5, 2))
+        char_device(self.id, radix_vfs::device_number(5, 2))
     }
 
     fn kind(&self) -> Kind {
@@ -973,7 +1001,7 @@ impl Node for Ptmx {
     }
 
     fn open(&self, _want: u16) -> radix_vfs::Result<Option<NodeRef>> {
-        let tty = make()?;
+        let tty = make(&self.instance)?;
         // Without its master, nothing would ever take the terminal's
         // `/devices/pts/N` away, and its number with it.
         open_side(&tty, true).inspect_err(|_| remove_entry(&tty)).map(Some)
@@ -1015,27 +1043,49 @@ pub fn controlling(process: &ProcessRef) -> Option<TtyRef> {
     (tty.session() == session).then_some(tty)
 }
 
-/// Makes a pseudo-terminal, with the lowest free number, and its
-/// `/devices/pts/N`.
-fn make() -> radix_vfs::Result<TtyRef> {
-    let pts = PTS.get().ok_or(radix_vfs::Error::NotFound)?;
+/// The name of terminal `number` in its folder.
+fn entry_name(number: u32) -> radix_klog::TextBuf<12> {
+    let mut name = radix_klog::TextBuf::<12>::new();
+    let _ = core::fmt::Write::write_fmt(&mut name, format_args!("{number}"));
+    name
+}
+
+/// Puts `tty` in `list` at `place`, growing it with free places to reach
+/// it.
+fn put_at(
+    list: &mut Vec<Weak<Tty, Kmalloc>, Kmalloc>,
+    place: Place,
+    tty: &TtyRef,
+) -> radix_vfs::Result<()> {
+    let number = place.number();
+    if number >= list.len() {
+        let more = number + 1 - list.len();
+        list.try_reserve(more).map_err(|_| radix_vfs::Error::NoMemory)?;
+        for _ in 0..more {
+            // Room was reserved above.
+            let _ = list.push_within_capacity(Weak::new_in(heap()));
+        }
+    }
+    list[number] = KArc::downgrade(tty);
+    Ok(())
+}
+
+/// Makes a pseudo-terminal in `instance`, with the lowest free number, and
+/// its entry in the folder.
+fn make(instance: &InstanceRef) -> radix_vfs::Result<TtyRef> {
+    let pts = instance.dir.upgrade().ok_or(radix_vfs::Error::NotFound)?;
     let input = buffer(INPUT).ok_or(radix_vfs::Error::NoMemory)?;
     let output = buffer(OUTPUT).ok_or(radix_vfs::Error::NoMemory)?;
-    let mut ptys = PTYS.lock();
-    let list = ptys.get_or_insert_with(|| Vec::new_in(heap()));
-    let number = match list.iter().position(|weak| weak.strong_count() == 0) {
-        Some(free) => free,
-        None if list.len() < MAX_PTYS => {
-            list.try_reserve(1).map_err(|_| radix_vfs::Error::NoMemory)?;
-            let _ = list.push_within_capacity(Weak::new_in(heap()));
-            list.len() - 1
-        }
-        None => return Err(radix_vfs::Error::NoSpace),
-    };
     let mut ldisc = Ldisc::new(input);
     ldisc.set(Settings::new());
+    let mut list = instance.ptys.lock();
+    let taken = |at: usize| list[at].strong_count() != 0;
+    let place =
+        numbers::lowest_free(list.len(), MAX_PTYS, taken).ok_or(radix_vfs::Error::NoSpace)?;
+    let number = place.number();
     let tty = mem::arc(Tty {
-        number: number as u32,
+        number: AtomicU32::new(number as u32),
+        instance: Some(instance.clone()),
         id: next_id(),
         state: Mutex::new(State {
             ldisc,
@@ -1051,18 +1101,156 @@ fn make() -> radix_vfs::Result<TtyRef> {
         masters: AtomicU32::new(0),
         slaves: AtomicU32::new(0),
         opened: AtomicBool::new(false),
+        restored: AtomicBool::new(false),
         session: AtomicU64::new(0),
         foreground: AtomicU64::new(0),
         polled: Polled::new(),
         line: None,
     })?;
-    list[number] = KArc::downgrade(&tty);
-    drop(ptys);
+    put_at(&mut list, place, &tty)?;
+    drop(list);
     let entry: NodeRef = mem::arc(Entry { tty: tty.clone() })?;
-    let mut name = radix_klog::TextBuf::<12>::new();
-    let _ = core::fmt::Write::write_fmt(&mut name, format_args!("{number}"));
-    pts.add(name.as_str(), entry)?;
+    pts.add(entry_name(number as u32).as_str(), entry)?;
     Ok(tty)
+}
+
+/// What a checkpoint keeps of a pseudo-terminal (ADR 0957), besides its
+/// input and output, which [`Tty::save`] copies.
+pub struct Saved {
+    /// Its node's number, which names it.
+    pub id: u64,
+    /// N, of its `/dev/pts/N`.
+    pub number: u32,
+    /// Whether its terminal side may not be opened.
+    pub locked: bool,
+    /// The session it controls and that session's foreground group, by
+    /// machine number: 0 for none.
+    pub session: u64,
+    pub foreground: u64,
+    /// Its window size.
+    pub window: [u16; 4],
+    /// Its settings, as `get_attributes` gives them.
+    pub termios: [u8; TERMIOS_SIZE],
+    /// Its line discipline's state.
+    pub line: radix_tty::Saved,
+}
+
+/// How many bytes a terminal's input and its output hold at most: room
+/// for what [`Tty::save`] copies.
+pub const QUEUES: (usize, usize) = (INPUT, OUTPUT);
+
+impl Tty {
+    /// What a checkpoint keeps of it: its state, with its input copied to
+    /// `input` and its output to `output`, which have room for
+    /// [`QUEUES`]' bytes.
+    pub fn save(
+        &self,
+        input: &mut Vec<u8, Kmalloc>,
+        output: &mut Vec<u8, Kmalloc>,
+    ) -> Result<Saved, Status> {
+        let state = self.state.lock();
+        if input.capacity() - input.len() < state.ldisc.input().len()
+            || output.capacity() - output.len() < state.output.len()
+        {
+            return Err(Kernel::Busy.status(0));
+        }
+        fn copy(into: &mut Vec<u8, Kmalloc>) -> impl FnMut(&[u8]) -> Result<(), ()> + '_ {
+            move |run| {
+                for &byte in run {
+                    // Room was looked for above.
+                    let _ = into.push_within_capacity(byte);
+                }
+                Ok(())
+            }
+        }
+        let _ = state.ldisc.input().peek_with(usize::MAX, &mut copy(input));
+        let _ = state.output.peek_with(usize::MAX, &mut copy(output));
+        Ok(Saved {
+            id: self.id,
+            number: self.number(),
+            locked: state.locked,
+            session: self.session(),
+            foreground: self.foreground(),
+            window: state.window,
+            termios: state.ldisc.settings.to_bytes(),
+            line: state.ldisc.saved(),
+        })
+    }
+
+    /// Gives it, new, what a checkpoint kept of a terminal: its settings,
+    /// window, lock, input and output and line state, and the session it
+    /// controls, whose processes have it as theirs again. Both sides'
+    /// records carry it, and the first restored gives it: nothing for the
+    /// other. invalid_argument if the queues do not fit what the state
+    /// says.
+    pub fn restore(
+        this: &TtyRef,
+        saved: &Saved,
+        input: &[u8],
+        output: &[u8],
+    ) -> Result<(), Status> {
+        let invalid = Kernel::InvalidArgument.status(0);
+        if this.line.is_some() || output.len() > OUTPUT {
+            return Err(invalid);
+        }
+        let members =
+            if saved.session != 0 { Some(posix::session_members(saved.session)?) } else { None };
+        {
+            let mut state = this.state.lock();
+            if this.restored.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if !state.ldisc.input().is_empty() || !state.output.is_empty() {
+                return Err(Kernel::Busy.status(0));
+            }
+            let settings = Settings::from_bytes(&saved.termios);
+            state.ldisc.set(settings);
+            if !state.ldisc.restore(&saved.line, input) {
+                return Err(invalid);
+            }
+            state.output.push(output);
+            state.window = saved.window;
+            state.locked = saved.locked;
+            this.mirror(&state);
+            this.restored.store(true, Ordering::Release);
+        }
+        if let Some(members) = members {
+            this.session.store(saved.session, Ordering::Release);
+            this.foreground.store(saved.foreground, Ordering::Release);
+            for member in &members {
+                member.posix.lock().terminal = Some(this.clone());
+            }
+        }
+        this.changed();
+        Ok(())
+    }
+
+    /// Gives the pseudo-terminal, whose master a restore just opened from
+    /// its folder's `ptmx`, the number `number` it had when it was
+    /// checkpointed: occupied if another terminal of the folder has it, or
+    /// it is past the most; invalid_argument for a serial line.
+    pub fn take_number(this: &TtyRef, number: u32) -> Result<(), Status> {
+        let instance = this.instance.as_ref().ok_or(Kernel::InvalidArgument.status(0))?;
+        let pts = instance.dir.upgrade().ok_or(Kernel::Gone.status(0))?;
+        let old = this.number();
+        if old == number {
+            return Ok(());
+        }
+        let entry: NodeRef =
+            mem::arc(Entry { tty: this.clone() }).map_err(|_| Kernel::NoMemory.status(0))?;
+        let mut list = instance.ptys.lock();
+        let taken = |at: usize| list[at].strong_count() != 0;
+        let place = numbers::exactly(list.len(), MAX_PTYS, number as usize, taken)
+            .ok_or(Kernel::Occupied.status(0))?;
+        put_at(&mut list, place, this).map_err(super::status)?;
+        if let Some(was) = list.get_mut(old as usize) {
+            *was = Weak::new_in(heap());
+        }
+        this.number.store(number, Ordering::Release);
+        drop(list);
+        pts.remove_entry(entry_name(old).as_str());
+        pts.add(entry_name(number).as_str(), entry).map_err(super::status)
+    }
 }
 
 /// The control flags a serial line starts with, as Linux's: B9600, CS8,
@@ -1117,7 +1305,8 @@ fn make_line_with(
     let mut text = radix_klog::TextBuf::<16>::new();
     let _ = core::fmt::Write::write_str(&mut text, name);
     let tty = mem::arc(Tty {
-        number: u32::MAX,
+        number: AtomicU32::new(u32::MAX),
+        instance: None,
         id: next_id(),
         state: Mutex::new(State {
             ldisc,
@@ -1134,6 +1323,7 @@ fn make_line_with(
         masters: AtomicU32::new(1),
         slaves: AtomicU32::new(0),
         opened: AtomicBool::new(false),
+        restored: AtomicBool::new(false),
         session: AtomicU64::new(0),
         foreground: AtomicU64::new(0),
         polled: Polled::new(),
@@ -1293,22 +1483,42 @@ impl Tty {
 
 /// Takes `tty`'s `/devices/pts/N` away.
 fn remove_entry(tty: &Tty) {
-    if let Some(pts) = PTS.get() {
-        let mut name = radix_klog::TextBuf::<12>::new();
-        let _ = core::fmt::Write::write_fmt(&mut name, format_args!("{}", tty.number));
-        pts.remove_entry(name.as_str());
+    if let Some(pts) = tty.instance.as_ref().and_then(|instance| instance.dir.upgrade()) {
+        pts.remove_entry(entry_name(tty.number()).as_str());
     }
+}
+
+/// A folder of pseudo-terminals and its `ptmx`, for `instance` to be.
+fn folder() -> radix_vfs::Result<(KArc<FixedDir>, InstanceRef)> {
+    let pts = FixedDir::new(next_id())?;
+    let instance =
+        mem::arc(Instance { dir: KArc::downgrade(&pts), ptys: Mutex::new(Vec::new_in(heap())) })?;
+    let ptmx: NodeRef = mem::arc(Ptmx { id: next_id(), instance: instance.clone() })?;
+    pts.add("ptmx", ptmx)?;
+    Ok((pts, instance))
+}
+
+/// A folder of pseudo-terminals of its own, as a container's `devpts`
+/// mount is on Linux (`newinstance`): its root, on a mount in no tree, for
+/// a view to attach at the container's `/dev/pts`.
+pub fn instance() -> radix_vfs::Result<(NodeRef, radix_vfs::mount::MountRef)> {
+    let (pts, _) = folder()?;
+    let root: NodeRef = pts;
+    let fs = radix_vfs::synthetic::SyntheticFs::make(radix_vfs::FsKind::Dev, root.clone())?;
+    let mount = radix_vfs::mount::Mount::apart(fs, "devpts")?;
+    Ok((root, mount))
 }
 
 /// Makes `/devices/pts` in the device tree `root`, with `/devices/ptmx`,
 /// also `/devices/pts/ptmx`, as Linux's devpts has it and a container's
 /// `/dev/ptmx` leads to, and `/devices/tty`.
 pub fn init(root: &FixedDir) -> radix_vfs::Result<()> {
-    let pts = root.add_dir("pts", next_id())?;
-    let ptmx: NodeRef = mem::arc(Ptmx(next_id()))?;
-    pts.add("ptmx", ptmx.clone())?;
-    let _ = PTS.set(pts);
-    root.add("ptmx", ptmx)?;
+    let (pts, instance) = folder()?;
+    let dir: NodeRef = pts.clone();
+    root.add("pts", dir)?;
+    // The folder holds its `ptmx`, which holds the instance.
+    drop(instance);
+    root.add("ptmx", pts.lookup("ptmx")?)?;
     let current: NodeRef = mem::arc(Current(next_id()))?;
     root.add("tty", current)
 }

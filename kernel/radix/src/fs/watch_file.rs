@@ -363,7 +363,12 @@ pub fn make(user: &UserRef, to: u32, flags: PipeFlags) -> Result<(), Status> {
 /// invalid_argument if `file` is not a watch file, exists with
 /// `IN_MASK_CREATE` for a node it watches, no_room past the account's
 /// share of watches or the numbers a file has, and no_memory.
-pub fn add(user: &UserRef, file: &FileObject, node: &NodeRef, mask: u32) -> Result<u32, Status> {
+pub fn add(
+    user: &UserRef,
+    file: &FileObject,
+    (node, path): (&NodeRef, &super::Opened),
+    mask: u32,
+) -> Result<u32, Status> {
     let this = watch_file_of(&file.at.node).ok_or(Kernel::InvalidArgument.status(0))?;
     let inbox = KArc::downgrade(&this.inbox);
     let kept = mask & (IN_ALL_EVENTS | IN_ONESHOT | IN_EXCL_UNLINK);
@@ -375,7 +380,7 @@ pub fn add(user: &UserRef, file: &FileObject, node: &NodeRef, mask: u32) -> Resu
             return Err(FileError::Exists.status(0));
         }
         watch.set_mask(if mask & IN_MASK_ADD != 0 { watch.mask() | kept } else { kept });
-        return Ok(watch.number);
+        return Ok(watch.number());
     }
     let number = held.next;
     let after = number.checked_add(1).filter(|after| i32::try_from(*after).is_ok());
@@ -384,11 +389,62 @@ pub fn add(user: &UserRef, file: &FileObject, node: &NodeRef, mask: u32) -> Resu
     let slot = Account::take_watch(account)?;
     let charge = Account::charge_from(account, &user.stock, notify::Entry::BYTES)?;
     held.watches.try_reserve(1).map_err(|_| Kernel::NoMemory.status(0))?;
-    let watch = notify::add(inbox, number, kept, node, charge, slot)?;
+    let watch = notify::add(inbox, (number, *path), kept, node, charge, slot)?;
     // Room was reserved above.
     let _ = held.watches.push_within_capacity(watch);
     held.next = after;
     Ok(number)
+}
+
+/// What a checkpoint keeps of a watch file (ADR 0957): each watch's number,
+/// mask and path, in order of number, copied to `out`, which was given
+/// room for all of them ([`WatchFile::count`]), and the number the next
+/// watch gets. busy if it was not.
+pub fn saved(
+    file: &WatchFile,
+    out: &mut Vec<(u32, u32, super::Opened), Kmalloc>,
+) -> Result<u32, Status> {
+    let held = file.held.lock();
+    let watches = held.watches.iter().filter(|watch| !watch.is_gone());
+    if watches.clone().count() > out.capacity() - out.len() {
+        return Err(Kernel::Busy.status(0));
+    }
+    for watch in watches {
+        // Room was looked for above.
+        let _ = out.push_within_capacity((watch.number(), watch.mask(), *watch.path()));
+    }
+    Ok(held.next)
+}
+
+/// Gives the watches of `file`, which a restore just added in the order of
+/// their numbers and which have told of nothing, the numbers `numbers`
+/// they had, in order, and the next watch the number `next`:
+/// invalid_argument unless it holds as many watches, in a growing order
+/// below `next`.
+pub fn renumber(file: &WatchFile, numbers: &[u32], next: u32) -> Result<(), Status> {
+    let invalid = Kernel::InvalidArgument.status(0);
+    let mut held = file.held.lock();
+    held.watches.retain(|watch| !watch.is_gone());
+    let growing = numbers.windows(2).all(|pair| pair[0] < pair[1]);
+    if held.watches.len() != numbers.len()
+        || !growing
+        || numbers.last().is_some_and(|&last| last >= next)
+        || i32::try_from(next).is_err()
+    {
+        return Err(invalid);
+    }
+    for (watch, &number) in held.watches.iter().zip(numbers) {
+        watch.renumber(number);
+    }
+    held.next = next;
+    Ok(())
+}
+
+impl WatchFile {
+    /// How many watches it holds, for [`saved`]'s room.
+    pub fn count(&self) -> usize {
+        self.held.lock().watches.len()
+    }
 }
 
 /// Takes watch `number` out of the watch file `file`, which then reads an
@@ -403,7 +459,7 @@ pub fn remove(file: &FileObject, number: u32) -> Result<(), Status> {
     let watch = {
         let mut held = this.held.lock();
         held.watches.retain(|watch| !watch.is_gone());
-        let at = held.watches.binary_search_by_key(&number, |watch| watch.number);
+        let at = held.watches.binary_search_by_key(&number, |watch| watch.number());
         held.watches.remove(at.map_err(|_| invalid)?)
     };
     // The table ended it already if an event did, which told the file.

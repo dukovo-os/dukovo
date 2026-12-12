@@ -1,0 +1,936 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Open files' part of a checkpoint and a restore (ADR 0957):
+//! radix-process(2)'s `describe` and `copy_out`, and radix-file(2)'s
+//! `restore`.
+//!
+//! `describe` writes the record of the open file a process holds in a
+//! slot, or of one in flight in a Unix socket's queues, and puts what its
+//! queues hold in the caller's data file, by kind, through the hooks
+//! beside each kind of file. Its token, and the tokens of what it shares
+//! (a pipe, a terminal, a socket's queues, a memory file's pages), say
+//! which records are of one object, so that the keeper makes each once.
+//! Process numbers are the container's.
+//!
+//! The keeper makes each file again with the ordinary calls; `restore`
+//! then gives it what no ordinary call sets: what its queues held and the
+//! files in flight in them, a terminal's state and number, a timer's time
+//! left, a counter's value, a watch file's numbers, its locks, and its
+//! description's status flags, owner and offset.
+
+use alloc::vec::Vec;
+
+use radix_abi::UserBuffer;
+use radix_abi::checkpoint::{CheckpointRefusal, RecordKind};
+use radix_abi::errors::{File as FileError, Kernel};
+use radix_abi::file::{self, DescriptionFlags, OwnerKind};
+use radix_abi::process::{self, IN_FLIGHT};
+use radix_abi::startup::SLOT_FD_BASE;
+use radix_cap::{Derivation, ObjectKind, Rights, SlotRef};
+use radix_checkpoint::file::{
+    Counter, FileKind, FileRecord, Flight, LINES_MAX, Line, Lock, Memory, NodeState, Owner,
+    PipeEnd, ProcessTarget, QueueWatch, Status, Terminal, Timer, Watch, Way,
+};
+use radix_checkpoint::tags::file as tag;
+use radix_checkpoint::{MAX, Writer};
+use radix_hal::UserMode;
+use radix_mm::{Flags, HEAP, Kmalloc};
+use radix_vfs::{NodeRef, Slice, SliceMut};
+
+use super::token::{self, Named};
+use super::{buffer, check_settled, copied_in, invalid, refusal};
+use crate::fs::socket::checkpoint::{self as socket_checkpoint, Describing, Flown};
+use crate::fs::watch_file::WatchFile;
+use crate::fs::{self, FileObject, FileRef, locks, pipe, tty};
+use crate::user::methods::{Answer, answer};
+use crate::user::numbers::{self, NumbersRef};
+use crate::user::objects::{self, Object};
+use crate::user::process::ProcessRef;
+use crate::user::queue::QueueRef;
+use crate::user::{Result, UserRef, cap_error, error};
+
+/// The most bytes of a data file `restore` reads for one record.
+const DATA_MAX: u64 = 64 << 20;
+
+/// How the path of a memory file with no folder starts and ends
+/// (`fs::shm::memory_file`).
+const MEMFD: &[u8] = b"/memfd:";
+const DELETED: &[u8] = b" (deleted)";
+
+/// The files in flight a restore puts back in a socket's queues: by
+/// queue and place, as the record's FLIGHT entries list them.
+type Passed = Vec<(u64, u64, pipe::Files), Kmalloc>;
+
+/// An empty vector with room for `count`.
+fn room<T>(count: usize) -> Result<Vec<T, Kmalloc>> {
+    let mut made = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+    made.try_reserve_exact(count).map_err(|_| error(Kernel::NoMemory))?;
+    Ok(made)
+}
+
+/// Adds `bytes` to `data`.
+fn append(data: &mut Vec<u8, Kmalloc>, bytes: &[u8]) -> Result<()> {
+    data.try_reserve(bytes.len()).map_err(|_| error(Kernel::NoMemory))?;
+    for &byte in bytes {
+        // Room was reserved above.
+        let _ = data.push_within_capacity(byte);
+    }
+    Ok(())
+}
+
+/// The token of the open file description `file`.
+fn description_token(file: &FileObject) -> u64 {
+    token::of_address(Named::Description, file.address())
+}
+
+/// The number machine number `machine` has in `space`: 0 for none, or a
+/// process outside it.
+fn local_number(space: &NumbersRef, machine: u64) -> u32 {
+    if machine == 0 { 0 } else { space.local(machine).unwrap_or(0) }
+}
+
+/// The machine number of number `local` of `space`: 0 for 0, or one that
+/// no process has there.
+fn machine_number(space: &NumbersRef, local: u32) -> u64 {
+    if local == 0 { 0 } else { space.machine(u64::from(local)).unwrap_or(0) }
+}
+
+/// What a slot number given to `describe` or `copy_out` names.
+enum Held {
+    /// An open file or directory, with the rights it is held with, and
+    /// whether it is in flight rather than in a slot.
+    File(FileRef, Rights, bool),
+    /// An event queue, with its capability's rights.
+    Queue(QueueRef, Rights),
+    /// A capability no file record carries.
+    Native,
+}
+
+/// The file in flight that `number`, with IN_FLIGHT set, names among
+/// `target`'s: bits 0 to 15 the slot of the Unix socket whose queues
+/// carry it, bits 16 to 30 its place among the files in flight there.
+fn in_flight(target: &ProcessRef, number: u32) -> Result<Flown> {
+    let socket_slot = number & 0xffff;
+    let index = ((number & !IN_FLIGHT) >> 16) as usize;
+    let is_file = |kind| matches!(kind, ObjectKind::File | ObjectKind::Directory);
+    let mut place = None;
+    let found = objects::find(target.cspace(), socket_slot, is_file, &mut place)?;
+    let Some(Object::File(file)) = found.object.take() else {
+        return Err(error(Kernel::WrongKind));
+    };
+    let socket = file.socket().ok_or(error(Kernel::WrongKind))?;
+    let flights = socket_checkpoint::flights(socket)?;
+    flights.into_iter().nth(index).ok_or(Kernel::InvalidArgument.status(0))
+}
+
+/// What `target`'s slot `number` holds, or the file in flight it names.
+fn held_at(target: &ProcessRef, number: u32) -> Result<Held> {
+    if number & IN_FLIGHT != 0 {
+        let flown = in_flight(target, number)?;
+        return Ok(Held::File(flown.file, flown.rights, true));
+    }
+    if number < SLOT_FD_BASE {
+        // empty_slot for an empty one, as above it.
+        objects::capability(target.cspace(), number)?;
+        return Ok(Held::Native);
+    }
+    let wanted =
+        |kind| matches!(kind, ObjectKind::File | ObjectKind::Directory | ObjectKind::EventQueue);
+    let mut place = None;
+    let found = objects::find(target.cspace(), number, wanted, &mut place)?;
+    let rights = found.cap.rights();
+    Ok(match found.object.take() {
+        Some(Object::File(file) | Object::Directory(file)) => Held::File(file, rights, false),
+        Some(Object::EventQueue(queue)) => Held::Queue(queue, rights),
+        _ => Held::Native,
+    })
+}
+
+/// Whether `file` is a memory file made with no folder (`memfd_create`).
+fn is_memory_file(file: &FileObject) -> bool {
+    fs::shm::pages_of(&file.at.node).is_some()
+        && file.opened.path().is_some_and(|(path, _)| path.starts_with(MEMFD))
+}
+
+/// What `file` is, as its record names it: none for a kind no record
+/// carries (a device of the kernel's own, a FUSE connection, a tunnel, a
+/// capture).
+fn kind_of(file: &FileObject) -> Option<FileKind> {
+    if let Some(end) = file.pipe_end() {
+        return Some(if end.pipe().is_named() { FileKind::Fifo } else { FileKind::Pipe });
+    }
+    let kind = if file.socket().is_some() {
+        FileKind::UnixSocket
+    } else if file.inet().is_some() {
+        FileKind::Inet
+    } else if file.tty_handle().is_some() {
+        FileKind::Terminal
+    } else if file.counter().is_some() {
+        FileKind::Counter
+    } else if file.timer_file().is_some() {
+        FileKind::TimerFile
+    } else if file.signal_file().is_some() {
+        FileKind::SignalFile
+    } else if file.process_file().is_some() {
+        FileKind::ProcessFile
+    } else if file.watch_file().is_some() {
+        FileKind::WatchFile
+    } else if file.is_special() {
+        return None;
+    } else if file.at.node.kind() == radix_vfs::Kind::Directory {
+        FileKind::Directory
+    } else if is_memory_file(file) {
+        FileKind::MemoryFile
+    } else {
+        FileKind::File
+    };
+    Some(kind)
+}
+
+/// `file`'s status flags, as radix-file(2)'s DescriptionFlags.
+fn status_flags(file: &FileObject) -> u32 {
+    let description = file.description();
+    let mut flags = DescriptionFlags::NONE;
+    if description.append {
+        flags = flags.union(DescriptionFlags::APPEND);
+    }
+    if description.non_blocking {
+        flags = flags.union(DescriptionFlags::NON_BLOCKING);
+    }
+    flags.0
+}
+
+/// Answers `describe`: the record's size and its data's, or a refusal.
+fn described(label: u32, (size, data_size): (u64, u64), why: CheckpointRefusal) -> Result<Answer> {
+    let results = process::DescribeResults { size, data_size, refused: why };
+    answer(label, process::DescribeResults::WORDS, results.encode())
+}
+
+/// DESCRIBE: writes the record of the open file in `target`'s slot, or
+/// in flight, that `slot` names.
+pub fn describe(
+    user: &UserRef,
+    target: &ProcessRef,
+    label: u32,
+    args: &[u64; 8],
+) -> Result<Answer> {
+    let a = process::DescribeArgs::decode(args)?;
+    let space = target.numbers().ok_or(error(Kernel::InvalidArgument))?;
+    let why = refusal(target, &space);
+    if why != CheckpointRefusal::None {
+        return described(label, (0, 0), why);
+    }
+    check_settled(target)?;
+    let held = held_at(target, a.slot)?;
+    let mut buf = buffer(MAX)?;
+    let mut data = room(0)?;
+    let local = |machine: u64| local_number(&space, machine);
+    let mut writer = Writer::new(&mut buf, RecordKind::File);
+    let why = match &held {
+        Held::Native => CheckpointRefusal::NativeObject,
+        Held::Queue(queue, rights) => describe_queue(queue, *rights, &mut writer)?,
+        Held::File(file, rights, flying) => {
+            let process = (!flying).then_some(target);
+            describe_file(file, *rights, process, &local, &mut writer, &mut data)?
+        }
+    };
+    if why != CheckpointRefusal::None {
+        return described(label, (0, 0), why);
+    }
+    let len = writer.finish().map_err(|_| error(Kernel::NoRoom))?;
+    let (size, data_size) = (len as u64, data.len() as u64);
+    // The keeper asks again with room for a record that does not fit, and
+    // the data goes then.
+    if size <= a.record.len {
+        if !data.is_empty() {
+            write_data(user, a.data, a.offset, &data)?;
+        }
+        if !radix_ipc::range::user_bytes(a.record.address, size)
+            || !crate::Arch::copy_to_user(a.record.address, &buf[..len])
+        {
+            return Err(error(Kernel::BadAddress));
+        }
+    }
+    described(label, (size, data_size), CheckpointRefusal::None)
+}
+
+/// The node of the data file `file` is: a plain file of a filesystem.
+fn data_node(file: &FileObject) -> Result<&NodeRef> {
+    if file.is_special() || file.at.node.stat().kind != radix_vfs::Kind::File {
+        return Err(error(Kernel::WrongKind));
+    }
+    Ok(&file.at.node)
+}
+
+/// Writes `data` to the plain file in the caller's slot `slot` from
+/// `offset`.
+#[inline(never)]
+fn write_data(user: &UserRef, slot: u32, offset: u64, data: &[u8]) -> Result<()> {
+    let (_, file) = objects::file(user.cspace, slot, Rights::WRITE)?;
+    let node = data_node(&file)?;
+    file.at.writable().map_err(fs::status)?;
+    let mut done = 0;
+    while done < data.len() {
+        let at = offset.checked_add(done as u64).ok_or(Kernel::InvalidArgument.status(3))?;
+        let wrote = node.write(at, &Slice(&data[done..])).map_err(fs::status)?;
+        if wrote == 0 {
+            return Err(FileError::NoSpace.status(2));
+        }
+        done += wrote;
+        // With no lock held: the writeback thread may need the file's.
+        fs::writeback::throttle();
+    }
+    Ok(())
+}
+
+/// Reads `size` bytes from the plain file in the caller's slot `slot`
+/// from `offset`.
+#[inline(never)]
+fn read_data(user: &UserRef, slot: u32, offset: u64, size: u64) -> Result<Vec<u8, Kmalloc>> {
+    if size == 0 {
+        return room(0);
+    }
+    if size > DATA_MAX {
+        return Err(Kernel::InvalidArgument.status(1));
+    }
+    let (_, file) = objects::file(user.cspace, slot, Rights::READ)?;
+    let node = data_node(&file)?;
+    // At most DATA_MAX.
+    let mut data = buffer(size as usize)?;
+    let mut done = 0;
+    while done < data.len() {
+        let at = offset.checked_add(done as u64).ok_or(Kernel::InvalidArgument.status(2))?;
+        let read = node.read(at, &mut SliceMut(&mut data[done..])).map_err(fs::status)?;
+        // The file ends before the record's queues do.
+        if read == 0 {
+            return Err(Kernel::InvalidArgument.status(1));
+        }
+        done += read;
+    }
+    Ok(data)
+}
+
+/// Writes the record of `file`, held with `rights`, by `process` (none for
+/// a file in flight), and puts what its queues hold in `data`; the
+/// refusal of a file no record carries.
+#[inline(never)]
+fn describe_file(
+    file: &FileObject,
+    rights: Rights,
+    process: Option<&ProcessRef>,
+    local: &dyn Fn(u64) -> u32,
+    writer: &mut Writer<'_>,
+    data: &mut Vec<u8, Kmalloc>,
+) -> Result<CheckpointRefusal> {
+    let Some(kind) = kind_of(file) else { return Ok(CheckpointRefusal::FileKind) };
+    writer.u64(tag::TOKEN, description_token(file));
+    writer.u64(tag::KIND, kind.raw());
+    Status { flags: status_flags(file), rights: u64::from(rights.bits()) }.write(writer);
+    writer.u64(tag::OFFSET, *file.offset.lock());
+    let path = file.opened.path().filter(|&(path, cut)| !cut && path.first() == Some(&b'/'));
+    match path {
+        // A memory file's path is its name, which it is made with again.
+        Some((path, _)) if kind == FileKind::MemoryFile => {
+            let name = &path[MEMFD.len()..];
+            writer.bytes(tag::NAME, name.strip_suffix(DELETED).unwrap_or(name));
+        }
+        Some((path, _)) => writer.bytes(tag::PATH, path),
+        None => {}
+    }
+    if matches!(kind, FileKind::File | FileKind::Directory | FileKind::Fifo | FileKind::MemoryFile)
+    {
+        let stat = file.at.node.stat();
+        let node = NodeState {
+            kind: u32::from(crate::user::files::file_kind(stat.kind).raw()),
+            size: stat.size,
+            links: u64::from(stat.links),
+            number: stat.id,
+        };
+        node.write(writer);
+    }
+    if let Some(pages) = fs::shm::pages_of(&file.at.node) {
+        let size = file.at.node.stat().size;
+        Memory { pages: token::pages(&pages), seals: pages.seals().bits(), size }.write(writer);
+    }
+    let owner = file.owner();
+    if owner.id != 0 {
+        Owner { kind: owner.kind.raw(), number: local(owner.id) }.write(writer);
+    }
+    let why = match kind {
+        FileKind::Pipe | FileKind::Fifo => describe_pipe(file, writer, data)?,
+        FileKind::UnixSocket => describe_socket(file, local, writer, data)?,
+        FileKind::Terminal => describe_terminal(file, local, writer, data)?,
+        FileKind::Inet => inet_connection(file, writer),
+        FileKind::Counter
+        | FileKind::TimerFile
+        | FileKind::SignalFile
+        | FileKind::ProcessFile
+        | FileKind::WatchFile => describe_kernel_file(file, local, writer)?,
+        FileKind::File | FileKind::Directory | FileKind::MemoryFile | FileKind::EventQueue => {
+            CheckpointRefusal::None
+        }
+    };
+    if why != CheckpointRefusal::None {
+        return Ok(why);
+    }
+    describe_locks(file, process, local, writer)?;
+    Ok(CheckpointRefusal::None)
+}
+
+/// A network socket's part of its record. Its connection's state is a
+/// record of its own (ADR 0958), which the TCP part of a checkpoint
+/// writes from `fs::inet`; until that hook is there, a network socket is a
+/// kind of file no record carries.
+fn inet_connection(_file: &FileObject, _writer: &mut Writer<'_>) -> CheckpointRefusal {
+    CheckpointRefusal::FileKind
+}
+
+/// The way of the pipe's end `end` is.
+fn way_of(end: &pipe::End) -> Way {
+    match (end.write, end.reads_too()) {
+        (false, _) => Way::Reads,
+        (true, false) => Way::Writes,
+        (true, true) => Way::Both,
+    }
+}
+
+/// A pipe's end: the pipe by token, and, for an end that reads, the
+/// bytes it holds. A pipe that keeps records' bounds and holds some is a
+/// kind no record carries.
+fn describe_pipe(
+    file: &FileObject,
+    writer: &mut Writer<'_>,
+    data: &mut Vec<u8, Kmalloc>,
+) -> Result<CheckpointRefusal> {
+    let Some(end) = file.pipe_end() else { return Ok(CheckpointRefusal::FileKind) };
+    let pipe = end.pipe();
+    let way = way_of(end);
+    let mut bytes = 0;
+    if way != Way::Writes {
+        let records = if pipe.keeps_records() { pipe::RECORDS_MAX } else { 0 };
+        let (mut lengths, mut riding) = (room(records)?, room(pipe.riding())?);
+        data.try_reserve(pipe.size()).map_err(|_| error(Kernel::NoMemory))?;
+        let before = data.len();
+        pipe.snapshot(data, &mut lengths, &mut riding)?;
+        if !lengths.is_empty() || !riding.is_empty() {
+            return Ok(CheckpointRefusal::FileKind);
+        }
+        bytes = (data.len() - before) as u64;
+    }
+    let token = token::token(Named::Pipe, pipe.id());
+    PipeEnd { token, way, size: pipe.size() as u64, bytes }.write(writer);
+    Ok(CheckpointRefusal::None)
+}
+
+/// A Unix socket ([`socket_checkpoint::describe`]), and the files in
+/// flight in its queues by token, grouped by the queue and place they
+/// ride on.
+fn describe_socket(
+    file: &FileObject,
+    local: &dyn Fn(u64) -> u32,
+    writer: &mut Writer<'_>,
+    data: &mut Vec<u8, Kmalloc>,
+) -> Result<CheckpointRefusal> {
+    let Some(socket) = file.socket() else { return Ok(CheckpointRefusal::FileKind) };
+    let mut flights = room(0)?;
+    let why = {
+        let mut into = Describing { writer, data, flights: &mut flights, local };
+        socket_checkpoint::describe(socket, &mut into)?
+    };
+    if why != CheckpointRefusal::None {
+        return Ok(why);
+    }
+    let mut at = 0;
+    while at < flights.len() {
+        let place = (flights[at].queue, flights[at].place);
+        let count = flights[at..].iter().take_while(|f| (f.queue, f.place) == place).count();
+        let files = flights[at..at + count]
+            .iter()
+            .map(|flown| (description_token(&flown.file), u64::from(flown.rights.bits())));
+        Flight::write(writer, place, count, files);
+        at += count;
+    }
+    Ok(CheckpointRefusal::None)
+}
+
+/// A side of a terminal: the terminal by token, its number, settings,
+/// session and queues. Both sides carry it all, so that either brings it
+/// back: a container may hold only the side of a terminal its keeper
+/// made.
+fn describe_terminal(
+    file: &FileObject,
+    local: &dyn Fn(u64) -> u32,
+    writer: &mut Writer<'_>,
+    data: &mut Vec<u8, Kmalloc>,
+) -> Result<CheckpointRefusal> {
+    let Some(handle) = file.tty_handle() else { return Ok(CheckpointRefusal::FileKind) };
+    let (inputs, outputs) = tty::QUEUES;
+    let (mut input, mut output) = (room(inputs)?, room(outputs)?);
+    let saved = handle.tty().save(&mut input, &mut output)?;
+    let terminal = Terminal {
+        token: token::token(Named::Terminal, saved.id),
+        master: handle.master,
+        number: saved.number,
+        locked: saved.locked,
+        session: local(saved.session),
+        foreground: local(saved.foreground),
+        window: saved.window,
+    };
+    terminal.write(writer);
+    writer.bytes(tag::TERMIOS, &saved.termios);
+    let kept = &saved.line;
+    let count = kept.line_count.min(LINES_MAX);
+    let mut line = Line {
+        input: input.len() as u64,
+        output: output.len() as u64,
+        complete: kept.complete as u64,
+        literal: kept.literal,
+        column: kept.column as u64,
+        edit_column: kept.edit_column as u64,
+        output_stopped: kept.output_stopped,
+        line_count: count,
+        ..Line::EMPTY
+    };
+    line.lines[..count].copy_from_slice(&kept.lines[..count]);
+    line.write(writer);
+    append(data, &input)?;
+    append(data, &output)?;
+    Ok(CheckpointRefusal::None)
+}
+
+/// An event counter, a timer file, a signal file, a process file or a
+/// watch file: what each keeps beside its description.
+fn describe_kernel_file(
+    file: &FileObject,
+    local: &dyn Fn(u64) -> u32,
+    writer: &mut Writer<'_>,
+) -> Result<CheckpointRefusal> {
+    if let Some(counter) = file.counter() {
+        let (value, semaphore) = counter.saved();
+        Counter { value, semaphore }.write(writer);
+    } else if let Some(timer) = file.timer_file() {
+        let saved = timer.saved();
+        let timer = Timer {
+            clock: saved.clock,
+            set: saved.left_ns != 0,
+            left_ns: saved.left_ns,
+            interval_ns: saved.interval_ns,
+            ticks: saved.ticks,
+            cancel_on_set: saved.cancel_on_set,
+            canceled: saved.canceled,
+        };
+        timer.write(writer);
+    } else if let Some(signals) = file.signal_file() {
+        writer.u64(tag::SIGNALS, signals.mask());
+    } else if let Some(process) = file.process_file() {
+        let (number, ended) = process.of();
+        ProcessTarget { number: local(number), ended }.write(writer);
+    } else if let Some(watches) = file.watch_file() {
+        return describe_watches(watches, writer);
+    }
+    Ok(CheckpointRefusal::None)
+}
+
+/// A watch file's watches, by path in the view: one whose path is not
+/// known whole cannot be added again, and is a kind no record carries.
+/// The events queued are not kept, as with CRIU.
+fn describe_watches(file: &WatchFile, writer: &mut Writer<'_>) -> Result<CheckpointRefusal> {
+    let mut watches = room(file.count())?;
+    let next = fs::watch_file::saved(file, &mut watches)?;
+    for (number, mask, opened) in &watches {
+        let Some((path, false)) = opened.path() else { return Ok(CheckpointRefusal::FileKind) };
+        if path.first() != Some(&b'/') {
+            return Ok(CheckpointRefusal::FileKind);
+        }
+        Watch { number: *number, mask: *mask, path }.write(writer);
+    }
+    writer.u64(tag::WATCH_NEXT, u64::from(next));
+    Ok(CheckpointRefusal::None)
+}
+
+/// The locks on `file`'s node that its description holds, and those of
+/// `process`, which holds it, if any: a process's locks go with any of
+/// its descriptions of the file, as closing any of them lets go of them.
+fn describe_locks(
+    file: &FileObject,
+    process: Option<&ProcessRef>,
+    local: &dyn Fn(u64) -> u32,
+    writer: &mut Writer<'_>,
+) -> Result<()> {
+    let node = &file.at.node;
+    let count = locks::count_on(node);
+    if count == 0 {
+        return Ok(());
+    }
+    let mut held = room(count)?;
+    let mine = locks::Owner::Description(file.address());
+    let theirs = process.map(|process| locks::Owner::Process(process.number()));
+    let owns = |owner: locks::Owner| owner == mine || Some(owner) == theirs;
+    // The domain is settled: nothing took a lock since they were counted.
+    if !locks::held_on(node, &owns, &mut held) {
+        return Err(error(Kernel::Busy));
+    }
+    for lock in &held {
+        let process = match lock.owner {
+            locks::Owner::Process(number) => local(number),
+            locks::Owner::Description(_) => 0,
+        };
+        let record = Lock {
+            process,
+            whole: lock.space == locks::Space::Whole,
+            exclusive: lock.kind == locks::Kind::Exclusive,
+            start: lock.start,
+            end: lock.end,
+        };
+        record.write(writer);
+    }
+    Ok(())
+}
+
+/// An event queue: its watches, each with its target's token. A watch of
+/// a notification is a native object no record carries. The keeper adds
+/// them again with ordinary calls, last, once every target is there.
+fn describe_queue(
+    queue: &QueueRef,
+    rights: Rights,
+    writer: &mut Writer<'_>,
+) -> Result<CheckpointRefusal> {
+    let mut watches = room(queue.count())?;
+    match queue.saved(&mut watches) {
+        Err(status) if status == error(Kernel::NotSupported) => {
+            return Ok(CheckpointRefusal::NativeObject);
+        }
+        other => other?,
+    }
+    let address = alloc::sync::Arc::as_ptr(queue).addr();
+    writer.u64(tag::TOKEN, token::of_address(Named::Description, address));
+    writer.u64(tag::KIND, FileKind::EventQueue.raw());
+    Status { flags: 0, rights: u64::from(rights.bits()) }.write(writer);
+    for watch in &watches {
+        let state = watch.state;
+        let record = QueueWatch {
+            ident: watch.ident,
+            filter: watch.filter.raw(),
+            target: watch.target.as_deref().map_or(0, description_token),
+            options: state.options,
+            asked: state.asked,
+            enabled: state.enabled,
+            udata: state.udata,
+            triggered: state.triggered,
+            fflags: state.fflags,
+            value: state.value,
+            exclusive: watch.exclusive,
+        };
+        record.write(writer);
+    }
+    Ok(CheckpointRefusal::None)
+}
+
+/// COPY_OUT: copies the capability in `target`'s slot, or the file in
+/// flight, that `from` names to the caller's slot `to`.
+pub fn copy_out(
+    user: &UserRef,
+    target: &ProcessRef,
+    label: u32,
+    args: &[u64; 8],
+) -> Result<Answer> {
+    let a = process::CopyOutArgs::decode(args)?;
+    if !target.account().domain().frozen().1 {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    let to = SlotRef::new(user.cspace, a.to);
+    if a.from & IN_FLIGHT != 0 {
+        let flown = in_flight(target, a.from)?;
+        let kind = if flown.file.at.node.kind() == radix_vfs::Kind::Directory {
+            ObjectKind::Directory
+        } else {
+            ObjectKind::File
+        };
+        crate::user::files::install_file(user, to, kind, flown.rights, flown.file, false)?;
+    } else {
+        let from = SlotRef::new(target.cspace(), a.from);
+        crate::caps::derive(from, to, Derivation::COPY).map_err(cap_error)?;
+    }
+    answer(label, 0, [0; 8])
+}
+
+/// RESTORE: gives `file`, which the caller made with the ordinary calls
+/// and nothing has read or written, what its record says beyond them.
+pub fn restore(user: &UserRef, file: &FileRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = file::RestoreArgs::decode(args)?;
+    let bytes = copied_in(a.record.address, a.record.len, MAX as u64)?;
+    let space = numbers::space_at(user, a.numbers, Rights::CONTROL)?;
+    restore_record(user, file, &bytes, &space, &a)?;
+    answer(label, 0, [0; 8])
+}
+
+/// [`restore`] from the record's `bytes`, with `space` the container's
+/// number space. Out of line, as a record read whole is large.
+#[inline(never)]
+fn restore_record(
+    user: &UserRef,
+    file: &FileObject,
+    bytes: &[u8],
+    space: &NumbersRef,
+    a: &file::RestoreArgs,
+) -> Result<()> {
+    let record = FileRecord::read(bytes).map_err(invalid)?;
+    if kind_of(file) != Some(record.kind) {
+        return Err(error(Kernel::WrongKind));
+    }
+    let (data, mut passed) = queued(user, &record, a)?;
+    let machine = |local: u32| machine_number(space, local);
+    let restored = restore_kind(file, &record, &data, &mut passed, &machine)
+        .and_then(|()| restore_locks(file, &record, &machine))
+        .and_then(|()| restore_description(file, &record, &machine));
+    // A Unix socket among the files in flight that a failure left here
+    // goes now (`pipe::Passed`).
+    drop(passed);
+    fs::drop_deferred();
+    restored
+}
+
+/// What `record`'s queues held, read from the data file the caller
+/// passes, and the files in flight in them.
+#[inline(never)]
+fn queued(
+    user: &UserRef,
+    record: &FileRecord<'_>,
+    a: &file::RestoreArgs,
+) -> Result<(Vec<u8, Kmalloc>, Passed)> {
+    let size = record.data_size().ok_or(Kernel::InvalidArgument.status(0))?;
+    let data = read_data(user, a.data, a.offset, size)?;
+    let passed = passed_files(user, record, a.passed).inspect_err(|_| fs::drop_deferred())?;
+    Ok((data, passed))
+}
+
+/// The files in flight the caller passes, its slots' numbers in `passed`
+/// (u32 each, in the order of the record's FLIGHT entries), each with the
+/// rights it was sent with, as far as its slot has them.
+#[inline(never)]
+fn passed_files(user: &UserRef, record: &FileRecord<'_>, passed: UserBuffer) -> Result<Passed> {
+    let total: usize = record.flights().map(|flight| flight.count()).sum();
+    if passed.len != total as u64 * 4 {
+        return Err(Kernel::InvalidArgument.status(3));
+    }
+    // A file in flight takes 16 bytes of a record.
+    let slots = copied_in(passed.address, passed.len, (MAX / 4) as u64)?;
+    let mut numbers = slots.as_chunks::<4>().0.iter().map(|bytes| u32::from_le_bytes(*bytes));
+    let mut riding = room(record.flights().count())?;
+    for flight in record.flights() {
+        let mut slots = room(flight.count())?;
+        for number in numbers.by_ref().take(flight.count()) {
+            // Room was made for them.
+            let _ = slots.push_within_capacity(number);
+        }
+        let mut files = crate::user::files::files_of_slots(user, &slots)?
+            .ok_or(Kernel::InvalidArgument.status(3))?;
+        for (one, (_, rights)) in files.iter_mut().zip(flight.files()) {
+            one.rights = one.rights.intersection(Rights::from_bits_truncate(rights as u16));
+        }
+        // Room was made for each FLIGHT entry.
+        let _ = riding.push_within_capacity((flight.queue, flight.place, files));
+    }
+    Ok(riding)
+}
+
+/// Gives `file` the state of its kind its record keeps, with `data` its
+/// queues' bytes and `passed` the files in flight in them; `machine` gives
+/// the machine number of a process of the container.
+#[inline(never)]
+fn restore_kind(
+    file: &FileObject,
+    record: &FileRecord<'_>,
+    data: &[u8],
+    passed: &mut Passed,
+    machine: &dyn Fn(u32) -> u64,
+) -> Result<()> {
+    let wrong = error(Kernel::WrongKind);
+    match record.kind {
+        FileKind::Pipe | FileKind::Fifo => restore_pipe(file, record, data)?,
+        FileKind::UnixSocket => {
+            let socket = file.socket().ok_or(wrong)?;
+            socket_checkpoint::restore(socket, record, data, passed, machine)?;
+        }
+        FileKind::Terminal => restore_terminal(file, record, data, machine)?,
+        FileKind::Counter => {
+            let counter = file.counter().ok_or(wrong)?;
+            let state = record.counter.ok_or(Kernel::InvalidArgument.status(tag::COUNTER))?;
+            if counter.saved().1 != state.semaphore {
+                return Err(wrong);
+            }
+            counter.restore(state.value);
+        }
+        FileKind::TimerFile => {
+            let state = record.timer.ok_or(Kernel::InvalidArgument.status(tag::TIMER))?;
+            let saved = fs::timer_file::Saved {
+                clock: state.clock,
+                left_ns: state.left_ns,
+                interval_ns: state.interval_ns,
+                ticks: state.ticks,
+                cancel_on_set: state.cancel_on_set,
+                canceled: state.canceled,
+            };
+            fs::timer_file::restore(&file.at.node, &saved)?;
+        }
+        FileKind::WatchFile => {
+            let watches = file.watch_file().ok_or(wrong)?;
+            let mut numbers = room(record.watches().count())?;
+            for watch in record.watches() {
+                // Room was made for each.
+                let _ = numbers.push_within_capacity(watch.number);
+            }
+            let next = record.watch_next.unwrap_or_else(|| numbers.last().map_or(1, |&n| n + 1));
+            fs::watch_file::renumber(watches, &numbers, next)?;
+        }
+        FileKind::Inet => inet_restore(file, record)?,
+        FileKind::File
+        | FileKind::Directory
+        | FileKind::MemoryFile
+        | FileKind::SignalFile
+        | FileKind::ProcessFile
+        | FileKind::EventQueue => {}
+    }
+    // Files in flight on no queue the record has.
+    if !passed.is_empty() {
+        return Err(Kernel::InvalidArgument.status(3));
+    }
+    Ok(())
+}
+
+/// A network socket's connection comes back from a record of its own
+/// (ADR 0958), which the TCP part of a restore takes through `fs::inet`;
+/// until that hook is there, not_supported.
+fn inet_restore(_file: &FileObject, _record: &FileRecord<'_>) -> Result<()> {
+    Err(error(Kernel::NotSupported))
+}
+
+/// A pipe's end: the pipe's size, and, from an end that reads, its bytes.
+/// Two descriptions of one pipe's reading end both carry them: the second
+/// finds them there.
+fn restore_pipe(file: &FileObject, record: &FileRecord<'_>, data: &[u8]) -> Result<()> {
+    let end = file.pipe_end().ok_or(error(Kernel::WrongKind))?;
+    let state = record.pipe.ok_or(Kernel::InvalidArgument.status(tag::PIPE))?;
+    if way_of(end) != state.way {
+        return Err(error(Kernel::WrongKind));
+    }
+    let pipe = end.pipe();
+    if state.size != pipe.size() as u64 {
+        pipe.resize(state.size)?;
+    }
+    // The record's data is the pipe's bytes alone.
+    if data.is_empty() {
+        return Ok(());
+    }
+    match pipe.len() {
+        0 => socket_checkpoint::fill_plain(pipe, data),
+        held if held as u64 == state.bytes => Ok(()),
+        _ => Err(error(Kernel::Busy)),
+    }
+}
+
+/// A side of a terminal: the master takes its number back in its folder,
+/// and the first side restored gives the terminal its state
+/// ([`tty::Tty::restore`]). The processes of its session must be restored
+/// before it, as they are what it controls.
+fn restore_terminal(
+    file: &FileObject,
+    record: &FileRecord<'_>,
+    data: &[u8],
+    machine: &dyn Fn(u32) -> u64,
+) -> Result<()> {
+    let handle = file.tty_handle().ok_or(error(Kernel::WrongKind))?;
+    let state = record.terminal.ok_or(Kernel::InvalidArgument.status(tag::TERMINAL))?;
+    if state.master != handle.master {
+        return Err(error(Kernel::WrongKind));
+    }
+    let tty = handle.tty();
+    if state.master {
+        tty::Tty::take_number(tty, state.number)?;
+    }
+    let (Some(line), Some(termios)) = (record.line, record.termios) else { return Ok(()) };
+    let termios = <[u8; radix_tty::TERMIOS_SIZE]>::try_from(termios)
+        .map_err(|_| Kernel::InvalidArgument.status(tag::TERMIOS))?;
+    let input_len = usize::try_from(line.input).map_err(|_| error(Kernel::InvalidArgument))?;
+    let (input, output) =
+        data.split_at_checked(input_len).ok_or(Kernel::InvalidArgument.status(tag::LINE))?;
+    let mut lines = [0u16; radix_tty::LINES];
+    let count = line.line_count.min(radix_tty::LINES);
+    lines[..count].copy_from_slice(&line.lines()[..count]);
+    let saved = tty::Saved {
+        id: tty.id(),
+        number: state.number,
+        locked: state.locked,
+        session: machine(state.session),
+        foreground: machine(state.foreground),
+        window: state.window,
+        termios,
+        line: radix_tty::Saved {
+            complete: line.complete as usize,
+            literal: line.literal,
+            column: line.column as usize,
+            edit_column: line.edit_column as usize,
+            output_stopped: line.output_stopped,
+            lines,
+            line_count: count,
+        },
+    };
+    tty::Tty::restore(tty, &saved, input, output)
+}
+
+/// Takes the locks the record lists again: its description's, and those
+/// of the container's processes it names.
+#[inline(never)]
+fn restore_locks(
+    file: &FileObject,
+    record: &FileRecord<'_>,
+    machine: &dyn Fn(u32) -> u64,
+) -> Result<()> {
+    for lock in record.locks() {
+        let (owner, me) = if lock.process == 0 {
+            file.note_locked();
+            (locks::Owner::Description(file.address()), 0)
+        } else {
+            let number = machine(lock.process);
+            let process = objects::process_by_number(number)
+                .ok_or(Kernel::InvalidArgument.status(tag::LOCK))?;
+            process.note_record_locks();
+            (locks::Owner::Process(number), number)
+        };
+        let space = if lock.whole { locks::Space::Whole } else { locks::Space::Range };
+        let kind = if lock.exclusive { locks::Kind::Exclusive } else { locks::Kind::Shared };
+        let taken = locks::Lock { owner, space, kind, start: lock.start, end: lock.end };
+        // Another lock in the way: the keeper restores what conflicts.
+        locks::lock(&file.at.node, taken, Some(kind), false, me).map_err(|status| {
+            if status == error(Kernel::WouldBlock) { error(Kernel::Busy) } else { status }
+        })?;
+    }
+    Ok(())
+}
+
+/// The description's status flags, owner and, for a file read by
+/// position, offset.
+#[inline(never)]
+fn restore_description(
+    file: &FileObject,
+    record: &FileRecord<'_>,
+    machine: &dyn Fn(u32) -> u64,
+) -> Result<()> {
+    let flags = DescriptionFlags(record.status.flags);
+    let description = fs::Description {
+        append: flags.contains(DescriptionFlags::APPEND),
+        non_blocking: flags.contains(DescriptionFlags::NON_BLOCKING),
+        ..file.description()
+    };
+    file.set_description(description);
+    if let Some(owner) = record.owner {
+        let kind =
+            OwnerKind::from_raw(owner.kind).ok_or(Kernel::InvalidArgument.status(tag::OWNER))?;
+        file.set_owner(fs::Owner { kind, id: machine(owner.number) });
+    }
+    if matches!(record.kind, FileKind::File | FileKind::MemoryFile) {
+        *file.offset.lock() = record.offset;
+    }
+    Ok(())
+}

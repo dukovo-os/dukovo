@@ -250,6 +250,14 @@ impl Opened {
         opened
     }
 
+    /// The path `path` leads to beneath where this one leads: as an open by
+    /// `path` from a directory opened here notes it.
+    pub fn beneath(&self, path: &[u8]) -> Opened {
+        let mut opened = *self;
+        opened.join(path);
+        opened
+    }
+
     /// The path made of `parts` as they are, for a file that no directory
     /// holds, whose name is no path to work out: a memory file's
     /// `/memfd:NAME (deleted)`, where NAME may hold slashes. A longer one

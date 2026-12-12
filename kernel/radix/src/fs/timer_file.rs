@@ -337,6 +337,73 @@ impl TimerFile {
     }
 }
 
+/// What a checkpoint keeps of a timer file (ADR 0957).
+#[derive(Clone, Copy)]
+pub struct Saved {
+    /// The clock it counts.
+    pub clock: ClockKind,
+    /// How long until it expires next (0: it will not).
+    pub left_ns: u64,
+    /// How long after expiring it expires again (0: it does not).
+    pub interval_ns: u64,
+    /// Its expiries not read.
+    pub ticks: u64,
+    /// Whether setting the wall clock cancels it.
+    pub cancel_on_set: bool,
+    /// Whether that happened since it was last read.
+    pub canceled: bool,
+}
+
+impl TimerFile {
+    /// What a checkpoint keeps of it, counted as a read would count it.
+    pub fn saved(&self) -> Saved {
+        let (mono, wall) = clocks();
+        let mut state = *self.state.lock();
+        state.advance(self.clock, mono, wall);
+        let (left_ns, interval_ns) = self.left(&state, mono, wall);
+        Saved {
+            clock: self.clock,
+            left_ns,
+            interval_ns,
+            ticks: state.ticks,
+            cancel_on_set: state.cancel_on_set,
+            canceled: state.cancelled,
+        }
+    }
+}
+
+/// Gives the timer file of `node`, which nothing has set or read, what a
+/// checkpoint kept of one ([`TimerFile::saved`]): set to expire as long
+/// from now as it had left, with its expiries not read and whether it
+/// was canceled. One that setting the wall clock cancels is set at that
+/// time of day, as only such a timer can be.
+///
+/// # Errors
+///
+/// As [`set`].
+pub fn restore(node: &NodeRef, saved: &Saved) -> Result<(), Status> {
+    let file = timer_of(node).ok_or(Kernel::InvalidArgument.status(0))?;
+    if file.clock != saved.clock {
+        return Err(Kernel::WrongKind.status(0));
+    }
+    let (flags, value) = if saved.cancel_on_set && file.clock == ClockKind::Realtime {
+        let (_, wall) = clocks();
+        let at = if saved.left_ns == 0 { 0 } else { wall.saturating_add(saved.left_ns) };
+        (TimerSetFlags::ABSOLUTE.union(TimerSetFlags::CANCEL_ON_SET), at)
+    } else {
+        (TimerSetFlags::NONE, saved.left_ns)
+    };
+    set(node, flags, value, saved.interval_ns)?;
+    {
+        let mut state = file.state.lock();
+        state.ticks = saved.ticks;
+        state.cancelled = saved.canceled && state.cancel_on_set;
+        file.ready.store(state.readable(), Ordering::Release);
+    }
+    file.changed();
+    Ok(())
+}
+
 /// What a read found.
 enum Taken {
     /// It had expired this many times.

@@ -29,8 +29,7 @@
 
 use alloc::sync::Weak;
 use alloc::vec::Vec;
-use core::hash::Hasher;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 
 use radix_abi::address_space::PAGE_SIZE;
 use radix_abi::checkpoint::{PageRun, RegionKind, RegionRecord};
@@ -152,30 +151,10 @@ fn note(root: &DomainRef, frames: &[Noted]) -> Result<()> {
     Ok(())
 }
 
-/// The key of the tokens that name shared pages in region records, made
-/// at its first use: a token tells two mappings of the same pages apart
-/// from others, and nothing of the kernel.
-static TOKEN_KEY: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-
-/// The token of `pages` in a region record.
+/// The token of `pages` in a region record, which file records give the
+/// same pages too (`crate::user::checkpoint::token`).
 fn token(pages: &SharedPages) -> u64 {
-    let key = |at: usize| {
-        let made = crate::user::random::u64() | 1;
-        match TOKEN_KEY[at].compare_exchange(0, made, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => made,
-            Err(kept) => kept,
-        }
-    };
-    let [k0, k1] = [0, 1].map(|at| match TOKEN_KEY[at].load(Ordering::Relaxed) {
-        0 => key(at),
-        kept => kept,
-    });
-    // SipHash-2-4, which core keeps only as a deprecated name: a keyed
-    // hash that no one without the key can turn back.
-    #[allow(deprecated, reason = "core's SipHasher is SipHash-2-4, still the one wanted")]
-    let mut hasher = core::hash::SipHasher::new_with_keys(k0, k1);
-    hasher.write_u64(pages.serial());
-    hasher.finish()
+    crate::user::checkpoint::token::pages(pages)
 }
 
 /// The region that holds every page from `start` to `end`: not_mapped if
@@ -281,6 +260,23 @@ pub struct Saved {
 fn read_page(node: &NodeRef, from: u64, phys: u64) -> Result<()> {
     let read = node.read(from, &mut FrameOut { phys }).map_err(crate::fs::status)?;
     if read as u64 == PAGE_SIZE { Ok(()) } else { Err(File::Io.status(1)) }
+}
+
+/// Fills the first `count` pages of `pages`, which nothing maps yet, from
+/// `node` at `offset`, whole pages: a System V segment made again by a
+/// restore (radix-directory(2)'s `ipc_restore`).
+pub fn fill_shared(pages: &SharedPages, node: &NodeRef, offset: u64, count: u64) -> Result<()> {
+    for page in 0..count {
+        let from = page
+            .checked_mul(PAGE_SIZE)
+            .and_then(|at| offset.checked_add(at))
+            .ok_or(Kernel::InvalidArgument.status(3))?;
+        let phys = pages.make(page).map_err(|_| error(Kernel::NoMemory))?;
+        let read = read_page(node, from, phys);
+        crate::user::memory::unshare_page(phys);
+        read?;
+    }
+    Ok(())
 }
 
 /// The error a fault that could not read a swapped-out page back is.

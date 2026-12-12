@@ -58,8 +58,12 @@ pub fn watched() -> bool {
 pub struct Watch {
     /// The address of the node it is of, while the table holds it.
     key: usize,
-    /// Its number in its watch file, the `wd` of its events.
-    pub number: u32,
+    /// Its number in its watch file, the `wd` of its events: a restore
+    /// gives it the one it had (ADR 0957).
+    number: AtomicU32,
+    /// The path of what it watches, as the program named it, for a
+    /// checkpoint.
+    path: super::Opened,
     /// The events it asks for, and `IN_ONESHOT` and `IN_EXCL_UNLINK` if
     /// it has them: Linux's bits.
     mask: AtomicU32,
@@ -72,6 +76,22 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// Its number in its watch file, the `wd` of its events.
+    pub fn number(&self) -> u32 {
+        self.number.load(Ordering::Relaxed)
+    }
+
+    /// Gives it number `number`, as a restore does, before it tells of
+    /// any event.
+    pub fn renumber(&self, number: u32) {
+        self.number.store(number, Ordering::Relaxed);
+    }
+
+    /// The path of what it watches, as the program named it.
+    pub fn path(&self) -> &super::Opened {
+        &self.path
+    }
+
     /// The events it asks for and its flags.
     pub fn mask(&self) -> u32 {
         self.mask.load(Ordering::Relaxed)
@@ -155,7 +175,7 @@ fn first_of(bucket: &Bucket, key: usize) -> usize {
 /// no_memory if there is no room for it.
 pub fn add(
     inbox: Weak<Inbox, Kmalloc>,
-    number: u32,
+    (number, path): (u32, super::Opened),
     mask: u32,
     node: &NodeRef,
     charge: Charge,
@@ -164,7 +184,8 @@ pub fn add(
     let key = key_of(node);
     let watch = mem::arc(Watch {
         key,
-        number,
+        number: AtomicU32::new(number),
+        path,
         mask: AtomicU32::new(mask),
         gone: AtomicBool::new(false),
         inbox,
@@ -341,7 +362,7 @@ fn collect(
                 continue;
             };
             let bits = if hears { notice.bits } else { 0 };
-            let number = watch.number;
+            let number = watch.number();
             let entry = if ends {
                 watch.gone.store(true, Ordering::Release);
                 Some(bucket.remove(at))

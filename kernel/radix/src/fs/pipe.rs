@@ -303,6 +303,16 @@ pub struct Pipe {
     keeps_records: bool,
 }
 
+/// A file riding on a pipe's bytes, as a checkpoint finds it (ADR 0957).
+pub struct Riding {
+    /// Its place: the byte, or for a pipe that keeps records' bounds the
+    /// record, it rides on, counted from the first the pipe holds.
+    pub place: u64,
+    /// The file, and the rights it was sent with.
+    pub file: FileRef,
+    pub rights: Rights,
+}
+
 /// Pipes by the address of their node.
 type ByNode = Vec<(usize, Weak<Pipe, Kmalloc>), Kmalloc>;
 
@@ -540,6 +550,70 @@ impl Pipe {
         keep(old.into_inner());
         self.changed();
         Ok(wanted)
+    }
+
+    /// Its number, which both ends' nodes show.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Whether it is a named pipe.
+    pub fn is_named(&self) -> bool {
+        self.named.is_some()
+    }
+
+    /// How many files ride on its bytes.
+    pub fn riding(&self) -> usize {
+        self.files.load(Ordering::Acquire)
+    }
+
+    /// What a checkpoint keeps of what it holds (ADR 0957), oldest first:
+    /// its bytes, copied to `bytes`, the lengths of its records, if it
+    /// keeps their bounds, to `records`, and the files riding on them to
+    /// `riding`. Each was given room for them all before, as nothing is
+    /// allocated with the pipe locked: busy if one was not, as a pipe of a
+    /// settled domain does not change.
+    pub fn snapshot(
+        &self,
+        bytes: &mut Vec<u8, Kmalloc>,
+        records: &mut Vec<u64, Kmalloc>,
+        riding: &mut Vec<Riding, Kmalloc>,
+    ) -> Result<(), Status> {
+        let buffer = self.buffer.lock();
+        let len = buffer.ring.len();
+        let count = buffer.records.as_ref().map_or(0, |records| records.count);
+        let files: usize = buffer.attachments.iter().map(|a| a.files.len()).sum();
+        if bytes.capacity() - bytes.len() < len
+            || records.capacity() - records.len() < count
+            || riding.capacity() - riding.len() < files
+        {
+            return Err(Kernel::Busy.status(0));
+        }
+        // Room was made for them all above.
+        let _ = buffer.ring.peek_with::<()>(len, &mut |run| {
+            for &byte in run {
+                let _ = bytes.push_within_capacity(byte);
+            }
+            Ok(())
+        });
+        let first = match &buffer.records {
+            Some(kept) => {
+                for at in 0..kept.count {
+                    let length = kept.lengths[(kept.first + at) % RECORDS_MAX];
+                    let _ = records.push_within_capacity(u64::from(length));
+                }
+                kept.taken
+            }
+            None => buffer.taken,
+        };
+        for attachment in buffer.attachments.iter() {
+            for passed in &attachment.files {
+                let place = attachment.at - first;
+                let file = passed.file.clone();
+                let _ = riding.push_within_capacity(Riding { place, file, rights: passed.rights });
+            }
+        }
+        Ok(())
     }
 
     /// How many Unix sockets ride on its bytes.
@@ -1043,6 +1117,11 @@ impl End {
     /// The pipe.
     pub fn pipe(&self) -> &Pipe {
         &self.pipe
+    }
+
+    /// Whether a writing end reads too.
+    pub fn reads_too(&self) -> bool {
+        self.reads_too
     }
 
     /// The events `poll` finds on it ([`Pipe::events`]).

@@ -45,7 +45,7 @@
 //! a thread's IPC state; a ring's queues. None is held across a block.
 
 pub(crate) mod account;
-mod checkpoint;
+pub(crate) mod checkpoint;
 mod clock;
 pub mod crash;
 pub(crate) mod credentials;

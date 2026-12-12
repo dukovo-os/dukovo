@@ -2087,8 +2087,8 @@ pub fn method(
         process::SAVE_THREAD => super::checkpoint::save_thread(target, label, args),
         process::RESTORE => super::checkpoint::restore(user, target, label, args),
         process::RESTORE_THREAD => super::checkpoint::restore_thread(target, label, args),
-        // Open files and native objects are a later part's (ADR 0957).
-        process::DESCRIBE | process::COPY_OUT => Err(error(Kernel::NotSupported)),
+        process::DESCRIBE => super::checkpoint::describe(user, target, label, args),
+        process::COPY_OUT => super::checkpoint::copy_out(user, target, label, args),
         _ if label >= process::FORK => posix::method(user, slot, target, label, args),
         _ => Err(error(Kernel::NoSuchMethod)),
     }

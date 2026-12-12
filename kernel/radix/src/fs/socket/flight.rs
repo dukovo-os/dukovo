@@ -187,3 +187,96 @@ pub(super) fn send_record(
         }
     }
 }
+
+/// Puts `bytes` back in `pipe`, empty and big enough for them, as a
+/// restore gives a queue again what it held (ADR 0957): as records of
+/// `records`' lengths if it keeps their bounds, else as a stream, with
+/// each of `riding`'s files, by place (the byte or record, counted from
+/// the first, they ride on), going in through the rule for sockets on
+/// their way as a send's do. busy if it does not fit at once.
+pub(crate) fn fill(
+    pipe: &Pipe,
+    bytes: &[u8],
+    records: Option<&[u64]>,
+    riding: &mut dyn Iterator<Item = (u64, Files)>,
+) -> Result<(), Status> {
+    let busy = |err: Status| {
+        if err == Kernel::WouldBlock.status(0) { Kernel::Busy.status(0) } else { err }
+    };
+    let mut next = riding.next();
+    // Each piece goes with the files riding on its first byte or record.
+    let put = |piece: &[u8], files: Option<Files>, record: bool| -> Result<(), Status> {
+        let mut files = files.filter(|files| !files.is_empty());
+        let queue = Queue::pipe(pipe);
+        let mut admit = |sent: &Files| -> Result<(), Status> {
+            let _sending = hold();
+            check(sent, queue)
+        };
+        if record {
+            pipe.write_record_admitted(&Slice(piece), &mut files, &mut admit).map_err(busy)?;
+            return Ok(());
+        }
+        let mut done = 0;
+        if files.is_some() {
+            let first = piece.len().min(ATOMIC);
+            done = pipe
+                .write_admitted(&Slice(&piece[..first]), &mut files, false, &mut admit)
+                .map_err(busy)?;
+        }
+        while done < piece.len() {
+            done += pipe.write(&Slice(&piece[done..]), true, false).map_err(busy)?;
+        }
+        Ok(())
+    };
+    match records {
+        Some(lengths) => {
+            let mut at = 0usize;
+            for (number, &length) in lengths.iter().enumerate() {
+                let end = usize::try_from(length).ok().and_then(|length| at.checked_add(length));
+                let record = end.and_then(|end| bytes.get(at..end));
+                let record = record.ok_or(Kernel::InvalidArgument.status(0))?;
+                let files = match next.take() {
+                    Some((place, files)) if place == number as u64 => {
+                        next = riding.next();
+                        Some(files)
+                    }
+                    other => {
+                        next = other;
+                        None
+                    }
+                };
+                put(record, files, true)?;
+                at += record.len();
+            }
+        }
+        None => {
+            let mut at = 0usize;
+            while at < bytes.len() {
+                let files = match next.take() {
+                    Some((place, files)) if place == at as u64 => {
+                        next = riding.next();
+                        Some(files)
+                    }
+                    other => {
+                        next = other;
+                        None
+                    }
+                };
+                // Up to the byte the next files ride on.
+                let end = next.as_ref().map_or(bytes.len(), |(place, _)| {
+                    usize::try_from(*place).unwrap_or(usize::MAX).min(bytes.len())
+                });
+                if end <= at {
+                    return Err(Kernel::InvalidArgument.status(0));
+                }
+                put(&bytes[at..end], files, false)?;
+                at = end;
+            }
+        }
+    }
+    // Files on no byte or record that is there.
+    if next.is_some() {
+        return Err(Kernel::InvalidArgument.status(0));
+    }
+    Ok(())
+}

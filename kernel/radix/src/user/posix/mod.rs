@@ -205,6 +205,17 @@ pub fn set_directory(process: &ProcessObject, path: &[u8]) -> bool {
     exec::copied(path).is_ok_and(|copy| keep_directory(process, copy))
 }
 
+/// Notes `path`, from the root, as the file `process` last ran, as a
+/// restore gives it back (ADR 0957): what `/proc/PID/exe` shows. False
+/// with no memory for it.
+pub fn set_image(process: &ProcessObject, path: &[u8]) -> bool {
+    let opened = crate::fs::Opened::from_root(path);
+    let Ok(image) = alloc::sync::Arc::try_new_in(opened, kmalloc()) else { return false };
+    let old = process.posix.lock().image.replace(image);
+    drop(old);
+    true
+}
+
 /// Notes `/` and `real`, a directory's path beneath the root as
 /// radix-directory(2)'s `enter` found it (`.` for the root itself), as
 /// `process`'s working directory, if there is memory for it.
@@ -499,6 +510,25 @@ pub fn ids_of(process: &ProcessRef) -> Result<(u64, u64, u64)> {
         let member = tree.get(process.number()).ok_or(error(Kernel::NoSuchProcess))?;
         Ok((member.pid, member.group, member.session))
     })
+}
+
+/// The live processes of session `session`, which a restored terminal
+/// controls again (ADR 0957).
+pub fn session_members(session: u64) -> Result<Vec<ProcessRef, Kmalloc>> {
+    let mut members = Vec::new_in(kmalloc());
+    with_tree(|tree| -> Result<()> {
+        for member in tree.members() {
+            if member.session != session
+                || matches!(member.life, radix_posix::tree::Life::Zombie { .. })
+            {
+                continue;
+            }
+            members.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+            let _ = members.push_within_capacity(member.handle.clone());
+        }
+        Ok(())
+    })?;
+    Ok(members)
 }
 
 /// Whether `process` adopts its descendants' orphans and the signal it gets

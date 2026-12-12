@@ -970,6 +970,31 @@ fn ipc_places_name_objects_as_linuxs_stat_commands_ask() {
     assert_eq!(table.highest(), None);
 }
 
+#[test]
+fn ipc_objects_go_back_at_their_numbers() {
+    let mut table: Table<&str, Global> = Table::new(4, Global);
+    let id = 5 * ipc::IPCMNI + 2;
+    table.insert_at(id, 7, "a").unwrap();
+    assert_eq!((table.get(id), table.find(7), table.len()), (Some(&"a"), Some(id), 1));
+    // The places before it stay free, and an object made next takes the
+    // first, with the sequence going on.
+    assert_eq!(table.id_at(0), None);
+    let b = table.insert(8, "b").unwrap();
+    assert_eq!(b, 6 * ipc::IPCMNI);
+    // A place or key taken is refused, with the object back.
+    assert_eq!(table.insert_at(ipc::IPCMNI + 2, 9, "c"), Err((TableError::Taken, "c")));
+    assert_eq!(table.insert_at(3, 7, "c"), Err((TableError::Taken, "c")));
+    // Two private objects may be put back.
+    table.insert_at(3, ipc::PRIVATE, "c").unwrap();
+    assert_eq!(table.insert_at(1, ipc::PRIVATE, "d"), Ok(()));
+    assert_eq!(table.insert_at(4, 10, "e"), Err((TableError::Full, "e")));
+    assert_eq!(table.highest(), Some(3));
+    // Past the most places, or a sequence past the largest number.
+    let mut table: Table<&str, Global> = Table::new(2, Global);
+    assert_eq!(table.insert_at(2, 1, "a"), Err((TableError::Full, "a")));
+    assert_eq!(table.insert_at(u32::MAX, 1, "a"), Err((TableError::Taken, "a")));
+}
+
 fn sem(number: u16, op: i16, flags: u16) -> Operation {
     Operation { number, op, flags }
 }

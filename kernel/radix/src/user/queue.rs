@@ -309,6 +309,61 @@ pub struct Watch {
     _charge: Charge,
 }
 
+/// What a checkpoint keeps of one of an event queue's watches (ADR 0957).
+pub struct SavedWatch {
+    /// Its ident: the descriptor's number, or a user event's.
+    pub ident: u64,
+    /// What it watches for.
+    pub filter: QueueFilter,
+    /// The description it watches, if it watches one that is still open.
+    pub target: Option<Arc<FileObject, Kmalloc>>,
+    /// What it keeps between looks.
+    pub state: watch::Saved,
+    /// Whether it is exclusive.
+    pub exclusive: bool,
+}
+
+impl EventQueue {
+    /// How many watches it has: room for what [`EventQueue::saved`]
+    /// copies.
+    pub fn count(&self) -> usize {
+        let registry = self.registry.lock();
+        let watching = registry.descriptors.iter().flatten().filter(|watch| watch.is_some());
+        watching.count() + registry.users.len()
+    }
+
+    /// Copies what a checkpoint keeps of each of its watches to `out`,
+    /// which was given room for them all: busy if it was not, and
+    /// not_supported for a watch of a notification, a native object no
+    /// file record carries.
+    pub fn saved(&self, out: &mut Vec<SavedWatch, Kmalloc>) -> Result<()> {
+        let registry = self.registry.lock();
+        let descriptors = registry.descriptors.iter().flatten().flatten();
+        let all = descriptors.chain(registry.users.iter());
+        if all.clone().count() > out.capacity() - out.len() {
+            return Err(error(Kernel::Busy));
+        }
+        for watch in all {
+            let target = match &watch.watched {
+                Watched::File(file) => file.upgrade(),
+                Watched::Notification(_) => return Err(error(Kernel::NotSupported)),
+                Watched::User => None,
+            };
+            let state = watch.held.lock().state.saved();
+            let saved = SavedWatch {
+                ident: watch.ident,
+                filter: watch.filter,
+                target,
+                state,
+                exclusive: watch.exclusive,
+            };
+            // Room was looked for above.
+            let _ = out.push_within_capacity(saved);
+        }
+        Ok(())
+    }
+}
+
 /// What a watch keeps between looks.
 struct Held {
     /// kqueue's state of it.

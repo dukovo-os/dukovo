@@ -101,6 +101,11 @@ impl SignalFile {
         }
     }
 
+    /// The signals it reads: what a checkpoint keeps (ADR 0957).
+    pub fn mask(&self) -> u64 {
+        self.mask.load(Ordering::Acquire)
+    }
+
     /// What `poll` finds: readable while a signal of the mask is pending
     /// for the running thread, blocked or not.
     pub fn events(&self) -> u16 {
