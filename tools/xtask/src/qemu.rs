@@ -316,7 +316,7 @@ impl Machine {
         };
         args.extend(["-drive".into(), drive]);
         match self.media {
-            Media::Usb => args.extend([
+            Media::Usb | Media::UsbIso => args.extend([
                 "-device".into(),
                 "qemu-xhci,id=xhci".into(),
                 "-device".into(),
@@ -436,7 +436,7 @@ pub fn run_command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         None if installed => Media::Disk,
         None => ctx.config.run.media,
     };
-    if installed && media.is_cd() {
+    if installed && media.is_iso() {
         crate::bail!("an installed system's disk is not a CD-ROM; give --media usb or disk");
     }
     let headless = args.flag("--headless") || !has_display();
@@ -475,9 +475,10 @@ pub fn run_command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     overrides.account = account.account(ctx)?;
 
     require_qemu()?;
-    // A CD-ROM holds the ISO; a USB stick or a disk the disk image.
+    // A CD-ROM holds the ISO, and so does a stick it was written to; a
+    // USB stick or a disk the disk image.
     let kind = match media {
-        Media::Cdrom | Media::IdeCdrom => image::Kind::Iso,
+        Media::Cdrom | Media::IdeCdrom | Media::UsbIso => image::Kind::Iso,
         _ if installed => image::Kind::Installed,
         _ => image::Kind::Stick,
     };

@@ -145,6 +145,12 @@ check that the disc was burned whole:
 system-release check /volumes/cd0/release
 ```
 
+The ISO also works written whole to a USB stick, as a Linux ISO does,
+with any of the tools above: the live system finds it on the stick and
+installs from it ([ADR
+1117](https://github.com/dukovo-os/dukovo/blob/main/docs/adr/1117-the-iso-written-to-a-usb-stick-is-an-install-medium.md)).
+The `.img` is still the stick's own image, made for it.
+
 ## Trying the image without a stick
 
 `./ob run` boots the same image in QEMU, attached as a virtual USB stick on

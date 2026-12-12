@@ -735,14 +735,11 @@ const ISO_PVD_LEN: usize = 2048;
 const ISO_PVD_START: &[u8] = b"\x01CD001";
 const ISO_VOLUME_ID: core::ops::Range<usize> = 40..72;
 
-/// Whether `/devices/<name>` is the install DVD: an optical drive, as its
-/// `/kernel/block/<name>/disc` file says, whose disc has an ISO 9660
-/// volume labelled [`LIVE_DISC_LABEL`] (ADR 0433). Only a disc counts: a
-/// disk with such a volume on it is not the medium Dukovo started from.
+/// Whether `/devices/<name>`, a disk with no partitions, holds the
+/// install ISO: an ISO 9660 volume labelled [`LIVE_DISC_LABEL`], on an
+/// optical drive's disc (ADR 0433) or written whole to a disk, as to a
+/// USB stick, which the firmware starts as it starts the DVD (ADR 1117).
 fn live_disc(root: &Dir, name: &str) -> bool {
-    if root.read_file(&format!("kernel/block/{name}/disc")).is_err() {
-        return false;
-    }
     let Ok(device) = root.open(&format!("devices/{name}"), OpenFlags::NONE, Rights::READ) else {
         return false;
     };
