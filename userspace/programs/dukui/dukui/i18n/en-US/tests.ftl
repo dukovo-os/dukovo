@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
 # These messages serve DukUI's own tests: the types they derive
 # `CommandArg` and `Reason` on name them.
 
