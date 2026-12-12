@@ -1051,9 +1051,12 @@ session of any kind ends.
 authd keeps nothing about screen sessions on disk. After it starts again,
 *sessiond* names the sessions it knows with *screen-sessions*, and authd
 takes back each one the kernel still has. Their keepers are no longer its
-children, so it finds their end in _/processes_ (*radix-proc*(5)), and
-its signals may not reach processes that are no longer below it
-(ADR 1120).
+children, so it finds their end in _/processes_ (*radix-proc*(5)), looking
+every 100 ms while it ends one. It signals every session's processes
+through the kernel, whoever runs them and whether or not they are below
+it (*radix-process*(2)'s *signal_login*, ADR 1139): SIGHUP when the
+person signs out, SIGKILL when the session is ended forced or its keeper
+fails.
 
 A command asked for with *elevate*(8) from a screen session gets that
 session's socket as *WAYLAND_DISPLAY*, _/system/live/authd/screens/_*N*_/wayland-0_,

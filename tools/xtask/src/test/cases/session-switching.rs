@@ -20,8 +20,9 @@
 //! connects again and sessiond takes the session back, locked (the lines
 //! saying `took back`). After consoled restarts the sessions stay, as the
 //! command `session list` says. Alice unlocks hers at her tile, the
-//! command `session end` ends bob's (`ended: forced`), and after authd
-//! restarts it takes alice's back from the kernel.
+//! command `session end` ends bob's (`ended: forced`). After authd
+//! restarts it takes alice's back from the kernel, and ends it too,
+//! though its processes are no longer below authd (ADR 1139).
 //!
 //! Not checked here: the ninth sign-in's refusal with SES-101, which
 //! takes nine accounts with their passwords for little more than the
@@ -30,10 +31,7 @@
 //! that stops answering, a keeper that dies and a sessiond that hangs
 //! are left to sessiond's and consoled's unit tests: a name grants no
 //! signal (ADR 0214), so no program this test can run, root's included,
-//! may stop or kill a screen session's processes or sessiond. Nor is a
-//! session that authd took back after its restart ended here: authd
-//! may not signal its processes, which are no longer below it
-//! (docs/deferred.md).
+//! may stop or kill a screen session's processes or sessiond.
 
 use super::super::*;
 use super::desktop_windows::CARD_AND_TABLET;
@@ -42,7 +40,7 @@ use super::session_sign_in::{ALICE_PASSWORD, BOB_PASSWORD, DISKS, opened, set_up
 /// The test.
 pub const CASE: Case = Case {
     name: "session-switching",
-    about: "two people at the graphical sign-in (ADRs 1120 to 1125): alice and bob sign in at their tiles; Switch user on the lock screen and on the secure screen shows the tiles, and a tile of a signed-in person shows their lock screen, which Escape leaves and their password unlocks; sessiond and consoled restarted in turn keep the sessions, which sessiond takes back locked; alice unlocks hers at her tile, session end ends bob's, and authd restarted takes alice's back",
+    about: "two people at the graphical sign-in (ADRs 1120 to 1125): alice and bob sign in at their tiles; Switch user on the lock screen and on the secure screen shows the tiles, and a tile of a signed-in person shows their lock screen, which Escape leaves and their password unlocks; sessiond and consoled restarted in turn keep the sessions, which sessiond takes back locked; alice unlocks hers at her tile, session end ends bob's, and authd restarted takes alice's back and ends it",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -233,7 +231,8 @@ fn ended(vm: &mut Vm, bob: u64) -> Result<(), String> {
 }
 
 /// authd restarts, from console 1, and takes alice's session back from
-/// the kernel; `session list` still has it.
+/// the kernel; `session list` still has it, and `session end` ends it
+/// through the kernel's `signal_login`.
 fn authd_restarted(vm: &mut Vm, alice: u64) -> Result<(), String> {
     // Not waited for: authd ends the command that asks for its restart.
     answer_prompt(vm, "$", "clear; elevate service authd restart --no-wait")?;
@@ -249,5 +248,22 @@ fn authd_restarted(vm: &mut Vm, alice: u64) -> Result<(), String> {
     alice_at_console(vm)?;
     unlock(vm)?;
     answer_prompt(vm, "$", "clear; echo \"kept $(elevate session list | grep -c alice)\"")?;
-    vm.expect_screen(&["kept 1"])
+    vm.expect_screen(&["kept 1"])?;
+    answer_prompt(vm, "$", &format!("clear; elevate session end {alice}; echo \"ended $?\""))?;
+    vm.expect(&format!("sessiond: session {alice} ended: forced"))?;
+    vm.expect_screen(&["ended 0"])?;
+    answer_prompt(vm, "$", "clear; echo \"left $(elevate session list | grep -c alice)\"")?;
+    vm.expect_screen(&["left 0"])?;
+    // Every process of the session is gone, though none was below the
+    // authd that ended it, and authd does not take it back again.
+    let gone = format!(
+        "clear; sleep 2; elevate sh -c 'grep -l -x \"login: {alice} screen\" /processes/*/status' \
+         | wc -l | sed 's/^/processes /'"
+    );
+    answer_prompt(vm, "$", &gone)?;
+    vm.expect_screen(&["processes 0"])?;
+    if vm.said(&format!("authd: took back screen session {alice}")) {
+        return Err(format!("authd took back session {alice} again after it ended"));
+    }
+    Ok(())
 }

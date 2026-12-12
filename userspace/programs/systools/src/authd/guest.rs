@@ -603,8 +603,8 @@ fn start_eraser(numbers: &[u32]) -> io::Result<i32> {
 /// What `authd --erase` deletes for `numbers`, with `waiting`, the
 /// folders in [`WIPING`]: those, and each number's `/tmp` and runtime
 /// folder. Only a number of the guests' block is taken, and nothing of
-/// a number in `running`, whose processes run on (after authd started
-/// again, it cannot end a session from before): what they still hold
+/// a number in `running`, whose processes run on (a session from before
+/// authd started again is taken back, not ended): what they still hold
 /// open they could change under the deleting, so it waits, in
 /// [`WIPING`], for an authd start when none runs.
 fn erased(numbers: &[u32], waiting: impl Iterator<Item = String>, running: &[u32]) -> Vec<String> {

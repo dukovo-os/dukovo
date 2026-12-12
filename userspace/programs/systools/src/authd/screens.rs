@@ -59,7 +59,7 @@ use super::people::{self, People};
 use super::{Authd, Checked, Files, Peer, Session, disabled_words, guest, lifecycle, managing};
 use super::{console, note_first_sign_in, password_changed, password_policy, read_text, record};
 use crate::signin::{self, Keeper, Spares};
-use crate::{proc, sessions};
+use crate::{proc, sessions, sys};
 
 /// The most screen sessions at once (SES-101).
 pub(super) const SCREENS_MAX: usize = 8;
@@ -70,6 +70,15 @@ const HELD_FOR: Duration = Duration::from_mins(5);
 /// The most sign-ins held back for new passwords at once: the oldest
 /// goes first.
 const HELD_MAX: usize = 8;
+
+/// How often authd looks whether a session it took back, and has asked to
+/// end, has ended: its keeper is not authd's child, whose end authd hears.
+const ENDING_LOOK: Duration = Duration::from_millis(100);
+
+/// How long authd keeps looking after it asked such a session to end.
+/// One that has not ended by then is found ended at sessiond's next
+/// request, as a session that ends by itself is.
+const ENDING_LOOK_FOR: Duration = Duration::from_secs(30);
 
 /// What a screen session's sign-in record names as its terminal: who(1)
 /// shows `screen N`, from the login session.
@@ -126,6 +135,9 @@ pub(super) struct Screens {
     open: Vec<Screen>,
     /// The sign-ins held back for new passwords, by their tickets.
     held: Vec<(Vec<u8>, Held)>,
+    /// When authd next looks whether a session it took back and asked to
+    /// end has ended, and until when it looks.
+    looking: Option<(Instant, Instant)>,
 }
 
 impl Screens {
@@ -170,6 +182,12 @@ impl Screens {
     /// `now`.
     pub(super) fn forget_held(&mut self, now: Instant) {
         self.held.retain(|(_, held)| held.given + HELD_FOR > now);
+    }
+
+    /// When authd next looks whether a session it took back, and has asked
+    /// to end, has ended: none while it is not looking.
+    pub(super) fn ending_look(&self) -> Option<Instant> {
+        self.looking.map(|(next, _)| next)
     }
 
     /// When the oldest held sign-in is to be forgotten.
@@ -349,19 +367,41 @@ fn remove_folder(number: u64) {
     }
 }
 
-/// Signals every process of login session `number` with `signal`: how
-/// many it was sent to. The kernel lets authd signal only the processes
-/// below it, which a session it started holds.
-fn signal_login(number: u64, signal: libc::c_int) -> u32 {
-    let Ok(processes) = proc::processes() else { return 0 };
-    let mut sent = 0;
-    for process in processes.iter().filter(|p| p.login == number && !p.zombie()) {
-        let Ok(pid) = libc::pid_t::try_from(process.number) else { continue };
-        if sysapi::process::kill(pid, signal).is_ok() {
-            sent += 1;
+/// Signals every process of login session `number` with `signal`, through
+/// the kernel (ADR 1139), whether or not they are below authd, as a
+/// session's are not when authd took it back after starting again: how
+/// many it reached. SIGKILL is sent until none is left that it has not
+/// reached, as a process may make another as it ends.
+///
+/// # Errors
+///
+/// The kernel's refusal, or processes that made more as fast as they
+/// ended, in words.
+fn signal_login(number: u64, signal: libc::c_int) -> Result<u32, String> {
+    let passes = if signal == libc::SIGKILL { super::END_PASSES } else { 1 };
+    let mut sent = 0u32;
+    for _ in 0..passes {
+        // Signal numbers are positive.
+        let now = signin::signal_login(number, signal.unsigned_abs()).map_err(|status| {
+            format!(
+                "the kernel did not signal login session {number}: {}",
+                sys::status_name(status.0)
+            )
+        })?;
+        sent = sent.saturating_add(now);
+        if now == 0 || passes == 1 {
+            return Ok(sent);
         }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    sent
+    Err(format!("login session {number}'s processes made more as fast as {sent} of them ended"))
+}
+
+/// [`signal_login`] where nobody waits for the answer: a failure is logged.
+fn signal_login_logged(number: u64, signal: libc::c_int) {
+    if let Err(why) = signal_login(number, signal) {
+        eprintln!("authd: {why}");
+    }
 }
 
 /// The person whose screen session `process`, a keeper the kernel still
@@ -971,20 +1011,28 @@ impl Authd {
             return failed(&format!("there is no screen session {number}"));
         };
         let how = if forced { Ended::Forced } else { Ended::SignedOut };
-        screen.ending = Some(how);
-        let name = screen.name.clone();
+        let (was, name, child) = (screen.ending.replace(how), screen.name.clone(), screen.child);
         let signal = if forced { libc::SIGKILL } else { libc::SIGHUP };
-        let sent = signal_login(number, signal);
+        let sent = match signal_login(number, signal) {
+            Ok(sent) => sent,
+            Err(why) => {
+                if let Some(screen) = self.screens.by_number(number) {
+                    screen.ending = was;
+                }
+                return failed(&why);
+            }
+        };
         audit!(
             "screen session {number} of {name} {}: {sent} processes, for process {} (user {})",
             if forced { "was ended forced" } else { "signs out" },
             peer.process,
             peer.user
         );
-        if sent == 0 {
-            // Nothing of it is left to end, or nothing authd may signal:
-            // one taken back whose processes are not below authd.
-            self.screen_gone(number, how);
+        // Its end is heard when its keeper ends: as authd's child, or, for
+        // one taken back, by looking.
+        if !child {
+            let now = Instant::now();
+            self.screens.looking = Some((now + ENDING_LOOK, now + ENDING_LOOK_FOR));
         }
         Answer::Done(sent.to_string())
     }
@@ -1133,7 +1181,7 @@ impl Authd {
             // What is left is asked to end as at a sign-out; after a fault
             // or a forced end, nothing draws it, and it ends at once.
             let signal = if how == Ended::SignedOut { libc::SIGHUP } else { libc::SIGKILL };
-            signal_login(number, signal);
+            signal_login_logged(number, signal);
             self.screen_gone(number, how);
             return true;
         }
@@ -1146,7 +1194,7 @@ impl Authd {
             screen.first = None;
             if screen.ending.is_none() {
                 screen.ending = Some(Ended::SignedOut);
-                signal_login(screen.number, libc::SIGHUP);
+                signal_login_logged(screen.number, libc::SIGHUP);
             }
         }
         false
@@ -1202,8 +1250,22 @@ impl Authd {
         told
     }
 
+    /// Looks, when it is time, whether a session authd took back and asked
+    /// to end has ended, until none is ending or it has looked for
+    /// [`ENDING_LOOK_FOR`].
+    pub(super) fn look_at_ending_screens(&mut self, now: Instant) {
+        let Some((next, until)) = self.screens.looking else { return };
+        if now < next {
+            return;
+        }
+        self.tidy_screens();
+        let ending = self.screens.open.iter().any(|s| !s.child && s.ending.is_some());
+        self.screens.looking = (ending && now < until).then_some((now + ENDING_LOOK, until));
+    }
+
     /// Forgets the sessions taken back whose keepers the kernel no longer
-    /// has, and the held sign-ins too old to finish.
+    /// has, ending what is left of them, and the held sign-ins too old to
+    /// finish.
     fn tidy_screens(&mut self) {
         let gone: Vec<u64> = self
             .screens
@@ -1217,9 +1279,13 @@ impl Authd {
             .map(|screen| screen.number)
             .collect();
         for number in gone {
-            let how =
-                self.screens.by_number(number).and_then(|s| s.ending).unwrap_or(Ended::Keeper);
-            self.screen_gone(number, how);
+            let ending = self.screens.by_number(number).and_then(|s| s.ending);
+            // What is left is killed after a forced end, and otherwise hung
+            // up: authd hears no exit status of a keeper it did not start,
+            // which may have ended as the person signed out.
+            let signal = if ending == Some(Ended::Forced) { libc::SIGKILL } else { libc::SIGHUP };
+            signal_login_logged(number, signal);
+            self.screen_gone(number, ending.unwrap_or(Ended::Keeper));
         }
         let now = Instant::now();
         self.screens.forget_held(now);

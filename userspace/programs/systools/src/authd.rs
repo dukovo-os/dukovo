@@ -4160,6 +4160,7 @@ impl Authd {
             self.wrong.retain(|_, wrong| now.saturating_duration_since(wrong.next) < FORGET);
             self.unlocked.retain(|_, until| *until > now);
             self.screens.forget_held(now);
+            self.look_at_ending_screens(now);
             self.console.tidy(now);
             self.end_admin_shells(now);
             self.end_follows(now);
@@ -4215,6 +4216,7 @@ impl Authd {
                 .chain(ends_next)
                 .chain(guest_next)
                 .chain(self.screens.held_until())
+                .chain(self.screens.ending_look())
                 .min();
             let timeout = next.map(|at| {
                 at.saturating_duration_since(now).min(Duration::from_secs(60))

@@ -1035,6 +1035,20 @@ pub fn give_login(child: u32, login: Login) -> Result<u64, Status> {
     }
 }
 
+/// Sends `signal` to every process of login session `number`, whoever runs
+/// it, with the logins capability authd holds in SLOT_DOMAIN (ADR 1139):
+/// how many it was sent to. authd ends a sign-in so whether or not its
+/// processes are below it, as they are not after authd started again.
+///
+/// # Errors
+///
+/// The kernel's refusal: not_permitted when authd holds no people domain
+/// there.
+pub fn signal_login(number: u64, signal: u32) -> Result<u32, Status> {
+    let (own, logins) = (startup::SLOT_PROCESS, startup::SLOT_DOMAIN);
+    process::signal_login(&SYS, own, logins, number, signal).map(|r| r.count)
+}
+
 /// What [`launch_then`] adds to a program once its process is made: more
 /// descriptors, each with the number it has in the program, and more of
 /// its environment.
