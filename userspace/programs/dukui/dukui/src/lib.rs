@@ -17,22 +17,49 @@
 //! ([`Carried`]), and the instant a command ran at ([`DateTime`]).
 
 #![forbid(unsafe_code)]
+// Until PR 2e's `launch` runs an app, only the runtime's tests drive it.
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the runtime runs an app from PR 2e's launch on")
+)]
 
+mod app;
 mod carried;
+mod chain;
 mod changed;
 pub mod command;
+mod component;
+mod context;
+mod cx;
+mod element;
+mod ids;
+mod key;
 mod keys;
+mod log;
+mod model;
 mod origin;
+mod part;
+mod reconcile;
+mod rng;
+mod runtime;
+mod subscription;
 pub mod task;
 mod text;
 mod time;
 mod url;
 
+pub use app::App;
 pub use carried::Carried;
 pub use changed::Changed;
 pub use command::{Attributes, CommandState, Commands, ModelCommands, NewId, Uses};
+pub use component::{Component, Declare};
+pub use cx::{Cx, ModelCx, Recipient, Sending};
+pub use element::{Element, IntoElement, memo};
 pub use keys::Keys;
+pub use model::{Model, Read, Shared};
 pub use origin::{ClientName, Origin};
+pub use part::{Part, PartElement, PartField, part};
+pub use subscription::{Subscription, Subscriptions, changed_keys, changes};
 pub use task::{Priority, Report, TaskEnd};
 pub use text::{Arg, Reason, Text};
 pub use time::{DateTime, DateTimeError};

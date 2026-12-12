@@ -1,0 +1,1372 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The runtime: the batch that runs commands and rebuilds views (sections
+//! 8.4 to 8.8 and 18.2 of the design).
+//!
+//! One batch takes everything that arrived and runs it in order:
+//!
+//! 1. each command, then the commands it queued (`run_next`, `send`, the
+//!    commands `.then` makes, a model's `changes` and `changed_keys`), in
+//!    the order asked, until none are left; each checked first against its
+//!    chain (a client's `uses`, the marks it met) and by `command_state`
+//!    unless it is internal;
+//! 2. the undo step each command and its descendants recorded;
+//! 3. the views that changed, by the rebuild rule: the component that ran,
+//!    its holders up to the window and every part inside it; and every
+//!    component whose last view read a model that changed;
+//! 4. focus, reveal and renaming, on the rebuilt views;
+//! 5. the frame (from PR 2e on);
+//! 6. the rest: `run_apart`'s commands for the next batch (and, from PR 2c
+//!    on, tasks).
+//!
+//! A window nobody can see runs its commands but describes no view; the
+//! changes its components subscribe to are held, merged for each origin,
+//! and delivered before it shows or before any command reaches it.
+
+use std::any::TypeId;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+
+use crate::chain::{self, Chain, ConsentRequest, Mark, Met, Refusal, add_mark};
+use crate::command::{AnyCommand, Returns, Route};
+use crate::component::AnyComponent;
+use crate::context;
+use crate::cx::{CxCore, Then, UiCall};
+use crate::element::{Act, Kind, Memos, ModelRoute, Node};
+use crate::ids::{Address, InstanceId, ModelId};
+use crate::key::{ElementKey, ModelKey};
+use crate::log;
+use crate::model::{AnyModel, Model, Shared};
+use crate::part::{OnCommand, PartNode, Reach};
+use crate::reconcile::{Retained, reconcile};
+use crate::rng::Rng;
+use crate::subscription::{Delivery, ErasedSubscription, SubscriptionIdentity};
+use crate::{Attributes, CommandState, Component, DateTime, Origin, Text};
+
+/// The UI thread's runtime: every component and model of a running app,
+/// and the commands on their way to them.
+pub(crate) struct Runtime {
+    roots: HashMap<InstanceId, Root>,
+    instances: HashMap<InstanceId, Instance>,
+    models: HashMap<ModelId, ModelEntry>,
+    /// The app's one model of each type, kept alive with the app.
+    app_models: Vec<Rc<dyn AnyModel>>,
+    app_model_ids: HashMap<TypeId, ModelId>,
+    /// What the next batches run: each group is one undo step's start.
+    input: VecDeque<Vec<Queued>>,
+    /// `run_apart`'s commands, which the batch after this one runs.
+    later: Vec<Queued>,
+    held: HashMap<InstanceId, Vec<Held>>,
+    history: Vec<UndoStep>,
+    ui: Vec<(InstanceId, UiCall)>,
+    clock: Box<dyn FnMut() -> DateTime>,
+    now: DateTime,
+    rng: Rng,
+    consent: Box<dyn FnMut(&ConsentRequest<'_>) -> bool>,
+}
+
+/// A window's root component.
+struct Root {
+    component: Box<dyn AnyComponent>,
+    hidden: bool,
+}
+
+/// A component's life: a window's root or a part.
+struct Instance {
+    parent: Option<InstanceId>,
+    window: InstanceId,
+    depth: usize,
+    /// How the holder reaches this part; `None` for a root.
+    reach: Option<Reach>,
+    on_command: Option<OnCommand>,
+    type_name: &'static str,
+    needs_view: bool,
+    /// The models the last view read.
+    reads: Vec<ModelId>,
+    retained: Option<Retained>,
+    memos: Memos,
+    /// The parts the last view showed.
+    parts: Vec<InstanceId>,
+    /// The names the last view gave with `.id`.
+    names: Vec<ElementKey>,
+    offers: Vec<Offer>,
+    subscriptions: Vec<ErasedSubscription>,
+    marks: Vec<Mark>,
+}
+
+impl Instance {
+    fn new(
+        parent: Option<InstanceId>,
+        window: InstanceId,
+        depth: usize,
+        type_name: &'static str,
+    ) -> Instance {
+        Instance {
+            parent,
+            window,
+            depth,
+            reach: None,
+            on_command: None,
+            type_name,
+            needs_view: true,
+            reads: Vec::new(),
+            retained: None,
+            memos: Memos::default(),
+            parts: Vec::new(),
+            names: Vec::new(),
+            offers: Vec::new(),
+            subscriptions: Vec::new(),
+            marks: Vec::new(),
+        }
+    }
+}
+
+/// A model the runtime knows.
+struct ModelEntry {
+    model: Weak<dyn AnyModel>,
+    reports_touched: bool,
+    subscriptions: Vec<ErasedSubscription>,
+    /// Who follows this model's changes, by which of their subscriptions.
+    subscribers: Vec<(Address, SubscriptionIdentity)>,
+    /// Marks on the whole model.
+    marks: Vec<Mark>,
+    /// Marks on single keys, in a model that reports them.
+    key_marks: HashMap<ModelKey, Vec<Mark>>,
+}
+
+/// A command on its way.
+pub(crate) struct Queued {
+    to: Address,
+    command: Box<dyn AnyCommand>,
+    chain: Arc<Chain>,
+    /// The window the step came from, for `is_own` and the undo history.
+    window: Option<InstanceId>,
+    /// Whether it is part of an undo.
+    undo: bool,
+    /// Who hears how it ended, and how.
+    then: Option<(Address, Then)>,
+    /// Whether it tells a sender how its command ended, which the sender
+    /// hears even when the chain failed there.
+    answer: bool,
+}
+
+/// A change held for a component in a window nobody can see.
+struct Held {
+    to: Address,
+    identity: SubscriptionIdentity,
+    chain: Arc<Chain>,
+    window: Option<InstanceId>,
+    delivery: Delivery,
+}
+
+/// One undo step: the inverses its commands recorded, in order.
+pub(crate) struct UndoStep {
+    window: Option<InstanceId>,
+    inverses: Vec<(Address, Box<dyn AnyCommand>)>,
+}
+
+/// A command a view offers, with where it goes.
+pub(crate) struct Offer {
+    pub(crate) name: Option<ElementKey>,
+    pub(crate) to: Address,
+    pub(crate) command: Rc<dyn AnyCommand>,
+}
+
+/// Reaches the component `id`, through its holders, and calls `f` with it.
+/// `None` when it is gone or no longer where its holder keeps it.
+fn reach<R>(
+    roots: &mut HashMap<InstanceId, Root>,
+    instances: &HashMap<InstanceId, Instance>,
+    id: InstanceId,
+    f: impl FnOnce(&mut dyn AnyComponent) -> R,
+) -> Option<R> {
+    let mut path: Vec<(InstanceId, Reach)> = Vec::new();
+    let mut at = id;
+    while let Some(instance) = instances.get(&at)
+        && let (Some(parent), Some(reach)) = (instance.parent, &instance.reach)
+    {
+        path.push((at, Rc::clone(reach)));
+        at = parent;
+    }
+    let mut component: &mut dyn AnyComponent = roots.get_mut(&at)?.component.as_mut();
+    for (part_id, reach) in path.iter().rev() {
+        let part = reach(component.as_any_mut())?;
+        if part.part_id() != *part_id {
+            return None;
+        }
+        component = part.component_mut();
+    }
+    Some(f(component))
+}
+
+impl Runtime {
+    /// A runtime on this thread, whose clock is `clock` and whose IDs and
+    /// random numbers come from `rng`.
+    pub(crate) fn new(clock: Box<dyn FnMut() -> DateTime>, rng: Rng) -> Runtime {
+        context::begin();
+        let mut clock = clock;
+        let now = clock();
+        Runtime {
+            roots: HashMap::new(),
+            instances: HashMap::new(),
+            models: HashMap::new(),
+            app_models: Vec::new(),
+            app_model_ids: HashMap::new(),
+            input: VecDeque::new(),
+            later: Vec::new(),
+            held: HashMap::new(),
+            history: Vec::new(),
+            ui: Vec::new(),
+            clock,
+            now,
+            rng,
+            consent: Box::new(chain::no_consent),
+        }
+    }
+
+    /// Makes `model` the app's one model of its type, and starts it.
+    pub(crate) fn add_app_model<M: Model>(&mut self, model: M) {
+        let (_, cell) = Shared::of_app_value(model);
+        self.app_model_ids.insert(TypeId::of::<M>(), cell.id());
+        self.register_model(&cell);
+        self.app_models.push(cell);
+    }
+
+    /// Opens a window whose root is `component`, and starts it.
+    pub(crate) fn open_root<C: Component>(&mut self, component: C) -> InstanceId {
+        let id = InstanceId::new();
+        self.roots.insert(id, Root { component: Box::new(component), hidden: false });
+        self.instances.insert(id, Instance::new(None, id, 0, std::any::type_name::<C>()));
+        self.start_instance(id);
+        id
+    }
+
+    /// Closes the window whose root is `root`: it and its parts end.
+    pub(crate) fn close_root(&mut self, root: InstanceId) {
+        drop(self.roots.remove(&root));
+        self.end_instance(root);
+        self.take_lives();
+    }
+
+    /// Hides or shows the window whose root is `root`. Shown again, its
+    /// held changes run first in the next batch, then its views.
+    pub(crate) fn set_hidden(&mut self, root: InstanceId, hidden: bool) {
+        if let Some(window) = self.roots.get_mut(&root) {
+            window.hidden = hidden;
+        }
+        if !hidden && let Some(held) = self.held.remove(&root) {
+            let group = held.into_iter().filter_map(|held| self.held_command(held)).collect();
+            self.input.push_front(group);
+        }
+    }
+
+    /// Sends `command` to `to` in a new chain begun by `origin`.
+    pub(crate) fn send(&mut self, to: Address, command: Box<dyn AnyCommand>, origin: Origin) {
+        let window = self.window_of(to);
+        self.queue_new_chain(to, command, origin, window);
+    }
+
+    /// Sends the command of the `index`th offer of `instance`'s view, as a
+    /// control of that window does, in a new chain begun by `origin`.
+    pub(crate) fn send_offer(&mut self, instance: InstanceId, index: usize, origin: Origin) {
+        let Some(found) = self.instances.get(&instance) else { return };
+        let Some(offer) = found.offers.get(index) else { return };
+        let (to, command, window) = (offer.to, offer.command.clone_command(), found.window);
+        self.queue_new_chain(to, command, origin, Some(window));
+    }
+
+    fn queue_new_chain(
+        &mut self,
+        to: Address,
+        command: Box<dyn AnyCommand>,
+        origin: Origin,
+        window: Option<InstanceId>,
+    ) {
+        let chain = Arc::new(Chain::new(origin, command.id(), &command.attributes()));
+        self.input.push_back(vec![Queued {
+            to,
+            command,
+            chain,
+            window,
+            undo: false,
+            then: None,
+            answer: false,
+        }]);
+    }
+
+    /// Undoes the last step: its inverses run in the reverse of the order
+    /// recorded, as one step of the person's. The redo history is PR 3a's.
+    pub(crate) fn undo(&mut self) -> bool {
+        let Some(step) = self.history.pop() else { return false };
+        let chain = Arc::new(Chain::new(Origin::Person, "undo", &Attributes::new()));
+        let group = step
+            .inverses
+            .into_iter()
+            .rev()
+            .map(|(to, command)| Queued {
+                to,
+                command,
+                chain: Arc::clone(&chain),
+                window: step.window,
+                undo: true,
+                then: None,
+                answer: false,
+            })
+            .collect();
+        self.input.push_back(group);
+        true
+    }
+
+    /// Runs one batch.
+    pub(crate) fn run_batch(&mut self) {
+        self.now = (self.clock)();
+        while let Some(group) = self.input.pop_front() {
+            let Some(first) = group.first() else { continue };
+            let (window, undo) = (first.window, first.undo);
+            let lead = (first.to, first.command.clone_command());
+            let mut queue: VecDeque<Queued> = group.into();
+            let mut step = Vec::new();
+            while let Some(item) = queue.pop_front() {
+                self.process(item, &mut queue, &mut step);
+            }
+            if !undo {
+                self.record(window, step, &lead);
+            }
+        }
+        self.views();
+        self.check_parts_shown_once();
+        self.apply_ui();
+        // Step 5, the frame, is PR 2e's; step 6 runs here.
+        for item in std::mem::take(&mut self.later) {
+            self.input.push_back(vec![item]);
+        }
+    }
+
+    /// Runs batches until nothing is left to run.
+    #[cfg(test)]
+    pub(crate) fn run_until_idle(&mut self) {
+        self.run_batch();
+        while !self.input.is_empty() {
+            self.run_batch();
+        }
+    }
+
+    fn record(
+        &mut self,
+        window: Option<InstanceId>,
+        step: Vec<(Address, Box<dyn AnyCommand>)>,
+        lead: &(Address, Box<dyn AnyCommand>),
+    ) {
+        // A step whose inverse is the command that recorded it changes
+        // nothing, as when a client sets a value to what it was.
+        let changes_nothing =
+            matches!(step.as_slice(), [(to, inverse)] if *to == lead.0 && inverse.same(&*lead.1));
+        if !step.is_empty() && !changes_nothing {
+            self.history.push(UndoStep { window, inverses: step });
+        }
+    }
+
+    fn core(&self, me: Address, chain: Arc<Chain>) -> CxCore {
+        CxCore::new(me, chain, self.now, self.rng.clone())
+    }
+
+    fn window_of(&self, to: Address) -> Option<InstanceId> {
+        match to {
+            Address::Instance(instance) => self.instances.get(&instance).map(|found| found.window),
+            Address::Model(_) => None,
+        }
+    }
+
+    fn is_hidden(&self, window: InstanceId) -> bool {
+        self.roots.get(&window).is_some_and(|root| root.hidden)
+    }
+
+    fn model(&self, id: ModelId) -> Option<Rc<dyn AnyModel>> {
+        self.models.get(&id)?.model.upgrade()
+    }
+
+    fn type_name(&self, to: Address) -> &'static str {
+        match to {
+            Address::Instance(instance) => {
+                self.instances.get(&instance).map_or("a component", |found| found.type_name)
+            }
+            Address::Model(model) => self.model(model).map_or("a model", |found| found.type_name()),
+        }
+    }
+
+    // Step 1: one command.
+
+    fn process(
+        &mut self,
+        item: Queued,
+        queue: &mut VecDeque<Queued>,
+        step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
+    ) {
+        let id = item.command.id();
+        if item.chain.has_failed() && !item.answer {
+            log::debug(format_args!("{id} is dropped: its chain failed before it"));
+            return;
+        }
+        let window = match item.to {
+            Address::Instance(instance) => match self.instances.get(&instance) {
+                Some(found) => Some(found.window),
+                None => {
+                    log::debug(format_args!(
+                        "{id} is dropped: the component it was sent to has ended"
+                    ));
+                    return;
+                }
+            },
+            Address::Model(model) => {
+                if self.model(model).is_none() {
+                    log::debug(format_args!("{id} is dropped: the model it was sent to has ended"));
+                    return;
+                }
+                None
+            }
+        };
+        if let Some(window) = window
+            && self.held.contains_key(&window)
+        {
+            self.deliver_held(window, queue, step);
+        }
+
+        let attributes = item.command.attributes();
+        if let Some(refusal) = item
+            .chain
+            .refusal(&attributes)
+            .or_else(|| self.marks_refusal(&item.chain, id, &attributes))
+        {
+            item.chain.fail();
+            refuse(item, refusal.reason(), queue);
+            return;
+        }
+        if !attributes.internal {
+            match self.command_state(&item) {
+                Some(state) if state.is_available() => {}
+                Some(state) => {
+                    let reason = state.reason().cloned().unwrap_or_else(crate::text::no_answer);
+                    refuse(item, reason, queue);
+                    return;
+                }
+                None => {
+                    log::debug(format_args!(
+                        "{id} is dropped: its part is no longer where its holder keeps it"
+                    ));
+                    return;
+                }
+            }
+        }
+        self.run(item, id, queue, step);
+    }
+
+    fn command_state(&mut self, item: &Queued) -> Option<CommandState> {
+        context::start_reads();
+        let state = match item.to {
+            Address::Instance(instance) => {
+                reach(&mut self.roots, &self.instances, instance, |component| {
+                    component.command_state(&*item.command)
+                })
+            }
+            Address::Model(model) => {
+                self.model(model).map(|model| model.command_state(&*item.command))
+            }
+        };
+        for read in context::stop_reads() {
+            item.chain.note_model(read);
+        }
+        state
+    }
+
+    fn run(
+        &mut self,
+        item: Queued,
+        id: &'static str,
+        queue: &mut VecDeque<Queued>,
+        step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
+    ) {
+        let Queued { to, command, chain, window, undo, then, .. } = item;
+        let on_command = match to {
+            Address::Instance(instance) => {
+                self.instances.get(&instance).and_then(|found| found.on_command.clone())
+            }
+            Address::Model(_) => None,
+        };
+        let heard = on_command.as_ref().map(|_| command.clone_command());
+        let core = self.core(to, Arc::clone(&chain)).running(&*command);
+        context::start_reads();
+        let core = match to {
+            Address::Instance(instance) => {
+                reach(&mut self.roots, &self.instances, instance, |component| {
+                    component.run(command, core)
+                })
+            }
+            Address::Model(model) => self.model(model).map(|model| model.run(command, core)),
+        };
+        let reads = context::stop_reads();
+        let Some(core) = core else {
+            log::debug(format_args!(
+                "{id} is dropped: its part is no longer where its holder keeps it"
+            ));
+            return;
+        };
+        let CxCore {
+            rng,
+            returns,
+            outgoing,
+            apart,
+            undo: inverses,
+            reply,
+            failed,
+            touched,
+            touched_all,
+            ui,
+            ..
+        } = core;
+        self.rng = rng;
+        for read in reads {
+            chain.note_model(read);
+        }
+        match to {
+            Address::Instance(instance) => chain.note_instance(instance),
+            Address::Model(model) => chain.note_model(model),
+        }
+
+        if let Some(returns) = returns
+            && reply.is_none()
+            && failed.is_none()
+        {
+            log::bug(format_args!(
+                "{id} returns {}, but its run neither replied nor failed",
+                returns.name()
+            ));
+        }
+        match &failed {
+            None => step.extend(inverses.into_iter().map(|inverse| (to, inverse))),
+            Some(reason) if then.is_none() => log::info(format_args!("{id} failed: {reason:?}")),
+            Some(_) => {}
+        }
+        if chain.is_outside() && failed.is_none() {
+            self.mark(to, &chain, id, &touched, touched_all);
+        }
+
+        for outgoing in outgoing {
+            queue.push_back(Queued {
+                to: outgoing.to,
+                command: outgoing.command,
+                chain: Arc::clone(&chain),
+                window,
+                undo: false,
+                then: outgoing.then.map(|then| (to, then)),
+                answer: false,
+            });
+        }
+        for command in apart {
+            let chain = Arc::new(Chain::new(Origin::App, command.id(), &command.attributes()));
+            self.later.push(Queued {
+                to,
+                command,
+                chain,
+                window: None,
+                undo: false,
+                then: None,
+                answer: false,
+            });
+        }
+        if let Address::Model(model) = to {
+            self.model_changed(model, &touched, touched_all, &chain, window, undo, queue);
+        }
+        if let Some((sender, then)) = then {
+            let answer = answer(id, returns.map(Returns::name), then, reply, failed.clone());
+            queue.push_back(Queued {
+                to: sender,
+                command: answer,
+                chain: Arc::clone(&chain),
+                window,
+                undo: false,
+                then: None,
+                answer: true,
+            });
+        }
+        if let (Some(hear), Some(heard), None) = (on_command, heard, &failed)
+            && let Some(answer) = hear(&*heard)
+            && let Address::Instance(instance) = to
+            && let Some(holder) = self.instances.get(&instance).and_then(|found| found.parent)
+        {
+            queue.push_back(Queued {
+                to: Address::Instance(holder),
+                command: answer,
+                chain: Arc::clone(&chain),
+                window,
+                undo: false,
+                then: None,
+                answer: false,
+            });
+        }
+
+        match to {
+            Address::Instance(instance) => {
+                self.ui.extend(ui.into_iter().map(|call| (instance, call)));
+                self.ran(instance);
+                if self.window_of(to).is_some_and(|window| self.is_hidden(window)) {
+                    self.read_subscriptions(to);
+                }
+            }
+            Address::Model(_) => self.read_subscriptions(to),
+        }
+        self.take_lives();
+    }
+
+    // Chains and marks.
+
+    /// Why `chain` may not reach a command declaring `attributes`' `uses`:
+    /// a chain other than the person's that met a mark whose first command
+    /// did not declare an identifier the command uses is held for the
+    /// marks' card, and fails when the card is not allowed.
+    fn marks_refusal(
+        &mut self,
+        chain: &Chain,
+        command: &'static str,
+        attributes: &Attributes,
+    ) -> Option<Refusal> {
+        if *chain.origin() == Origin::Person {
+            return None;
+        }
+        for &identifier in attributes.uses.iter().filter(|identifier| chain::guarded(identifier)) {
+            let met = chain.met();
+            let mut holding = Vec::new();
+            self.visit_marks(&met, &mut |mark| {
+                if mark.holds(identifier, chain) {
+                    holding.push(mark.clone());
+                }
+            });
+            if holding.is_empty() {
+                continue;
+            }
+            let request = ConsentRequest { identifier, command, marks: &holding };
+            let allowed = (self.consent)(&request);
+            log::info(format_args!(
+                "{} reaches {} after {} mark(s) of {:?}: {}",
+                request.command,
+                request.identifier,
+                request.marks.len(),
+                request
+                    .marks
+                    .iter()
+                    .map(|mark| (&mark.origin, mark.first, mark.command, mark.at))
+                    .collect::<Vec<_>>(),
+                if allowed { "allowed" } else { "not allowed" }
+            ));
+            if !allowed {
+                return Some(Refusal::Marked(identifier));
+            }
+            self.visit_marks(&met, &mut |mark| {
+                if mark.holds(identifier, chain) {
+                    mark.allow(identifier);
+                }
+            });
+        }
+        None
+    }
+
+    /// Calls `visit` with each mark a chain met.
+    fn visit_marks(&mut self, met: &Met, visit: &mut dyn FnMut(&mut Mark)) {
+        match met {
+            Met::Named(named) => {
+                for (model, key) in named {
+                    if let Some(marks) =
+                        self.models.get_mut(model).and_then(|entry| entry.key_marks.get_mut(key))
+                    {
+                        marks.iter_mut().for_each(&mut *visit);
+                    }
+                }
+            }
+            Met::Read { models, instances } => {
+                for model in models {
+                    if let Some(entry) = self.models.get_mut(model) {
+                        entry
+                            .marks
+                            .iter_mut()
+                            .chain(entry.key_marks.values_mut().flatten())
+                            .for_each(&mut *visit);
+                    }
+                }
+                // A component's mark covers its parts: a chain that ran in
+                // a part meets its holders' marks.
+                let mut seen = HashSet::new();
+                for &instance in instances {
+                    let mut at = Some(instance);
+                    while let Some(id) = at
+                        && seen.insert(id)
+                        && let Some(found) = self.instances.get_mut(&id)
+                    {
+                        found.marks.iter_mut().for_each(&mut *visit);
+                        at = found.parent;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Marks what a client's or a page's command `command` changed: each
+    /// key it touched in a model that reports keys, a model without keys
+    /// whole, a component with its parts whole.
+    fn mark(
+        &mut self,
+        to: Address,
+        chain: &Chain,
+        command: &'static str,
+        touched: &[ModelKey],
+        touched_all: bool,
+    ) {
+        let mark = chain.mark(command, self.now);
+        match to {
+            Address::Model(model) => {
+                let Some(entry) = self.models.get_mut(&model) else { return };
+                if entry.reports_touched && !touched_all {
+                    for key in touched {
+                        add_mark(entry.key_marks.entry(key.clone()).or_default(), mark.clone());
+                    }
+                } else {
+                    add_mark(&mut entry.marks, mark);
+                }
+            }
+            Address::Instance(instance) => {
+                if let Some(found) = self.instances.get_mut(&instance) {
+                    add_mark(&mut found.marks, mark);
+                }
+            }
+        }
+    }
+
+    // A model's change, and the subscribers who hear it.
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one call site, which hands on what one command did"
+    )]
+    fn model_changed(
+        &mut self,
+        model: ModelId,
+        touched: &[ModelKey],
+        touched_all: bool,
+        chain: &Arc<Chain>,
+        window: Option<InstanceId>,
+        undo: bool,
+        queue: &mut VecDeque<Queued>,
+    ) {
+        let Some(entry) = self.models.get(&model) else { return };
+        // A model that reports what it touches and touched nothing changed
+        // nothing; one that does not report is taken to have changed all.
+        if !touched_all && touched.is_empty() && entry.reports_touched {
+            return;
+        }
+        let all = touched_all || touched.is_empty();
+        let subscribers = entry.subscribers.clone();
+        for instance in self.instances.values_mut() {
+            if instance.reads.contains(&model) {
+                instance.needs_view = true;
+            }
+        }
+        for (subscriber, identity) in subscribers {
+            let subscriber_window = self.window_of(subscriber);
+            let delivery = Delivery {
+                all,
+                keys: if all { Vec::new() } else { touched.to_vec() },
+                own: window.is_some() && subscriber_window == window,
+                undo,
+            };
+            match subscriber_window {
+                Some(hidden) if self.is_hidden(hidden) => {
+                    self.hold(
+                        hidden,
+                        Held {
+                            to: subscriber,
+                            identity,
+                            chain: Arc::clone(chain),
+                            window,
+                            delivery,
+                        },
+                    );
+                }
+                _ => {
+                    if let Some(command) = self.make(subscriber, &identity, &delivery) {
+                        queue.push_back(Queued {
+                            to: subscriber,
+                            command,
+                            chain: Arc::clone(chain),
+                            window,
+                            undo: false,
+                            then: None,
+                            answer: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// The command `subscriber`'s subscription `identity` makes for
+    /// `delivery`, with the subscription's latest `make`.
+    fn make(
+        &self,
+        subscriber: Address,
+        identity: &SubscriptionIdentity,
+        delivery: &Delivery,
+    ) -> Option<Box<dyn AnyCommand>> {
+        let subscriptions = match subscriber {
+            Address::Instance(instance) => &self.instances.get(&instance)?.subscriptions,
+            Address::Model(model) => &self.models.get(&model)?.subscriptions,
+        };
+        let subscription =
+            subscriptions.iter().find(|subscription| subscription.identity == *identity)?;
+        (subscription.make)(delivery)
+    }
+
+    /// Holds a change for a window nobody can see, merged with what it
+    /// holds already for the same subscriber, subscription and origin.
+    fn hold(&mut self, window: InstanceId, held: Held) {
+        let list = self.held.entry(window).or_default();
+        let same = list.iter_mut().find(|kept| {
+            kept.to == held.to
+                && kept.identity == held.identity
+                && kept.chain.origin() == held.chain.origin()
+                && kept.delivery.own == held.delivery.own
+                && kept.delivery.undo == held.delivery.undo
+        });
+        match same {
+            Some(kept) => kept.delivery.merge(held.delivery),
+            None => list.push(held),
+        }
+    }
+
+    fn held_command(&self, held: Held) -> Option<Queued> {
+        let command = self.make(held.to, &held.identity, &held.delivery)?;
+        Some(Queued {
+            to: held.to,
+            command,
+            chain: held.chain,
+            window: held.window,
+            undo: false,
+            then: None,
+            answer: false,
+        })
+    }
+
+    /// Runs what `window` holds, before a command reaches it.
+    fn deliver_held(
+        &mut self,
+        window: InstanceId,
+        queue: &mut VecDeque<Queued>,
+        step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
+    ) {
+        for held in self.held.remove(&window).unwrap_or_default() {
+            if let Some(item) = self.held_command(held) {
+                self.process(item, queue, step);
+            }
+        }
+    }
+
+    // Subscriptions.
+
+    /// Reads `owner`'s subscriptions again, starts the new ones and stops
+    /// those that are gone; one that stays keeps running with its new
+    /// `make`.
+    fn read_subscriptions(&mut self, owner: Address) {
+        let new = match owner {
+            Address::Instance(instance) => {
+                reach(&mut self.roots, &self.instances, instance, |component| {
+                    component.subscriptions()
+                })
+            }
+            Address::Model(model) => self.model(model).map(|model| model.subscriptions()),
+        };
+        let Some(new) = new else { return };
+        let old = match owner {
+            Address::Instance(instance) => {
+                self.instances.get_mut(&instance).map(|found| &mut found.subscriptions)
+            }
+            Address::Model(model) => {
+                self.models.get_mut(&model).map(|entry| &mut entry.subscriptions)
+            }
+        };
+        let Some(old) = old else { return };
+        let old = std::mem::replace(old, new.clone());
+        for subscription in &new {
+            if !old.iter().any(|kept| kept.identity == subscription.identity) {
+                match self.models.get_mut(&subscription.identity.source) {
+                    Some(source) => source.subscribers.push((owner, subscription.identity.clone())),
+                    None => log::debug(format_args!(
+                        "{} follows a model that has ended",
+                        self.type_name(owner)
+                    )),
+                }
+            }
+        }
+        for subscription in &old {
+            if !new.iter().any(|kept| kept.identity == subscription.identity) {
+                self.unsubscribe(owner, &subscription.identity);
+            }
+        }
+    }
+
+    fn unsubscribe(&mut self, owner: Address, identity: &SubscriptionIdentity) {
+        if let Some(source) = self.models.get_mut(&identity.source) {
+            source
+                .subscribers
+                .retain(|(subscriber, kept)| !(*subscriber == owner && kept == identity));
+        }
+    }
+
+    // Lives.
+
+    fn register_model(&mut self, model: &Rc<dyn AnyModel>) {
+        let id = model.id();
+        self.models.insert(
+            id,
+            ModelEntry {
+                model: Rc::downgrade(model),
+                reports_touched: model.reports_touched(),
+                subscriptions: Vec::new(),
+                subscribers: Vec::new(),
+                marks: Vec::new(),
+                key_marks: HashMap::new(),
+            },
+        );
+        let core = self.core(Address::Model(id), Arc::new(Chain::of_app("start")));
+        let core = model.start(core);
+        self.started(Address::Model(id), core);
+        self.read_subscriptions(Address::Model(id));
+    }
+
+    fn start_instance(&mut self, id: InstanceId) {
+        let core = self.core(Address::Instance(id), Arc::new(Chain::of_app("start")));
+        if let Some(core) =
+            reach(&mut self.roots, &self.instances, id, |component| component.start(core))
+        {
+            self.started(Address::Instance(id), core);
+        }
+        self.read_subscriptions(Address::Instance(id));
+    }
+
+    /// Takes what a `start` asked for: its commands run in a batch of their
+    /// own, in its chain of the app's own.
+    fn started(&mut self, me: Address, core: CxCore) {
+        let CxCore { rng, chain, outgoing, apart, undo, ui, .. } = core;
+        self.rng = rng;
+        if !undo.is_empty() {
+            log::debug(format_args!(
+                "{} recorded undo in start, which has no step; it is dropped",
+                self.type_name(me)
+            ));
+        }
+        let window = self.window_of(me);
+        let group: Vec<Queued> = outgoing
+            .into_iter()
+            .map(|outgoing| Queued {
+                to: outgoing.to,
+                command: outgoing.command,
+                chain: Arc::clone(&chain),
+                window,
+                undo: false,
+                then: outgoing.then.map(|then| (me, then)),
+                answer: false,
+            })
+            .collect();
+        if !group.is_empty() {
+            self.input.push_back(group);
+        }
+        for command in apart {
+            let chain = Arc::new(Chain::new(Origin::App, command.id(), &command.attributes()));
+            self.later.push(Queued {
+                to: me,
+                command,
+                chain,
+                window: None,
+                undo: false,
+                then: None,
+                answer: false,
+            });
+        }
+        if let Address::Instance(instance) = me {
+            self.ui.extend(ui.into_iter().map(|call| (instance, call)));
+        }
+    }
+
+    /// Starts the models made and ends the models and parts dropped since
+    /// the last call.
+    fn take_lives(&mut self) {
+        loop {
+            let (born, ended_models, ended_parts) = context::take_lives();
+            if born.is_empty() && ended_models.is_empty() && ended_parts.is_empty() {
+                return;
+            }
+            for model in born {
+                if let Some(model) = model.upgrade() {
+                    self.register_model(&model);
+                }
+            }
+            for model in ended_models {
+                self.end_model(model);
+            }
+            for part in ended_parts {
+                self.end_instance(part);
+            }
+        }
+    }
+
+    /// A model's end: its subscriptions stop, its undo steps leave every
+    /// history, and commands on their way to it are dropped as they come.
+    fn end_model(&mut self, model: ModelId) {
+        let Some(entry) = self.models.remove(&model) else { return };
+        for subscription in entry.subscriptions {
+            self.unsubscribe(Address::Model(model), &subscription.identity);
+        }
+        self.purge(Address::Model(model));
+    }
+
+    /// A component's end, as [`end_model`](Runtime::end_model) says.
+    fn end_instance(&mut self, instance: InstanceId) {
+        let Some(found) = self.instances.remove(&instance) else { return };
+        for subscription in found.subscriptions {
+            self.unsubscribe(Address::Instance(instance), &subscription.identity);
+        }
+        self.purge(Address::Instance(instance));
+        for held in self.held.values_mut() {
+            held.retain(|held| held.to != Address::Instance(instance));
+        }
+        self.held.remove(&instance);
+        self.ui.retain(|(owner, _)| *owner != instance);
+    }
+
+    fn purge(&mut self, gone: Address) {
+        for step in &mut self.history {
+            step.inverses.retain(|(to, _)| *to != gone);
+        }
+        self.history.retain(|step| !step.inverses.is_empty());
+    }
+
+    // Step 3: views.
+
+    /// The rebuild rule after a command of `instance`: it, its holders up
+    /// to the window, and every part inside it.
+    fn ran(&mut self, instance: InstanceId) {
+        let mut at = Some(instance);
+        while let Some(id) = at
+            && let Some(found) = self.instances.get_mut(&id)
+        {
+            found.needs_view = true;
+            at = found.parent;
+        }
+        let inside: Vec<InstanceId> =
+            self.instances.keys().copied().filter(|id| self.is_inside(*id, instance)).collect();
+        for id in inside {
+            if let Some(found) = self.instances.get_mut(&id) {
+                found.needs_view = true;
+            }
+        }
+    }
+
+    fn is_inside(&self, id: InstanceId, holder: InstanceId) -> bool {
+        let mut at = self.instances.get(&id).and_then(|found| found.parent);
+        while let Some(parent) = at {
+            if parent == holder {
+                return true;
+            }
+            at = self.instances.get(&parent).and_then(|found| found.parent);
+        }
+        false
+    }
+
+    /// Describes every view that needs it in a window that can be seen,
+    /// holders before their parts.
+    fn views(&mut self) {
+        loop {
+            let mut due: Vec<(usize, InstanceId)> = self
+                .instances
+                .iter()
+                .filter(|(_, found)| found.needs_view && !self.is_hidden(found.window))
+                .map(|(id, found)| (found.depth, *id))
+                .collect();
+            if due.is_empty() {
+                return;
+            }
+            due.sort_unstable();
+            for (_, id) in due {
+                if self.instances.get(&id).is_some_and(|found| found.needs_view) {
+                    self.view(id);
+                }
+            }
+        }
+    }
+
+    fn view(&mut self, id: InstanceId) {
+        let Some(found) = self.instances.get_mut(&id) else { return };
+        found.needs_view = false;
+        let (type_name, depth, window) = (found.type_name, found.depth, found.window);
+        context::set_memos(Some(std::mem::take(&mut found.memos)));
+        context::start_reads();
+        let node = reach(&mut self.roots, &self.instances, id, |component| component.view());
+        let reads = context::stop_reads();
+        let mut memos = context::set_memos(None).unwrap_or_default();
+        memos.finish();
+        let Some(found) = self.instances.get_mut(&id) else { return };
+        found.memos = memos;
+        let Some(node) = node else { return };
+        let retained = reconcile(found.retained.take(), &node, type_name);
+        found.retained = Some(retained);
+        found.reads = reads;
+
+        let mut walk = Walk::default();
+        walk.visit(&node, &mut Vec::new(), &mut Vec::new());
+        let offers = walk
+            .offers
+            .into_iter()
+            .filter_map(|(name, act, routes)| {
+                let to = self.route(&act, &routes, type_name, id)?;
+                Some(Offer { name, to, command: act.command })
+            })
+            .collect();
+
+        let mut shown: Vec<(InstanceId, String)> = Vec::new();
+        let mut new_parts = Vec::new();
+        for (part, place) in walk.parts {
+            if let Some((_, first)) = shown.iter().find(|(shown, _)| *shown == part.id) {
+                log::bug(format_args!(
+                    "a part of type {} shows twice in the view of {type_name}: at {first} and at {place}; \
+                     it shows at the first",
+                    part.type_name
+                ));
+                continue;
+            }
+            shown.push((part.id, place));
+            let PartNode { id: part_id, type_name: part_type, reach, on_command } = part;
+            let found = self.instances.entry(part_id).or_insert_with(|| {
+                new_parts.push(part_id);
+                Instance::new(Some(id), window, depth + 1, part_type)
+            });
+            found.parent = Some(id);
+            found.window = window;
+            found.depth = depth + 1;
+            found.reach = Some(reach);
+            found.on_command = on_command;
+        }
+        if let Some(found) = self.instances.get_mut(&id) {
+            found.parts = shown.into_iter().map(|(part, _)| part).collect();
+            found.names = walk.names;
+            found.offers = offers;
+        }
+        for part in new_parts {
+            self.start_instance(part);
+        }
+        self.read_subscriptions(Address::Instance(id));
+    }
+
+    /// Where a command a view holds goes: a component's own command to the
+    /// component; a model's to the app's one model of its type, or else
+    /// to the one the nearest `.model(&handle)` names.
+    fn route(
+        &self,
+        act: &Act,
+        routes: &[ModelRoute],
+        type_name: &str,
+        id: InstanceId,
+    ) -> Option<Address> {
+        match act.route {
+            Route::Own => Some(Address::Instance(id)),
+            Route::Model { model, name } => {
+                if let Some(app_model) = self.app_model_ids.get(&model) {
+                    return Some(Address::Model(*app_model));
+                }
+                if let Some(route) = routes.iter().rev().find(|route| route.model == model) {
+                    return Some(Address::Model(route.id));
+                }
+                log::bug(format_args!(
+                    "{} in the view of {type_name} goes to a model of type {name}, but the app has none and no \
+                     `.model(&handle)` around it names one; it is not offered",
+                    act.command.id()
+                ));
+                None
+            }
+        }
+    }
+
+    /// A part shows in one place in its window's views.
+    fn check_parts_shown_once(&self) {
+        let mut shown_by: HashMap<InstanceId, InstanceId> = HashMap::new();
+        for (holder, found) in &self.instances {
+            for part in &found.parts {
+                if let Some(other) = shown_by.insert(*part, *holder)
+                    && other != *holder
+                {
+                    log::bug(format_args!(
+                        "a part of type {} shows in the views of both {} and {}",
+                        self.type_name(Address::Instance(*part)),
+                        self.type_name(Address::Instance(other)),
+                        found.type_name
+                    ));
+                }
+            }
+        }
+    }
+
+    // Step 4: what applies to the rebuilt views.
+
+    fn apply_ui(&mut self) {
+        let calls = std::mem::take(&mut self.ui);
+        for (instance, call) in calls {
+            let Some(found) = self.instances.get(&instance) else { continue };
+            if self.is_hidden(found.window) {
+                // It applies when the window shows, to the view it shows.
+                self.ui.push((instance, call));
+                continue;
+            }
+            if !found.names.contains(call.name()) {
+                let what = match &call {
+                    UiCall::Focus(name) => format!("focus({name:?})"),
+                    UiCall::Reveal { list, key } => format!("reveal({list:?}, {key:?})"),
+                    UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
+                };
+                log::debug(format_args!(
+                    "cx.{what} in {} names nothing in its view",
+                    found.type_name
+                ));
+            }
+            // PRs 2e, 3a and 4a apply the call to the window's widgets here.
+        }
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        // The context goes first, so the parts and models dropped with the
+        // runtime tell no one.
+        context::end();
+    }
+}
+
+/// Refuses a command: it never reaches `run`, and its sender hears why.
+fn refuse(item: Queued, reason: Text, queue: &mut VecDeque<Queued>) {
+    let id = item.command.id();
+    log::debug(format_args!("{id} is refused: {reason:?}"));
+    if let Some((sender, then)) = item.then {
+        let answer = answer(id, None, then, None, Some(reason));
+        queue.push_back(Queued {
+            to: sender,
+            command: answer,
+            chain: item.chain,
+            window: item.window,
+            undo: false,
+            then: None,
+            answer: true,
+        });
+    }
+}
+
+/// The command that tells a `.then` how the command `id` ended.
+fn answer(
+    id: &'static str,
+    returns: Option<&'static str>,
+    then: Then,
+    reply: Option<Box<dyn std::any::Any>>,
+    failed: Option<Text>,
+) -> Box<dyn AnyCommand> {
+    let result = match failed {
+        Some(reason) => Err(reason),
+        None => Ok(reply.unwrap_or_else(|| Box::new(()))),
+    };
+    let result = match result {
+        Ok(value) if (*value).type_id() != then.expects => {
+            log::bug(format_args!(
+                "{id} answers with {}, but the `.then` of its sender expects {}",
+                returns.unwrap_or("()"),
+                then.expects_name
+            ));
+            Err(crate::text::no_answer())
+        }
+        other => other,
+    };
+    (then.make)(result)
+}
+
+/// What a view's tree holds, gathered in one walk.
+#[derive(Default)]
+struct Walk {
+    parts: Vec<(PartNode, String)>,
+    names: Vec<ElementKey>,
+    offers: Vec<(Option<ElementKey>, Act, Vec<ModelRoute>)>,
+}
+
+impl Walk {
+    fn visit(&mut self, node: &Node, routes: &mut Vec<ModelRoute>, place: &mut Vec<usize>) {
+        let around = routes.len();
+        routes.extend(node.models.iter().copied());
+        if let Some(name) = &node.name {
+            self.names.push(name.clone());
+        }
+        for act in &node.offers {
+            self.offers.push((node.name.clone(), act.clone(), routes.clone()));
+        }
+        if let Kind::Part(part) = &node.kind {
+            let place = place.iter().map(usize::to_string).collect::<Vec<_>>().join(" > ");
+            self.parts.push((part.clone(), format!("[{place}]")));
+        }
+        for (index, child) in node.children.iter().enumerate() {
+            place.push(index);
+            self.visit(child, routes, place);
+            place.pop();
+        }
+        routes.truncate(around);
+    }
+}
+
+#[cfg(test)]
+impl Runtime {
+    /// A runtime whose clock stands at `now` and whose generator is seeded.
+    pub(crate) fn for_test(now: &str) -> Runtime {
+        let now: DateTime = now.parse().expect("a test's instant");
+        Runtime::new(Box::new(move || now), Rng::seeded(1))
+    }
+
+    pub(crate) fn set_consent(
+        &mut self,
+        consent: impl FnMut(&ConsentRequest<'_>) -> bool + 'static,
+    ) {
+        self.consent = Box::new(consent);
+    }
+
+    pub(crate) fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    pub(crate) fn offers(&self, instance: InstanceId) -> &[Offer] {
+        &self.instances[&instance].offers
+    }
+
+    pub(crate) fn parts(&self, instance: InstanceId) -> &[InstanceId] {
+        &self.instances[&instance].parts
+    }
+
+    pub(crate) fn is_alive(&self, instance: InstanceId) -> bool {
+        self.instances.contains_key(&instance)
+    }
+
+    pub(crate) fn needs_view(&self, instance: InstanceId) -> bool {
+        self.instances[&instance].needs_view
+    }
+
+    pub(crate) fn marks_on(&self, to: Address) -> Vec<Mark> {
+        match to {
+            Address::Instance(instance) => self.instances[&instance].marks.clone(),
+            Address::Model(model) => {
+                let entry = &self.models[&model];
+                entry.marks.iter().chain(entry.key_marks.values().flatten()).cloned().collect()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

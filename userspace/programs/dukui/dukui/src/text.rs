@@ -167,6 +167,12 @@ impl From<u64> for Arg {
     }
 }
 
+/// The reason a sender's `.then` gets when the command it sent ended
+/// without the answer it expects: a bug a debug build panics on.
+pub(crate) fn no_answer() -> Text {
+    Text::message("dukui-no-answer")
+}
+
 /// Says what went wrong, in the person's words: a whole sentence, with its
 /// capital and its full stop ("The disk is full."), which a view places
 /// after a sentence that says what failed. `#[derive(Reason)]` writes it

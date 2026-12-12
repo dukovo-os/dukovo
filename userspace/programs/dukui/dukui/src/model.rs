@@ -1,0 +1,239 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Models: the data an app shares between components (section 8.8 of the
+//! design).
+
+use std::any::{Any, TypeId};
+use std::cell::{Ref, RefCell};
+use std::fmt;
+use std::ops::Deref;
+use std::rc::Rc;
+
+use crate::command::{AnyCommand, downcast};
+use crate::component::Declare;
+use crate::context;
+use crate::cx::{CxCore, ModelCx};
+use crate::ids::ModelId;
+use crate::subscription::{ErasedSubscription, Subscriptions};
+use crate::{CommandState, ModelCommands};
+
+/// Plain data with commands of its own and a `run`: a component without a
+/// view, which several components read.
+pub trait Model: Sized + 'static {
+    /// Its commands, which name it with `#[commands(model = ..)]`.
+    type Command: ModelCommands<Model = Self>;
+
+    /// The only place the model changes.
+    fn run(&mut self, command: Self::Command, cx: &mut ModelCx<Self>);
+
+    /// Whether a command can run now. Every command is available unless
+    /// this says otherwise.
+    fn command_state(&self, command: &Self::Command) -> CommandState {
+        let _ = command;
+        CommandState::available()
+    }
+
+    /// Inputs that last as long as the state says. None unless this says
+    /// otherwise.
+    fn subscriptions(&self) -> Subscriptions<Self::Command> {
+        Subscriptions::none()
+    }
+
+    /// Called once: for the app's one model when the app starts, before
+    /// its first window; for one made with [`Shared::new`] after the
+    /// command that made it.
+    fn start(&self, cx: &mut ModelCx<Self>) {
+        let _ = cx;
+    }
+
+    /// Whether the model is ready for scripts, clients and queries: false
+    /// while its data is still loading.
+    fn ready(&self) -> bool {
+        true
+    }
+
+    /// What this model offers besides its commands (section 9.14).
+    fn declare(d: &mut Declare<Self>) {
+        let _ = d;
+    }
+}
+
+impl<T: Model> Declare<T> {
+    /// Says the model names every key it changes with `cx.touched(key)`,
+    /// and `cx.touched_all()` when everything may have changed: a command
+    /// that names no key then changed nothing, and its `changes` and
+    /// `changed_keys` subscribers hear nothing.
+    pub fn reports_touched(&mut self) -> &mut Declare<T> {
+        self.reports_touched = true;
+        self
+    }
+}
+
+/// A handle to a model. Clones share it; the app's one model of a type
+/// lasts as long as the app, and one made with [`Shared::new`] as long as
+/// its last handle.
+pub struct Shared<T>(Rc<ModelCell<T>>);
+
+pub(crate) struct ModelCell<T> {
+    id: ModelId,
+    state: RefCell<T>,
+}
+
+impl<T> Drop for ModelCell<T> {
+    fn drop(&mut self) {
+        context::model_ended(self.id);
+    }
+}
+
+impl<T: Model> Shared<T> {
+    /// A model that is not the app's one of its type: a document's draft,
+    /// an account's mailbox. In a running app its `start` runs and its
+    /// subscriptions open after the command that made it, before the
+    /// views; it ends when its last handle goes.
+    #[must_use]
+    pub fn new(model: T) -> Shared<T> {
+        let shared = Shared(Rc::new(ModelCell { id: ModelId::new(), state: RefCell::new(model) }));
+        if context::is_running() {
+            let weak: std::rc::Weak<dyn AnyModel> = Rc::downgrade(&shared.0) as _;
+            context::model_born(weak);
+        }
+        shared
+    }
+
+    /// The app's one model of this type.
+    ///
+    /// # Panics
+    ///
+    /// If the app made none, or outside a running app: the message names
+    /// the type and the call to add to `main`.
+    #[must_use]
+    pub fn of_app() -> Shared<T> {
+        let Some(cell) = context::app_model(TypeId::of::<T>())
+            .and_then(|cell| cell.downcast::<ModelCell<T>>().ok())
+        else {
+            panic!(
+                "the app has no model of type {0}: add `.model(..)` or `.model_with(..)` for it to `App::new` \
+                 in main, or hand the component a `Shared<{0}>` made with `Shared::new`",
+                std::any::type_name::<T>()
+            )
+        };
+        Shared(cell)
+    }
+
+    /// Reads the model, noting the read so a view that reads it is
+    /// described again after the model's next change.
+    ///
+    /// # Panics
+    ///
+    /// If the model's own `run` is running, as when a model reads itself
+    /// through a handle it holds.
+    #[must_use]
+    pub fn get(&self) -> Read<'_, T> {
+        context::note_read(self.0.id);
+        match self.0.state.try_borrow() {
+            Ok(state) => Read(state),
+            Err(_) => panic!("{} is read while its own command runs", std::any::type_name::<T>()),
+        }
+    }
+
+    pub(crate) fn id(&self) -> ModelId {
+        self.0.id
+    }
+
+    /// The app's own model, made when the app starts.
+    pub(crate) fn of_app_value(model: T) -> (Shared<T>, Rc<dyn AnyModel>) {
+        let cell = Rc::new(ModelCell { id: ModelId::new(), state: RefCell::new(model) });
+        context::add_app_model(TypeId::of::<T>(), Rc::clone(&cell) as Rc<dyn Any>);
+        (Shared(Rc::clone(&cell)), cell)
+    }
+}
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Shared<T> {
+        Shared(Rc::clone(&self.0))
+    }
+}
+
+impl<T> fmt::Debug for Shared<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Shared<{}>", std::any::type_name::<T>())
+    }
+}
+
+/// A model read with [`Shared::get`]: it derefs to the model.
+pub struct Read<'a, T>(Ref<'a, T>);
+
+impl<T> Deref for Read<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+/// A model whose type the runtime does not know.
+pub(crate) trait AnyModel: 'static {
+    fn id(&self) -> ModelId;
+    fn type_name(&self) -> &'static str;
+    fn reports_touched(&self) -> bool;
+    fn run(&self, command: Box<dyn AnyCommand>, core: CxCore) -> CxCore;
+    fn command_state(&self, command: &dyn AnyCommand) -> CommandState;
+    fn subscriptions(&self) -> Vec<ErasedSubscription>;
+    fn start(&self, core: CxCore) -> CxCore;
+}
+
+impl<T: Model> ModelCell<T> {
+    fn state_mut(&self) -> std::cell::RefMut<'_, T> {
+        self.state.try_borrow_mut().unwrap_or_else(|_| {
+            panic!("{} runs a command while it is read", std::any::type_name::<T>())
+        })
+    }
+
+    fn state(&self) -> Ref<'_, T> {
+        self.state.try_borrow().unwrap_or_else(|_| {
+            panic!("{} is read while its own command runs", std::any::type_name::<T>())
+        })
+    }
+}
+
+impl<T: Model> AnyModel for ModelCell<T> {
+    fn id(&self) -> ModelId {
+        self.id
+    }
+
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+
+    fn reports_touched(&self) -> bool {
+        let mut declared = Declare::of_type();
+        T::declare(&mut declared);
+        declared.reports_touched
+    }
+
+    fn run(&self, command: Box<dyn AnyCommand>, core: CxCore) -> CxCore {
+        let mut cx = ModelCx::new(core);
+        self.state_mut().run(downcast(command), &mut cx);
+        cx.into_core()
+    }
+
+    fn command_state(&self, command: &dyn AnyCommand) -> CommandState {
+        match command.as_any().downcast_ref::<T::Command>() {
+            Some(command) => self.state().command_state(command),
+            None => {
+                unreachable!("a {} was asked about in {}", command.group_name(), self.type_name())
+            }
+        }
+    }
+
+    fn subscriptions(&self) -> Vec<ErasedSubscription> {
+        self.state().subscriptions().erase(self.type_name())
+    }
+
+    fn start(&self, core: CxCore) -> CxCore {
+        let mut cx = ModelCx::new(core);
+        self.state().start(&mut cx);
+        cx.into_core()
+    }
+}

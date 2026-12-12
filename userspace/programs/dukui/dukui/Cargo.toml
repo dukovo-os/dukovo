@@ -20,6 +20,7 @@ testing = []
 http = "1.4.0"
 # The instant a command runs at, read and printed as RFC 3339.
 jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+sysapi = { path = "../../sysapi" }
 
 [lints]
 workspace = true
