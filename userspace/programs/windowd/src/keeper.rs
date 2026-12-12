@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `desktop`, the command a person types: it keeps a desktop's session
-//! while the window server serves it (desktop(1), ADR 0847).
+//! while the window server serves it (desktop(1), ADR 0847). The same
+//! keeper, started as `windowd --keep-screen`, keeps a screen session
+//! (see [`run_screen`]).
 //!
 //! `desktop` makes the sockets programs find the desktop at, starts the
 //! window server, which is this program again as `windowd --serve`, and
@@ -34,6 +36,16 @@
 //! `desktop` ends the window server and ends with the command's status.
 //! SIGTERM, SIGHUP and SIGINT end the desktop; SIGUSR1 and SIGUSR2 are
 //! passed on to the window server.
+//!
+//! A screen session's keeper is started by authd as the person, with
+//! the holder of the screens, its end of the link to sessiond and the
+//! two listening sockets already open as descriptors 3 to 6. It binds
+//! nothing, runs no command and has no pipe to hear from: the window
+//! server says `up` on the link itself. It hands all four descriptors
+//! to each window server it starts, so the sockets and the link outlast
+//! one. A window server that ends is started again as above, and one
+//! that cannot stay up ends the keeper with a failure status, which
+//! ends the session.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -45,6 +57,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, ExitStatus};
 use std::time::{Duration, Instant};
 
+use radix_abi::display::RETURN;
 use sysapi::poll::{PollFd, poll};
 use sysapi::signal::{self, Caught};
 use sysapi::{Pid, fd, numbered, process};
@@ -209,10 +222,16 @@ impl Drop for Handed {
 struct Keeper {
     /// The program that serves the desktop when it is given `--serve`.
     program: PathBuf,
-    /// The desktop's socket and the runners' socket, as numbers of the
-    /// table's, and where they lie.
-    sockets: [RawFd; 2],
-    place: Place,
+    /// The descriptors every window server is handed, as numbers of
+    /// the table's: the desktop's socket and the runners' socket, and
+    /// for a screen session the holder and the link before them.
+    kept: Vec<RawFd>,
+    /// Whether this keeps a screen session, whose window server says
+    /// `up` on its link and is started with `--screen`.
+    screen: bool,
+    /// Where the sockets lie, for the command's environment; a screen
+    /// session starts no command.
+    place: Option<Place>,
     /// The command to start once the desktop is up, until it is
     /// started.
     wanted: Option<Vec<OsString>>,
@@ -241,11 +260,34 @@ impl Keeper {
     /// its start.
     fn new(sockets: Sockets, command: Vec<OsString>, program: PathBuf, came_up: CameUp) -> Keeper {
         let Sockets { listener, runners, place } = sockets;
+        let kept = vec![numbered::keep(listener.into()), numbered::keep(runners.into())];
+        let wanted = Some(command).filter(|command| !command.is_empty());
+        Keeper::holding(kept, false, Some(place), wanted, program, came_up)
+    }
+
+    /// The session of a screen session whose descriptors are `held`:
+    /// the holder, the link, the desktop's socket and the runners'
+    /// socket, in that order.
+    fn for_screen(held: [OwnedFd; 4], program: PathBuf) -> Keeper {
+        let kept = held.into_iter().map(numbered::keep).collect();
+        Keeper::holding(kept, true, None, None, program, CameUp::new(None, false))
+    }
+
+    /// A session that hands `kept` to each window server.
+    fn holding(
+        kept: Vec<RawFd>,
+        screen: bool,
+        place: Option<Place>,
+        wanted: Option<Vec<OsString>>,
+        program: PathBuf,
+        came_up: CameUp,
+    ) -> Keeper {
         Keeper {
             program,
-            sockets: [numbered::keep(listener.into()), numbered::keep(runners.into())],
+            kept,
+            screen,
             place,
-            wanted: Some(command).filter(|command| !command.is_empty()),
+            wanted,
             command: None,
             server: None,
             up: None,
@@ -261,12 +303,22 @@ impl Keeper {
     /// first.
     fn start_server(&mut self, again: bool, now: Instant) -> Result<(), String> {
         let failed = |err: io::Error| format!("the window server could not be started: {err}");
-        let (up, says_up) = fd::pipe().map_err(failed)?;
         let mut handed = Handed::default();
-        self.sockets.iter().try_for_each(|&socket| handed.copy(socket)).map_err(failed)?;
-        handed.give(says_up).map_err(failed)?;
+        self.kept.iter().try_for_each(|&kept| handed.copy(kept)).map_err(failed)?;
+        // A screen session's server says its words on the link.
+        let up = if self.screen {
+            None
+        } else {
+            let (up, says_up) = fd::pipe().map_err(failed)?;
+            handed.give(says_up).map_err(failed)?;
+            Some(up)
+        };
         let mut server = Command::new(&self.program);
-        server.arg("--serve").arg(handed.argument());
+        server.arg("--serve");
+        if self.screen {
+            server.arg("--screen");
+        }
+        server.arg(handed.argument());
         if again {
             server.arg("--again");
         }
@@ -275,7 +327,7 @@ impl Keeper {
         // when the window server does.
         drop(handed);
         self.server = Some(started.map_err(|err| format!("{}: {err}", self.program.display()))?);
-        self.up = Some(File::from(up));
+        self.up = up.map(File::from);
         self.starts.started(now);
         Ok(())
     }
@@ -320,7 +372,9 @@ impl Keeper {
         let Some((program, arguments)) = command.split_first() else { return Ok(()) };
         let mut command = Command::new(program);
         command.args(arguments);
-        command.env("XDG_RUNTIME_DIR", &self.place.folder).env("WAYLAND_DISPLAY", &self.place.name);
+        if let Some(place) = &self.place {
+            command.env("XDG_RUNTIME_DIR", &place.folder).env("WAYLAND_DISPLAY", &place.name);
+        }
         let started = command.spawn();
         self.command =
             Some(started.map_err(|err| format!("{}: {err}", program.to_string_lossy()))?);
@@ -368,6 +422,7 @@ impl Keeper {
         }
         let Some(status) = ended(&mut self.server) else { return Ok(None) };
         self.up = None;
+        self.give_back_the_front();
         if let Some(status) = self.ending {
             return Ok(Some(status));
         }
@@ -397,6 +452,18 @@ impl Keeper {
                 }
                 Ok(Some(1))
             }
+        }
+    }
+
+    /// A screen session's window server ended: the front it held goes
+    /// back to sessiond, the holder's lender, which shows that the desktop
+    /// starts again (ADR 1120). The keeper holds the holder for the next
+    /// window server, so the kernel does not see it end. Nothing when the
+    /// holder was not in front, which the kernel refuses.
+    fn give_back_the_front(&self) {
+        let Some(&holder) = self.kept.first().filter(|_| self.screen) else { return };
+        if let Ok(lent) = numbered::lend(holder) {
+            let _ = sysapi::kernel::control(&lent, RETURN, 0, &mut []);
         }
     }
 
@@ -506,10 +573,44 @@ pub fn run(command: Vec<OsString>, at_sign_in: bool) -> Result<ExitCode, String>
     kept.map(ExitCode::from)
 }
 
+/// The numbers authd hands a screen keeper its descriptors at: the
+/// holder of the screens, the link to sessiond, the desktop's socket
+/// and the runners' socket.
+const SCREEN_HANDED: [RawFd; 4] = [3, 4, 5, 6];
+
+/// Keeps a screen session until it is over, as `windowd --keep-screen`.
+/// It makes a POSIX session of its own first, so that nothing the
+/// person runs can signal it through a group or a terminal. Returns the
+/// exit status: 0 when the window server ended the session, and
+/// otherwise a failure, which ends the session (ADR 1120).
+///
+/// # Errors
+///
+/// Why the session could not start: a descriptor authd should have
+/// handed down is not open, or the signals could not be caught.
+pub fn run_screen() -> Result<ExitCode, String> {
+    process::new_session().map_err(|err| format!("the keeper has no session of its own: {err}"))?;
+    let taken = |number: RawFd| {
+        fd::handed_down(number).map_err(|err| format!("descriptor {number} is not open: {err}"))
+    };
+    let held = [
+        taken(SCREEN_HANDED[0])?,
+        taken(SCREEN_HANDED[1])?,
+        taken(SCREEN_HANDED[2])?,
+        taken(SCREEN_HANDED[3])?,
+    ];
+    let woken = catch_signals().map_err(|err| format!("the signals could not be caught: {err}"))?;
+    let mut keeper = Keeper::for_screen(held, SERVER.into());
+    let kept = keep(&mut keeper, &woken);
+    keeper.over();
+    kept.map(ExitCode::from)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::net::UnixStream;
     use std::path::Path;
 
     use super::*;
@@ -607,6 +708,23 @@ mod tests {
             Kept { keeper: Keeper::new(sockets, command, program, came_up), folder }
         }
 
+        /// A screen session whose window server runs `script`, a
+        /// shell's, with `$folder` the test's folder and `$@` the
+        /// arguments the server was given. The four descriptors are
+        /// sockets.
+        fn screen(name: &str, script: &str) -> Kept {
+            let folder =
+                std::env::temp_dir().join(format!("desktop-{name}-{}", std::process::id()));
+            fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+            let program = folder.join("server");
+            let text = format!("#!/bin/sh\nfolder={}\n{script}\n", folder.display());
+            let mut write = Command::new("/bin/sh");
+            write.args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 700 \"$2\"", "sh"]);
+            assert!(write.arg(text).arg(&program).status().unwrap().success());
+            let held = [(); 4].map(|()| OwnedFd::from(UnixStream::pair().unwrap().0));
+            Kept { keeper: Keeper::for_screen(held, program), folder }
+        }
+
         /// Keeps the desktop to its end, as [`keep`] does, but for the
         /// signals: the children are looked at every few milliseconds.
         fn run(&mut self) -> u8 {
@@ -672,6 +790,32 @@ mod tests {
         let mut kept = Kept::new("command", &script, command);
         assert_eq!(kept.run(), 7);
         assert_eq!(kept.read("ran"), format!("{} wayland-0\n", kept.folder.display()));
+    }
+
+    #[test]
+    fn a_screen_session_starts_its_server_with_four_descriptors_and_starts_it_again() {
+        // The first asks to be started again, the second is killed, and
+        // the third ends the session with status 0.
+        let script = "count=$(cat $folder/count 2>/dev/null || echo 0)\n\
+             echo $((count + 1)) > $folder/count\n\
+             open=yes\n\
+             for number in $(echo $3 | tr , ' '); do\n\
+             [ -S /proc/self/fd/$number ] || open=no; done\n\
+             echo \"$1 $2 $open${4:+ $4}\" >> $folder/starts\n\
+             case $count in 0) exit 75;; 1) kill -SEGV $$;; *) exit 0;; esac";
+        let mut kept = Kept::screen("screen", script);
+        assert_eq!(kept.run(), 0);
+        assert_eq!(
+            kept.read("starts"),
+            "--serve --screen yes\n--serve --screen yes --again\n--serve --screen yes --again\n"
+        );
+    }
+
+    #[test]
+    fn a_screen_session_whose_server_keeps_ending_ends_with_a_failure() {
+        let mut kept = Kept::screen("screen-often", "echo start >> $folder/starts\nexit 75");
+        assert_eq!(kept.run(), 1);
+        assert_eq!(kept.read("starts"), "start\nstart\nstart\n");
     }
 
     #[test]

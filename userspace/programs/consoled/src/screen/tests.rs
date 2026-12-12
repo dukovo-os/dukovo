@@ -13,10 +13,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use display::abi::{
-    ATTENTION_END, BLOB_MODE, Blob, CARD_FIRMWARE, CARD_HOT_PLUG, CARD_SETS_MODES, CARD_VIRTIO,
-    CHANGE, DROP, FORMAT_ARGB8888, FORMAT_XRGB8888, GET, KIND_CARD, KIND_PIPE, KIND_PLANE,
-    KIND_SCREEN, LEND, LIST, MAKE_BLOB, MAKE_PICTURE, Mode, PART_INFO, PART_MODES, PICTURE_KEPT,
-    PUT, RETURN, STAND_UNDER, Thing,
+    ATTENTION_END, ATTENTION_PASS, BLOB_MODE, Blob, CARD_FIRMWARE, CARD_HOT_PLUG, CARD_SETS_MODES,
+    CARD_VIRTIO, CHANGE, DROP, FORMAT_ARGB8888, FORMAT_XRGB8888, GET, KIND_CARD, KIND_PIPE,
+    KIND_PLANE, KIND_SCREEN, LEND, LIST, MAKE_BLOB, MAKE_PICTURE, Mode, PART_INFO, PART_MODES,
+    PICTURE_KEPT, PUT, RECALL, RETURN, STAND_UNDER, Thing,
 };
 use radix_abi::Status;
 use radix_abi::errors::{File as FileError, Kernel};
@@ -354,6 +354,11 @@ impl FakeKernel {
             RETURN => self.layer.give_back(me).map(|()| 0),
             ATTENTION_END => self.layer.attention_end(me).map(|()| 0),
             STAND_UNDER => self.layer.stand_under(me).map(|()| 0),
+            ATTENTION_PASS => {
+                let to = self.holder(argument as usize)?;
+                self.layer.attention_pass(me, to).map(|()| 0)
+            }
+            RECALL => self.layer.recall(me).map(|()| 0),
             _ => Err(Kernel::NotTerminal.status(0)),
         }
     }

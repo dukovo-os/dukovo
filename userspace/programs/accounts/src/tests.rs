@@ -1637,3 +1637,52 @@ fn lifecycle_and_policy_requests_that_are_not_are_refused() {
         assert!(Request::decode(bytes).is_err(), "{:?}", String::from_utf8_lossy(bytes));
     }
 }
+
+#[test]
+fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
+    let requests = [
+        (Request::Tiles, b"tiles\0".to_vec()),
+        (
+            Request::ScreenSession { name: "ana".into(), password: b"pw".to_vec() },
+            b"screen-session\0ana\0pw\0".to_vec(),
+        ),
+        (
+            Request::ScreenNewPassword { ticket: vec![0x9f, 0x86], new: b"new pw".to_vec() },
+            b"screen-new-password\x009f86\0new pw\0".to_vec(),
+        ),
+        (Request::ScreenReady { number: 412 }, b"screen-ready\x00412\0".to_vec()),
+        (
+            Request::ScreenUnlock { number: 412, password: b"pw".to_vec() },
+            b"screen-unlock\x00412\0pw\0".to_vec(),
+        ),
+        (
+            Request::EndScreenSession { number: 412, forced: false },
+            b"end-screen-session\x00412\0asked\0".to_vec(),
+        ),
+        (
+            Request::EndScreenSession { number: 412, forced: true },
+            b"end-screen-session\x00412\0forced\0".to_vec(),
+        ),
+        (Request::ScreenEvents, b"screen-events\0".to_vec()),
+        (
+            Request::ScreenSessions { numbers: vec![412, 530] },
+            b"screen-sessions\x00412,530\0".to_vec(),
+        ),
+        (Request::ScreenSessions { numbers: Vec::new() }, b"screen-sessions\0\0".to_vec()),
+        (Request::SessionOf { login: 412 }, b"session-of\x00412\0".to_vec()),
+    ];
+    for (request, bytes) in requests {
+        assert_eq!(request.encode(), bytes);
+        let shown = format!("{request:?}");
+        assert!(!shown.contains("pw"), "{shown}");
+        assert_eq!(Request::decode(&bytes), Ok(request));
+    }
+    for malformed in [
+        b"screen-new-password\0\0new pw\0".as_slice(),
+        b"screen-ready\0-1\0",
+        b"end-screen-session\x00412\0maybe\0",
+        b"screen-sessions\x00412,,x\0",
+    ] {
+        assert!(Request::decode(malformed).is_err(), "{malformed:?}");
+    }
+}

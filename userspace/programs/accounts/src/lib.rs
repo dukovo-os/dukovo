@@ -37,6 +37,7 @@ pub mod ntlm;
 pub mod policy;
 pub mod request;
 pub mod rescue;
+pub mod screens;
 pub mod signins;
 pub mod sshd_config;
 #[cfg(test)]
@@ -105,6 +106,11 @@ pub const CONSOLE: &str = "console";
 
 /// The [`CONSOLE`] group's number, when authd makes it.
 pub const CONSOLE_GROUP: u32 = 12;
+
+/// The service account sessiond(8) runs as (ADR 1120), numbered as a
+/// service's: authd takes the requests that draw the sign-in, lock and
+/// secure screens from it alone, and no person's account takes its name.
+pub const SESSION: &str = "session";
 /// The folders a new home has, as the security design names them: each
 /// of the user's own, with `applications` for their bundles and
 /// `app-data` for apps' private data (Phase 13d).

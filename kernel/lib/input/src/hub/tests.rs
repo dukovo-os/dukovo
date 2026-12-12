@@ -6,7 +6,8 @@ use alloc::rc::Rc;
 use core::cell::Cell;
 
 use radix_abi::input::{
-    ABS_X, ABS_Y, BTN_LEFT, BUS_I8042, BUS_USB, EV_KEY, EV_REL, EV_SYN, KEY_A, KEY_B, REL_X, REL_Y,
+    ABS_X, ABS_Y, BTN_LEFT, BUS_I8042, BUS_USB, EV_KEY, EV_REL, EV_SW, EV_SYN, KEY_A, KEY_B, REL_X,
+    REL_Y, SW_LID,
 };
 
 use super::*;
@@ -488,6 +489,46 @@ fn the_secure_key_pauses_everyone_but_the_attention_holder_until_released() {
 }
 
 #[test]
+fn the_attention_holder_passes_the_hold_to_its_borrower_and_the_key_takes_it_back() {
+    let mut hub = guarded();
+    // Holder 5 is the one the attention holder lent to, with its own
+    // reader of the first keyboard.
+    open(&mut hub, 5, Source::Device(0));
+    hub.tie(5, 5, 0).unwrap();
+    events(&mut hub, 5);
+    hub.frame(0, 1, &[Said::key(KEY_LEFTCTRL, true), Said::key(KEY_LEFTALT, true)]);
+    assert!(hub.frame(0, 2, &[Said::key(KEY_DELETE, true)]));
+    hub.frame(0, 3, &[Said::key(KEY_DELETE, false)]);
+    for reader in 1..=5 {
+        events(&mut hub, reader);
+    }
+    // The display layer says the raise was passed: holder 5 is heard
+    // and the attention holder is paused, as are those not tied to it.
+    hub.front_is(5, 4);
+    hub.raised_is(5, 4);
+    assert!(hub.is_held());
+    hub.frame(0, 5, &[Said::key(KEY_A, true)]);
+    assert_eq!(events(&mut hub, 5), [RESUMED, down(KEY_A), REPORT]);
+    assert_eq!(events(&mut hub, 1), [PAUSED]);
+    assert_eq!((events(&mut hub, 2), events(&mut hub, 3)), (vec![], vec![]));
+    // The key again begins the hold anew for the attention holder, and
+    // holder 5 reads nothing of it.
+    hub.frame(0, 6, &[Said::key(KEY_A, false)]);
+    events(&mut hub, 5);
+    assert!(hub.frame(0, 7, &[Said::key(KEY_DELETE, true)]));
+    assert_eq!(events(&mut hub, 5), [PAUSED]);
+    assert_eq!(events(&mut hub, 1), [RESUMED]);
+    // The display layer agrees, which changes nothing more; and a press
+    // during the attention holder's own hold is a plain key.
+    hub.raised_is(1, 8);
+    hub.frame(0, 9, &[Said::key(KEY_DELETE, false)]);
+    assert!(!hub.frame(0, 10, &[Said::key(KEY_DELETE, true)]));
+    assert_eq!(events(&mut hub, 1), [down(KEY_DELETE), REPORT]);
+    hub.release(11);
+    assert!(!hub.is_held());
+}
+
+#[test]
 fn what_a_report_said_before_the_secure_key_is_for_those_heard_until_then() {
     let mut hub = guarded();
     hub.frame(0, 1, &[Said::key(KEY_RIGHTCTRL, true), Said::key(KEY_LEFTALT, true)]);
@@ -694,4 +735,48 @@ fn there_is_a_most_of_devices_and_of_readers() {
     }
     assert_eq!(hub.open(READERS_MAX, Source::Keyboard, Woken::default()), Err(Refused::NoRoom));
     assert_eq!(hub.devices().len(), DEVICES_MAX);
+}
+
+#[test]
+fn a_hold_passed_on_stays_with_its_holder_when_the_attention_holder_goes() {
+    let mut hub = guarded();
+    open(&mut hub, 5, Source::Device(0));
+    hub.tie(5, 5, 0).unwrap();
+    events(&mut hub, 5);
+    hub.frame(0, 1, &[Said::key(KEY_LEFTCTRL, true), Said::key(KEY_LEFTALT, true)]);
+    assert!(hub.frame(0, 2, &[Said::key(KEY_DELETE, true)]));
+    hub.frame(0, 3, &[Said::key(KEY_DELETE, false)]);
+    hub.front_is(5, 4);
+    hub.raised_is(5, 4);
+    // The attention holder ends while holder 5 holds the raise it passed:
+    // the hold is gone with it, and the display layer, which keeps holder
+    // 5 raised, gives it back to holder 5.
+    hub.attention_is(0, 5);
+    hub.raised_is(5, 5);
+    assert!(hub.is_held());
+    for reader in 1..=5 {
+        events(&mut hub, reader);
+    }
+    hub.frame(0, 6, &[Said::key(KEY_A, true)]);
+    assert_eq!(events(&mut hub, 5), [down(KEY_A), REPORT]);
+    assert_eq!((events(&mut hub, 2), events(&mut hub, 3)), (vec![], vec![]));
+}
+
+#[test]
+fn the_last_input_is_a_key_a_motion_or_a_touch_and_never_goes_back() {
+    let mut hub = guarded();
+    assert_eq!(hub.last_input_ns(), 0);
+    hub.frame(0, 10, &[Said::key(KEY_A, true)]);
+    assert_eq!(hub.last_input_ns(), 10);
+    // A report that came late, from another device, does not move it
+    // back.
+    hub.frame(0, 7, &[Said::key(KEY_A, false)]);
+    assert_eq!(hub.last_input_ns(), 10);
+    // A switch, as the lid, and a report of nothing are no one's input.
+    hub.frame(0, 20, &[Said { kind: EV_SW, code: SW_LID, value: 1 }]);
+    hub.frame(0, 21, &[]);
+    assert_eq!(hub.last_input_ns(), 10);
+    // A device the hub does not know says nothing.
+    hub.frame(99, 30, &[Said::key(KEY_A, true)]);
+    assert_eq!(hub.last_input_ns(), 10);
 }

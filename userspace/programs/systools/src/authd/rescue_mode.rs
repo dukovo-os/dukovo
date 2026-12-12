@@ -74,5 +74,5 @@ pub(super) fn start_menu(
         directory: b"/".to_vec(),
         shown,
     };
-    elevate::start(&fds, &plan, &env, None)
+    elevate::start(&fds, &plan, &env, None, 0)
 }

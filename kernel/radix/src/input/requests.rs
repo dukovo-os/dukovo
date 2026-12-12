@@ -68,6 +68,7 @@ pub fn control(file: &FileObject, call: &Call<'_>) -> Result<u64, Status> {
         abi::INPUT_TIE => tie(file, call),
         abi::INPUT_LIGHTS => lights(file, call),
         abi::INPUT_LIST => list(file, call),
+        abi::INPUT_LAST => last(file, call),
         abi::INPUT_INFO..=abi::INPUT_SERIAL => about(file, call),
         _ => Err(Kernel::NotTerminal.status(0)),
     }
@@ -128,6 +129,20 @@ fn list(file: &FileObject, call: &Call<'_>) -> Result<u64, Status> {
     let count = with_reader(file, |hub, _| Ok(hub.list(&mut bytes)))?.map_err(refused)?;
     (call.copy_out)(&bytes[..room.min(count * 4)])?;
     Ok(count as u64)
+}
+
+/// INPUT_LAST: when a device last said a key, a button, a motion or a
+/// touch, as a u64 of nanoseconds on the monotonic clock.
+#[inline(never)]
+fn last(file: &FileObject, call: &Call<'_>) -> Result<u64, Status> {
+    if source_of(file) != Some(Source::Control) {
+        return Err(Kernel::NotTerminal.status(0));
+    }
+    if call.size < 8 {
+        return Err(invalid());
+    }
+    (call.copy_out)(&super::last_input_ns().to_ne_bytes())?;
+    Ok(0)
 }
 
 /// The requests that ask a device's file about its device: fills the

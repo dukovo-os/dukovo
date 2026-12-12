@@ -80,6 +80,7 @@ use radix_sync::{Mutex, SpinLock};
 use super::account::{Account, AccountRef, Charge};
 use super::credentials::{Credentials, CredentialsRef};
 use super::ipc::{self, Endpoint};
+use super::logins::Login;
 use super::memberships::{Memberships, MembershipsRef, MountSpace, Owner};
 use super::memory::{SpaceObject, SpaceRef};
 use super::methods::{Answer, answer};
@@ -270,6 +271,10 @@ pub struct ProcessObject {
     /// number is [`ProcessObject::number`]: what `getpid` gives a Linux
     /// program, read without a lock.
     local: AtomicU32,
+    /// Its login session, packed (`Login::pack`, ADR 1121): set before it
+    /// runs, by its maker's or its parent's, or by `new_login` or
+    /// `join_login`, and never changed after, so read without a lock.
+    login: AtomicU64,
 }
 
 struct State {
@@ -374,6 +379,8 @@ pub fn create(
                 process.join_memberships(&memberships)?;
             }
             process.set_network(maker.network());
+            // Nothing runs in it yet.
+            let _ = process.set_login(maker.login());
         }
         let at = at.unwrap_or(SlotRef::new(cspace, startup::SLOT_PROCESS));
         let kind = ObjectKind::Process;
@@ -483,6 +490,7 @@ fn object(
         jit_refused: AtomicBool::new(false),
         linux: super::linux::LinuxProcess::new(),
         local: AtomicU32::new(0),
+        login: AtomicU64::new(0),
     }
 }
 
@@ -1055,6 +1063,25 @@ impl ProcessObject {
     /// Sets its I/O class and level.
     pub fn set_io_priority(&self, class: u32, level: u32) {
         self.io_priority.store((class << 8) | (level & 0xff), Ordering::Relaxed);
+    }
+
+    /// Its login session (ADR 1121).
+    pub fn login(&self) -> Login {
+        Login::unpack(self.login.load(Ordering::Relaxed))
+    }
+
+    /// Puts it in login session `login` if it has not started and was not
+    /// given a session of its own, which others may have joined since, and
+    /// says whether it did. Its state's lock keeps it from starting
+    /// meanwhile.
+    pub fn set_login(&self, login: Login) -> bool {
+        let state = self.state.lock();
+        if state.phase != ProcessState::Created || self.login().number == self.number() {
+            return false;
+        }
+        self.login.store(login.pack(), Ordering::Relaxed);
+        drop(state);
+        true
     }
 
     /// Whether it has memory.jit (ADR 0624).
@@ -1863,6 +1890,12 @@ pub fn method(
         }
         process::NAMESPACE_OF if ProcessRef::ptr_eq(target, &user.process) => {
             super::memberships::namespace_of(user, label, args)
+        }
+        process::NEW_LOGIN if ProcessRef::ptr_eq(target, &user.process) => {
+            super::logins::new_login(user, label, args)
+        }
+        process::JOIN_LOGIN if ProcessRef::ptr_eq(target, &user.process) => {
+            super::logins::join_login(user, label, args)
         }
         _ if label >= process::FORK => posix::method(user, slot, target, label, args),
         _ => Err(error(Kernel::NoSuchMethod)),

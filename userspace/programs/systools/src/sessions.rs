@@ -3,11 +3,15 @@
 
 //! who(1), w(1), users(1) and uptime(1). Radix keeps no utmp: a session
 //! is a session leader with a controlling terminal, as `/processes` shows it,
-//! logged in when its leader started, by the user it acts for.
+//! logged in when its leader started, by the user it acts for. A screen
+//! session (ADR 1121) has no terminal: it is a login session of kind `screen`
+//! whose first process, the one whose number is the login session's, is
+//! alive. It is listed as `screen N`, logged in when that process started.
 
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 
+use radix_abi::process::LoginKind;
 use sysapi::terminal;
 
 use crate::args::{Arg, Args};
@@ -16,24 +20,53 @@ use crate::util::{self, Fail};
 
 /// A login session.
 pub(crate) struct Session {
+    /// The session leader, or a screen session's first process.
     pub(crate) leader: Process,
     pub(crate) terminal: String,
+    /// The login session's number, for a screen session.
+    pub(crate) screen: Option<u64>,
     /// The name of the user its leader acts for.
     pub(crate) user: String,
 }
 
-/// The sessions with a terminal, by terminal.
+/// The sessions with a terminal, and the screen sessions, by terminal.
 pub(crate) fn sessions(processes: &[Process]) -> Vec<Session> {
-    let mut sessions: Vec<Session> = processes
-        .iter()
-        .filter(|p| p.number == p.session && !p.zombie())
+    let with_terminal = processes.iter().filter(|p| p.number == p.session && !p.zombie());
+    let mut sessions: Vec<Session> = with_terminal
         .filter_map(|p| {
             let terminal = p.terminal.clone()?;
-            Some(Session { leader: p.clone(), terminal, user: util::user_name(p.user) })
+            Some(Session {
+                leader: p.clone(),
+                terminal,
+                screen: None,
+                user: util::user_name(p.user),
+            })
         })
         .collect();
+    // A screen session lasts while its first process does: the keeper.
+    let first_of_screen = processes.iter().filter(|p| {
+        p.login_kind == Some(LoginKind::Screen)
+            && p.login != 0
+            && p.number == p.login
+            && !p.zombie()
+    });
+    sessions.extend(first_of_screen.map(|p| Session {
+        leader: p.clone(),
+        terminal: format!("screen {}", p.login),
+        screen: Some(p.login),
+        user: util::user_name(p.user),
+    }));
     sessions.sort_by(|a, b| a.terminal.cmp(&b.terminal));
     sessions
+}
+
+/// Whether process `p` belongs to session `s`: it has its terminal, or is
+/// in its login session if that is a screen session.
+fn is_in(p: &Process, s: &Session) -> bool {
+    match s.screen {
+        Some(login) => p.login == login,
+        None => p.terminal.as_ref() == Some(&s.terminal),
+    }
 }
 
 /// When the system started, in seconds since the epoch.
@@ -302,10 +335,7 @@ pub fn w(args: &mut Args) -> Result<i32, Fail> {
     let now = (util::now_ns() / 1_000_000_000) as i64;
     for s in &list {
         // Its processes; the one it runs now is the newest of them.
-        let on: Vec<&Process> = processes
-            .iter()
-            .filter(|p| p.terminal.as_ref() == Some(&s.terminal) && !p.zombie())
-            .collect();
+        let on: Vec<&Process> = processes.iter().filter(|p| is_in(p, s) && !p.zombie()).collect();
         let jcpu: u64 = on.iter().map(|p| p.cpu_ns()).sum();
         let current = on.iter().max_by_key(|p| p.started_ns).copied().unwrap_or(&s.leader);
         let what = {
@@ -339,4 +369,57 @@ pub fn w(args: &mut Args) -> Result<i32, Fail> {
         writeln!(out, "{line}")?;
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn process(number: u64, login: u64, kind: LoginKind) -> Process {
+        Process { number, login, login_kind: Some(kind), ..Process::default() }
+    }
+
+    #[test]
+    fn a_screen_session_is_listed_by_its_first_process() {
+        let mut keeper = process(41, 41, LoginKind::Screen);
+        keeper.user = 1000;
+        keeper.started_ns = 7_000_000_000;
+        let child = process(42, 41, LoginKind::Screen);
+        let list = sessions(&[keeper, child]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].terminal, "screen 41");
+        assert_eq!(list[0].screen, Some(41));
+        assert_eq!(list[0].leader.number, 41);
+        assert_eq!(login_seconds(&list[0], 100), 107);
+    }
+
+    #[test]
+    fn a_screen_session_whose_first_process_is_gone_or_ended_is_not_listed() {
+        let child = process(42, 41, LoginKind::Screen);
+        assert!(sessions(std::slice::from_ref(&child)).is_empty());
+        let mut keeper = process(41, 41, LoginKind::Screen);
+        keeper.run = "zombie".to_string();
+        assert!(sessions(&[keeper, child]).is_empty());
+    }
+
+    #[test]
+    fn other_kinds_and_no_login_are_not_screen_sessions() {
+        let ssh = process(50, 50, LoginKind::Ssh);
+        let none = process(51, 0, LoginKind::Screen);
+        assert!(sessions(&[ssh, none]).is_empty());
+    }
+
+    #[test]
+    fn terminal_sessions_stay_and_screens_sort_with_them() {
+        let mut leader = process(10, 10, LoginKind::Console);
+        leader.session = 10;
+        leader.terminal = Some("pts/0".to_string());
+        let keeper = process(41, 41, LoginKind::Screen);
+        let list = sessions(&[keeper, leader.clone()]);
+        let names: Vec<&str> = list.iter().map(|s| s.terminal.as_str()).collect();
+        assert_eq!(names, ["pts/0", "screen 41"]);
+        assert!(is_in(&leader, &list[0]));
+        assert!(is_in(&process(42, 41, LoginKind::Screen), &list[1]));
+        assert!(!is_in(&leader, &list[1]));
+    }
 }

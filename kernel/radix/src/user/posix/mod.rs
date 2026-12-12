@@ -385,6 +385,20 @@ pub fn member_numbers(numbers: &mut Vec<u64, Kmalloc>) {
     });
 }
 
+/// The login session numbered `number` (ADR 1121), if a live process in
+/// the tree is in it; none for 0, which is no session.
+pub fn live_login(number: u64) -> Option<crate::user::logins::Login> {
+    if number == 0 {
+        return None;
+    }
+    with_tree(|tree| {
+        tree.members()
+            .filter(|member| !matches!(member.life, radix_posix::tree::Life::Zombie { .. }))
+            .map(|member| member.handle.login())
+            .find(|login| login.number == number)
+    })
+}
+
 /// Whether process group `group` has a live member in session `session`.
 pub fn group_in_session(group: u64, session: u64) -> bool {
     with_tree(|tree| {

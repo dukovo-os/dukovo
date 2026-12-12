@@ -152,3 +152,80 @@ fn a_secure_key_among_lost_events_does_not_keep_its_hold() {
     screen.draw(&term, None);
     assert_shows(&card, 0, &screen, 0, &term);
 }
+
+#[test]
+fn the_raise_is_passed_to_the_borrower_and_a_press_while_it_stands_takes_it_back() {
+    let (wire, card, mut screen, mut term) = drawn();
+    let borrower = screen.lend().unwrap();
+    borrower_draws(&borrower, &card);
+    press(&wire);
+    assert!(!screen.events() && screen.take_key() && screen.over());
+    assert!(!screen.took_back());
+
+    // Passed: the borrower is raised, and consoled is not, so it ends
+    // no hold of its own.
+    screen.pass_attention(borrower.slot()).unwrap();
+    assert!(!screen.raised() && !screen.over() && screen.away());
+    assert_eq!(front(&wire), (Some(borrower.holder()), Some(borrower.holder())));
+    screen.lower();
+    assert_eq!(front(&wire), (Some(borrower.holder()), Some(borrower.holder())));
+
+    // The key again while the borrower holds it: consoled has the raise
+    // back, told so, and the borrower is still over it.
+    press(&wire);
+    assert!(!screen.events() && screen.take_key() && screen.took_back());
+    assert!(!screen.took_back());
+    assert!(screen.raised() && screen.over());
+    assert_eq!(front(&wire), (Some(wire.holder()), Some(wire.holder())));
+
+    // Recalled before the menu shows: nobody is over consoled, and the
+    // borrower's picture does not stay.
+    screen.recall().unwrap();
+    assert!(screen.raised() && !screen.over() && !screen.lent() && !screen.away());
+    term.feed(b", and the menu");
+    screen.draw(&term, None);
+    assert_shows(&card, 0, &screen, 0, &term);
+    screen.lower();
+    assert_eq!(front(&wire), (Some(wire.holder()), None));
+    assert!(screen.can_lend());
+}
+
+#[test]
+fn a_raise_is_not_passed_to_a_holder_that_is_not_the_borrower() {
+    let (wire, card, mut screen, _term) = drawn();
+    let borrower = screen.lend().unwrap();
+    borrower_draws(&borrower, &card);
+    press(&wire);
+    assert!(!screen.events() && screen.take_key());
+    // A holder of the layer's that is stacked nowhere.
+    let other = screen.open_borrower().unwrap();
+    let err = screen.pass_attention(other.slot()).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+    assert!(screen.raised() && screen.over());
+    assert_eq!(front(&wire), (Some(wire.holder()), Some(wire.holder())));
+}
+
+#[test]
+fn a_recall_takes_the_front_from_a_borrower_and_from_the_one_it_lent_to() {
+    let (wire, card, mut screen, mut term) = drawn();
+    let first = screen.lend().unwrap();
+    borrower_draws(&first, &card);
+    let second = first.another().unwrap();
+    Holder::new(first.clone()).lend(second.slot()).unwrap();
+    assert!(screen.lent());
+
+    screen.recall().unwrap();
+    assert!(!screen.lent() && !screen.away());
+    assert_eq!(front(&wire), (Some(wire.holder()), None));
+    // What the borrowers drew stays until consoled draws; then it shows
+    // the consoles again, all of them.
+    assert!(shows_theirs(&card));
+    term.feed(b", and back");
+    screen.draw(&term, None);
+    assert_shows(&card, 0, &screen, 0, &term);
+    assert!(screen.can_lend());
+
+    // Nobody is over consoled now.
+    let err = screen.recall().unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::EBUSY));
+}

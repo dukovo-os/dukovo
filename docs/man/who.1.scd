@@ -27,6 +27,14 @@ users lists them sorted, once per session. A shell in one of the web
 console's terminals (*dukovo-admin*(7)) is such a session, on a
 terminal of its own.
 
+A graphical session (ADR 1120) has no terminal. It is a login session of
+the kind *screen* (*radix-proc*(5), *authd*(8)), and its first process,
+its keeper, is the one whose number is the login session's. who lists it
+as *screen* _N_ in the terminal column, _N_ being the login session's
+number, logged in when that first process started and by the user it acts
+for, for as long as that process runs. *w*(1) counts the processes of the
+login session as the session's own.
+
 # OPTIONS
 
 *-H*, *--heading*

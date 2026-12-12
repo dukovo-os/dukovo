@@ -10,6 +10,8 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStringExt;
 
+use radix_abi::process::LoginKind;
+
 /// Where the kernel's `/processes` is.
 pub const PROC: &str = "/processes";
 
@@ -64,6 +66,10 @@ pub struct Process {
     pub jit_refused: bool,
     /// Its working directory, if the kernel knows it.
     pub directory: Option<OsString>,
+    /// Its login session's number, 0 for none (ADR 1121).
+    pub login: u64,
+    /// That login session's kind; `None` for one this does not know.
+    pub login_kind: Option<LoginKind>,
 }
 
 impl Process {
@@ -174,6 +180,12 @@ pub fn parse_status(text: &[u8]) -> Process {
             b"traced" => p.traced = value == b"yes",
             b"jit" => (p.jit, p.jit_refused) = (value == b"yes", value == b"refused"),
             b"directory" => p.directory = Some(OsString::from_vec(unescape(value))),
+            b"login" => {
+                let text = text();
+                let (login, kind) = text.split_once(' ').unwrap_or_default();
+                p.login = login.parse().unwrap_or(0);
+                p.login_kind = LoginKind::ALL.into_iter().find(|known| known.name() == kind);
+            }
             _ => {}
         }
     }
@@ -550,7 +562,7 @@ mod tests {
               parent: 1\ngroup: 12\n\
               session: 12\nterminal: pts/0\nterminal_group: 12\nrun: sleeping\nstarted_ns: 5000\nuser_ns: 10\n\
               system_ns: 20\nnice: -5\nresident_memory: 1024 KiB\ntraced: no\njit: yes\n\
-              directory: /home/a b\n",
+              directory: /home/a b\nlogin: 412 screen\n",
         );
         assert_eq!(p.number, 12);
         assert_eq!(p.name, "nukesh");
@@ -568,6 +580,9 @@ mod tests {
         assert_eq!(escaped.directory, Some(OsString::from("/x\\\ny")));
         assert_eq!(p.state_letter(), 'S');
         assert!(parse_status(b"terminal: none\n").terminal.is_none());
+        assert_eq!((p.login, p.login_kind), (412, Some(LoginKind::Screen)));
+        let none = parse_status(b"login: 0 none\n");
+        assert_eq!((none.login, none.login_kind), (0, Some(LoginKind::None)));
     }
 
     #[test]

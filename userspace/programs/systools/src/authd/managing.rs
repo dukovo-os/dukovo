@@ -917,7 +917,7 @@ mod tests {
     #[test]
     fn only_root_the_account_and_its_managers_learn_whether_it_is_managed() {
         let managed = rules(&[], None);
-        let peer = |user| Peer { process: 7, user };
+        let peer = |user| Peer { process: 7, user, login: 0 };
         for changes in [false, true] {
             // Account 1001, managed by 1000, and account 1002, not managed.
             for (number, rules) in [(1001, Some(&managed)), (1002, None)] {

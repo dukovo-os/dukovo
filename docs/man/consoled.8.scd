@@ -9,7 +9,7 @@ consoled - the virtual consoles on the screen and keyboard
 
 # SYNOPSIS
 
-*consoled* [*--consoles* _n_] [*--shell* _path_]
+*consoled* [*--consoles* _n_] [*--shell* _path_] [*--graphical* _n_]
 
 # DESCRIPTION
 
@@ -506,6 +506,34 @@ A person's desktop is of their console's session, which ends with the
 consoled that started it, so the desktop that stands again is root's,
 or one whose connection consoled dropped.
 
+# THE GRAPHICAL CONSOLE
+
+With *--graphical* _n_, console _n_ has no terminal. Only the account
+*session*, numbered as a service's (100 to 999), may have it: *sessiond*
+connects to _/system/live/consoled/display_ as a desktop does and is
+answered *lent* _n_ with a holder of its own, and again at
+_/system/live/consoled/stands_ with *stands* _n_ after consoled has ended
+and started again, as a desktop does (ADR 0849). Other programs asking
+for it are refused. The screens are lent to it when consoled has them and
+the console is asked for: at start, by the person with the console's own key, as
+Alt+F7 is console 7's, or by the menu of Ctrl+Alt+Delete, which has a line, *G*, that
+shows it. A text console chosen while consoled waits for *sessiond* ends
+the wait. Nothing is typed into a console, and no key reaches a console,
+while consoled waits.
+
+While the graphical console's borrower is the one the secure key raised
+consoled over, consoled passes the raise on to it (*radix-display*(2),
+*ATTENTION_PASS*) and *sessiond* shows its secure screen. A second press
+while the raise stands takes the front back from *sessiond*, and consoled
+shows its own menu: it takes the screens back from the graphical console
+first (*RECALL*), so that an unlocked desktop is never one key away while
+*sessiond* is not running. On the text consoles the key shows consoled's
+menu as before.
+
+When *sessiond* ends, its loan's hang-up tells consoled, which takes the
+screens back from whatever stands over them, shows console 1, and lends the
+graphical console to the next *sessiond* that asks.
+
 # BRAILLE DISPLAYS
 
 consoled shows a braille display the consoles through *brltty*(1),
@@ -638,6 +666,18 @@ installer's screens set their design's sixteen while they show.
 *--shell* _path_
 	Start _path_ as root's login shell in each session, with no
 	sign-in.
+
+*--graphical* _n_
+	Console _n_, from 7 to 12, is drawn by *sessiond*, not by consoled
+	(ADR 1120): the graphical console. _n_ must be more than *--consoles*,
+	so that no text console has its number. consoled draws nothing at
+	start: for up to 10 seconds it waits, with the screens blank, for
+	*sessiond* to ask for the console, and lends it the screens at once,
+	so that the boot picture goes straight to the sign-in. If *sessiond*
+	has not asked by then, consoled shows console 1 with the line *The
+	graphical sign-in did not start: service status sessiond tells why.*
+	and lends the console when *sessiond* asks later and the console is
+	chosen. See THE GRAPHICAL CONSOLE.
 
 *--help*, *--version*
 	Show how to call it, or its version.

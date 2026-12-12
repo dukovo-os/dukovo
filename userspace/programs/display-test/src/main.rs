@@ -6,11 +6,12 @@
 //! input boot tests.
 //!
 //! ```text
-//! display-test virtio | beat | handover | panic | input | cost
+//! display-test virtio | beat | handover | recall | panic | input SERIAL | cost
+//! display-test own-login | new-login | peer-listen PATH | peer-connect PATH
 //! ```
 //!
-//! Each word but the last is one test, which a boot test of the same
-//! name starts as root on a machine made for it:
+//! Each word of the first line but the last is one test, which a boot
+//! test starts on a machine made for it:
 //!
 //! - `virtio`: a virtio graphics card of four screens, whose monitors
 //!   the host plugs in, resizes and pulls out ([`virtio`]).
@@ -18,12 +19,18 @@
 //!   ([`beat`]).
 //! - `handover`: the screens borrowed from consoled, lent on, given back
 //!   and left behind by a program that ends ([`handover`]).
+//! - `recall`: the front taken back from a borrower with RECALL, and what
+//!   the layer refuses ([`recall`]), for `login-sessions`.
 //! - `panic`: a kernel panic while a program has the screens
 //!   ([`panic`]).
 //! - `input`: who hears a key: the holder in front, a holder behind it,
 //!   nobody's reader, and what inputd(8) hands out ([`input`]). The
 //!   input boot tests tell it what to do on the serial port it is
 //!   given, as `display-test input /devices/ttyS1`.
+//!
+//! The words of the second line are for the boot test `login-sessions`:
+//! a process's own login session, the refusal of `new_login` to a program
+//! that is not authd, and a socket's peer's login session ([`peer`]).
 //!
 //! `cost` is for `ob bench`: it prints what a change, a check and a
 //! pointer's move cost on each card ([`cost`]), and waits for no key.
@@ -41,6 +48,8 @@ mod cost;
 mod handover;
 mod input;
 mod panic;
+mod peer;
+mod recall;
 mod rig;
 mod stage;
 mod virtio;
@@ -57,10 +66,17 @@ fn main() -> ExitCode {
         ["beat"] => beat::run(),
         ["handover"] => handover::run(),
         ["borrow", seed] => handover::borrow(seed),
+        ["recall"] => recall::run(),
+        ["peer-listen", path] => peer::listen(path),
+        ["peer-connect", path] => peer::connect(path),
+        ["own-login"] => peer::own_login(),
+        ["new-login"] => peer::new_login(),
         ["panic"] => panic::run(),
         ["input", line] => input::run(line),
         ["cost"] => cost::run(),
-        _ => Err("usage: display-test virtio | beat | handover | panic | input | cost".into()),
+        _ => Err("usage: display-test virtio | beat | handover | recall | panic | input SERIAL | \
+                 cost | own-login | new-login | peer-listen PATH | peer-connect PATH"
+            .into()),
     };
     match outcome {
         Ok(()) => {

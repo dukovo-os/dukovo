@@ -385,6 +385,7 @@ impl Authd {
             .filter(|session| !session.elevated && session.job.is_none())
             .map(|session| session.number)
             .chain(self.tickets.values().map(|ticket| ticket.number))
+            .chain(self.screens.people())
             .collect();
         self.keyrings.retain(|owner, _| {
             let keep = signed_in.contains(owner);

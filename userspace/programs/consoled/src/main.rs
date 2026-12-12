@@ -40,6 +40,11 @@
 //! the desktop's console (`descent`), and consoled tells the desktop
 //! that a prompt waits there, which the person answers after the secure
 //! key (ADR 0846).
+//! With `--graphical N` (N from 7 to 12) console N is drawn by sessiond(8),
+//! not by consoled: consoled draws nothing at start, waits up to ten
+//! seconds for sessiond to ask for the console, and lends it the screens
+//! (`graphical`, `lend`, ADR 1120). The secure key is passed to sessiond
+//! while it has them, and the menu has a line that shows the console.
 //! Ctrl+Alt+Delete is the secure key (ADR 0708): the kernel sees it
 //! before any program and puts consoled, the holder of
 //! _/devices/display/attention_, in front of whatever has the screens,
@@ -54,6 +59,7 @@
 
 mod braille;
 mod descent;
+mod graphical;
 mod keys;
 mod lend;
 mod notices;
@@ -79,6 +85,7 @@ use aids::settings::{self as access, Access, Size};
 use braille::Braille;
 use display::loan::Told;
 use display::loan::reader::{Named, Readers, Typed as BrailleKey};
+use graphical::{Graphical, KeyStep};
 use keymap::Keymap;
 use keys::{Action, Keyboard};
 use lend::Lender;
@@ -92,7 +99,7 @@ use sysapi::poll::{self, PollFd};
 use sysapi::signal::{self, Caught};
 use sysapi::{Pid, fd, kernel, process, users};
 
-const USAGE: &str = "usage: consoled [--consoles N] [--shell PATH]";
+const USAGE: &str = "usage: consoled [--consoles N] [--shell PATH] [--graphical N]";
 
 /// Where the consoles' masters begin in the list the loop waits on,
 /// after what it waits on whatever the consoles are.
@@ -185,10 +192,12 @@ fn chosen_keymap() -> Keymap {
 struct Options {
     consoles: usize,
     shell: Option<String>,
+    /// The index of the console lent to sessiond(8) instead of drawn.
+    graphical: Option<usize>,
 }
 
 fn options() -> Result<Options, String> {
-    let mut options = Options { consoles: 6, shell: None };
+    let mut options = Options { consoles: 6, shell: None, graphical: None };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -199,6 +208,14 @@ fn options() -> Result<Options, String> {
                     .ok_or(format!("--consoles needs a number from 1 to {CONSOLES_MAX}"))?;
             }
             "--shell" => options.shell = Some(args.next().ok_or("--shell needs a path")?),
+            "--graphical" => {
+                let console = args.next().and_then(|n| graphical::index_of(&n));
+                options.graphical = Some(console.ok_or(format!(
+                    "--graphical needs a console number from {} to {}",
+                    graphical::FIRST,
+                    graphical::LAST
+                ))?);
+            }
             "--help" | "-h" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -209,6 +226,11 @@ fn options() -> Result<Options, String> {
             }
             other => return Err(format!("unknown option `{other}`\n{USAGE}")),
         }
+    }
+    // A text console of the graphical console's number would be drawn
+    // on the screens that are lent.
+    if options.graphical.is_some_and(|index| options.consoles > index) {
+        return Err("--graphical N needs --consoles to be less than N".to_string());
     }
     Ok(options)
 }
@@ -384,6 +406,9 @@ struct Consoled {
     /// they stay in front of a program that had the screens until the
     /// menu is closed with Esc.
     stays: bool,
+    /// The graphical console, which sessiond(8) draws on, if consoled
+    /// was started with `--graphical`.
+    graphical: Option<Graphical>,
     /// admind's file of the web console's address and fingerprint, which
     /// sign-in screens are drawn again for when it changes.
     web_console: welcome::WebConsoleWatch,
@@ -398,6 +423,10 @@ impl Consoled {
 
     /// Shows console `index`, starting its session if it has none.
     fn switch(&mut self, index: usize) {
+        if self.graphical.is_some_and(|graphical| graphical.index == index) {
+            self.show_graphical();
+            return;
+        }
         if index >= self.consoles.len() {
             return;
         }
@@ -419,6 +448,77 @@ impl Consoled {
         }
     }
 
+    /// Shows the graphical console: it is lent to sessiond as soon as
+    /// sessiond has asked for it and consoled has the screens. Without
+    /// sessiond there is nothing to show but the console under.
+    fn show_graphical(&mut self) {
+        let Some(graphical) = self.graphical.as_mut() else { return };
+        graphical.chosen();
+        if self.lender.stands_in() != Some(graphical.index) {
+            self.bar = Some(Bar::Note(graphical::NOT_STARTED));
+        }
+        self.screen.invalidate();
+    }
+
+    /// The person chose a text console: consoled draws, and the
+    /// graphical console is lent only when it is chosen.
+    fn chose_text_console(&mut self) {
+        if let Some(graphical) = self.graphical.as_mut() {
+            graphical.stop_waiting(false);
+            self.screen.invalidate();
+        }
+    }
+
+    /// Whether consoled draws nothing, for sessiond to take the screens
+    /// from the boot picture.
+    fn waits_for_sessiond(&self) -> bool {
+        self.graphical.is_some_and(|graphical| graphical.waiting())
+    }
+
+    /// Ends the wait for sessiond when it has run out, and lends the
+    /// graphical console to sessiond when it is wanted, sessiond has
+    /// asked for it and consoled has the screens.
+    fn lend_graphical(&mut self, now: Instant) {
+        let Some(graphical) = self.graphical.as_mut() else { return };
+        if graphical.expire(now) {
+            eprintln!("consoled: sessiond did not ask for the graphical console in time");
+            self.bar = Some(Bar::Note(graphical::NOT_STARTED));
+            self.screen.invalidate();
+        }
+        if !graphical.wanted() || self.lender.stands_in() != Some(graphical.index) {
+            return;
+        }
+        // A sessiond that consoled stood under, or that has them, needs
+        // nothing lent.
+        if self.screen.lent() {
+            graphical.lent();
+        } else if self.screen.can_lend() {
+            graphical.lent();
+            if self.lender.lend_again(&mut self.screen) {
+                eprintln!("consoled: the graphical console is lent to sessiond");
+            }
+        }
+    }
+
+    /// sessiond ended, as its loan's hang-up says: the layer tells a
+    /// lender nothing of a holder over its borrower, so consoled takes
+    /// the front back from whatever stands over it and shows console 1.
+    /// A new sessiond that asks has the console at once.
+    fn sessiond_ended(&mut self) {
+        eprintln!("consoled: sessiond ended; the graphical console is shown again when it asks");
+        match self.screen.recall() {
+            Ok(()) => {}
+            // Nobody stands over consoled: its end was told, and waited
+            // behind.
+            Err(err) if err.raw_os_error() == Some(libc::EBUSY) => {}
+            Err(err) => eprintln!("consoled: cannot take the screens back: {err}"),
+        }
+        if let Some(graphical) = self.graphical.as_mut() {
+            graphical.lost();
+        }
+        self.switch(0);
+    }
+
     /// Takes in what the desktop that stands in a console wrote: the
     /// console it asks for is the one that shows when it gives the
     /// screens back, which it does next.
@@ -432,6 +532,10 @@ impl Consoled {
             for speech in &speech {
                 self.reader.relay(speech);
             }
+        }
+        if heard.left && own.is_some() && own == self.graphical.map(|graphical| graphical.index) {
+            self.sessiond_ended();
+            return;
         }
         if let Some(console) = heard.console.filter(|&console| Some(console) != own)
             && !heard.left
@@ -516,6 +620,9 @@ impl Consoled {
     fn act(&mut self, action: Action) {
         match action {
             Action::None => {}
+            // Nothing shows while consoled waits for sessiond: a key is
+            // not typed where nobody sees.
+            Action::Send(_) | Action::Page(_) if self.waits_for_sessiond() => {}
             // consoled's own line takes the keys first, as it shows: the
             // shown console's password prompt, then the menu. What is
             // typed there is never said.
@@ -536,7 +643,12 @@ impl Consoled {
                 console.term.reset_view();
                 console.type_keys(&bytes);
             }
-            Action::Switch(index) => self.switch(index),
+            Action::Switch(index) => {
+                if self.graphical.is_none_or(|graphical| graphical.index != index) {
+                    self.chose_text_console();
+                }
+                self.switch(index);
+            }
             Action::Page(direction) => {
                 let half = (self.screen.rows() / 2).max(1) as isize;
                 self.consoles[self.active].term.scroll_view(direction * half);
@@ -586,7 +698,10 @@ impl Consoled {
                     self.lender.pass(Told::Console(console));
                 }
             }
-            braille::Input::Switch(number) => self.switch(number - 1),
+            braille::Input::Switch(number) => {
+                self.chose_text_console();
+                self.switch(number - 1);
+            }
         }
     }
 
@@ -716,11 +831,53 @@ impl Consoled {
 
     /// Ctrl+Alt+Delete as the kernel saw it (ADR 0708), which put
     /// consoled in front of whatever had the screens. What consoled
-    /// shows next is said, not where the cursor was.
+    /// shows next is said, not where the cursor was. While the graphical
+    /// console's borrower is the one it was raised over, consoled passes
+    /// the raise to it; a press while the raise stood passed takes the
+    /// front back from the borrower first (ADR 1122).
     fn secure_key(&mut self) {
-        if self.screen.take_key() {
-            self.reader.forget();
-            self.attention();
+        if !self.screen.take_key() {
+            return;
+        }
+        self.reader.forget();
+        let taken_back = self.screen.took_back();
+        // The menu is drawn, so consoled draws.
+        if let Some(graphical) = self.graphical.as_mut() {
+            graphical.stop_waiting(true);
+            self.screen.invalidate();
+        }
+        match graphical::key_step(taken_back, self.graphical_borrower_in_front()) {
+            KeyStep::Pass if self.pass_secure_key() => {}
+            KeyStep::Pass | KeyStep::Menu => self.attention(),
+            KeyStep::RecallThenMenu => {
+                match self.screen.recall() {
+                    Ok(()) => {}
+                    Err(err) if err.raw_os_error() == Some(libc::EBUSY) => {}
+                    Err(err) => eprintln!("consoled: cannot take the screens back: {err}"),
+                }
+                self.attention();
+            }
+        }
+    }
+
+    /// Whether the secure key raised consoled over the borrower that
+    /// stands in the graphical console.
+    fn graphical_borrower_in_front(&self) -> bool {
+        let Some(graphical) = self.graphical else { return false };
+        self.screen.over() && self.lender.stands_in() == Some(graphical.index)
+    }
+
+    /// Passes the raise to the graphical console's borrower. Returns
+    /// whether it took it: if not, consoled shows its own menu.
+    fn pass_secure_key(&mut self) -> bool {
+        let slot = self.graphical.and_then(|graphical| self.lender.borrower_slot(graphical.index));
+        let Some(slot) = slot else { return false };
+        match self.screen.pass_attention(slot) {
+            Ok(()) => true,
+            Err(err) => {
+                eprintln!("consoled: cannot pass the secure key to sessiond: {err}");
+                false
+            }
         }
     }
 
@@ -775,6 +932,11 @@ impl Consoled {
                 }
                 prompts::Enter::Nothing => {}
             },
+            b"g" | b"G" if self.graphical.is_some() => {
+                (self.bar, self.stays) = (None, false);
+                eprintln!("consoled: Ctrl+Alt+Delete menu: the graphical sign-in");
+                self.show_graphical();
+            }
             b"r" | b"R" => {
                 self.bar = None;
                 eprintln!("consoled: Ctrl+Alt+Delete menu: restarting the machine");
@@ -817,7 +979,13 @@ impl Consoled {
             return Some(ask.cells(cols));
         }
         match self.bar {
-            Some(Bar::Menu) => return Some(prompts::menu_cells(cols, self.menu_enter())),
+            Some(Bar::Menu) => {
+                return Some(prompts::menu_cells(
+                    cols,
+                    self.menu_enter(),
+                    self.graphical.is_some(),
+                ));
+            }
             Some(Bar::Note(text)) => return Some(prompts::note_cells(cols, text)),
             None => {}
         }
@@ -869,7 +1037,9 @@ impl Consoled {
         let ask = self.prompts.as_ref().and_then(|p| p.shown(self.active));
         self.reader.prompt(ask.map(|ask| (ask.id(), ask.spoken())));
         let bar = match self.bar {
-            Some(Bar::Menu) => Some(prompts::menu_text(self.menu_enter())),
+            Some(Bar::Menu) => {
+                Some(prompts::menu_text(self.menu_enter(), self.graphical.is_some()))
+            }
             Some(Bar::Note(text)) => Some(text),
             None => None,
         };
@@ -955,6 +1125,7 @@ impl Consoled {
                 .chain(self.reader.deadline())
                 .chain(self.slow.deadline())
                 .chain(self.screen.deadline())
+                .chain(self.graphical.as_ref().and_then(Graphical::deadline))
                 .chain(self.web_console.deadline(self.newest_redrawable()))
                 .min();
             let timeout = next.map(|at| at.saturating_duration_since(now));
@@ -1061,21 +1232,24 @@ impl Consoled {
             }
             if revents[8] != 0 {
                 let session = self.consoles[self.active].session();
-                self.lender.accept(&mut self.screen, self.active, session);
+                let graphical = self.graphical.map(|graphical| graphical.index);
+                self.lender.accept(&mut self.screen, self.active, session, graphical);
             }
             // The one that asked before is heard before the next takes
             // its place.
             if revents[10] != 0 || revents[11] != 0 {
                 let sessions: Vec<Option<Pid>> =
                     self.consoles.iter().map(Console::session).collect();
+                let graphical = self.graphical.map(|graphical| graphical.index);
                 if revents[11] != 0 {
-                    self.lender.stand(&mut self.screen, self.active, &sessions);
+                    self.lender.stand(&mut self.screen, self.active, &sessions, graphical);
                 }
                 if revents[10] != 0 {
-                    self.lender.accept_standing(&sessions);
+                    self.lender.accept_standing(&sessions, graphical);
                 }
             }
             self.secure_key();
+            self.lend_graphical(now);
             // After the events, one of which may start the wait for
             // another borrower.
             if self.screen.tick(now) || arranged {
@@ -1105,7 +1279,9 @@ impl Consoled {
             self.speak(now);
             // Only the cells that changed are drawn.
             let bottom = self.bottom();
-            self.screen.draw(&self.consoles[self.active].term, bottom.as_deref());
+            if !self.waits_for_sessiond() {
+                self.screen.draw(&self.consoles[self.active].term, bottom.as_deref());
+            }
             self.show_braille(bottom.as_deref());
         }
     }
@@ -1232,6 +1408,7 @@ fn main() -> ExitCode {
         keys_away: false,
         cleared: false,
         stays: false,
+        graphical: options.graphical.map(|index| Graphical::new(index, Instant::now())),
         web_console: welcome::WebConsoleWatch::new(welcome::WEB_CONSOLE, Instant::now()),
     };
     consoled.lights();

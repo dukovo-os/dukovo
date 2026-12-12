@@ -855,6 +855,11 @@ logging userspace/programs/systools/src/dmesg.rs userspace/programs/systools/src
 logging userspace/programs/systools/src/logd.rs userspace/programs/systools/src/logger.rs
 logging userspace/programs/systools/src/logtrim.rs userspace/programs/systools/src/notifyd.rs
 logging ports/mlibc/patches/0095-syslog-to-the-kernel-log.patch
+login-sessions kernel/radix/src/user/logins.rs kernel/lib/display/ kernel/radix/src/display/ userspace/programs/display/
+login-sessions userspace/programs/display-test/ userspace/programs/consoled/ userspace/programs/sshd/ ports/openssh/
+login-sessions userspace/programs/systools/src/login.rs userspace/programs/systools/src/sessions.rs
+login-sessions userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/signin.rs
+login-sessions userspace/programs/systools/src/at.rs userspace/programs/systools/src/timerd.rs userspace/programs/systools/src/proc.rs
 ls-apps kernel/fs/btrfs/ ports/uutils-coreutils/ userspace/programs/dkv/
 ls-apps userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
 ls-apps userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/

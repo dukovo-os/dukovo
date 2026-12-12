@@ -13,6 +13,8 @@ login - sign in at a console
 
 *login --session* [*--change-password*] [*--command* _command_]
 
+*login --screen*
+
 # DESCRIPTION
 
 *login* signs people in at Dukovo's consoles (ADR 0250). *consoled*(8)
@@ -189,7 +191,31 @@ such as *ssh* without *-t* or SFTP, is refused before it starts
 (*ACC-115*); a person signs in with a terminal, or at the web console,
 to change it.
 
+# A SCREEN SESSION
+
+A graphical session (ADR 1120) has no terminal and no sign-in at login:
+*sessiond* checks the password with *authd*(8), which starts the person's
+window server and, once it is in front, runs *login --screen* as the
+person's first program, on _/devices/null_ and in the session's login
+session (*authd*(8), LOGIN SESSIONS). It starts the command that
+*at_sign_in* names in the person's _windowd.json_ (*windowd.json*(5)), as
+the *terminal* program if the key is not there, in a process group of its
+own. A _windowd.json_ that is not read, or has a value that is not a
+list of a command's words, is said on standard error, which goes nowhere
+in this session, and the *terminal* is started. An empty list starts
+nothing. A command that cannot start is said the same way; look for the
+session's processes with *ps*(1) and the *login:* line of
+_/processes/_*n*_/status_ (*radix-proc*(5)) when no window comes up.
+
+*login --screen* waits. SIGHUP or SIGTERM, which authd sends when the
+person signs out, hang up the command's process group, and login ends with
+status 0. It ends too if authd ends it with the session.
+
 # OPTIONS
+
+*--screen*
+	Run as a screen session's first program, as above. authd passes
+	it, and it takes no other option.
 
 *--session*
 	Run as a session's first process, as above. authd passes it.
@@ -212,5 +238,5 @@ was not changed, saying so.
 
 # SEE ALSO
 
-*authd*(8), *consoled*(8), *report*(1), *serial-console*(8), *sshd*(8), *sysupdate*(8), *user*(8), *passwd*(1), *who*(1), *last*(1),
+*authd*(8), *windowd*(1), *windowd.json*(5), *consoled*(8), *report*(1), *serial-console*(8), *sshd*(8), *sysupdate*(8), *user*(8), *passwd*(1), *who*(1), *last*(1),
 *lastlog*(8), *nukesh*(1), *dukovo-boot*(7), *systools*(1)

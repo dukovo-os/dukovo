@@ -573,6 +573,9 @@ fn status(process: &ProcessRef, text: &mut Text) -> fmt::Result {
         (false, false) => "no",
     };
     writeln!(text, "jit: {jit}")?;
+    // Its login session (ADR 1121).
+    let login = process.login();
+    writeln!(text, "login: {} {}", login.number, login.kind.name())?;
     let (image, directory) = {
         let posix = process.posix.lock();
         (posix.image.clone(), posix.directory.clone())

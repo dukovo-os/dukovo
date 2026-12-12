@@ -158,7 +158,9 @@ fn start_spark(path: &str, image: &[u8], args: impl Iterator<Item = &'static str
     let settings = Settings::new(OomClass::Service);
     caps::create_domain(services, &domains::root(), SERVICES, settings).map_err(cap_error)?;
     let settings = Settings::new(OomClass::App);
-    caps::create_domain(people, &domains::root(), PEOPLE, settings).map_err(cap_error)?;
+    let people_domain =
+        caps::create_domain(people, &domains::root(), PEOPLE, settings).map_err(cap_error)?;
+    domains::set_people(people_domain);
     process::install(power, ObjectKind::Power, Object::Power)?;
     process::install(platform, ObjectKind::Platform, Object::Platform)?;
     process::install(names, ObjectKind::Names, Object::Names)?;

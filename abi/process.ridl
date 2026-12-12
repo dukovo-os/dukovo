@@ -425,8 +425,29 @@ enum NamespaceKind: u32 {
     cgroup = 6;
 }
 
+/// The kind of a login session (ADR 1121): which sign-in a process came
+/// from. (Since version 17.)
+enum LoginKind: u8 {
+    /// In no login session: a service, or the kernel's own.
+    none = 0;
+    /// A graphical session, opened at the system's sign-in screen.
+    screen = 1;
+    /// A sign-in at a text console.
+    console = 2;
+    /// An SSH session.
+    ssh = 3;
+    /// The web console's terminal.
+    web = 4;
+    /// A job of `at` or of a timer, run as its person.
+    job = 5;
+    /// A share's worker, for a person who signed in to a share.
+    share = 6;
+    /// A help session (ADR 0540).
+    help = 7;
+}
+
 /// A process.
-interface process = 0x000a version 16 {
+interface process = 0x000a version 17 {
     kind = process;
     /// Makes a kernel object, charged to this process's resource domain,
     /// and puts its capability, with every right, in slot `to`: a process
@@ -1117,4 +1138,30 @@ interface process = 0x000a version 16 {
     /// process. (Since version 16, ADR 0639.)
     method user_map_pending = 78 (to: slot) -> ()
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory];
+    /// Gives the process in slot `process`, which the caller made and which
+    /// has not run (busy once it has, or once it has a session of its
+    /// own), a login session of its own, of kind
+    /// `kind` (invalid_argument for `none`), and answers its number: the
+    /// process's own number, which no other login session has had since
+    /// boot or will have. Every process has a login session, which
+    /// `/processes/<n>/status` shows and radix-file(2)'s `socket_peer`
+    /// reports of a socket's peer: a child `fork` makes and a process made
+    /// for another are in their maker's, and no process changes its own.
+    /// `logins` must be the domain `people` (radix-resource-domain(2)),
+    /// with the write right, which Spark gives authd alone (not_permitted
+    /// for any other domain). Needs the control right on the caller's own
+    /// process and on `process`. (Since version 17, ADR 1121.)
+    method new_login = 79 (logins: slot, process: slot, kind: LoginKind) -> (number: u64)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_permitted, busy,
+                invalid_argument];
+    /// Puts the process in slot `process`, which the caller made and which
+    /// has not run (busy once it has, or once it has a session of its
+    /// own), in the login session numbered
+    /// `number`, of that session's kind. Fails with invalid_argument unless
+    /// a live process is in that session. `logins` is as `new_login` takes
+    /// it. Needs the control right on the caller's own process and on
+    /// `process`. (Since version 17, ADR 1121.)
+    method join_login = 80 (logins: slot, process: slot, number: u64) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_permitted, busy,
+                invalid_argument];
 }

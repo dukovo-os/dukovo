@@ -58,8 +58,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use display::abi::{
-    DisplayEvent, EVENT_ATTENTION, EVENT_BACK, EVENT_BORROWER_ENDED, EVENT_FRONT, EVENT_OVERFLOW,
-    EVENT_SCREEN, MAY_BLANK,
+    ATTENTION_TAKEN_BACK, DisplayEvent, EVENT_ATTENTION, EVENT_BACK, EVENT_BORROWER_ENDED,
+    EVENT_FRONT, EVENT_OVERFLOW, EVENT_SCREEN, MAY_BLANK,
 };
 use display::wire::{self, ChangeBytes, PutBytes};
 use display::{Control, Holder, Unmade};
@@ -302,6 +302,9 @@ pub struct Screen<L: Link = Device> {
     /// Set when the secure key is read of, until it is acted on
     /// ([`Screen::take_key`]).
     key: bool,
+    /// Set with `key` when the press took back a raise consoled had
+    /// passed on ([`Screen::pass_attention`]).
+    taken_back: bool,
     /// Set when a loan's description never reached its borrower: the
     /// borrower's end, when the layer tells of it, leaves no picture to
     /// wait behind.
@@ -382,6 +385,7 @@ impl<L: Link> Screen<L> {
             raised: false,
             over: false,
             key: false,
+            taken_back: false,
             unsent: false,
             ended: false,
             waits_until: None,
@@ -593,6 +597,7 @@ impl<L: Link> Screen<L> {
             // no longer waited behind: the person asked for consoled.
             EVENT_ATTENTION => {
                 (self.raised, self.key, self.over) = (true, true, event.count != 0);
+                self.taken_back = event.cookie == ATTENTION_TAKEN_BACK;
                 (self.ended, self.waits_until) = (false, None);
             }
             EVENT_SCREEN => self.stale = true,
@@ -614,6 +619,12 @@ impl<L: Link> Screen<L> {
     /// Whether the secure key was pressed since this was last asked.
     pub fn take_key(&mut self) -> bool {
         core::mem::take(&mut self.key)
+    }
+
+    /// Whether the press of the secure key last taken ([`Screen::take_key`])
+    /// took back a raise consoled had passed to its borrower.
+    pub fn took_back(&mut self) -> bool {
+        core::mem::take(&mut self.taken_back)
     }
 
     /// Whether the secure key raised consoled, which has not said it is
@@ -643,6 +654,74 @@ impl<L: Link> Screen<L> {
             // key typed from here is the borrower's.
             Ok(()) => self.read(),
         }
+    }
+
+    /// Passes the raise the secure key made to the borrower whose
+    /// description is in slot `slot`, as LEND names it (ADR 1122): the
+    /// borrower ends it, and consoled is no longer raised, so it ends no
+    /// hold of its own. A press of the key while the borrower holds it
+    /// raises consoled again, with [`Screen::took_back`] set.
+    ///
+    /// # Errors
+    ///
+    /// Why the layer refused: the borrower is not directly over consoled,
+    /// or consoled is not raised by the key itself.
+    pub fn pass_attention(&mut self, slot: u32) -> io::Result<()> {
+        self.holder.attention_pass(slot)?;
+        (self.raised, self.over) = (false, false);
+        // The front it passed on is read of at once, so that no key
+        // typed from here is taken for a console's.
+        self.read();
+        Ok(())
+    }
+
+    /// Takes the front back from every holder over consoled (RECALL,
+    /// ADR 1122), as when the graphical console's borrower ended with a
+    /// window server still over it, or the secure key took back a raise
+    /// that was passed. The consoles show again on the next draw, whose
+    /// first picture the layer does not keep for them.
+    ///
+    /// # Errors
+    ///
+    /// EBUSY if no holder is over consoled, which is not an error to the
+    /// caller; why else the layer refused.
+    pub fn recall(&mut self) -> io::Result<()> {
+        self.read();
+        // A borrower that ended left its last picture, which is waited
+        // behind; there is nobody over consoled to recall.
+        if !(self.lent || self.over) {
+            return Err(io::Error::from_raw_os_error(libc::EBUSY));
+        }
+        self.holder.recall()?;
+        (self.front, self.lent, self.over) = (true, false, false);
+        (self.ended, self.waits_until) = (false, None);
+        // What the recalled holder drew stays on the screens.
+        self.shows = false;
+        self.forget();
+        Ok(())
+    }
+
+    /// Whether a borrower has the screens, and consoled is under it.
+    pub fn lent(&self) -> bool {
+        self.lent
+    }
+
+    /// Whether consoled is in front and not raised: the front may be
+    /// lent. Events not read yet are read first.
+    pub fn can_lend(&mut self) -> bool {
+        self.read();
+        self.front && !self.raised
+    }
+
+    /// Opens a new holder of the layer's file, for a borrower to draw
+    /// the screens with when the front is lent to it (`crate::lend`),
+    /// which is not done here.
+    ///
+    /// # Errors
+    ///
+    /// Why the layer's file could not be opened.
+    pub fn open_borrower(&self) -> io::Result<L> {
+        self.holder.file().another()
     }
 
     /// Lends the front to a new holder of the layer's file, and returns

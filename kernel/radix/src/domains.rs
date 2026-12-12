@@ -1138,6 +1138,9 @@ impl Domain {
 static DOMAINS: SpinLock<Option<Vec<DomainRef, Kmalloc>>> = SpinLock::new(None);
 /// The root domain.
 static ROOT: Once<DomainRef> = Once::new();
+/// The domain people's sessions run below, which authd alone holds (ADR
+/// 0630); its holder also names login sessions (ADR 1121).
+static PEOPLE: Once<DomainRef> = Once::new();
 static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
 fn kmalloc() -> Kmalloc {
@@ -1241,6 +1244,17 @@ pub fn any_cpus_set() -> bool {
 /// user page may come from any node.
 pub fn any_nodes_set() -> bool {
     NODE_SETS.load(Ordering::Relaxed) > 0
+}
+
+/// `domain` is `people`, the one people's sessions run below.
+pub fn set_people(domain: DomainRef) {
+    // Made once, at boot, for Spark.
+    let _ = PEOPLE.set(domain);
+}
+
+/// Whether `domain` is `people`.
+pub fn is_people(domain: &DomainRef) -> bool {
+    PEOPLE.get().is_some_and(|people| Arc::ptr_eq(people, domain))
 }
 
 /// The root domain, `system`.

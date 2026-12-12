@@ -536,21 +536,32 @@ pub enum Enter {
     Nothing,
 }
 
-/// The Ctrl+Alt+Delete menu on the bottom line, consoled's own.
-pub fn menu_cells(cols: usize, enter: Enter) -> Vec<Cell> {
-    note_cells(cols, menu_text(enter))
+/// The Ctrl+Alt+Delete menu on the bottom line, consoled's own, with the
+/// line for the graphical console if there is one.
+pub fn menu_cells(cols: usize, enter: Enter, graphical: bool) -> Vec<Cell> {
+    note_cells(cols, menu_text(enter, graphical))
 }
 
-/// The Ctrl+Alt+Delete menu's words.
-pub fn menu_text(enter: Enter) -> &'static str {
-    match enter {
-        Enter::SignIn => {
+/// The Ctrl+Alt+Delete menu's words. `graphical` adds `Graphical
+/// sign-in`, which shows the graphical console.
+pub fn menu_text(enter: Enter, graphical: bool) -> &'static str {
+    match (enter, graphical) {
+        (Enter::SignIn, false) => {
             "Ctrl+Alt+Delete    Enter: sign in    R: restart    P: power off    Esc: back"
         }
-        Enter::Consoles => {
+        (Enter::Consoles, false) => {
             "Ctrl+Alt+Delete    Enter: consoles    R: restart    P: power off    Esc: back"
         }
-        Enter::Nothing => "Ctrl+Alt+Delete    R: restart    P: power off    Esc: back",
+        (Enter::Nothing, false) => "Ctrl+Alt+Delete    R: restart    P: power off    Esc: back",
+        (Enter::SignIn, true) => {
+            "Ctrl+Alt+Delete   Enter: sign in   G: Graphical sign-in   R: restart   P: power off   Esc: back"
+        }
+        (Enter::Consoles, true) => {
+            "Ctrl+Alt+Delete   Enter: consoles   G: Graphical sign-in   R: restart   P: power off   Esc: back"
+        }
+        (Enter::Nothing, true) => {
+            "Ctrl+Alt+Delete   G: Graphical sign-in   R: restart   P: power off   Esc: back"
+        }
     }
 }
 
@@ -580,6 +591,15 @@ mod tests {
 
     fn question(console: usize, question: Question, text: &str) -> Ask {
         Ask { id: 4, console, what: Asking::Choose { question, text: text.into() }, locked: false }
+    }
+
+    #[test]
+    fn the_menu_has_the_graphical_sign_in_only_with_a_graphical_console() {
+        for enter in [Enter::SignIn, Enter::Consoles, Enter::Nothing] {
+            assert!(!menu_text(enter, false).contains("Graphical sign-in"));
+            assert!(menu_text(enter, true).contains("Graphical sign-in"));
+            assert!(menu_text(enter, true).ends_with("Esc: back"));
+        }
     }
 
     #[test]

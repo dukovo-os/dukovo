@@ -95,7 +95,7 @@ pub fn control(file: &FileObject, call: &Call<'_>) -> Result<u64, Status> {
     match call.request {
         abi::LIST => list(call),
         abi::GET => get(call),
-        abi::MAKE_BUFFER..=abi::STAND_UNDER if !call.may_write => {
+        abi::MAKE_BUFFER..=abi::ATTENTION_PASS if !call.may_write => {
             Err(Kernel::MissingRights.status(0))
         }
         abi::MAKE_BUFFER => done(make_buffer(call)),
@@ -121,11 +121,13 @@ pub fn control(file: &FileObject, call: &Call<'_>) -> Result<u64, Status> {
         abi::RETURN => done(mine(file, Layer::give_back)),
         abi::ATTENTION_END => done(mine(file, Layer::attention_end)),
         abi::STAND_UNDER => done(mine(file, Layer::stand_under)),
+        abi::RECALL => done(mine(file, Layer::recall)),
+        abi::ATTENTION_PASS => done(attention_pass(file, call)),
         _ => Err(Kernel::NotTerminal.status(0)),
     }
 }
 
-const _: () = assert!(abi::MAKE_BUFFER == abi::GET + 1 && abi::STAND_UNDER == abi::GET + 12);
+const _: () = assert!(abi::MAKE_BUFFER == abi::GET + 1 && abi::ATTENTION_PASS == abi::GET + 14);
 
 fn gone() -> Status {
     Kernel::Gone.status(0)
@@ -414,14 +416,31 @@ fn put(file: &FileObject, call: &Call<'_>) -> Result<(), Status> {
 /// LEND: lends the front to the holder whose description is in the slot
 /// the caller names.
 fn lend(file: &FileObject, call: &Call<'_>) -> Result<(), Status> {
+    with_named(file, call, Layer::lend)
+}
+
+/// ATTENTION_PASS: passes the secure key's raise to the holder whose
+/// description is in the slot the caller names.
+fn attention_pass(file: &FileObject, call: &Call<'_>) -> Result<(), Status> {
+    with_named(file, call, Layer::attention_pass)
+}
+
+/// Runs `with` on the layer with the holder that `file` is and the one
+/// whose description is in the slot `call` names, which is another
+/// holder's.
+fn with_named(
+    file: &FileObject,
+    call: &Call<'_>,
+    with: impl FnOnce(&mut Layer, u32, u32) -> Result<(), Status>,
+) -> Result<(), Status> {
     let slot = u32::try_from(call.argument).map_err(|_| invalid())?;
-    let to = (call.file_in)(slot, false)?;
-    if !to.is_display() || to.address() == file.address() {
+    let named = (call.file_in)(slot, false)?;
+    if !named.is_display() || named.address() == file.address() {
         return Err(invalid());
     }
     with_layer(|layer| {
         let me = holder_of(layer, file)?;
-        let borrower = holder_of(layer, &to)?;
-        layer.lend(me, borrower)
+        let other = holder_of(layer, &named)?;
+        with(layer, me, other)
     })
 }

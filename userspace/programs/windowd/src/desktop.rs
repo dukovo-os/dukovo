@@ -172,6 +172,11 @@ where
     on_banner: Vec<u16>,
     /// What a chord asked for, until `main` takes it.
     asked: Option<Chord>,
+    /// Whether it serves a screen session (ADR 1120), the only desktop
+    /// Super+L locks: elsewhere the key goes to the focused program. A
+    /// screen session ends by signing out, never by Ctrl+Alt+Backspace,
+    /// which goes to the focused program there.
+    locks: bool,
     /// How many frames in a row could not be drawn.
     spoiled: u8,
     /// The reader key, while a screen reader listens (ADR 0884), and
@@ -297,6 +302,7 @@ where
             banners: Banners::default(),
             on_banner: Vec::new(),
             asked: None,
+            locks: false,
             spoiled: 0,
             reader_key: ReaderKey::default(),
             began: Instant::now(),
@@ -406,6 +412,13 @@ where
         // A tip is drawn once, as the look was.
         self.manager.hush(&mut self.shell);
         self.shell.changed.windows = true;
+    }
+
+    /// Has the desktop serve a screen session (ADR 1120), where Super+L
+    /// asks sessiond to lock the screen and Ctrl+Alt+Backspace does not
+    /// end it.
+    pub fn serve_a_screen_session(&mut self) {
+        self.locks = true;
     }
 
     /// Keeps where the windows their programs name are in `file`, and
@@ -1165,6 +1178,7 @@ where
         let xkb = (u32::from(code) + 8).into();
         let down = keyboard.pressed_keys();
         let secure = keys::secure(code, |key| down.contains(&(u32::from(key) + 8).into()));
+        let locks = self.locks;
         let left_shift = down.contains(&(u32::from(KEY_LEFTSHIFT) + 8).into());
         let (what, modifiers_changed) =
             keyboard.input_intercept(&mut self.shell, xkb, state, |_, held, _| {
@@ -1177,7 +1191,11 @@ where
                 }
                 let what = if secure {
                     Kept::Secure
-                } else if let Some(chord) = keys::chord(held, code) {
+                } else if let Some(chord) = keys::chord(held, code).filter(|chord| match chord {
+                    Chord::Lock => locks,
+                    Chord::End => !locks,
+                    _ => true,
+                }) {
                     Kept::Chord(chord)
                 } else if let Some(aid) = keys::aid(held, code) {
                     Kept::Aid(aid)

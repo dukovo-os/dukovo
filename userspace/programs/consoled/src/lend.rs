@@ -132,6 +132,14 @@
 //!
 //! While the screens are lent, and through those five seconds, what is
 //! typed on the keyboard is not typed into a console.
+//!
+//! With `--graphical N` console N, which no text console has, is lent
+//! only to sessiond(8): the program whose account is named `session`
+//! and numbered as a service's (`crate::graphical`). Its request is
+//! answered `lent N` with a holder of its own, as `stands` is, and the
+//! screens are lent to it when consoled has them and the console is
+//! asked for (at start, by the person, or after a sessiond ended). It
+//! ends, for consoled, by the loan's hang-up.
 
 use std::fs::{File, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -142,11 +150,12 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use display::loan::reader::{Readers, Rows, Screen as TextScreen, Speech};
 use display::loan::{self, ASK_MAX, Answer, Ask, Asked, LINE_MAX, Stands, Told};
 pub use display::loan::{SOCKET, STANDS};
-use sysapi::{Pid, kernel, net};
+use sysapi::{Pid, kernel, net, users};
 
 use crate::braille;
 use crate::descent::session_of;
-use crate::screen::{Device, Screen};
+use crate::graphical;
+use crate::screen::{Device, Link, Screen};
 
 /// A borrower that kept its connection: it stands in a console.
 #[derive(Debug)]
@@ -311,7 +320,16 @@ impl Lender {
     /// have the screens and consoled has them to lend. `shown` is the
     /// index of the console that shows, which the borrower then stands
     /// in, and `session` the session whose terminal that console is.
-    pub fn accept(&mut self, screen: &mut Screen, shown: usize, session: Option<Pid>) {
+    /// `graphical` is the index of the graphical console, if there is
+    /// one: sessiond's request is for it, and is answered with a holder
+    /// to draw with, not with the front (`crate::graphical`).
+    pub fn accept(
+        &mut self,
+        screen: &mut Screen,
+        shown: usize,
+        session: Option<Pid>,
+        graphical: Option<usize>,
+    ) {
         let Some(listener) = &self.listener else { return };
         let client = match listener.accept() {
             Ok((client, _)) => client,
@@ -323,7 +341,9 @@ impl Lender {
                 return;
             }
         };
-        if !may_borrow(asker(&client), session, session_of) {
+        let who = asker(&client);
+        let sessiond = graphical.filter(|_| is_sessiond(who));
+        if sessiond.is_none() && !may_borrow(who, session, session_of) {
             let _ = send(&client, Answer::Refused, None);
             return;
         }
@@ -332,6 +352,10 @@ impl Lender {
         self.hear();
         if self.loan.is_some() {
             let _ = send(&client, Answer::Busy, None);
+            return;
+        }
+        if let Some(console) = sessiond {
+            self.accept_sessiond(client, screen, console);
             return;
         }
         let borrower = match screen.lend() {
@@ -359,6 +383,36 @@ impl Lender {
                 screen.unlent();
             }
         }
+    }
+
+    /// Answers sessiond, which asked for the graphical console, the
+    /// console of index `console`, with a holder to draw with. The front
+    /// is lent to it when the console is asked for.
+    fn accept_sessiond(&mut self, client: UnixStream, screen: &Screen, console: usize) {
+        let borrower = match screen.open_borrower() {
+            Ok(borrower) => borrower,
+            Err(err) => {
+                eprintln!("consoled: cannot make a holder for sessiond: {err}");
+                let _ = send(&client, Answer::Failed, None);
+                return;
+            }
+        };
+        let sent = send(&client, Answer::Lent(console as u32 + 1), Some(borrower.as_fd()))
+            .and_then(|()| client.set_nonblocking(true));
+        match sent {
+            Ok(()) => {
+                eprintln!("consoled: sessiond asked for the graphical console");
+                self.loan = Some(Loan::new(client, borrower, console));
+            }
+            Err(err) => eprintln!("consoled: sessiond left before it had the console: {err}"),
+        }
+    }
+
+    /// The slot of the borrower's holder in consoled's table, which
+    /// ATTENTION_PASS names the borrower by as LEND does, if a borrower
+    /// stands in the console of index `console`.
+    pub fn borrower_slot(&self, console: usize) -> Option<u32> {
+        self.loan.as_ref().filter(|loan| loan.console == console).map(|loan| loan.holder.slot())
     }
 
     /// Reads what the borrower that stands in a console wrote. When it
@@ -479,8 +533,10 @@ impl Lender {
     /// root's, or one of a session whose terminal is a console.
     /// `sessions` has each console's session, by the console's index.
     /// It is heard when it says in which ([`Lender::stand`]), and the
-    /// one before it that has said nothing is let go.
-    pub fn accept_standing(&mut self, sessions: &[Option<Pid>]) {
+    /// one before it that has said nothing is let go. sessiond stands
+    /// in the graphical console, the one of index `graphical`, if
+    /// there is one.
+    pub fn accept_standing(&mut self, sessions: &[Option<Pid>], graphical: Option<usize>) {
         let Some(listener) = &self.stands else { return };
         let client = match listener.accept() {
             Ok((client, _)) => client,
@@ -494,7 +550,8 @@ impl Lender {
         };
         let asker = asker(&client).filter(|asker| {
             let own = session_of(asker.process);
-            sessions.iter().any(|&session| may_borrow(Some(*asker), session, |_| own))
+            graphical.is_some() && is_sessiond(Some(*asker))
+                || sessions.iter().any(|&session| may_borrow(Some(*asker), session, |_| own))
         });
         match asker {
             Some(asker) if client.set_nonblocking(true).is_ok() => {
@@ -508,8 +565,15 @@ impl Lender {
     /// which, and answers it. If it may, it stands there from now on;
     /// and has `screen` at once if that console, the one of index
     /// `shown`, is the one that shows and consoled has the screens to
-    /// lend. `sessions` is as for [`Lender::accept_standing`].
-    pub fn stand(&mut self, screen: &mut Screen, shown: usize, sessions: &[Option<Pid>]) {
+    /// lend. `sessions` and `graphical` are as for
+    /// [`Lender::accept_standing`].
+    pub fn stand(
+        &mut self,
+        screen: &mut Screen,
+        shown: usize,
+        sessions: &[Option<Pid>],
+        graphical: Option<usize>,
+    ) {
         let Some(asking) = self.asking.take() else { return };
         let mut line = [0u8; LINE_MAX];
         let mut passed = Vec::new();
@@ -533,6 +597,7 @@ impl Lender {
             self.loan.is_some(),
             sessions,
             session_of,
+            graphical.filter(|_| is_sessiond(Some(asking.asker))),
         );
         let (console, holder) = match stands {
             Ok(stands) => stands,
@@ -586,6 +651,15 @@ fn asker(client: &UnixStream) -> Option<Asker> {
     Some(Asker { user: state.user, process: state.peer })
 }
 
+/// Whether `asker` is sessiond: see [`graphical::is_sessiond`].
+fn is_sessiond(asker: Option<Asker>) -> bool {
+    asker.is_some_and(|asker| {
+        graphical::is_sessiond(asker.user, |user| {
+            users::user_by_id(user).ok().flatten().map(|account| account.name)
+        })
+    })
+}
+
 /// Whether `asker` may have the screens: root's program, or one of
 /// `session`, the session whose terminal the console that shows is.
 /// `session_of` gives a process's session.
@@ -604,7 +678,8 @@ fn may_borrow(
 /// of the console and the descriptor, or what it is answered instead.
 /// `taken` says a program stands in a console already, `sessions` has
 /// each console's session by the console's index, and `session_of`
-/// gives a process's.
+/// gives a process's. `sessiond` is the index of the graphical console
+/// if `asker` is sessiond, which stands there and nowhere else.
 fn standing(
     asker: Asker,
     line: &[u8],
@@ -612,15 +687,22 @@ fn standing(
     taken: bool,
     sessions: &[Option<Pid>],
     session_of: impl FnOnce(u64) -> Option<Pid>,
+    sessiond: Option<usize>,
 ) -> Result<(usize, OwnedFd), Answer> {
     let said = str::from_utf8(line).ok().and_then(Stands::parse);
     let (Some(Stands(number)), Some(holder)) = (said, holder) else {
         return Err(Answer::Refused);
     };
     let console = number as usize - 1;
-    let session = sessions.get(console).copied().ok_or(Answer::Refused)?;
-    if !may_borrow(Some(asker), session, session_of) {
-        return Err(Answer::Refused);
+    if sessiond.is_some() {
+        if sessiond != Some(console) {
+            return Err(Answer::Refused);
+        }
+    } else {
+        let session = sessions.get(console).copied().ok_or(Answer::Refused)?;
+        if !may_borrow(Some(asker), session, session_of) {
+            return Err(Answer::Refused);
+        }
     }
     if taken { Err(Answer::Busy) } else { Ok((console, holder)) }
 }
@@ -850,7 +932,8 @@ mod tests {
         let of_twelve = |process| (process == 77).then_some(12);
         let holder = || Some(OwnedFd::from(tempfile()));
         let stands = |asker, line: &[u8], holder, taken| {
-            standing(asker, line, holder, taken, &sessions, of_twelve).map(|(console, _)| console)
+            standing(asker, line, holder, taken, &sessions, of_twelve, None)
+                .map(|(console, _)| console)
         };
         assert_eq!(stands(person, b"stands 2\n", holder(), false), Ok(1));
         assert_eq!(stands(root, b"stands 1\n", holder(), false), Ok(0));
@@ -870,6 +953,47 @@ mod tests {
             );
             assert_eq!(stands(root, &[0xff, b'\n'], holder(), taken), Err(Answer::Refused));
         }
+    }
+
+    #[test]
+    fn sessiond_stands_in_the_graphical_console_and_no_other() {
+        let sessiond = Asker { user: 120, process: 50 };
+        let sessions = [None, Some(12)];
+        let nobody = |_| None;
+        let holder = || Some(OwnedFd::from(tempfile()));
+        let stands = |line: &[u8], taken, graphical| {
+            standing(sessiond, line, holder(), taken, &sessions, nobody, graphical)
+                .map(|(console, _)| console)
+        };
+        assert_eq!(stands(b"stands 7\n", false, Some(6)), Ok(6));
+        assert_eq!(stands(b"stands 7\n", true, Some(6)), Err(Answer::Busy));
+        assert_eq!(stands(b"stands 8\n", false, Some(6)), Err(Answer::Refused));
+        assert_eq!(stands(b"stands 2\n", false, Some(6)), Err(Answer::Refused));
+        // Without the graphical console, or from a program that is not
+        // sessiond, console 7 is nobody's.
+        assert_eq!(stands(b"stands 7\n", false, None), Err(Answer::Refused));
+        let root = Asker { user: 0, process: 40 };
+        let by_root = standing(root, b"stands 7\n", holder(), false, &sessions, nobody, None);
+        assert_eq!(by_root.err(), Some(Answer::Refused));
+    }
+
+    #[test]
+    fn sessiond_is_answered_with_a_holder_and_is_not_lent_the_front_by_the_answer() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let file = tempfile();
+        send(&ours, Answer::Lent(7), Some(file.as_fd())).unwrap();
+        let (answer, passed) = receive(&theirs);
+        assert_eq!(Answer::parse(&answer), Some(Answer::Lent(7)));
+        assert!(passed.is_some());
+        // Its loan names the console, and the slot ATTENTION_PASS names
+        // it by is that of consoled's own description of the holder.
+        let (mut lender, _borrower) = lent(6);
+        assert_eq!(lender.stands_in(), Some(6));
+        assert!(lender.borrower_slot(6).is_some());
+        assert_eq!(lender.borrower_slot(0), None);
+        assert_eq!(Lender::default().borrower_slot(6), None);
+        lender.loan = None;
+        assert_eq!(lender.borrower_slot(6), None);
     }
 
     #[test]

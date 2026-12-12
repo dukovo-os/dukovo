@@ -55,6 +55,7 @@ pub const MODELS: &[(&str, &str)] = &[
     ("kernel/radix/tla/Hold.tla", "Hold.cfg"),
     ("kernel/radix/tla/Hold.tla", "HoldThrottle.cfg"),
     ("userspace/programs/slots/tla/SlotState.tla", "SlotState.cfg"),
+    ("kernel/lib/display/tla/Front.tla", "Front.cfg"),
 ];
 
 /// How to install Java.

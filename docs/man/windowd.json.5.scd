@@ -21,7 +21,7 @@ person's own, which is laid over it key by key (ADR 0722). A key the
 person's file does not have keeps what the system's says, and a key
 neither has is as built. Neither file has to be there.
 
-Each is one JSON object of ten groups, and in the person's own file a
+Each is one JSON object of eleven groups, and in the person's own file a
 command (*AT SIGN-IN*):
 
 ```
@@ -83,11 +83,15 @@ command (*AT SIGN-IN*):
     "follow": ["pointer", "focus", "caret", "reader"],
     "pointer": "edge",
     "smooth": true
+  },
+  "session": {
+    "lock_after": 300,
+    "lock_on_lid": true
   }
 }
 ```
 
-The example names every key of the last eight groups with the value
+The example names every key of the last nine groups with the value
 it has as built, but for the one application in *full* and for the
 three keys of *keyboard* that follow the consoles' settings unless
 they are written (*KEYBOARD*). As built no screen has an entry and
@@ -441,6 +445,26 @@ it better so (*desktop*(1), *MAGNIFIER*, ADRs 0886 and 0894):
 	*false*, a magnification that is a whole number of the screen's
 	pixels shows each pixel as a square. *true* as built.
 
+# SESSION
+
+For a graphical session that *authd*(8) opens at the sign-in screen
+(*windowd*(1), *A SCREEN SESSION*, ADR 1120). The window server tells
+*sessiond* these two when it is up and when they change; a desktop that
+*desktop*(1) starts does not use them.
+
+*session.lock_after*
+	How long the person may leave the screen without a key, a button or
+	a touch before the session locks, in seconds, from 0 to 86400. *0*
+	never. 300 as built, five minutes.
+
+*session.lock_on_lid*
+	Whether closing the lid locks the session: *true* or *false*. *true*
+	as built.
+
+A value that is not a whole number of seconds from 0 to 86400, or that is
+not *true* or *false*, is said as a mistake (*MISTAKES*) and the key is as
+it was before it.
+
 # AT SIGN-IN
 
 *at_sign_in*
@@ -449,6 +473,10 @@ it better so (*desktop*(1), *MAGNIFIER*, ADRs 0886 and 0894):
 	arguments, as *["/users/ada/apps/editor", "notes.txt"]*. Without the
 	key, or with an empty list, no desktop is started (ADR 0850).
 
+	In a graphical session (*SESSION*) the desktop is there already, and
+	the key is the command that *login --screen* starts in it once the
+	session is open (*login*(1)): without the key, the *terminal*; with
+	an empty list, nothing.
 *desktop --at-sign-in* writes the key and leaves every other as it was
 (*desktop*(1), *AT SIGN-IN*). It is read from the person's own file
 alone: in the system's file it starts a desktop for nobody, as whether
