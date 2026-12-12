@@ -7,6 +7,8 @@
 
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
+use crate::WL_OUTPUT;
+
 /// How many bytes the file of tokens has at the most: the compact
 /// form's limit.
 pub const TOKENS_MOST: u32 = 64 * 1024;
@@ -14,6 +16,9 @@ pub const TOKENS_MOST: u32 = 64 * 1024;
 /// How many bytes a string of an event has at the most, so that an
 /// event fits the 4096 bytes a Wayland message may have.
 pub const TEXT_MOST: usize = 1024;
+
+/// The version that has the `subpixel` event.
+pub const SUBPIXEL_SINCE: u32 = 2;
 
 const fn event(name: &'static str, signature: &'static [ArgumentType]) -> MessageDesc {
     MessageDesc {
@@ -29,7 +34,7 @@ const fn event(name: &'static str, signature: &'static [ArgumentType]) -> Messag
 /// `dukovo_look_v1`: the global every program may bind.
 pub static LOOK: Interface = Interface {
     name: "dukovo_look_v1",
-    version: 1,
+    version: 2,
     requests: &[MessageDesc {
         name: "destroy",
         signature: &[],
@@ -53,6 +58,14 @@ pub static LOOK: Interface = Interface {
         event("formats", &[ArgumentType::Str(AllowNull::No)]),
         event("units", &[ArgumentType::Uint, ArgumentType::Uint]),
         event("done", &[]),
+        MessageDesc {
+            name: "subpixel",
+            signature: &[ArgumentType::Object(AllowNull::No), ArgumentType::Uint],
+            since: SUBPIXEL_SINCE,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[&WL_OUTPUT],
+        },
     ],
     c_ptr: None,
 };
@@ -83,6 +96,8 @@ pub mod object {
     pub const UNITS: u16 = 9;
     /// The event `done`.
     pub const DONE: u16 = 10;
+    /// The event `subpixel`, of version 2: the output, then its order.
+    pub const SUBPIXEL: u16 = 11;
 }
 
 /// The bits of the `reduce` event.
@@ -135,6 +150,37 @@ impl Renderer {
         match value {
             0 => Renderer::Glass,
             _ => Renderer::Basic,
+        }
+    }
+}
+
+/// How an output's pixels are striped, as the `subpixel` event says it
+/// and `wl_output.subpixel` does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Subpixel {
+    /// Not striped, or not known: text is drawn in gray.
+    #[default]
+    None = 0,
+    /// Red, green and blue from left to right.
+    HorizontalRgb = 1,
+    /// Blue, green and red from left to right.
+    HorizontalBgr = 2,
+    /// Red, green and blue from top to bottom.
+    VerticalRgb = 3,
+    /// Blue, green and red from top to bottom.
+    VerticalBgr = 4,
+}
+
+impl Subpixel {
+    /// The order `value` names; one this version does not name is none,
+    /// which draws gray text.
+    pub const fn of(value: u32) -> Subpixel {
+        match value {
+            1 => Subpixel::HorizontalRgb,
+            2 => Subpixel::HorizontalBgr,
+            3 => Subpixel::VerticalRgb,
+            4 => Subpixel::VerticalBgr,
+            _ => Subpixel::None,
         }
     }
 }
@@ -206,6 +252,11 @@ mod tests {
             ("measurement.uk", Measurement::Uk as u32),
             ("temperature.celsius", Temperature::Celsius as u32),
             ("temperature.fahrenheit", Temperature::Fahrenheit as u32),
+            ("subpixel.none", Subpixel::None as u32),
+            ("subpixel.horizontal_rgb", Subpixel::HorizontalRgb as u32),
+            ("subpixel.horizontal_bgr", Subpixel::HorizontalBgr as u32),
+            ("subpixel.vertical_rgb", Subpixel::VerticalRgb as u32),
+            ("subpixel.vertical_bgr", Subpixel::VerticalBgr as u32),
         ];
         assert_eq!(vec![xml::written(&LOOK, &entries)], xml::read(XML));
     }
@@ -225,6 +276,7 @@ mod tests {
             (object::FORMATS, "formats"),
             (object::UNITS, "units"),
             (object::DONE, "done"),
+            (object::SUBPIXEL, "subpixel"),
         ];
         assert_eq!(LOOK.events.len(), events.len());
         for (number, name) in events {
@@ -247,6 +299,16 @@ mod tests {
             assert_eq!(Measurement::of(measurement as u32), measurement);
         }
         assert_eq!(Measurement::of(3), Measurement::Metric);
+        for order in [
+            Subpixel::None,
+            Subpixel::HorizontalRgb,
+            Subpixel::HorizontalBgr,
+            Subpixel::VerticalRgb,
+            Subpixel::VerticalBgr,
+        ] {
+            assert_eq!(Subpixel::of(order as u32), order);
+        }
+        assert_eq!(Subpixel::of(5), Subpixel::None);
         assert_eq!(Temperature::of(1), Temperature::Fahrenheit);
         assert_eq!(Temperature::of(2), Temperature::Celsius);
         assert_eq!(

@@ -238,6 +238,23 @@ pub enum Scheme {
     HighContrast,
 }
 
+/// How an output's pixels are striped, which decides whether text can be
+/// drawn in the colors of the stripes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Subpixel {
+    /// Not striped, or not known: text is drawn in gray.
+    #[default]
+    None,
+    /// Red, green and blue from left to right.
+    HorizontalRgb,
+    /// Blue, green and red from left to right.
+    HorizontalBgr,
+    /// Red, green and blue from top to bottom.
+    VerticalRgb,
+    /// Blue, green and red from top to bottom.
+    VerticalBgr,
+}
+
 /// The person's look, as the window server tells every app
 /// (`dukovo_look_v1`, ADR 1024).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -257,6 +274,18 @@ pub struct Look {
     pub languages: Vec<String>,
     /// The locale numbers and dates are written in.
     pub formats: String,
+    /// The latest subpixel order told for each output, by the protocol
+    /// ID of the app's `wl_output` for it. [`Look::subpixel`] reads it.
+    pub subpixels: Vec<(u32, Subpixel)>,
+}
+
+impl Look {
+    /// The subpixel order last told for the output whose `wl_output`
+    /// has the protocol ID `output`, or none if the window server told
+    /// none for it, as one older than version 2 of the look.
+    pub fn subpixel(&self, output: u32) -> Option<Subpixel> {
+        self.subpixels.iter().find(|(known, _)| *known == output).map(|(_, order)| *order)
+    }
 }
 
 /// What the platform tells the app.

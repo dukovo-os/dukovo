@@ -32,6 +32,7 @@ mod component;
 mod context;
 mod cx;
 mod element;
+pub mod gpu;
 mod ids;
 mod key;
 mod keys;

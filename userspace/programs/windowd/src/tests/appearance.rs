@@ -7,13 +7,15 @@
 //! that listens, in one batch.
 
 use dukui_tokens::{Resolved, Token};
+use smithay::output::{Output, PhysicalProperties, Subpixel as OutputSubpixel};
 use window_frame::theme::{Scheme, Size, Source};
-use window_protocols::look::{self, Measurement, Renderer, Temperature, reduce};
+use window_protocols::look::{self, Measurement, Renderer, Subpixel, Temperature, reduce};
 use window_test::LookSaid;
 
 use super::glass::dress;
 use super::who::app;
 use super::{Program, World};
+use crate::appearance::subpixel_of;
 use crate::settings::{Locale, Looks, Settings};
 
 /// The test program's application, which names no bundle.
@@ -212,4 +214,49 @@ fn a_program_that_lets_go_hears_nothing_more_and_the_others_still_do() {
     let late = world.program();
     let said = hears(&mut world, &late);
     assert_eq!((said.batches, said.scheme), (1, look::Scheme::Light));
+}
+
+/// The orders `program` was last told, by screen name.
+fn orders(world: &mut World, program: &Program) -> Vec<(String, Subpixel)> {
+    let mut told = world.ask(program, |client| client.look_subpixels().unwrap());
+    told.sort_by(|one, other| one.0.cmp(&other.0));
+    told
+}
+
+#[test]
+fn a_program_that_binds_version_2_is_told_each_outputs_order_and_the_firmware_s_is_none() {
+    let mut world = World::new(&[Some((1024, 768)), Some((800, 600))], false);
+    let program = world.program();
+    hears(&mut world, &program);
+    let told = orders(&mut world, &program);
+    assert_eq!(told.len(), 2);
+    assert!(told.iter().all(|(_, order)| *order == Subpixel::None));
+}
+
+#[test]
+fn a_program_that_binds_version_1_is_told_no_order() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.ask(&program, |client| client.hear_look_at(1).unwrap());
+    assert_eq!(heard(&mut world, &program).batches, 1);
+    assert!(orders(&mut world, &program).is_empty());
+}
+
+#[test]
+fn an_outputs_order_is_the_one_its_description_gives_and_unknown_is_none() {
+    let order = |subpixel| {
+        let properties = PhysicalProperties {
+            size: (300, 200).into(),
+            subpixel,
+            make: String::new(),
+            model: String::new(),
+        };
+        subpixel_of(&Output::new("test".into(), properties))
+    };
+    assert_eq!(order(OutputSubpixel::Unknown), Subpixel::None);
+    assert_eq!(order(OutputSubpixel::None), Subpixel::None);
+    assert_eq!(order(OutputSubpixel::HorizontalRgb), Subpixel::HorizontalRgb);
+    assert_eq!(order(OutputSubpixel::HorizontalBgr), Subpixel::HorizontalBgr);
+    assert_eq!(order(OutputSubpixel::VerticalRgb), Subpixel::VerticalRgb);
+    assert_eq!(order(OutputSubpixel::VerticalBgr), Subpixel::VerticalBgr);
 }

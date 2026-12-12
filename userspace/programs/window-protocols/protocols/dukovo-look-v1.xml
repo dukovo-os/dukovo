@@ -27,9 +27,13 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     the program changes what it shows once, at done.
 
     dukovo-look(7) describes the file of tokens.
+
+    Version 2 adds the subpixel order of each output, for a program
+    that draws text for the panel's stripes. A program that binds
+    version 1 is sent every event of version 1 and no more.
   </description>
 
-  <interface name="dukovo_look_v1" version="1">
+  <interface name="dukovo_look_v1" version="2">
     <description summary="the person's look">
       The global every program of the desktop may bind.
     </description>
@@ -80,6 +84,23 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <description summary="the scale the person reads temperatures in"/>
       <entry name="celsius" value="0" summary="degrees Celsius"/>
       <entry name="fahrenheit" value="1" summary="degrees Fahrenheit"/>
+    </enum>
+
+    <enum name="subpixel" since="2">
+      <description summary="how an output's pixels are striped">
+        The values of wl_output.subpixel, so that a program that maps
+        one to the other needs no table.
+      </description>
+      <entry name="none" value="0"
+             summary="not striped, or not known: text is drawn in gray"/>
+      <entry name="horizontal_rgb" value="1"
+             summary="red, green and blue from left to right"/>
+      <entry name="horizontal_bgr" value="2"
+             summary="blue, green and red from left to right"/>
+      <entry name="vertical_rgb" value="3"
+             summary="red, green and blue from top to bottom"/>
+      <entry name="vertical_bgr" value="4"
+             summary="blue, green and red from top to bottom"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -194,6 +215,22 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         A program that rebuilds its views for a change does it once, at
         done.
       </description>
+    </event>
+
+    <event name="subpixel" since="2">
+      <description summary="an output's subpixel order">
+        The order of the stripes of one of the outputs the program
+        bound a wl_output for: the order the person chose for it, or
+        else the one its description gives. A panel the window server
+        knows nothing of, such as the firmware's framebuffer, is none.
+
+        Sent for each such output after the bind, for a wl_output the
+        program binds later (as when a display is plugged in), followed
+        by done, and again for an output whose order changes. A program
+        that binds version 1 is sent none.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="order" type="uint" enum="subpixel"/>
     </event>
   </interface>
 </protocol>

@@ -30,11 +30,13 @@ use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
-use smithay::reexports::wayland_server::DisplayHandle;
+use smithay::output::{Output, Subpixel};
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
 };
+use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
+use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use sysapi::memory::MemoryFile;
 use window_frame::theme::{Scheme, Size};
 use window_protocols::look::{self, LOOK, Renderer, TEXT_MOST, object, reduce};
@@ -58,6 +60,7 @@ struct Told {
     languages: String,
     formats: String,
     units: (look::Measurement, look::Temperature),
+    subpixels: Vec<(Output, look::Subpixel)>,
 }
 
 /// A program's look object, and what it was last told.
@@ -83,6 +86,10 @@ pub struct Appearance {
     reduce: u32,
     style: &'static str,
     locale: Locale,
+    /// The subpixel order of each output that shows, from its
+    /// description. The person's choice per output, when Settings has
+    /// one, replaces it here.
+    subpixels: Vec<(Output, look::Subpixel)>,
     objects: Vec<Bound>,
     /// The look changed, or a program bound, since programs were last
     /// told.
@@ -98,6 +105,18 @@ fn text(text: &str) -> Argument<ObjectId, RawFd> {
     // A zero byte ends a string of the protocol's.
     let whole: Vec<u8> = text.as_bytes()[..end].iter().copied().filter(|&byte| byte != 0).collect();
     Argument::Str(Some(Box::new(CString::new(whole).unwrap_or_default())))
+}
+
+/// The subpixel order `output`'s description gives. A panel whose
+/// stripes are not known, as the firmware's framebuffer, is none.
+pub(crate) fn subpixel_of(output: &Output) -> look::Subpixel {
+    match output.physical_properties().subpixel {
+        Subpixel::HorizontalRgb => look::Subpixel::HorizontalRgb,
+        Subpixel::HorizontalBgr => look::Subpixel::HorizontalBgr,
+        Subpixel::VerticalRgb => look::Subpixel::VerticalRgb,
+        Subpixel::VerticalBgr => look::Subpixel::VerticalBgr,
+        _ => look::Subpixel::None,
+    }
 }
 
 /// `languages` as the event lists them, a space between each: as many
@@ -149,6 +168,7 @@ impl Appearance {
             reduce: 0,
             style: settings.look.style.word(),
             locale: settings.locale,
+            subpixels: Vec::new(),
             objects: Vec::new(),
             stale: false,
         }
@@ -169,6 +189,47 @@ impl Appearance {
         self.style = look.style.word();
         self.locale = settings.locale.clone();
         self.stale = true;
+    }
+
+    /// The outputs that show are `outputs` from now on. Windowd's
+    /// outputs describe the firmware's framebuffer as `Unknown`, which
+    /// is none, so text is gray until a panel's description says more.
+    pub fn screens(&mut self, outputs: &[Output]) {
+        let now: Vec<_> =
+            outputs.iter().map(|output| (output.clone(), subpixel_of(output))).collect();
+        if now != self.subpixels {
+            self.subpixels = now;
+            self.stale = true;
+        }
+    }
+
+    /// A program bound `wl_output` for `output`, as when a display is
+    /// plugged in after it bound the look: each of its look objects at
+    /// version 2 that has been told the look hears that output's order
+    /// now, since the next telling sends only what changed. One not yet
+    /// told hears it with everything else.
+    pub fn output_bound(&self, output: &Output, wl_output: &WlOutput) {
+        let Some(client) = wl_output.client() else { return };
+        let order = self
+            .subpixels
+            .iter()
+            .find(|(shown, _)| shown == output)
+            .map_or_else(|| subpixel_of(output), |(_, order)| *order);
+        let handle = self.display.backend_handle();
+        for bound in self.objects.iter().filter(|bound| bound.told.is_some()) {
+            let ours = self
+                .display
+                .get_client(bound.object.clone())
+                .is_ok_and(|of| of.id() == client.id());
+            let recent = handle
+                .object_info(bound.object.clone())
+                .is_ok_and(|info| info.version >= look::SUBPIXEL_SINCE);
+            if ours && recent {
+                let args = vec![Argument::Object(wl_output.id()), Argument::Uint(order as u32)];
+                self.send(&bound.object, object::SUBPIXEL, args);
+                self.send(&bound.object, object::DONE, []);
+            }
+        }
     }
 
     /// What a program of the application `app` is told now.
@@ -201,6 +262,7 @@ impl Appearance {
             languages: listed(&languages),
             formats,
             units: (self.locale.measurement, self.locale.temperature),
+            subpixels: self.subpixels.clone(),
         }
     }
 
@@ -288,8 +350,32 @@ impl Appearance {
             let args = vec![Argument::Uint(measurement as u32), Argument::Uint(temperature as u32)];
             self.send(object, object::UNITS, args);
         }
+        self.tell_subpixels(object, before, now);
         self.send(object, object::DONE, []);
         failed
+    }
+
+    /// Sends `object` the subpixel order of each output that is not as
+    /// `before` had it, for each `wl_output` of the program's that
+    /// names it. A program that bound version 1 is sent none.
+    fn tell_subpixels(&self, object: &ObjectId, before: Option<&Told>, now: &Told) {
+        let handle = self.display.backend_handle();
+        let Ok(info) = handle.object_info(object.clone()) else { return };
+        if info.version < look::SUBPIXEL_SINCE {
+            return;
+        }
+        let Ok(client) = self.display.get_client(object.clone()) else { return };
+        for (output, order) in &now.subpixels {
+            let known =
+                before.is_some_and(|before| before.subpixels.contains(&(output.clone(), *order)));
+            if known {
+                continue;
+            }
+            for named in output.client_outputs(&client) {
+                let args = vec![Argument::Object(named.id()), Argument::Uint(*order as u32)];
+                self.send(object, object::SUBPIXEL, args);
+            }
+        }
     }
 
     /// `object` is bound by a program of the application `app`, if it

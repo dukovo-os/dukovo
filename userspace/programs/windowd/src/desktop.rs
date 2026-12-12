@@ -845,6 +845,7 @@ where
         let _ = self.display.flush_clients();
         self.clients.let_go(&mut self.display, &mut self.shell);
         self.shell.refresh();
+        self.shell.appearance.screens(&self.screens.outputs());
         let unsent = self.shell.appearance.flush();
         self.said.extend(unsent);
         if let Some(pointer) = self.shell.seat.get_pointer() {
