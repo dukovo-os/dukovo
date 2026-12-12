@@ -7,11 +7,12 @@
 //! The domain is frozen, unless `pause` froze it already, and settled, so
 //! that every thread waits on its way back to user mode with no call half
 //! done; the network space is quieted, so that no frame comes or goes
-//! while the sockets are read. Then each process's record and its
-//! threads' are read, with every refusal the kernel or Hull makes, before
-//! anything large is written; then the open files, the memory, the System
-//! V objects, the network settings and the clocks, and `hull.json` last,
-//! so that an image without it is one that was not finished.
+//! while the sockets are read. Then each process's record, its threads'
+//! and its mappings are read, and the System V objects', with every
+//! refusal the kernel or Hull makes, before anything large is written;
+//! then the open files ([`files`]), the memory ([`memory`]), the System V
+//! objects, the network settings and the clocks, and `hull.json` last, so
+//! that an image without it is one that was not finished.
 //!
 //! The processes are written parents first, in the order a restore makes
 //! them: the kernel names, for pages a fork left shared, the space that
@@ -30,24 +31,28 @@
 //! had frozen it.
 
 mod files;
+mod memory;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::fs::File;
 use std::time::{Duration, Instant};
 
 use radix_abi::address_space::PAGE_SIZE;
-use radix_abi::checkpoint::{PageRun, PageRunKind, RegionKind};
+use radix_abi::checkpoint::RegionKind;
+use radix_checkpoint::check::RIP;
+use radix_checkpoint::ipc::{IpcKind, IpcRecord};
 use radix_checkpoint::process::ProcessRecord;
 use radix_checkpoint::thread::ThreadRecord;
 
 use super::image::{
-    self, Clocks, Cpu, FORMAT, Folder, HEADER, Header, Image, Mapping, Memory, Options,
-    ProcessEntry, Region, Run, SETTINGS, Setting, Source, Vdso, record_error,
+    self, Clocks, Cpu, FILES_DATA, FORMAT, Folder, HEADER, Header, Image, IpcObject, Mapping,
+    Options, ProcessEntry, Region, SETTINGS, Setting, Vdso, record_error,
 };
 use super::log::{self, Log};
 use super::stats::{self, Dump};
 use super::{Area, Calls, SETTLE_TIME, Saved, micros};
 use crate::hull::keeper::FREEZE_TIME;
+use crate::util::strip_os_error;
 
 /// The most threads a process may have, as the image reads them.
 const THREADS_MAX: u32 = 1 << 16;
@@ -134,6 +139,7 @@ pub fn checkpoint(
                 log: &mut log,
                 stats: &mut stats,
                 writing: Duration::ZERO,
+                taken: Vec::new(),
             };
             walk.write()
         });
@@ -179,7 +185,20 @@ fn go_on(calls: &mut dyn Calls, quiet: bool, paused: bool) -> Result<(), String>
     spoke.and(thawed)
 }
 
-/// A process of the container, its records read.
+/// A thread of a process, its record read.
+#[derive(Debug)]
+struct Thread {
+    number: u32,
+    record: Vec<u8>,
+    /// Where it goes on.
+    rip: u64,
+    /// Its signal frames pushed in the vDSO and not yet returned from.
+    vdso_frames: u32,
+    /// The state components its extended state holds.
+    xsave: u64,
+}
+
+/// A process of the container, its records and mappings read.
 #[derive(Debug)]
 struct Found {
     pid: u32,
@@ -188,20 +207,59 @@ struct Found {
     slot: u32,
     parent: u32,
     record: Vec<u8>,
-    /// Its threads' numbers and records, none for a pre-dump.
-    threads: Vec<(u32, Vec<u8>)>,
-    /// Whether it has ended and waits for its parent: it has no memory,
-    /// files or threads.
-    ended: bool,
+    /// Its threads, none for a pre-dump.
+    threads: Vec<Thread>,
+    /// The keeper's slot of its address space, none if it has ended and
+    /// waits for its parent: it has no memory, files or threads then.
+    space: Option<u32>,
+    /// Its mappings, before their runs.
+    regions: Vec<Region>,
 }
 
-/// The first mapping of shared pages in the order of the walk, whose pages
-/// are written, and which the others map again at a restore.
+/// A System V segment of the container.
 #[derive(Debug, Clone, Copy)]
-struct First {
-    start: u64,
-    end: u64,
-    offset: u64,
+struct Segment {
+    id: u32,
+    /// Its size in whole pages, as every mapping of it maps it.
+    size: u64,
+    /// Its place among the objects.
+    object: usize,
+}
+
+/// The container's System V objects, read before anything is written:
+/// each a record, and a segment the bytes the memory walk writes of it.
+#[derive(Debug, Default)]
+struct Ipc {
+    objects: Vec<IpcObject>,
+    /// The segments, by the token of their pages.
+    segments: BTreeMap<u64, Segment>,
+}
+
+/// `files.img` as the walk writes it: the bytes of the open files, then
+/// of the System V segments, one after another.
+#[derive(Debug)]
+struct Data {
+    file: File,
+    /// How many bytes it holds: a describe asked again writes past them.
+    len: u64,
+}
+
+impl Data {
+    /// Makes `files.img` in `image`, open to read as well as write, as a
+    /// segment's pages move within it.
+    fn create(image: &Folder) -> Result<Data, String> {
+        drop(image.create(FILES_DATA)?);
+        let opened = image.dir().open_writable(FILES_DATA);
+        let file = opened.map_err(|error| format!("{FILES_DATA}: {}", strip_os_error(&error)))?;
+        Ok(Data { file: File::from(file), len: 0 })
+    }
+
+    /// Cuts what was written past its bytes.
+    fn finish(&self) -> Result<(), String> {
+        self.file
+            .set_len(self.len)
+            .map_err(|error| format!("{FILES_DATA}: {}", strip_os_error(&error)))
+    }
 }
 
 /// A checkpoint under way.
@@ -213,69 +271,53 @@ struct Walk<'a, 'b> {
     stats: &'a mut Dump,
     /// The time the kernel took writing pages.
     writing: Duration,
+    /// The keeper's slots of the processes and spaces the walk took,
+    /// let go of as it ends.
+    taken: Vec<u32>,
+}
+
+impl Drop for Walk<'_, '_> {
+    fn drop(&mut self) {
+        for slot in self.taken.drain(..) {
+            self.calls.system().close(slot);
+        }
+    }
 }
 
 impl Walk<'_, '_> {
     /// Writes the image.
     fn write(&mut self) -> Result<(), String> {
-        let pre_dump = self.request.options.pre_dump;
         let found = self.processes()?;
-        let mut vdso = None;
-        let mut xsave = 0;
-        for process in &found {
-            for (_, record) in &process.threads {
-                if let Ok(Some((mask, _))) = ThreadRecord::read(record).map(|read| read.extended) {
-                    xsave |= mask;
-                }
+        let pre_dump = self.request.options.pre_dump;
+        let began;
+        if pre_dump {
+            began = Instant::now();
+            let carried = BTreeSet::new();
+            let mut pages = memory::Pages::new(&found, &carried, None);
+            for process in &found {
+                pages.write(self, process)?;
             }
-        }
-        let mut walked = files::Walked::default();
-        if !pre_dump {
+        } else {
+            let mut ipc = self.ipc(&found)?;
             for process in &found {
                 self.write_records(process)?;
             }
-            walked = files::walk(self.calls, self.request, self.image, &found, self.log)?;
-        }
-        let began = Instant::now();
-        let mut shared = BTreeMap::new();
-        let mut mapped = BTreeSet::new();
-        let machines: BTreeMap<u64, u32> = found.iter().map(|p| (p.machine, p.pid)).collect();
-        for process in &found {
-            let memory = if process.ended {
-                Memory::default()
-            } else {
-                let mut memory = Pages {
-                    walk: self,
-                    process,
-                    machines: &machines,
-                    shared: &mut shared,
-                    memory_files: &walked.memory_files,
-                    pages: 0,
-                };
-                memory.save()?
-            };
-            for region in &memory.regions {
-                match region.kind {
-                    Mapping::Vdso => vdso = Some(Vdso { build_id: String::new(), entries: 0 }),
-                    Mapping::PrivateFile => mapped.extend(region.path.clone()),
-                    _ => {}
-                }
+            let mut data = Data::create(self.image)?;
+            let walked = files::walk(self.calls, self.request, &mut data, &found, self.log)?;
+            began = Instant::now();
+            let segments = memory::Segments { data: &mut data, ipc: &mut ipc };
+            let mut pages = memory::Pages::new(&found, &walked.memory_files, Some(segments));
+            for process in &found {
+                pages.write(self, process)?;
             }
-            self.image.json(&image::memory_name(process.pid), &memory)?;
+            data.finish()?;
+            walked.write(self.image)?;
+            self.image.json(image::IPC, &image::Ipc { objects: ipc.objects })?;
+            self.write_mapped(&found)?;
         }
         self.stats.memdump_time = micros(began.elapsed());
         self.stats.memwrite_time = micros(self.writing);
-        if !pre_dump {
-            walked.write(self.image)?;
-            self.write_ipc()?;
-            let mut digests = BTreeMap::new();
-            for path in mapped {
-                let digest = self.calls.digest(path.as_bytes())?;
-                digests.insert(path, digest);
-            }
-            self.image.json(image::MAPPED, &image::Mapped { files: digests })?;
-        }
-        let header = self.header(&found, vdso, xsave)?;
+        let header = self.header(&found)?;
         self.image.json(HEADER, &header)?;
         self.log.line(format_args!(
             "wrote {} processes, {} pages",
@@ -287,17 +329,23 @@ impl Walk<'_, '_> {
 
     /// The container's processes, parents first, with their records.
     fn processes(&mut self) -> Result<Vec<Found>, String> {
+        let (first, first_machine) = self.request.first;
         let mut found = Vec::new();
         for (pid, machine) in self.calls.numbers()? {
-            let (first, first_machine) = self.request.first;
-            let slot =
-                if machine == first_machine { first } else { self.calls.process_of(machine)? };
+            let slot = if machine == first_machine {
+                first
+            } else {
+                let slot = self.calls.process_of(machine)?;
+                self.taken.push(slot);
+                slot
+            };
             found.push(self.read_process(pid, machine, slot)?);
         }
         tree_order(found)
     }
 
-    /// Process `pid`'s record and its threads', each refusal named.
+    /// Process `pid`'s record, its threads' and its mappings, each refusal
+    /// named.
     fn read_process(&mut self, pid: u32, machine: u64, slot: u32) -> Result<Found, String> {
         let record = match self.calls.save(slot)? {
             Saved::Record(record) => record,
@@ -308,65 +356,140 @@ impl Walk<'_, '_> {
         if read.numbers.pid != pid {
             return Err(format!("process {pid}'s record is of process {}", read.numbers.pid));
         }
-        let parent = read.numbers.parent;
+        let (parent, ended) = (read.numbers.parent, read.ended.is_some());
         if parent == 0 && pid != 1 {
             return Err(format!(
                 "process {pid} was started by `hull exec`, whose processes are the keeper's \
                  children: a checkpoint carries none"
             ));
         }
-        let ended = read.ended.is_some();
+        let mut process = Found {
+            pid,
+            machine,
+            slot,
+            parent,
+            record,
+            threads: Vec::new(),
+            space: None,
+            regions: Vec::new(),
+        };
+        if ended {
+            return Ok(process);
+        }
+        let space = self.calls.space_of(slot)?;
+        self.taken.push(space);
+        process.space = Some(space);
+        let areas = self.calls.regions(space)?;
+        process.regions =
+            areas.iter().map(|area| region_of(pid, area)).collect::<Result<_, _>>()?;
+        if !self.request.options.pre_dump {
+            process.threads = self.read_threads(pid, slot)?;
+            check_vdso(&process)?;
+        }
+        Ok(process)
+    }
+
+    /// Process `pid`'s threads' records.
+    fn read_threads(&mut self, pid: u32, slot: u32) -> Result<Vec<Thread>, String> {
         let mut threads = Vec::new();
-        if !ended && !self.request.options.pre_dump {
-            for index in 0..THREADS_MAX {
-                let thread = match self.calls.save_thread(slot, index)? {
-                    None => break,
-                    Some(Saved::Record(thread)) => thread,
-                    Some(Saved::Refused(why)) => {
-                        return Err(format!("process {pid}'s thread {index}: {why}"));
-                    }
-                };
-                let number = ThreadRecord::read(&thread)
-                    .map_err(|why| format!("process {pid}'s thread {index}: {}", record_error(why)))?
-                    .number;
-                threads.push((number, thread));
+        for index in 0..THREADS_MAX {
+            let record = match self.calls.save_thread(slot, index)? {
+                None => return Ok(threads),
+                Some(Saved::Record(record)) => record,
+                Some(Saved::Refused(why)) => {
+                    return Err(format!("process {pid}'s thread {index}: {why}"));
+                }
+            };
+            let read = ThreadRecord::read(&record)
+                .map_err(|why| format!("process {pid}'s thread {index}: {}", record_error(why)))?;
+            threads.push(Thread {
+                number: read.number,
+                rip: read.registers[RIP],
+                vdso_frames: read.vdso_frames,
+                xsave: read.extended.map_or(0, |(mask, _)| mask),
+                record,
+            });
+        }
+        Err(format!("process {pid} has more than {THREADS_MAX} threads"))
+    }
+
+    /// The container's System V objects, if it has an IPC namespace of its
+    /// own, each segment checked: every mapping of one maps all of it, as
+    /// a restore attaches it again, and every one is mapped, as its bytes
+    /// are read through its first mapping.
+    fn ipc(&mut self, found: &[Found]) -> Result<Ipc, String> {
+        let mut ipc = Ipc::default();
+        if self.request.own_ipc {
+            for record in self.calls.ipc_records()? {
+                let read = IpcRecord::read(&record)
+                    .map_err(|why| format!("a System V object's record: {}", record_error(why)))?;
+                let id = read.head.id;
+                if read.head.kind == IpcKind::Segment {
+                    let token = read.pages.ok_or_else(|| {
+                        format!("System V segment {id}: its record does not name its pages")
+                    })?;
+                    let size = read.head.size.div_ceil(PAGE_SIZE) * PAGE_SIZE;
+                    ipc.segments.insert(token, Segment { id, size, object: ipc.objects.len() });
+                }
+                ipc.objects.push(IpcObject { record, data: None });
             }
         }
-        Ok(Found { pid, machine, slot, parent, record, threads, ended })
+        let mut attached = BTreeSet::new();
+        for process in found {
+            for region in process.regions.iter().filter(|r| r.kind == Mapping::Segment) {
+                let (pid, at) = (process.pid, region.start);
+                let segment = ipc.segments.get(&region.token).ok_or_else(|| {
+                    format!(
+                        "process {pid} maps a System V segment at {at:#x} that is not of an IPC \
+                         namespace of the container's own"
+                    )
+                })?;
+                if region.offset != 0 || region.size() != segment.size {
+                    return Err(format!(
+                        "process {pid} maps part of System V segment {} at {at:#x}, which a \
+                         restore attaches whole",
+                        segment.id
+                    ));
+                }
+                attached.insert(region.token);
+            }
+        }
+        if let Some(segment) = ipc.segments.iter().find(|(token, _)| !attached.contains(*token)) {
+            return Err(format!(
+                "System V segment {} is attached by no process, and Hull reads a segment's bytes \
+                 through a mapping of it",
+                segment.1.id
+            ));
+        }
+        Ok(ipc)
     }
 
     /// Writes a process's record and its threads'.
     fn write_records(&mut self, process: &Found) -> Result<(), String> {
         self.image.write(&image::process_name(process.pid), &process.record)?;
-        for (tid, record) in &process.threads {
-            self.image.write(&image::thread_name(process.pid, *tid), record)?;
+        for thread in &process.threads {
+            self.image.write(&image::thread_name(process.pid, thread.number), &thread.record)?;
         }
         Ok(())
     }
 
-    /// Writes `ipc.json`: the System V objects of a container with an IPC
-    /// namespace of its own. A segment's bytes are read through no call
-    /// yet, so one refuses the checkpoint.
-    fn write_ipc(&mut self) -> Result<(), String> {
-        let mut objects = Vec::new();
-        if self.request.own_ipc {
-            for record in self.calls.ipc_records()? {
-                let read = radix_checkpoint::ipc::IpcRecord::read(&record)
-                    .map_err(|why| format!("a System V object's record: {}", record_error(why)))?;
-                if read.head.kind == radix_checkpoint::ipc::IpcKind::Segment {
-                    return Err(format!(
-                        "System V segment {}: Hull cannot carry a segment's bytes yet",
-                        read.head.id
-                    ));
-                }
-                objects.push(image::IpcObject { record, data: None });
-            }
+    /// Writes `mapped.json`: the digest of each file a private mapping maps.
+    fn write_mapped(&mut self, found: &[Found]) -> Result<(), String> {
+        let paths: BTreeSet<&String> = found
+            .iter()
+            .flat_map(|process| &process.regions)
+            .filter(|region| region.kind == Mapping::PrivateFile)
+            .filter_map(|region| region.path.as_ref())
+            .collect();
+        let mut files = BTreeMap::new();
+        for path in paths {
+            files.insert(path.clone(), self.calls.digest(path.as_bytes())?);
         }
-        self.image.json(image::IPC, &image::Ipc { objects })
+        self.image.json(image::MAPPED, &image::Mapped { files })
     }
 
     /// `hull.json`.
-    fn header(&mut self, found: &[Found], vdso: Option<Vdso>, xsave: u64) -> Result<Header, String> {
+    fn header(&mut self, found: &[Found]) -> Result<Header, String> {
         let mut settings = Vec::new();
         if self.request.own_space && !self.request.options.pre_dump {
             for name in SETTINGS {
@@ -389,10 +512,18 @@ impl Walk<'_, '_> {
             .map(|process| ProcessEntry {
                 pid: process.pid,
                 parent: process.parent,
-                threads: process.threads.iter().map(|(tid, _)| *tid).collect(),
+                threads: process.threads.iter().map(|thread| thread.number).collect(),
                 machine: process.machine,
             })
             .collect();
+        let threads = found.iter().flat_map(|process| &process.threads);
+        let xsave = threads.fold(0, |all, thread| all | thread.xsave);
+        // The kernel names no vDSO's build to a program: the image names
+        // none, which a restore maps as another build.
+        let vdso = found
+            .iter()
+            .any(|process| process.regions.iter().any(|region| region.kind == Mapping::Vdso))
+            .then(Vdso::default);
         Ok(Header {
             format: FORMAT,
             hull: env!("CARGO_PKG_VERSION").into(),
@@ -408,6 +539,24 @@ impl Walk<'_, '_> {
             settings,
         })
     }
+}
+
+/// Refuses a thread that a restore could not let go on: one inside the
+/// vDSO, or with a signal handler's frame there. The image cannot name the
+/// vDSO's build, so a restore maps the vDSO as another build, where the
+/// kernel lets a thread go on only outside it.
+fn check_vdso(process: &Found) -> Result<(), String> {
+    let vdso = process.regions.iter().find(|region| region.kind == Mapping::Vdso);
+    for thread in &process.threads {
+        if thread.vdso_frames != 0 || vdso.is_some_and(|vdso| vdso.holds(thread.rip)) {
+            return Err(format!(
+                "process {}'s thread {} is inside the vDSO, where a restore cannot let it go on: \
+                 checkpoint again",
+                process.pid, thread.number
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `found` in the order a restore makes them: process 1, then each
@@ -435,155 +584,6 @@ fn tree_order(mut found: Vec<Found>) -> Result<Vec<Found>, String> {
         }
     }
     Ok(ordered)
-}
-
-/// A process's memory being written.
-struct Pages<'a, 'w, 'b> {
-    walk: &'a mut Walk<'w, 'b>,
-    process: &'a Found,
-    /// The container's processes, by machine number.
-    machines: &'a BTreeMap<u64, u32>,
-    /// The shared pages written so far, by token.
-    shared: &'a mut BTreeMap<u64, First>,
-    /// The tokens of the pages of the memory files the processes hold,
-    /// which the files carry.
-    memory_files: &'a BTreeSet<u64>,
-    /// How many pages `pages-N.img` holds so far.
-    pages: u64,
-}
-
-impl Pages<'_, '_, '_> {
-    /// Writes the process's pages, and its mappings.
-    fn save(&mut self) -> Result<Memory, String> {
-        let pid = self.process.pid;
-        let space = self.walk.calls.space_of(self.process.slot)?;
-        let own = self.walk.image.create(&image::pages_name(pid))?;
-        let written_only = self.has_parent();
-        let mut regions = Vec::new();
-        for area in self.walk.calls.regions(space)? {
-            let mut region = region_of(pid, &area)?;
-            self.walk.stats.pages_scanned += region.size() / PAGE_SIZE;
-            region.runs = match region.kind {
-                Mapping::PrivateAnonymous | Mapping::PrivateFile => {
-                    let at = self.pages * PAGE_SIZE;
-                    let runs = self.save_pages(space, &region, own.as_fd(), at, written_only)?;
-                    self.runs(&runs, false)?
-                }
-                Mapping::SharedAnonymous | Mapping::MemoryFile => self.shared(space, &region)?,
-                Mapping::Segment => {
-                    return Err(format!(
-                        "process {pid} maps a System V segment at {:#x}, which Hull cannot map \
-                         again yet",
-                        region.start
-                    ));
-                }
-                Mapping::Vdso | Mapping::Clock => Vec::new(),
-            };
-            regions.push(region);
-        }
-        if self.walk.request.options.pre_dump {
-            self.walk.calls.track_writes(space)?;
-        }
-        self.walk.system_close(space);
-        Ok(Memory { regions })
-    }
-
-    /// Whether the parent image has this process's pages: the process was
-    /// there, and is the same one.
-    fn has_parent(&self) -> bool {
-        self.walk.request.parent.is_some_and(|(_, parent)| {
-            parent
-                .process(self.process.pid)
-                .is_some_and(|there| there.entry.machine == self.process.machine)
-        })
-    }
-
-    /// The pages of a shared mapping: written for the first mapping of its
-    /// pages, which the others map again; none for a memory file a
-    /// process holds, whose content the file carries.
-    fn shared(&mut self, space: u32, region: &Region) -> Result<Vec<Run>, String> {
-        let token = region.token;
-        if region.kind == Mapping::MemoryFile && self.memory_files.contains(&token) {
-            return Ok(Vec::new());
-        }
-        if let Some(first) = self.shared.get(&token) {
-            let within = region.offset >= first.offset
-                && region.offset - first.offset + region.size() <= first.end - first.start;
-            if !within {
-                return Err(format!(
-                    "process {} maps shared memory at {:#x} beyond its first mapping, which a \
-                     restore makes it from",
-                    self.process.pid, region.start
-                ));
-            }
-            return Ok(Vec::new());
-        }
-        let file = self.walk.image.create(&image::shared_name(token))?;
-        let runs = self.save_pages(space, region, file.as_fd(), 0, false)?;
-        self.shared.insert(token, First { start: region.start, end: region.end, offset: region.offset });
-        self.runs(&runs, true)
-    }
-
-    /// Writes `region`'s pages to `file` from `offset`, timed.
-    fn save_pages(
-        &mut self,
-        space: u32,
-        region: &Region,
-        file: BorrowedFd<'_>,
-        offset: u64,
-        written_only: bool,
-    ) -> Result<Vec<PageRun>, String> {
-        let began = Instant::now();
-        let range = (region.start, region.size());
-        let runs = self.walk.calls.save_pages(space, range, file, offset, written_only);
-        self.walk.writing += began.elapsed();
-        runs
-    }
-
-    /// The image's runs of the kernel's: the pages written, counted on in
-    /// the pages file, and the others named where they are.
-    fn runs(&mut self, runs: &[PageRun], shared: bool) -> Result<Vec<Run>, String> {
-        let pid = self.process.pid;
-        let mut written = 0;
-        let mut out = Vec::with_capacity(runs.len());
-        for run in runs {
-            let from = match PageRunKind::from_raw(run.kind) {
-                Some(PageRunKind::Written) => {
-                    let at = if shared { written } else { self.pages + written };
-                    written += run.pages;
-                    Source::Image { at }
-                }
-                Some(PageRunKind::Shared) => {
-                    let process = *self.machines.get(&run.from_process).ok_or_else(|| {
-                        format!(
-                            "process {pid}'s pages at {:#x} are shared with process {}, outside \
-                             the container",
-                            run.address, run.from_process
-                        )
-                    })?;
-                    Source::Process { process, address: run.from_address }
-                }
-                Some(PageRunKind::Unchanged) => {
-                    self.walk.stats.pages_skipped_parent += run.pages;
-                    Source::Parent
-                }
-                None => return Err(format!("process {pid}'s pages: a run of kind {}", run.kind)),
-            };
-            out.push(Run { address: run.address, pages: run.pages, from });
-        }
-        self.walk.stats.pages_written += written;
-        if !shared {
-            self.pages += written;
-        }
-        Ok(out)
-    }
-}
-
-impl Walk<'_, '_> {
-    /// Lets go of a capability the walk took.
-    fn system_close(&mut self, slot: u32) {
-        self.calls.system().close(slot);
-    }
 }
 
 /// The image's region of a mapping `regions` gave, before its runs.

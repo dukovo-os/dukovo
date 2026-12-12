@@ -9,15 +9,18 @@
 //! so that nothing runs and no frame goes before the last piece is in
 //! place. The number space's clocks are moved so that the container's
 //! CLOCK_MONOTONIC and CLOCK_BOOTTIME go on from where the image left them,
-//! and the network settings and System V semaphore sets are made. Then
-//! each process, parents first: made in the domain with the objects every
-//! process of the container has (`assemble::restore_base`), given its
-//! record (radix-process(2)'s `restore`), its mappings and pages, then its
-//! threads. The memory files come before the processes, which map them;
-//! the other files after, as a terminal needs its session and a process
-//! file its process; then each is given to every descriptor that held it,
-//! and the event queues' watches are added last, once every file they
-//! watch is there ([`files`]).
+//! and the network settings and the memory files, which processes map, are
+//! made. Then each process, parents first: made in the domain with the
+//! objects every process of the container has and the bounds its record
+//! must lie within (`assemble::restore_base`), and given its record
+//! (radix-process(2)'s `restore`). The System V objects come next, as a
+//! set's undo entries name living processes, by the machine numbers they
+//! have now ([`ipc`]); then each process's mappings and pages, a segment
+//! attached again, and its threads, the one numbered as the process first.
+//! The other files come after, as a terminal needs its session and a
+//! process file its process; then each is given to every descriptor that
+//! held it, and the event queues' watches are added last, once every file
+//! they watch is there ([`files`]).
 //!
 //! Without `--frozen` the network sockets are made, the space is let
 //! speak and the domain thawed. With it, the container stays frozen and
@@ -29,6 +32,7 @@
 //! record failed, in `restore.log` too.
 
 mod files;
+mod ipc;
 
 use std::collections::BTreeMap;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -41,8 +45,9 @@ use sysapi::dir::Dir;
 use super::image::{self, Image, Mapping, Process, Region, Run, Source};
 use super::log::Log;
 use super::stats::Restore;
-use super::{Calls, Map, Make, micros};
+use super::{Calls, Make, Map, micros};
 use crate::hull::assemble::{self, Joined, Made};
+use crate::hull::plan::ProcessPlan;
 use crate::util::strip_os_error;
 pub use files::Deferred;
 
@@ -57,6 +62,9 @@ pub struct Request<'a> {
     pub parents: &'a [Image],
     /// What each process is put in.
     pub joined: &'a Joined,
+    /// The container's process, as `config.json` gives it: the
+    /// credentials and limits each process's record must lie within.
+    pub process: &'a ProcessPlan,
     /// The container's seccomp filter, the first of every chain.
     pub base_filter: &'a [u8],
     /// The keeper's own process, process 1's parent.
@@ -107,12 +115,15 @@ pub fn restore(
         log,
         stats: Restore::default(),
         processes: BTreeMap::new(),
+        machines: BTreeMap::new(),
         spaces: BTreeMap::new(),
+        segments: BTreeMap::new(),
         shared: BTreeMap::new(),
         mapped: BTreeMap::new(),
         pages_files: BTreeMap::new(),
     };
     let restored = restoring.run();
+    restoring.let_go();
     let Restoring { calls, log, mut stats, processes, .. } = restoring;
     match restored {
         Ok((first, deferred)) => {
@@ -138,8 +149,13 @@ struct Restoring<'a, 'b> {
     stats: Restore,
     /// The keeper's slot of each process made, by number.
     processes: BTreeMap<u32, u32>,
+    /// The machine number each process made has, by the one it had.
+    machines: BTreeMap<u64, u64>,
     /// The keeper's slot of each process's space.
     spaces: BTreeMap<u32, u32>,
+    /// The number of each System V segment made, by the token of its
+    /// pages, which its mappings name.
+    segments: BTreeMap<u64, u32>,
     /// The first mapping of each shared memory's pages, by token: its
     /// space, address and offset, which the others map again.
     shared: BTreeMap<u64, (u32, u64, u64)>,
@@ -179,13 +195,17 @@ impl Restoring<'_, '_> {
         files.make_memory_files(self.calls)?;
         let began = Instant::now();
         for process in &image.processes {
-            self.make_process(process, &files)?;
+            self.make_process(process)?;
+        }
+        if self.request.own_ipc {
+            self.segments = files.make_ipc(self.calls, &self.machines)?;
+        }
+        for process in &image.processes {
+            self.make_memory(process, &files)?;
+            self.make_threads(process)?;
         }
         self.stats.forking_time = micros(began.elapsed());
         self.log.line(format_args!("made {} processes", image.processes.len()));
-        if self.request.own_ipc {
-            files.make_ipc(self.calls)?;
-        }
         let deferred = files.make_all(self.calls, &self.processes, self.log)?;
         let first = *self.processes.get(&1).ok_or("the image has no process 1")?;
         let machine = self.calls.system().number(first)?;
@@ -200,14 +220,20 @@ impl Restoring<'_, '_> {
 
     /// Refuses what the image holds that the restore was not asked to
     /// take, as CRIU does: an established TCP connection without
-    /// `--tcp-established`, a lock without `--file-locks`.
+    /// `--tcp-established`, a lock without `--file-locks`; and System V
+    /// objects, for a container with no IPC namespace of its own to make
+    /// them in.
     fn check_options(&self) -> Result<(), String> {
         let image = self.request.image;
+        if !self.request.own_ipc && !image.ipc.is_empty() {
+            return Err("the image holds System V objects, and the container has no IPC \
+                        namespace of its own"
+                .into());
+        }
         if !self.request.tcp_established {
             for socket in &image.sockets {
-                let record = SocketRecord::read(&socket.record).map_err(|why| {
-                    format!("{}: {}", image::SOCKETS, image::record_error(why))
-                })?;
+                let record = SocketRecord::read(&socket.record)
+                    .map_err(|why| format!("{}: {}", image::SOCKETS, image::record_error(why)))?;
                 if record.connection.is_some() {
                     return Err("the image holds an established TCP connection: restore with \
                                 --tcp-established"
@@ -243,37 +269,79 @@ impl Restoring<'_, '_> {
         Ok(())
     }
 
-    /// Makes `process`: the process, its memory, its threads.
-    fn make_process(&mut self, process: &Process, files: &files::Files<'_>) -> Result<(), String> {
+    /// Makes `process`, and gives it its record.
+    fn make_process(&mut self, process: &Process) -> Result<(), String> {
         let pid = process.entry.pid;
         let joined = self.request.joined;
         let slot = self.calls.system().create_process_in(joined.domain)?;
         self.processes.insert(pid, slot);
         let named = |why: String| format!("process {pid}: {why}");
-        assemble::restore_base(self.calls.system(), slot, joined).map_err(named)?;
+        assemble::restore_base(self.calls.system(), slot, joined, self.request.process)
+            .map_err(named)?;
         let parent = match process.entry.parent {
             0 => self.request.keeper,
-            parent => *self.processes.get(&parent).ok_or_else(|| named("no parent".into()))?,
+            parent => self.slot(parent)?,
         };
         self.calls
             .restore(slot, &process.record, parent, self.request.base_filter)
             .map_err(|why| format!("{}: {why}", image::process_name(pid)))?;
-        // A process that had ended has neither memory nor threads.
+        let machine = self.calls.system().number(slot).map_err(named)?;
+        self.machines.insert(process.entry.machine, machine);
+        Ok(())
+    }
+
+    /// The keeper's slot of process `pid`, made already.
+    fn slot(&self, pid: u32) -> Result<u32, String> {
+        self.processes.get(&pid).copied().ok_or_else(|| format!("process {pid} is not made"))
+    }
+
+    /// Maps `process`'s memory, with its pages: none for a process that
+    /// had ended.
+    fn make_memory(&mut self, process: &Process, files: &files::Files<'_>) -> Result<(), String> {
         if process.memory.regions.is_empty() && process.threads.is_empty() {
             return Ok(());
         }
-        let space = self.calls.space_of(slot)?;
+        let pid = process.entry.pid;
+        let space = self.calls.space_of(self.slot(pid)?)?;
         self.spaces.insert(pid, space);
         for region in &process.memory.regions {
-            self.map(pid, space, region, files)
-                .map_err(|why| format!("{} at {:#x}: {why}", image::memory_name(pid), region.start))?;
-        }
-        for (tid, record) in process.entry.threads.iter().zip(&process.threads) {
-            self.calls
-                .restore_thread(slot, record)
-                .map_err(|why| format!("{}: {why}", image::thread_name(pid, *tid)))?;
+            self.map(pid, space, region, files).map_err(|why| {
+                format!("{} at {:#x}: {why}", image::memory_name(pid), region.start)
+            })?;
         }
         Ok(())
+    }
+
+    /// Makes `process`'s threads, the one numbered as the process first,
+    /// as the kernel takes them.
+    fn make_threads(&mut self, process: &Process) -> Result<(), String> {
+        let pid = process.entry.pid;
+        let slot = self.slot(pid)?;
+        let mut threads: Vec<(u32, &[u8])> = process
+            .entry
+            .threads
+            .iter()
+            .copied()
+            .zip(process.threads.iter().map(Vec::as_slice))
+            .collect();
+        threads.sort_by_key(|&(tid, _)| tid != pid);
+        for (tid, record) in threads {
+            self.calls
+                .restore_thread(slot, record)
+                .map_err(|why| format!("{}: {why}", image::thread_name(pid, tid)))?;
+        }
+        Ok(())
+    }
+
+    /// Lets go of the spaces and mapped files the restore took: the
+    /// processes hold what they need of them.
+    fn let_go(&mut self) {
+        let taken = self.spaces.values().chain(self.mapped.values());
+        for slot in taken.copied().collect::<Vec<_>>() {
+            self.calls.system().close(slot);
+        }
+        self.spaces.clear();
+        self.mapped.clear();
     }
 
     /// Maps `region` in process `pid`'s `space`, with its pages.
@@ -292,7 +360,8 @@ impl Restoring<'_, '_> {
             Mapping::PrivateFile => {
                 let path = region.path.as_deref().ok_or("a mapping of a file names none")?;
                 let file = self.mapped_file(path)?;
-                let map = Map::File { at, size, rights, shared: false, file, offset: region.offset };
+                let map =
+                    Map::File { at, size, rights, shared: false, file, offset: region.offset };
                 self.calls.map(space, &map)?;
             }
             Mapping::SharedAnonymous => {
@@ -305,7 +374,8 @@ impl Restoring<'_, '_> {
                 self.shared.insert(region.token, (space, at, region.offset));
             }
             Mapping::MemoryFile => {
-                let file = files.memory_file(region.token).ok_or("a memory file the image lacks")?;
+                let file =
+                    files.memory_file(region.token).ok_or("a memory file the image lacks")?;
                 let map = Map::File { at, size, rights, shared: true, file, offset: region.offset };
                 self.calls.map(space, &map)?;
                 // Its pages were written into the file itself.
@@ -315,13 +385,19 @@ impl Restoring<'_, '_> {
                 let vdso = self.request.image.header.vdso.as_ref().ok_or("no vDSO in hull.json")?;
                 let same = self.calls.map_vdso(space, at, &vdso.build_id()?, vdso.entries)?;
                 if !same {
-                    self.log.line(format_args!("process {pid}: this kernel's vDSO is another build"));
+                    self.log
+                        .line(format_args!("process {pid}: this kernel's vDSO is another build"));
                 }
                 return Ok(());
             }
             // `map_vdso` maps them with the vDSO.
             Mapping::Clock => return Ok(()),
-            Mapping::Segment => return Err("a System V segment, which Hull cannot map".into()),
+            Mapping::Segment => {
+                let id = *self.segments.get(&region.token).ok_or("a segment ipc.json lacks")?;
+                self.calls.map(space, &Map::Segment { id, at, rights })?;
+                // `ipc_restore` filled it.
+                return Ok(());
+            }
         }
         let pages = if region.kind.shared() {
             (0, image::shared_name(region.token))
@@ -346,7 +422,8 @@ impl Restoring<'_, '_> {
         if &digest != expected {
             return Err(format!("{path} has changed since the checkpoint"));
         }
-        let read = radix_abi::capability::Rights::READ.bits() | radix_abi::capability::Rights::EXECUTE.bits();
+        let read = radix_abi::capability::Rights::READ.bits()
+            | radix_abi::capability::Rights::EXECUTE.bits();
         let open = Make::Open { path: path.as_bytes().to_vec(), rights: read, directory: false };
         let file = self.calls.make(&open)?;
         self.mapped.insert(path.into(), file);
@@ -355,7 +432,13 @@ impl Restoring<'_, '_> {
 
     /// Fills `run` of process `pid`'s space, from the pages file `pages`
     /// of the image's folder or one of its parents'.
-    fn load(&mut self, pid: u32, space: u32, run: &Run, pages: &(usize, String)) -> Result<(), String> {
+    fn load(
+        &mut self,
+        pid: u32,
+        space: u32,
+        run: &Run,
+        pages: &(usize, String),
+    ) -> Result<(), String> {
         let folders = self.request.folders;
         match run.from {
             Source::Image { at } => {
@@ -449,7 +532,13 @@ fn pieces(
         let count = (to - from) / PAGE_SIZE;
         match run.from {
             Source::Image { at } => {
-                found.push(Piece { folder: depth, pid, at: at + skip, address: from, pages: count });
+                found.push(Piece {
+                    folder: depth,
+                    pid,
+                    at: at + skip,
+                    address: from,
+                    pages: count,
+                });
             }
             Source::Process { process, address: theirs } => {
                 let theirs = theirs + skip * PAGE_SIZE;

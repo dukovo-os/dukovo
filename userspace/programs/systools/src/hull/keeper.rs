@@ -1377,9 +1377,9 @@ mod running {
                 Request::Checkpoint(ref asked) => {
                     self.checkpoint(asked, fds).map(|()| String::new())
                 }
-                Request::Restore(asked) => self
-                    .restore(asked, fds)
-                    .map(|made| format!("{} {}", made.local, made.machine)),
+                Request::Restore(asked) => {
+                    self.restore(asked, fds).map(|made| format!("{} {}", made.local, made.machine))
+                }
             };
             if let Err(why) = &result {
                 eprintln!("hull keeper: {}: {why}", request.word());
@@ -1616,6 +1616,7 @@ mod running {
                 folders: &folders,
                 parents: &parents,
                 joined: &joined,
+                process: &plan.process,
                 base_filter: filter.as_deref().unwrap_or_default(),
                 keeper: startup::SLOT_PROCESS,
                 stdio: stdio.each_ref().map(sysapi::kernel::slot_of),
@@ -2181,20 +2182,15 @@ mod tests {
     #[test]
     fn a_checkpoint_and_a_restore_bring_as_many_descriptors_as_they_say() {
         let (read, write) = sysapi::fd::pipe().unwrap();
-        let restore = RestoreRequest {
-            frozen: false,
-            tcp_established: false,
-            file_locks: false,
-            parents: 1,
-        };
-        let checkpoint = CheckpointRequest {
-            options: Options::default(),
-            parent: Some("../parent".into()),
-        };
-        for (request, count) in [(Request::Restore(restore), 6), (Request::Checkpoint(checkpoint), 3)]
+        let restore =
+            RestoreRequest { frozen: false, tcp_established: false, file_locks: false, parents: 1 };
+        let checkpoint =
+            CheckpointRequest { options: Options::default(), parent: Some("../parent".into()) };
+        for (request, count) in
+            [(Request::Restore(restore), 6), (Request::Checkpoint(checkpoint), 3)]
         {
             let (ours, keepers) = pair();
-            let fds = vec![read.as_fd(), write.as_fd()].repeat(count / 2 + 1);
+            let fds = [read.as_fd(), write.as_fd()].repeat(count / 2 + 1);
             send_request(&ours, &request.line().unwrap(), &fds[..count]).unwrap();
             let (asked, got) = request_of(&keepers).unwrap();
             assert_eq!((asked, got.len()), (request, count));

@@ -15,10 +15,11 @@
 //! one's pages are: in `pages-N.img`, the process's own, page by page; in
 //! `shared-K.img`, the pages of the shared memory whose token is K; in
 //! another process's, which a fork shared; or in the parent image, a
-//! pre-dump's, which `hull.json` names. `files.json` ([`Files`]) lists the
+//! pre-dump's, which `hull.json` names. A System V segment's pages are the
+//! segment's, which `ipc.json` carries. `files.json` ([`Files`]) lists the
 //! open files by token, with their records and the descriptors that hold
 //! them, and `files.img` holds their queues' bytes, the content of deleted
-//! and memory files and the System V segments' bytes. `sockets.json`
+//! and memory files and each System V segment's bytes, whole. `sockets.json`
 //! holds the network sockets' records, `ipc.json` the System V objects',
 //! `mapped.json` the SHA-256 of each file a mapping maps, and `stats-dump`
 //! the times, as CRIU writes them (`stats.rs`).
@@ -33,12 +34,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Write;
+use std::os::unix::fs::FileExt;
 
 use radix_abi::address_space::{PAGE_SIZE, USER_START, USER_TOP};
 use radix_abi::checkpoint::RECORD_VERSION;
 use radix_abi::number_space::NUMBER_LIMIT;
 use radix_checkpoint::file::{FileKind, FileRecord};
-use radix_checkpoint::ipc::IpcRecord;
+use radix_checkpoint::ipc::{IpcKind, IpcRecord};
 use radix_checkpoint::process::ProcessRecord;
 use radix_checkpoint::socket::SocketRecord;
 use radix_checkpoint::thread::ThreadRecord;
@@ -228,11 +230,7 @@ impl Cpu {
     #[must_use]
     pub fn lacking<'a>(&'a self, has: &[String]) -> Vec<&'a str> {
         let has: BTreeSet<&str> = has.iter().map(String::as_str).collect();
-        self.features
-            .iter()
-            .map(String::as_str)
-            .filter(|feature| !has.contains(feature))
-            .collect()
+        self.features.iter().map(String::as_str).filter(|feature| !has.contains(feature)).collect()
     }
 }
 
@@ -275,13 +273,16 @@ pub fn features() -> Vec<String> {
 
 /// The vDSO an image's programs had (ADR 0955): a restore onto another
 /// build maps this kernel's at the same place if its entry table holds at
-/// least `entries` entries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// least `entries` entries, and lets no thread go on inside it but in the
+/// table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Vdso {
-    /// Its build ID, in hexadecimal.
+    /// Its build ID, in hexadecimal: empty where the kernel does not name
+    /// it, which a restore takes as another build than any, so that no
+    /// thread inside the vDSO goes on.
     pub build_id: String,
-    /// How many entries its table has.
+    /// How many entries its table has: 0 where the build ID is not known.
     pub entries: u32,
 }
 
@@ -293,14 +294,15 @@ impl Vdso {
     /// When it is not hexadecimal, or longer than the kernel takes.
     pub fn build_id(&self) -> Result<Vec<u8>, String> {
         let text = &self.build_id;
+        if !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(format!("the vDSO's build ID {text:?} is not hexadecimal"));
+        }
         if !text.len().is_multiple_of(2) || text.len() / 2 > BUILD_ID_MAX {
             return Err(format!("the vDSO's build ID {text:?} is not of whole bytes up to 64"));
         }
-        (0..text.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&text[at..at + 2], 16))
-            .collect::<Result<_, _>>()
-            .map_err(|_| format!("the vDSO's build ID {text:?} is not hexadecimal"))
+        // Each pair of hexadecimal digits is one byte, and ASCII.
+        let digit = |byte: u8| char::from(byte).to_digit(16).map_or(0, |digit| digit as u8);
+        Ok(text.as_bytes().chunks(2).map(|pair| digit(pair[0]) << 4 | digit(pair[1])).collect())
     }
 }
 
@@ -312,6 +314,26 @@ pub fn hex(bytes: &[u8]) -> String {
         let _ = write!(text, "{byte:02x}");
         text
     })
+}
+
+/// Copies `size` bytes of `from` at `offset` to `to` at `at`, a piece at a
+/// time.
+///
+/// # Errors
+///
+/// What a read or a write failed with; a file that ends first is
+/// [`std::io::ErrorKind::UnexpectedEof`].
+pub fn copy_range(from: &File, offset: u64, to: &File, at: u64, size: u64) -> std::io::Result<()> {
+    const PIECE: u64 = 1 << 16;
+    let mut piece = vec![0u8; PIECE.min(size) as usize];
+    let mut done = 0;
+    while done < size {
+        let len = (size - done).min(PIECE) as usize;
+        from.read_exact_at(&mut piece[..len], offset + done)?;
+        to.write_all_at(&piece[..len], at + done)?;
+        done += len as u64;
+    }
+    Ok(())
 }
 
 /// A process of an image.
@@ -528,10 +550,12 @@ pub struct Ipc {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IpcObject {
-    /// The kernel's ipc record (radix-checkpoint(2)).
+    /// The kernel's ipc record (radix-checkpoint(2)), whose processes are
+    /// named by their machine numbers when it was written.
     #[serde(with = "base64_bytes")]
     pub record: Vec<u8>,
-    /// A segment's bytes, in `files.img`.
+    /// A segment's bytes in `files.img`, all its pages from the first:
+    /// none for a semaphore set.
     pub data: Option<Extent>,
 }
 
@@ -669,7 +693,9 @@ pub fn read_header(dir: &Dir) -> Result<Header, String> {
 
 /// The refusal of an image of a format after [`FORMAT`].
 fn newer(format: u64) -> String {
-    format!("the image is of format {format}, which a newer Hull writes; this one reads format {FORMAT}")
+    format!(
+        "the image is of format {format}, which a newer Hull writes; this one reads format {FORMAT}"
+    )
 }
 
 fn check_header(header: &Header) -> Result<(), String> {
@@ -792,7 +818,8 @@ impl Image {
         let sockets: Sockets = read_json(dir, SOCKETS)?;
         check_sockets(&sockets, &files, data_len).map_err(|why| format!("{SOCKETS}: {why}"))?;
         let ipc: Ipc = read_json(dir, IPC)?;
-        check_ipc(&ipc, data_len).map_err(|why| format!("{IPC}: {why}"))?;
+        let segments = check_ipc(&ipc, data_len).map_err(|why| format!("{IPC}: {why}"))?;
+        check_segments(&self.processes, &segments)?;
         let mapped: Mapped = read_json(dir, MAPPED)?;
         check_mapped(&mapped).map_err(|why| format!("{MAPPED}: {why}"))?;
         self.files = files.files;
@@ -814,7 +841,8 @@ impl Image {
 fn read_records(dir: &Dir, entry: &ProcessEntry) -> Result<(Vec<u8>, Vec<Vec<u8>>), String> {
     let name = process_name(entry.pid);
     let record = read_bytes(dir, &name, MAX as u64)?;
-    let read = ProcessRecord::read(&record).map_err(|why| format!("{name}: {}", record_error(why)))?;
+    let read =
+        ProcessRecord::read(&record).map_err(|why| format!("{name}: {}", record_error(why)))?;
     if read.numbers.pid != entry.pid || read.numbers.parent != entry.parent {
         return Err(format!(
             "{name}: it is of process {} with parent {}, where {HEADER} has {} with parent {}",
@@ -869,6 +897,10 @@ fn check_memory(
         }
         if region.kind == Mapping::Vdso && !vdso {
             return Err(format!("the mapping at {start:#x} is a vDSO, and the image names none"));
+        }
+        let pageless = matches!(region.kind, Mapping::Segment | Mapping::Vdso | Mapping::Clock);
+        if pageless && !region.runs.is_empty() {
+            return Err(format!("the mapping at {start:#x} has pages, which its kind has not"));
         }
         let pages = if region.kind.shared() && has_image_runs(region) {
             let name = shared_name(region.token);
@@ -953,7 +985,9 @@ fn check_files(files: &Files, pids: &BTreeSet<u32>, data_len: u64) -> Result<(),
         }
         for extent in [file.data, file.content].into_iter().flatten() {
             if !extent.within(data_len) {
-                return Err(format!("the file {token:#x}'s bytes are past the end of {FILES_DATA}"));
+                return Err(format!(
+                    "the file {token:#x}'s bytes are past the end of {FILES_DATA}"
+                ));
             }
         }
         if let Some(content) = file.content {
@@ -1026,14 +1060,47 @@ fn check_sockets(sockets: &Sockets, files: &Files, data_len: u64) -> Result<(), 
     Ok(())
 }
 
-/// Checks the System V objects: each record whole, a segment's bytes in
-/// `files.img`.
-fn check_ipc(ipc: &Ipc, data_len: u64) -> Result<(), String> {
+/// Checks the System V objects: each record whole and each number once, a
+/// segment's pages whole in `files.img` and a set without bytes. The
+/// tokens of the segments' pages, which the processes' mappings of them
+/// name.
+fn check_ipc(ipc: &Ipc, data_len: u64) -> Result<BTreeSet<u64>, String> {
+    let mut ids = BTreeSet::new();
+    let mut segments = BTreeSet::new();
     for (index, object) in ipc.objects.iter().enumerate() {
-        IpcRecord::read(&object.record)
+        let record = IpcRecord::read(&object.record)
             .map_err(|why| format!("object {index}'s record: {}", record_error(why)))?;
-        if object.data.is_some_and(|data| !data.within(data_len)) {
-            return Err(format!("object {index}'s bytes are past the end of {FILES_DATA}"));
+        let id = record.head.id;
+        if !ids.insert((record.head.kind == IpcKind::Segment, id)) {
+            return Err(format!("object {index} has the number {id} of another"));
+        }
+        let whole = record.head.size.div_ceil(PAGE_SIZE).checked_mul(PAGE_SIZE);
+        let fits = match (record.head.kind, object.data) {
+            (IpcKind::Segment, Some(data)) => Some(data.size) == whole && data.within(data_len),
+            (IpcKind::Set, None) => true,
+            _ => false,
+        };
+        if !fits {
+            return Err(format!("object {index}'s bytes are not its pages in {FILES_DATA}"));
+        }
+        if record.head.kind == IpcKind::Segment {
+            let token = record.pages.ok_or_else(|| format!("segment {id} has no pages token"))?;
+            segments.insert(token);
+        }
+    }
+    Ok(segments)
+}
+
+/// Checks that each process maps only the System V segments of `segments`.
+fn check_segments(processes: &[Process], segments: &BTreeSet<u64>) -> Result<(), String> {
+    for process in processes {
+        let maps = process.memory.regions.iter().filter(|r| r.kind == Mapping::Segment);
+        if let Some(region) = maps.into_iter().find(|r| !segments.contains(&r.token)) {
+            return Err(format!(
+                "{}: the segment mapped at {:#x} is not in {IPC}",
+                memory_name(process.entry.pid),
+                region.start
+            ));
         }
     }
     Ok(())

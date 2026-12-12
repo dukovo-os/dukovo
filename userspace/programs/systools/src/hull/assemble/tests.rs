@@ -356,7 +356,9 @@ fn plan_of(process: &str, linux: &str, extra: &str) -> Plan {
     from_json(text.as_bytes(), OWN).unwrap()
 }
 
-fn plan() -> Plan {
+/// The plan of a root shell in every namespace of its own, as other
+/// modules' tests take it too.
+pub(crate) fn plan() -> Plan {
     plan_of(ROOT_SHELL, ALL, r#", "hostname": "box""#)
 }
 

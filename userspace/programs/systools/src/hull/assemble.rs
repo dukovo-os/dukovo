@@ -619,6 +619,12 @@ pub fn prepare(
     if let Some(program) = filter {
         sys.exec_filter(child, program, filter_flags(process))?;
     }
+    set_bounds(sys, child, process)
+}
+
+/// Gives `child` `process`'s credentials and limits: the bounds a restore
+/// checks a record's against (radix-process(2)'s `restore`).
+fn set_bounds(sys: &mut dyn System, child: u32, process: &ProcessPlan) -> Result<(), String> {
     sys.set_credentials(child, &credentials(process)?)?;
     for limit in &process.rlimits {
         let kind = limit_kind(&limit.kind).ok_or_else(|| {
@@ -1436,15 +1442,25 @@ fn give_objects(
 
 /// Sets up `child`, which a restore made in the container's domain, as
 /// [`make_process`] sets up a process, but for what its record gives it
-/// (radix-process(2)'s `restore`): its number, which it joins the number
-/// space at, its seccomp filters, credentials and limits, and its
-/// descriptors, which the restore gives it after.
+/// (radix-process(2)'s `restore`): its number, at which it joins the
+/// number space, its seccomp filters, and its descriptors, which the
+/// restore gives it after. It gets `process`'s credentials and limits and
+/// memory.jit first, as the record's must lie within them: the kernel
+/// takes no capability outside the bounding set the process has, no
+/// limit above the one it started with, and memory.jit only for a process
+/// that has it.
 ///
 /// # Errors
 ///
 /// The step that failed.
-pub fn restore_base(sys: &mut dyn System, child: u32, joined: &Joined) -> Result<(), String> {
+pub fn restore_base(
+    sys: &mut dyn System,
+    child: u32,
+    joined: &Joined,
+    process: &ProcessPlan,
+) -> Result<(), String> {
     join_spaces(sys, child, joined)?;
+    set_bounds(sys, child, process)?;
     give_objects(sys, child, joined, &[])
 }
 

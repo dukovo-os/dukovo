@@ -19,9 +19,9 @@ use std::time::Duration;
 use radix_abi::address_space::{self, MapFlags, SaveFlags};
 use radix_abi::capability::Rights;
 use radix_abi::checkpoint::{CheckpointRefusal, PageRun};
-use radix_abi::directory::{self, OpenFlags};
-use radix_abi::event_queue::{self, QueueEvent, QueueFilter, QueueFlags, QueueWaitFlags};
+use radix_abi::directory::{self, AttachFlags, OpenFlags};
 use radix_abi::errors::{File as FileError, Kernel as KernelError};
+use radix_abi::event_queue::{self, QueueEvent, QueueFilter, QueueFlags, QueueWaitFlags};
 use radix_abi::file::{self, Seals};
 use radix_abi::network::SocketType;
 use radix_abi::number_space::{self, NumberPair};
@@ -32,7 +32,7 @@ use radix_checkpoint::memory::{read_region, read_run};
 use sysapi::dir::Dir;
 use sysapi::kernel::{new_descriptor, slot_of};
 
-use super::image::Clocks;
+use super::image::{Clocks, copy_range};
 use super::{Area, Calls, Described, Make, Map, Pair, Saved};
 use crate::hull::assemble::kernel::{failed, relative};
 use crate::hull::assemble::{Failed, KEEPER_SPACE, Kernel, System};
@@ -45,6 +45,9 @@ const RECORD_ROOM: usize = 2 * radix_checkpoint::MAX;
 
 /// How many mappings, runs and ipc records one call is given room for.
 const BATCH: usize = 256;
+
+/// How many bytes a copy between files moves at a time.
+const COPY_CHUNK: usize = 1 << 16;
 
 /// Where the container's System V objects are kept, in its view.
 const SHM: &[u8] = b"dev/shm";
@@ -183,18 +186,17 @@ impl Calls for Keeping<'_> {
             let count = number_space::list(&SYS, startup::SLOT_NUMBERS, &mut buffer)
                 .map_err(failed("its processes"))?
                 .count as usize;
+            // A process made since the list was sized asks for a larger one.
             if count * NumberPair::SIZE > buffer.len() {
                 buffer.resize(count * NumberPair::SIZE, 0);
                 continue;
             }
-            let pairs = buffer[..count * NumberPair::SIZE].as_chunks::<16>().0.iter();
-            return Ok(pairs
-                .map(|pair| {
-                    let number = u32::from_le_bytes(pair[..4].try_into().unwrap_or_default());
-                    let machine = u64::from_le_bytes(pair[8..].try_into().unwrap_or_default());
-                    (number, machine)
-                })
-                .collect());
+            let (pairs, _) = buffer[..count * NumberPair::SIZE].as_chunks::<{ NumberPair::SIZE }>();
+            // NumberPair: the number, 4 bytes reserved, the machine number.
+            let pair = |&[a, b, c, d, _, _, _, _, machine @ ..]: &[u8; NumberPair::SIZE]| {
+                (u32::from_le_bytes([a, b, c, d]), u64::from_le_bytes(machine))
+            };
+            return Ok(pairs.iter().map(pair).collect());
         }
     }
 
@@ -309,15 +311,33 @@ impl Calls for Keeping<'_> {
         })
     }
 
-    fn content(&mut self, process: u32, slot: u32, max: u64) -> Result<Option<Vec<u8>>, Failed> {
+    fn copy_content(
+        &mut self,
+        process: u32,
+        slot: u32,
+        max: u64,
+        to: BorrowedFd<'_>,
+        offset: u64,
+    ) -> Result<Option<u64>, Failed> {
         let fd = new_descriptor(|to| process::copy_out(&SYS, process, slot, to))
             .map_err(failed("reading its content"))?;
-        let mut bytes = Vec::new();
-        File::from(fd)
-            .take(max.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|error| format!("reading its content: {}", strip_os_error(&error)))?;
-        Ok((bytes.len() as u64 <= max).then_some(bytes))
+        let to = to.try_clone_to_owned().map(File::from).map_err(|e| strip_os_error(&e))?;
+        let said =
+            |error: std::io::Error| format!("copying its content: {}", strip_os_error(&error));
+        let mut from = File::from(fd).take(max.saturating_add(1));
+        let mut chunk = vec![0u8; COPY_CHUNK];
+        let mut copied = 0;
+        loop {
+            let read = from.read(&mut chunk).map_err(said)?;
+            if read == 0 {
+                return Ok(Some(copied));
+            }
+            if copied + read as u64 > max {
+                return Ok(None);
+            }
+            to.write_all_at(&chunk[..read], offset + copied).map_err(said)?;
+            copied += read as u64;
+        }
     }
 
     fn ipc_records(&mut self) -> Result<Vec<Vec<u8>>, Failed> {
@@ -347,7 +367,7 @@ impl Calls for Keeping<'_> {
         let fd = self.view()?.open_at(text.trim_start_matches('/'), false).map_err(said)?;
         let mut file = File::from(fd);
         let mut context = ring::digest::Context::new(&ring::digest::SHA256);
-        let mut chunk = vec![0u8; 1 << 16];
+        let mut chunk = vec![0u8; COPY_CHUNK];
         loop {
             let read = file.read(&mut chunk).map_err(said)?;
             if read == 0 {
@@ -407,9 +427,17 @@ impl Calls for Keeping<'_> {
         let mut buffer = vec![0u8; BATCH * PageRun::SIZE];
         let (mut at, mut offset) = (start, offset);
         while at < end {
-            let done =
-                address_space::save_pages(&SYS, space, at, end - at, file, offset, &mut buffer, flags)
-                    .map_err(failed(&format!("saving its pages at {at:#x}")))?;
+            let done = address_space::save_pages(
+                &SYS,
+                space,
+                at,
+                end - at,
+                file,
+                offset,
+                &mut buffer,
+                flags,
+            )
+            .map_err(failed(&format!("saving its pages at {at:#x}")))?;
             for run in buffer.as_chunks::<{ PageRun::SIZE }>().0.iter().take(done.count as usize) {
                 runs.push(read_run(run).map_err(|_| "saving its pages: a run that is not one")?);
             }
@@ -464,8 +492,27 @@ impl Calls for Keeping<'_> {
                 offset,
             )
             .map(drop),
-            Map::Like { from, from_address, at, size, rights } => {
-                address_space::map_shared_like(&SYS, space, from, from_address, at, size, Rights(rights))
+            Map::Like { from, from_address, at, size, rights } => address_space::map_shared_like(
+                &SYS,
+                space,
+                from,
+                from_address,
+                at,
+                size,
+                Rights(rights),
+            ),
+            Map::Segment { id, at, rights } => {
+                // A segment attached without the write right is SHM_RDONLY,
+                // which SHM_EXEC may join.
+                let mut flags = AttachFlags::NONE.bits();
+                if rights & Rights::WRITE.bits() == 0 {
+                    flags |= AttachFlags::READ_ONLY.bits();
+                    if rights & Rights::EXECUTE.bits() != 0 {
+                        flags |= AttachFlags::EXECUTE.bits();
+                    }
+                }
+                let view = self.view_slot();
+                directory::ipc_attach(&SYS, view, SHM, id, space, at, AttachFlags(flags)).map(drop)
             }
         }
         .map_err(failed("mapping it"))
@@ -522,16 +569,16 @@ impl Calls for Keeping<'_> {
                         .map(drop)
                 })
             }
-            Make::Ghost { path, .. } => self.ghost(path),
-            Make::Socket { kind } => self.kernel.make("making a socket", |to| {
-                match SocketType::from_raw(*kind) {
+            Make::Ghost { path } => self.ghost(path),
+            Make::Socket { kind } => {
+                self.kernel.make("making a socket", |to| match SocketType::from_raw(*kind) {
                     Some(SocketType::Datagram) => process::datagram_socket(&SYS, me, to, none),
                     Some(SocketType::SequencedPacket) => {
                         process::socket(&SYS, me, to, PipeFlags::RECORDS)
                     }
                     _ => process::socket(&SYS, me, to, none),
-                }
-            }),
+                })
+            }
             Make::Counter { semaphore } => {
                 let flags = if *semaphore { CounterFlags::SEMAPHORE } else { CounterFlags::NONE };
                 self.kernel
@@ -539,18 +586,19 @@ impl Calls for Keeping<'_> {
             }
             Make::Timer { clock } => {
                 let clock = ClockKind::from_raw(*clock).ok_or("a timer on no clock")?;
-                self.kernel
-                    .make("making a timer file", |to| process::timer_file(&SYS, me, to, clock, none))
+                self.kernel.make("making a timer file", |to| {
+                    process::timer_file(&SYS, me, to, clock, none)
+                })
             }
-            Make::Signals { mask } => self.kernel.make("making a signal file", |to| {
-                process::signal_file(&SYS, me, to, *mask, none)
-            }),
+            Make::Signals { mask } => self
+                .kernel
+                .make("making a signal file", |to| process::signal_file(&SYS, me, to, *mask, none)),
             Make::ProcessFile { machine } => self.kernel.make("making a process file", |to| {
                 process::process_file(&SYS, me, *machine, to, none)
             }),
-            Make::Watches => {
-                self.kernel.make("making a watch file", |to| process::watch_file(&SYS, me, to, none))
-            }
+            Make::Watches => self
+                .kernel
+                .make("making a watch file", |to| process::watch_file(&SYS, me, to, none)),
             Make::Queue => self
                 .kernel
                 .make("making an event queue", |to| process::event_queue(&SYS, me, to, none)),
@@ -586,7 +634,8 @@ impl Calls for Keeping<'_> {
 
     fn bind(&mut self, socket: u32, path: &[u8]) -> Result<(), Failed> {
         let text = String::from_utf8_lossy(path).into_owned();
-        let bind = || directory::bind_socket(&SYS, slot_of(self.view), relative(&text), socket, path);
+        let bind =
+            || directory::bind_socket(&SYS, slot_of(self.view), relative(&text), socket, path);
         match bind() {
             Err(status) if FileError::from_status(status) == Some(FileError::Exists) => {
                 // The node the checkpointed socket left, which its own close
@@ -623,16 +672,8 @@ impl Calls for Keeping<'_> {
     ) -> Result<(), Failed> {
         let to = self.file(file)?;
         let from = from.try_clone_to_owned().map(File::from).map_err(|e| strip_os_error(&e))?;
-        let mut chunk = vec![0u8; 1 << 16];
-        let mut done = 0;
-        while done < size {
-            let len = usize::try_from((size - done).min(chunk.len() as u64)).unwrap_or(0);
-            let said = |error: std::io::Error| format!("filling a file: {}", strip_os_error(&error));
-            from.read_exact_at(&mut chunk[..len], offset + done).map_err(said)?;
-            to.write_all_at(&chunk[..len], at + done).map_err(said)?;
-            done += len as u64;
-        }
-        Ok(())
+        copy_range(&from, offset, &to, at, size)
+            .map_err(|error| format!("filling a file: {}", strip_os_error(&error)))
     }
 
     fn set_size(&mut self, file: u32, size: u64) -> Result<(), Failed> {
@@ -714,7 +755,9 @@ impl Calls for Keeping<'_> {
         // A descriptor's ident is its slot less `base`: the keeper's slot
         // of the file stands for the descriptor the process had.
         let base = match target {
-            Some(slot) => u64::from(slot).checked_sub(watch.ident).and_then(|b| u32::try_from(b).ok()),
+            Some(slot) => {
+                u64::from(slot).checked_sub(watch.ident).and_then(|b| u32::try_from(b).ok())
+            }
             None => Some(0),
         }
         .ok_or("a watch whose descriptor is past the keeper's slots")?;

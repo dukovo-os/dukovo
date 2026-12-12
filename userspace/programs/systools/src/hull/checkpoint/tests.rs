@@ -21,11 +21,13 @@ use radix_checkpoint::check::{FS_BASE, REGISTERS, RIP, RSP};
 use radix_checkpoint::file::{
     Counter, FileKind, FileRecord, Lock, NodeState, PipeEnd, QueueWatch, Status, Way,
 };
+use radix_checkpoint::ipc::{SegmentState, write_pages};
 use radix_checkpoint::process::{Numbers, write_numbers};
 use radix_checkpoint::tags;
+use radix_checkpoint::thread::Seccomp;
 use sysapi::dir::Dir;
 
-use super::image::{self, Clocks, Folder, Image, Options};
+use super::image::{self, Clocks, Folder, Image, Mapping, Options};
 use super::log::{self, Log};
 use super::restore::{self, Restored};
 use super::save::{self, Done};
@@ -70,6 +72,9 @@ fn thread_record(tid: u32) -> Vec<u8> {
         registers[RSP] = 0x7fff_0000;
         registers[FS_BASE] = 0x7000_0000;
         writer.words(tags::thread::REGISTERS, &registers);
+        // Every thread of a container runs under its seccomp filter.
+        Seccomp { mode: Seccomp::FILTER, no_new_privs: true, head: Some(0), chain: 1 }
+            .write(writer);
     })
 }
 
@@ -169,6 +174,8 @@ struct Fake {
     spaces: BTreeMap<u32, u32>,
     /// The threads a restore made, by process slot.
     made_threads: BTreeMap<u32, u64>,
+    /// The System V objects' records.
+    ipc: Vec<Vec<u8>>,
 }
 
 impl Fake {
@@ -182,6 +189,7 @@ impl Fake {
             slots: BTreeMap::from([(FIRST, 1)]),
             spaces: BTreeMap::new(),
             made_threads: BTreeMap::new(),
+            ipc: Vec::new(),
         }
     }
 
@@ -248,7 +256,8 @@ impl Calls for Fake {
 
     fn numbers(&mut self) -> Result<Vec<(u32, u64)>, Failed> {
         self.call("numbers".into())?;
-        let mut numbers: Vec<(u32, u64)> = self.processes.iter().map(|p| (p.pid, p.machine)).collect();
+        let mut numbers: Vec<(u32, u64)> =
+            self.processes.iter().map(|p| (p.pid, p.machine)).collect();
         numbers.sort_unstable();
         Ok(numbers)
     }
@@ -314,14 +323,22 @@ impl Calls for Fake {
         let data_size = FileRecord::read(record).unwrap().data_size().unwrap();
         Ok(Described::File { record: record.clone(), data_size })
     }
-    fn content(&mut self, process: u32, slot: u32, max: u64) -> Result<Option<Vec<u8>>, Failed> {
+    fn copy_content(
+        &mut self,
+        process: u32,
+        slot: u32,
+        max: u64,
+        to: BorrowedFd<'_>,
+        offset: u64,
+    ) -> Result<Option<u64>, Failed> {
         let pid = self.process(process).pid;
-        self.call(format!("content {pid} {} {max}", slot - SLOT_FD_BASE))?;
-        Ok(Some(b"gone".to_vec()))
+        self.call(format!("copy_content {pid} {} {max} at {offset}", slot - SLOT_FD_BASE))?;
+        File::from(to.try_clone_to_owned().unwrap()).write_all_at(b"gone", offset).unwrap();
+        Ok(Some(4))
     }
     fn ipc_records(&mut self) -> Result<Vec<Vec<u8>>, Failed> {
         self.call("ipc_records".into())?;
-        Ok(Vec::new())
+        Ok(self.ipc.clone())
     }
     fn digest(&mut self, path: &[u8]) -> Result<String, Failed> {
         self.call(format!("digest {}", String::from_utf8_lossy(path)))?;
@@ -382,7 +399,10 @@ impl Calls for Fake {
     ) -> Result<(), Failed> {
         let pid = radix_checkpoint::process::ProcessRecord::read(record).unwrap().numbers.pid;
         self.slots.insert(process, pid);
-        self.call(format!("restore {pid} in {process} parent {parent} filter {}", base_filter.len()))
+        self.call(format!(
+            "restore {pid} in {process} parent {parent} filter {}",
+            base_filter.len()
+        ))
     }
     fn restore_thread(&mut self, process: u32, record: &[u8]) -> Result<u64, Failed> {
         let tid = radix_checkpoint::thread::ThreadRecord::read(record).unwrap().number;
@@ -426,7 +446,7 @@ impl Calls for Fake {
     fn make(&mut self, how: &Make) -> Result<u32, Failed> {
         let words = match how {
             Make::Open { path, .. } => format!("open {}", String::from_utf8_lossy(path)),
-            Make::Ghost { path, .. } => format!("ghost {}", String::from_utf8_lossy(path)),
+            Make::Ghost { path } => format!("ghost {}", String::from_utf8_lossy(path)),
             other => format!("{other:?}"),
         };
         self.system.make(format!("make {words}"))
@@ -515,7 +535,8 @@ fn open(path: &Path) -> Dir {
 /// pipe to 1, and 3, a child of 2, with two threads.
 fn container() -> Vec<Proc> {
     let mut first = Proc::new(1, 0);
-    first.files = vec![(0, pipe_end(0x21, 0x20, Way::Reads)), (4, plain_file(0x30, b"/etc/hosts", 1))];
+    first.files =
+        vec![(0, pipe_end(0x21, 0x20, Way::Reads)), (4, plain_file(0x30, b"/etc/hosts", 1))];
     let mut second = Proc::new(2, 1);
     second.files = vec![(3, pipe_end(0x22, 0x20, Way::Writes)), (5, counter(0x40))];
     let mut third = Proc::new(3, 2);
@@ -539,7 +560,11 @@ fn request(options: Options) -> save::Request<'static> {
 
 /// Checkpoints `fake` with `request` to a new folder `name`: the result,
 /// and the folder.
-fn checkpoint(fake: &mut Fake, request: &save::Request<'_>, name: &str) -> (Result<Done, String>, PathBuf) {
+fn checkpoint(
+    fake: &mut Fake,
+    request: &save::Request<'_>,
+    name: &str,
+) -> (Result<Done, String>, PathBuf) {
     let dir = folder(name);
     let image = Folder::new(open(&dir));
     let work = Folder::new(open(&dir));
@@ -596,10 +621,7 @@ fn threads_that_do_not_settle_are_counted_and_the_container_thawed() {
     let mut fake = Fake::new(container());
     fake.unsettled = 3;
     let (done, dir) = checkpoint(&mut fake, &request(Options::default()), "unsettled");
-    assert_eq!(
-        done.unwrap_err(),
-        "3 of the container's threads did not settle within 5 s"
-    );
+    assert_eq!(done.unwrap_err(), "3 of the container's threads did not settle within 5 s");
     assert!(fake.has("thaw") && !fake.has("save ") && !fake.has("stop"));
     assert!(!fake.has("set_quiet"), "{:#?}", fake.calls());
     let log = std::fs::read_to_string(dir.join(log::DUMP)).unwrap();
@@ -611,16 +633,15 @@ fn a_freeze_that_does_not_hold_thaws_and_says_so() {
     let mut fake = Fake::new(container());
     fake.freezes = false;
     let (done, _) = checkpoint(&mut fake, &request(Options::default()), "unfrozen");
-    assert_eq!(
-        done.unwrap_err(),
-        "could not freeze the container's processes within 10 s"
-    );
+    assert_eq!(done.unwrap_err(), "could not freeze the container's processes within 10 s");
     assert!(fake.has("thaw") && !fake.has("settle"));
 }
 
 #[test]
 fn each_refusal_names_what_and_leaves_the_container_running() {
-    let cases: [(&str, fn(&mut Vec<Proc>), &str); 6] = [
+    // What each case changes in the container.
+    type Change = fn(&mut Vec<Proc>);
+    let cases: [(&str, Change, &str); 7] = [
         ("exec", |p| p.push(Proc::new(9, 0)), "process 9 was started by `hull exec`"),
         ("traced", |p| p[2].refused = Some("it is traced"), "process 2: it is traced"),
         (
@@ -649,7 +670,12 @@ fn each_refusal_names_what_and_leaves_the_container_running() {
         (
             "segment",
             |p| p[2].areas.push(area(0x100_0000, 1, RegionKind::Segment, b"")),
-            "process 2 maps a System V segment at 0x1000000",
+            "process 2 maps a System V segment at 0x1000000 that is not of an IPC namespace",
+        ),
+        (
+            "vdso",
+            |p| p[1].areas.push(area(TEXT, 2, RegionKind::Vdso, b"")),
+            "process 1's thread 1 is inside the vDSO, where a restore cannot let it go on",
         ),
     ];
     for (name, change, said) in cases {
@@ -794,12 +820,14 @@ fn restore_image(
     let mut fake = Fake::new(Vec::new());
     fake.system.failing = failing;
     let joined = joined();
+    let plan = crate::hull::assemble::tests::plan();
     let folders = [dir];
     let request = restore::Request {
         image,
         folders: &folders,
         parents: &[],
         joined: &joined,
+        process: &plan.process,
         base_filter: b"filter",
         keeper: KEEPER,
         stdio: STDIO,
@@ -814,27 +842,32 @@ fn restore_image(
 }
 
 #[test]
-fn a_restore_makes_parents_first_memory_before_threads_and_files_last() {
+fn a_restore_makes_processes_parents_first_then_memory_threads_and_files() {
     let (image, dir) = image_of("restore", container());
     let (restored, fake) = restore_image(&image, dir, false, None);
     let restored = restored.unwrap();
     let frozen = fake.at("freeze");
     let quiet = fake.after(frozen, "set_quiet true");
     let clocks = fake.after(quiet, "set_clock_offsets");
-    let first = fake.after(clocks, "restore 1 in");
+    let made = fake.after(clocks, "create_process_in");
+    // The bounds the record must lie within come first.
+    let bounded = fake.after(made, "set_credentials");
+    let first = fake.after(bounded, "restore 1 in");
     let filtered = &fake.calls()[first];
     assert!(filtered.ends_with(&format!("parent {KEEPER} filter 6")), "{filtered}");
-    let mapped = fake.after(first, "map ");
+    let second = fake.after(first, "restore 2 in");
+    let third = fake.after(second, "restore 3 in");
+    let mapped = fake.after(third, "map ");
     let loaded = fake.after(mapped, "load_pages");
     let thread = fake.after(loaded, "restore_thread");
-    let second = fake.after(thread, "restore 2 in");
-    let third = fake.after(second, "restore 3 in");
-    let pipe = fake.after(third, "make_pair Pipe");
+    let pipe = fake.after(thread, "make_pair Pipe");
     let file = fake.after(pipe, "restore_file");
     let given = fake.after(file, "share ");
-    let spoke = fake.after(given, "set_quiet false");
+    let let_go = fake.after(given, "close ");
+    let spoke = fake.after(let_go, "set_quiet false");
     let thawed = fake.after(spoke, "thaw");
-    assert_eq!(thawed, fake.calls().len() - 1, "{:#?}", fake.calls());
+    // Then the spaces and mapped files go too.
+    assert!(fake.calls()[thawed + 1..].iter().all(|call| call.starts_with("close ")));
     // Process 2's parent is the process 1 just made.
     let parent_slot = fake.calls()[first].split(' ').nth(3).unwrap().to_string();
     assert!(fake.calls()[second].contains(&format!("parent {parent_slot} ")));
@@ -846,6 +879,97 @@ fn a_restore_makes_parents_first_memory_before_threads_and_files_last() {
     // The counter two processes held is made once and given to both.
     assert_eq!(fake.system.all("make Counter").len(), 1);
     assert!(fake.has("make open /etc/hosts"));
+}
+
+#[test]
+fn a_restore_lets_go_of_every_file_once_the_processes_hold_it() {
+    let (image, dir) = image_of("let-go", container());
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    restored.unwrap();
+    for made in fake.system.all("make_pair Pipe").iter().chain(&fake.system.all("make Counter")) {
+        let slot = made.rsplit(' ').next().unwrap();
+        assert!(fake.has(&format!("close {slot}")), "{made}: {:#?}", fake.calls());
+    }
+}
+
+#[test]
+fn the_thread_numbered_as_its_process_is_restored_first() {
+    let mut processes = container();
+    // Process 3's threads, as the kernel listed them.
+    processes[0].threads = vec![8, 3];
+    let (image, dir) = image_of("leader", processes);
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    restored.unwrap();
+    let threads = fake.system.all("restore_thread 3 ");
+    assert_eq!(threads, ["restore_thread 3 3", "restore_thread 3 8"]);
+}
+
+/// Where the fake's processes attach System V segment 3, whose pages'
+/// token this is too.
+const SEGMENT: u64 = 0x200_0000;
+
+/// The record of System V segment 3, of two pages, made by process 2.
+fn segment_record() -> Vec<u8> {
+    record(RecordKind::Ipc, |writer| {
+        // A segment, numbered 3; key 9, owned by root, mode 0600.
+        writer.words(tags::ipc::OBJECT, &[0, 3]);
+        writer.words(tags::ipc::PERM, &[9, 0, 0, 0, 0, 0o600]);
+        writer.u64(tags::ipc::SIZE, 2 * PAGE_SIZE);
+        writer.words(tags::ipc::TIMES, &[0, 0, 0]);
+        SegmentState { creator_pid: 4002, last_pid: 4002, locked: false, removed: false }
+            .write(writer);
+        write_pages(writer, SEGMENT);
+    })
+}
+
+#[test]
+fn a_segment_is_written_whole_beside_its_record_and_attached_again() {
+    let mut processes = container();
+    processes[2].areas.push(area(SEGMENT, 2, RegionKind::Segment, b""));
+    let mut fake = Fake::new(processes);
+    fake.ipc = vec![segment_record()];
+    let (done, dir) = checkpoint(&mut fake, &request(Options::default()), "segment");
+    done.unwrap();
+    let image = Image::read(&open(&dir)).unwrap();
+    let data = image.ipc[0].data.unwrap();
+    assert_eq!((data.offset % PAGE_SIZE, data.size), (0, 2 * PAGE_SIZE));
+    let bytes = std::fs::read(dir.join(image::FILES_DATA)).unwrap();
+    assert_eq!(bytes.len() as u64, data.offset + data.size);
+    // The fake writes each of process 2's pages full of 2s.
+    assert!(bytes[usize::try_from(data.offset).unwrap()..].iter().all(|&byte| byte == 2));
+    let regions = &image.process(2).unwrap().memory.regions;
+    let region = regions.iter().find(|region| region.kind == Mapping::Segment).unwrap();
+    assert!(region.runs.is_empty());
+    let (restored, fake) = restore_image(&image, open(&dir), false, None);
+    restored.unwrap();
+    let last = fake.at("restore 3 in");
+    let made = fake.after(last, "ipc_restore");
+    assert!(fake.calls()[made].ends_with(&format!("at {}", data.offset)));
+    let attach = format!("Segment {{ id: 3, at: {SEGMENT}, rights: 3 }}");
+    let attached = fake.calls().iter().position(|call| call.ends_with(&attach)).unwrap();
+    assert!(attached > made, "{:#?}", fake.calls());
+}
+
+#[test]
+fn a_segment_no_process_attaches_whole_is_refused_before_anything_is_written() {
+    let cases = [
+        ("unattached", None, "System V segment 3 is attached by no process"),
+        (
+            "part",
+            Some(area(SEGMENT, 1, RegionKind::Segment, b"")),
+            "process 2 maps part of System V segment 3",
+        ),
+    ];
+    for (name, mapping, said) in cases {
+        let mut processes = container();
+        processes[2].areas.extend(mapping);
+        let mut fake = Fake::new(processes);
+        fake.ipc = vec![segment_record()];
+        let (done, _) = checkpoint(&mut fake, &request(Options::default()), name);
+        let why = done.unwrap_err();
+        assert!(why.starts_with(said), "{name}: {why}");
+        assert!(!fake.has("describe") && !fake.has("save_pages"), "{name}");
+    }
 }
 
 #[test]

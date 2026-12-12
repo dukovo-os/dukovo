@@ -45,10 +45,8 @@ fn an_image_reads_back_whole() {
 #[test]
 fn no_byte_truncated_grown_or_flipped_panics_the_reader() {
     let source = small_image("image-fuzz");
-    let work = source.with_file_name(format!(
-        "{}-work",
-        source.file_name().unwrap().to_string_lossy()
-    ));
+    let work =
+        source.with_file_name(format!("{}-work", source.file_name().unwrap().to_string_lossy()));
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).unwrap();
     let mut names: Vec<String> = fs::read_dir(&source)
@@ -62,7 +60,10 @@ fn no_byte_truncated_grown_or_flipped_panics_the_reader() {
     let dir = open(&work);
     Image::read(&dir).unwrap();
     let mut seed = 0x5eed_cafe_u64;
-    let read = names.iter().filter(|name| name.ends_with(".json") || name.ends_with(".rec"));
+    let read = names.iter().filter(|name| {
+        let extension = Path::new(name).extension().and_then(std::ffi::OsStr::to_str);
+        matches!(extension, Some("json" | "rec"))
+    });
     let mut tried = 0;
     for name in read {
         let original = fs::read(source.join(name)).unwrap();
@@ -118,7 +119,8 @@ fn a_newer_format_is_refused_by_its_number() {
 
 #[test]
 fn a_tree_out_of_order_is_refused() {
-    let entry = |pid: u32, parent: u32| ProcessEntry { pid, parent, threads: vec![pid], machine: 9 };
+    let entry =
+        |pid: u32, parent: u32| ProcessEntry { pid, parent, threads: vec![pid], machine: 9 };
     assert!(check_tree(&[entry(1, 0), entry(2, 1), entry(3, 2)]).is_ok());
     assert_eq!(
         check_tree(&[entry(1, 0), entry(3, 2), entry(2, 1)]).unwrap_err(),
@@ -128,7 +130,10 @@ fn a_tree_out_of_order_is_refused() {
         check_tree(&[entry(1, 0), entry(4, 0)]).unwrap_err(),
         "process 4's parent is outside the container"
     );
-    assert_eq!(check_tree(&[entry(2, 0)]).unwrap_err(), "process 2's parent is outside the container");
+    assert_eq!(
+        check_tree(&[entry(2, 0)]).unwrap_err(),
+        "process 2's parent is outside the container"
+    );
     assert_eq!(
         check_tree(&[entry(1, 0), entry(1, 0)]).unwrap_err(),
         "process 1 is not a number a process may have, or is twice"

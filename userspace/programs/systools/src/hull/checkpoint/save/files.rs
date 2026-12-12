@@ -15,9 +15,7 @@
 //! outside the container, but for process 1's standard descriptors.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
 use std::os::fd::AsFd;
-use std::os::unix::fs::FileExt;
 
 use radix_abi::checkpoint::RecordKind;
 use radix_abi::process::IN_FLIGHT;
@@ -25,11 +23,11 @@ use radix_abi::startup::SLOT_FD_BASE;
 use radix_checkpoint::file::{FileKind, FileRecord, Phase, Way};
 use radix_checkpoint::socket::SocketRecord;
 
-use super::Found;
+use super::{Data, Found};
 use crate::hull::assemble::Failed;
 use crate::hull::checkpoint::image::{
-    CONTENT_MAX, Connection, Extent, FILES, FILES_DATA, Files, Folder, Holder, MEMORY_FILE_MAX,
-    OpenFile, SOCKETS, Sockets, record_error,
+    CONTENT_MAX, Connection, Extent, FILES, Files, Folder, Holder, MEMORY_FILE_MAX, OpenFile,
+    SOCKETS, Sockets, record_error,
 };
 use crate::hull::checkpoint::log::Log;
 use crate::hull::checkpoint::save::Request;
@@ -58,7 +56,7 @@ impl Walked {
 }
 
 /// Describes the open files of `found`'s processes, their bytes in
-/// `files.img`.
+/// `data`.
 ///
 /// # Errors
 ///
@@ -66,24 +64,22 @@ impl Walked {
 pub fn walk(
     calls: &mut dyn Calls,
     request: &Request<'_>,
-    image: &Folder,
+    data: &mut Data,
     found: &[Found],
     log: &mut Log,
 ) -> Result<Walked, String> {
-    let data = image.create(FILES_DATA)?;
-    let mut walk = Walk { calls, request, data, len: 0, walked: Walked::default(), seen: BTreeMap::new() };
-    for process in found.iter().filter(|process| !process.ended) {
+    let mut walk = Walk { calls, request, data, walked: Walked::default(), seen: BTreeMap::new() };
+    for process in found.iter().filter(|process| process.space.is_some()) {
         for fd in walk.calls.descriptors(process.slot)? {
             let slot = SLOT_FD_BASE.checked_add(fd).ok_or("a descriptor past the last slot")?;
             let holder = Holder { process: process.pid, fd };
             walk.describe(process, slot, Some(holder))?;
         }
     }
-    let Walk { data, len, mut walked, .. } = walk;
-    // Describing a file again wrote its bytes again past the end.
-    data.set_len(len).map_err(|error| format!("{FILES_DATA}: {error}"))?;
+    let Walk { data, mut walked, .. } = walk;
     standard(&mut walked.files)?;
-    log.line(format_args!("described {} open files, {len} bytes of them", walked.files.len()));
+    let (files, len) = (walked.files.len(), data.len);
+    log.line(format_args!("described {files} open files, {len} bytes of them"));
     Ok(walked)
 }
 
@@ -91,9 +87,7 @@ pub fn walk(
 struct Walk<'a, 'b> {
     calls: &'a mut dyn Calls,
     request: &'a Request<'b>,
-    /// `files.img`, and how many bytes it holds.
-    data: File,
-    len: u64,
+    data: &'a mut Data,
     walked: Walked,
     /// The place in `walked.files` of each token seen.
     seen: BTreeMap<u64, usize>,
@@ -102,14 +96,19 @@ struct Walk<'a, 'b> {
 impl Walk<'_, '_> {
     /// Describes the file in `process`'s slot `slot`, which `holder` holds,
     /// or which is in flight there for none.
-    fn describe(&mut self, process: &Found, slot: u32, holder: Option<Holder>) -> Result<(), String> {
+    fn describe(
+        &mut self,
+        process: &Found,
+        slot: u32,
+        holder: Option<Holder>,
+    ) -> Result<(), String> {
         let (pid, fd) = (process.pid, slot.wrapping_sub(SLOT_FD_BASE));
         let named = || match holder {
             Some(_) => format!("descriptor {fd} of process {pid}"),
             None => format!("a file in flight on descriptor {} of process {pid}", slot & 0xffff),
         };
-        let offset = self.len;
-        let described = self.calls.describe(process.slot, slot, self.data.as_fd(), offset)?;
+        let offset = self.data.len;
+        let described = self.calls.describe(process.slot, slot, self.data.file.as_fd(), offset)?;
         let (bytes, data_size) = match described {
             Described::File { record, data_size } => (record, data_size),
             Described::Refused(why) => return Err(format!("{}: {why}", named())),
@@ -134,8 +133,9 @@ impl Walk<'_, '_> {
         }
         let extent = |at: u64, size: u64| (size > 0).then_some(Extent { offset: at, size });
         let data = extent(offset, own);
-        self.len += data_size;
-        let content = self.content(process, slot, &record).map_err(|why| format!("{}: {why}", named()))?;
+        self.data.len += data_size;
+        let content =
+            self.content(process, slot, &record).map_err(|why| format!("{}: {why}", named()))?;
         if let Some(memory) = record.memory {
             self.walked.memory_files.insert(memory.pages);
         }
@@ -197,7 +197,7 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    /// The content of a deleted file or a memory file, written to
+    /// The content of a deleted file or a memory file, copied to
     /// `files.img`.
     fn content(
         &mut self,
@@ -211,15 +211,13 @@ impl Walk<'_, '_> {
             None if deleted => CONTENT_MAX,
             None => return Ok(None),
         };
-        let Some(bytes) = self.calls.content(process.slot, slot, max)? else {
+        let at = self.data.len;
+        let copied =
+            self.calls.copy_content(process.slot, slot, max, self.data.file.as_fd(), at)?;
+        let Some(size) = copied else {
             return Err(format!("it is larger than {max} bytes, which an image carries at most"));
         };
-        let size = bytes.len() as u64;
-        self.data
-            .write_all_at(&bytes, self.len)
-            .map_err(|error| format!("{FILES_DATA}: {error}"))?;
-        let at = self.len;
-        self.len += size;
+        self.data.len += size;
         Ok(Some(Extent { offset: at, size }))
     }
 }
@@ -280,11 +278,15 @@ fn standard(files: &mut [OpenFile]) -> Result<(), String> {
     let mut outside = Vec::new();
     for (index, record) in records.iter().enumerate() {
         let alone = match record.kind {
-            FileKind::Pipe => record.pipe.is_some_and(|pipe| ways.get(&pipe.token) != Some(&(true, true))),
+            FileKind::Pipe => {
+                record.pipe.is_some_and(|pipe| ways.get(&pipe.token) != Some(&(true, true)))
+            }
             FileKind::UnixSocket => {
-                let connected = record.socket.is_some_and(|socket| socket.phase == Phase::Connected);
+                let connected =
+                    record.socket.is_some_and(|socket| socket.phase == Phase::Connected);
                 let stream = record.stream.is_some_and(|stream| !reads.contains(&stream.tx));
-                let datagram = record.datagram.is_some_and(|d| d.peer != 0 && !inboxes.contains(&d.peer));
+                let datagram =
+                    record.datagram.is_some_and(|d| d.peer != 0 && !inboxes.contains(&d.peer));
                 (connected && stream) || (datagram && record.peer_name.is_empty())
             }
             FileKind::Terminal => {

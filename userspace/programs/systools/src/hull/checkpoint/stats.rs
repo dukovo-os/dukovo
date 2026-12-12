@@ -201,8 +201,16 @@ mod tests {
             pages_written: 513,
         };
         let entry = entry(&dump.bytes(), 1);
-        let expected =
-            [(1, 1_234), (2, 300_000), (3, 128), (4, 70_000), (5, 1 << 40), (6, 0), (7, 513), (9, 0)];
+        let expected = [
+            (1, 1_234),
+            (2, 300_000),
+            (3, 128),
+            (4, 70_000),
+            (5, 1 << 40),
+            (6, 0),
+            (7, 513),
+            (9, 0),
+        ];
         assert_eq!(entry, BTreeMap::from(expected));
     }
 
