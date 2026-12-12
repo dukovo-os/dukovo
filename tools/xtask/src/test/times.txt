@@ -175,6 +175,7 @@ live-uefi 62
 lockdep 12
 log-forward 79
 log-turnover 92
+login-sessions 300
 logging 15
 ls-apps 86
 ls-grants 97

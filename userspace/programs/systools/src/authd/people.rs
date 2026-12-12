@@ -44,8 +44,7 @@ impl People {
         if let Some(kept) = self.kept.get(&user.uid) {
             return Some(kept.slot(0));
         }
-        let held = capability::info(&SYS, SLOT_DOMAIN);
-        if !held.is_ok_and(|info| info.kind == ObjectKind::ResourceDomain) {
+        if !holds_people() {
             if !self.told {
                 eprintln!(
                     "authd: it holds no people domain, so sessions run in its own: its service \
@@ -56,20 +55,7 @@ impl People {
             return None;
         }
         let name = domain_name(user);
-        let made = Spares::new(1).map_err(|err| err.to_string()).and_then(|kept| {
-            resource_domain::create(
-                &SYS,
-                SLOT_DOMAIN,
-                name.as_bytes(),
-                WEIGHT_DEFAULT,
-                NO_LIMIT,
-                OomClass::App,
-                kept.slot(0),
-            )
-            .map(|()| kept)
-            .map_err(|status| sys::status_name(status.0))
-        });
-        match made {
+        match make_domain(&name) {
             Ok(kept) => {
                 let slot = kept.slot(0);
                 self.kept.insert(user.uid, kept);
@@ -95,6 +81,26 @@ impl People {
         });
     }
 
+    /// A new domain for `user`'s screen session's window server (ADR
+    /// 1120), [`screen_domain_name`], kept in a slot of its own: beside
+    /// their own, so that none of their programs can signal what runs in
+    /// it (ADR 0526) and a freeze of theirs leaves it drawing (ADR 0941).
+    /// Its out-of-memory class is `app`, as their programs'.
+    ///
+    /// # Errors
+    ///
+    /// When authd holds no people domain, or the kernel refuses, in
+    /// words: a screen session's keeper runs nowhere else.
+    pub(super) fn screen_domain(user: &User) -> Result<Spares, String> {
+        if !holds_people() {
+            return Err("authd holds no people domain to open screen sessions in: its service \
+                        file needs `people = true`"
+                .into());
+        }
+        let name = screen_domain_name(user);
+        make_domain(&name).map_err(|why| format!("cannot make the domain people/{name}: {why}"))
+    }
+
     /// The numbers of the people with a domain, in order.
     pub(super) fn numbers(&self) -> Vec<u32> {
         let mut numbers: Vec<u32> = self.kept.keys().copied().collect();
@@ -118,10 +124,48 @@ impl People {
     }
 }
 
+/// Whether authd holds the domain `people`, in which it makes each
+/// person's.
+fn holds_people() -> bool {
+    capability::info(&SYS, SLOT_DOMAIN).is_ok_and(|info| info.kind == ObjectKind::ResourceDomain)
+}
+
+/// Makes the domain `people/NAME`, of the out-of-memory class `app`, as
+/// people's programs are, in a slot of its own.
+///
+/// # Errors
+///
+/// When there is no slot for it or the kernel refuses, in words.
+fn make_domain(name: &str) -> Result<Spares, String> {
+    let kept = Spares::new(1).map_err(|err| format!("no slot for it: {err}"))?;
+    resource_domain::create(
+        &SYS,
+        SLOT_DOMAIN,
+        name.as_bytes(),
+        WEIGHT_DEFAULT,
+        NO_LIMIT,
+        OomClass::App,
+        kept.slot(0),
+    )
+    .map_err(|status| sys::status_name(status.0))?;
+    Ok(kept)
+}
+
 /// The name of `user`'s domain below `people`: their name, or their
 /// number when their name is longer than a domain's may be.
 pub(super) fn domain_name(user: &User) -> String {
     if user.name.len() as u64 <= NAME_MAX { user.name.clone() } else { user.uid.to_string() }
+}
+
+/// The name of the domain of `user`'s screen session (ADR 1120):
+/// `=screen-` and what names their own, with a character no account's
+/// name holds, so that it is never a person's domain. A person has one
+/// screen session at a time; a domain left from one that ended, whose
+/// last threads are ending, may share the name for a moment, as the
+/// kernel allows.
+pub(super) fn screen_domain_name(user: &User) -> String {
+    let name = format!("=screen-{}", domain_name(user));
+    if name.len() as u64 <= NAME_MAX { name } else { format!("=screen-{}", user.uid) }
 }
 
 #[cfg(test)]
@@ -144,6 +188,14 @@ mod tests {
         assert_eq!(domain_name(&user("alice", 1000)), "alice");
         let longest = "a".repeat(NAME_MAX as usize);
         assert_eq!(domain_name(&user(&longest, 1001)), longest);
+    }
+
+    #[test]
+    fn a_screen_domain_is_named_as_no_persons_can_be() {
+        assert_eq!(screen_domain_name(&user("alice", 1000)), "=screen-alice");
+        assert!(accounts::check_name("=screen-alice").is_err());
+        let long = "a".repeat(NAME_MAX as usize - 3);
+        assert_eq!(screen_domain_name(&user(&long, 1003)), "=screen-1003");
     }
 
     #[test]

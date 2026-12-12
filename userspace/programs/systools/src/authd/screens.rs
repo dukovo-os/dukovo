@@ -1,0 +1,927 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Screen sessions (ADR 1120): the graphical sessions sessiond(8) asks
+//! authd to open at the system's sign-in screen.
+//!
+//! sessiond, which runs as the account `session`, sends a person's name
+//! and password with the session's display holder and its end of the
+//! link to the window server. authd checks them as for any sign-in, then
+//! makes the session's place: the domain `people/=screen-NAME`, beside
+//! the person's own, where no program of theirs can signal it (ADR 0526)
+//! and a freeze of theirs leaves it drawing (ADR 0941); and the folder
+//! `/system/live/authd/screens/N/`, root's, with the listening sockets
+//! `wayland-0` and `wayland-0.apps`, the person's, mode 0600, which no
+//! program of theirs can remove or replace. It starts the session's
+//! keeper there, `windowd --keep-screen`, as the person, in a new login
+//! session of kind `screen` (ADR 1121) whose number N is the keeper's
+//! process number and the session's, and hands it the holder, the link
+//! and the two sockets. Once sessiond says the window server is up and
+//! in front (`screen-ready`), authd starts the person's first program,
+//! `login --screen`, in their own domain, joined to login session N.
+//!
+//! A session ends when sessiond asks (its processes are hung up, or
+//! killed when forced), when its first program ends, or when its keeper
+//! does, which leaves nothing to draw it (SES-102). authd kills what is
+//! left of it then, removes its folder and tells sessiond on the
+//! `screen-events` connection.
+//!
+//! authd keeps nothing about screen sessions on disk: after authd starts
+//! again, sessiond names the sessions it knows (`screen-sessions`), and
+//! authd takes back each whose keeper the kernel still has as the first
+//! process of a `screen` login session of that number, in a screen
+//! domain, acting for a person. Their keepers are no longer authd's
+//! children, so their ends are found in `/processes` rather than reaped.
+
+use std::fs;
+use std::io;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
+use std::process::ExitStatus;
+use std::time::{Duration, Instant};
+
+use accounts::managed::Place as Where;
+use accounts::request::Answer;
+use accounts::screens::{Ended, LoginReport, ScreenEvent, ScreenRefusal, Tile};
+use accounts::signins::{self, Event, Seat};
+use accounts::{FIRST_SERVICE, LAST_SERVICE, SESSION, User, shown};
+use radix_abi::process::LoginKind;
+use ring::rand::{SecureRandom, SystemRandom};
+
+use super::people::{self, People};
+use super::{Authd, Checked, Files, Peer, Session, disabled_words, lifecycle, managing};
+use super::{console, note_first_sign_in, password_changed, password_policy, read_text, record};
+use crate::signin::{self, Keeper};
+use crate::{proc, sessions};
+
+/// The most screen sessions at once (SES-101).
+pub(super) const SCREENS_MAX: usize = 8;
+
+/// How long a sign-in held back for a new password waits for it.
+const HELD_FOR: Duration = Duration::from_mins(5);
+
+/// The most sign-ins held back for new passwords at once: the oldest
+/// goes first.
+const HELD_MAX: usize = 8;
+
+/// What a screen session's sign-in record names as its terminal: who(1)
+/// shows `screen N`, from the login session.
+pub(super) const TERMINAL: &str = "screen";
+
+/// A screen session.
+pub(super) struct Screen {
+    /// Its number: its login session's and its keeper's process number.
+    pub(super) number: u64,
+    /// Its person's number and name.
+    pub(super) uid: u32,
+    pub(super) name: String,
+    /// Whether its first program was started, after `screen-ready`.
+    ready: bool,
+    /// That program, `login --screen`, while authd that started it runs.
+    first: Option<u64>,
+    /// When it opened, in seconds since 1970.
+    opened: i64,
+    /// Whether its keeper is authd's child, whose end is reaped.
+    child: bool,
+    /// How it is ending, once something ended it.
+    ending: Option<Ended>,
+}
+
+/// A sign-in held back until its person chooses a new password (ADR
+/// 1115), with the password it began with, which the new one may not be
+/// and the keyring is resealed from.
+struct Held {
+    name: String,
+    password: Vec<u8>,
+    /// sessiond's process, which alone may use the ticket.
+    process: u64,
+    given: Instant,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        accounts::wipe(&mut self.password);
+    }
+}
+
+/// The screen sessions authd keeps.
+#[derive(Default)]
+pub(super) struct Screens {
+    open: Vec<Screen>,
+    /// The sign-ins held back for new passwords, by their tickets.
+    held: Vec<(Vec<u8>, Held)>,
+}
+
+impl Screens {
+    /// The open session of the person `uid`, if they have one.
+    pub(super) fn of(&self, uid: u32) -> Option<&Screen> {
+        self.open.iter().find(|screen| screen.uid == uid)
+    }
+
+    /// The numbers of the people with a screen session, whose keyrings
+    /// and runtime folders stay.
+    pub(super) fn people(&self) -> impl Iterator<Item = u32> + '_ {
+        self.open.iter().map(|screen| screen.uid)
+    }
+
+    /// Marks the sessions of `uid` as ended forced, as authd ends every
+    /// process of the account (ADR 0220).
+    pub(super) fn ending_all_of(&mut self, uid: u32) {
+        for screen in self.open.iter_mut().filter(|screen| screen.uid == uid) {
+            screen.ending = Some(Ended::Forced);
+        }
+    }
+
+    /// `login`, when it is the number of an open screen session.
+    pub(super) fn open_number(&self, login: u64) -> Option<u64> {
+        self.open.iter().any(|screen| screen.number == login && login != 0).then_some(login)
+    }
+
+    /// The name of the person of session `number`.
+    pub(super) fn name_of(&self, number: u64) -> Option<&str> {
+        self.open.iter().find(|screen| screen.number == number).map(|s| s.name.as_str())
+    }
+
+    /// Forgets, and so wipes, the held sign-ins too old to finish at
+    /// `now`.
+    pub(super) fn forget_held(&mut self, now: Instant) {
+        self.held.retain(|(_, held)| held.given + HELD_FOR > now);
+    }
+
+    /// When the oldest held sign-in is to be forgotten.
+    pub(super) fn held_until(&self) -> Option<Instant> {
+        self.held.iter().map(|(_, held)| held.given + HELD_FOR).min()
+    }
+
+    fn by_number(&mut self, number: u64) -> Option<&mut Screen> {
+        self.open.iter_mut().find(|screen| screen.number == number)
+    }
+}
+
+/// Whether `peer` is sessiond: the account [`SESSION`], numbered as a
+/// service's, which no person's account can be.
+pub(super) fn is_sessiond(files: &Files, peer: Peer) -> bool {
+    files.users.entries().any(|user| {
+        user.name == SESSION
+            && user.uid == peer.user
+            && (FIRST_SERVICE..=LAST_SERVICE).contains(&user.uid)
+    })
+}
+
+/// The refusal of a screen request from anyone but sessiond.
+fn not_sessiond() -> Answer {
+    failed("only sessiond, as the account session, asks for the screens")
+}
+
+fn failed(words: &str) -> Answer {
+    Answer::Refused(ScreenRefusal::Failed(words.into()).encode())
+}
+
+fn refused(refusal: &ScreenRefusal) -> Answer {
+    Answer::Refused(refusal.encode())
+}
+
+/// The tiles for `people`, each with when they last signed in at the
+/// screen, if they have, and their screen session, if they have one: the
+/// one who signed in there last first, then the rest by name.
+fn tiles(mut people: Vec<(&User, Option<i64>, Option<u64>)>) -> Vec<Tile> {
+    let last = people.iter().filter_map(|&(user, at, _)| Some((at?, user.uid))).max();
+    people.sort_by(|a, b| {
+        let first = |uid: u32| last.is_some_and(|(_, last)| last == uid);
+        first(b.0.uid).cmp(&first(a.0.uid)).then_with(|| a.0.name.cmp(&b.0.name))
+    });
+    people
+        .into_iter()
+        .map(|(user, _, signed_in)| Tile {
+            name: user.name.clone(),
+            full_name: user.full_name.clone(),
+            picture: false,
+            signed_in,
+            guest: false,
+        })
+        .collect()
+}
+
+/// When `uid` last signed in at the screen, from their sign-in records.
+fn last_at_screen(uid: u32) -> Option<i64> {
+    let records = signins::parse(&read_text(&signins::of(uid)).unwrap_or_default());
+    records
+        .iter()
+        .filter(|record| matches!(&record.event, Event::In(seat) if seat.terminal == TERMINAL))
+        .map(|record| record.time)
+        .max()
+}
+
+/// A new ticket for a held sign-in.
+fn ticket() -> Result<Vec<u8>, String> {
+    let mut bytes = vec![0u8; 32];
+    SystemRandom::new().fill(&mut bytes).map_err(|_| String::from("no random bytes to be had"))?;
+    Ok(bytes)
+}
+
+/// The folder of screen session `number`'s sockets.
+fn folder(number: u64) -> String {
+    format!("{}/{number}", signin::SCREENS)
+}
+
+/// Makes screen session `number`'s folder, root's, mode 0755, and its two
+/// listening sockets in it, `user`'s, mode 0600: what its keeper gets.
+fn bind_sockets(number: u64, user: &User) -> io::Result<[OwnedFd; 2]> {
+    let folder = folder(number);
+    // The folder opens to all only once both sockets are the person's
+    // alone. The number is a process's, which no other has while the
+    // machine runs, so no folder of it is there already.
+    fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    let bind = |name: &str| -> io::Result<OwnedFd> {
+        let path = format!("{folder}/{name}");
+        let listener = UnixListener::bind(&path)?;
+        std::os::unix::fs::chown(&path, Some(user.uid), Some(user.gid))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        Ok(OwnedFd::from(listener))
+    };
+    let sockets = [bind("wayland-0")?, bind("wayland-0.apps")?];
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
+    Ok(sockets)
+}
+
+/// Removes screen session `number`'s folder.
+fn remove_folder(number: u64) {
+    if let Err(err) = fs::remove_dir_all(folder(number))
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("authd: cannot remove {}: {err}", folder(number));
+    }
+}
+
+/// Signals every process of login session `number` with `signal`: how
+/// many it was sent to. The kernel lets authd signal only the processes
+/// below it, which a session it started holds.
+fn signal_login(number: u64, signal: libc::c_int) -> u32 {
+    let Ok(processes) = proc::processes() else { return 0 };
+    let mut sent = 0;
+    for process in processes.iter().filter(|p| p.login == number && !p.zombie()) {
+        let Ok(pid) = libc::pid_t::try_from(process.number) else { continue };
+        if sysapi::process::kill(pid, signal).is_ok() {
+            sent += 1;
+        }
+    }
+    sent
+}
+
+/// The person whose screen session `process`, a keeper the kernel still
+/// has, is, by `processes`: one that is the first process of a `screen`
+/// login session of its own number, in a screen domain, acting for a
+/// person. Whether one of their processes in their own domain is in the
+/// session too, as `login --screen` is once it was ready.
+fn taken_back<'a>(
+    files: &'a Files,
+    number: u64,
+    processes: &[proc::Process],
+) -> Option<(&'a User, bool)> {
+    let keeper = processes.iter().find(|p| p.number == number && !p.zombie())?;
+    let user = files.users.entries().find(|user| user.uid == keeper.user && user.is_person())?;
+    let screen_domain = format!("people/{}", people::screen_domain_name(user));
+    if keeper.login != number
+        || keeper.login_kind != Some(LoginKind::Screen)
+        || keeper.domain_path != screen_domain
+    {
+        return None;
+    }
+    let own_domain = format!("people/{}", people::domain_name(user));
+    let ready = processes.iter().any(|p| {
+        p.login == number && p.user == user.uid && p.domain_path == own_domain && !p.zombie()
+    });
+    Some((user, ready))
+}
+
+impl Authd {
+    /// `tiles`: the people who may be picked at the sign-in screen, as
+    /// [`tiles`] orders them.
+    pub(super) fn tiles(&mut self, files: &Files, peer: Peer) -> Answer {
+        if !is_sessiond(files, peer) {
+            return not_sessiond();
+        }
+        self.tidy_screens();
+        let people: Vec<_> = files
+            .users
+            .entries()
+            .filter(|user| user.is_person())
+            .map(|user| {
+                let signed_in = self.screens.of(user.uid).map(|screen| screen.number);
+                (user, last_at_screen(user.uid), signed_in)
+            })
+            .collect();
+        Answer::Done(Tile::encode_all(&tiles(people)))
+    }
+
+    /// `screen-session`: opens `name`'s screen session with the holder and
+    /// the link client `i` sent, if `password` is theirs, the account is a
+    /// person's and they may sign in now.
+    pub(super) fn screen_session(
+        &mut self,
+        i: usize,
+        files: &Files,
+        name: &str,
+        password: &[u8],
+        peer: Peer,
+        now: Instant,
+    ) -> (Answer, Instant) {
+        let descriptors = std::mem::take(&mut self.clients[i].descriptors);
+        if !is_sessiond(files, peer) {
+            return (not_sessiond(), now);
+        }
+        self.tidy_screens();
+        let checked = self.check_password_why(files, name, password, peer.source(), peer, now);
+        if let Err((answer, at, why)) = checked {
+            let refusal = match why {
+                Checked::Wrong => {
+                    // Recorded for lastb(1), and for the person whose
+                    // account it was (ADR 0254).
+                    let failed = Event::Failed {
+                        name: shown(name),
+                        terminal: TERMINAL.into(),
+                        from: String::new(),
+                    };
+                    match files.user(name) {
+                        Some(user) => record(&signins::of(user.uid), user.gid, 0o640, failed),
+                        None => record(signins::UNKNOWN, 0, 0o600, failed),
+                    }
+                    self.wrong_refusal(name, peer, at, now)
+                }
+                Checked::Closed => ScreenRefusal::Closed(answer_words(&answer)),
+                Checked::Failed => ScreenRefusal::Failed(answer_words(&answer)),
+            };
+            return (refused(&refusal), now);
+        }
+        let Some(user) = files.user(name).cloned() else {
+            return (failed(&format!("there is no account {}", shown(name))), now);
+        };
+        // root and the system's accounts sign in at a text console, as
+        // root's password is for elevate; said only to who knows it.
+        if !user.is_person() {
+            let why = format!("{} signs in at a text console, not at the screen", shown(name));
+            return (refused(&ScreenRefusal::NotNow(why)), now);
+        }
+        if let Err(why) = managing::may_sign_in(&user, Where::Screen) {
+            return (refused(&ScreenRefusal::NotNow(why)), now);
+        }
+        if let Err(refusal) = self.may_open(&user) {
+            return (refused(&refusal), now);
+        }
+        if files.lifecycle.must_change(user.uid) {
+            return match ticket() {
+                Ok(ticket) => {
+                    let held = Held {
+                        name: user.name.clone(),
+                        password: password.to_vec(),
+                        process: peer.process,
+                        given: now,
+                    };
+                    self.screens.forget_held(now);
+                    if self.screens.held.len() >= HELD_MAX {
+                        self.screens.held.remove(0);
+                    }
+                    self.screens.held.push((ticket.clone(), held));
+                    (refused(&ScreenRefusal::ChangePassword(ticket)), now)
+                }
+                Err(why) => (failed(&why), now),
+            };
+        }
+        (self.open_screen(files, &user, password, descriptors, peer), now)
+    }
+
+    /// `screen-new-password`: the new password of the person whose
+    /// sign-in `ticket` held back. The password policy rules it as it
+    /// rules `passwd`, the one the account has is refused, and the keyring
+    /// is resealed under it; then the session opens. A refusal keeps the
+    /// sign-in held, until its ticket is too old.
+    pub(super) fn screen_new_password(
+        &mut self,
+        i: usize,
+        files: &Files,
+        ticket: &[u8],
+        new: &[u8],
+        peer: Peer,
+        now: Instant,
+    ) -> (Answer, Instant) {
+        let descriptors = std::mem::take(&mut self.clients[i].descriptors);
+        if !is_sessiond(files, peer) {
+            return (not_sessiond(), now);
+        }
+        self.screens.forget_held(now);
+        let Some(index) = self
+            .screens
+            .held
+            .iter()
+            .position(|(kept, held)| kept == ticket && held.process == peer.process)
+        else {
+            return (failed("that sign-in is over: sign in again"), now);
+        };
+        let held = &self.screens.held[index].1;
+        let Some(user) = files.user(&held.name).cloned() else {
+            return (failed(&format!("there is no account {}", shown(&held.name))), now);
+        };
+        // What held at the first step may have changed in the minutes since.
+        if files.disabled(&user.name) {
+            return (refused(&ScreenRefusal::Closed(disabled_words(&user.name))), now);
+        }
+        if let Some(day) = files.ended(&user) {
+            let why = lifecycle::ended_words(&shown(&user.name), day);
+            return (refused(&ScreenRefusal::Closed(why)), now);
+        }
+        if let Err(why) = managing::may_sign_in(&user, Where::Screen) {
+            return (refused(&ScreenRefusal::NotNow(why)), now);
+        }
+        if held.password == new {
+            let why = "that is the password it has now: the new one is another";
+            return (failed(why), now);
+        }
+        if let Some(why) = password_policy::refusal(&user.name, new) {
+            return (failed(&why), now);
+        }
+        if let Err(refusal) = self.may_open(&user) {
+            return (refused(&refusal), now);
+        }
+        if let Err(why) = password_changed(files, &user, new, true) {
+            return (failed(&why), now);
+        }
+        audit!(
+            "the password of {} was changed, as its next sign-in asked, at the screen",
+            user.name
+        );
+        let (_, held) = self.screens.held.remove(index);
+        if let Some(said) = self.reseal_keyring(&user, Some(&held.password), new) {
+            eprintln!("authd: {said}");
+        }
+        drop(held);
+        (self.open_screen(files, &user, new, descriptors, peer), now)
+    }
+
+    /// Why `user` may not have a new screen session now: they have one,
+    /// or there are [`SCREENS_MAX`].
+    fn may_open(&self, user: &User) -> Result<(), ScreenRefusal> {
+        if self.screens.of(user.uid).is_some() {
+            let why = format!("{} has a screen session: unlock it", user.name);
+            return Err(ScreenRefusal::Busy(why));
+        }
+        if self.screens.open.len() >= SCREENS_MAX {
+            let why = format!(
+                "{SCREENS_MAX} people are signed in at the screen, as many as may be: one signs \
+                 out first (SES-101)"
+            );
+            return Err(ScreenRefusal::Busy(why));
+        }
+        Ok(())
+    }
+
+    /// The refusal of a wrong password for `name` from `peer`, whose next
+    /// try is checked at `next`.
+    fn wrong_refusal(&self, name: &str, peer: Peer, next: Instant, now: Instant) -> ScreenRefusal {
+        let tries = self.wrong.get(&(name.to_string(), peer.source())).map_or(1, |w| w.count);
+        let wait = next.saturating_duration_since(now);
+        ScreenRefusal::Wrong { wait_s: wait.as_secs() + u64::from(wait.subsec_nanos() > 0), tries }
+    }
+
+    /// Opens `user`'s screen session: their keyring, with `password`, the
+    /// session's domain and sockets, and its keeper, with `descriptors`,
+    /// the holder and the link. Answers `ok N`.
+    fn open_screen(
+        &mut self,
+        files: &Files,
+        user: &User,
+        password: &[u8],
+        descriptors: Vec<OwnedFd>,
+        peer: Peer,
+    ) -> Answer {
+        let Ok([holder, link]) = <[OwnedFd; 2]>::try_from(descriptors) else {
+            return failed("a screen session comes with its display holder and its link");
+        };
+        let Some(names) = self.names else {
+            return failed(
+                "authd holds no names capability to start sessions with: its service file needs \
+                 `names = true`",
+            );
+        };
+        let domain = match People::screen_domain(user) {
+            Ok(domain) => domain,
+            Err(why) => return failed(&why),
+        };
+        let null = match fs::File::open("/devices/null") {
+            Ok(null) => null,
+            Err(err) => return failed(&format!("cannot open /devices/null: {err}")),
+        };
+        // Open before the session's programs run, which may need it.
+        self.open_keyring_at_sign_in(files, user, password);
+        let groups =
+            accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
+        let keeper = Keeper {
+            null: null.as_fd(),
+            holder: holder.as_fd(),
+            link: link.as_fd(),
+            domain: domain.slot(0),
+        };
+        let mut bound = None;
+        let started = signin::start_keeper(names, user, &groups, &keeper, |number| {
+            bound = Some(number);
+            bind_sockets(number, user).map_err(|err| format!("its sockets: {err}"))
+        });
+        // The domain lives while its processes run: authd needs it no more.
+        drop(domain);
+        let number = match started {
+            Ok(number) => number,
+            Err(why) => {
+                if let Some(number) = bound {
+                    remove_folder(number);
+                }
+                self.close_idle_keyrings();
+                return failed(&why);
+            }
+        };
+        audit!(
+            "{} opened a screen session: {number}, its keeper process {number}, for process {} \
+             (user {})",
+            user.name,
+            peer.process,
+            peer.user
+        );
+        self.screens.open.push(Screen {
+            number,
+            uid: user.uid,
+            name: user.name.clone(),
+            ready: false,
+            first: None,
+            opened: console::unix_now(),
+            child: true,
+            ending: None,
+        });
+        Answer::Done(number.to_string())
+    }
+
+    /// `screen-ready`: screen session `number`'s window server is up and
+    /// in front, so its person's first program starts, `login --screen`,
+    /// in their own domain, joined to the session; and the sign-in is
+    /// recorded. Once only.
+    pub(super) fn screen_ready(&mut self, files: &Files, number: u64, peer: Peer) -> Answer {
+        if !is_sessiond(files, peer) {
+            return not_sessiond();
+        }
+        let Some(screen) = self.screens.by_number(number) else {
+            return failed(&format!("there is no screen session {number}"));
+        };
+        if screen.ready || screen.ending.is_some() {
+            return failed(&format!("screen session {number} is ready already"));
+        }
+        let Some(user) = files.users.entries().find(|user| user.uid == screen.uid).cloned() else {
+            return failed(&format!("the account of screen session {number} is gone"));
+        };
+        let Some(names) = self.names else {
+            return failed("authd holds no names capability to start sessions with");
+        };
+        let null = match fs::File::open("/devices/null") {
+            Ok(null) => null,
+            Err(err) => return failed(&format!("cannot open /devices/null: {err}")),
+        };
+        let groups =
+            accounts::other_groups(&user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
+        let domain = self.people.of(&user);
+        let first = match signin::start_screen(names, &user, &groups, number, null.as_fd(), domain)
+        {
+            Ok(first) => first,
+            Err(why) => return failed(&why),
+        };
+        if let Some(screen) = self.screens.by_number(number) {
+            (screen.ready, screen.first) = (true, Some(first));
+        }
+        note_first_sign_in();
+        let process = first as i32;
+        let seat = Seat {
+            name: user.name.clone(),
+            terminal: TERMINAL.into(),
+            from: String::new(),
+            session: process as u32,
+            via: String::new(),
+        };
+        record(&signins::of(user.uid), user.gid, 0o640, Event::In(seat));
+        audit!(
+            "{} signed in at the screen: session {number}, first process {first}, for process {} \
+             (user {})",
+            user.name,
+            peer.process,
+            peer.user
+        );
+        self.sessions.insert(
+            process,
+            Session {
+                name: user.name.clone(),
+                terminal: TERMINAL.into(),
+                from: String::new(),
+                number: user.uid,
+                group: user.gid,
+                elevated: false,
+                remote: false,
+                recorded: true,
+                job: None,
+            },
+        );
+        Answer::Done(String::new())
+    }
+
+    /// `screen-unlock`: whether `password` is the person's of screen
+    /// session `number`, who may be at the screen now.
+    pub(super) fn screen_unlock(
+        &mut self,
+        files: &Files,
+        number: u64,
+        password: &[u8],
+        peer: Peer,
+        now: Instant,
+    ) -> (Answer, Instant) {
+        if !is_sessiond(files, peer) {
+            return (not_sessiond(), now);
+        }
+        let Some(screen) = self.screens.by_number(number) else {
+            return (failed(&format!("there is no screen session {number}")), now);
+        };
+        let name = screen.name.clone();
+        let checked = self.check_password_why(files, &name, password, peer.source(), peer, now);
+        if let Err((answer, at, why)) = checked {
+            let refusal = match why {
+                Checked::Wrong => self.wrong_refusal(&name, peer, at, now),
+                Checked::Closed => ScreenRefusal::Closed(answer_words(&answer)),
+                Checked::Failed => ScreenRefusal::Failed(answer_words(&answer)),
+            };
+            return (refused(&refusal), now);
+        }
+        if let Some(user) = files.user(&name)
+            && let Err(why) = managing::may_sign_in(user, Where::Screen)
+        {
+            return (refused(&ScreenRefusal::NotNow(why)), now);
+        }
+        audit!("{name} unlocked screen session {number}, for process {}", peer.process);
+        (Answer::Done(String::new()), now)
+    }
+
+    /// `end-screen-session`: hangs up the processes of screen session
+    /// `number`, or kills them when `forced`: sessiond's to ask, or
+    /// root's. Answered once the signals went; the session's end follows
+    /// on the events connection when its keeper ended.
+    pub(super) fn end_screen_session(
+        &mut self,
+        files: &Files,
+        number: u64,
+        forced: bool,
+        peer: Peer,
+    ) -> Answer {
+        if !is_sessiond(files, peer) && !peer.is_root() {
+            return failed("only sessiond or an administrator inside elevate ends screen sessions");
+        }
+        self.tidy_screens();
+        let Some(screen) = self.screens.by_number(number) else {
+            return failed(&format!("there is no screen session {number}"));
+        };
+        let how = if forced { Ended::Forced } else { Ended::SignedOut };
+        screen.ending = Some(how);
+        let name = screen.name.clone();
+        let signal = if forced { libc::SIGKILL } else { libc::SIGHUP };
+        let sent = signal_login(number, signal);
+        audit!(
+            "screen session {number} of {name} {}: {sent} processes, for process {} (user {})",
+            if forced { "was ended forced" } else { "signs out" },
+            peer.process,
+            peer.user
+        );
+        if sent == 0 {
+            // Nothing of it is left to end, or nothing authd may signal:
+            // one taken back whose processes are not below authd.
+            self.screen_gone(number, how);
+        }
+        Answer::Done(sent.to_string())
+    }
+
+    /// `screen-events`: client `i` is sessiond's connection for the
+    /// sessions' events, in place of any it had.
+    pub(super) fn screen_events(&mut self, i: usize, files: &Files, peer: Peer) -> Answer {
+        if !is_sessiond(files, peer) {
+            return not_sessiond();
+        }
+        for (j, client) in self.clients.iter_mut().enumerate() {
+            if client.screen_events && j != i {
+                client.done = true;
+            }
+        }
+        self.clients[i].screen_events = true;
+        Answer::Done(String::new())
+    }
+
+    /// `screen-sessions`: which of `numbers` authd keeps, taking back each
+    /// that it lost track of as it started again. A session it has open
+    /// stays, named or not, until its keeper ends. Answers the numbers
+    /// named that it keeps, spaced.
+    pub(super) fn screen_sessions(&mut self, files: &Files, numbers: &[u64], peer: Peer) -> Answer {
+        if !is_sessiond(files, peer) {
+            return not_sessiond();
+        }
+        self.tidy_screens();
+        let processes = proc::processes().unwrap_or_default();
+        let boot = sessions::boot_seconds();
+        for &number in numbers {
+            if self.screens.open.iter().any(|screen| screen.number == number) {
+                continue;
+            }
+            let Some((user, ready)) = taken_back(files, number, &processes) else { continue };
+            if self.screens.of(user.uid).is_some() {
+                continue;
+            }
+            let started = processes.iter().find(|p| p.number == number).map_or(0, |p| p.started_ns);
+            audit!("took back screen session {number} of {}", user.name);
+            self.screens.open.push(Screen {
+                number,
+                uid: user.uid,
+                name: user.name.clone(),
+                ready,
+                first: None,
+                opened: boot + (started / 1_000_000_000) as i64,
+                child: false,
+                ending: None,
+            });
+        }
+        let kept: Vec<String> = self
+            .screens
+            .open
+            .iter()
+            .filter(|screen| numbers.contains(&screen.number))
+            .map(|screen| screen.number.to_string())
+            .collect();
+        // The folders of sessions no one keeps hold nothing anyone uses.
+        if let Ok(entries) = fs::read_dir(signin::SCREENS) {
+            for entry in entries.flatten() {
+                let number = entry.file_name().to_str().and_then(|n| n.parse::<u64>().ok());
+                if number.is_some_and(|n| !self.screens.open.iter().any(|s| s.number == n)) {
+                    let _ = fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+        Answer::Done(kept.join(" "))
+    }
+
+    /// `session-of`: who login session `login` is (ADR 1121), for root and
+    /// sessiond: its account, kind, terminal, start and, over SSH, the
+    /// client's address.
+    pub(super) fn session_of(&self, files: &Files, login: u64, peer: Peer) -> Answer {
+        if !is_sessiond(files, peer) && !peer.is_root() {
+            return Answer::Refused("only sessiond and root ask who a login session is".into());
+        }
+        if let Some(screen) = self.screens.open.iter().find(|screen| screen.number == login) {
+            let report = LoginReport {
+                account: screen.name.clone(),
+                kind: "screen".into(),
+                terminal: format!("{TERMINAL} {login}"),
+                started: screen.opened,
+                address: None,
+            };
+            return Answer::Done(report.encode());
+        }
+        let found = i32::try_from(login)
+            .ok()
+            .and_then(|process| self.sessions.get(&process))
+            .filter(|session| !session.elevated)
+            .zip(proc::process(login).ok().filter(|p| p.login == login && !p.zombie()));
+        let Some((session, first)) = found else {
+            return Answer::Refused(format!(
+                "there is no login session {login} that authd started"
+            ));
+        };
+        let report = LoginReport {
+            account: session.name.clone(),
+            kind: first.login_kind.map_or("unknown", LoginKind::name).to_string(),
+            terminal: session.terminal.clone(),
+            started: sessions::boot_seconds() + (first.started_ns / 1_000_000_000) as i64,
+            address: session.remote.then(|| session.from.clone()).filter(|from| !from.is_empty()),
+        };
+        Answer::Done(report.encode())
+    }
+
+    /// Takes in the end of `process`, which ended as `ended`: a screen
+    /// session's keeper, whose session ends with it, or its first program,
+    /// whose end signs the session out. Whether it was one.
+    pub(super) fn screen_process_ended(&mut self, process: i32, ended: ExitStatus) -> bool {
+        let Ok(number) = u64::try_from(process) else { return false };
+        if let Some(screen) = self.screens.open.iter().find(|s| s.number == number && s.child) {
+            // A keeper that ends well ends as the person signed out, as the
+            // menu's Sign out asks it to.
+            let how = screen.ending.unwrap_or(if ended.success() {
+                Ended::SignedOut
+            } else {
+                Ended::Keeper
+            });
+            // What is left is asked to end as at a sign-out; after a fault
+            // or a forced end, nothing draws it, and it ends at once.
+            let signal = if how == Ended::SignedOut { libc::SIGHUP } else { libc::SIGKILL };
+            signal_login(number, signal);
+            self.screen_gone(number, how);
+            return true;
+        }
+        // Its first program ended: the person signed out.
+        if let Some(screen) = self.screens.open.iter_mut().find(|s| s.first == Some(number)) {
+            screen.first = None;
+            if screen.ending.is_none() {
+                screen.ending = Some(Ended::SignedOut);
+                signal_login(screen.number, libc::SIGHUP);
+            }
+        }
+        false
+    }
+
+    /// Forgets screen session `number`, which ended as `how`: removes its
+    /// folder and tells sessiond.
+    fn screen_gone(&mut self, number: u64, how: Ended) {
+        let Some(index) = self.screens.open.iter().position(|s| s.number == number) else {
+            return;
+        };
+        let screen = self.screens.open.remove(index);
+        remove_folder(number);
+        audit!("screen session {number} of {} ended: {}", screen.name, how.word());
+        let line = ScreenEvent::Ended { number, how }.encode();
+        let now = Instant::now();
+        for client in self.clients.iter_mut().filter(|c| c.screen_events) {
+            client.tell(line.as_bytes(), now);
+        }
+        drop(screen);
+        self.close_idle_keyrings();
+    }
+
+    /// Forgets the sessions taken back whose keepers the kernel no longer
+    /// has, and the held sign-ins too old to finish.
+    fn tidy_screens(&mut self) {
+        let gone: Vec<u64> = self
+            .screens
+            .open
+            .iter()
+            .filter(|screen| !screen.child)
+            .filter(|screen| {
+                proc::process(screen.number)
+                    .map_or(true, |p| p.zombie() || p.login != screen.number)
+            })
+            .map(|screen| screen.number)
+            .collect();
+        for number in gone {
+            let how =
+                self.screens.by_number(number).and_then(|s| s.ending).unwrap_or(Ended::Keeper);
+            self.screen_gone(number, how);
+        }
+        let now = Instant::now();
+        self.screens.forget_held(now);
+    }
+}
+
+/// The words of a refusal.
+fn answer_words(answer: &Answer) -> String {
+    match answer {
+        Answer::Refused(why) | Answer::Done(why) => why.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(name: &str, uid: u32) -> User {
+        User {
+            name: name.into(),
+            uid,
+            gid: uid,
+            full_name: format!("{name} full"),
+            home: format!("/users/{name}"),
+            shell: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_last_at_the_screen_comes_first_then_everyone_by_name() {
+        let (ana, bo, cy) = (person("ana", 1000), person("bo", 1001), person("cy", 1002));
+        let tiles =
+            tiles(vec![(&ana, Some(10), None), (&bo, None, None), (&cy, Some(20), Some(7))]);
+        let names: Vec<_> = tiles.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["cy", "ana", "bo"]);
+        assert_eq!(tiles[0].signed_in, Some(7));
+        assert_eq!(tiles[1].full_name, "ana full");
+    }
+
+    #[test]
+    fn with_no_one_at_the_screen_yet_the_tiles_go_by_name() {
+        let (ana, bo) = (person("ana", 1000), person("bo", 1001));
+        let tiles = tiles(vec![(&bo, None, None), (&ana, None, None)]);
+        let names: Vec<_> = tiles.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["ana", "bo"]);
+    }
+
+    #[test]
+    fn a_tile_tells_nothing_of_how_the_account_stands() {
+        // A disabled, ended or managed account is a tile as any other:
+        // nothing of the account but its names and its session goes in.
+        let ana = person("ana", 1000);
+        let tile = &tiles(vec![(&ana, None, None)])[0];
+        assert_eq!(tile.encode(), "ana:ana full:");
+    }
+}

@@ -2304,7 +2304,7 @@ pub fn build_and_pack(ctx: &Ctx, rebuild: &[String], apps: PythonApps) -> Result
 /// Python applications' too, as `./ob ports` and `./ob catalog sign` do:
 /// the other ports, then the wheels on them, each built again only when
 /// what it is built from changed, then those ports on the wheels (ADRs
-/// 0936 and 1118). Each port `rebuild` names is built again in the step
+/// 0936 and 1141). Each port `rebuild` names is built again in the step
 /// that builds it.
 pub fn build_and_pack_with_wheels(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
     let apps = left_out(&recipes(ctx)?, PythonApps::LeftOut);

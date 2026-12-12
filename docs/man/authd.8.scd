@@ -72,14 +72,16 @@ client shuts down its end for writing; authd answers with one line,
 closes the connection, but for a session (below):
 
 *check* _name_ _password_
-	Whether _password_ is _name_'s. Root asks this of any account;
-	another program only of the account it runs for, as a screen lock
-	does, and gets *no* for any other name, there or not.
+	Whether _password_ is _name_'s. Root asks this of any account, and
+	so does *sessiond*; another program only of the account it runs for,
+	as a screen lock does, and gets *no* for any other name, there or
+	not.
 
 *passwd* _name_ _current_ _new_
 	Sets _name_'s password to _new_. Root changes anyone's, with an
 	empty _current_; a user changes only their own, given the one it
-	has.
+	has. *sessiond* changes the password of the person at the screen,
+	given their current one.
 
 *add* _name_ _full-name_ *admin*|*user* _password_ [_pair_]...
 	Makes an account (below). Only root may. Each _pair_ is a key and
@@ -472,6 +474,82 @@ closes the connection, but for a session (below):
 	them. Binary fields, such as a ticket or a signature, are in
 	hexadecimal. WEB CONSOLE says what each does.
 
+*tiles*
+	The people the sign-in screen offers, one per line, in order: the
+	one who signed in at the screen last first, then the others by
+	name. A line is _name_*:*_full name_*:*_words_, the words being
+	*picture*, *signed-in=*_N_ (the person has screen session _N_) and
+	*guest*, as they hold. Nothing says whether an account is disabled,
+	ended or managed: that is said only after a right password. Only
+	*sessiond*, the account *session*, may ask.
+
+*screen-session* _name_ _password_
+	Opens _name_'s graphical session (SCREEN SESSIONS) if _password_ is
+	theirs. The request comes with two descriptors: the session's
+	display holder, which *sessiond* opened for it, and its end of the
+	link to the session's window server. The answer is *ok* _N_, the
+	session's number, or a refusal whose first word says which kind:
+	*wrong* _seconds_ _tries_ (the wait before the next try, and how
+	many wrong passwords came in a row); *closed* _words_ (the account
+	is disabled or ended: said only after a right password); *not-now*
+	_words_ (outside a managed account's sign-in hours, at a place it
+	may not sign in from, or while its time is up); *change-password*
+	_ticket_ (the password is to be changed first, ADR 1115); *busy*
+	_words_ (eight screen sessions are open already, SES-101, or the
+	person has one, or one is being opened: a second request for an
+	account is refused as a whole); and *failed* _words_. Only
+	*sessiond* may ask.
+
+*screen-new-password* _ticket_ _new_
+	The new password of the person whose *screen-session* was refused
+	with *change-password*, with the same two descriptors. The answer is
+	that of *screen-session*, or the password policy's words
+	(THE PASSWORD POLICY) with the ticket kept for another try until
+	it has been held 5 minutes. authd keeps 8 tickets at most, and the
+	oldest goes first. Only the process that was given the ticket may.
+
+*screen-ready* _N_
+	The session's window server is up and in front. authd records the
+	sign-in (SIGN-IN RECORDS), as on the terminal *screen*, and starts
+	the person's first program, *login --screen* (*login*(1)), joined to
+	login session _N_, with the environment *HOME*, *SHELL*, *USER*,
+	*LOGNAME*, *PATH*, *LANG* and *EDITOR* as for any session, and
+	*XDG_RUNTIME_DIR*, *WAYLAND_DISPLAY*, *XDG_SESSION_TYPE=wayland*,
+	*XDG_SESSION_ID=*_N_ and *XDG_CURRENT_DESKTOP=Dukovo*. Refused for
+	a session that is ready already. Only *sessiond* may ask.
+
+*screen-unlock* _N_ _password_
+	*ok* if _password_ is the password of session _N_'s person and
+	they may sign in now, else *wrong*, *closed* or *not-now* as for
+	*screen-session*. Only *sessiond* may ask.
+
+*end-screen-session* _N_ *asked*|*forced*
+	Ends session _N_: with *asked* its processes are hung up, with
+	*forced* they are killed. The answer is *ok* and how many it
+	signaled; the session's end follows on the *screen-events*
+	connection. *sessiond* may ask, and so may root, inside
+	*elevate*(8).
+
+*screen-events*
+	Keeps the connection open for lines about the sessions:
+	*ended* _N_ _how_, with _how_ *signed-out*, *forced* or *keeper*
+	(its keeper ended, SES-102). A later one takes over. Only *sessiond*
+	may ask.
+
+*screen-sessions* _N_[,_N_]...
+	After *sessiond* or authd started again: names the sessions
+	*sessiond* knows. authd takes back each that the kernel still has as
+	the first process of a *screen* login session of that number, in a
+	screen domain, for a person, and answers the named numbers it keeps.
+	A session it has open stays, named or not, until its keeper ends.
+	Only *sessiond* may ask.
+
+*session-of* _N_
+	Who login session _N_ is (LOGIN SESSIONS): its account, kind,
+	terminal, when it started in seconds since 1970, and for an SSH
+	session the client's address, in fields with tabs between. Only
+	root and *sessiond* may ask.
+
 authd knows who asks by the connection: the kernel gives it the process
 at the other end, and the user and group it acted for when it connected
 (*SO_PEERCRED*, *radix-posix*(7)). An administrator is root inside
@@ -853,6 +931,110 @@ authd: the password of alice was reset from the startup-trouble menu, by process
 Your password was reset from the startup-trouble menu on Sat Oct 31 12:40 2026.
 The password of alice was reset from the startup-trouble menu on Sat Oct 31 12:40 2026.
 ```
+
+# SCREEN SESSIONS
+
+A screen session is a person's graphical session (ADR 1120). *sessiond*
+draws the sign-in, lock and secure screens, and sends authd the requests
+above; it runs as the account *session*, numbered as a service's (100 to
+999), whose name no other account may take. For *screen-session* authd
+checks the password and the account as for any sign-in, including the
+sign-in rules of managed accounts (MANAGED ACCOUNTS) and the end date and
+the mark to change the password (ACCOUNTS THAT END), and opens the
+person's keyring. Then it:
+
+- makes the person's runtime folder, if there is none (below);
+- makes the domain *people/=screen-*_name_, or *people/=screen-*_number_
+  for a name too long for a domain name, beside the person's own *people*
+  domain, in a name that no account's can be. The person names it,
+  because the domain must be there before the keeper starts, whose
+  process number numbers the session. A program of the person cannot
+  signal processes in it (ADR 0526), a freeze of the person's own domain
+  leaves it drawing, and *sessiond*'s end does not stop it. authd holds no
+  capability to it once the keeper has started;
+- makes the folder _/system/live/authd/screens/_*N*, root's, mode 0755,
+  and in it the listening sockets *wayland-0* and *wayland-0.apps*, the
+  person's, mode 0600, so that no program of theirs can remove or replace
+  them;
+- starts the keeper, *windowd --keep-screen* (*windowd*(1)), as the
+  person, in that domain and a POSIX session of its own, in a new login
+  session of kind *screen* (LOGIN SESSIONS) whose number _N_ is the
+  keeper's process number, with */devices/null* as its descriptors 0 to
+  2, the display holder as 3, the link as 4, and the sockets as 5 and
+  6, and answers *ok* _N_.
+
+The keeper starts the window server, which tells *sessiond* it is up and
+is lent the screens. *screen-ready* then starts *login --screen* in the
+person's own domain. A person has at most one screen session, and at most
+8 are open at once: the ninth is refused with *busy* and SES-101.
+
+A session ends when *sessiond* or root asks (*end-screen-session*), when
+its first program ends, which signs the person out, or when its keeper
+ends, which leaves nothing to draw it (SES-102). authd then kills what is
+left of it, removes its folder, and tells *sessiond* on the
+*screen-events* connection. A person's keyring closes when their last
+session of any kind ends.
+
+authd keeps nothing about screen sessions on disk. After it starts again,
+*sessiond* names the sessions it knows with *screen-sessions*, and authd
+takes back each one the kernel still has. Their keepers are no longer its
+children, so it finds their end in _/processes_ (*radix-proc*(5)), and
+its signals may not reach processes that are no longer below it
+(ADR 1120).
+
+A command asked for with *elevate*(8) from a screen session gets that
+session's socket as *WAYLAND_DISPLAY*, _/system/live/authd/screens/_*N*_/wayland-0_,
+whatever path *elevate* sent, so a socket the person made in a folder of
+theirs is not taken for the session's.
+
+The runtime folder is _/system/live/authd/run/_*uid*, the person's, mode
+0700, in a folder of root's, mode 0755. Every program authd starts for a
+person, in a session of any kind, a job or a help session, has
+*XDG_RUNTIME_DIR* name it, but not an NFS worker (*nfsd*(8)); an elevated
+command runs as root and has none. authd removes it, with what is in it,
+once the person has no session left and no process of theirs runs.
+
+# LOGIN SESSIONS
+
+The kernel gives each process a login session (ADR 1121): a number, which
+is the number of its first process and is not used again while the
+computer runs, and a kind, shown by _/processes/_*n*_/status_ as the line
+*login:* _number_ _kind_ (*radix-proc*(5)). A child has its parent's.
+authd starts the first process of every session of a person it starts, and
+only it may name one, with the *people* domain it holds
+(*radix-process*(2)'s *new_login* and *join_login*):
+
+*screen*
+	A graphical session: its keeper's, and the processes below it. The
+	person's first program joins it.
+
+*console*
+	A sign-in at a text console.
+
+*ssh*
+	An SSH session.
+
+*web*
+	The web console's terminal and the sessions it starts.
+
+*job*
+	A job of *at* or of a timer (JOBS).
+
+*share*
+	A share's worker (*smbd*(8), *nfsd*(8)).
+
+*help*
+	A help session (HELP SESSIONS).
+
+A command asked for with *elevate*(8) joins the login session of its asker,
+so a window it opens belongs to the screen session it shows in. A service
+and the kernel's own processes have none, and show *login: 0 none*.
+
+*session-of* _N_ answers who a login session is, for root and *sessiond*:
+the account, the kind, the terminal, the start, and for *ssh* the client's
+address. A service that serves a session tells by a Unix socket's peer
+(*radix-file*(2)'s *socket_peer*) whether a client is in it. *who*(1)
+lists a screen session as *screen* _N_ in its terminal column.
 
 # SIGN-IN RECORDS
 
@@ -1554,6 +1736,14 @@ _/system/live/authd/socket_
 
 _/system/live/authd/tmp/_*number*
 	Each person's own _/tmp_, which only root lists.
+
+_/system/live/authd/run/_*uid*
+	Each person's runtime folder, theirs, mode 0700, which
+	*XDG_RUNTIME_DIR* names (SCREEN SESSIONS).
+
+_/system/live/authd/screens/_*N*
+	A screen session's folder, root's, mode 0755, with its sockets
+	*wayland-0* and *wayland-0.apps*, the person's, mode 0600.
 
 _/users/_*name*
 	Each account's home.

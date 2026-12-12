@@ -60,7 +60,7 @@
 //! when they sign in with the password and holds open, in its memory
 //! alone, while one of their sessions runs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
@@ -115,20 +115,24 @@ const FORGET: Duration = Duration::from_mins(15);
 /// `passwd_timeout`.
 const PROMPT_TIME: Duration = Duration::from_mins(5);
 
-/// The process at the other end of a connection, as the kernel gives it.
+/// The process at the other end of a connection, as the kernel gives it
+/// (`socket_peer`): made at connect time, so a process that execs another
+/// program afterwards is still reported as it was then.
 #[derive(Clone, Copy, Debug)]
 struct Peer {
     process: u64,
     user: u32,
+    /// Its login session (ADR 1121), 0 for none.
+    login: u64,
 }
 
 impl Peer {
     fn of(stream: &UnixStream) -> Peer {
         let slot = sys::slot_of(stream.as_raw_fd());
-        match radix_abi::file::socket_state(&sys::SYS, slot) {
-            Ok(state) => Peer { process: state.peer, user: state.user },
+        match radix_abi::file::socket_peer(&sys::SYS, slot) {
+            Ok(peer) => Peer { process: peer.process, user: peer.user, login: peer.login },
             // Nobody: no number of a user anyone has.
-            Err(_) => Peer { process: 0, user: u32::MAX },
+            Err(_) => Peer { process: 0, user: u32::MAX, login: 0 },
         }
     }
 
@@ -142,6 +146,17 @@ impl Peer {
     fn source(self) -> String {
         format!("user {}", self.user)
     }
+}
+
+/// What a refused password check refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Checked {
+    /// The name or the password is wrong.
+    Wrong,
+    /// The password is right, but the account is disabled or ended.
+    Closed,
+    /// The check could not be made.
+    Failed,
 }
 
 /// The wrong passwords given for an account from one source.
@@ -189,6 +204,9 @@ struct Client {
     help: Option<String>,
     /// The descriptors sent with its answer.
     answer_fds: Vec<OwnedFd>,
+    /// Whether it is sessiond's connection for the screen sessions'
+    /// events (ADR 1120).
+    screen_events: bool,
     done: bool,
 }
 
@@ -276,6 +294,8 @@ struct Authd {
     times: managing::Times,
     /// The ends of the accounts of the people signed in (ADR 1115).
     ends: lifecycle::Ends,
+    /// The screen sessions (ADR 1120).
+    screens: screens::Screens,
 }
 
 /// What a ticket for a password over SSH holds (ADR 0348).
@@ -379,6 +399,7 @@ mod password_policy;
 mod people;
 pub(crate) mod proofs;
 mod rescue_mode;
+mod screens;
 
 /// Whether the first sign-in since authd started was noted.
 static SIGNED_IN: AtomicBool = AtomicBool::new(false);
@@ -624,6 +645,7 @@ impl Authd {
                 asked: None,
                 help: None,
                 answer_fds: Vec::new(),
+                screen_events: false,
                 done: false,
             };
             if held >= most {
@@ -683,8 +705,11 @@ impl Authd {
     fn take(&mut self, i: usize, request: Request, now: Instant) {
         let peer = self.clients[i].peer;
         let checks = match &request {
-            Request::Check { name, .. } | Request::Session { name, .. } => {
-                Some((name.clone(), peer.source()))
+            Request::Check { name, .. }
+            | Request::Session { name, .. }
+            | Request::ScreenSession { name, .. } => Some((name.clone(), peer.source())),
+            Request::ScreenUnlock { number, .. } => {
+                self.screens.name_of(*number).map(|name| (name.to_string(), peer.source()))
             }
             Request::Passwd { name, .. } | Request::SharePassword { name, .. }
                 if !peer.is_root() =>
@@ -821,6 +846,25 @@ impl Authd {
                 }
                 Request::Lifecycle { name } => (lifecycle_of(&files, name, peer), now),
                 Request::PasswordPolicy { policy } => (password_policy::set(*policy, peer), now),
+                Request::Tiles => (self.tiles(&files, peer), now),
+                Request::ScreenSession { name, password } => {
+                    self.screen_session(i, &files, name, password, peer, now)
+                }
+                Request::ScreenNewPassword { ticket, new } => {
+                    self.screen_new_password(i, &files, ticket, new, peer, now)
+                }
+                Request::ScreenReady { number } => (self.screen_ready(&files, *number, peer), now),
+                Request::ScreenUnlock { number, password } => {
+                    self.screen_unlock(&files, *number, password, peer, now)
+                }
+                Request::EndScreenSession { number, forced } => {
+                    (self.end_screen_session(&files, *number, *forced, peer), now)
+                }
+                Request::ScreenEvents => (self.screen_events(i, &files, peer), now),
+                Request::ScreenSessions { numbers } => {
+                    (self.screen_sessions(&files, numbers, peer), now)
+                }
+                Request::SessionOf { login } => (self.session_of(&files, *login, peer), now),
                 Request::Session { name, password, term, command, console } => {
                     let at_terminal = signin::At { term, console: *console };
                     let (answer, at) = self.session(
@@ -1184,6 +1228,21 @@ impl Authd {
         peer: Peer,
         now: Instant,
     ) -> Result<(), (Answer, Instant)> {
+        self.check_password_why(files, name, password, source, peer, now)
+            .map_err(|(answer, at, _)| (answer, at))
+    }
+
+    /// Checks `password` as [`Authd::check_password_from`] does, and says
+    /// what a refusal refused, for the screens' words (ADR 1120).
+    fn check_password_why(
+        &mut self,
+        files: &Files,
+        name: &str,
+        password: &[u8],
+        source: String,
+        peer: Peer,
+        now: Instant,
+    ) -> Result<(), (Answer, Instant, Checked)> {
         let right = match files.user(name) {
             // The hash is made all the same, so that the time taken does
             // not say whether the account is there.
@@ -1206,13 +1265,7 @@ impl Authd {
                     peer.process,
                     peer.user
                 );
-                let why = format!(
-                    "the account {} is disabled: an administrator enables it with elevate user \
-                     enable {}",
-                    shown(name),
-                    shown(name)
-                );
-                Err((Answer::Refused(why), now))
+                Err((Answer::Refused(disabled_words(name)), now, Checked::Closed))
             }
             (Ok(true), Some(day)) => {
                 self.wrong.remove(&key);
@@ -1222,7 +1275,8 @@ impl Authd {
                     peer.process,
                     peer.user
                 );
-                Err((Answer::Refused(lifecycle::ended_words(&shown(name), day)), now))
+                let why = lifecycle::ended_words(&shown(name), day);
+                Err((Answer::Refused(why), now, Checked::Closed))
             }
             (Ok(true), None) => {
                 self.wrong.remove(&key);
@@ -1239,9 +1293,9 @@ impl Authd {
                     peer.user,
                     wrong.count
                 );
-                Err((Answer::Refused(request::WRONG_PASSWORD.into()), wrong.next))
+                Err((Answer::Refused(request::WRONG_PASSWORD.into()), wrong.next, Checked::Wrong))
             }
-            (Err(why), _) => Err((Answer::Refused(why), now)),
+            (Err(why), _) => Err((Answer::Refused(why), now, Checked::Failed)),
         }
     }
 
@@ -1397,6 +1451,9 @@ impl Authd {
             if self.help_shell_ended(process, now) {
                 continue;
             }
+            if self.screen_process_ended(process, ended) {
+                continue;
+            }
             self.console.shell_ended(process);
             self.console.follow_ended(process);
             if let Some(session) = self.sessions.remove(&process) {
@@ -1448,6 +1505,16 @@ impl Authd {
             self.close_idle_keyrings();
         }
         self.people.let_go();
+        // A person's runtime folder goes with their last session and their
+        // last process (ADR 1120).
+        let signed_in: HashSet<u32> = self
+            .sessions
+            .values()
+            .filter(|session| !session.elevated)
+            .map(|session| session.number)
+            .chain(self.screens.people())
+            .collect();
+        signin::remove_runtime_folders(|number| signed_in.contains(&number));
     }
 
     /// Checks the password of an elevate or unlock request from `peer`,
@@ -1558,12 +1625,18 @@ impl Authd {
         };
         let relay = descriptors.pop();
         let mut env = elevate::environment(&root, &user, asked.term, asked.language, &plan.shown);
-        // A help screen is a console's: its commands show no windows.
-        env.extend(elevate::display(asked.display, peer.user).filter(|_| !in_help));
+        // A help screen is a console's: its commands show no windows. One
+        // asked for in a screen session shows in that session, whatever
+        // socket the asker named (ADR 1120).
+        let display = match self.screens.open_number(peer.login) {
+            Some(number) => Some(format!("WAYLAND_DISPLAY={}", signin::wayland_display(number))),
+            None => elevate::display(asked.display, peer.user),
+        };
+        env.extend(display.filter(|_| !in_help));
         // Anywhere else, in the asker's own domain, as their sessions run
         // (ADR 0946).
         let domain = help_domain.or_else(|| self.people.of(&user));
-        let process = match elevate::start(&descriptors, &plan, &env, domain) {
+        let process = match elevate::start(&descriptors, &plan, &env, domain, peer.login) {
             Ok(process) => process as i32,
             Err(why) => return (Answer::Refused(why), now),
         };
@@ -1710,8 +1783,10 @@ impl Authd {
     ) -> (Answer, Instant) {
         // A program checks only the password of the user it runs for, as
         // a screen lock does; sign-in, which checks anyone's, runs as
-        // root. The answer is the same whether the account is there.
-        if !peer.is_root() && files.user(name).is_none_or(|u| u.uid != peer.user) {
+        // root, and so may sessiond, which draws the system's screens
+        // (ADR 1120). The answer is the same whether the account is there.
+        let anyone = peer.is_root() || screens::is_sessiond(files, peer);
+        if !anyone && files.user(name).is_none_or(|u| u.uid != peer.user) {
             let why = "a program checks only the password of the user it runs for";
             return (Answer::Refused(why.into()), now);
         }
@@ -2451,7 +2526,9 @@ impl Authd {
             return (Answer::Refused(format!("there is no account {}", shown(name))), now);
         };
         if !peer.is_root() {
-            if peer.user != user.uid {
+            // sessiond asks for the person at the screen, with their
+            // password now, as they would themselves (ADR 1120).
+            if peer.user != user.uid && !screens::is_sessiond(files, peer) {
                 let why = "only its owner, or an administrator inside elevate, changes a password";
                 return (Answer::Refused(why.into()), now);
             }
@@ -2506,6 +2583,7 @@ impl Authd {
                 .into());
         };
         self.unlocked.retain(|pane, _| pane.user != user.uid);
+        self.screens.ending_all_of(user.uid);
         for (&process, _) in self.sessions.iter().filter(|(_, s)| s.elevated && s.name == user.name)
         {
             signal_command(process, libc::SIGKILL);
@@ -3266,6 +3344,15 @@ fn retire(number: u32, name: &str, day: &str) -> Result<(), String> {
     file.sync_all().map_err(failed)
 }
 
+/// What someone who gave the right password for the disabled account
+/// `name` is told.
+fn disabled_words(name: &str) -> String {
+    let name = shown(name);
+    format!(
+        "the account {name} is disabled: an administrator enables it with elevate user enable {name}"
+    )
+}
+
 /// Puts the hash of `password` in `name`'s line of the passwords file. A
 /// disabled account stays disabled, unless `enable`.
 /// Gives `user` the password `new` as a change of password: when it is
@@ -3785,9 +3872,10 @@ impl Client {
         }
         self.answer = None;
         // One whose session runs waits for its end, consoled's prompts
-        // connection for the next prompt, and help-session's for its
-        // session's events; the rest are done.
-        if sent && (self.session.is_some() || self.prompter || self.help.is_some()) {
+        // connection for the next prompt, and help-session's and
+        // sessiond's for their sessions' events; the rest are done.
+        let held = self.session.is_some() || self.prompter || self.help.is_some();
+        if sent && (held || self.screen_events) {
             self.deadline = now + SESSION_TIME;
         } else {
             self.done = true;
@@ -3816,6 +3904,7 @@ impl Authd {
             self.help_tick(now);
             self.wrong.retain(|_, wrong| now.saturating_duration_since(wrong.next) < FORGET);
             self.unlocked.retain(|_, until| *until > now);
+            self.screens.forget_held(now);
             self.console.tidy(now);
             self.end_admin_shells(now);
             self.end_follows(now);
@@ -3868,6 +3957,7 @@ impl Authd {
                 .chain(self.console.next_check(now))
                 .chain(time_next)
                 .chain(ends_next)
+                .chain(self.screens.held_until())
                 .min();
             let timeout = next.map(|at| {
                 at.saturating_duration_since(now).min(Duration::from_secs(60))
@@ -3999,6 +4089,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     own_dir(keyring::FOLDER, 0o700)?;
     own_dir(console::FOLDER, 0o700)?;
     own_dir(console::clients::FOLDER, 0o700)?;
+    // The screen sessions' sockets, each in a folder of root's (ADR 1120).
+    own_dir(signin::SCREENS, 0o755)?;
     let dir = Path::new(accounts::SOCKET).parent().unwrap_or(Path::new("/"));
     own_dir(&dir.to_string_lossy(), 0o755)?;
     record_boot();
@@ -4051,6 +4143,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         people: people::People::default(),
         times: managing::Times::default(),
         ends: lifecycle::Ends::default(),
+        screens: screens::Screens::default(),
     };
     authd.start_blocking();
     authd.run_loop().map_err(|e| util::failed(&"authd", e))?;
@@ -4123,12 +4216,13 @@ mod tests {
     fn root_and_the_account_itself_read_its_end_date() {
         let mut files = three_accounts(&[]);
         files.lifecycle = Lifecycle::parse("1001 expires 2027-06-30\n1001 change-password yes\n");
-        let (root, bob) = (Peer { process: 9, user: 0 }, Peer { process: 9, user: 1001 });
+        let (root, bob) =
+            (Peer { process: 9, user: 0, login: 0 }, Peer { process: 9, user: 1001, login: 0 });
         let said = "expires=2027-06-30 change-password=yes password-changed=-";
         for peer in [root, bob] {
             assert_eq!(lifecycle_of(&files, "bob", peer), Answer::Done(said.into()));
         }
-        let carol = Peer { process: 9, user: 1002 };
+        let carol = Peer { process: 9, user: 1002, login: 0 };
         // Anyone else gets one refusal, whether the account is there or not.
         let refused = lifecycle_of(&files, "bob", carol);
         assert!(
@@ -4147,9 +4241,10 @@ mod tests {
         // through `person`, as disabling an account does.
         let files = three_accounts(&[]);
         let what = "removes another account's second steps";
-        let refused = person(&files, "carol", Peer { process: 9, user: 1000 }, what).unwrap_err();
+        let refused =
+            person(&files, "carol", Peer { process: 9, user: 1000, login: 0 }, what).unwrap_err();
         assert_eq!(refused, format!("only an administrator, inside elevate, {what}"));
-        let root = Peer { process: 9, user: 0 };
+        let root = Peer { process: 9, user: 0, login: 0 };
         assert_eq!(person(&files, "carol", root, what).map(|u| u.uid), Ok(1002));
         assert!(person(&files, "root", root, what).is_err(), "root is no person's account");
         assert!(person(&files, "nobody", root, what).is_err());

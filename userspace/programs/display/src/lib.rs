@@ -37,10 +37,10 @@ use std::io;
 
 pub use radix_abi::display as abi;
 use radix_abi::display::{
-    ASK_BEAT, ATTENTION_END, Buffer, CHANGE, CardInfo, DROP, FORMAT_XRGB8888, GET, Get, LEND, LIST,
-    MAKE_BLOB, MAKE_BUFFER, MAKE_PICTURE, MOVE_POINTER, Mode, PART_INFO, PART_MODES,
-    PART_MONITOR_DATA, PICTURE_KEPT, PUT, Picture, PipeInfo, PlaneInfo, RETURN, STAND_UNDER,
-    ScreenInfo, Thing,
+    ASK_BEAT, ATTENTION_END, ATTENTION_PASS, Buffer, CHANGE, CardInfo, DROP, FORMAT_XRGB8888, GET,
+    Get, LEND, LIST, MAKE_BLOB, MAKE_BUFFER, MAKE_PICTURE, MOVE_POINTER, Mode, PART_INFO,
+    PART_MODES, PART_MONITOR_DATA, PICTURE_KEPT, PUT, Picture, PipeInfo, PlaneInfo, RECALL, RETURN,
+    STAND_UNDER, ScreenInfo, Thing,
 };
 
 use wire::{ChangeBytes, PutBytes};
@@ -356,5 +356,28 @@ impl<C: Control> Holder<C> {
     /// EPERM for a holder that has not the attention file.
     pub fn stand_under(&self) -> io::Result<()> {
         self.file.control(STAND_UNDER, 0, &mut []).map(|_| ())
+    }
+
+    /// RECALL: takes the front back from every holder stacked over this
+    /// one (ADR 1122), which each read EVENT_RECALLED.
+    ///
+    /// # Errors
+    ///
+    /// EBUSY if no holder is stacked over this one; EPERM while another
+    /// holder is raised.
+    pub fn recall(&self) -> io::Result<()> {
+        self.file.control(RECALL, 0, &mut []).map(|_| ())
+    }
+
+    /// ATTENTION_PASS: the holder the secure key raised passes the raise
+    /// to the holder whose description is in the caller's slot `slot`,
+    /// which must be directly over it (ADR 1122).
+    ///
+    /// # Errors
+    ///
+    /// EPERM unless this holder is raised by the key itself; EINVAL if
+    /// that holder is not directly over this one.
+    pub fn attention_pass(&self, slot: u32) -> io::Result<()> {
+        self.file.control(ATTENTION_PASS, u64::from(slot), &mut []).map(|_| ())
     }
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! As *install-dvd*, from the ISO written whole to a USB stick, as people
-//! write a Linux ISO (ADR 1117): the firmware starts it under UEFI, Spark
+//! write a Linux ISO (ADR 1140): the firmware starts it under UEFI, Spark
 //! finds the ISO 9660 volume labelled DUKOVO_LIVE on the stick's disk,
 //! which has no partitions, and mounts it as the live medium, and the
 //! live system installs Dukovo onto a blank disk from the signed release

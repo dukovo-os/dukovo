@@ -319,12 +319,16 @@ pub fn root_account(users: impl Iterator<Item = User>) -> User {
 /// slot `domain`, the asker's (ADR 0946) or a help screen's, whose end
 /// ends it (ADR 0540), it runs in that domain and holds it in
 /// SLOT_DOMAIN with the rights [`signin::DIVIDE`]; without one, in
-/// authd's, holding none. Returns the process's number.
+/// authd's, holding none. It joins the login session `login` of the
+/// program that asked, unless that is 0, none (ADR 1121), so that an
+/// elevated window belongs to the session it shows in. Returns the
+/// process's number.
 pub fn start(
     fds: &[OwnedFd],
     plan: &Plan,
     env: &[String],
     domain: Option<u32>,
+    login: u64,
 ) -> Result<u64, String> {
     let failed = |what: &'static str| {
         move |status: Status| format!("cannot elevate: {what}: {}", sys::status_name(status.0))
@@ -350,6 +354,10 @@ pub fn start(
         }
     }
     .map_err(failed("making its process"))?;
+    if login != 0 {
+        signin::give_login(child, signin::Login::Join(login))
+            .map_err(failed("joining its asker's login session"))?;
+    }
     let mut shares = vec![
         (startup::SLOT_ROOT, startup::SLOT_ROOT),
         (startup::SLOT_RANDOM, startup::SLOT_RANDOM),

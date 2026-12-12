@@ -447,6 +447,12 @@ These come from finished work; the releases themselves are in the
 | Item | Why it waits | Waits on |
 | --- | --- | --- |
 | The graphical sign-in, its startup-trouble menu and its elevate prompt; the version on the graphical sign-in (ADRs 0251, 0253, 0254, 0261) | Need the window manager, and come with its lock screen | Phase 22 |
+| `AskTimeFor` on the screens: a managed person's ask for more time (ADR 1111), drawn by the sign-in and lock screens and sent to authd by sessiond (ADR 1120) | Screen sessions' requests stop at what the sign-in, lock and secure screens need first | A later pull request of Phase 22 |
+| `SetPicture`: a person's sign-in picture, set by them or by root and read by sessiond, and the tiles' `picture` word (ADR 1120) | The tiles carry the word, and authd keeps no picture yet | A later pull request of Phase 22 |
+| The guest session: `Guest`, the tile's `guest` word, and ending and wiping a guest's session when authd starts again (ADR 1120) | The guest and the tiles' `guest` word are not made yet | A later pull request of Phase 22 |
+| Prompts chosen by login kind: a prompt of a `screen` session sent to sessiond and every other to consoled (ADRs 0251, 1120, 1121) | Every prompt still goes to consoled; the login session's kind is there to choose by | A later pull request of Phase 22 |
+| The `frozen` and `thawed` events on authd's `screen-events` connection, for a managed person's session frozen at the end of sign-in hours (ADRs 0941, 1120) | `screen-events` carries `ended` lines only | A later pull request of Phase 22 |
+| A screen session that authd takes back after authd restarted may not be ended by signals: its processes are no longer below authd, so authd may not signal them (ADR 1120) | authd keeps no capability to a screen session's domain after its keeper starts, and a restart keeps the sessions running on purpose | A decision by the maintainers |
 | The Precision Touchpad's reports (fingers, scrolling, gestures), touchpad sleep and wake (ADR 0235) | The desktop reads them | Phase 22 |
 | The lid lock, brightness keys and sleep; the sleep button; wake events (ADRs 0142, 0201) | Power management with the desktop | Phase 22 |
 | Mouse selection in the consoles, and fonts beyond Spleen's (ADR 0100) | Console polish | Phase 20 or a need |

@@ -36,9 +36,9 @@ use std::io;
 
 pub use radix_abi::input as abi;
 use radix_abi::input::{
-    EV_ABS, EV_KEY, EV_REL, EV_SW, INPUT_AXIS, INPUT_BITS, INPUT_INFO, INPUT_LIGHTS, INPUT_LIST,
-    INPUT_NAME, INPUT_PLACE, INPUT_SERIAL, INPUT_STATE, INPUT_TEXT_MAX, INPUT_TIE, InputAxis,
-    InputInfo, KEY_CODES,
+    EV_ABS, EV_KEY, EV_REL, EV_SW, INPUT_AXIS, INPUT_BITS, INPUT_INFO, INPUT_LAST, INPUT_LIGHTS,
+    INPUT_LIST, INPUT_NAME, INPUT_PLACE, INPUT_SERIAL, INPUT_STATE, INPUT_TEXT_MAX, INPUT_TIE,
+    InputAxis, InputInfo, KEY_CODES,
 };
 
 use kind::{Has, Kinds};
@@ -69,6 +69,20 @@ pub const BITS_MAX: usize = KEY_CODES as usize / 8;
 /// The kernel's answer was not the record it should be.
 fn short() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "the input device's answer was cut short")
+}
+
+/// When a device last said a key, a button, a motion or a touch
+/// (INPUT_LAST), in nanoseconds on the monotonic clock, asked of
+/// `control`, a description of _/devices/input/control_: 0 if none has
+/// since boot.
+///
+/// # Errors
+///
+/// The request's failure.
+pub fn last_input(control: &impl Control) -> io::Result<u64> {
+    let mut bytes = [0; 8];
+    control.control(INPUT_LAST, 0, &mut bytes)?;
+    Ok(u64::from_ne_bytes(bytes))
 }
 
 /// The number of each device there is, lowest first (INPUT_LIST), asked

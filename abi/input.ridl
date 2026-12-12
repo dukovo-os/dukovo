@@ -304,6 +304,13 @@ const INPUT_TEXT_MAX: u32 = 64;
 /// of each device there is, as many as fit, lowest first. Returns how
 /// many there are.
 const INPUT_LIST: u32 = 0x494e0010;
+/// On _/devices/input/control_: fills the buffer, 8 bytes at least, with
+/// a u64, the time of the last key, button, motion or touch any device
+/// said, in nanoseconds on the clock radix-process(2)'s `clock` calls
+/// monotonic, 0 if none has since boot. A switch, such as a lid, does not
+/// count. The graphical session's service measures idleness by it (ADR
+/// 1124). (Since Phase 22, ADR 1122.)
+const INPUT_LAST: u32 = 0x494e0011;
 
 /// InputChange's `what`: the device came.
 const DEVICE_ADDED: u32 = 1;

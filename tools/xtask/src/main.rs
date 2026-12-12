@@ -277,7 +277,7 @@ image's: its build.sh installs into $PORT_BUNDLE, and ob packs that into a
 signed out/bundles/<id>-<version>.dkv with its manifest, SBOM and licenses
 (ADR 0370). A port whose recipe has a [python] table is a Python
 application's bundle, whose packages come from the wheels built on the
-other ports (ADRs 0934, 0936 and 1118): `./ob ports` builds the other
+other ports (ADRs 0934, 0936 and 1141): `./ob ports` builds the other
 ports, then the wheels, each only when what it is built from changed, then
 these. No other command that builds the ports builds these.
 

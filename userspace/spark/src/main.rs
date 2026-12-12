@@ -738,7 +738,7 @@ const ISO_VOLUME_ID: core::ops::Range<usize> = 40..72;
 /// Whether `/devices/<name>`, a disk with no partitions, holds the
 /// install ISO: an ISO 9660 volume labelled [`LIVE_DISC_LABEL`], on an
 /// optical drive's disc (ADR 0433) or written whole to a disk, as to a
-/// USB stick, which the firmware starts as it starts the DVD (ADR 1117).
+/// USB stick, which the firmware starts as it starts the DVD (ADR 1140).
 fn live_disc(root: &Dir, name: &str) -> bool {
     let Ok(device) = root.open(&format!("devices/{name}"), OpenFlags::NONE, Rights::READ) else {
         return false;

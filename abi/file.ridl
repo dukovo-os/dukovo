@@ -356,7 +356,7 @@ const SOCKET_NAME_MAX: u64 = 107;
 const PIPE_SIZE_MAX: u64 = 1048576;
 
 /// A file.
-interface file = 0x000c version 14 {
+interface file = 0x000c version 15 {
     kind = file;
     /// Reads from byte `offset` into `buffer`; returns how many bytes it
     /// read, fewer than asked at the end of the file. Needs the read right.
@@ -830,4 +830,15 @@ interface file = 0x000c version 14 {
     /// watch file. (Since version 14, ADR 0615.)
     method watch_remove = 45 (watch: u32) -> ()
         raises [no_such_slot, empty_slot, invalid_argument];
+    /// The process at the other end of a connected Unix socket, as
+    /// `socket_state` gives it, with its login session (radix-process(2)'s
+    /// `new_login`): the session's number and its kind, a LoginKind's
+    /// value. Like the rest, they are as they were when the connection was
+    /// made or the listening began. A service tells by them whether a
+    /// client is in the graphical session it serves. Fails with
+    /// not_connected for a Unix socket that is not connected; a network
+    /// socket answers 0 for all five. (Since version 15, ADR 1121.)
+    method socket_peer = 46 ()
+        -> (process: u64, user: u32, group: u32, login: u64, login_kind: u32)
+        raises [no_such_slot, empty_slot, not_socket, not_connected];
 }

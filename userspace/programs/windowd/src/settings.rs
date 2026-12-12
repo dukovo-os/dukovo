@@ -527,6 +527,27 @@ fn names_a_theme(name: &str) -> bool {
         && name.chars().all(|letter| plain(letter) || letter == '-')
 }
 
+/// The most seconds a screen may stay unused before it locks: a day.
+const LOCK_AFTER_SECONDS: RangeInclusive<u32> = 0..=86400;
+
+/// What is set of when a screen session locks, which sessiond acts on
+/// (`session.*`). A window server of a screen session sends it on the
+/// link to sessiond; any other has no use for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Locking {
+    /// Seconds without input after which the screen locks; 0 for
+    /// never.
+    pub lock_after: u32,
+    /// Whether closing the lid locks the screen.
+    pub lock_on_lid: bool,
+}
+
+impl Default for Locking {
+    fn default() -> Locking {
+        Locking { lock_after: 300, lock_on_lid: true }
+    }
+}
+
 /// What the person has set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -561,6 +582,8 @@ pub struct Settings {
     pub magnifier: Magnifying,
     /// What is set of the keyboard's aids.
     pub keys: Keys,
+    /// What is set of when the screen locks.
+    pub session: Locking,
 }
 
 impl Default for Settings {
@@ -580,6 +603,7 @@ impl Default for Settings {
             colors: Colors::default(),
             magnifier: Magnifying::default(),
             keys: Keys::default(),
+            session: Locking::default(),
         }
     }
 }
@@ -852,6 +876,14 @@ impl Settings {
                     "colors.on" => {
                         let on = reading.flag(&key, value);
                         self.colors.on = on.unwrap_or(self.colors.on);
+                    }
+                    "session.lock_after" => {
+                        let seconds = reading.whole(&key, value, &LOCK_AFTER_SECONDS);
+                        self.session.lock_after = seconds.unwrap_or(self.session.lock_after);
+                    }
+                    "session.lock_on_lid" => {
+                        let locks = reading.flag(&key, value);
+                        self.session.lock_on_lid = locks.unwrap_or(self.session.lock_on_lid);
                     }
                     "keyboard.sticky_keys" => {
                         self.keys.sticky = reading.flag(&key, value).or(self.keys.sticky);
@@ -1556,6 +1588,47 @@ mod tests {
         );
         let kept = Notifications { position: Corner::BottomLeft, timeout_seconds: 10, ..as_built };
         assert_eq!(settings.notifications, kept);
+    }
+
+    #[test]
+    fn the_screen_locks_after_five_minutes_and_when_the_lid_closes_unless_set_otherwise() {
+        let (settings, wrong) = laid(&[]);
+        assert!(wrong.is_empty());
+        assert_eq!(settings.session, Locking { lock_after: 300, lock_on_lid: true });
+        let system = r#"{ "session": { "lock_after": 600, "lock_on_lid": false } }"#;
+        let personal = r#"{ "session": { "lock_after": 0 } }"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        assert_eq!(wrong, [] as [&str; 0]);
+        // Never, from the person's file, over the system's 600; the lid
+        // is as the system's file has it.
+        assert_eq!(settings.session, Locking { lock_after: 0, lock_on_lid: false });
+        let (settings, _) = laid(&[r#"{ "session": { "lock_after": 86400 } }"#]);
+        assert_eq!(settings.session.lock_after, 86400);
+    }
+
+    #[test]
+    fn a_lock_setting_that_is_wrong_is_named_and_stays_as_it_was() {
+        let system = r#"{ "session": { "lock_after": 120, "lock_on_lid": false } }"#;
+        let wrong_ones = r#"{ "session": {
+            "lock_after": 86401, "lock_on_lid": "yes", "lock_never": true
+        } }"#;
+        let (settings, wrong) = laid(&[system, wrong_ones]);
+        assert_eq!(
+            wrong,
+            [
+                "personal: `session.lock_after` is 86401, not a whole number from 0 to 86400",
+                "personal: `session.lock_never` is not a setting windowd knows",
+                "personal: `session.lock_on_lid` is \"yes\", not true or false",
+            ]
+        );
+        assert_eq!(settings.session, Locking { lock_after: 120, lock_on_lid: false });
+        let (_, wrong) = laid(&[r#"{ "session": { "lock_after": -1 } }"#]);
+        assert_eq!(
+            wrong,
+            ["system: `session.lock_after` is -1, not a whole number from 0 to 86400"]
+        );
+        let (_, wrong) = laid(&[r#"{ "session": { "lock_after": 1.5 } }"#]);
+        assert_eq!(wrong.len(), 1);
     }
 
     #[test]

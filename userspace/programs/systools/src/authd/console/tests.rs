@@ -8,7 +8,7 @@ use super::*;
 
 /// A peer for the tests: a process of root's.
 fn admind(process: u64) -> Peer {
-    Peer { process, user: 0 }
+    Peer { process, user: 0, login: 0 }
 }
 
 /// An account's file with one of everything.
@@ -448,7 +448,7 @@ fn a_sign_in_that_is_to_choose_a_password_asks_for_it_after_the_second_step() {
 #[test]
 fn wrong_tries_are_counted_for_the_account_and_where_they_come_from() {
     let state = State::default();
-    let peer = Peer { process: 50, user: 1000 };
+    let peer = Peer { process: 50, user: 1000, login: 0 };
     let begin =
         Console::Begin { from: "192.0.2.7".into(), name: "chase".into(), password: b"x".to_vec() };
     assert_eq!(

@@ -115,6 +115,8 @@ pub fn fork_returning(
         if parent.jit() {
             child.allow_jit();
         }
+        // The child has not started.
+        let _ = child.set_login(parent.login());
         child.linux.copy_from(&parent.linux);
         // It has not started: it has its parent's credentials from the
         // first, its name and its place in a user map, until either

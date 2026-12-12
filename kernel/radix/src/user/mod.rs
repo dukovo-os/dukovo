@@ -60,6 +60,7 @@ mod jit;
 pub mod launch;
 mod linux;
 mod loader;
+pub mod logins;
 pub(crate) mod memberships;
 pub(crate) mod memory;
 mod methods;

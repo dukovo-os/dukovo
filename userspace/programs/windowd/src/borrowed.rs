@@ -200,6 +200,24 @@ impl Borrowed {
         }
     }
 
+    /// No loan: the screens of a screen session come from sessiond
+    /// over its holder, so there is no consoled to hear, to write to
+    /// or to ask again. Every call on it does nothing.
+    pub fn none() -> Borrowed {
+        Borrowed {
+            consoled: None,
+            console: 0,
+            line: Vec::new(),
+            early: Vec::new(),
+            readers: Readers::default(),
+            screen: None,
+            out: Out::default(),
+            stands: PathBuf::new(),
+            asking: None,
+            retry: Retry::none(),
+        }
+    }
+
     /// The loan of a desktop that stands in `console`, over the
     /// connection `consoled`, which asks at `stands` to stand there
     /// again.
@@ -485,6 +503,17 @@ mod tests {
         let (ours, consoled) = UnixStream::pair().unwrap();
         ours.set_nonblocking(true).unwrap();
         (Borrowed::over(ours, 2, stands), consoled)
+    }
+
+    #[test]
+    fn no_loan_hears_asks_and_writes_nothing() {
+        let mut borrowed = Borrowed::none();
+        assert_eq!(borrowed.hear(0), []);
+        assert!(borrowed.consoled().is_none() && !borrowed.writes() && !borrowed.told_early());
+        assert_eq!(borrowed.due(), None);
+        assert!(!borrowed.leaves_for(3).unwrap());
+        borrowed.stand_again(u64::MAX, || panic!("asks no consoled"));
+        assert_eq!(borrowed.due(), None);
     }
 
     #[test]
