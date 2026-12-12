@@ -28,12 +28,13 @@ mod idle;
 mod input;
 mod link;
 mod power;
+mod prompts;
 mod sessions;
 mod settings;
 mod socket;
 mod ui;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -46,7 +47,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ::display::loan::reader::{Screen, Speech};
 use ::display::loan::{Ask, Power, Told};
 use ::display::screen_link::{Look, Said};
-use accounts::request::{Answer, Request};
+use accounts::request::{Answer, Prompted, Request};
 use accounts::screens::{Ended, ScreenEvent, ScreenRefusal, Tile};
 use radix_abi::process::LoginKind;
 use screen_loan::Borrowed;
@@ -66,10 +67,11 @@ use crate::idle::{Showing, Step};
 use crate::input::{Heard as Input, Input as Devices};
 use crate::link::Link;
 use crate::power::{Asked, Open};
+use crate::prompts::Prompts;
 use crate::sessions::{Do, Layer, Locks, Number, Phase, Sessions};
 use crate::settings::Settings;
 use crate::socket::{Arrived, Listening, Peer, Request as Asking};
-use crate::ui::{Checking, Intent, Password, Speak, Ui};
+use crate::ui::{Answer as Given, Checking, Intent, Password, Speak, Ui};
 
 /// A second, in nanoseconds.
 const SECOND: u64 = 1_000_000_000;
@@ -271,6 +273,11 @@ struct Sessiond {
     last_input: u64,
     power_check: Option<(PowerItem, Needs)>,
     going: Option<Going>,
+    /// The passwords and answers programs of the sessions ask for.
+    prompts: Prompts,
+    /// The sessions told that a prompt waits for them, whose window
+    /// servers show the banner of `secure-key = "required"`.
+    told_waiting: BTreeSet<Number>,
 }
 
 impl Sessiond {
@@ -332,6 +339,8 @@ impl Sessiond {
             last_input: 0,
             power_check: None,
             going: None,
+            prompts: Prompts::default(),
+            told_waiting: BTreeSet::new(),
         }
     }
 
@@ -388,6 +397,7 @@ impl Sessiond {
                 self.heard_input(heard, now);
             }
             self.tick(now);
+            self.offer_prompts(now);
             self.borrowed.write();
             for link in self.links.values_mut() {
                 link.write();
@@ -650,7 +660,18 @@ impl Sessiond {
     fn raised(&mut self, now: u64) {
         match self.sessions.lent().and_then(|number| self.sessions.get(number)) {
             Some(session) => {
-                let name = session.name.clone();
+                let (number, name) = (session.number, session.name.clone());
+                // A prompt that waits for the session shows in place of
+                // the choices: the key proves it is the system asking.
+                if let Some(asked) = self.prompts.first_for(number).cloned() {
+                    let (shows, done) = self.sessions.prompt(number, now);
+                    if shows {
+                        eprintln!("sessiond: prompt {} of session {number} shows", asked.id);
+                        self.ui.prompt_screen(&asked, true);
+                        self.perform(done, now);
+                        return;
+                    }
+                }
                 self.ui.secure_screen(&name);
             }
             None => {
@@ -697,6 +718,13 @@ impl Sessiond {
                     self.ended(number, how, now);
                 }
                 authd::Heard::Answer(asked, answer) => self.answered(asked, answer, now),
+                authd::Heard::Prompt(prompt) => {
+                    if let Some((id, typed)) = self.prompts.heard(prompt) {
+                        self.prompted(id, typed, now);
+                    }
+                }
+                // authd tells again the prompts that still wait.
+                authd::Heard::PromptsConnected => self.prompts.clear(),
             }
             self.dirty = true;
         }
@@ -766,11 +794,14 @@ impl Sessiond {
             (For::Tiles | For::Ready(_) | For::End(_), Answer::Refused(words)) => {
                 eprintln!("sessiond: authd refused: {words}");
             }
+            (For::Prompted(id), Answer::Refused(words)) => {
+                eprintln!("sessiond: authd refused the answer to prompt {id}: {words}");
+            }
             // authd wrote down the sign-in just before it answered, and
             // the one who signed in last is the first tile: the tiles
             // asked for when the session opened came before that.
             (For::Ready(_), Answer::Done(_)) => self.ask_tiles(now),
-            (For::End(_), Answer::Done(_)) => {}
+            (For::End(_) | For::Prompted(_), Answer::Done(_)) => {}
         }
     }
 
@@ -838,6 +869,8 @@ impl Sessiond {
         self.links.remove(&number);
         self.opened.remove(&number);
         self.adopting.remove(&number);
+        self.prompts.ended(number);
+        self.told_waiting.remove(&number);
         let done = self.sessions.ended(number, now);
         self.perform(done, now);
         if let Some(name) = name {
@@ -1183,7 +1216,87 @@ impl Sessiond {
                 self.power_confirmed(item, administrator, now);
             }
             Intent::Aid(aid, on) => self.turn(aid, on, true),
+            Intent::Prompted { id, answer } => {
+                let typed = match answer {
+                    Given::Password(password) => Prompted::Password(password.take()),
+                    Given::Chose(choice) => Prompted::Chose(choice),
+                    Given::Canceled => Prompted::Cancelled,
+                };
+                // Never what was given: only that it was.
+                if let Some(asked) = self.prompts.take(id) {
+                    eprintln!("sessiond: prompt {id} of session {} answered", asked.session);
+                    self.prompted(id, typed, now);
+                }
+                // The session's next prompt shows, or the session again.
+                self.offer_prompts(now);
+            }
         }
+    }
+
+    /// Tells authd what was given at prompt `id`.
+    fn prompted(&mut self, id: u64, typed: Prompted, now: u64) {
+        let request = Request::Prompted { id, typed };
+        self.authd.ask(request, &[], For::Prompted(id), now);
+    }
+
+    /// Shows the first prompt that waits for the person's session, when
+    /// it may show (section 4.8), and leaves the prompt's page once none
+    /// waits. A prompt opens by itself over the session in front; with
+    /// `secure-key = "required"` it opens only on the secure screen the
+    /// key brings, and the session's window server shows a banner
+    /// meanwhile. A secure screen the person opened with the key stays:
+    /// the prompt waits until it is closed. Also tells each session's
+    /// window server whether a prompt waits for it.
+    fn offer_prompts(&mut self, now: u64) {
+        let required = self.settings.secure_key_required;
+        if required {
+            let waiting: BTreeSet<Number> = self.prompts.sessions().collect();
+            for (number, said) in waiting
+                .difference(&self.told_waiting)
+                .map(|&number| (number, Said::PromptWaiting))
+                .chain(self.told_waiting.difference(&waiting).map(|&n| (n, Said::PromptNone)))
+            {
+                if let Some(link) = self.links.get_mut(&number) {
+                    link.say(&said);
+                }
+            }
+            self.told_waiting = waiting;
+        }
+        let first = self.sessions.chosen().and_then(|number| self.prompts.first_for(number));
+        let Some(asked) = first.cloned() else {
+            if self.ui.prompt_shown().is_some() || self.sessions.prompting().is_some() {
+                self.leave_prompt(now);
+            }
+            return;
+        };
+        let raised = self.sessions.raised();
+        let opens = self.sessions.prompting() != Some(asked.session);
+        if opens && (raised || required) {
+            return;
+        }
+        let (shows, done) = self.sessions.prompt(asked.session, now);
+        if shows && self.ui.prompt_shown() != Some(asked.id) {
+            eprintln!("sessiond: prompt {} of session {} shows", asked.id, asked.session);
+            self.ui.prompt_screen(&asked, raised);
+            self.dirty = true;
+        }
+        self.perform(done, now);
+    }
+
+    /// No prompt waits for the session sessiond showed prompts for, at
+    /// `now`: it is in front again, as it was, and a secure screen the
+    /// key brought for them ends.
+    fn leave_prompt(&mut self, now: u64) {
+        let raised = self.sessions.raised();
+        let mut done = self.sessions.prompt_done(now);
+        if raised {
+            done.extend(self.sessions.secure_done(false, false));
+        }
+        if self.ui.prompt_shown().is_some() {
+            self.ui.people_screen();
+        }
+        self.perform(done, now);
+        self.dirty = true;
     }
 
     /// Asks authd to open the session of `name` with `request`, sent with

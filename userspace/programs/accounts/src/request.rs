@@ -1597,6 +1597,18 @@ pub enum Prompted {
     Elsewhere,
 }
 
+/// Shows what kind of answer it is, and never a password's bytes.
+impl std::fmt::Debug for Prompted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Prompted::Password(_) => write!(f, "Password(..)"),
+            Prompted::Chose(choice) => write!(f, "Chose({})", choice.word()),
+            Prompted::Cancelled => write!(f, "Cancelled"),
+            Prompted::Elsewhere => write!(f, "Elsewhere"),
+        }
+    }
+}
+
 /// The kind of a [`Request::Choose`] question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Question {
@@ -2665,7 +2677,6 @@ impl Request {
                 wipe(ticket);
                 wipe(new);
             }
-            Request::Prompted { typed: Prompted::Password(password), .. } => wipe(password),
             Request::Passwd { current, new, .. } => {
                 wipe(current);
                 wipe(new);
@@ -2708,8 +2719,7 @@ impl Request {
             // Its own Drop wipes it.
             | Request::Console(_)
             | Request::Prompts { .. }
-            | Request::Prompted { typed: Prompted::Chose(_) | Prompted::Cancelled, .. }
-            | Request::Prompted { typed: Prompted::Elsewhere, .. }
+            | Request::Prompted { .. }
             | Request::Choose { .. }
             | Request::Disable { .. }
             | Request::Enable { .. }

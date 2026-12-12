@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What sessiond's own screens show, and what the person's keys and
-//! clicks do on them (sections 4.2, 4.4, 4.6, 4.7 and 4.13 of the
+//! clicks do on them (sections 4.2, 4.4, 4.6, 4.7, 4.8 and 4.13 of the
 //! design).
 //!
 //! [`Ui`] keeps the page and its fields, and builds the
@@ -12,15 +12,21 @@
 //! [`Secret`] and leaves it only in an intent, as the bytes the request
 //! to authd carries and wipes.
 
+use accounts::request::{Choice, Question};
 use accounts::screens::{ScreenRefusal, Tile};
 use session_screens::Secret;
 use session_screens::view::{
-    Aid, Button, ChangePassword, Control, Corners, Entry, Field, FieldText, FieldView, Line, Mark,
-    NewPassword, Note, Page as PageView, Panel, People, Person, PowerCheck, PowerItem, Purpose,
-    Secure, TILES_SHOWN, TileView, View,
+    Aid, Button, ChangePassword, Command, Control, Corners, Entry, Field, FieldText, FieldView,
+    Line, Mark, NewPassword, Note, Page as PageView, Panel, People, Person, PowerCheck, PowerItem,
+    Prompt, Purpose, Secure, TILES_SHOWN, TileView, View,
 };
 
+use crate::prompts::{Asked, What};
 use crate::sessions::Number;
+
+/// The most characters of a command line a prompt shows on its one
+/// line, before Show all.
+const COMMAND_LINE_MOST: usize = 44;
 
 /// How long the notice of the secure key shows, in nanoseconds.
 const NOTICE_FOR: u64 = 3_000_000_000;
@@ -112,6 +118,24 @@ pub enum Intent {
     },
     /// An aid of the accessibility menu was turned on or off.
     Aid(Aid, bool),
+    /// The answer to prompt `id`.
+    Prompted {
+        /// authd's number for the prompt.
+        id: u64,
+        /// What the person gave.
+        answer: Answer,
+    },
+}
+
+/// What the person gave at a prompt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// The password typed.
+    Password(Password),
+    /// The answer chosen to an app's question.
+    Chose(Choice),
+    /// Cancel or Escape.
+    Canceled,
 }
 
 /// The bytes of a typed password on their way to authd. They are wiped
@@ -227,6 +251,11 @@ enum Page {
         words: String,
         try_again: Option<String>,
     },
+    Prompt {
+        asked: Asked,
+        password: Secret,
+        all_shown: bool,
+    },
 }
 
 /// sessiond's own screens.
@@ -332,7 +361,27 @@ impl Ui {
             Page::ChangePassword { name, .. } => format!("the password change of {name}"),
             Page::PowerCheck { .. } => "the power check".to_owned(),
             Page::Note { words, .. } => format!("the note `{words}`"),
+            Page::Prompt { asked, .. } => format!("the prompt of session {}", asked.session),
         }
+    }
+
+    /// The number of the prompt that shows, if one does.
+    pub fn prompt_shown(&self) -> Option<u64> {
+        match &self.page {
+            Page::Prompt { asked, .. } => Some(asked.id),
+            _ => None,
+        }
+    }
+
+    /// Shows the prompt `asked`, on the secure screen. One that shows
+    /// already keeps what was typed. With `proven`, the secure key
+    /// brought it, and counts as pressed.
+    pub fn prompt_screen(&mut self, asked: &Asked, proven: bool) {
+        self.secure_key_pressed |= proven;
+        if self.prompt_shown() == Some(asked.id) {
+            return;
+        }
+        self.show(Page::Prompt { asked: asked.clone(), password: Secret::new(), all_shown: false });
     }
 
     /// What the page waits for authd to answer, if it waits.
@@ -356,7 +405,10 @@ impl Ui {
     pub fn on_secure(&self) -> bool {
         matches!(
             self.page,
-            Page::Secure { .. } | Page::ChangePassword { .. } | Page::PowerCheck { .. }
+            Page::Secure { .. }
+                | Page::ChangePassword { .. }
+                | Page::PowerCheck { .. }
+                | Page::Prompt { .. }
         )
     }
 
@@ -445,8 +497,11 @@ impl Ui {
     /// system's own.
     pub fn secure_key(&mut self, now: u64) {
         self.secure_key_pressed = true;
-        if let Page::Panel(state) = &mut self.page {
-            state.password.clear();
+        match &mut self.page {
+            Page::Panel(PanelState { password, .. }) | Page::Prompt { password, .. } => {
+                password.clear();
+            }
+            _ => {}
         }
         self.notice = Some(("This is the system's own screen.".to_owned(), now + NOTICE_FOR));
         self.spoken.push(Speak::Page);
@@ -691,6 +746,66 @@ impl Ui {
                 words: words.clone(),
                 button: try_again.as_ref().map(|_| Button::TryAgain),
             }),
+            Page::Prompt { asked, password, all_shown } => {
+                PageView::Prompt(self.prompt_view(asked, password, *all_shown))
+            }
+        }
+    }
+
+    /// The view of the prompt `asked`, with what is typed in its field.
+    fn prompt_view(&self, asked: &Asked, password: &Secret, all_shown: bool) -> Prompt {
+        match &asked.what {
+            What::Password { name, asker, app, shown } => {
+                let app_shown = program_shown(app);
+                let heading = if shown.is_empty() {
+                    format!("{app_shown} asks for {name}'s password")
+                } else {
+                    format!("{app_shown} wants to run a command as administrator")
+                };
+                let command = (!shown.is_empty()).then(|| command_view(shown, all_shown));
+                let asked_by = match (known(asker), known(app)) {
+                    (Some(asker), Some(app)) if asker != app => {
+                        Some(format!("Asked by {asker}, started in {app_shown} by {name}"))
+                    }
+                    (Some(_), _) => Some(format!("Asked by {app_shown}, started by {name}")),
+                    (None, _) => None,
+                };
+                let mut lines = Vec::new();
+                if self.caps_lock {
+                    lines.push(Line { mark: Mark::Warning, words: "Caps Lock is on".to_owned() });
+                }
+                Prompt {
+                    heading,
+                    command,
+                    asked_by,
+                    words: format!("Type {name}'s password to allow it."),
+                    warning: false,
+                    password: Some(hidden(Field::Password, password)),
+                    lines,
+                    choices: vec![Button::Allow, Button::Cancel],
+                    checking: false,
+                }
+            }
+            What::Choose { question, text, .. } => {
+                let (heading, choices) = match question {
+                    Question::Permission | Question::Warning => (
+                        "An app asks for a permission",
+                        vec![Button::AllowOnce, Button::AlwaysAllow, Button::DontAllow],
+                    ),
+                    Question::Grant => ("Give an app a permission?", vec![Button::Yes, Button::No]),
+                };
+                Prompt {
+                    heading: heading.to_owned(),
+                    command: None,
+                    asked_by: None,
+                    words: text.clone(),
+                    warning: *question == Question::Warning,
+                    password: None,
+                    lines: Vec::new(),
+                    choices,
+                    checking: false,
+                }
+            }
         }
     }
 
@@ -703,6 +818,13 @@ impl Ui {
         self.focus = match &self.page {
             Page::Panel(PanelState { who: Who::Typed(_), .. }) => Some(Control::Field(Field::Name)),
             Page::Panel(_) => Some(Control::Field(Field::Password)),
+            Page::Prompt { asked, .. } => Some(match &asked.what {
+                What::Password { .. } => Control::Field(Field::Password),
+                // The safe answer has the focus, so that Enter given
+                // without reading allows nothing.
+                What::Choose { question: Question::Grant, .. } => Control::Button(Button::No),
+                What::Choose { .. } => Control::Button(Button::DontAllow),
+            }),
             _ => first,
         };
         self.spoken.push(Speak::Page);
@@ -745,6 +867,11 @@ impl Ui {
         let Some(Control::Field(field)) = self.focus else { return None };
         match (&mut self.page, field) {
             (Page::Panel(state), Field::Password) => Some(&mut state.password),
+            (Page::Prompt { asked, password, .. }, Field::Password)
+                if matches!(asked.what, What::Password { .. }) =>
+            {
+                Some(password)
+            }
             (Page::NewPassword { new, .. }, Field::New) => Some(new),
             (Page::NewPassword { again, .. }, Field::Again) => Some(again),
             (Page::ChangePassword { fields, .. }, Field::Current) => Some(&mut fields[0]),
@@ -814,6 +941,7 @@ impl Ui {
             Page::NewPassword { checking, .. }
             | Page::ChangePassword { checking, .. }
             | Page::PowerCheck { checking, .. } => *checking,
+            Page::Prompt { .. } => self.secure_key_required && !self.secure_key_pressed,
             _ => false,
         }
     }
@@ -833,6 +961,9 @@ impl Ui {
                 self.secure_screen(&name);
             }
             Page::PowerCheck { checking: false, .. } => self.people_screen(),
+            Page::Prompt { asked, .. } => {
+                return vec![Intent::Prompted { id: asked.id, answer: Answer::Canceled }];
+            }
             _ => {}
         }
         Vec::new()
@@ -932,7 +1063,15 @@ impl Ui {
                 (*checking, *lines) = (administrator.is_some(), Vec::new());
                 vec![Intent::PowerConfirmed { item: *item, administrator }]
             }
-            Page::People | Page::Secure { .. } | Page::Note { .. } => Vec::new(),
+            Page::Prompt {
+                asked: Asked { id, what: What::Password { .. }, .. }, password, ..
+            } => {
+                let answer = Answer::Password(Password(password.take()));
+                vec![Intent::Prompted { id: *id, answer }]
+            }
+            Page::People | Page::Secure { .. } | Page::Note { .. } | Page::Prompt { .. } => {
+                Vec::new()
+            }
         }
     }
 
@@ -982,6 +1121,23 @@ impl Ui {
 
     /// The button `button` pressed.
     fn button(&mut self, button: Button) -> Vec<Intent> {
+        if let Page::Prompt { asked, all_shown, .. } = &mut self.page {
+            let id = asked.id;
+            let answer = match button {
+                Button::Allow => return self.submit(),
+                Button::ShowAll => {
+                    *all_shown = true;
+                    self.spoken.push(Speak::Page);
+                    return Vec::new();
+                }
+                Button::AllowOnce => Answer::Chose(Choice::Once),
+                Button::AlwaysAllow | Button::Yes => Answer::Chose(Choice::Always),
+                Button::DontAllow | Button::No => Answer::Chose(Choice::Never),
+                Button::Cancel => Answer::Canceled,
+                _ => return Vec::new(),
+            };
+            return vec![Intent::Prompted { id, answer }];
+        }
         match button {
             Button::Back | Button::Cancel if matches!(self.page, Page::PowerCheck { .. }) => {
                 self.people_screen();
@@ -1031,8 +1187,41 @@ impl Ui {
                 self.show(Page::Panel(panel(who, true)));
                 Vec::new()
             }
+            // A prompt's buttons, which only a prompt's page shows.
+            Button::Allow
+            | Button::AllowOnce
+            | Button::AlwaysAllow
+            | Button::DontAllow
+            | Button::Yes
+            | Button::No
+            | Button::Confirm
+            | Button::ShowAll => Vec::new(),
         }
     }
+}
+
+/// A program's file name as a prompt names it: `terminal` is
+/// `Terminal`; one authd could not read is `A program`.
+fn program_shown(name: &str) -> String {
+    let Some(name) = known(name) else { return "A program".to_owned() };
+    let mut chars = name.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
+/// A program's file name, unless authd could not read it (`?`).
+fn known(name: &str) -> Option<&str> {
+    Some(name).filter(|name| !name.is_empty() && *name != "?")
+}
+
+/// The command line `shown` as a prompt shows it: on one line, cut to
+/// fit, until Show all.
+fn command_view(shown: &str, all_shown: bool) -> Command {
+    if all_shown || shown.chars().count() <= COMMAND_LINE_MOST {
+        return Command { shown: shown.to_owned(), cut: false };
+    }
+    let mut cut: String = shown.chars().take(COMMAND_LINE_MOST - 1).collect();
+    cut.push('…');
+    Command { shown: cut, cut: true }
 }
 
 fn panel(who: Who, back: bool) -> PanelState {
@@ -1077,6 +1266,136 @@ mod tests {
         for c in text.chars() {
             assert_eq!(ui.press(Press::Char(c), 0), []);
         }
+    }
+
+    fn password_prompt(id: u64, shown: &str) -> Asked {
+        Asked {
+            id,
+            session: 40,
+            what: What::Password {
+                name: "ana".into(),
+                asker: "elevate".into(),
+                app: "terminal".into(),
+                shown: shown.into(),
+            },
+        }
+    }
+
+    fn question(id: u64, question: Question) -> Asked {
+        Asked {
+            id,
+            session: 40,
+            what: What::Choose {
+                name: "ana".into(),
+                question,
+                text: "Notes asks to: use your documents folder".into(),
+            },
+        }
+    }
+
+    fn prompt_view(ui: &Ui) -> Prompt {
+        match ui.view(0, "", "").page {
+            PageView::Prompt(prompt) => prompt,
+            page => panic!("{page:?}"),
+        }
+    }
+
+    #[test]
+    fn a_password_prompt_names_the_program_and_gives_what_is_typed() {
+        let mut ui = two();
+        ui.prompt_screen(&password_prompt(7, "/system/commands/service restart sshd"), false);
+        assert_eq!(ui.prompt_shown(), Some(7));
+        assert_eq!(ui.shown(), "the prompt of session 40");
+        assert!(ui.on_secure());
+        let view = prompt_view(&ui);
+        assert_eq!(view.heading, "Terminal wants to run a command as administrator");
+        assert_eq!(view.asked_by.as_deref(), Some("Asked by elevate, started in Terminal by ana"));
+        assert_eq!(view.words, "Type ana's password to allow it.");
+        assert_eq!(view.choices, [Button::Allow, Button::Cancel]);
+        assert_eq!(ui.focus, Some(Control::Field(Field::Password)));
+        typed(&mut ui, "s3cret");
+        // Shown again, as the loop does each time: what is typed stays.
+        ui.prompt_screen(&password_prompt(7, "/system/commands/service restart sshd"), false);
+        let view = prompt_view(&ui);
+        assert_eq!(view.password.unwrap().text, FieldText::Hidden(6));
+        let given = ui.press(Press::Enter, 0);
+        let [Intent::Prompted { id: 7, answer: Answer::Password(password) }] = &given[..] else {
+            panic!("{given:?}");
+        };
+        assert_eq!(*password, Password::from(b"s3cret".to_vec()));
+        assert!(!format!("{given:?}").contains("s3cret"));
+    }
+
+    #[test]
+    fn a_long_command_is_cut_until_show_all() {
+        let mut ui = two();
+        let long = format!("/system/commands/user add {}", "x".repeat(60));
+        ui.prompt_screen(&password_prompt(7, &long), false);
+        let command = prompt_view(&ui).command.unwrap();
+        assert!(command.cut);
+        assert_eq!(command.shown.chars().count(), COMMAND_LINE_MOST);
+        assert!(command.shown.ends_with('…'));
+        assert_eq!(ui.click(Control::Button(Button::ShowAll)), []);
+        let command = prompt_view(&ui).command.unwrap();
+        assert_eq!((command.shown.as_str(), command.cut), (long.as_str(), false));
+        // An unlock has no command, and an unknown program is named so.
+        let mut unlock = password_prompt(8, "");
+        if let What::Password { app, asker, .. } = &mut unlock.what {
+            (*app, *asker) = ("?".into(), "?".into());
+        }
+        ui.prompt_screen(&unlock, false);
+        let view = prompt_view(&ui);
+        assert_eq!(view.heading, "A program asks for ana's password");
+        assert_eq!((view.command, view.asked_by), (None, None));
+    }
+
+    #[test]
+    fn an_apps_question_starts_on_the_safe_answer_and_escape_cancels() {
+        let mut ui = two();
+        ui.prompt_screen(&question(9, Question::Warning), false);
+        let view = prompt_view(&ui);
+        assert!(view.warning);
+        assert_eq!(view.choices, [Button::AllowOnce, Button::AlwaysAllow, Button::DontAllow]);
+        assert_eq!(ui.focus, Some(Control::Button(Button::DontAllow)));
+        // Typing does nothing where there is no field.
+        typed(&mut ui, "x");
+        assert_eq!(
+            ui.press(Press::Enter, 0),
+            [Intent::Prompted { id: 9, answer: Answer::Chose(Choice::Never) }]
+        );
+        assert_eq!(
+            ui.click(Control::Button(Button::AllowOnce)),
+            [Intent::Prompted { id: 9, answer: Answer::Chose(Choice::Once) }]
+        );
+        assert_eq!(
+            ui.press(Press::Escape, 0),
+            [Intent::Prompted { id: 9, answer: Answer::Canceled }]
+        );
+        ui.prompt_screen(&question(10, Question::Grant), false);
+        assert_eq!(ui.focus, Some(Control::Button(Button::No)));
+        assert_eq!(
+            ui.click(Control::Button(Button::Yes)),
+            [Intent::Prompted { id: 10, answer: Answer::Chose(Choice::Always) }]
+        );
+    }
+
+    #[test]
+    fn the_secure_key_clears_a_prompts_field_and_lets_it_be_typed_when_required() {
+        let mut ui = Ui::new(true, true, "EN".into());
+        // Opened by itself, a prompt takes nothing until the key.
+        ui.prompt_screen(&password_prompt(7, "ls"), false);
+        typed(&mut ui, "ab");
+        assert_eq!(prompt_view(&ui).password.unwrap().text, FieldText::Hidden(0));
+        ui.secure_key(0);
+        typed(&mut ui, "ab");
+        assert_eq!(prompt_view(&ui).password.unwrap().text, FieldText::Hidden(2));
+        ui.secure_key(0);
+        assert_eq!(prompt_view(&ui).password.unwrap().text, FieldText::Hidden(0));
+        // One the key brought takes what is typed at once.
+        let mut ui = Ui::new(true, true, "EN".into());
+        ui.prompt_screen(&password_prompt(8, "ls"), true);
+        typed(&mut ui, "ab");
+        assert_eq!(prompt_view(&ui).password.unwrap().text, FieldText::Hidden(2));
     }
 
     #[test]
