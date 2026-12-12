@@ -107,6 +107,38 @@ pub struct Restored {
     pub stats: Restore,
 }
 
+/// What a `--frozen` restore leaves for `resume` to do before the
+/// container is thawed.
+#[derive(Debug)]
+pub struct Thawing {
+    /// The network sockets to make, and give to the processes.
+    pub deferred: Deferred,
+    /// The keeper's slots of the processes but process 1, which the
+    /// sockets are given to.
+    pub others: BTreeMap<u32, u32>,
+    /// Whether the network space is quiet, to be let speak.
+    pub quiet: bool,
+}
+
+impl Thawing {
+    /// Makes the network sockets and gives them to their processes, lets
+    /// the space speak, and lets go of the keeper's slots of the
+    /// processes: what is left before the domain is thawed.
+    ///
+    /// # Errors
+    ///
+    /// The socket that could not be made, or the space that could not be
+    /// let speak: what was made of the container cannot go on then.
+    pub fn finish(self, calls: &mut dyn Calls) -> Result<(), String> {
+        let made = self.deferred.make(calls);
+        let spoke = if self.quiet { calls.set_quiet(false) } else { Ok(()) };
+        for &slot in self.others.values() {
+            calls.system().close(slot);
+        }
+        made.and(spoke)
+    }
+}
+
 /// Restores `request`'s image, logging to `log`.
 ///
 /// # Errors

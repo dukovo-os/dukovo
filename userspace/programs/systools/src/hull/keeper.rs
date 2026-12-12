@@ -828,8 +828,8 @@ mod running {
     };
     use crate::hull::checkpoint::image::{self, Folder, Image};
     use crate::hull::checkpoint::log::{self, Log};
-    use crate::hull::checkpoint::restore::{self, Deferred};
-    use crate::hull::checkpoint::{Calls, Keeping, save, stats as checkpoint_stats};
+    use crate::hull::checkpoint::restore::{self, Thawing};
+    use crate::hull::checkpoint::{Keeping, save, stats as checkpoint_stats};
     use crate::hull::commands::{CONFIG, own_ids};
     use crate::hull::lease::{self, Change, Lessee, Wire};
     use crate::hull::network::{self, Join, Unpublish};
@@ -906,18 +906,6 @@ mod running {
         /// The descriptors linuxd is started from, kept open.
         _held: Vec<OwnedFd>,
         done: bool,
-    }
-
-    /// What a restore with `--frozen` leaves for `resume` to do before it
-    /// thaws the container.
-    struct Thawing {
-        /// The network sockets to make, and give to the processes.
-        deferred: Deferred,
-        /// The keeper's slots of the processes but process 1, which the
-        /// sockets are given to.
-        others: BTreeMap<u32, u32>,
-        /// Whether the network space is quiet, to be let speak.
-        quiet: bool,
     }
 
     /// The port a DHCP server listens on, and a client's.
@@ -1522,10 +1510,7 @@ mod running {
         fn resume(&mut self) -> Result<(), String> {
             if let Some(thawing) = self.thawing.take() {
                 let mut calls = Keeping { kernel: &mut self.kernel, view: self.view.as_fd() };
-                let made = thawing.deferred.make(&mut calls);
-                let spoke = if thawing.quiet { calls.set_quiet(false) } else { Ok(()) };
-                self.let_go(&thawing.others);
-                if let Err(why) = made.and(spoke) {
+                if let Err(why) = thawing.finish(&mut calls) {
                     // What was made of it cannot go on: it ends as a
                     // restore that failed does.
                     self.stop();

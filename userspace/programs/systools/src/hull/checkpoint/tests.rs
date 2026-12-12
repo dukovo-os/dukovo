@@ -23,6 +23,7 @@ use radix_checkpoint::file::{
 };
 use radix_checkpoint::ipc::{SegmentState, write_pages};
 use radix_checkpoint::process::{Numbers, write_numbers};
+use radix_checkpoint::socket::{SocketKind, write_socket};
 use radix_checkpoint::tags;
 use radix_checkpoint::thread::Seccomp;
 use sysapi::dir::Dir;
@@ -126,6 +127,16 @@ fn netlink_state(id: u64) -> serde_json::Value {
         "origin": {"process": 1, "space": {"control": false}}
     });
     serde_json::json!({"version": 1, "netlink": {"last": id, "sockets": {id.to_string(): socket}}})
+}
+
+/// A UDP socket's open file: its socket's record after its file's, as
+/// `describe` writes them.
+fn udp_socket(token: u64) -> Vec<u8> {
+    let mut bytes = file_record(token, FileKind::Inet, |_| {});
+    bytes.extend(record(RecordKind::Socket, |writer| {
+        write_socket(writer, SocketKind::Datagram, false, false, false);
+    }));
+    bytes
 }
 
 fn counter(token: u64) -> Vec<u8> {
@@ -1020,6 +1031,36 @@ fn a_frozen_restore_stays_frozen_and_quiet() {
     restored.unwrap();
     assert!(fake.has("set_quiet true"));
     assert!(!fake.has("thaw") && !fake.has("set_quiet false"), "{:#?}", fake.calls());
+}
+
+#[test]
+fn a_frozen_restore_leaves_its_network_sockets_and_quiet_space_to_resume() {
+    let mut processes = container();
+    // Process 2's UDP socket, which a space Podman has not yet put on its
+    // network could not bind.
+    processes[2].files.push((7, udp_socket(0xa0)));
+    let (image, dir) = image_of("frozen-udp", processes);
+    let (restored, mut fake) = restore_image(&image, dir, true, None);
+    let restored = restored.unwrap();
+    assert!(fake.has("set_quiet true"), "{:#?}", fake.calls());
+    assert!(!fake.has("restore_socket") && !fake.has("thaw") && !fake.has("set_quiet false"));
+    let process = fake.calls()[fake.at("restore 2 in")].split(' ').nth(3).unwrap().to_string();
+    let resumed = fake.calls().len();
+    let others: Vec<u32> = restored.others.values().copied().collect();
+    let thawing =
+        restore::Thawing { deferred: restored.deferred, others: restored.others, quiet: true };
+    thawing.finish(&mut fake).unwrap();
+    let made = fake.after(resumed - 1, "restore_socket");
+    let slot = fake.calls()[made].rsplit(' ').next().unwrap().to_string();
+    let file = fake.after(made, &format!("restore_file {slot} 0xa0 "));
+    let given = fake.after(file, &format!("share {process} {slot} {} ", SLOT_FD_BASE + 7));
+    let spoke = fake.after(given, "set_quiet false");
+    for other in others {
+        fake.after(spoke, &format!("close {other}"));
+    }
+    // The keeper thaws the domain itself, once the container's DHCP
+    // clients have started.
+    assert!(!fake.has("thaw"));
 }
 
 #[test]
