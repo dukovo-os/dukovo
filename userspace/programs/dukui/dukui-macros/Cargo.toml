@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-macros"
+description = "DukUI's macros: the derives of commands, their arguments, queries' answers and errors, the queries and prompts blocks, t!, and library!, each checked against the app's Fluent files and the names DukUI keeps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+# The app's English Fluent files, which every message a macro names is
+# checked against.
+fluent-syntax = "0.12.0"
+# Kebab case for IDs, upper snake case for queries' handles.
+heck = "0.5.0"
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "2.0.119", features = ["full", "extra-traits"] }
+# The names DukUI keeps for itself (interface/reserved.toml).
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+
+[lints]
+workspace = true

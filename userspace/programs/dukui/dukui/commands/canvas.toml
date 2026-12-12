@@ -1,0 +1,38 @@
+format = 1
+prefix = "canvas"
+owner = "model"
+
+[commands.set-zoom]
+flags = ["no-merge"]
+description = "Sets how far the drawing is zoomed in."
+args = [{ name = "value", type = "f64" }]
+value = "value"
+bind = ["Ctrl+0", "Ctrl+1"]
+range = "0.1..=8.0"
+
+[commands.set-grid]
+flags = ["view"]
+description = "Shows or hides the grid."
+args = [{ name = "shown", type = "bool" }]
+value = "shown"
+shortcut = ["Ctrl+'"]
+
+[commands.clear]
+flags = ["destructive", "confirm"]
+description = "Removes every shape."
+shortcut = ["Ctrl+Shift+K", "Ctrl+Shift+Delete"]
+
+[commands.delete]
+standard = "Delete"
+description = "Deletes a shape."
+args = [{ name = "shape", type = "u32" }]
+
+[commands.print]
+flags = ["long"]
+description = "Sends the drawing to a printer."
+args = [{ name = "copies", type = "u8" }]
+uses = ["print"]
+
+[internal.saved]
+args = [{ name = "value", type = "native" }]
+value = "value"

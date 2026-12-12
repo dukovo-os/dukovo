@@ -10,7 +10,9 @@
 //! `part!` gives it, so the holder owns its parts as plain fields.
 
 use std::any::Any;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::hash::Hash;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
@@ -220,14 +222,212 @@ impl<T: Component> PartField for Option<Part<T>> {
     }
 }
 
+/// A collection of parts found by key: a `HashMap` or `BTreeMap` of
+/// `Part<T>`, or a `Vec` of them found by index. `part!(self.tabs[id])`
+/// reads and reaches the part through it.
+#[doc(hidden)]
+pub trait PartCollection<K> {
+    /// The parts' component.
+    type Component: Component;
+
+    /// The part at `key`, if there is one.
+    fn part_at(&self, key: &K) -> Option<&Part<Self::Component>>;
+
+    /// The part at `key`, if there is one, to reach it from its holder.
+    fn part_at_mut(&mut self, key: &K) -> Option<&mut Part<Self::Component>>;
+}
+
+impl<K: Hash + Eq, T: Component> PartCollection<K> for HashMap<K, Part<T>> {
+    type Component = T;
+
+    fn part_at(&self, key: &K) -> Option<&Part<T>> {
+        self.get(key)
+    }
+
+    fn part_at_mut(&mut self, key: &K) -> Option<&mut Part<T>> {
+        self.get_mut(key)
+    }
+}
+
+impl<K: Ord, T: Component> PartCollection<K> for BTreeMap<K, Part<T>> {
+    type Component = T;
+
+    fn part_at(&self, key: &K) -> Option<&Part<T>> {
+        self.get(key)
+    }
+
+    fn part_at_mut(&mut self, key: &K) -> Option<&mut Part<T>> {
+        self.get_mut(key)
+    }
+}
+
+impl<T: Component> PartCollection<usize> for Vec<Part<T>> {
+    type Component = T;
+
+    fn part_at(&self, index: &usize) -> Option<&Part<T>> {
+        self.get(*index)
+    }
+
+    fn part_at_mut(&mut self, index: &usize) -> Option<&mut Part<T>> {
+        self.get_mut(*index)
+    }
+}
+
 /// Shows a part in its holder's view and routes its commands to it:
 /// `part!(self.folders)`. For an `Option<Part<T>>`, it gives an `Option`
-/// of the part's element, `None` while the part is gone.
+/// of the part's element, `None` while the part is gone. `part!(self.tabs[id])`
+/// shows the part keyed `id` in a map, or at index `id` in a `Vec`, and
+/// panics when there is none, as indexing does.
 #[macro_export]
 macro_rules! part {
+    ($this:ident . $field:ident [ $key:expr ]) => {{
+        let key = $key.clone();
+        let shown = $crate::PartCollection::part_at(&$this.$field, &key).unwrap_or_else(|| {
+            ::std::panic!("`{}` holds no part for the key given to `part!`", ::std::stringify!($field))
+        });
+        $crate::part(shown, move |this: &mut Self| {
+            $crate::PartCollection::part_at_mut(&mut this.$field, &key)
+        })
+    }};
     ($this:ident . $($field:tt)+) => {
         $crate::PartField::shown(&$this.$($field)+, |shown| {
             $crate::part(shown, |this: &mut Self| $crate::PartField::reach_part(&mut this.$($field)+))
         })
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use super::{Part, PartNode};
+    use crate::element::Kind;
+    use crate::ids::InstanceId;
+    use crate::{Attributes, Commands, Component, Cx, Element};
+
+    struct Tab;
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct TabCommand;
+
+    impl Commands for TabCommand {
+        fn id(&self) -> &'static str {
+            "tab.close"
+        }
+
+        fn attributes(&self) -> Attributes {
+            Attributes::new()
+        }
+    }
+
+    impl Component for Tab {
+        type Command = TabCommand;
+
+        fn view(&self) -> Element<TabCommand> {
+            Element::empty()
+        }
+
+        fn run(&mut self, _: TabCommand, _: &mut Cx<Tab>) {}
+    }
+
+    struct Window {
+        by_name: HashMap<String, Part<Tab>>,
+        by_number: BTreeMap<u8, Part<Tab>>,
+        in_order: Vec<Part<Tab>>,
+    }
+
+    impl Window {
+        fn new() -> Window {
+            Window {
+                by_name: HashMap::from([("one".to_owned(), Part::new(Tab))]),
+                by_number: BTreeMap::from([(7, Part::new(Tab))]),
+                in_order: vec![Part::new(Tab), Part::new(Tab)],
+            }
+        }
+    }
+
+    impl Component for Window {
+        type Command = TabCommand;
+
+        fn view(&self) -> Element<TabCommand> {
+            Element::empty()
+        }
+
+        fn run(&mut self, _: TabCommand, _: &mut Cx<Window>) {}
+    }
+
+    impl Window {
+        fn shown_by_name(&self, name: &str) -> Element<TabCommand> {
+            let name = name.to_owned();
+            part!(self.by_name[name]).into()
+        }
+
+        fn shown_by_number(&self, number: u8) -> Element<TabCommand> {
+            part!(self.by_number[number]).into()
+        }
+
+        fn shown_at(&self, index: usize) -> Element<TabCommand> {
+            part!(self.in_order[index]).into()
+        }
+    }
+
+    /// The part's identity as the element shows it, and the identity of
+    /// the part its reach finds in `window`.
+    fn shown_and_reached(
+        element: &Element<TabCommand>,
+        window: &mut Window,
+    ) -> (InstanceId, Option<InstanceId>) {
+        let Kind::Part(PartNode { id, reach, .. }) = &element.node.kind else {
+            panic!("a part's element holds a part node");
+        };
+        (*id, reach(window).map(|part| part.part_id()))
+    }
+
+    #[test]
+    fn a_part_in_a_hash_map_is_shown_and_reached_by_its_key() {
+        let mut window = Window::new();
+        let element = window.shown_by_name("one");
+        let (shown, reached) = shown_and_reached(&element, &mut window);
+        assert_eq!(reached, Some(shown));
+        assert_eq!(shown, window.by_name["one"].id());
+    }
+
+    #[test]
+    fn a_part_in_a_btree_map_is_shown_and_reached_by_its_key() {
+        let mut window = Window::new();
+        let element = window.shown_by_number(7);
+        let (shown, reached) = shown_and_reached(&element, &mut window);
+        assert_eq!(reached, Some(shown));
+        assert_eq!(shown, window.by_number[&7].id());
+    }
+
+    #[test]
+    fn a_part_in_a_vec_is_shown_and_reached_by_its_index() {
+        let mut window = Window::new();
+        let element = window.shown_at(1);
+        let (shown, reached) = shown_and_reached(&element, &mut window);
+        assert_eq!(reached, Some(shown));
+        assert_eq!(shown, window.in_order[1].id());
+        assert_ne!(shown, window.in_order[0].id());
+    }
+
+    #[test]
+    fn a_part_that_left_its_map_is_no_longer_reached() {
+        let mut window = Window::new();
+        let element = window.shown_by_number(7);
+        window.by_number.clear();
+        assert_eq!(shown_and_reached(&element, &mut window).1, None);
+    }
+
+    #[test]
+    #[should_panic(expected = "`by_number` holds no part for the key given to `part!`")]
+    fn a_missing_key_panics_naming_the_field() {
+        let _ = Window::new().shown_by_number(8);
+    }
+
+    #[test]
+    #[should_panic(expected = "`in_order` holds no part")]
+    fn an_index_past_the_end_panics_naming_the_field() {
+        let _ = Window::new().shown_at(2);
+    }
 }

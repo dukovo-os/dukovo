@@ -1,27 +1,22 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `Library` and `NoteCommand` of appendix A.1, written by hand as
-//! `#[derive(Commands)]` will write them.
-//!
-//! Where A.1 uses what DukUI does not have yet, the nearest thing stands in:
-//! `Text::message` for `t!`, hand-written impls for the derive. The queries,
-//! the prompt and `Names` come with the derive and are left out.
+//! `Library` and `NoteCommand` of appendix A.1. The queries, the prompt and
+//! `Names` are left out: the tests here are of commands.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use dukui::{
-    Attributes, Carried, CommandState, Commands, Declare, Keys, Model, ModelCommands, ModelCx,
-    Reason, Text,
-};
+use dukui::{Carried, CommandState, Commands, Declare, Keys, Model, ModelCx, Reason, t};
 
 use crate::store::{Note, NoteId, NoteStore, StoreError};
 
 /// What a person, a script or a client can do with notes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Commands)]
+#[commands(model = Library)]
 pub enum NoteCommand {
     /// Makes a new, empty note and answers with its ID.
+    #[command(returns = NoteId)]
     New,
     /// Deletes notes. Undo puts them back.
     Delete { notes: Keys<NoteId> },
@@ -32,44 +27,17 @@ pub enum NoteCommand {
     /// Sets a note's whole text.
     SetText { note: NoteId, text: String },
     /// Tries again to save the notes whose last save failed.
+    #[command(long)]
     SaveAgain,
     /// Puts deleted notes back.
+    #[command(internal)]
     Restore(Vec<Note>),
     /// The notes were read from disk.
+    #[command(internal)]
     Loaded(Carried<Result<Vec<Note>, StoreError>>),
     /// A note's file was brought up to date, or could not be.
+    #[command(internal)]
     Written { note: NoteId, result: Carried<Result<(), StoreError>> },
-}
-
-impl Commands for NoteCommand {
-    fn id(&self) -> &'static str {
-        match self {
-            NoteCommand::New => "note.new",
-            NoteCommand::Delete { .. } => "note.delete",
-            NoteCommand::SetPinned { .. } => "note.set-pinned",
-            NoteCommand::SetTitle { .. } => "note.set-title",
-            NoteCommand::SetText { .. } => "note.set-text",
-            NoteCommand::SaveAgain => "note.save-again",
-            NoteCommand::Restore(_) => "note.restore",
-            NoteCommand::Loaded(_) => "note.loaded",
-            NoteCommand::Written { .. } => "note.written",
-        }
-    }
-
-    fn attributes(&self) -> Attributes {
-        match self {
-            NoteCommand::New => Attributes::new().returns::<NoteId>(),
-            NoteCommand::SaveAgain => Attributes::new().long(),
-            NoteCommand::Restore(_) | NoteCommand::Loaded(_) | NoteCommand::Written { .. } => {
-                Attributes::new().internal()
-            }
-            _ => Attributes::new(),
-        }
-    }
-}
-
-impl ModelCommands for NoteCommand {
-    type Model = Library;
 }
 
 /// Every note, read from disk once and kept up to date there.
@@ -221,24 +189,22 @@ impl Model for Library {
     fn command_state(&self, command: &NoteCommand) -> CommandState {
         let missing = |note: &NoteId| !self.notes.contains_key(note);
         match command {
-            NoteCommand::New if !self.loaded => {
-                CommandState::unavailable(Text::message("note-still-loading"))
-            }
+            NoteCommand::New if !self.loaded => CommandState::unavailable(t!("note-still-loading")),
             NoteCommand::Delete { notes } if notes.is_empty() => {
-                CommandState::unavailable(Text::message("note-nothing-selected"))
+                CommandState::unavailable(t!("note-nothing-selected"))
             }
             NoteCommand::Delete { notes } if notes.iter().any(missing) => {
-                CommandState::gone(Text::message("note-missing"))
+                CommandState::gone(t!("note-missing"))
             }
             NoteCommand::SetPinned { note, .. }
             | NoteCommand::SetTitle { note, .. }
             | NoteCommand::SetText { note, .. }
                 if missing(note) =>
             {
-                CommandState::gone(Text::message("note-missing"))
+                CommandState::gone(t!("note-missing"))
             }
             NoteCommand::SaveAgain if self.unsaved.is_empty() => {
-                CommandState::unavailable(Text::message("note-all-saved"))
+                CommandState::unavailable(t!("note-all-saved"))
             }
             _ => CommandState::available(),
         }
