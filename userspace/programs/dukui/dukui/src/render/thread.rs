@@ -173,10 +173,12 @@ fn noted(
                 window.timed(timing);
             }
         }
-        Note::State(id, state) => {
+        Note::State(id, state, serial) => {
             open(windows, id);
-            if let Some(window) = windows.get_mut(&id) {
-                window.state(state, now, presenter);
+            if let Some(window) = windows.get_mut(&id)
+                && let Err(error) = window.state(state, serial, now, presenter)
+            {
+                tell(Report::Failed(id, error.to_string()));
             }
         }
         Note::AboutToShow(id) => {

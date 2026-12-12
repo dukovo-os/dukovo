@@ -156,8 +156,9 @@ pub(crate) fn push(changes: &mut Vec<Change>, change: Change) {
 pub(crate) enum Note {
     /// How its frames are timed.
     Timing(WindowId, FrameTiming),
-    /// Its state.
-    State(WindowId, WindowState),
+    /// Its state, and the configure that said it, which is answered at
+    /// once if the window is hidden, since no frame is drawn for it.
+    State(WindowId, WindowState, Option<u32>),
     /// It will likely show soon (`about_to_show`).
     AboutToShow(WindowId),
     /// The show foretold will not come.

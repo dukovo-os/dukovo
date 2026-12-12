@@ -66,6 +66,9 @@ pub(crate) struct Window {
     layers_due: bool,
     /// Every window's timeline, this one's among them.
     timelines: Timelines,
+    /// The clock its work is timed by: the monotonic clock, but in tests
+    /// that step time themselves.
+    clock: fn() -> u64,
 }
 
 impl Window {
@@ -90,7 +93,14 @@ impl Window {
             flat: false,
             layers_due: false,
             timelines,
+            clock: sysapi::time::monotonic_ns,
         }
+    }
+
+    /// It, its work timed by `clock`.
+    #[cfg(test)]
+    pub(crate) fn with_clock(self, clock: fn() -> u64) -> Self {
+        Self { clock, ..self }
     }
 
     /// Whether it has the focus.
@@ -123,8 +133,23 @@ impl Window {
         self.timing = timing;
     }
 
-    /// Its state became `state` at `now`.
-    pub(crate) fn state(&mut self, state: WindowState, now: u64, presenter: &mut dyn Presenter) {
+    /// Its state became `state` at `now`, as the configure `serial` said
+    /// if one did: a hidden window answers it at once, as nothing is
+    /// drawn for it.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open.
+    pub(crate) fn state(
+        &mut self,
+        state: WindowState,
+        serial: Option<u32>,
+        now: u64,
+        presenter: &mut dyn Presenter,
+    ) -> Result<(), PlatformError> {
+        if let Some(serial) = serial.filter(|_| state.suspended) {
+            presenter.configured(self.id, serial)?;
+        }
         let was = std::mem::replace(&mut self.state, state);
         if state.resizing && !was.resizing {
             presenter.reserve(self.id, self.timing.screen);
@@ -142,6 +167,7 @@ impl Window {
             self.hidden_since = None;
             self.hint = None;
         }
+        Ok(())
     }
 
     /// The window server foretold its show: the spare buffer is made now
@@ -299,7 +325,7 @@ impl Window {
             (None, Some(composer)) => composer.size(),
             (None, None) => return Ok(()),
         };
-        let began = sysapi::time::monotonic_ns();
+        let began = (self.clock)();
         let held = presenter.held(self.id).buffers;
         let Some(mut canvas) = presenter.canvas(self.id, u32::from(size.0), u32::from(size.1))?
         else {
@@ -359,7 +385,7 @@ impl Window {
         let scale = frame.as_ref().map_or(1.0, |frame| frame.scale);
         presenter
             .commit(self.id, &Commit { number: self.number, damage: &rects, configure, scale })?;
-        let took = sysapi::time::monotonic_ns().saturating_sub(began);
+        let took = (self.clock)().saturating_sub(began);
         self.pacing.rendered(took);
         let made = presenter.held(self.id).buffers.saturating_sub(held);
         let pixels: u64 = damage.rects().iter().map(PixelRect::area).sum();

@@ -72,7 +72,8 @@ impl Rig {
         let presenter = screen.presenter().unwrap();
         let timelines = Timelines::default();
         let mut rig = Rig {
-            window: Window::new(id, Arc::clone(&timelines)),
+            // Work takes no time on its clock, so that each step is the same on any machine.
+            window: Window::new(id, Arc::clone(&timelines)).with_clock(|| 0),
             screen,
             presenter,
             id,
@@ -86,7 +87,7 @@ impl Rig {
     }
 
     fn state(&mut self, state: WindowState, now: u64) {
-        self.window.state(state, now, &mut *self.presenter);
+        self.window.state(state, None, now, &mut *self.presenter).unwrap();
     }
 
     /// Does what falls due up to `now`, each at its time, as the render
@@ -195,7 +196,9 @@ fn a_hidden_window_draws_nothing_and_after_30_seconds_keeps_only_its_shown_buffe
     rig.step(0);
     rig.window.frame(based((320, 200)));
     rig.step(REFRESH);
-    rig.state(WindowState { suspended: true, ..WindowState::default() }, 2 * REFRESH);
+    let hidden = WindowState { suspended: true, ..WindowState::default() };
+    rig.window.state(hidden, Some(9), 2 * REFRESH, &mut *rig.presenter).unwrap();
+    assert_eq!(rig.screen.acknowledged(rig.id), [9], "answered at once, with no frame");
     rig.window.frame(based((320, 200)));
     rig.step(3 * REFRESH);
     assert_eq!(rig.records().len(), 2, "views wait and nothing is committed");
@@ -321,7 +324,7 @@ fn a_spring_and_a_coast_keep_every_frame_while_the_ui_thread_is_held_300_ms() {
             move |report| reports.lock().unwrap_or_else(PoisonError::into_inner).push(report);
         RenderThread::start(screen.presenter().unwrap(), Box::new(tell)).unwrap()
     };
-    thread.note(Note::State(id, WindowState { active: true, ..WindowState::default() }));
+    thread.note(Note::State(id, WindowState { active: true, ..WindowState::default() }, None));
     let timing =
         FrameTiming { refresh: Some(Duration::from_nanos(REFRESH)), ..FrameTiming::default() };
     thread.note(Note::Timing(id, timing));

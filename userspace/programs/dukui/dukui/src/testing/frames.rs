@@ -97,7 +97,7 @@ impl Frames {
     /// foretold or canceled. Any other event is not the render thread's.
     pub fn told(&self, event: &Event) {
         let note = match event {
-            Event::Configure { window, state, .. } => Note::State(*window, *state),
+            Event::Configure { window, state, serial, .. } => Note::State(*window, *state, *serial),
             Event::Timing { window, timing } => Note::Timing(*window, *timing),
             Event::AboutToShow(window) => Note::AboutToShow(*window),
             Event::ShowCanceled(window) => Note::ShowCanceled(*window),
