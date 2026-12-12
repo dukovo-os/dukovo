@@ -548,6 +548,26 @@ These come from finished work; the releases themselves are in the
 | A card maker's own PKCS#11 module for cards that are not PIV (Phase 21) | PIV covers the common cards and keys | A need |
 | Unlocking an encrypted root and signing in on a graphical screen (Phase 21 asks on the console) | Needs the lock screen | Phase 22 |
 
+### DukUI
+
+The UI kit is built over many pull requests, each piece with its first
+user (ADR 1021). These are what its first pull request left for later,
+and the gaps its design's review rounds left to phases after Phase 25.
+
+| Item | Why it waits | Waits on |
+| --- | --- | --- |
+| The font index, `dukovo-font-index(5)` | Text is its first user | DukUI's text pull request (2e) |
+| `dukui-driver` reading a window's accessibility tree, to find controls by role and name as the kit's tests do (ADR 1039) | The kit's widgets, which write the tree, come later; until then the driver sends input and lists windows | DukUI's text pull request (2e) |
+| Window hints: private, edited, glass reaching into the window, and the kind of window | The window API that sets them is their first user | DukUI's windows pull request (5a) |
+| Touch and pen events in windowd's test input (ADR 1039) | windowd takes no touch or pen input yet | Touch and pen input in windowd |
+| Timers of the kit's event loop wake to the millisecond: `poll(2)` in sysapi takes milliseconds, rounded up, though the kernel's poll keeps nanoseconds | A frame planned to the lead (ADR 1078) can wake up to a millisecond late until a poll with a finer timeout is in sysapi | DukUI's frames pull request (2f) |
+| The `variable` flag of `dukovo_frame_clock_v1` (ADR 1078) | windowd drives no screen with a variable refresh | Variable refresh in the display layer |
+| `SourceMap`'s `block_at_line` and `lines_of`, and the code editor's `.on_scroll(..)` with its line number, in the eight languages besides Rust (DukUI design, known gap 1) | Written with the editors | Phase 28 |
+| The Swift and Zig projections checked by a compiler; a spelling may change (known gaps 2 and 3) | Neither toolchain is ported yet | The Swift and Zig toolchain ports |
+| `Decimal`'s maker takes 64-bit units in C, C++ and Go, so a larger value is made by parsing (known gap 4) | Those languages have no 128-bit integer in their standards | Phase 24, if a native 128-bit type is adopted |
+| A shell in a terminal multiplexer (`tmux`, `screen`) is never the person typing for the actions broker (known gap 5) | Any of the person's programs can write into a pane | Dukovo's own ports of `tmux` and `screen`, if they can refuse other programs' input to a pane |
+| A paused player with no window open lets its app quit, so now-playing controls cannot resume it (known gap 6) | Comes with the media player and now playing | Phase 26 |
+
 ## Waiting on a port, an upstream or a description
 
 | Item | Why it waits | Waits on |
