@@ -3,7 +3,7 @@
 
 [package]
 name = "linuxd"
-description = "Serves a Linux program's calls that the kernel forwards, its /proc and /sys over FUSE, and its netlink route sockets (ADRs 0618 to 0622)"
+description = "Serves a Linux program's calls that the kernel forwards, its /proc and /sys over FUSE, and its netlink route sockets (ADRs 0618 to 0622), and the state a checkpoint saves of them (ADR 0952)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -23,6 +23,10 @@ radix-abi = { path = "../../../kernel/abi" }
 # Linux's records and the words `uname` gives, which the kernel's Linux
 # table uses too.
 radix-linux = { path = "../../../kernel/lib/linux" }
+# The state Hull saves into a checkpoint's image and gives back at restore
+# crosses the control socket as JSON.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.140"
 # The C library and the kernel through safe functions (ADR 0730).
 sysapi = { path = "../sysapi" }
 

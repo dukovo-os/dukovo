@@ -19,7 +19,7 @@ use radix_abi::capability::ObjectKind;
 use super::machine::{Fixed, Link, Stats};
 use super::space::{FakeSpace, Space};
 use super::wire::{self, HEADER};
-use super::{Netlinks, SocketFiles, id_of, node_of};
+use super::{Netlinks, SocketFiles, State, id_of, node_of};
 use crate::call::{Answer, Fake, Process, Who};
 use crate::serve::nr;
 use crate::sys::slot_of;
@@ -1701,5 +1701,63 @@ fn the_routes_of_a_space_are_in_the_main_table_and_each_connected_one_has_its_pl
     assert_eq!(sources[1], None);
     assert_eq!(sources[2], Some(vec![10, 90, 0, 2]));
     assert_eq!(sources[5], Some(vec![192, 168, 1, 50]));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// A restored linuxd and program: the sockets of `state` adopted by a new
+/// session, whose program holds the file of socket `id` as descriptor 0.
+fn restored(session: &mut Session, state: &State, id: u64) {
+    session.netlinks.adopt(state, &|local| Some(local)).unwrap();
+    session.program.memory.descriptors.insert(0, (ObjectKind::File, Some(node_of(id))));
+}
+
+#[test]
+fn a_list_half_read_at_a_checkpoint_is_read_on_after_a_restore() {
+    let mut before = Session::new(crowded(150));
+    let fd = before.route_socket();
+    before.bind(fd, 0, 0).unwrap();
+    before.send(fd, &glibc_request(RTM_GETLINK, 5)).unwrap();
+    let first = before.receive(fd, 4096, 0).unwrap();
+    assert!(first.value > 0);
+    let state = before.netlinks.describe(&|machine| Some(machine));
+    let id = *state.sockets.keys().next().unwrap();
+    // The rest of the list, as the program would have read it.
+    let rest = before.list(fd, 4096);
+    assert!(!rest.is_empty());
+    // After the restore the program reads the same rest from the same
+    // socket, with the same number, though linuxd is a new one.
+    let mut after = Session::new(crowded(150));
+    restored(&mut after, &state, id);
+    assert_eq!(after.own_address(0), (PROCESS as u32, 0));
+    assert_eq!(after.list(0, 4096), rest);
+    assert_eq!(after.netlinks.ids(), [id]);
+}
+
+#[test]
+fn a_restored_socket_answers_from_the_space_of_the_first_program_that_calls_on_it() {
+    let space = Arc::new(FakeSpace::new(true));
+    let folder = processes_with_routes("restored");
+    let mut before = Session::in_space(&space, &folder);
+    before.route_socket();
+    let state = before.netlinks.describe(&|machine| Some(machine));
+    let id = *state.sockets.keys().next().unwrap();
+    assert_eq!(state.sockets[&id].origin.space, Some(super::SpaceRecord { control: true }));
+    // The program is in no space where the call is made: the machine's
+    // network is no answer for a socket that was in one.
+    let mut after = Session::new(Fixed::qemu());
+    restored(&mut after, &state, id);
+    assert_eq!(after.send(0, &glibc_request(RTM_GETLINK, 1)), Err(libc::ENETDOWN));
+    // A capability that may not change the space is not the socket's.
+    let reading = Arc::new(FakeSpace::new(false));
+    after.enter(&reading);
+    assert_eq!(after.send(0, &glibc_request(RTM_GETLINK, 1)), Err(libc::EPERM));
+    // The space of the program that calls is the socket's from then on.
+    let again = Arc::new(FakeSpace::new(true));
+    after.enter(&again);
+    after.send(0, &glibc_request(RTM_GETLINK, 1)).unwrap();
+    assert_eq!(names(&after.list(0, 4096)), ["lo", "eth0"]);
+    after.program.memory.space = Ok(None);
+    after.send(0, &glibc_request(RTM_GETLINK, 2)).unwrap();
+    assert_eq!(names(&after.list(0, 4096)), ["lo", "eth0"]);
     let _ = std::fs::remove_dir_all(&folder);
 }

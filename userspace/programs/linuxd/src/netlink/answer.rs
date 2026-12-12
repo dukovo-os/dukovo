@@ -205,6 +205,18 @@ impl Dump {
     pub fn is_finished(&self) -> bool {
         self.pending.is_empty() && self.done.is_none()
     }
+
+    /// The messages not yet given out and the NLMSG_DONE if it is not
+    /// given yet, for a checkpoint to carry.
+    pub fn parts(&self) -> (&VecDeque<Vec<u8>>, Option<&Vec<u8>>) {
+        (&self.pending, self.done.as_ref())
+    }
+
+    /// A list that has given out all but `pending` and, if it is not
+    /// given yet, `done`: what [`Dump::parts`] gave.
+    pub fn from_parts(pending: VecDeque<Vec<u8>>, done: Option<Vec<u8>>) -> Dump {
+        Dump { pending, done }
+    }
 }
 
 /// The address families a request for `family` lists: all of them for

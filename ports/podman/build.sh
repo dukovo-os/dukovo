@@ -17,8 +17,9 @@
 #   policy.json, storage.conf).
 # Lists the modules it links for the bundle's SBOM and licenses (ADR 0600).
 # Runs the tests of the parsers of the runtime's statistics and process
-# figures (libpod/runtimestats, libpod/runtimetop), the code of the patches
-# a host can run.
+# figures (libpod/runtimestats, libpod/runtimetop), and the test that
+# go-criu reads the statistics Hull writes for a checkpoint
+# (pkg/criu/hullstats): the code of the patches a host can run.
 set -eu
 
 cd "$PORT_SRC"
@@ -45,7 +46,7 @@ case $seccomp_files in
 	;;
 esac
 
-"$GO_RADIX" --host test -count=1 ./libpod/runtimestats/ ./libpod/runtimetop/
+"$GO_RADIX" --host test -count=1 ./libpod/runtimestats/ ./libpod/runtimetop/ ./pkg/criu/hullstats/
 
 # The program. The wrapper sets -trimpath. The build's time is the port's
 # (SOURCE_DATE_EPOCH), in the seconds that Podman's Makefile gives it.

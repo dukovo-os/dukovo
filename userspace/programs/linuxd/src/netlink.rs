@@ -68,6 +68,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::call::{Answer, Process};
 
+pub use self::socket::checkpoint::{DumpRecord, OriginRecord, SocketRecord, SpaceRecord, State};
+
 use self::machine::{Hardware, Machine};
 use self::socket::{Caller, NlAddress, Table};
 use self::space::{Space, SpaceMachine, Spaces};
@@ -224,6 +226,41 @@ impl Netlinks {
     pub fn write(&self, id: u64, bytes: &[u8]) -> Result<usize, i32> {
         self.send(id, &Caller::default(), None, bytes.len(), || Ok(bytes.to_vec()))
             .map_err(not_open)
+    }
+
+    /// The sockets as a checkpoint carries them: each one's numbers,
+    /// options, queues and list in progress, and the number the next
+    /// socket is given. `local` gives a process's number in the
+    /// container's space from its machine number.
+    pub fn describe(&self, local: &dyn Fn(u64) -> Option<u64>) -> State {
+        self.table().describe(local)
+    }
+
+    /// Takes the sockets of a checkpoint back, in a linuxd that has made
+    /// none, so that the files programs reopen by path (`.netlink/<id>`)
+    /// find them. `machine` gives a process's machine number from its
+    /// number in the container's space.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with `state`, or that this linuxd has made sockets
+    /// already; nothing is taken then.
+    pub fn adopt(&self, state: &State, machine: &dyn Fn(u64) -> Option<u64>) -> Result<(), String> {
+        self.table().adopt(state, machine)
+    }
+
+    /// Gives socket `id`, if a restore made it again and it has no space
+    /// yet, the space of `process`: the kernel gives linuxd a space only
+    /// with a call, so the first call on the socket does. ENETDOWN when
+    /// the caller is in no space, EPERM when its right to change the
+    /// space is not the one the socket had.
+    fn take_restored_space(&self, id: u64, process: &mut dyn Process) -> Result<(), i32> {
+        if self.table().awaiting_space(id).is_none() {
+            return Ok(());
+        }
+        let space = process.network_space()?.ok_or(libc::ENETDOWN)?;
+        let space = self.shared(space);
+        self.table().bind_space(id, space)
     }
 
     /// The last description of socket `id`'s file has gone.

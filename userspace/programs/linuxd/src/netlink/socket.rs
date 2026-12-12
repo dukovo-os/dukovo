@@ -23,6 +23,8 @@ use std::sync::Arc;
 use super::answer::{Dump, Reply, Sender};
 use super::space::Space;
 
+pub(super) mod checkpoint;
+
 /// `net.core.rmem_default` and `wmem_default`, and `rmem_max` and
 /// `wmem_max`, on a stock Linux: what a socket starts with and what a
 /// program without the privilege may ask for.
@@ -163,6 +165,11 @@ struct Socket {
     overrun: bool,
     /// Where it was made.
     origin: Origin,
+    /// Whether the space it was made in may be changed through it, for a
+    /// socket a restore made again: its space is the capability of the
+    /// first process that calls on it ([`Table::bind_space`]), and until
+    /// then it has none. `None` for every other socket.
+    awaiting_space: Option<bool>,
 }
 
 impl Socket {
@@ -182,6 +189,7 @@ impl Socket {
             dump: None,
             max_receive: 0,
             overrun: false,
+            awaiting_space: None,
         }
     }
 
@@ -381,6 +389,27 @@ impl Table {
         self.sockets.get_mut(&id).ok_or(libc::ENOTSOCK)
     }
 
+    /// Whether socket `id` is waiting for its space (`Socket::awaiting_space`):
+    /// the right to change it the socket had when it was made.
+    pub fn awaiting_space(&self, id: u64) -> Option<bool> {
+        self.sockets.get(&id)?.awaiting_space
+    }
+
+    /// Gives socket `id`, made again by a restore, the space `space` of
+    /// the process that calls on it. EPERM for a capability whose right
+    /// to change the space is not the one the socket was made with.
+    pub fn bind_space(&mut self, id: u64, space: Arc<dyn Space>) -> Result<(), i32> {
+        let socket = self.get(id)?;
+        // Another thread of the program got there first.
+        let Some(control) = socket.awaiting_space else { return Ok(()) };
+        if space.control() != control {
+            return Err(libc::EPERM);
+        }
+        socket.origin.space = Some(space);
+        socket.awaiting_space = None;
+        Ok(())
+    }
+
     /// Whether a bound socket has `portid`.
     fn used(&self, portid: u32) -> bool {
         self.sockets.values().any(|socket| socket.bound && socket.portid == portid)
@@ -479,7 +508,11 @@ impl Table {
         caller: &Caller,
         destination: Option<NlAddress>,
     ) -> Result<Prepared, i32> {
-        self.get(id)?;
+        // A write on the socket's file has no process to ask for the
+        // space, so it is no answer to give from the machine's network.
+        if self.get(id)?.awaiting_space.is_some() {
+            return Err(libc::ENETDOWN);
+        }
         let delivers = match destination {
             Some(to) => Table::check_destination(caller, to)?,
             None => true,

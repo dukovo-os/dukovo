@@ -45,8 +45,9 @@ pub fn number(text: &[u8], key: &str) -> Option<u64> {
 }
 
 /// The threads a container's linuxd runs in the container's domain: the
-/// one that serves its filesystem and the three that answer its calls.
-pub const LINUXD_THREADS: u32 = 4;
+/// one that serves its filesystem, the one that serves its control socket
+/// (Hull's `describe` and `adopt`), and the three that answer its calls.
+pub const LINUXD_THREADS: u32 = 5;
 
 /// The domain's thread limit for a container whose own limit is `limit`
 /// threads: room for linuxd's as well.
