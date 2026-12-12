@@ -625,10 +625,12 @@ fn std_sums(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<String> {
 /// The workspace of programs on Rust's standard library.
 pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 
-/// Features that only test images build, each with its package: the
+/// Features that a release build leaves out, each with its package: the
 /// package's host tests and Clippy run again with the feature on, so
-/// that code no release image holds is checked all the same (ADR 1039).
-pub const TEST_FEATURES: &[(&str, &str)] = &[("windowd", "test-input")];
+/// that code no release image holds is checked all the same. windowd's
+/// test input exists only in test images (ADR 1039), and DukUI's
+/// `testing` module only in apps' tests.
+pub const TEST_FEATURES: &[(&str, &str)] = &[("dukui", "testing"), ("windowd", "test-input")];
 
 /// The programs on Rust's standard library whose unit tests run on the
 /// host: what they test does not need Radix.
@@ -646,6 +648,7 @@ pub const HOST_TESTED: &[&str] = &[
     "display-test",
     "dkv",
     "dukovo-install",
+    "dukui",
     "dukui-driver",
     "dukui-platform",
     "dukui-test",

@@ -271,7 +271,7 @@ fn main() {
         }
         return;
     }
-    let cpus = linux::allowed_cpus().expect("sched_getaffinity");
+    let cpus = process::allowed_cpus().expect("sched_getaffinity");
     let Some(&first) = cpus.first() else {
         eprintln!("linux-bench: this process may run on no CPU");
         std::process::exit(1);
@@ -1276,12 +1276,12 @@ fn server_bench(cpus: &[usize]) {
 
 /// Lets the calling thread run on each of `cpus` again.
 fn allow(cpus: &[usize]) {
-    linux::set_allowed_cpus(cpus).expect("sched_setaffinity");
+    process::set_allowed_cpus(cpus).expect("sched_setaffinity");
 }
 
 /// Pins the calling thread to `cpu`.
 fn pin(cpu: usize) {
-    linux::set_allowed_cpus(&[cpu])
+    process::set_allowed_cpus(&[cpu])
         .unwrap_or_else(|err| panic!("cannot pin a thread to CPU {cpu}: {err}"));
 }
 

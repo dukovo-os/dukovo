@@ -1661,6 +1661,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "futures-core",
+ "http",
+ "jiff",
+ "sysapi",
+ "tokio",
+]
+
+[[package]]
 name = "dukui-driver"
 version = "1.0.0-alpha.1"
 dependencies = [

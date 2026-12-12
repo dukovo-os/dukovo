@@ -1,0 +1,365 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What a running task shares with the UI thread, and the wrappers that
+//! run its work.
+//!
+//! Every way back to the UI thread goes through the runtime's [`Inbox`]:
+//! a task's output, a stream's items, a report, a panic, a sender's
+//! command, and what a canceled task still owned, which the UI thread
+//! drops (section 18.1). The wrappers set the task as the thread's
+//! current one while its work runs, so what the work calls (`outbound`,
+//! a parallel loop) knows its chain and its priority.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::fmt;
+use std::future::Future;
+use std::panic::{self, AssertUnwindSafe};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
+
+use futures_core::Stream;
+use tokio::sync::oneshot;
+
+use super::{Priority, Report};
+use crate::chain::{Chain, Refusal};
+use crate::command::AnyCommand;
+use crate::ids::Address;
+use crate::pool::{self, Job, Role};
+
+/// A task's number in its runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct TaskId(u64);
+
+impl TaskId {
+    pub(crate) fn new() -> TaskId {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        TaskId(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// What comes back to the UI thread.
+pub(crate) enum Event {
+    /// A task's output.
+    Finished { task: TaskId, output: Box<dyn Any + Send> },
+    /// An item of a stream.
+    Item { task: TaskId, item: Box<dyn Any + Send> },
+    /// A stream ended.
+    Ended { task: TaskId },
+    /// A task has a new report.
+    Reported { task: TaskId },
+    /// A task panicked: the UI thread panics with it, as for a panic in
+    /// `run` (section 25.3).
+    Panicked(Box<dyn Any + Send>),
+    /// What a canceled task still owned, to drop on the UI thread.
+    Leftover(Box<dyn Any + Send>),
+    /// A `Sender`'s command.
+    Sent { owner: Address, command: Box<dyn AnyCommand>, chain: Option<Arc<Chain>> },
+    /// `dukui::outbound` asks whether the marks `chain` met allow it to
+    /// use `identifier`; the runtime answers with its refusal, if any.
+    Outbound {
+        chain: Arc<Chain>,
+        identifier: &'static str,
+        answer: oneshot::Sender<Option<Refusal>>,
+    },
+}
+
+/// The queue of what comes back to the UI thread, with how to wake it.
+#[derive(Default)]
+pub(crate) struct Inbox {
+    events: Mutex<VecDeque<Event>>,
+    arrived: Condvar,
+    wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl Inbox {
+    fn lock(&self) -> MutexGuard<'_, VecDeque<Event>> {
+        self.events.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn push(&self, event: Event) {
+        let mut events = self.lock();
+        let first = events.is_empty();
+        events.push_back(event);
+        drop(events);
+        self.arrived.notify_all();
+        if first && let Some(wake) = self.wake.get() {
+            wake();
+        }
+    }
+
+    /// Everything that came back, oldest first.
+    pub(crate) fn take(&self) -> VecDeque<Event> {
+        std::mem::take(&mut *self.lock())
+    }
+
+    /// Waits until something comes back, or until `deadline`; returns
+    /// whether something did.
+    pub(crate) fn wait_until(&self, deadline: Instant) -> bool {
+        let mut events = self.lock();
+        while events.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left == Duration::ZERO {
+                return false;
+            }
+            events =
+                self.arrived.wait_timeout(events, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        true
+    }
+
+    /// Sets how a push wakes the UI thread's event loop: once, by the
+    /// launch (PR 2e).
+    #[expect(dead_code, reason = "the launch of PR 2e sets it")]
+    pub(crate) fn set_wake(&self, wake: Box<dyn Fn() + Send + Sync>) {
+        // The launch sets it once; a second setting keeps the first.
+        let _ = self.wake.set(wake);
+    }
+}
+
+/// What one started task shares with the UI thread.
+pub(crate) struct TaskShared {
+    pub(crate) id: TaskId,
+    pub(crate) priority: Priority,
+    pub(crate) chain: Arc<Chain>,
+    inbox: Arc<Inbox>,
+    canceled: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+    report: Mutex<Option<Report>>,
+    /// A report waits for the UI thread to take it.
+    reported: AtomicBool,
+}
+
+impl TaskShared {
+    pub(crate) fn new(
+        id: TaskId,
+        priority: Priority,
+        chain: Arc<Chain>,
+        inbox: Arc<Inbox>,
+    ) -> Arc<TaskShared> {
+        Arc::new(TaskShared {
+            id,
+            priority,
+            chain,
+            inbox,
+            canceled: AtomicBool::new(false),
+            waker: Mutex::new(None),
+            report: Mutex::new(None),
+            reported: AtomicBool::new(false),
+        })
+    }
+
+    pub(crate) fn is_canceled(&self) -> bool {
+        self.canceled.load(Ordering::Acquire)
+    }
+
+    /// Cancels the task: a closure sees it through `is_canceled`, and a
+    /// future is woken so that it ends at its next poll.
+    pub(crate) fn cancel(&self) {
+        self.canceled.store(true, Ordering::Release);
+        let waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    pub(crate) fn report(&self, report: Report) {
+        *self.report.lock().unwrap_or_else(PoisonError::into_inner) = Some(report);
+        if !self.reported.swap(true, Ordering::AcqRel) {
+            self.inbox.push(Event::Reported { task: self.id });
+        }
+    }
+
+    /// The newest report, which the UI thread takes once a batch.
+    pub(crate) fn take_report(&self) -> Option<Report> {
+        self.reported.store(false, Ordering::Release);
+        self.report.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    fn finish(&self, output: Box<dyn Any + Send>) {
+        self.inbox.push(Event::Finished { task: self.id, output });
+    }
+
+    fn leftover(&self, owned: Box<dyn Any + Send>) {
+        self.inbox.push(Event::Leftover(owned));
+    }
+
+    fn panicked(&self, panic: Box<dyn Any + Send>) {
+        self.inbox.push(Event::Panicked(panic));
+    }
+
+    /// Runs `work` with this task as the thread's current one.
+    fn within<T>(self: &Arc<Self>, work: impl FnOnce() -> T) -> T {
+        struct Restore(Option<Arc<TaskShared>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CURRENT.with(|current| *current.borrow_mut() = self.0.take());
+            }
+        }
+        let last = CURRENT.with(|current| current.borrow_mut().replace(Arc::clone(self)));
+        let _restore = Restore(last);
+        work()
+    }
+
+    /// The pool job that runs `work`, a closure task's, and passes on its
+    /// output or its panic. A job that starts after its task was canceled
+    /// runs nothing and sends the closure back to be dropped.
+    pub(crate) fn job(
+        self: Arc<Self>,
+        work: Box<dyn FnOnce() -> Box<dyn Any + Send> + Send>,
+    ) -> Job {
+        Box::new(move || {
+            if self.is_canceled() {
+                self.leftover(Box::new(work));
+                return;
+            }
+            match self.within(|| panic::catch_unwind(AssertUnwindSafe(work))) {
+                Ok(output) => self.finish(output),
+                Err(panic) => self.panicked(panic),
+            }
+        })
+    }
+
+    /// A future for the async runtime that awaits `future` as this task.
+    pub(crate) fn watched(
+        self: Arc<Self>,
+        future: Pin<Box<dyn Future<Output = Box<dyn Any + Send>> + Send>>,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        Watched { work: Some(Polled::Future(future)), task: self }
+    }
+
+    /// A future for the async runtime that sends each item of `stream`.
+    pub(crate) fn streamed(
+        self: Arc<Self>,
+        stream: Pin<Box<dyn Stream<Item = Box<dyn Any + Send>> + Send>>,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        Watched { work: Some(Polled::Stream(stream)), task: self }
+    }
+}
+
+impl fmt::Debug for TaskShared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaskShared")
+            .field("id", &self.id)
+            .field("priority", &self.priority)
+            .field("canceled", &self.is_canceled())
+            .finish_non_exhaustive()
+    }
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Arc<TaskShared>>> = const { RefCell::new(None) };
+}
+
+/// The chain of the task whose work runs on this thread now.
+pub(crate) fn current_chain() -> Option<Arc<Chain>> {
+    CURRENT.with(|current| current.borrow().as_ref().map(|task| Arc::clone(&task.chain)))
+}
+
+/// The inbox of the runtime whose task runs on this thread now.
+pub(crate) fn current_inbox() -> Option<Arc<Inbox>> {
+    CURRENT.with(|current| current.borrow().as_ref().map(|task| Arc::clone(&task.inbox)))
+}
+
+enum Polled {
+    Future(Pin<Box<dyn Future<Output = Box<dyn Any + Send>> + Send>>),
+    Stream(Pin<Box<dyn Stream<Item = Box<dyn Any + Send>> + Send>>),
+}
+
+/// An async task as the async runtime polls it.
+struct Watched {
+    work: Option<Polled>,
+    task: Arc<TaskShared>,
+}
+
+impl Future for Watched {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        // The waker is stored before the cancel is read, so a cancel
+        // either is seen now or wakes the task to see it.
+        {
+            let mut waker = this.task.waker.lock().unwrap_or_else(PoisonError::into_inner);
+            match &*waker {
+                Some(stored) if stored.will_wake(context.waker()) => {}
+                _ => *waker = Some(context.waker().clone()),
+            }
+        }
+        if this.task.is_canceled() {
+            if let Some(work) = this.work.take() {
+                this.task.leftover(Box::new(work));
+            }
+            return Poll::Ready(());
+        }
+        let Some(work) = this.work.as_mut() else { return Poll::Ready(()) };
+        let task = Arc::clone(&this.task);
+        let polled = pool::with_role(Role::Async, task.priority, || {
+            task.within(|| {
+                panic::catch_unwind(AssertUnwindSafe(|| poll_work(work, &task, context)))
+            })
+        });
+        match polled {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(output)) => {
+                this.work = None;
+                match output {
+                    Some(output) => task.finish(output),
+                    None => task.inbox.push(Event::Ended { task: task.id }),
+                }
+                Poll::Ready(())
+            }
+            Err(panic) => {
+                if let Some(work) = this.work.take() {
+                    task.leftover(Box::new(work));
+                }
+                task.panicked(panic);
+                Poll::Ready(())
+            }
+        }
+    }
+}
+
+/// Polls a future to its output, or a stream to its end, sending its
+/// items as they come.
+fn poll_work(
+    work: &mut Polled,
+    task: &TaskShared,
+    context: &mut Context<'_>,
+) -> Poll<Option<Box<dyn Any + Send>>> {
+    match work {
+        Polled::Future(future) => future.as_mut().poll(context).map(Some),
+        Polled::Stream(stream) => loop {
+            if task.is_canceled() {
+                // Woken again by the cancel, the task ends at its next poll.
+                context.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            match stream.as_mut().poll_next(context) {
+                Poll::Ready(Some(item)) => task.inbox.push(Event::Item { task: task.id, item }),
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending => return Poll::Pending,
+            }
+        },
+    }
+}
+
+/// A stream whose items are boxed as the UI thread takes them.
+pub(super) struct Items<S>(pub(super) Pin<Box<S>>);
+
+impl<S> Stream for Items<S>
+where
+    S: Stream,
+    S::Item: Send + 'static,
+{
+    type Item = Box<dyn Any + Send>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.as_mut().poll_next(context).map(|item| item.map(|item| Box::new(item) as _))
+    }
+}
