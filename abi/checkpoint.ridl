@@ -43,6 +43,10 @@ enum RecordKind: u32 {
     /// A System V segment or semaphore set: radix-directory(2)'s
     /// `ipc_records` and `ipc_restore`.
     ipc = 4;
+    /// A TCP connection or listener of a network space's stack: the file
+    /// record's part `describe` gives with it, and radix-network-space(2)'s
+    /// `restore_socket`.
+    socket = 5;
 }
 
 /// Why the kernel will not checkpoint a process or one of its objects.

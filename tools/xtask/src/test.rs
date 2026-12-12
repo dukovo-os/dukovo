@@ -180,6 +180,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-broadcom-net",
     "radix-btrfs",
     "radix-cap",
+    "radix-checkpoint",
     "radix-cpuflaws",
     "radix-crosec",
     "radix-display",
