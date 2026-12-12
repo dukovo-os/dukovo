@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! DukUI's pixels: the scene that widgets record and the renderer that
+//! draws it (sections 36.1 to 36.3 of the DukUI design).
+//!
+//! Widgets record a display list per layer into a [`scene`]; the render
+//! thread draws its damage with vello_cpu's 8-bit pipeline, in tiles of one
+//! fixed grid, so the pixels are the same on one core or sixty-four and on
+//! every processor (ADRs 1029 and 1051). This crate depends on no other
+//! DukUI or Dukovo crate, so it builds and is tested the same on the Linux,
+//! Windows and macOS hosts. Apps reach its types through `dukui`.
+#![forbid(unsafe_code)]
+
+pub mod color;
+pub mod geometry;
+pub mod gradient;
+pub mod stroke;

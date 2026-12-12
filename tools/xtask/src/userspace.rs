@@ -651,6 +651,7 @@ pub const HOST_TESTED: &[&str] = &[
     "dukui",
     "dukui-driver",
     "dukui-platform",
+    "dukui-render",
     "dukui-test",
     "dukui-tokens",
     "game-kit",
