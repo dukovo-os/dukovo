@@ -566,7 +566,7 @@ desktop-session kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/x
 desktop-session tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
 desktop-session userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 desktop-session userspace/programs/accounts/ userspace/programs/systools/src/signin.rs userspace/programs/systools/src/notifyd.rs
-desktop-session userspace/programs/systools/src/signals.rs userspace/programs/nukesh/
+desktop-session userspace/programs/systools/src/signals.rs userspace/programs/nukesh/ userspace/programs/screen-loan/
 desktop-terminal userspace/programs/terminal/ ports/jetbrains-mono/ tools/xtask/src/userspace.rs userspace/programs/windowd/ userspace/programs/consoled/
 desktop-terminal userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-terminal kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
@@ -1258,6 +1258,12 @@ services-at-rest userspace/programs/systools/src/admind.rs userspace/programs/sy
 services-at-rest userspace/defaults/spark/services/
 services userspace/defaults/spark/ userspace/posix/servicetest.c userspace/programs/manifest/
 services userspace/programs/systools/src/servicefiles.rs
+session-sign-in userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/systools/src/session.rs
+session-sign-in userspace/programs/consoled/ userspace/programs/windowd/ userspace/programs/display/ userspace/programs/installer/src/features.rs
+session-sign-in userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/login.rs userspace/defaults/spark/services/sessiond.toml
+session-switching userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/systools/src/session.rs
+session-switching userspace/programs/consoled/ userspace/programs/windowd/ userspace/programs/display/ userspace/programs/installer/src/features.rs
+session-switching userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/login.rs userspace/defaults/spark/services/sessiond.toml
 signin ports/tmux/ userspace/defaults/group userspace/defaults/passwd userspace/posix/authd.h
 signin userspace/posix/signintest.c userspace/programs/accounts/ userspace/programs/consoled/
 signin userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/

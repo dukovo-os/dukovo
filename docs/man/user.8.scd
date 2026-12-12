@@ -77,8 +77,9 @@ user add bob*.
 
 A name is 1 to 32 lowercase letters, digits, *\_*, *-* and *.*, starting
 with a letter or *\_*, and one no user or group has. The names
-*console*, *elevate-without-password*, *nobody* and *nogroup* are kept for
-the system's groups, and an account is not given one of them. *authd*(8)
+*console*, *display*, *elevate-without-password*, *session*, *nobody* and
+*nogroup* are kept for the system's groups, and an account is not given
+one of them. *authd*(8)
 says what an account gets.
 
 *user list* lists the people's accounts, those numbered from 1000, with

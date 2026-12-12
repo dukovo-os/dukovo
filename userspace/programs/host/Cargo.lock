@@ -5241,6 +5241,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "screen-loan"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "display",
+ "radix-abi",
+ "sysapi",
+]
+
+[[package]]
 name = "scrypt"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5455,6 +5464,33 @@ checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
 dependencies = [
  "base16ct",
  "serde",
+]
+
+[[package]]
+name = "session-screens"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "window-frame",
+]
+
+[[package]]
+name = "sessiond"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "aids",
+ "display",
+ "input",
+ "keymap",
+ "libc",
+ "radix-abi",
+ "screen-loan",
+ "serde_json",
+ "session-screens",
+ "sysapi",
+ "toml 0.9.12+spec-1.1.0",
+ "window-frame",
+ "window-pointers",
 ]
 
 [[package]]
@@ -6973,6 +7009,7 @@ dependencies = [
  "radix-display",
  "reading",
  "screen-check",
+ "screen-loan",
  "serde_json",
  "smithay",
  "sysapi",

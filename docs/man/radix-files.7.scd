@@ -276,10 +276,12 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 	whose BMC the kernel reaches, _ipmi0_ takes Linux's IPMI ioctls, to
 	root alone (mode 0600): *bmc*(8) and *ipmitool*(1) use it
 	(*radix-ipmi*(4), ADR 0661). _display_ holds the
-	display layer's files, root's alone (mode 0600): _control_, by which a
-	program draws on the machine's screens, as *consoled*(8) does, and
-	_attention_, which the one service that shows trusted prompts holds
-	(*radix-display*(2), ADR 0700). They took the place of Phase 9's
+	display layer's files: _control_, by which a program draws on the
+	machine's screens, as *consoled*(8) does, root's and the *display*
+	group's (number 13, mode 0660), whose one member is *sessiond*(8)'s
+	account (ADR 1120), and _attention_, which the one service that shows
+	trusted prompts holds, root's alone (mode 0600) (*radix-display*(2),
+	ADR 0700). They took the place of Phase 9's
 	_fb0_, the one framebuffer the firmware set up.
 
 *bootfs*

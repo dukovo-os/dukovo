@@ -61,6 +61,7 @@ machine with AMT, an AMD machine and a laptop; see
 | The paused tick of idle CPUs on real machines (ADR 0812): the lab's performance tests on an Intel and an AMD desktop, beside a run with `tick=always`, and the idle states a CPU at rest reaches | Measured under KVM only, where a CPU has one idle state | A lab run |
 | A first run of the lab test `console/desktop-terminal` on a lab machine: the terminal on a real graphics card and keyboard, typed to in two tabs and kept through a restart of the window server (ADRs 0860, 0865) | The test was written with the terminal, beside the boot test `desktop-terminal` that passes in QEMU; its waits for the window are untried on a real machine | The next lab run |
 | A first run of the lab test `console/desktop-reader` on a lab machine: the desktop's screen reader started with the desktop while `reader` is on, heard on a real sound card, and ended when it is turned off (ADRs 0881, 0882) | The test was written with the reader, beside the boot tests `desktop-reader` and `desktop-braille` that follow every word in QEMU; a real braille display in the desktop is tried by hand | The next lab run |
+| A first run of the lab test `console/graphical-sign-in` on a lab machine: sessiond's screens on a real graphics card and keyboard, the lab account's screen session opened, locked with Super+L and unlocked (ADRs 1120 to 1125) | The test was written with sessiond, beside the boot tests `session-sign-in` and `session-switching` that follow it in QEMU; its steps are untried on a real machine | The next lab run |
 | A first run of the lab test `console/desktop-looks` on a lab machine: the looks taken one after another on a real graphics card, with the fonts of the image (ADRs 0870, 0873) | The test was written with the looks, beside the boot test `desktop-looks` that compares every pixel in QEMU | The next lab run |
 | A restart of the lab PC during `stress/server-week` ends the run: the lab does not pick a run up again, and the log it wrote as it went keeps what was done | A run that survives a restart of the lab PC | Lab harness |
 | The installer's tests on a real lab machine: booting it from the install stick or DVD | The `amt` driver boots only the lab image, written to the disk by the net-booted writer (ADR 0429); a stick a person plugs in still needs the machine told to boot from it | Lab harness |
@@ -553,6 +554,9 @@ These come from finished work; the releases themselves are in the
 | Attestation of many machines from one console (Phase 21 attests one) | Needs Fleet | Phase 41 |
 | A card maker's own PKCS#11 module for cards that are not PIV (Phase 21) | PIV covers the common cards and keys | A need |
 | Unlocking an encrypted root and signing in on a graphical screen (Phase 21 asks on the console) | Needs the lock screen | Phase 22 |
+| Step S2b of the sign-in: `session start`, `session auto` and SES-104, `session guest`, the keyring prompt, `follow`, `updated`, pictures, a person's keyboard-layout line, the Sign in button of an account with an empty password, and the sign-out sheet (windowd answers `sign-out ready` at once now) | Phase 22a builds sessiond in two steps (ADR 1123) | Step S2b |
+| Dimming, the lid, the battery and brightness at the sign-in screens: `screen-off-on-battery` is read and ignored, and `lock_on_lid` is kept and used by nothing | They need the battery and backlight code of the laptop steps | Step L2b |
+| Muting the sound of the sessions behind a session in front (ADR 1125, ADR 1130) | The kernel's audio has one player for each output and programs write the OSS files directly, so audiod has no streams to mute | An audio mixer in the kernel's audio, or audiod taking over the writes |
 
 ### DukUI
 
@@ -862,6 +866,7 @@ machine asks for them.
 | `*:read` as an API token's scope, as an AI client has it: a token that reads every area names `*`, which also changes them | admin(8) |
 | The banner of a change that is being tried naming the AI client that asked for it: the journal's row and the task do, and the Security page's script is at its size budget | ADR 0690 |
 | What only a screen reader is told (`.sr-only`) held inside the scrolling box of every page, as the AI clients page holds its own: on a page whose table has such a caption below the window's end, the Overview at 1280 by 800 for one, the document is taller than its window and scrolls into nothing. One rule on the shell's page box does it for all pages, and moves what each page's menus and popovers are placed against, so each page is looked at first | Lab test `web-console/clients` |
+| The `show` request of sessiond's socket checking that the asker's console is the one in front, not only that the asker is in a console login session: consoled does not say which console shows, and a person at another console can ask for no more than the graphical console | ADR 1137 |
 
 ### Not scheduled
 

@@ -162,12 +162,18 @@ pub struct InputNode {
 }
 
 impl Node for InputNode {
-    // Root's alone, every one of them: what is typed is for the program
-    // the person types to. inputd(8) hands a device's file out, to a
-    // screen's holder only (ADR 0707), and a service is given a merged
-    // file by its service file.
+    // Root's alone, every one but `control`: what is typed is for the
+    // program the person types to. inputd(8) hands a device's file out,
+    // to a screen's holder only (ADR 0707), and a service is given a
+    // merged file by its service file. The display group reads
+    // `control`, which tells the devices and when one was last used but
+    // nothing typed, for sessiond's idle (ADR 1124).
     fn access(&self) -> Access {
-        Access { owner: 0, group: 0, mode: 0o600 }
+        if self.source == Source::Control {
+            Access { owner: 0, group: crate::display::GROUP, mode: 0o640 }
+        } else {
+            Access { owner: 0, group: 0, mode: 0o600 }
+        }
     }
 
     fn stat(&self) -> Stat {

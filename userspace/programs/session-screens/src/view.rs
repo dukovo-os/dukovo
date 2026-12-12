@@ -1,0 +1,687 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What a screen of the sign-in shows, as plain data: the page, the
+//! corners, the clock and which control has the focus.
+//!
+//! sessiond(8) decides what shows and builds a [`View`]; [`crate::draw`]
+//! turns it into pixels and says where each [`Control`] lies, and
+//! [`crate::spoken`] says it for the screen reader. A password field's
+//! view holds the number of characters typed and nothing else of them
+//! ([`FieldText::Hidden`]). The order the focus moves in with Tab is
+//! [`View::controls`], so that the keys, the pointer and the reader
+//! agree on what the controls are.
+
+/// What a screen shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    /// The time, as the machine's time zone and hour cycle show it:
+    /// `9:41`.
+    pub time: String,
+    /// The date: `Friday, December 11`.
+    pub date: String,
+    /// The page in the middle.
+    pub page: Page,
+    /// The corners at the bottom.
+    pub corners: Corners,
+    /// The control with the focus, which Enter and Space use.
+    pub focus: Option<Control>,
+    /// A line shown for a moment under the page: "This is the system's
+    /// own screen." when the secure key is pressed at the sign-in.
+    pub notice: Option<String>,
+}
+
+/// The page in the middle of the screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// The people on the machine, as tiles.
+    People(People),
+    /// A person's panel at the sign-in or the lock screen, or the name
+    /// and password of a machine that does not show its people.
+    Panel(Panel),
+    /// A new password chosen at the sign-in (ADR 1115).
+    NewPassword(NewPassword),
+    /// The secure screen of the secure key (Ctrl+Alt+Delete).
+    Secure(Secure),
+    /// A password changed from the secure screen.
+    ChangePassword(ChangePassword),
+    /// What shutting down or restarting would end, and an
+    /// administrator's password when one is needed.
+    PowerCheck(PowerCheck),
+    /// A line alone: the desktop starts again, or did not start.
+    Note(Note),
+}
+
+/// The tiles of the people.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct People {
+    /// Every tile, in authd's order.
+    pub tiles: Vec<TileView>,
+    /// The first tile shown: more than [`TILES_SHOWN`] scroll.
+    pub first: usize,
+}
+
+/// How many tiles show in a row at most.
+pub const TILES_SHOWN: usize = 6;
+
+/// A tile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileView {
+    /// What it says: the full name, or else the account's name.
+    pub shown: String,
+    /// The account's name.
+    pub account: String,
+    /// Whether the person has a screen session: `Signed in` under the
+    /// name.
+    pub signed_in: bool,
+}
+
+/// Whose panel it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Person {
+    /// The full name, or else the account's name.
+    pub shown: String,
+    /// The account's name, shown small under a full name.
+    pub account: String,
+}
+
+/// A person's panel, or the hidden list's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Panel {
+    /// Signing in or unlocking.
+    pub purpose: Purpose,
+    /// Whose panel it is; none on a machine that does not show its
+    /// people, where the name is typed ([`Panel::name`]).
+    pub person: Option<Person>,
+    /// The name field of a machine that does not show its people.
+    pub name: Option<FieldView>,
+    /// The password field, or the button of an account whose password
+    /// is empty, whose lock is a curtain and not a door.
+    pub password: Entry,
+    /// The lines under the field: a wrong password, a wait, a refusal,
+    /// Caps Lock, the keyboard's layout.
+    pub lines: Vec<Line>,
+    /// Whether the field takes nothing until the secure key is pressed
+    /// (`secure-key = "required"`): the panel says to press it.
+    pub needs_secure_key: bool,
+    /// Whether authd is checking what was given: the field and its
+    /// buttons wait.
+    pub checking: bool,
+    /// Whether Back shows: not on a machine with one person, whose
+    /// panel shows alone, nor where the name is typed.
+    pub back: bool,
+}
+
+/// Why a panel shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// To sign in: Back returns to the tiles.
+    SignIn,
+    /// To unlock a session: the panel says `Locked`, and has Switch
+    /// user.
+    Unlock,
+}
+
+/// What a panel takes the password in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// A field, with the arrow button beside it.
+    Field(FieldView),
+    /// One button, for an account whose password is empty.
+    Button,
+}
+
+/// A field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldView {
+    /// Which field it is.
+    pub field: Field,
+    /// What it holds.
+    pub text: FieldText,
+}
+
+/// What a field holds, as the screen may show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldText {
+    /// A password: this many characters, shown as dots.
+    Hidden(usize),
+    /// A name, shown as typed.
+    Shown(String),
+}
+
+impl FieldText {
+    /// Whether nothing is in it, so that its label shows in its place.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            FieldText::Hidden(chars) => *chars == 0,
+            FieldText::Shown(text) => text.is_empty(),
+        }
+    }
+}
+
+/// A line of words under a field, with the mark before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    /// The mark before it.
+    pub mark: Mark,
+    /// The words.
+    pub words: String,
+}
+
+/// What a line is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// Plain words: the keyboard's layout, a note.
+    Plain,
+    /// Something went wrong: the password is not right, the account
+    /// cannot sign in.
+    Wrong,
+    /// A wait: the clock before `Wait 4 seconds: 4 wrong tries.`
+    Wait,
+    /// A warning: the triangle before `Caps Lock is on`.
+    Warning,
+}
+
+/// The new password chosen at a sign-in, which an administrator asked
+/// for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewPassword {
+    /// Whose it is.
+    pub person: Person,
+    /// The new password, then the same again.
+    pub new: FieldView,
+    /// The same again.
+    pub again: FieldView,
+    /// authd's words on the password policy, and what went wrong.
+    pub lines: Vec<Line>,
+    /// Whether authd is checking it.
+    pub checking: bool,
+}
+
+/// The secure screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Secure {
+    /// `Ana Lima (ana)` when a session is in front; none at the
+    /// sign-in, which says that no one is signed in here.
+    pub signed_in_as: Option<String>,
+    /// The choices, in order, each a button: Lock, Switch user, Sign
+    /// out and Change a password while a session is in front, and
+    /// Cancel.
+    pub choices: Vec<Button>,
+}
+
+/// A password changed from the secure screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangePassword {
+    /// Whose it is.
+    pub person: Person,
+    /// The password now, the new one and the new one again.
+    pub fields: [FieldView; 3],
+    /// authd's words, and what went wrong.
+    pub lines: Vec<Line>,
+    /// Whether authd is checking it.
+    pub checking: bool,
+}
+
+/// What shutting down or restarting would end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PowerCheck {
+    /// What the machine is to do.
+    pub action: PowerItem,
+    /// The heading: `Ana Lima is signed in` or `2 other people are
+    /// signed in`.
+    pub heading: String,
+    /// What follows from it.
+    pub words: String,
+    /// An administrator's name and password, when one is needed.
+    pub administrator: Option<[FieldView; 2]>,
+    /// What went wrong.
+    pub lines: Vec<Line>,
+    /// Whether authd is checking the password.
+    pub checking: bool,
+}
+
+/// A line alone in the middle, with the button under it, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    /// The words.
+    pub words: String,
+    /// Its button: Try again after a desktop that did not start.
+    pub button: Option<Button>,
+}
+
+/// The corners at the bottom of every screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Corners {
+    /// The keyboard's layout, short: `EN`.
+    pub layout: String,
+    /// The accessibility menu, when it is open: whether each aid is on,
+    /// in [`Aid::ALL`]'s order.
+    pub aids: Option<[bool; 5]>,
+    /// Whether the power menu is open.
+    pub power_menu: bool,
+}
+
+/// Something on a screen the person can choose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// A tile, by its place among all of them.
+    Tile(usize),
+    /// The arrow that shows the tiles before the first shown.
+    TilesBefore,
+    /// The arrow that shows the tiles after the last shown.
+    TilesAfter,
+    /// A field.
+    Field(Field),
+    /// The arrow button beside a panel's last field.
+    Go,
+    /// A button.
+    Button(Button),
+    /// The accessibility button, bottom left.
+    Aids,
+    /// A switch of the open accessibility menu.
+    Aid(Aid),
+    /// The keyboard's layout, beside it.
+    Layout,
+    /// The power button, bottom right.
+    Power,
+    /// An item of the open power menu.
+    PowerItem(PowerItem),
+}
+
+/// A field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    /// The name, on a machine that does not show its people.
+    Name,
+    /// The password.
+    Password,
+    /// The password now, to change it.
+    Current,
+    /// A new password.
+    New,
+    /// The new password again.
+    Again,
+    /// An administrator's name.
+    AdministratorName,
+    /// An administrator's password.
+    AdministratorPassword,
+}
+
+impl Field {
+    /// Its label, shown in it while it is empty and over it on the
+    /// pages with several.
+    pub fn label(self) -> &'static str {
+        match self {
+            Field::Name => "Name",
+            Field::Password => "Password",
+            Field::Current => "Current password",
+            Field::New => "New password",
+            Field::Again => "Type it again",
+            Field::AdministratorName => "Administrator",
+            Field::AdministratorPassword => "Password",
+        }
+    }
+}
+
+/// A button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    /// Back to the tiles.
+    Back,
+    /// To the tiles, from a lock screen or the secure screen.
+    SwitchUser,
+    /// Sign in: an account whose password is empty, or a new password.
+    SignIn,
+    /// Unlock: an account whose password is empty.
+    Unlock,
+    /// Lock, on the secure screen.
+    Lock,
+    /// Sign out, on the secure screen.
+    SignOut,
+    /// Change a password, on the secure screen; Change on its page.
+    ChangePassword,
+    /// Cancel.
+    Cancel,
+    /// Shut down, after the check.
+    ShutDown,
+    /// Restart, after the check.
+    Restart,
+    /// Try again, after a desktop that did not start.
+    TryAgain,
+}
+
+impl Button {
+    /// Its words.
+    pub fn words(self) -> &'static str {
+        match self {
+            Button::Back => "Back",
+            Button::SwitchUser => "Switch user",
+            Button::SignIn => "Sign in",
+            Button::Unlock => "Unlock",
+            Button::Lock => "Lock",
+            Button::SignOut => "Sign out",
+            Button::ChangePassword => "Change a password",
+            Button::Cancel => "Cancel",
+            Button::ShutDown => "Shut down",
+            Button::Restart => "Restart",
+            Button::TryAgain => "Try again",
+        }
+    }
+}
+
+/// An aid of the accessibility menu (section 4.13 of the design).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aid {
+    /// The screen reader speaks the screens.
+    ScreenReader,
+    /// The screens are shown twice as large around the focus.
+    Magnifier,
+    /// The high-contrast colors.
+    HighContrast,
+    /// Larger text and controls.
+    LargerText,
+    /// Shift, Ctrl and Alt pressed and let go alone hold for the next
+    /// key.
+    StickyKeys,
+}
+
+impl Aid {
+    /// Every aid, in the menu's order.
+    pub const ALL: [Aid; 5] =
+        [Aid::ScreenReader, Aid::Magnifier, Aid::HighContrast, Aid::LargerText, Aid::StickyKeys];
+
+    /// Its place in [`Aid::ALL`].
+    pub fn index(self) -> usize {
+        Aid::ALL.iter().position(|&aid| aid == self).unwrap_or(0)
+    }
+
+    /// Its words.
+    pub fn words(self) -> &'static str {
+        match self {
+            Aid::ScreenReader => "Screen reader",
+            Aid::Magnifier => "Magnifier",
+            Aid::HighContrast => "High contrast",
+            Aid::LargerText => "Larger text",
+            Aid::StickyKeys => "Sticky keys",
+        }
+    }
+
+    /// Its word in sessiond's state file and on the link to a session's
+    /// window server (`access WORD on|off`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Aid::ScreenReader => "screen-reader",
+            Aid::Magnifier => "magnifier",
+            Aid::HighContrast => "high-contrast",
+            Aid::LargerText => "larger-text",
+            Aid::StickyKeys => "sticky-keys",
+        }
+    }
+
+    /// The aid whose word is `word`.
+    pub fn of(word: &str) -> Option<Aid> {
+        Aid::ALL.into_iter().find(|aid| aid.word() == word)
+    }
+}
+
+/// An item of the power menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerItem {
+    /// The machine powers off.
+    ShutDown,
+    /// The machine restarts.
+    Restart,
+}
+
+impl PowerItem {
+    /// Its words.
+    pub fn words(self) -> &'static str {
+        match self {
+            PowerItem::ShutDown => "Shut down",
+            PowerItem::Restart => "Restart",
+        }
+    }
+}
+
+impl View {
+    /// The controls the person can reach, in the order Tab moves the
+    /// focus: the page's, then the corners', each open menu's items
+    /// after its button. A control that waits for authd's answer is
+    /// left out.
+    pub fn controls(&self) -> Vec<Control> {
+        let mut controls = self.page.controls();
+        controls.push(Control::Aids);
+        if self.corners.aids.is_some() {
+            controls.extend(Aid::ALL.map(Control::Aid));
+        }
+        controls.push(Control::Layout);
+        controls.push(Control::Power);
+        if self.corners.power_menu {
+            controls.extend([PowerItem::ShutDown, PowerItem::Restart].map(Control::PowerItem));
+        }
+        controls
+    }
+
+    /// The control after `from` in Tab's order, or before it when
+    /// `back`, around the end; the first, or the last, when nothing
+    /// has the focus or what had it is gone.
+    pub fn next_control(&self, from: Option<Control>, back: bool) -> Option<Control> {
+        let controls = self.controls();
+        let count = controls.len();
+        let at = from.and_then(|from| controls.iter().position(|&control| control == from));
+        let next = match (at, back) {
+            (None, false) => 0,
+            (None, true) => count.checked_sub(1)?,
+            (Some(at), false) => (at + 1) % count,
+            (Some(at), true) => (at + count - 1) % count,
+        };
+        controls.get(next).copied()
+    }
+}
+
+impl Page {
+    /// The page's own controls, in Tab's order.
+    fn controls(&self) -> Vec<Control> {
+        match self {
+            Page::People(people) => {
+                let shown = people.first..(people.first + TILES_SHOWN).min(people.tiles.len());
+                let mut controls = Vec::new();
+                if people.first > 0 {
+                    controls.push(Control::TilesBefore);
+                }
+                controls.extend(shown.map(Control::Tile));
+                if people.first + TILES_SHOWN < people.tiles.len() {
+                    controls.push(Control::TilesAfter);
+                }
+                controls
+            }
+            Page::Panel(panel) => panel.controls(),
+            Page::NewPassword(new) if new.checking => Vec::new(),
+            Page::NewPassword(_) => vec![
+                Control::Field(Field::New),
+                Control::Field(Field::Again),
+                Control::Button(Button::SignIn),
+                Control::Button(Button::Back),
+            ],
+            Page::Secure(secure) => secure.choices.iter().copied().map(Control::Button).collect(),
+            Page::ChangePassword(change) if change.checking => Vec::new(),
+            Page::ChangePassword(change) => {
+                let mut controls: Vec<Control> =
+                    change.fields.iter().map(|field| Control::Field(field.field)).collect();
+                controls.push(Control::Button(Button::ChangePassword));
+                controls.push(Control::Button(Button::Cancel));
+                controls
+            }
+            Page::PowerCheck(check) if check.checking => Vec::new(),
+            Page::PowerCheck(check) => {
+                let mut controls = Vec::new();
+                if let Some(fields) = &check.administrator {
+                    controls.extend(fields.iter().map(|field| Control::Field(field.field)));
+                }
+                controls.push(Control::Button(match check.action {
+                    PowerItem::ShutDown => Button::ShutDown,
+                    PowerItem::Restart => Button::Restart,
+                }));
+                controls.push(Control::Button(Button::Cancel));
+                controls
+            }
+            Page::Note(note) => note.button.map(Control::Button).into_iter().collect(),
+        }
+    }
+}
+
+impl Panel {
+    fn controls(&self) -> Vec<Control> {
+        let mut controls = Vec::new();
+        if !self.checking && !self.needs_secure_key {
+            if let Some(name) = &self.name {
+                controls.push(Control::Field(name.field));
+            }
+            match (&self.password, self.purpose) {
+                (Entry::Field(field), _) => {
+                    controls.extend([Control::Field(field.field), Control::Go]);
+                }
+                (Entry::Button, Purpose::SignIn) => controls.push(Control::Button(Button::SignIn)),
+                (Entry::Button, Purpose::Unlock) => controls.push(Control::Button(Button::Unlock)),
+            }
+        }
+        match self.purpose {
+            Purpose::SignIn if self.back => controls.push(Control::Button(Button::Back)),
+            Purpose::SignIn => {}
+            Purpose::Unlock => controls.push(Control::Button(Button::SwitchUser)),
+        }
+        controls
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn corners() -> Corners {
+        Corners { layout: "EN".into(), aids: None, power_menu: false }
+    }
+
+    fn view(page: Page) -> View {
+        View {
+            time: "9:41".into(),
+            date: "Friday, December 11".into(),
+            page,
+            corners: corners(),
+            focus: None,
+            notice: None,
+        }
+    }
+
+    fn tiles(count: usize, first: usize) -> Page {
+        let tile = |at: usize| TileView {
+            shown: format!("Person {at}"),
+            account: format!("p{at}"),
+            signed_in: false,
+        };
+        Page::People(People { tiles: (0..count).map(tile).collect(), first })
+    }
+
+    fn panel(purpose: Purpose) -> Panel {
+        Panel {
+            purpose,
+            person: Some(Person { shown: "Ana Lima".into(), account: "ana".into() }),
+            name: None,
+            password: Entry::Field(FieldView {
+                field: Field::Password,
+                text: FieldText::Hidden(0),
+            }),
+            lines: Vec::new(),
+            needs_secure_key: false,
+            checking: false,
+            back: true,
+        }
+    }
+
+    #[test]
+    fn tab_goes_through_the_shown_tiles_then_the_corners_and_around() {
+        let mut people = view(tiles(8, 0));
+        let expected = [
+            Control::Tile(0),
+            Control::Tile(1),
+            Control::Tile(2),
+            Control::Tile(3),
+            Control::Tile(4),
+            Control::Tile(5),
+            Control::TilesAfter,
+            Control::Aids,
+            Control::Layout,
+            Control::Power,
+        ];
+        assert_eq!(people.controls(), expected);
+        assert_eq!(people.next_control(None, false), Some(Control::Tile(0)));
+        assert_eq!(people.next_control(None, true), Some(Control::Power));
+        assert_eq!(people.next_control(Some(Control::Power), false), Some(Control::Tile(0)));
+        assert_eq!(people.next_control(Some(Control::Tile(0)), true), Some(Control::Power));
+        people.page = tiles(8, 2);
+        assert_eq!(people.controls()[0], Control::TilesBefore);
+        assert_eq!(people.controls()[1], Control::Tile(2));
+        assert!(!people.controls().contains(&Control::TilesAfter));
+        // A tile that scrolled away has the focus no more: Tab starts
+        // again at the first.
+        assert_eq!(people.next_control(Some(Control::Tile(0)), false), Some(Control::TilesBefore));
+    }
+
+    #[test]
+    fn an_open_menu_s_items_follow_its_button() {
+        let mut screen = view(tiles(1, 0));
+        screen.corners.aids = Some([false; 5]);
+        screen.corners.power_menu = true;
+        let controls = screen.controls();
+        let aids = controls.iter().position(|&c| c == Control::Aids).unwrap();
+        assert_eq!(controls[aids + 1], Control::Aid(Aid::ScreenReader));
+        assert_eq!(controls[aids + 5], Control::Aid(Aid::StickyKeys));
+        assert_eq!(controls[aids + 6], Control::Layout);
+        assert_eq!(
+            controls[controls.len() - 2..],
+            [Control::PowerItem(PowerItem::ShutDown), Control::PowerItem(PowerItem::Restart)]
+        );
+    }
+
+    #[test]
+    fn a_panel_s_field_waits_while_authd_checks_and_until_the_secure_key() {
+        let mut unlock = panel(Purpose::Unlock);
+        let field = Control::Field(Field::Password);
+        assert_eq!(unlock.controls(), [field, Control::Go, Control::Button(Button::SwitchUser)]);
+        unlock.checking = true;
+        assert_eq!(unlock.controls(), [Control::Button(Button::SwitchUser)]);
+        unlock.checking = false;
+        unlock.needs_secure_key = true;
+        assert_eq!(unlock.controls(), [Control::Button(Button::SwitchUser)]);
+        let mut empty = panel(Purpose::SignIn);
+        empty.password = Entry::Button;
+        assert_eq!(
+            empty.controls(),
+            [Control::Button(Button::SignIn), Control::Button(Button::Back)]
+        );
+        // The hidden list has a name field and nothing to go back to.
+        let mut hidden = panel(Purpose::SignIn);
+        hidden.person = None;
+        hidden.back = false;
+        hidden.name = Some(FieldView { field: Field::Name, text: FieldText::Shown(String::new()) });
+        assert_eq!(hidden.controls(), [Control::Field(Field::Name), field, Control::Go]);
+    }
+
+    #[test]
+    fn the_aids_have_one_word_each_both_ways() {
+        for aid in Aid::ALL {
+            assert_eq!(Aid::of(aid.word()), Some(aid));
+            assert_eq!(Aid::ALL[aid.index()], aid);
+        }
+        assert_eq!(Aid::of("zoom"), None);
+    }
+
+    #[test]
+    fn a_field_with_nothing_shows_its_label() {
+        assert!(FieldText::Hidden(0).is_empty());
+        assert!(!FieldText::Hidden(3).is_empty());
+        assert!(FieldText::Shown(String::new()).is_empty());
+        assert!(!FieldText::Shown("ana".into()).is_empty());
+    }
+}

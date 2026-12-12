@@ -1,0 +1,97 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# Signing in, locking and switching people
+
+On a Desktop install the computer starts at a sign-in screen. It shows
+who may sign in, lets a person lock their desktop and leave it running,
+and lets another person sign in meanwhile. The full references are
+sessiond(8), session(1), session.toml(5), prompt.toml(5) and ADRs 1123,
+1124 and 1125.
+
+## Signing in
+
+The sign-in screen shows the time and date, a tile for each person, and
+buttons for accessibility and for power. Choose your tile, type your
+password and press Enter. A tile that says *Signed in* is a person who
+has a desktop already: their password opens it as they left it.
+
+A wrong password says *That password is not right.* After a few wrong
+tries the field waits a few seconds before the next one. Nothing locks
+the account.
+
+An account that is turned off, has ended, or may not sign in now or here
+says so after the right password and not before. If you see *Too many
+people are signed in*, eight people have desktops open: someone has to
+sign out (SES-101). If you see *Your desktop did not start*, try again,
+or use a text console with Ctrl+Alt+F2 (SES-102).
+
+On a text console, `desktop` takes you to this screen. `desktop --here
+COMMAND` starts the old desktop in that console.
+
+## Locking
+
+Press Super+L, or run `session lock` in a terminal. Your desktop locks
+when you do not touch the keyboard or the pointer for five minutes. You
+can set the time in the `session` group of `windowd.json`
+(windowd.json(5)), and an administrator can set a limit it may not
+pass. Your programs keep running while the desktop is locked.
+
+The lock screen shows your name and a password field. Type your password
+to come back to the desktop as it was. A password typed after the
+screen locked again is not used to open anything.
+
+## The secure key
+
+Press Ctrl+Alt+Delete before you type a password. The key is the
+system's: no program can keep it from the computer or draw what shows
+after it. In a session it opens the secure screen with Lock, Switch
+user, Sign out, Change a password and Cancel. On the sign-in and lock
+screens it clears the field and says *This is the system's own screen.*
+An administrator can have the screens wait for the key before they take
+a password (prompt.toml(5)).
+
+A password is typed only on these screens. The screen reader says
+*password, 9 characters*, and never what you type.
+
+## Switching people
+
+Choose Switch user on the lock screen or the secure screen, or run
+`session switch`. Your desktop locks and keeps running, and the other
+person signs in or opens theirs. Up to eight people may have a desktop
+open at once. Sound from a desktop that is not in front is not muted.
+
+## Signing out and shutting down
+
+Choose Sign out on the secure screen, or run `session sign-out`. What
+is not saved in the desktop is lost. The power button at the bottom right
+of the sign-in, lock and secure screens shuts down or restarts the
+computer. If other people are signed in, the screen says so and asks for
+an administrator's password, since they may lose work that is not saved.
+
+## Accessibility at the sign-in
+
+The button at the bottom left offers the screen reader, the magnifier,
+high contrast, larger text and sticky keys. Super+Ctrl+S turns on the
+screen reader from any of these screens. What you turn on stays on for
+the next time the sign-in shows, and is on in the desktop that opens.
+
+## What an administrator sets
+
+The file `/system/settings/session.toml` (session.toml(5)) says:
+
+- whether the screen shows people's tiles (`show-people`), or asks for a
+  name;
+- whether anyone may shut down from the sign-in screen
+  (`power-at-sign-in`);
+- the longest a desktop may stay unlocked without input
+  (`lock-after-most`);
+- when the screens turn off (`screen-off`, `sign-in-screen-off`).
+
+Tell the service afterward: `elevate service sessiond restart`. It
+locks every desktop, and each person unlocks theirs with a password.
+
+As an administrator, `session list` shows who has a desktop open, and
+`session end N` ends one.

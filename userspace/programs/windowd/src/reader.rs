@@ -12,7 +12,7 @@
 //! programs say they hold ([`crate::access`]), and what windowd shows
 //! of its own as the tree of window 0 ([`own`]). What it has said and
 //! shown on a braille display is kept here until the session passes it
-//! to consoled ([`crate::borrowed`]), which alone speaks to the person.
+//! to consoled ([`screen_loan::borrowed`]), which alone speaks to the person.
 //!
 //! The reader is told what the desktop is like after each thing that
 //! changed it, in one place ([`settle`]): nothing in the window

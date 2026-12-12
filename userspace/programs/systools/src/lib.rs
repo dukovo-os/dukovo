@@ -259,6 +259,7 @@ mod serial_console;
 mod service;
 mod servicefiles;
 mod servicetry;
+mod session;
 mod sessions;
 mod settings_edit;
 mod share;
@@ -475,6 +476,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("serial", serial::main),
     ("serial-console", serial_console::main),
     ("service", service::service),
+    ("session", session::main),
     ("setfacl", facl::setfacl),
     ("share", share::main),
     ("shutdown", power::shutdown),
@@ -531,10 +533,12 @@ const TOOLS: &[(&str, Tool)] = &[
 /// a channel failed; and database and website, whose exit status 1 says
 /// that PostgreSQL or nginx, or what was asked of it, refused, with an ID;
 /// and group, as a mistake in `group members --set` with `--add` is one of
-/// the command line, which an administrator's script tells from a refusal.
+/// the command line, which an administrator's script tells from a refusal;
+/// and session, whose exit status 1 says that sessiond refused or is not
+/// running.
 const USAGE_TWO: &[&str] = &[
-    "alerts", "database", "getfacl", "group", "pgrep", "ping", "pkill", "setfacl", "update",
-    "website", "which",
+    "alerts", "database", "getfacl", "group", "pgrep", "ping", "pkill", "session", "setfacl",
+    "update", "website", "which",
 ];
 
 /// The tool named `name`.

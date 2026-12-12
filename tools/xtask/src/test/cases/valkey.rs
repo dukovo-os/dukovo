@@ -75,7 +75,9 @@ fn valkey(vm: &mut Vm, case: &Case) -> Result<(), String> {
         // The line goes on past the screen's edge.
         "installed io.valkey.valkey 9.1.3, for everyone; its service valkey starts",
     ])?;
-    vm.expect_anywhere("authd: made the account valkey (100) of a service of io.valkey.valkey")?;
+    // The first service number, 100, is the account `session` of sessiond,
+    // which authd makes at its first start.
+    vm.expect_anywhere("authd: made the account valkey (101) of a service of io.valkey.valkey")?;
     answer_prompt(vm, "$", "clear; elevate service valkey enable; echo \"enable $?\"")?;
     vm.expect_screen(&["enable 0"])?;
     vm.expect_anywhere("Ready to accept connections tcp")?;

@@ -607,6 +607,87 @@ fn make_home(user: &User) -> Result<String, String> {
     Ok(String::new())
 }
 
+/// The home of sessiond's account: its state folder, where it keeps
+/// what the accessibility menu has on (sessiond(8)).
+const SESSION_HOME: &str = "/system/state/sessiond";
+
+/// Makes the account sessiond runs as, [`accounts::SESSION`], when it is
+/// missing: a service's account that no password opens, whose home is
+/// sessiond's state folder, made too and the account's alone. The screen
+/// requests are that account's to ask (ADR 1120). The account is the
+/// member of the [`accounts::DISPLAY`] group, made too, whose number the
+/// kernel gives the display's and the input layer's control files, which
+/// sessiond opens as the account. Returns the account's number when it
+/// was made now.
+fn make_session_account() -> Result<Option<u32>, String> {
+    let Files { mut users, mut groups, mut passwords, .. } = Files::read()?;
+    let existing = users.entries().find(|u| u.name == accounts::SESSION).cloned();
+    let (user, new) = match existing {
+        Some(user) => (user, false),
+        None => {
+            let retired = read_text(accounts::RETIRED)
+                .map_err(|err| format!("cannot read {}: {err}", accounts::RETIRED))?;
+            let user = accounts::add_service(
+                &mut users,
+                &mut groups,
+                accounts::SESSION,
+                "The graphical sign-in",
+                SESSION_HOME,
+                &accounts::retired(&retired),
+                None,
+            )?;
+            // Disabled: no password opens it, ever.
+            passwords.retain_entries(|p| p.name != accounts::SESSION);
+            let mut password = Password { name: accounts::SESSION.into(), hash: String::new() };
+            password.set_disabled(true);
+            passwords.push(password);
+            (user, true)
+        }
+    };
+    if user.home != SESSION_HOME || !user.is_service() {
+        return Err(format!(
+            "there is an account {} that is not sessiond's: sessiond cannot start",
+            accounts::SESSION
+        ));
+    }
+    let joined = join_display(&mut groups)?;
+    if new {
+        replace(accounts::PASSWORDS, &passwords.text(), 0o600)
+            .and_then(|()| replace(accounts::GROUP, &groups.text(), 0o644))
+            .and_then(|()| replace(accounts::PASSWD, &users.text(), 0o644))?;
+    } else if joined {
+        replace(accounts::GROUP, &groups.text(), 0o644)?;
+    }
+    let home = Path::new(SESSION_HOME);
+    let failed =
+        |err: io::Error| format!("cannot make {}: {}", home.display(), util::strip_os_error(&err));
+    match fs::DirBuilder::new().mode(0o700).create(home) {
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        other => other.and_then(|()| give(home, &user, 0o700)).map_err(failed)?,
+    }
+    Ok(new.then_some(user.uid))
+}
+
+/// Puts sessiond's account in the [`accounts::DISPLAY`] group, made if
+/// there is none. A group of that name with another number is another's,
+/// which the account is not put in. Returns whether `groups` changed.
+fn join_display(groups: &mut Table<Group>) -> Result<bool, String> {
+    if let Some(group) = groups.entries().find(|g| g.name == accounts::DISPLAY) {
+        if group.gid != accounts::DISPLAY_GROUP {
+            return Err(format!(
+                "the group {} has the number {}, not {}: sessiond cannot open the display",
+                accounts::DISPLAY,
+                group.gid,
+                accounts::DISPLAY_GROUP
+            ));
+        }
+        if group.members.iter().any(|m| m == accounts::SESSION) {
+            return Ok(false);
+        }
+    }
+    accounts::set_display(groups, accounts::SESSION, true).map(|()| true)
+}
+
 impl Authd {
     fn accept(&mut self, now: Instant) {
         while self.clients.len() < CLIENTS_MAX {
@@ -4101,6 +4182,17 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     fs::set_permissions(accounts::SOCKET, fs::Permissions::from_mode(0o666))
         .map_err(|e| util::failed(&accounts::SOCKET, e))?;
     listener.set_nonblocking(true).map_err(|e| util::failed(&accounts::SOCKET, e))?;
+    // sessiond starts as its own account, which authd makes the first
+    // time (sessiond(8)); not in Rescue, which runs no sign-in screen.
+    if !rescue::is_rescue() {
+        match make_session_account() {
+            Ok(Some(number)) => {
+                audit!("made the account {} ({number}) of sessiond", accounts::SESSION);
+            }
+            Ok(None) => {}
+            Err(why) => eprintln!("authd: sessiond's account {}: {why}", accounts::SESSION),
+        }
+    }
     // An account with no home gets one: one `ob image --user` made, as
     // every file in an image is root's, or one whose home went. Not in
     // Rescue, whose accounts are the installed system's (ADR 0540).
@@ -4180,6 +4272,26 @@ mod tests {
             sharing: accounts::passwords(""),
             lifecycle: Lifecycle::default(),
         }
+    }
+
+    #[test]
+    fn sessionds_account_joins_the_display_group_whose_number_the_kernel_knows() {
+        let mut groups = accounts::groups("admins:x:10:alice\nsession:x:100:\n");
+        assert_eq!(join_display(&mut groups), Ok(true));
+        assert!(groups.text().ends_with("display:x:13:session\n"));
+        // Once in, nothing changes.
+        assert_eq!(join_display(&mut groups), Ok(false));
+        // A display group made before the account is joined.
+        let mut groups = accounts::groups("display:x:13:\n");
+        assert_eq!(join_display(&mut groups), Ok(true));
+        assert_eq!(groups.text(), "display:x:13:session\n");
+        // One of that name with another number is not the system's.
+        let mut groups = accounts::groups("display:x:1005:\n");
+        assert!(join_display(&mut groups).is_err());
+        assert_eq!(groups.text(), "display:x:1005:\n");
+        // Nor is the number another group's.
+        let mut groups = accounts::groups("screens:x:13:\n");
+        assert!(join_display(&mut groups).is_err());
     }
 
     #[test]

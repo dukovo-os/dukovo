@@ -11,6 +11,8 @@ desktop - show the desktop, and a program's windows in it
 
 *desktop* [_command_ [_argument_...]]
 
+*desktop* *--here* [_command_ [_argument_...]]
+
 *desktop* *--at-sign-in* [_command_ [_argument_...] | *off*]
 
 *desktop* *--signed-in*
@@ -43,6 +45,11 @@ shows, and to root's. Typed elsewhere, as over *ssh*(1), it says so and
 ends. It runs as the person who typed it and needs no rights of its own:
 the screens are lent by consoled and the keyboards and pointers handed
 over by *inputd*(8).
+
+Where *sessiond*(8) runs, the desktop is a graphical session that
+*sessiond* opens, locks and switches, and *desktop* does not stand in
+the console: it asks *sessiond* to show the graphical sign-in (*THE
+GRAPHICAL SIGN-IN*). *--here* stands in the console as described here.
 
 A person may have their desktop start whenever they sign in at a
 console (*AT SIGN-IN*).
@@ -500,6 +507,31 @@ plugged in later are heard too. While *notifyd*(8) is away no
 notification shows. Each is asked again a short time after it went,
 and then at longer and longer times, up to a minute.
 
+# THE GRAPHICAL SIGN-IN
+
+Where *sessiond*(8) runs, which its socket,
+_/system/live/sessiond/socket_, says (ADR 1137), *desktop* typed at a text
+console without *--here* sends *sessiond* the line *show* and reads its
+answer, a line. If *sessiond* shows the graphical sign-in, where the
+person signs in or unlocks their session, desktop says
+
+```
+The graphical sign-in shows on the screen.
+```
+
+and ends with 0. If *sessiond* refuses, as for a program that is not in a
+console's login session, desktop says why and ends with 1. A _command_
+given without *--here* is not started: the person's graphical session
+starts its own, as *--at-sign-in* has kept it.
+
+*desktop --here* [_command_ [_argument_...]] stands in this console as
+*desktop* does where *sessiond* does not run (ADR 0713), for development
+and for a machine that has no *sessiond*. Where *sessiond* does not run,
+*--here* changes nothing.
+
+*desktop --signed-in* starts nothing and says nothing where *sessiond*
+runs, as the person's graphical session starts their command.
+
 # AT SIGN-IN
 
 A person may have their desktop start whenever they sign in at a
@@ -653,6 +685,10 @@ The keys type in the layout of the consoles (*keymap*(1)).
 
 # OPTIONS
 
+*--here*
+	Stands in this console, with _command_ if one follows, even where
+	*sessiond* runs (*THE GRAPHICAL SIGN-IN*).
+
 *--at-sign-in* [_command_ [_argument_...] | *off*]
 	Keeps _command_ as what the person's desktop starts with when they
 	sign in at a console, or with *off* keeps none, and says what is
@@ -661,8 +697,8 @@ The keys type in the layout of the consoles (*keymap*(1)).
 *--signed-in*
 	Starts the desktop with the command *--at-sign-in* kept, and stays
 	until it ends, as the person's shell does when they sign in at a
-	console. It starts nothing, says nothing and ends with 0 where no
-	command is kept, away from a console's session (_XDG_VTNR_ is not
+	console. It starts nothing, says nothing and ends with 0 where
+	*sessiond* runs, where no command is kept, away from a console's session (_XDG_VTNR_ is not
 	set), and in a desktop (_WAYLAND_DISPLAY_ is set). On a start
 	without the desktop, and after a sign-in at which the desktop did
 	not come up, it starts nothing, says so in a line and ends with 0
@@ -725,6 +761,9 @@ it. 0 if Ctrl+Alt+Backspace or a signal (SIGTERM, SIGHUP, SIGINT) ended
 the desktop. 1, with the reason, if the desktop could not start or go
 on: the screens were not lent, _command_ could not be started, no
 screen is left, or the window server did not stay up (*THE SESSION*).
+Where *sessiond* runs and *--here* is not given, 0 once *sessiond* shows
+the graphical sign-in, and 1 with its reason if it refuses or cannot be
+reached.
 
 With *--at-sign-in*, 0, or 1 with the reason if the settings file could
 not be read or written. With *--signed-in*, the status of the desktop
@@ -766,5 +805,5 @@ desktop terminal
 *bundle*(1), *manifest.json*(5), *reader*(1), *braille*(1),
 *desktop-reader*(8), *dukovo-accessibility*(7),
 *notify-send*(1), *notifications*(1), *nukesh*(1), *elevate*(8),
-*consoled*(8), *prompt.toml*(5), *inputd*(8), *notifyd*(8), *keymap*(1),
+*consoled*(8), *sessiond*(8), *prompt.toml*(5), *inputd*(8), *notifyd*(8), *keymap*(1),
 *log*(1), *dukovo-boot*(7), *radix-display*(2)

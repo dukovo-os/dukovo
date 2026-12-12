@@ -1,0 +1,361 @@
+sessiond(8) "Dukovo" "Dukovo Manual"
+
+; SPDX-FileCopyrightText: 2026 The Dukovo contributors
+; SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# NAME
+
+sessiond - the graphical sign-in, the lock screen and the people's sessions
+
+# SYNOPSIS
+
+*sessiond*
+
+# DESCRIPTION
+
+sessiond draws what a person sees before and between their desktops on
+the screens: the sign-in, the lock screen and the secure screen. It
+opens each person's graphical session through *authd*(8), lends the
+screens to the window server of the session in front (*windowd*(1), *A
+SCREEN SESSION*), and takes them back to lock it (ADR 1120). It runs as
+the account *session*, a service account that *authd* makes when it
+starts if it is missing, with the home _/system/state/sessiond_ and no
+password. The account is the one member of the group *display* (number
+13), which *authd* makes with it: the kernel lets that group open the
+display's control file and read the input layer's, which are root's
+otherwise, and _sessiond.toml_ names it. It is started by *spark*(8), and Desktop installs turn it on
+(ADR 1063); on any other install _sessiond.toml_ ships off.
+
+sessiond has console 7, the graphical console that *consoled*(8) lends
+it when started with *--graphical 7* (*THE GRAPHICAL CONSOLE*). It
+draws with the window frame library that *windowd* draws its own panels
+with, so the words and controls are the desktop's to the pixel. No
+wallpaper exists yet: the screens draw the theme's ground color,
+shaded.
+
+Up to 8 people have a session at once. A session not in front keeps
+running, locked and behind.
+
+# THE SIGN-IN SCREEN
+
+The time and date are at the top left, the people in the middle, the
+accessibility menu at the bottom left, the power button at the bottom
+right. The screen takes the look of _/system/settings/windowd.json_
+(*windowd.json*(5)): the theme's scheme, its color, intensity and size.
+
+There is a tile for each person's account, from the list *authd* gives
+(*tiles*), the person who signed in at the screen last first. A person
+who has a session has *Signed in* under the name. Choosing a tile shows
+that person's panel: the password field, a line when Caps Lock is on,
+and Back (*Esc*) to the tiles. With one person on the machine, the panel
+shows at once. With *show-people = false* (*session.toml*(5)) the screen
+asks for a name and a password and says nothing about whether the name
+exists.
+
+The password goes to *authd*, which checks it. A wrong one says *That
+password is not right.* After the free tries the field waits, and the
+screen counts down the seconds *authd* says. Nothing locks the account.
+When the password is right and the account may not sign in, the panel
+says why in these words:
+
+- *This account is turned off. An administrator can turn it on.*
+- *This account ended on* a date*. An administrator can give it a new end
+  date.*
+- *You can use this computer again at* a time*.*
+- *This account cannot sign in here.*
+- *Too many people are signed in. Someone needs to sign out first.*
+  (SES-101)
+
+An account whose password is to be changed at its next sign-in shows
+*Choose a new password*, with New password and Confirm fields and the
+words of the password policy, and signs in once *authd* has accepted
+the new one (ADR 1115).
+
+A person's session opens as follows. sessiond makes a display holder
+and a socket pair for the session, the link (*THE LINK*), and sends
+*authd* *screen-session* with them. *authd* starts the session's keeper,
+which starts the window server, and the window server says *up* on the
+link. sessiond lends it the front and sends *screen-ready*. If the
+window server has not said *up* in 15 seconds, sessiond ends the session
+and the panel says *Your desktop did not start. Try again, or use a text
+console with Ctrl+Alt+F2.* (SES-102).
+
+# LOCKING
+
+A session locks when:
+
+- the person presses Super+L, or runs *session lock*;
+- the person chooses Lock on the secure screen;
+- the person has not touched the keyboard or the pointer for the time
+  they set (*IDLE*);
+- the person switches to another person's tile, or runs *session
+  switch*.
+
+sessiond draws the lock screen into its own state, tells the window
+server *give-back*, and takes the front back 500 ms after it asked if the
+window server has not given it. It then says *locked* on the link. The
+window server stops drawing and its programs keep running. The lock
+screen shows the time and date, the person's name and *Locked*, a
+password field and Switch user. It takes the look of the person, which
+the window server sends as *look*, and not that of the machine.
+
+The password goes to *authd* (*screen-unlock*). sessiond keeps a lock
+generation for each session: it counts each lock, switch and end. When
+*authd* answers *ok*, sessiond opens the session only if the generation
+is the one it had when it asked, so an answer that comes after the
+screen locked again opens nothing. On *ok* it lends the front back and
+says *unlocked*.
+
+# SWITCHING
+
+Switch user, on the lock screen, the secure screen or by *session
+switch*, locks the session in front and shows the tiles. A person who
+has a session unlocks it with their password. A person who has none
+signs in. Sessions not in front are locked and behind. When 8 sessions
+are open, the ninth sign-in is refused with SES-101.
+
+The sound of the sessions behind is not muted: the audio of Radix has
+one player for each output, and programs write to the OSS files
+directly, so *audiod*(8) has no streams to mute.
+
+From a session, Ctrl+Alt+F1 to F6 shows a text console. The window
+server sends *console* _N_ on the link, sessiond takes the front back,
+tells *consoled* to show the console, and lends the front back to the
+window server when the person returns to console 7. The session stays
+as it was, and its lock clock goes on.
+
+# THE SECURE SCREEN
+
+Ctrl+Alt+Delete in a session makes *consoled* pass the key's hold to
+sessiond (*radix-display*(2), *ATTENTION_PASS*), which shows the secure
+screen. It says *Signed in as* _Full name_ (_name_), or *No one is
+signed in here* at the sign-in screen. The choices are Lock, Switch
+user, Sign out, Change a password and Cancel. *Enter* takes the one
+that has the focus, and *Esc* is Cancel. Lock and Switch user recall the
+front from the window server while the hold stands, so the window
+server never reads a key in between. Cancel ends the hold and the
+session is in front as it was.
+
+Change a password asks for the current password, the new one and its
+confirmation, and sends them to *authd* (*passwd*). A second
+Ctrl+Alt+Delete while the screen shows, or while sessiond does not
+answer, shows *consoled*'s own menu.
+
+On the sign-in and lock screens sessiond is in front already, so the
+key clears the password field and the screen says *This is the system's
+own screen.* for 3 seconds. With *secure-key = "required"*
+(*prompt.toml*(5)) these screens say *Press Ctrl+Alt+Delete to sign in*
+or *to unlock* and take no character of a password until the key was
+pressed while they showed.
+
+A password is typed only on sessiond's screens. It is held in a buffer
+that is wiped when the screen is done with it, goes to *authd* alone,
+and is never spoken by the screen reader, written to braille or logged.
+The field reads as *password, N characters*.
+
+# SIGNING OUT
+
+Sign out on the secure screen, or *session sign-out*, sends the window
+server *sign-out* on the link. The window server closes its windows and
+answers *sign-out ready* when none holds unsaved work. It answers *sign-out
+canceled* if the person cancels. sessiond then sends *authd*
+*end-screen-session*. *authd* ends the processes of the session, and
+sessiond shows the tiles. *session end* _N_ and the end of an account
+send *sign-out forced*, after which the session ends whatever is open.
+The window server answers *sign-out ready* at once for now.
+
+# THE POWER BUTTON
+
+At the bottom right of the sign-in, lock and secure screens, the power
+button offers Shut down and Restart. Before it does either, sessiond
+looks at who is signed in:
+
+- With no one signed in, anyone may. With *power-at-sign-in =
+  "administrators"* (*session.toml*(5)), the screen asks first for the
+  name and password of an administrator, which *authd* checks (*check*).
+  The same holds at a lock screen and at the tiles.
+- From the secure screen of an unlocked session with no other session,
+  that session signs out as above and the machine powers off or
+  restarts.
+- From a lock screen or the tiles, no list of windows is shown, since it
+  would show a locked person's windows to whoever stands there. If one
+  locked session is the only one, the screen says *Name is signed in.
+  Open programs will close, and work that is not saved may be lost.* with
+  Shut down and Cancel.
+- With other people signed in, the screen says how many and that they
+  may lose work, and asks for an administrator's password: the person's
+  own if they are one. Their sessions end forced and then the machine
+  powers off or restarts.
+
+sessiond asks *consoled* to run the command, on the connection of its
+loan (*power off*, *power restart*): *consoled* runs them as its own menu
+does (*reboot*(8), *poweroff*(8)), and takes the line from the graphical
+borrower only.
+
+# ACCESSIBILITY BEFORE SIGN-IN
+
+The button at the bottom left opens a menu of five switches: Screen
+reader, Magnifier, High contrast, Larger text and Sticky keys. They are
+kept for the sign-in screens in _/system/state/sessiond/access_. The
+screen reader speaks sessiond's screens with the same library and speech
+service as the desktop's (ADR 0881) and Super+Ctrl+S turns it on. The
+magnifier shows the screen twice as large around the focus. What is on
+at sign-in is told to the new session's window server (*access* _ID_
+*on*|*off*) for its first start, and the person's own settings take
+over after that.
+
+# IDLE
+
+The kernel keeps the time of the last key, button or touch that any
+device reported (*INPUT_LAST*, *radix-input*(2), ADR 1124). sessiond
+reads it from _/devices/input/control_ and sets one timer for the next
+step. It does not poll. The steps are counted from that time:
+
+- Lock after the person's *session.lock_after* (*windowd.json*(5),
+  default 300 seconds, 0 never), and never later than the machine's
+  *lock-after-most*.
+- Screens off after *screen-off* (600 seconds) with a session in front,
+  and after *sign-in-screen-off* (60 seconds) at the sign-in screen. The
+  next key or click wakes the screens and reaches no program. If the
+  lock time has passed, the lock screen shows.
+
+A window server that asks for the screen to stay on sends *inhibit*. While
+one is held, no step runs, except the lock that *lock-after-most*
+sets. At a text console *consoled* is in front and sessiond keeps only
+each session's lock clock: it runs from when console 7 left the front,
+and only input while console 7 is in front renews it.
+
+Dimming, the lid, the battery and the brightness keys are not done yet.
+Setting *screen-off-on-battery* has no effect.
+
+# THE LINK
+
+The link is a socket pair, one line a message, between sessiond and a
+session's window server. sessiond accepts only the lines below and
+drops others with a line in the log.
+
+From sessiond:
+
+*front*
+	The window server is lent the front.
+
+*give-back* _WHY_
+	Return the front within 500 ms.
+
+*locked*, *unlocked*
+	The state of the session.
+
+*console-done*
+	The text console was shown and left.
+
+*sign-out*, *sign-out forced*
+	Begin signing out.
+
+*access* _AID_ *on*|*off*
+	What was turned on at sign-in.
+
+From the window server:
+
+*up*
+	The server is up.
+
+*look* _SCHEME_ _COLOR_ _INTENSITY_ _SIZE_
+	The person's look, for the lock screen.
+
+*settings lock_after=*_S_ *lock_on_lid=*_yes_|_no_
+	The person's settings of *windowd.json*(5).
+
+*lock*, *switch*, *console* _N_
+	The person asked (Super+L, Ctrl+Alt+F1 to F6).
+
+*inhibit* _ID_ _WORDS_, *uninhibit* _ID_
+	Hold idle off, or stop holding it.
+
+*sign-out ready*, *sign-out canceled*
+	The answer to *sign-out*.
+
+# THE SOCKET
+
+sessiond answers at _/system/live/sessiond/socket_. A connection makes
+one request, a line, and gets one line: *ok* _text_ or *no* _words_.
+Who asks is what the kernel says of the connection (*socket_peer*).
+
+*state*
+	Anyone. *screen* _N_ *front*|*locked*|*behind* for the login
+	session of the asker, or *not a screen session*.
+
+*lock*, *switch*, *sign-out*
+	A program in that screen session.
+
+*list*
+	Root. The sessions, separated by tabs, each *N* *NAME*
+	*front*|*locked*|*behind* *SINCE*, where *SINCE* is the Unix time
+	the session opened, or *-*.
+
+*end* _N_
+	Root. Ends session _N_ as forced.
+
+*show*
+	A program in a login session of a console. Asks *consoled* to
+	show the graphical console. *desktop*(1) sends it. sessiond checks
+	only that the asker is in a console login session, not that its
+	console is the one in front.
+
+*session*(1) is the command for these.
+
+# AFTER SESSIOND STARTS AGAIN
+
+*consoled* recalls the graphical console when sessiond ends, and lends
+it to the next one. The sessions keep running, since their domains are
+not under sessiond's. The new sessiond locks every session and takes
+each back when its window server connects to
+_/system/live/sessiond/screens_, says *up* with its display holder, and
+passes these checks:
+
+- the kernel's *socket_peer* says the process is in that screen login
+  session;
+- its _/processes_ status says its parent is the session's keeper and
+  its domain is the session's screen domain;
+- *authd*'s *screen-sessions* keeps the session.
+
+A session that fails them is not taken back. If *authd* ended, sessiond
+connects again and sends *screen-sessions*. If *consoled* ended, sessiond
+asks for console 7 again with *stands 7* (ADR 0849).
+
+If a session's window server ends, the kernel gives the front back to
+sessiond, which shows *The desktop is starting again.* and lends the
+front to the new window server when it says *up*. If the keeper ends,
+the session ends and the sign-in says SES-102.
+
+# FILES
+
+_/system/settings/session.toml_
+	The machine's settings (*session.toml*(5)).
+
+_/system/settings/spark/services/sessiond.toml_
+	The service.
+
+_/system/settings/windowd.json_
+	The look of the sign-in screen, and the system's lock time.
+
+_/system/live/sessiond/socket_
+	The socket of *THE SOCKET*.
+
+_/system/live/sessiond/screens_
+	The socket that the window servers of the sessions connect to when
+	sessiond starts again.
+
+_/system/state/sessiond/access_
+	The accessibility switches of the sign-in screens.
+
+_/system/live/consoled/display_
+	Where sessiond asks *consoled* for console 7.
+
+_/system/live/authd/socket_
+	Where sessiond asks *authd* to check, open and end sessions.
+
+# SEE ALSO
+
+*session*(1), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
+*windowd*(1), *desktop*(1), *consoled*(8), *authd*(8), *login*(1),
+*radix-display*(2), *radix-input*(2), SES-101, SES-102

@@ -122,6 +122,9 @@ pub struct Banners {
     shown: Vec<Shown>,
     /// Those that wait their turn, the one that came first first.
     waiting: VecDeque<Notice>,
+    /// Whether the screen is locked: no notification shows, and those
+    /// that come wait for the unlock.
+    locked: bool,
 }
 
 impl Banners {
@@ -207,7 +210,7 @@ impl Banners {
     /// any came to show.
     fn fill(&mut self, dress: &Dress, now_ns: u64) -> bool {
         let mut came = false;
-        while self.shown.len() < SHOWN_MOST {
+        while !self.locked && self.shown.len() < SHOWN_MOST {
             let first = (!self.waiting.is_empty()).then_some(0);
             let next = self.waiting.iter().position(|notice| notice.critical).or(first);
             let Some(notice) = next.map(|next| &self.waiting[next]) else { break };
@@ -335,6 +338,27 @@ impl Banners {
         self.stack(&dress.theme);
         self.fill(dress, now_ns);
         true
+    }
+
+    /// The screen is locked, or unlocked, at `now_ns`: a notification
+    /// that shows goes back to waiting, and those that wait show once
+    /// it is unlocked. Returns whether what shows changed.
+    pub fn lock(&mut self, dress: &Dress, locked: bool, now_ns: u64) -> bool {
+        if locked == self.locked {
+            return false;
+        }
+        self.locked = locked;
+        if !locked {
+            return self.fill(dress, now_ns);
+        }
+        let went = !self.shown.is_empty();
+        // The newest shows first, so the oldest ends up first to wait.
+        let notices: Vec<Notice> = self.shown.drain(..).filter_map(|shown| shown.notice).collect();
+        for notice in notices {
+            self.waiting.push_front(notice);
+        }
+        self.stack(&dress.theme);
+        went
     }
 
     /// The corner of the screen the banners stack on.

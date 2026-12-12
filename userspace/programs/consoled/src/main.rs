@@ -83,8 +83,8 @@ use std::time::Instant;
 use aids::SlowKeys;
 use aids::settings::{self as access, Access, Size};
 use braille::Braille;
-use display::loan::Told;
 use display::loan::reader::{Named, Readers, Typed as BrailleKey};
+use display::loan::{Power, Told};
 use graphical::{Graphical, KeyStep};
 use keymap::Keymap;
 use keys::{Action, Keyboard};
@@ -533,9 +533,27 @@ impl Consoled {
                 self.reader.relay(speech);
             }
         }
-        if heard.left && own.is_some() && own == self.graphical.map(|graphical| graphical.index) {
+        let graphical = own.is_some() && own == self.graphical.map(|graphical| graphical.index);
+        if heard.left && graphical {
             self.sessiond_ended();
             return;
+        }
+        // Only sessiond, which checks who may, shows its console or
+        // powers the machine off from the graphical sign-in; another
+        // borrower's line of either is passed over.
+        if graphical && heard.show {
+            self.show_graphical();
+        }
+        match heard.power.filter(|_| graphical) {
+            Some(Power::Off) => {
+                eprintln!("consoled: the graphical sign-in powers off the machine");
+                run(POWEROFF);
+            }
+            Some(Power::Restart) => {
+                eprintln!("consoled: the graphical sign-in restarts the machine");
+                run(REBOOT);
+            }
+            None => {}
         }
         if let Some(console) = heard.console.filter(|&console| Some(console) != own)
             && !heard.left

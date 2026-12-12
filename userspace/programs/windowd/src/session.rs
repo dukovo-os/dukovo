@@ -14,8 +14,12 @@
 //! A screen session's window server (`--serve --screen`) has no
 //! consoled loan: its holder is lent the front by sessiond, which it
 //! hears on the link (`screen_link`). It returns the front when
-//! sessiond asks, tells sessiond what the person set of locking, and
-//! sends the keys that ask for a console or for the lock.
+//! sessiond asks, tells sessiond what the person set of locking and how
+//! their desktop looks, and sends the keys that ask for a console or for
+//! the lock. While sessiond says the session is locked, the toplevels
+//! are suspended and no banner shows. A link that hung up is made again
+//! at sessiond's `screens` socket, as sessiond starts again
+//! (sessiond(8)).
 //!
 //! While consoled says that something reads the screens to the person,
 //! it keeps the desktop's screen reader running, and passes what the
@@ -27,9 +31,9 @@
 //! `desktop`, which started it, then starts another in its place
 //! (ADR 0847).
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,11 +42,13 @@ use std::time::Duration;
 use display::abi::DisplayEvent;
 use display::loan::Told;
 use display::loan::reader::Speech;
+use display::screen_link::Look;
+use screen_loan::{Borrowed, Retry, lendable};
 use sysapi::poll::{PollFd, poll};
 use sysapi::signal::Caught;
-use sysapi::{fd, process, time};
+use sysapi::{fd, net, process, time};
+use window_frame::theme::Size;
 
-use crate::borrowed::{self, Borrowed};
 use crate::clients::{App, Who};
 use crate::desktop::Desktop;
 use crate::devices::{self, Devices};
@@ -54,7 +60,7 @@ use crate::notices::{Notice, Notices};
 use crate::pointer::Pointers;
 use crate::reader::child::Child;
 use crate::screen_link::{Said, Says, ScreenLink};
-use crate::settings::{self, Locking, Settings};
+use crate::settings::{self, Locking, Looks, Settings, SignIn};
 use crate::socket::Listening;
 
 /// SIGTERM, SIGHUP or SIGINT came: the desktop is to end.
@@ -137,29 +143,138 @@ pub struct Session {
     pub screen: Option<Screen>,
 }
 
-/// A screen session's link to sessiond, and what was last said on it
-/// of locking.
+/// Where the window server of a screen session connects when sessiond
+/// started again, to be its link again (sessiond(8)).
+pub const SCREENS: &str = "/system/live/sessiond/screens";
+
+/// A screen session's link to sessiond, and what was last said on it.
 #[derive(Debug)]
 pub struct Screen {
     /// The link.
     pub link: ScreenLink,
-    /// What sessiond was last told of locking.
-    told: Option<Locking>,
+    /// Where sessiond's `screens` socket is.
+    socket: PathBuf,
+    /// When sessiond is next connected to, while the link is gone.
+    retry: Retry,
+    /// What the person set of locking, and what sessiond was last told
+    /// of it.
+    locking: Option<Locking>,
+    told_locking: Option<Locking>,
+    /// How the person's desktop looks, and what sessiond was last told
+    /// of it.
+    look: Option<Look>,
+    told_look: Option<Look>,
+    /// Whether sessiond said that the session is locked.
+    locked: bool,
+    /// What was on at the sign-in, until it is laid over the settings;
+    /// only for the first window server of the session.
+    sign_in: Option<SignIn>,
 }
 
 impl Screen {
     /// A screen session whose link is `link`, which has been told
-    /// nothing yet.
-    pub fn new(link: ScreenLink) -> Screen {
-        Screen { link, told: None }
+    /// nothing yet. `first` for the session's first window server,
+    /// which turns on what was on at the sign-in.
+    pub fn new(link: ScreenLink, first: bool) -> Screen {
+        Screen::at(link, Path::new(SCREENS), first)
     }
 
-    /// Tells sessiond `locking` unless it was told that.
-    fn tell(&mut self, locking: Locking) {
-        if self.told != Some(locking) {
-            self.told = Some(locking);
-            self.link.say(Says::Settings(locking));
+    /// As [`Screen::new`], with sessiond's `screens` socket at
+    /// `socket`.
+    pub fn at(link: ScreenLink, socket: &Path, first: bool) -> Screen {
+        Screen {
+            link,
+            socket: socket.to_owned(),
+            retry: Retry::none(),
+            locking: None,
+            told_locking: None,
+            look: None,
+            told_look: None,
+            locked: false,
+            sign_in: first.then(SignIn::default),
         }
+    }
+
+    /// Tells sessiond `locking` and `look`, each unless it was told
+    /// that.
+    fn tell(&mut self, locking: Locking, look: Look) {
+        (self.locking, self.look) = (Some(locking), Some(look));
+        self.tell_news();
+    }
+
+    /// Tells sessiond what it was not told of what the person set.
+    fn tell_news(&mut self) {
+        if let Some(locking) = self.locking.filter(|&locking| self.told_locking != Some(locking)) {
+            self.told_locking = Some(locking);
+            let Locking { lock_after, lock_on_lid } = locking;
+            self.link.say(&Says::Settings { lock_after, lock_on_lid });
+        }
+        if let Some(look) = self.look.clone().filter(|look| self.told_look.as_ref() != Some(look)) {
+            self.told_look = Some(look.clone());
+            self.link.say(&Says::Look(look));
+        }
+    }
+
+    /// sessiond asked at the sign-out, `forced` if nothing may hold it.
+    /// No program holds it yet, so it may go on.
+    fn sign_out(&mut self, forced: bool) {
+        let how = if forced { "forced" } else { "asked" };
+        eprintln!("desktop: sessiond has the session sign out ({how}): it may");
+        self.link.say(&Says::SignOutReady);
+    }
+
+    /// When sessiond is next connected to, on the monotonic clock,
+    /// while its link is gone.
+    pub fn due(&self) -> Option<u64> {
+        self.retry.due()
+    }
+
+    /// Makes the link again at sessiond's `screens` socket if it is
+    /// gone and that is due at `now_ns`: says `up` with what `lendable`
+    /// makes of the window server's display holder, narrowed to what
+    /// lending it the front needs, and the connection is the link from
+    /// then on. What the person set is told again, as sessiond started
+    /// with none of it.
+    pub fn keep_up(&mut self, now_ns: u64, lendable: impl FnOnce() -> io::Result<OwnedFd>) {
+        if !self.link.is_gone() {
+            return;
+        }
+        if self.retry.due().is_none() {
+            self.retry = Retry::away(now_ns);
+        }
+        if !self.retry.is_due(now_ns) {
+            return;
+        }
+        match lendable().and_then(|holder| self.connect(&holder)) {
+            Ok(link) => {
+                eprintln!("desktop: sessiond is back: its link is made again");
+                self.link = link;
+                self.retry = Retry::none();
+                (self.told_locking, self.told_look) = (None, None);
+                self.tell_news();
+            }
+            // Not there yet.
+            Err(_) => self.retry.failed(now_ns),
+        }
+    }
+
+    /// The link to the sessiond at the socket, which has heard `up` and
+    /// has `holder`.
+    fn connect(&self, holder: &OwnedFd) -> io::Result<ScreenLink> {
+        let stream = net::connect_now(&self.socket)?;
+        net::send_with_fds(&stream, Says::Up.line().as_bytes(), &[holder.as_fd()])?;
+        ScreenLink::new(OwnedFd::from(stream))
+    }
+}
+
+/// How the person's desktop looks, in the words of the link.
+fn look_of(looks: &Looks) -> Look {
+    let size = Size::WORDS.iter().find(|(_, size)| *size == looks.size);
+    Look {
+        scheme: looks.scheme.name().to_owned(),
+        color: looks.colour.clone(),
+        intensity: looks.intensity,
+        size: size.map_or("normal", |(word, _)| word).to_owned(),
     }
 }
 
@@ -202,6 +317,7 @@ impl Session {
                 self.borrowed.due(),
                 self.devices.due(),
                 self.reading.due(),
+                self.screen.as_ref().and_then(Screen::due),
             ];
             let due = due.into_iter().flatten().min();
             let until = due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
@@ -217,6 +333,10 @@ impl Session {
     fn lay_settings(&mut self) -> Result<(), String> {
         let files = [Some(Path::new(settings::SYSTEM)), self.personal.as_deref()];
         let (mut settings, mut wrong) = Settings::read(files.into_iter().flatten());
+        if let Some(sign_in) = self.screen.as_ref().and_then(|screen| screen.sign_in) {
+            let own = self.personal.as_deref().and_then(|file| fs::read_to_string(file).ok());
+            sign_in.lay(&mut settings, own.as_deref());
+        }
         settings.locale = settings.locale.following(&|name| std::env::var(name).ok());
         let (dress, more) = self.desktop.dress().as_set(&settings.look, &self.places);
         wrong.extend(more);
@@ -229,7 +349,7 @@ impl Session {
         self.desktop.dress_in(dress);
         self.desktop.point_with(pointers);
         if let Some(screen) = &mut self.screen {
-            screen.tell(settings.session);
+            screen.tell(settings.session, look_of(&settings.look));
         }
         self.desktop.set(&settings).map_err(|err| err.to_string())
     }
@@ -262,10 +382,13 @@ impl Session {
     /// asked at `now_ns`: consoled to let the desktop stand in its
     /// console again, inputd for the keyboards and pointers.
     fn ask_again(&mut self, now_ns: u64) {
-        let Session { desktop, borrowed, devices, .. } = self;
+        let Session { desktop, borrowed, devices, screen, .. } = self;
         let holder = || desktop.holder().file().as_fd();
-        borrowed.stand_again(now_ns, || borrowed::lendable(holder()));
+        borrowed.stand_again(now_ns, || lendable(holder()));
         devices.ask_again(now_ns, || devices::named(holder()));
+        if let Some(screen) = screen {
+            screen.keep_up(now_ns, || lendable(holder()));
+        }
     }
 
     /// Passes what the screen reader has said, and the text screen it
@@ -316,7 +439,7 @@ impl Session {
     /// session's has nothing to lock.
     fn ask_to_lock(&mut self) {
         if let Some(screen) = &mut self.screen {
-            screen.link.say(Says::Lock);
+            screen.link.say(&Says::Lock);
         }
     }
 
@@ -327,7 +450,7 @@ impl Session {
     fn leave_for(&mut self, console: u32) -> Result<(), String> {
         if let Some(screen) = &mut self.screen {
             if (1..=CONSOLES_MOST).contains(&console) {
-                screen.link.say(Says::Console(console));
+                screen.link.say(&Says::Console(console));
             }
             return Ok(());
         }
@@ -395,24 +518,73 @@ impl Session {
 
     /// The link to sessiond, to wait on, if there is one that is not
     /// hung up.
-    fn link_waited_on(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+    fn link_waited_on(&self) -> Option<BorrowedFd<'_>> {
         self.screen.as_ref().and_then(|screen| screen.link.waited_on())
     }
 
-    /// Hears sessiond, and returns the front when it asks.
-    fn hear_link(&mut self) {
-        let Some(screen) = &mut self.screen else { return };
+    /// Hears sessiond, and does what it says.
+    ///
+    /// # Errors
+    ///
+    /// Why a settings file could not be laid anew, for what the sign-in
+    /// had on.
+    fn hear_link(&mut self) -> Result<(), String> {
+        let Some(screen) = &mut self.screen else { return Ok(()) };
         screen.link.write();
         for said in screen.link.hear() {
-            // `front`, `locked`, `unlocked` and `console-done` are kept
-            // as the link's state; the layer says when the front is
-            // here.
-            if let Said::GiveBack(_) = said {
+            match said {
                 // A desktop that is not in front has nothing to give
                 // back.
-                let _ = self.desktop.holder().give_back();
+                Said::GiveBack(_) => drop(self.desktop.holder().give_back()),
+                Said::Locked => self.lock(true),
+                Said::Unlocked => self.lock(false),
+                Said::SignOut { forced } => {
+                    if let Some(screen) = &mut self.screen {
+                        screen.sign_out(forced);
+                    }
+                }
+                Said::Access { aid, on } => self.sign_in_had(&aid, on)?,
+                // The layer says when the front is here.
+                Said::Front | Said::ConsoleDone => {}
             }
         }
+        Ok(())
+    }
+
+    /// The session is locked or unlocked, as sessiond says.
+    fn lock(&mut self, locked: bool) {
+        let Some(screen) = &mut self.screen else { return };
+        if std::mem::replace(&mut screen.locked, locked) != locked {
+            self.desktop.lock(locked, time::monotonic_ns());
+        }
+    }
+
+    /// The aid `aid` of the sign-in's accessibility menu was `on` at the
+    /// sign-in. What was on is on in the first start of the window
+    /// server, as far as the person's own settings do not say
+    /// otherwise.
+    fn sign_in_had(&mut self, aid: &str, on: bool) -> Result<(), String> {
+        let Some(sign_in) = self.screen.as_mut().and_then(|screen| screen.sign_in.as_mut()) else {
+            return Ok(());
+        };
+        if !on {
+            return Ok(());
+        }
+        match aid {
+            "screen-reader" => {
+                self.reading.want(true);
+                return Ok(());
+            }
+            "sticky-keys" => sign_in.sticky_keys = true,
+            "magnifier" => sign_in.magnifier = true,
+            "high-contrast" => sign_in.high_contrast = true,
+            "larger-text" => sign_in.larger_text = true,
+            other => {
+                eprintln!("desktop: `{other}` was on at the sign-in, and has no switch here");
+                return Ok(());
+            }
+        }
+        self.lay_settings()
     }
 
     /// Hears what `woke` says spoke. Returns how the window server is
@@ -451,7 +623,7 @@ impl Session {
             }
         }
         if woke.link {
-            self.hear_link();
+            self.hear_link()?;
         }
         if woke.inputd {
             self.devices.inputd_wrote(time::monotonic_ns(), &mut self.desktop);
@@ -537,5 +709,126 @@ impl Session {
             // In the back there is nothing to give back.
             let _ = self.desktop.holder().give_back();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+
+    use super::*;
+
+    const SECOND: u64 = 1_000_000_000;
+
+    /// A link to a sessiond that is the stream returned with it.
+    fn linked() -> (ScreenLink, UnixStream) {
+        let (ours, sessiond) = UnixStream::pair().unwrap();
+        (ScreenLink::new(OwnedFd::from(ours)).unwrap(), sessiond)
+    }
+
+    /// A folder of the test's own, with no socket in it yet.
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("windowd-{name}-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    fn locking() -> Locking {
+        Locking { lock_after: 300, lock_on_lid: true }
+    }
+
+    #[test]
+    fn a_sign_out_is_answered_with_sign_out_ready() {
+        let (link, mut sessiond) = linked();
+        let mut screen = Screen::new(link, true);
+        screen.sign_out(false);
+        screen.sign_out(true);
+        let mut got = [0u8; 64];
+        let read = sessiond.read(&mut got).unwrap();
+        assert_eq!(&got[..read], b"sign-out ready\nsign-out ready\n");
+    }
+
+    #[test]
+    fn the_look_line_is_what_the_settings_say_of_the_look() {
+        let plain = look_of(&Looks::default());
+        assert_eq!(Says::Look(plain).line(), "look dark - - normal\n");
+        let set = Looks {
+            scheme: window_frame::theme::Scheme::HighContrast,
+            colour: Some("#1a2b3c".into()),
+            intensity: Some(60),
+            size: Size::Largest,
+            ..Looks::default()
+        };
+        assert_eq!(Says::Look(look_of(&set)).line(), "look high-contrast #1a2b3c 60 largest\n");
+    }
+
+    #[test]
+    fn locking_and_look_are_told_once_and_told_again_when_they_change() {
+        let (link, mut sessiond) = linked();
+        let mut screen = Screen::new(link, true);
+        let look = look_of(&Looks::default());
+        screen.tell(locking(), look.clone());
+        screen.tell(locking(), look.clone());
+        let larger = Look { size: "larger".into(), ..look };
+        screen.tell(locking(), larger.clone());
+        let mut got = [0u8; 256];
+        let read = sessiond.read(&mut got).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&got[..read]),
+            "settings lock_after=300 lock_on_lid=yes\nlook dark - - normal\nlook dark - - larger\n"
+        );
+    }
+
+    #[test]
+    fn a_link_that_hung_up_is_made_again_with_up_and_one_descriptor_and_what_is_set_is_told() {
+        let socket = folder("screens").join("screens");
+        let _ = fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (link, sessiond) = linked();
+        let mut screen = Screen::at(link, &socket, false);
+        screen.tell(locking(), look_of(&Looks::default()));
+        // The holder is any descriptor here: a pipe's end.
+        let (holder, _other) = fd::pipe().unwrap();
+        // The link is not found gone until it is read.
+        drop(sessiond);
+        screen.keep_up(0, || holder.try_clone());
+        assert_eq!(screen.due(), None);
+        assert!(screen.link.hear().is_empty());
+        assert!(screen.link.is_gone());
+        // The first try is a second after the hang-up is found.
+        screen.keep_up(10, || holder.try_clone());
+        assert_eq!(screen.due(), Some(10 + SECOND));
+        screen.keep_up(10 + SECOND - 1, || holder.try_clone());
+        assert!(screen.link.is_gone());
+        screen.keep_up(10 + SECOND, || holder.try_clone());
+        assert!(!screen.link.is_gone());
+        assert_eq!(screen.due(), None);
+        let (stream, _) = listener.accept().unwrap();
+        let mut first = [0u8; 3];
+        let mut fds = Vec::new();
+        let read = net::receive_with_fds(&stream, &mut first, &mut fds, 4).unwrap();
+        assert_eq!((&first[..read], fds.len()), (&b"up\n"[..], 1));
+        drop(screen);
+        let mut rest = String::new();
+        (&stream).read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "settings lock_after=300 lock_on_lid=yes\nlook dark - - normal\n");
+    }
+
+    #[test]
+    fn a_link_that_cannot_be_made_is_tried_again_ever_more_slowly() {
+        let socket = folder("away").join("no-such-socket");
+        let (link, sessiond) = linked();
+        let mut screen = Screen::at(link, &socket, true);
+        drop(sessiond);
+        let (holder, _other) = fd::pipe().unwrap();
+        assert!(screen.link.hear().is_empty());
+        screen.keep_up(0, || holder.try_clone());
+        screen.keep_up(SECOND, || holder.try_clone());
+        assert_eq!(screen.due(), Some(SECOND + 2 * SECOND));
+        screen.keep_up(3 * SECOND, || holder.try_clone());
+        assert_eq!(screen.due(), Some(3 * SECOND + 4 * SECOND));
+        assert!(screen.link.is_gone());
     }
 }

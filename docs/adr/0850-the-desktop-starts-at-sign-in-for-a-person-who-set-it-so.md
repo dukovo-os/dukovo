@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0850. The desktop starts at sign-in for a person who set it so
 
-- Status: Accepted
+- Status: Accepted; changed by [1137](1137-desktop-hands-off-to-the-graphical-sign-in.md)
 - Date: 2026-11-28
 
 ## Context
