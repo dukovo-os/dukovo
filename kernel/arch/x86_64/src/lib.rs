@@ -618,6 +618,10 @@ impl Devices for Arch {
         Some(vector)
     }
 
+    fn mask_interrupt(gsi: u32, masked: bool) {
+        apic::set_gsi_masked(gsi, masked);
+    }
+
     fn route_isa_interrupt(irq: u8, handler: fn(usize), arg: usize) -> Option<(u32, u32)> {
         devices::route_isa(irq, handler, arg)
     }
