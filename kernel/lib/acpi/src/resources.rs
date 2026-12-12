@@ -275,6 +275,41 @@ impl<'a> Resources<'a> {
     }
 }
 
+/// The interrupt a device's resources name for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceInterrupt<'a> {
+    /// A global system interrupt of its own, which signals as it says.
+    Own(u32, Signal),
+    /// A GPIO pin's interrupt (`GpioInt`).
+    Pin(Gpio<'a>),
+}
+
+/// The interrupt `template`, a device's `_CRS`, names for the device, as
+/// Linux's `i2c_acpi_get_irq` takes it: the first interrupt the device
+/// raises itself (`Interrupt` or `IRQ`, from no other controller), or
+/// else the first `GpioInt`. A firmware that routes a pin to the I/O
+/// APIC gives the first, as Dell's laptops do for their touchpads when
+/// their setup's interrupt mode is APIC. The walk ends at a descriptor
+/// that cannot be read.
+pub fn device_interrupt(template: &[u8]) -> Option<DeviceInterrupt<'_>> {
+    let resources = || Resources::new(template).map_while(Result::ok);
+    resources()
+        .find_map(|resource| match resource {
+            Resource::Interrupts(found) if found.consumer && found.source.is_none() => {
+                found.numbers().next().map(|gsi| DeviceInterrupt::Own(gsi, found.signal))
+            }
+            _ => None,
+        })
+        .or_else(|| {
+            resources().find_map(|resource| match resource {
+                Resource::Gpio(pin) if matches!(pin.usage, GpioUsage::Interrupt(_)) => {
+                    Some(DeviceInterrupt::Pin(pin))
+                }
+                _ => None,
+            })
+        })
+}
+
 /// Small descriptor types (section 6.4.2).
 const IRQ: u8 = 0x04;
 const IO: u8 = 0x08;
@@ -623,6 +658,33 @@ mod tests {
         assert_eq!(gpio.pins().collect::<Vec<_>>(), [0x35]);
         assert_eq!((gpio.controller, gpio.vendor), ("\\_SB.PCI0.GPI0", &[][..]));
         assert_eq!(resources.len(), 2);
+    }
+
+    /// The Dell Inspiron 5570's touchpad `TPD0` with its setup's
+    /// interrupt mode APIC: its `I2cSerialBusV2` on `\\_SB.PCI0.I2C0`,
+    /// then `Interrupt (ResourceConsumer, Level, ActiveLow,
+    /// ExclusiveAndWake) {0x33}`, the number its `_INI` puts there.
+    const DELL_TOUCHPAD: &[u8] = &[
+        0x8e, 0x1e, 0x00, 0x02, 0x00, 0x01, 0x02, 0x00, 0x00, 0x01, 0x06, 0x00, //
+        0x80, 0x1a, 0x06, 0x00, 0x2c, 0x00, 0x5c, 0x5f, 0x53, 0x42, 0x2e, 0x50, //
+        0x43, 0x49, 0x30, 0x2e, 0x49, 0x32, 0x43, 0x30, 0x00, 0x89, 0x06, 0x00, //
+        0x15, 0x01, 0x33, 0x00, 0x00, 0x00, 0x79, 0x00,
+    ];
+
+    #[test]
+    fn a_devices_own_interrupt_comes_before_a_gpio_pins() {
+        let own = Signal { edge: false, polarity: Polarity::Low, shared: false, wake: true };
+        assert_eq!(device_interrupt(DELL_TOUCHPAD), Some(DeviceInterrupt::Own(0x33, own)));
+        let Some(DeviceInterrupt::Pin(pin)) = device_interrupt(TOUCHPAD) else { panic!() };
+        assert_eq!(pin.pins().collect::<Vec<_>>(), [0x35]);
+        // The first of its own, `IRQNoFlags () {1}`; its GpioIo is no
+        // interrupt.
+        let edge = Signal { edge: true, polarity: Polarity::High, shared: false, wake: false };
+        assert_eq!(device_interrupt(MIXED), Some(DeviceInterrupt::Own(1, edge)));
+        // An I2C connection alone names none.
+        assert_eq!(device_interrupt(&DELL_TOUCHPAD[..33]), None);
+        let both = [&DELL_TOUCHPAD[..33], &TOUCHPAD[33..TOUCHPAD.len() - 2], &DELL_TOUCHPAD[33..]];
+        assert_eq!(device_interrupt(&both.concat()), Some(DeviceInterrupt::Own(0x33, own)));
     }
 
     #[test]

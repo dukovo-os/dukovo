@@ -623,6 +623,20 @@ pub fn mask_gsi(gsi: u32) {
     }
 }
 
+/// Masks or unmasks the I/O APIC input of global system interrupt `gsi`,
+/// if one has it, keeping its vector, trigger mode, polarity and
+/// destination.
+pub fn set_gsi_masked(gsi: u32, masked: bool) {
+    let list = IOAPICS.lock_irq();
+    let has = |io: &&IoApic| (io.gsi_base..io.gsi_base + io.inputs).contains(&gsi);
+    if let Some(io) = list.0.iter().flatten().find(has) {
+        // The mask is bit 16 in both the plain and the remapped format.
+        let register = 0x10 + 2 * (gsi - io.gsi_base);
+        let low = io.read(register);
+        io.write(register, if masked { low | MASKED } else { low & !MASKED });
+    }
+}
+
 static IOAPICS: SpinLock<([Option<IoApic>; 8], usize)> = SpinLock::new(([None; 8], 0));
 
 /// Masks every input of every I/O APIC in the MADT.

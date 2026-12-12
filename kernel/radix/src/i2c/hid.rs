@@ -9,9 +9,11 @@
 //! [`start`] runs once the buses are found, and starts the thread
 //! `i2c-hid`, which sets each device up as Linux's `i2c-hid-acpi` and
 //! `i2c-hid-core` do: it runs the device's `_PS0`, asks its `_DSM` where
-//! its HID descriptor is, reads it, asks for the GPIO pin its `_CRS`
-//! names as its interrupt ([`gpio::request`]), wakes and resets it and
-//! waits a second at most for the interrupt that says it has, then reads
+//! its HID descriptor is, reads it, takes the interrupt its `_CRS` names
+//! ([`interrupt`]): its own, as a firmware that routes the pin to the
+//! I/O APIC gives it, or else a GPIO pin's ([`gpio::request`]), as Linux
+//! takes them. It then wakes and resets the device, waits a second at
+//! most for the interrupt that says it has, and reads
 //! its report descriptor and lays it out (`radix_hid::Layout`). A mouse
 //! is asked to count its wheels finer than a notch, with GET_REPORT and
 //! SET_REPORT ([`ask_feature`]). A Precision Touchpad (ADR 1131) is
@@ -44,7 +46,8 @@ use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use radix_abi::input::BUS_I2C;
-use radix_acpi::resources::{GpioUsage, Resource, Resources};
+use radix_acpi::resources::{self, DeviceInterrupt, GpioUsage, Polarity, Signal};
+use radix_hal::Devices;
 use radix_hid::touchpad::Pad;
 use radix_hid::{Decoder, Layout, usage};
 use radix_i2c::hid::{self as protocol, Descriptor, Failed, Input, Reply};
@@ -56,7 +59,7 @@ use radix_sync::Once;
 use super::designware::{self, Device};
 use crate::hid::{BoxedLayout, Feature, Identity, Kept, Port, TouchpadPort};
 use crate::sched::{self, Options, Policy, ThreadRef};
-use crate::{acpi, gpio};
+use crate::{Arch, acpi, gpio};
 
 /// The IDs a HID over I2C device has as its `_HID` or `_CID`.
 const IDS: [&CStr; 2] = [c"PNP0C50", c"ACPI0C50"];
@@ -81,6 +84,9 @@ static PENDING: AtomicU32 = AtomicU32::new(0);
 /// When each device's interrupt last came, on the kernel's clock: the
 /// time its report carries.
 static CAME_NS: [AtomicU64; MAX_HIDS] = [const { AtomicU64::new(0) }; MAX_HIDS];
+/// Each device's global system interrupt, when it has its own and it is
+/// level-triggered: masked as it comes, until the device is read.
+static GSIS: [AtomicU32; MAX_HIDS] = [const { AtomicU32::new(0) }; MAX_HIDS];
 static THREAD: Once<ThreadRef> = Once::new();
 /// Whether the thread has set up every device it could.
 static SETTLED: AtomicBool = AtomicBool::new(false);
@@ -112,7 +118,7 @@ struct Hid {
     index: usize,
     device: Device,
     descriptor: Descriptor,
-    interrupt: gpio::Interrupt,
+    interrupt: Irq,
     level: bool,
     layout: BoxedLayout,
     decoder: Decoder,
@@ -126,6 +132,28 @@ struct Hid {
     stopped: bool,
 }
 
+/// A device's interrupt.
+#[derive(Clone, Copy)]
+enum Irq {
+    /// A GPIO controller's pin.
+    Pin(gpio::Interrupt),
+    /// A global system interrupt of its own: the pin routed to the I/O
+    /// APIC, as Dell's firmware has it when its setup's touchpad
+    /// interrupt mode is APIC.
+    Gsi(u32),
+}
+
+impl Irq {
+    /// Lets a level-triggered interrupt come again: a level that is still
+    /// active comes at once.
+    fn unmask(self) {
+        match self {
+            Irq::Pin(pin) => pin.unmask(),
+            Irq::Gsi(gsi) => Arch::mask_interrupt(gsi, false),
+        }
+    }
+}
+
 /// Why a device is not used.
 enum Why {
     NoRegister(radix_uacpi::Error),
@@ -133,6 +161,7 @@ enum Why {
     Descriptor(u16, Failed),
     NoInterrupt,
     Interrupt(gpio::Failed),
+    Gsi(u32),
     Power(Error),
     Report(Failed),
     Layout(radix_hid::Error),
@@ -157,8 +186,9 @@ impl core::fmt::Display for Why {
                 write!(f, "its report descriptor could not be read ({error})")
             }
             Why::Descriptor(_, failed) | Why::Report(failed) => write!(f, "{failed}"),
-            Why::NoInterrupt => f.write_str("its resources name no GPIO interrupt"),
+            Why::NoInterrupt => f.write_str("its resources name no interrupt"),
             Why::Interrupt(failed) => write!(f, "its interrupt cannot be had: {failed}"),
+            Why::Gsi(gsi) => write!(f, "its interrupt {gsi} cannot be routed"),
             Why::Power(error) => write!(f, "it could not be woken and reset ({error})"),
             Why::Layout(error) => write!(f, "{error}"),
             Why::NoMemory => f.write_str("there was no memory for it"),
@@ -235,8 +265,52 @@ pub fn settled() -> bool {
     SETTLED.load(Ordering::Acquire)
 }
 
-/// A device's pin interrupted: the time is noted, and the thread reads
-/// the device.
+/// Takes device `index`'s interrupt, the one `node`'s `_CRS` names for it
+/// ([`resources::device_interrupt`]). Returns it and whether it is
+/// level-triggered.
+fn interrupt(node: radix_uacpi::Node, index: usize) -> Result<(Irq, bool), Why> {
+    node.bytes(c"_CRS", |bytes| match resources::device_interrupt(bytes)? {
+        DeviceInterrupt::Own(gsi, signal) => Some(route(index, gsi, signal)),
+        DeviceInterrupt::Pin(pin) => {
+            let GpioUsage::Interrupt(signal) = pin.usage else { return None };
+            Some(
+                gpio::request(node, &pin, on_interrupt, index)
+                    .map(|pin| (Irq::Pin(pin), !signal.edge))
+                    .map_err(Why::Interrupt),
+            )
+        }
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(Err(Why::NoInterrupt))
+}
+
+/// Routes global system interrupt `gsi`, which signals as `signal` says,
+/// to device `index`: a level-triggered one is masked as it comes.
+fn route(index: usize, gsi: u32, signal: Signal) -> Result<(Irq, bool), Why> {
+    let level = !signal.edge;
+    let low = signal.polarity == Polarity::Low;
+    let handler: fn(usize) = if level {
+        GSIS.get(index).ok_or(Why::Gsi(gsi))?.store(gsi, Ordering::Release);
+        on_level_gsi
+    } else {
+        on_interrupt
+    };
+    Arch::route_interrupt(gsi, level, low, handler, index).ok_or(Why::Gsi(gsi))?;
+    Ok((Irq::Gsi(gsi), level))
+}
+
+/// A device's level-triggered interrupt of its own came: it is masked
+/// until the thread has read the device, which only then stops asking.
+fn on_level_gsi(index: usize) {
+    if let Some(gsi) = GSIS.get(index) {
+        Arch::mask_interrupt(gsi.load(Ordering::Acquire), true);
+    }
+    on_interrupt(index);
+}
+
+/// A device interrupted: the time is noted, and the thread reads the
+/// device.
 fn on_interrupt(index: usize) {
     if let Some(came) = CAME_NS.get(index) {
         came.store(sched::now_ns(), Ordering::Release);
@@ -360,21 +434,9 @@ fn set_up(index: usize, device: &Device, buffer: &mut [u8]) -> Result<Hid, Why> 
             Err(why) => return Err(why),
         }
     }
-    // Its interrupt: the first GpioInt of its resources.
     let bit = 1 << index;
     PENDING.fetch_and(!bit, Ordering::AcqRel);
-    let requested = node
-        .bytes(c"_CRS", |bytes| {
-            Resources::new(bytes).find_map(|resource| {
-                let Ok(Resource::Gpio(pin)) = resource else { return None };
-                let GpioUsage::Interrupt(signal) = pin.usage else { return None };
-                Some(gpio::request(node, &pin, on_interrupt, index).map(|i| (i, !signal.edge)))
-            })
-        })
-        .ok()
-        .flatten()
-        .ok_or(Why::NoInterrupt)?;
-    let (interrupt, level) = requested.map_err(Why::Interrupt)?;
+    let (interrupt, level) = interrupt(node, index)?;
     // Some devices sleep so deeply that the first request wakes them
     // without being acknowledged.
     if descriptor.set_power(&mut target, true) == Err(Error::NoDevice) {
