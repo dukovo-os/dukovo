@@ -8646,13 +8646,11 @@ fn acpi_power_lid_and_supplies(vm: &mut Vm) -> Result<(), String> {
          wc -l)\"\n",
     )?;
     vm.expect_screen(&["lid seen 1 times, file 1"])?;
+    // The shell holds the reader open on its descriptor 3 while the
+    // methods run, then reads what it was sent: no job in the background.
     vm.type_text(&format!(
-        "clear; (echo $((5 * 8)) opened; dd bs=16 count=4 status=none | hexdump -v -e {EVENTS}) \
-         </devices/input/$lid &\n"
-    ))?;
-    vm.expect_screen(&["40 opened"])?;
-    vm.type_text(&format!(
-        "{} && {} && {} && echo $((6 * 7)) methods ran\n",
+        "clear; exec 3</devices/input/$lid; {} && {} && {} && echo $((6 * 7)) methods ran; \
+         dd bs=16 count=4 status=none <&3 | hexdump -v -e {EVENTS}; exec 3<&-\n",
         run_method("LIDC"),
         run_method("LIDC"),
         run_method("LIDO"),

@@ -132,18 +132,21 @@ fn byte(byte: u8) {
 }
 
 /// Whether ACPI names a present PS/2 mouse, once it has loaded its
-/// namespace. `radix_uacpi::find_devices` finds the devices whose `_HID`
-/// or `_CID` is the ID and whose `_STA` says they are there.
+/// namespace. `radix_uacpi::find_devices_of` finds the devices whose
+/// `_HID` or `_CID` is one of the IDs and whose `_STA` says they are
+/// there, in one walk of the namespace that evaluates each device's IDs
+/// once.
 fn acpi_names_a_mouse() -> bool {
     if !crate::acpi::wait_started(ACPI_NS) {
         return false;
     }
     let mut found = false;
-    for id in MOUSE_IDS {
-        radix_uacpi::find_devices(id, &mut |_| found = true);
-    }
+    radix_uacpi::find_devices_of(&MOUSE_IDS, &mut |_| found = true);
     found
 }
+
+// Every ID is looked for.
+const _: () = assert!(MOUSE_IDS.len() <= radix_uacpi::FIND_IDS_MAX);
 
 /// What the thread keeps of the device it reads.
 struct Reading {

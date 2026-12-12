@@ -504,6 +504,18 @@ fn a_machine_runs_its_firmwares_aml_from_start_to_power_off() {
     );
     assert_eq!((state.status(&info), state.percent(&info)), ("Charging", Some(50)));
     assert_eq!(device(c"ACPI0003").integer(c"_PSR"), Ok(1));
+    // One walk for several IDs finds each device once: the battery and
+    // the adapter by their `_HID`s, and the host bridge once though both
+    // its `_HID` and its `_CID` are asked for.
+    let mut paths = Vec::new();
+    find_devices_of(&[c"PNP0C0A", c"ACPI0003", c"PNP0A08", c"PNP0A03", c"NONE0000"], &mut |node| {
+        paths.push(node.name_text().to_string());
+    });
+    paths.sort();
+    let mut expected = [device(c"PNP0C0A"), device(c"ACPI0003"), device(c"PNP0A08")]
+        .map(|node| node.name_text().to_string());
+    expected.sort();
+    assert_eq!(paths, expected);
     let lid = device(c"PNP0C0D");
     assert_eq!(lid.integer(c"_LID"), Ok(1));
     // A write goes through the controller too.

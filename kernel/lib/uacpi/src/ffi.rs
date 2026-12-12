@@ -161,7 +161,12 @@ unsafe extern "C" {
     fn uacpi_object_get_processor_info(object: Handle, out: *mut ProcessorInfo) -> Status;
     fn uacpi_namespace_node_type(node: Handle, out: *mut u32) -> Status;
     fn uacpi_device_matches_pnp_id(node: Handle, list: *const *const c_char) -> u8;
-    fn uacpi_find_devices(hid: *const c_char, callback: IterationCallback, user: Handle) -> Status;
+    fn uacpi_find_devices_at(
+        parent: Handle,
+        hids: *const *const c_char,
+        callback: IterationCallback,
+        user: Handle,
+    ) -> Status;
     fn uacpi_namespace_root() -> Handle;
     fn uacpi_namespace_for_each_child(
         parent: Handle,
@@ -421,22 +426,49 @@ impl Drop for Object {
 /// `hid`, as `PNP0C0A`. From a thread that may sleep, after [`start`]
 /// has loaded the namespace.
 pub fn find_devices(hid: &CStr, found: &mut dyn FnMut(Node)) {
+    find_devices_of(&[hid], found);
+}
+
+/// The most IDs [`find_devices_of`] looks for in one walk.
+pub const FIND_IDS_MAX: usize = 16;
+
+/// Calls `found` once with each device present whose `_HID` or `_CID` is
+/// one of `hids`, in one walk of the namespace: each device's IDs are
+/// evaluated once, not once an ID. From a thread that may sleep, after
+/// [`start`] has loaded the namespace. IDs past [`FIND_IDS_MAX`] are not
+/// looked for, and the log says so.
+pub fn find_devices_of(hids: &[&CStr], found: &mut dyn FnMut(Node)) {
     extern "C" fn each(user: Handle, node: Handle, _: u32) -> u32 {
         // SAFETY: `user` is the `&mut dyn FnMut` below, alive while
-        // `uacpi_find_devices` runs.
+        // `uacpi_find_devices_at` runs.
         let found = unsafe { &mut *user.cast::<&mut dyn FnMut(Node)>() };
         if let Some(node) = NonNull::new(node) {
             found(Node(node));
         }
         ITERATION_CONTINUE
     }
+    if hids.len() > FIND_IDS_MAX {
+        host().log(
+            Level::Warn,
+            format_args!("looks for {FIND_IDS_MAX} of {} device IDs at once", hids.len()),
+        );
+    }
+    // The IDs, then the null that ends uACPI's list.
+    let mut list = [ptr::null::<c_char>(); FIND_IDS_MAX + 1];
+    for (slot, hid) in list.iter_mut().zip(hids.iter().take(FIND_IDS_MAX)) {
+        *slot = hid.as_ptr();
+    }
     let mut found = found;
-    // SAFETY: `hid` is NUL-terminated; `each` is handed `found` only.
-    let status = unsafe { uacpi_find_devices(hid.as_ptr(), each, (&raw mut found).cast()) };
+    // SAFETY: `list` ends with a null and each of its IDs is
+    // NUL-terminated and outlives the call; `each` is handed `found`
+    // only.
+    let status = unsafe {
+        uacpi_find_devices_at(uacpi_namespace_root(), list.as_ptr(), each, (&raw mut found).cast())
+    };
     if status != OK {
         host().log(
             Level::Warn,
-            format_args!("could not look for {hid:?} devices: {}", Error(status)),
+            format_args!("could not look for {:?} devices: {}", hids.first(), Error(status)),
         );
     }
 }
