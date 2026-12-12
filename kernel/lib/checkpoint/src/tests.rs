@@ -19,7 +19,7 @@ use super::process::{
     Ending, Filter, LIMITS, Limit, Numbers, PosixTimer, ProcessRecord, Timer, Tree, write_actions,
     write_itimers, write_limits, write_numbers,
 };
-use super::tags::{file, ipc, known, process, repeats, thread};
+use super::tags::{file, ipc, known, process, repeats, socket, thread};
 use super::thread::{
     Linux, Restart, Scheduling, Seccomp, ThreadRecord, Trap, write_masks, write_restart, write_trap,
 };
@@ -592,6 +592,7 @@ fn every_tag_is_known_once_and_below_64() {
         (&thread::ALL[..], RecordKind::Thread),
         (&file::ALL[..], RecordKind::File),
         (&ipc::ALL[..], RecordKind::Ipc),
+        (&socket::ALL[..], RecordKind::Socket),
     ] {
         for (at, &tag) in all.iter().enumerate() {
             assert!(tag < 64 && tag > 0);
@@ -606,5 +607,6 @@ fn every_tag_is_known_once_and_below_64() {
     assert!(repeats(RecordKind::File, file::FLIGHT));
     assert!(!repeats(RecordKind::File, file::PIPE));
     assert!(repeats(RecordKind::Ipc, ipc::UNDO));
-    assert!(!known(RecordKind::Socket, 1));
+    assert!(repeats(RecordKind::Socket, socket::WAITING));
+    assert!(!repeats(RecordKind::Socket, socket::CONNECTION));
 }

@@ -188,7 +188,8 @@ pub mod thread {
 }
 
 /// A network socket's fields: a TCP connection, a listening TCP socket or
-/// a UDP socket of a network space (radix-network-space(2)'s
+/// a UDP socket of a network space (radix-process(2)'s `describe`, after
+/// the socket's file record, and radix-network-space(2)'s
 /// `restore_socket`, ADR 0958). An endpoint is four `u64`s: the version
 /// of its address (0 for any, 4 or 6), the address's first and last 64
 /// bits, read in network order, and its port. The bytes a connection has
@@ -221,9 +222,6 @@ pub mod socket {
     /// The tags that may appear more than once.
     pub const REPEATED: [u32; 1] = [WAITING];
 }
-
-/// Whether records of `kind` have a field `tag`. The kinds whose fields
-/// are not listed yet have none.
 
 /// An open file's fields (radix-process(2)'s `describe`, radix-file(2)'s
 /// `restore`). Which fields a record has follows from its kind
@@ -421,9 +419,7 @@ pub mod ipc {
     pub const REPEATED: [u32; 1] = [UNDO];
 }
 
-/// Whether records of `kind` have a field `tag`. A connection's record
-/// (`Socket`) has no fields listed yet: radix-network-space(2)'s
-/// `restore_socket` reads it (ADR 0958).
+/// Whether records of `kind` have a field `tag`.
 pub fn known(kind: RecordKind, tag: u32) -> bool {
     match kind {
         RecordKind::Process => process::ALL.contains(&tag),
