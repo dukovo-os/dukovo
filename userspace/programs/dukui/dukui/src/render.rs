@@ -19,6 +19,11 @@ pub use dukui_render::scene::BlendMode;
 pub use dukui_render::stroke::{Cap, Join, StrokeStyle};
 pub use timeline::Record;
 
+#[cfg(feature = "testing")]
+pub(crate) use handover::{Frame, Note};
+#[cfg(feature = "testing")]
+pub(crate) use thread::RenderThread;
+
 use dukui_platform::WindowId;
 use dukui_render::layer::LayerId;
 use dukui_render::tiles::TileWorkers;
@@ -32,6 +37,9 @@ pub(crate) enum Report {
     /// Scroll layers of the window want the content rows named, which
     /// their scenes lack (section 35.4).
     Wants(WindowId, Vec<(LayerId, Range<u32>)>),
+    /// A hidden window's spare buffer was made at a hint and holds the
+    /// shown frame (`true`), or went as its show did not come (`false`).
+    Spare(WindowId, bool),
     /// Drawing the window failed, and why.
     Failed(WindowId, String),
     /// The window server is gone: the render thread ended.

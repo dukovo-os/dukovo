@@ -182,13 +182,13 @@ fn noted(
         Note::AboutToShow(id) => {
             open(windows, id);
             let Some(window) = windows.get_mut(&id) else { return };
-            if let Err(error) = window.about_to_show(now, presenter, renderer) {
+            if let Err(error) = window.about_to_show(now, presenter, renderer, tell) {
                 tell(Report::Failed(id, error.to_string()));
             }
         }
         Note::ShowCanceled(id) => {
             if let Some(window) = windows.get_mut(&id) {
-                window.show_canceled(presenter);
+                window.show_canceled(presenter, tell);
             }
         }
         Note::Closed(id) => {

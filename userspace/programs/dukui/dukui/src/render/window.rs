@@ -156,6 +156,7 @@ impl Window {
         now: u64,
         presenter: &mut dyn Presenter,
         renderer: &Renderer,
+        tell: &dyn Fn(Report),
     ) -> Result<(), PlatformError> {
         if !self.state.suspended {
             return Ok(());
@@ -178,13 +179,16 @@ impl Window {
                 );
             }
         }
-        presenter.caught_up(self.id)
+        presenter.caught_up(self.id)?;
+        tell(Report::Spare(self.id, true));
+        Ok(())
     }
 
     /// The show foretold will not come: the spare goes.
-    pub(crate) fn show_canceled(&mut self, presenter: &mut dyn Presenter) {
+    pub(crate) fn show_canceled(&mut self, presenter: &mut dyn Presenter, tell: &dyn Fn(Report)) {
         if self.hint.take().is_some() {
             presenter.free_spare(self.id);
+            tell(Report::Spare(self.id, false));
         }
     }
 
@@ -245,7 +249,7 @@ impl Window {
         tell: &dyn Fn(Report),
     ) -> Result<(), PlatformError> {
         if self.state.suspended {
-            self.hidden(now, presenter);
+            self.hidden(now, presenter, tell);
             return Ok(());
         }
         if self.starved {
@@ -266,10 +270,11 @@ impl Window {
     /// The hidden window's steps due at `now`: the spare goes 2 seconds
     /// after the last hint, and all but the shown buffer 30 seconds after
     /// it hid.
-    fn hidden(&mut self, now: u64, presenter: &mut dyn Presenter) {
+    fn hidden(&mut self, now: u64, presenter: &mut dyn Presenter, tell: &dyn Fn(Report)) {
         if self.hint.is_some_and(|hint| now >= hint + SPARE_WAITS) {
             self.hint = None;
             presenter.free_spare(self.id);
+            tell(Report::Spare(self.id, false));
         }
         if !self.trimmed && self.hidden_since.is_some_and(|since| now >= since + KEPT_HIDDEN) {
             self.trimmed = true;

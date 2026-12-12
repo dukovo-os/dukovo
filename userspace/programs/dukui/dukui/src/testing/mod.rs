@@ -23,6 +23,7 @@
 //! a component or a model.
 
 mod effects;
+pub mod frames;
 mod owner;
 #[cfg(test)]
 mod tests;

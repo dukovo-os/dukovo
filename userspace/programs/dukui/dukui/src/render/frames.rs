@@ -115,6 +115,13 @@ impl Rig {
         }
     }
 
+    fn about_to_show(&mut self, now: u64) {
+        let reports = Mutex::new(Vec::new());
+        let tell = |report| reports.lock().unwrap_or_else(PoisonError::into_inner).push(report);
+        self.window.about_to_show(now, &mut *self.presenter, &self.renderer, &tell).unwrap();
+        self.reports.extend(reports.into_inner().unwrap());
+    }
+
     fn records(&self) -> Vec<Record> {
         self.timelines.lock().unwrap()[&self.id].records().copied().collect()
     }
@@ -227,17 +234,20 @@ fn at_a_hint_the_spare_holds_the_shown_frame_and_goes_if_the_show_does_not_come(
     rig.state(WindowState { suspended: true, ..WindowState::default() }, REFRESH);
     rig.step(REFRESH);
     let kept = rig.buffers();
-    rig.window.about_to_show(2 * REFRESH, &mut *rig.presenter, &rig.renderer).unwrap();
+    rig.about_to_show(2 * REFRESH);
     assert_eq!(rig.buffers(), kept + 1, "the spare");
     rig.step(2 * REFRESH + 1_999 * MS);
     assert_eq!(rig.buffers(), kept + 1);
     rig.step(2 * REFRESH + 2_000 * MS);
     assert_eq!(rig.buffers(), kept, "no show 2 seconds after the hint");
+    assert_eq!(rig.reports, [Report::Spare(rig.id, true), Report::Spare(rig.id, false)]);
     let hint = 3_000 * MS;
-    rig.window.about_to_show(hint, &mut *rig.presenter, &rig.renderer).unwrap();
-    rig.window.show_canceled(&mut *rig.presenter);
+    rig.about_to_show(hint);
+    rig.window.show_canceled(&mut *rig.presenter, &|report| {
+        assert_eq!(report, Report::Spare(rig.id, false));
+    });
     assert_eq!(rig.buffers(), kept, "canceled");
-    rig.window.about_to_show(hint, &mut *rig.presenter, &rig.renderer).unwrap();
+    rig.about_to_show(hint);
     let mut moved = Frame::new((320, 200), 1.0, (0, 0));
     moved.changes.push(Change::Jump { layer: CARD, property: Property::Y, value: 100.0 });
     rig.window.frame(moved);
