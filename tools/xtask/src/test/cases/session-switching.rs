@@ -64,7 +64,7 @@ fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
 /// Waits, for up to a minute, for alice's prompt at console 1, which
 /// asks for her name first when the console began again.
-fn alice_at_console(vm: &mut Vm) -> Result<(), String> {
+pub(super) fn alice_at_console(vm: &mut Vm) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let screen = vm.screen()?;
