@@ -282,6 +282,7 @@ fn failed(status: radix_abi::Status) -> io::Error {
 }
 
 /// The container linuxd was started in: the objects in its startup slots.
+#[derive(Clone)]
 pub struct Inside {
     users: UserMap,
     /// The number space's boot time offset, which never changes once a
