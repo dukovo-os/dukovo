@@ -625,6 +625,10 @@ const MORE_GAMES_FILES: u8 = 64;
 /// ([`cases::dukui_window::make_disk`]).
 const DUKUI_FILES: u8 = 65;
 
+/// [`Disk::fat`] for the same programs with the script of the `dukui-frames`
+/// test ([`cases::dukui_frames::make_disk`]).
+const DUKUI_FRAMES_FILES: u8 = 66;
+
 /// [`Disk::fat`] for a disk of zeros, sparse on the host, that a test makes
 /// a Btrfs on and fills, which the host then checks with `btrfs check`
 /// ([`btrfs_checked`]): `dirty-limit`'s, larger than the machine's memory.
@@ -6155,6 +6159,11 @@ fn make_disks(
         }
         if disk.fat == DUKUI_FILES {
             cases::dukui_window::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_FRAMES_FILES {
+            cases::dukui_frames::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

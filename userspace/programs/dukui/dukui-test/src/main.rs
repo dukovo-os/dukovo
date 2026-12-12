@@ -23,24 +23,56 @@
 //! - `closed NAME`: the window is closed, by the window server's request
 //!   or by `quit`, and the program ends.
 //!
+//! `dukui-test frames [--name NAME]` opens a window of 160 by 100 points
+//! with the same title and app ID and draws it through DukUI's render
+//! thread: a base of one color, and a square layer that a spring moves
+//! along X, back and forth, so that a window that shows is never still.
+//! It says these lines of the `window` mode, `color` and `closed`, and
+//! these of its own:
+//!
+//! - `shown NAME WIDTHxHEIGHT`: the first frame was presented, with that
+//!   many pixels;
+//! - `hidden NAME` and `visible NAME`: the window server says nobody can
+//!   see the window, and that somebody can again;
+//! - `hinted NAME` and `canceled NAME`: the window server says the hidden
+//!   window will likely show soon, and that it will not;
+//! - `spare NAME made` and `spare NAME freed`: the render thread made a
+//!   buffer for the hinted window, and let it go as the show did not
+//!   come;
+//! - `reshown NAME made M`: the first frame drawn after the window was
+//!   visible again was presented, and M buffers were made for it;
+//! - `timeline NAME frames F missed M`: the window's timeline holds F
+//!   frames, M of them presented after the refresh they were drawn for,
+//!   and the next line, `timeline NAME kept` or `timeline NAME short`,
+//!   says whether F is 30 or more;
+//! - `failed NAME WHY`: the render thread could not draw the window.
+//!
+//! The window server going away ends the program with status 1. A
+//! window that is not visible has no frame drawn, and the timeline is
+//! read on a timer of its own only while a `shown`, `color` or `reshown`
+//! line waits.
+//!
 //! It listens on a Unix socket, `dukui-test/NAME` in the folder
 //! `XDG_RUNTIME_DIR` names, or `/tmp/dukui-test/NAME` where the
 //! environment names none; a program that starts while a window of the
 //! same name listens ends with status 1. Each line written to the socket
 //! asks for one thing, and `dukui-driver tell` writes it: `color RRGGBB`
 //! (six hexadecimal digits of red, green and blue) draws the window in
-//! that color and says `color` once the frame is presented, and `quit`
-//! closes the window. A line that is neither is said on the standard
-//! error and does nothing.
+//! that color and says `color` once the frame is presented, `timeline`
+//! says the two timeline lines of the `frames` mode, and `quit` closes
+//! the window, after its timeline lines in that mode. A line that is
+//! none of these is said on the standard error and does nothing.
 //!
 //! It waits in DukUI's event loop for the window server and the socket
-//! together, starts no thread, and sleeps and polls on no timer. It ends
+//! together. The `window` mode starts no thread and polls on no timer;
+//! the `frames` mode runs the render thread, which wakes the loop. It ends
 //! with status 0 when the window was closed, and 1 when it could not open,
 //! the window server went away, or the command line is wrong, with the
 //! reason or the usage on the standard error.
 
 #![forbid(unsafe_code)]
 
+mod frames;
 mod socket;
 mod told;
 mod window;
@@ -52,18 +84,32 @@ use dukui_platform::{EventLoop, Platform, PlatformError, Wayland};
 use socket::Listening;
 use window::TestWindow;
 
-const USAGE: &str = "usage: dukui-test window [--name NAME]";
+const USAGE: &str = "usage: dukui-test window|frames [--name NAME]";
 
-/// What the command line asks for: the window's name.
-fn name_of(words: &[String]) -> Result<String, String> {
-    match words {
-        [window] if window == "window" => Ok("test".to_owned()),
-        [window, option, name] if window == "window" && option == "--name" => Ok(name.clone()),
+/// How the window is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// One color, in frames the program hands over itself.
+    Window,
+    /// A base and a moving layer, through the render thread.
+    Frames,
+}
+
+/// What the command line asks for: the mode and the window's name.
+fn command_of(words: &[String]) -> Result<(Mode, String), String> {
+    let mode = match words.first().map(String::as_str) {
+        Some("window") => Mode::Window,
+        Some("frames") => Mode::Frames,
+        _ => return Err(USAGE.to_owned()),
+    };
+    match &words[1..] {
+        [] => Ok((mode, "test".to_owned())),
+        [option, name] if option == "--name" => Ok((mode, name.clone())),
         _ => Err(USAGE.to_owned()),
     }
 }
 
-/// Opens the window `name` and runs until it closes.
+/// Opens the window `name` of the `window` mode and runs until it closes.
 fn run(name: &str) -> Result<(), String> {
     let mut listening = Listening::start(name)?;
     let mut platform = Wayland::connect().map_err(|why| format!("no window: {why}"))?;
@@ -92,7 +138,11 @@ fn run(name: &str) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
-    match name_of(&words).and_then(|name| run(&name)) {
+    let ran = command_of(&words).and_then(|(mode, name)| match mode {
+        Mode::Window => run(&name),
+        Mode::Frames => frames::run(&name),
+    });
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("dukui-test: {why}");
@@ -111,14 +161,18 @@ mod tests {
 
     #[test]
     fn the_name_is_test_unless_it_is_given() {
-        assert_eq!(name_of(&words("window")), Ok("test".to_owned()));
-        assert_eq!(name_of(&words("window --name one")), Ok("one".to_owned()));
+        assert_eq!(command_of(&words("window")), Ok((Mode::Window, "test".to_owned())));
+        assert_eq!(command_of(&words("window --name one")), Ok((Mode::Window, "one".to_owned())));
+        assert_eq!(command_of(&words("frames")), Ok((Mode::Frames, "test".to_owned())));
+        assert_eq!(command_of(&words("frames --name f3")), Ok((Mode::Frames, "f3".to_owned())));
     }
 
     #[test]
     fn anything_else_is_the_usage() {
-        for line in ["", "windows", "window --name", "window --title one", "window one"] {
-            assert_eq!(name_of(&words(line)), Err(USAGE.to_owned()), "{line}");
+        for line in
+            ["", "windows", "window --name", "window --title one", "window one", "frames --name"]
+        {
+            assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
         }
     }
 }

@@ -191,6 +191,8 @@ impl TestWindow {
                 self.draw(platform)?;
                 Ok(Vec::new())
             }
+            // The window of this mode draws no timeline.
+            Told::Timeline => Ok(Vec::new()),
             Told::Quit => Ok(self.close(platform)),
         }
     }
