@@ -641,9 +641,14 @@ interface process = 0x000a version 19 {
     method clock = 23 (clock: ClockKind) -> (ns: u64)
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument];
     /// Which of the 64 slots from `first` hold capabilities, one bit each,
-    /// and how many slots the process's capability space has.
+    /// and how many slots the process's capability space has. Needs the
+    /// control right. On the caller's own process, or, for a checkpoint
+    /// to find the descriptors a process holds, with the read and control
+    /// rights on a process of a frozen, settled domain, as `save` reads
+    /// one: invalid_argument on any other. (Another process's since
+    /// version 19, ADR 0954.)
     method slots_used = 24 (first: u32) -> (used: u64, slots: u32)
-        raises [no_such_slot, empty_slot, missing_rights];
+        raises [no_such_slot, empty_slot, missing_rights, invalid_argument];
     /// Grows the process's capability space to `slots` slots (at most
     /// MAX_SLOTS), charging the slots added. Returns how many it has.
     method grow = 25 (slots: u32) -> (slots: u32)

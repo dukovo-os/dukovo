@@ -2119,6 +2119,9 @@ pub fn method(
         process::RESTORE_THREAD => super::checkpoint::restore_thread(target, label, args),
         process::DESCRIBE => super::checkpoint::describe(user, target, label, args),
         process::COPY_OUT => super::checkpoint::copy_out(user, target, label, args),
+        process::SLOTS_USED if !ProcessRef::ptr_eq(target, &user.process) => {
+            super::checkpoint::slots_used(found, target, label, args)
+        }
         _ if label >= process::FORK => posix::method(user, slot, target, label, args),
         _ => Err(error(Kernel::NoSuchMethod)),
     }

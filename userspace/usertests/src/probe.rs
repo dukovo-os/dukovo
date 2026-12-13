@@ -793,6 +793,15 @@ fn processes() {
         check!(info.threads == 0 && info.number > 0, "{} threads", info.threads);
     }
     ok!(process::address_space(&SYS, CHILD_PROCESS, CHILD_SPACE), "the child's address space");
+    // The 64 slots that hold its capability to the child.
+    let first = CHILD_PROCESS / 64 * 64;
+    if let Some(own) = ok!(process::slots_used(&SYS, SLOT_PROCESS, first), "its own slots used") {
+        let child = 1u64 << (CHILD_PROCESS - first);
+        check!(own.used & child != 0, "its slots used from {first} are {:#x}", own.used);
+    }
+    // Another process's slots are read only for a checkpoint, in a
+    // frozen, settled domain, which the probe's is not.
+    fails!(process::slots_used(&SYS, CHILD_PROCESS, 0), InvalidArgument, "the child's slots used");
     if let Some(info) = ok!(capability::info(&SYS, CHILD_SPACE), "info on its space") {
         check!(info.kind == ObjectKind::AddressSpace, "its space is a {}", info.kind.name());
     }
@@ -825,6 +834,7 @@ fn processes() {
         "a process made for the child"
     );
     ok!(capability::derive(&SYS, GRANDCHILD, GRANDCHILD_VIEW, Rights::READ, 0), "a view of it");
+    fails!(process::slots_used(&SYS, GRANDCHILD_VIEW, 0), MissingRights, "its slots, to read");
     ok!(process::give(&SYS, GRANDCHILD, GRANDCHILD, 1), "giving it itself");
     ok!(process::notify_exit(&SYS, CHILD_PROCESS, NOTE), "asking to hear of its end");
     ok!(process::exit(&SYS, CHILD_PROCESS, 7), "ending it");

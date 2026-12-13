@@ -3,7 +3,8 @@
 
 //! Checkpoint and restore of processes and threads (ADR 0954):
 //! radix-process(2)'s `save`, `save_thread`, `restore` and
-//! `restore_thread`, on the processes of a frozen, settled domain.
+//! `restore_thread`, and `slots_used` on a process other than the
+//! caller's, on the processes of a frozen, settled domain.
 //!
 //! A record is written into a buffer found before any lock is taken, by
 //! the `save` of each kind of state beside it (the process object, its
@@ -46,10 +47,10 @@ use radix_sched::CpuSet;
 use super::linux::seccomp::{Filters, restore_filters};
 use super::methods::{Answer, answer};
 use super::numbers::{self, NumbersRef};
-use super::objects::{self, Object};
+use super::objects::{self, Found, Object};
 use super::posix::{self, priority::Scheduling, timer};
 use super::process::{ProcessObject, ProcessRef, Start};
-use super::{Result, UserRef, credentials, error};
+use super::{Result, UserRef, cap_error, credentials, error};
 use crate::Arch;
 use crate::sched::{self, Name, Run, ThreadRef};
 
@@ -83,6 +84,22 @@ fn check_settled(process: &ProcessObject) -> Result<()> {
         all = threads.iter().all(|thread| super::hold::has_settled(thread));
     });
     if frozen && all { Ok(()) } else { Err(error(Kernel::InvalidArgument)) }
+}
+
+/// SLOTS_USED on `target`, a process other than the caller's, which
+/// `found` holds: which of its slots hold capabilities, as a checkpoint
+/// reads its descriptors. Only with the read and control rights, and as
+/// `save`, on a process of a frozen, settled domain: invalid_argument
+/// otherwise, so that no one reads what a running process holds.
+pub fn slots_used(
+    found: &Found,
+    target: &ProcessRef,
+    label: u32,
+    args: &[u64; 8],
+) -> Result<Answer> {
+    found.cap.check(radix_cap::ObjectKind::Process, Rights::READ).map_err(cap_error)?;
+    check_settled(target)?;
+    posix::slots_used(target, label, args)
 }
 
 /// Why the kernel will not checkpoint `process`, if it will not: a traced

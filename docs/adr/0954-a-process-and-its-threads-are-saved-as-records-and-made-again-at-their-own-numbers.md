@@ -34,6 +34,12 @@ through the process's own system calls.
   read and control only is `no_such_process`: Hull already holds that
   process's capability. A zombie's own capability went with its end, so
   the call makes it one with read and control, whose release ends nothing.
+  The descriptors such a process holds are the slots `slots_used` (24)
+  finds used from `SLOT_FD_BASE` on. The methods from `fork` (11) on act
+  on the caller's own process alone, `exec` and `start_limit` aside, which
+  start a process the caller made; `slots_used` also answers on a process
+  held with read and control whose domain is frozen and settled, as
+  `save` reads one.
 - **A process record** has its numbers and its parent's, group's and
   session's in the container's number space, 0 for one outside it (a
   container's process 1 stays in its keeper's group and session, which

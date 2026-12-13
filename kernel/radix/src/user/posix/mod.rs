@@ -918,6 +918,20 @@ pub fn poll_method(user: &UserRef, target: &ProcessRef, args: &[u64; 8]) -> Resu
     answer(process::POLL, process::PollResults::WORDS, process::PollResults { ready }.encode())
 }
 
+/// `slots_used` on `process`: which of the 64 slots from the one the call
+/// names hold capabilities, and how many slots its capability space has.
+/// [`method`] answers it on the caller's own process, and
+/// [`super::checkpoint::slots_used`] on one a checkpoint reads.
+pub(super) fn slots_used(process: &ProcessObject, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = process::SlotsUsedArgs::decode(args)?;
+    let cspace = process.cspace();
+    let (used, slots) = caps::store()
+        .and_then(|store| Ok((store.used_slots(cspace, a.first)?, store.slots(cspace)?)))
+        .map_err(cap_error)?;
+    let results = process::SlotsUsedResults { used, slots };
+    answer(label, process::SlotsUsedResults::WORDS, results.encode())
+}
+
 /// The methods of radix-process(2) from `fork` on, called by `user`'s
 /// thread on `target`, whose capability is in its slot `slot`: its own
 /// process, or for `exec` one `create` made.
@@ -1150,15 +1164,7 @@ pub fn method(
             let ns = cpu_time(user, a.id, a.process)?;
             answer(label, process::CpuTimeResults::WORDS, process::CpuTimeResults { ns }.encode())
         }
-        process::SLOTS_USED => {
-            let a = process::SlotsUsedArgs::decode(args)?;
-            let cspace = me.cspace();
-            let (used, slots) = caps::store()
-                .and_then(|store| Ok((store.used_slots(cspace, a.first)?, store.slots(cspace)?)))
-                .map_err(cap_error)?;
-            let results = process::SlotsUsedResults { used, slots };
-            answer(label, process::SlotsUsedResults::WORDS, results.encode())
-        }
+        process::SLOTS_USED => slots_used(me, label, args),
         process::GROW => {
             let a = process::GrowArgs::decode(args)?;
             let slots = me.grow(a.slots)?;
