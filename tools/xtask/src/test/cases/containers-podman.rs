@@ -132,10 +132,19 @@ mkdir -p "$out"
 failed=0
 failures=
 seconds=120
-# log TEXT: one line in the kernel's log, which the test's serial log keeps
-# whole, though the screen scrolls.
+# log TEXT: TEXT in the kernel's log, which the test's serial log keeps
+# whole, though the screen scrolls. The kernel keeps the first 256 bytes of
+# a write to /devices/kmsg (WRITE_MAX), and an error's cause is often at its
+# end, so a longer TEXT goes in pieces of 200 bytes, each a line after the
+# case's name, every piece after the first marked "..".
 log() {
-	printf '%s\n' "$(echo "$case: $1" | tr '\n' ' ' | cut -c 1-240)" > /devices/kmsg
+	{ printf '%s' "$1" | tr '\n' ' '; echo; } | fold -b -w 200 | {
+		IFS= read -r piece
+		printf '%s\n' "$case: $piece" > /devices/kmsg
+		while IFS= read -r piece; do
+			printf '%s\n' "$case: .. $piece" > /devices/kmsg
+		done
+	}
 }
 # pass STEP MEASURED, fail STEP MEASURED: the result of a step. The screen
 # gets a failure without dollar signs, which the test takes for the prompt
