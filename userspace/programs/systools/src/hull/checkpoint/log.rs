@@ -30,8 +30,8 @@ impl Log {
         Log { file: Some(file), start: Instant::now() }
     }
 
-    /// A log that writes nothing, for a work folder that could not be
-    /// written: the step it would have said still fails or succeeds.
+    /// A log that writes nothing, for tests that read no log.
+    #[cfg(test)]
     #[must_use]
     pub fn none() -> Log {
         Log { file: None, start: Instant::now() }

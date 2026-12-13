@@ -642,8 +642,6 @@ pub struct Process {
     /// pre-dump.
     pub threads: Vec<Vec<u8>>,
     pub memory: Memory,
-    /// How many pages `pages-N.img` holds.
-    pub pages: u64,
     /// Whether it had ended and waited for its parent (a zombie): its
     /// record says how, and it has no threads or memory.
     pub ended: bool,
@@ -655,8 +653,6 @@ pub struct Image {
     pub header: Header,
     /// In the order of `hull.json`, parents first.
     pub processes: Vec<Process>,
-    /// How many pages each `shared-K.img` holds, by token.
-    pub shared: BTreeMap<u64, u64>,
     /// None in a pre-dump.
     pub files: Vec<OpenFile>,
     pub sockets: Vec<Connection>,
@@ -868,12 +864,11 @@ impl Image {
                 .map_err(|why| format!("{name}: {why}"))?;
             before.insert(entry.pid);
             let entry = entry.clone();
-            processes.push(Process { entry, record, threads, memory, pages, ended });
+            processes.push(Process { entry, record, threads, memory, ended });
         }
         let mut image = Image {
             header,
             processes,
-            shared,
             files: Vec::new(),
             sockets: Vec::new(),
             ipc: Vec::new(),
