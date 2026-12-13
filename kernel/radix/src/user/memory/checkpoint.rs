@@ -290,16 +290,18 @@ impl SpaceObject {
         if self.running.load(Ordering::Acquire) { Err(error(Kernel::Busy)) } else { Ok(()) }
     }
 
+    /// The process whose space this is, if any.
+    pub fn owner(&self) -> Option<crate::user::process::ProcessRef> {
+        crate::user::objects::processes()?.into_iter().find(|process| {
+            process
+                .space()
+                .is_some_and(|space| core::ptr::eq(alloc::sync::Arc::as_ptr(&space), self))
+        })
+    }
+
     /// The machine number of the process whose space this is, 0 if none.
     pub fn process_number(&self) -> u64 {
-        let Some(all) = crate::user::objects::processes() else { return 0 };
-        all.iter()
-            .find(|process| {
-                process
-                    .space()
-                    .is_some_and(|space| core::ptr::eq(alloc::sync::Arc::as_ptr(&space), self))
-            })
-            .map_or(0, |process| process.number())
+        self.owner().map_or(0, |process| process.number())
     }
 
     /// Writes a region record ([`radix_checkpoint::memory`]) for each of

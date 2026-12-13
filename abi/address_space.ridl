@@ -103,9 +103,11 @@ interface address_space = 0x0003 version 6 {
     /// Maps `size` bytes (rounded up to whole pages) of zeroed anonymous
     /// memory with `rights`: any of read, write and execute, and none for
     /// memory that cannot be touched yet. Write and execute go together
-    /// only for private memory of the caller's own address space when its
-    /// process has memory.jit (radix-jit(2), ADR 0624); otherwise they are
-    /// invalid_argument, and they always are with shared. With fixed or
+    /// only for private memory of an address space whose process has
+    /// memory.jit (radix-jit(2), ADR 0624): the caller's own, or another
+    /// process's whose space it holds, as a restore maps a JIT's memory
+    /// (ADR 0955); otherwise they are invalid_argument, and they always
+    /// are with shared. With fixed or
     /// fixed_no_replace it goes at `address` (a page boundary); otherwise
     /// `address` is a hint, and the kernel takes the highest free range
     /// below it, or below ANONYMOUS_TOP, that fits. Returns where it went.

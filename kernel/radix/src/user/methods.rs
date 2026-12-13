@@ -422,9 +422,16 @@ fn anonymous_access(rights: AbiRights, jit: bool) -> Result<Option<radix_hal::Us
 }
 
 /// Whether `user`'s process may make memory of `space` writable and
-/// executable: it has memory.jit, and `space` is its own (ADR 0624).
+/// executable: the process whose space it is has memory.jit (ADR 0624).
+/// That is the caller itself, or a process it holds the space of with the
+/// control right, as a container's keeper maps a restored JIT's memory
+/// before it runs (ADR 0955): such a process could have mapped it so
+/// itself.
 fn may_jit(user: &UserRef, space: &SpaceRef) -> bool {
-    user.process.jit() && user.process.space().is_some_and(|own| Arc::ptr_eq(&own, space))
+    if user.process.space().is_some_and(|own| Arc::ptr_eq(&own, space)) {
+        return user.process.jit();
+    }
+    space.owner().is_some_and(|owner| owner.jit())
 }
 
 /// Notes on `user`'s process that `rights` asked for writable and

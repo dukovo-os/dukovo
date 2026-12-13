@@ -51,7 +51,11 @@ the last dump with soft-dirty bits that Radix does not have.
   copy-on-write sharers of another space's pages of the same domain, as
   `fork` leaves them. `map_shared_like` (19) maps the same shared pages
   another space maps. Each needs the control right on both spaces and a
-  process that has never run.
+  process that has never run. A private region that is writable and
+  executable is mapped so by the keeper when the restored process has
+  memory.jit, as Hull gives it before the restore: `map_anonymous` and
+  `protect` ask the process whose space it is, not the caller (amending
+  ADR 0624, which asked the caller of its own space alone).
 - **Pre-dump.** `track_writes` (21) notes which private pages are written
   from now on, and `save_pages` with `written_only` writes those alone,
   listing the rest as `unchanged`. There is no soft-dirty bit; bit 11 of
