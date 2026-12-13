@@ -76,7 +76,9 @@ use radix_mm::Kmalloc;
 use radix_sync::Mutex;
 
 use super::program::ProgramRef;
-use super::{Backing, Region, SpaceObject, SpaceRef, first_after, insert, overlaps, reserve_region};
+use super::{
+    Backing, Region, SpaceObject, SpaceRef, first_after, insert, overlaps, reserve_region,
+};
 use crate::Arch;
 use crate::domains::DomainRef;
 use crate::sched::wait;
