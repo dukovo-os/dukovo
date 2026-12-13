@@ -250,6 +250,10 @@ struct Fake {
     freezes: bool,
     /// How many threads do not settle.
     unsettled: u32,
+    /// Whether `freeze` froze the domain, and no thaw has let it go.
+    frozen_now: bool,
+    /// Whether its threads settled since it was frozen.
+    settled_now: bool,
     /// The process each slot the fake gave holds, by number.
     slots: BTreeMap<u32, u32>,
     /// The process of each space, by number.
@@ -281,6 +285,8 @@ impl Fake {
             paused: false,
             freezes: true,
             unsettled: 0,
+            frozen_now: false,
+            settled_now: false,
             slots: BTreeMap::from([(FIRST, 1)]),
             spaces: BTreeMap::new(),
             made_threads: BTreeMap::new(),
@@ -296,6 +302,18 @@ impl Fake {
 
     fn call(&mut self, words: String) -> Result<(), Failed> {
         self.system.call(words)
+    }
+
+    /// Fails `what` as the kernel fails a method on a process other than
+    /// the caller's: it answers only while the domain is frozen, and, for
+    /// a read of what the process holds (`settled`), once its threads have
+    /// settled; invalid_argument otherwise.
+    fn check_held(&self, what: &str, settled: bool) -> Result<(), Failed> {
+        let frozen = self.paused || self.frozen_now;
+        if frozen && (self.settled_now || !settled) {
+            return Ok(());
+        }
+        Err(format!("{what}: invalid_argument"))
     }
 
     /// The process in slot `slot`.
@@ -356,13 +374,17 @@ impl Calls for Fake {
     }
     fn freeze(&mut self) -> Result<bool, Failed> {
         self.call("freeze".into())?;
+        self.frozen_now = true;
         Ok(self.freezes)
     }
     fn thaw(&mut self) -> Result<(), Failed> {
-        self.call("thaw".into())
+        self.call("thaw".into())?;
+        (self.paused, self.frozen_now, self.settled_now) = (false, false, false);
+        Ok(())
     }
     fn settle(&mut self, wait: Duration) -> Result<(bool, u32), Failed> {
         self.call(format!("settle {}", wait.as_secs()))?;
+        self.settled_now = (self.paused || self.frozen_now) && self.unsettled == 0;
         Ok((self.unsettled == 0, self.unsettled))
     }
     fn set_quiet(&mut self, quiet: bool) -> Result<(), Failed> {
@@ -423,6 +445,7 @@ impl Calls for Fake {
     fn save(&mut self, process: u32) -> Result<Saved, Failed> {
         let found = self.process(process).clone();
         self.call(format!("save {}", found.pid))?;
+        self.check_held("saving it", true)?;
         Ok(match (found.refused, found.ended) {
             (Some(why), _) => Saved::Refused(why),
             (None, Some(code)) => Saved::Record(zombie_record(found.pid, found.parent, code)),
@@ -432,12 +455,14 @@ impl Calls for Fake {
     fn save_thread(&mut self, process: u32, index: u32) -> Result<Option<Saved>, Failed> {
         let found = self.process(process).clone();
         self.call(format!("save_thread {} {index}", found.pid))?;
+        self.check_held("saving its thread", true)?;
         let tid = found.threads.get(index as usize);
         Ok(tid.map(|&tid| Saved::Record(thread_record(tid))))
     }
     fn descriptors(&mut self, process: u32) -> Result<Vec<u32>, Failed> {
         let found = self.process(process).clone();
         self.call(format!("descriptors {}", found.pid))?;
+        self.check_held("its slots", true)?;
         Ok(found.files.iter().map(|(fd, _)| *fd).collect())
     }
     fn describe(
@@ -448,6 +473,7 @@ impl Calls for Fake {
         offset: u64,
     ) -> Result<Described, Failed> {
         let pid = self.process(process).pid;
+        self.check_held("describing it", true)?;
         let record = if slot & IN_FLIGHT == 0 {
             let fd = slot - SLOT_FD_BASE;
             self.call(format!("describe {pid} {fd} at {offset}"))?;
@@ -473,6 +499,7 @@ impl Calls for Fake {
     ) -> Result<Option<u64>, Failed> {
         let pid = self.process(process).pid;
         self.call(format!("copy_content {pid} {} {max} at {offset}", slot - SLOT_FD_BASE))?;
+        self.check_held("reading its content", false)?;
         File::from(to.try_clone_to_owned().unwrap()).write_all_at(b"gone", offset).unwrap();
         Ok(Some(4))
     }
@@ -555,11 +582,13 @@ impl Calls for Fake {
         self.call(format!(
             "restore {pid} in {process} parent {parent} filter {}",
             base_filter.len()
-        ))
+        ))?;
+        self.check_held("restoring it", false)
     }
     fn restore_thread(&mut self, process: u32, record: &[u8]) -> Result<u64, Failed> {
         let tid = radix_checkpoint::thread::ThreadRecord::read(record).unwrap().number;
         self.call(format!("restore_thread {} {tid}", self.slots[&process]))?;
+        self.check_held("restoring the thread", false)?;
         *self.made_threads.entry(process).or_default() += 1;
         Ok(u64::from(tid))
     }
@@ -793,6 +822,32 @@ fn leave_running_lets_the_space_speak_and_thaws() {
     let spoke = fake.at("set_quiet false");
     fake.after(spoke, "thaw");
     assert!(!fake.has("stop"));
+}
+
+/// The places among `fake`'s calls of those that start with one of
+/// `starts`.
+fn places_of(fake: &Fake, starts: &[&str]) -> Vec<usize> {
+    let calls = fake.calls().iter().enumerate();
+    calls
+        .filter(|(_, call)| starts.iter().any(|start| call.starts_with(start)))
+        .map(|(n, _)| n)
+        .collect()
+}
+
+#[test]
+fn every_read_of_a_containers_processes_comes_while_they_are_frozen_and_settled() {
+    // The fake answers a method on another process than the keeper's only
+    // then, as the kernel does: `slots_used` answered no other process
+    // at all, and every checkpoint failed at its first descriptor.
+    let mut fake = Fake::new(container());
+    let options = Options { leave_running: true, ..Options::default() };
+    let (done, _) = checkpoint(&mut fake, &request(options), "held");
+    done.unwrap();
+    let (settled, thawed) = (fake.at("settle"), fake.at("thaw"));
+    let reads = places_of(&fake, &["save ", "save_thread ", "descriptors ", "describe "]);
+    assert!(reads.iter().all(|&n| settled < n && n < thawed), "{:#?}", fake.calls());
+    let descriptors = fake.system.all("descriptors");
+    assert_eq!(descriptors, ["descriptors 1", "descriptors 2", "descriptors 3"]);
 }
 
 #[test]
@@ -1280,6 +1335,17 @@ fn restore_with(
     };
     let restored = restore::restore(&mut fake, &request, &mut Log::none());
     (restored, fake)
+}
+
+#[test]
+fn a_restore_gives_records_only_while_the_new_domain_is_frozen() {
+    let (image, dir) = image_of("restore-held", container());
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    restored.unwrap();
+    let (frozen, thawed) = (fake.at("freeze"), fake.at("thaw"));
+    let given = places_of(&fake, &["restore ", "restore_thread "]);
+    assert_eq!(given.len(), 3 + 4, "{:#?}", fake.calls());
+    assert!(given.iter().all(|&n| frozen < n && n < thawed), "{:#?}", fake.calls());
 }
 
 #[test]
