@@ -13,8 +13,9 @@
 // read, written or asked a request of and that no other capability reaches.
 // The record's peer must act for the caller's own user and group. And
 // radix-directory(2)'s `pts_instance` makes folders of pseudo-terminals of
-// the program's own, which hold 256 terminals each and 768 together, so that
-// a container cannot take the machine's.
+// the program's own, which hold 256 terminals each and 768 together with the
+// machine's own, so that a container cannot take the 256 kept for the
+// machine.
 //
 // The checks, each with a record of a stream socket's end, which is a header
 // and four entries:
@@ -28,10 +29,12 @@
 //   restore-not-owner  a record for a number space the caller holds no
 //                      control right of: missing_rights
 //   pts-instance       an instance makes 256 terminals and says no_space at
-//                      the 257th, three instances make 768 and the fourth's
+//                      the 257th, three instances make 768 with the
+//                      terminals the machine has open and the fourth's
 //                      first is refused too, and /devices/pts still gives
 //                      the machine's own
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <radix/radix.h>
@@ -40,7 +43,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -58,7 +60,8 @@
 #define PHASE_CONNECTED 2
 #define PIPE_SIZE 65536
 
-// The most terminals one folder of its own holds, and all of them together.
+// The most terminals one folder of its own holds, and all of them together
+// with the machine's own.
 #define PTS_EACH 256
 #define PTS_ALL 768
 
@@ -179,9 +182,11 @@ static void restore_checks(uint32_t space) {
 	close(ends[0]);
 	close(ends[1]);
 
-	size_t other = socket_record(record, user + 1, group);
+	// Its own buffer: `record` stays the caller's own for the second try.
+	uint8_t foreign[512];
+	size_t other = socket_record(foreign, user + 1, group);
 	fresh_pair(ends);
-	status = restore(ends[0], record, other, space);
+	status = restore(ends[0], foreign, other, space);
 	uint64_t again = restore(ends[0], record, own, space);
 	result("restore-other-user", is_kernel(status, RADIX_KERNEL_NOT_PERMITTED) && again == 0,
 	       "another user at the other end is refused (%s) and the socket then takes its own user's record (%s)",
@@ -232,16 +237,41 @@ static int fill_folder(uint32_t folder, const uint32_t *slots, int *used, int mo
 	return made;
 }
 
+// How many terminals the machine's own folder holds now: its entries but
+// `ptmx`, each named by its number. They count toward the 768.
+static int machine_terminals(void) {
+	DIR *folder = opendir("/devices/pts");
+	if(!folder)
+		return -1;
+	int count = 0;
+	struct dirent *entry;
+	while((entry = readdir(folder)))
+		count += entry->d_name[0] >= '0' && entry->d_name[0] <= '9';
+	closedir(folder);
+	return count;
+}
+
 static void pts_checks(void) {
-	struct rlimit files;
-	getrlimit(RLIMIT_NOFILE, &files);
-	files.rlim_cur = files.rlim_max < PTS_ALL + PTS_FIRST_FD + 300 ? files.rlim_max : PTS_ALL + PTS_FIRST_FD + 300;
-	if(setrlimit(RLIMIT_NOFILE, &files) != 0)
-		result("pts-instance", 0, "the limit of open files stays at %lu: %s", (unsigned long)files.rlim_cur, strerror(errno));
 	enum { SLOTS = PTS_ALL + PTS_EACH + 16 };
+	// The capability space grows as the C library opens descriptors, and
+	// these slots are past any it has opened: it is grown to hold them.
+	uint32_t want = slot_of(PTS_FIRST_FD + SLOTS);
+	struct radix_process_grow_results grown;
+	uint64_t status = radix_process_grow(RADIX_STARTUP_SLOT_PROCESS, want, &grown);
+	if(status != 0 || grown.slots < want) {
+		result("pts-instance", 0, "the capability space did not grow to %u slots: %s", want, status_text(status));
+		return;
+	}
 	uint32_t *slots = calloc(SLOTS, sizeof(uint32_t));
 	if(!slots || spare_slots(PTS_FIRST_FD, slots, SLOTS) != 0) {
 		result("pts-instance", 0, "no %d free slots to open terminals in", SLOTS);
+		free(slots);
+		return;
+	}
+	int machine = machine_terminals();
+	if(machine < 0 || machine > PTS_ALL - 2 * PTS_EACH) {
+		result("pts-instance", 0, "the machine has %d terminals open, too many to fill three folders", machine);
+		free(slots);
 		return;
 	}
 	int used = 0, folders[4];
@@ -250,24 +280,28 @@ static void pts_checks(void) {
 	uint64_t refusal;
 	int made[4];
 	for(int i = 0; i < 4; i++) {
-		uint64_t status = radix_directory_pts_instance(RADIX_STARTUP_SLOT_ROOT, slots[folders[i]]);
+		status = radix_directory_pts_instance(RADIX_STARTUP_SLOT_ROOT, slots[folders[i]]);
 		if(status != 0) {
 			result("pts-instance", 0, "pts_instance %d: %s", i, status_text(status));
+			free(slots);
 			return;
 		}
 	}
 	made[0] = fill_folder(slots[folders[0]], slots, &used, PTS_EACH + 1, &refusal);
 	result("pts-instance-each", made[0] == PTS_EACH && is_no_space(refusal), "one folder made %d terminals and then said: %s", made[0],
 	       status_text(refusal));
+	// The third takes what the machine's terminals leave of its 256.
 	made[1] = fill_folder(slots[folders[1]], slots, &used, PTS_EACH, &refusal);
 	made[2] = fill_folder(slots[folders[2]], slots, &used, PTS_EACH, &refusal);
 	made[3] = fill_folder(slots[folders[3]], slots, &used, 1, &refusal);
-	result("pts-instance-all", made[1] == PTS_EACH && made[2] == PTS_EACH && made[3] == 0 && is_no_space(refusal),
-	       "three folders made %d, %d and %d terminals, and the fourth's first said: %s", made[0], made[1], made[2], status_text(refusal));
-	int machine = open("/devices/pts/ptmx", O_RDWR | O_NOCTTY);
-	result("pts-machine", machine >= 0, "the machine's own /devices/pts still gives a terminal: %s", machine >= 0 ? "yes" : strerror(errno));
-	if(machine >= 0)
-		close(machine);
+	result("pts-instance-all",
+	       made[1] == PTS_EACH && made[2] == PTS_ALL - 2 * PTS_EACH - machine && made[3] == 0 && is_no_space(refusal),
+	       "three folders made %d, %d and %d terminals with the machine's %d, and the fourth's first said: %s", made[0], made[1],
+	       made[2], machine, status_text(refusal));
+	int own = open("/devices/pts/ptmx", O_RDWR | O_NOCTTY);
+	result("pts-machine", own >= 0, "the machine's own /devices/pts still gives a terminal: %s", own >= 0 ? "yes" : strerror(errno));
+	if(own >= 0)
+		close(own);
 	for(int i = 4; i < used; i++)
 		radix_capability_delete(slots[i]);
 	for(int i = 0; i < 4; i++)
