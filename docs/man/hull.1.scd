@@ -373,18 +373,22 @@ does, as the programs in it did.
 		Keeps the container running afterwards.
 
 	*--pre-dump*
-		Writes all of the memory and starts noting which pages are
-		written (ADR 0955), with the container running again as soon
-		as the dump ends, and leaves it running. It writes no
-		records of processes and files, which the final dump does.
-		A later checkpoint with *--parent-path* writes only the pages
-		written since.
+		Writes the memory and starts noting which pages are written
+		(ADR 0955), with the container running again as soon as the
+		dump ends, and leaves it running. It writes no records of
+		processes and files, which the final dump does. A later
+		checkpoint with *--parent-path*, a pre-dump too or the final
+		dump, writes only the private pages written since; shared
+		memory is written whole each time.
 
 	*--parent-path* _dir_
 		The image of an earlier *--pre-dump* of the same container,
 		which this image builds on, by a path relative to
-		*--image-path* as runc's is; an absolute path is refused. The
-		new image names it, and lists the pages it takes from it. A
+		*--image-path* as runc's is. It must be _../NAME_, a folder
+		beside *--image-path*, as Podman keeps its pre-checkpoint:
+		hull refuses any other path, at the checkpoint and again when
+		a restore reads the parent that _hull.json_ names. The new
+		image names it, and lists the pages it takes from it. A
 		restore reads through the chain, of at most 16 pre-dumps.
 
 	*--tcp-established*
@@ -412,22 +416,23 @@ does, as the programs in it did.
 	checking what *create* checks and building what it builds: the
 	domain with the limits of _linux.resources_, the number space,
 	with its clocks' offsets set so that they read what they read at
-	the checkpoint, the user map, the host name (the image's, if the
-	container changed it), the view, the memory filesystems,
-	*linuxd* and the keeper. The keeper then freezes the empty
-	domain and quiets its own network space, if it has one; makes
-	the processes in tree order, at their numbers; gives *linuxd*
-	its state (*linuxd*(8)); makes the System V objects, then each
-	process's memory and threads; makes the open files, locks and
-	epoll entries; and, unless *--frozen*, makes the inet sockets,
-	lets the network space speak again and thaws the container. Any
-	failure ends the domain and removes what was made, and
-	_restore.log_ in *--work-path* says which record failed and why;
-	_stats-restore_ goes there too. It refuses a pre-dump, an image
-	of a newer format, a missing parent, a mapped file whose SHA-256
-	changed, a processor that lacks an extended state component or a
-	feature the image names, and an image that holds an established
-	TCP connection or a lock it was not asked to take.
+	the checkpoint, the user map, the host name, as *create* names
+	it, the view, the memory filesystems, *linuxd* and the keeper.
+	The keeper then freezes the empty domain and quiets its own
+	network space, if it has one; makes the processes in tree
+	order, at their numbers; gives *linuxd* its state
+	(*linuxd*(8)); makes the System V objects, then each process's
+	memory and threads; makes the open files and their locks, and
+	the inet sockets unless *--frozen*, then the epoll entries; and,
+	unless *--frozen*, lets the network space speak again and thaws
+	the container. Any failure ends the domain and removes what was
+	made, and _restore.log_ in *--work-path* says which record
+	failed and why; _stats-restore_ goes there too. It refuses a
+	pre-dump, an image of a newer format, a parent that is missing
+	or not _../NAME_, a mapped file whose SHA-256 changed, a
+	processor that lacks an extended state component or a feature
+	the image names, and an image that holds an established TCP
+	connection or a lock it was not asked to take.
 
 	*--pid-file* gets process 1's number as the machine sees it, as
 	*create* writes it. With *--detach* (*-d*), hull returns once the
@@ -511,7 +516,9 @@ clocks, which carry on from where the checkpoint left them (a timer due in
 5 s is due 5 s after the restore), while the realtime clock is the
 machine's; the container's console, on a new pseudo-terminal, and the
 pseudo-terminals its programs opened, at the same _/dev/pts_ numbers; and
-the sysctls its programs wrote.
+the sysctls its programs wrote in a network space of its own, but those
+the bundle's _linux.sysctl_ names, which keep the bundle's value, as
+*create* sets them.
 
 Process 1's standard input, output and error that come from outside the
 container are carried as standard descriptors, not as what they are: a
@@ -530,20 +537,22 @@ process waiting for a *vfork* child; a process in a number space made
 inside the container; a window, a device or a ring a process holds; a
 mapping of frames, a ring or a device; raw and ping sockets; device files;
 a FUSE file of a server other than the container's own; a Unix socket
-whose queue holds the credentials of a process outside the container; a
-deleted file of more than 1 MiB; a System V segment no process attaches,
-or that a process maps only part of; and a process *exec* started, whose
-parent is the keeper.
+bound to a name that is not an absolute path; a Unix socket whose queue
+holds the credentials of a process outside the container; a deleted file
+of more than 1 MiB; a System V segment no process attaches, or that a
+process maps only part of; and a process *exec* started, whose parent is
+the keeper.
 
 Left out without a refusal: the files of the container's memory
 filesystems (_/dev/shm_ and _tmpfs_ mounts), which a restore makes empty,
 so that a file a process holds open or maps there fails the restore; CPU
 times, which start again from zero; the datagrams queued in a UDP socket;
-inotify's queued events; a folder listing's position; the routes and
-addresses a container's programs added; the connections the stack drops
-(half-open and TIME-WAIT); and the content of a _/proc_ file, which is
-read again. The console that *create* makes for a container with a
-terminal still comes from the machine's pseudo-terminals.
+inotify's queued events; a folder listing's position; the host and
+domain names a container's programs set, which a restore names as
+*create* does; the routes and addresses a container's programs added; the
+connections the stack drops (half-open and TIME-WAIT); and the content of
+a _/proc_ file, which is read again. The console that *create* makes for a
+container with a terminal still comes from the machine's pseudo-terminals.
 
 # GLOBAL OPTIONS
 

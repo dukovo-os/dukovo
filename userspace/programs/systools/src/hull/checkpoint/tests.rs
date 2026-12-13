@@ -4,9 +4,13 @@
 //! Checkpoint and restore against a fake kernel that records each call in
 //! words, through the fake system of `assemble`'s tests, which makes the
 //! objects: the order of the calls, every refusal, the image written and
-//! read back, and the stats files.
+//! read back, and the stats files. The fake refuses a file's restore as
+//! the kernel does once the file has been sent, and a Unix socket's for a
+//! name it may not take, so the tests see the order a restore needs.
 
-use std::collections::BTreeMap;
+mod sockets;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::os::fd::BorrowedFd;
 use std::os::unix::fs::FileExt;
@@ -16,11 +20,13 @@ use std::time::Duration;
 use radix_abi::address_space::PAGE_SIZE;
 use radix_abi::capability::Rights;
 use radix_abi::checkpoint::{PageRun, PageRunKind, RecordKind, RegionKind};
+use radix_abi::network::SocketType;
+use radix_abi::process::IN_FLIGHT;
 use radix_abi::startup::{self, SLOT_FD_BASE};
 use radix_checkpoint::Writer;
 use radix_checkpoint::check::{FS_BASE, REGISTERS, RIP, RSP};
 use radix_checkpoint::file::{
-    Counter, FileKind, FileRecord, Lock, NodeState, PipeEnd, QueueWatch, Status, Way,
+    Counter, FileKind, FileRecord, Lock, NodeState, PipeEnd, QueueWatch, Status, Way, may_take_name,
 };
 use radix_checkpoint::ipc::{SegmentState, write_pages};
 use radix_checkpoint::process::{Numbers, write_numbers};
@@ -224,6 +230,17 @@ struct Fake {
     ipc: Vec<Vec<u8>>,
     /// The node each path names in the view; any other names none.
     nodes: BTreeMap<Vec<u8>, u64>,
+    /// The records of the files in flight that no process holds.
+    flying: Vec<Vec<u8>>,
+    /// The SocketType of each Unix socket made alone, by slot.
+    socket_kinds: BTreeMap<u32, u32>,
+    /// The name each Unix socket was bound to, by slot.
+    bound: BTreeMap<u32, Vec<u8>>,
+    /// The connected stream sockets, by slot: the ends of a stream pair,
+    /// and a stream socket that connected.
+    connected_streams: BTreeSet<u32>,
+    /// The files a restore has put in flight, by slot.
+    sent: BTreeSet<u32>,
 }
 
 impl Fake {
@@ -239,6 +256,11 @@ impl Fake {
             made_threads: BTreeMap::new(),
             ipc: Vec::new(),
             nodes: BTreeMap::new(),
+            flying: Vec::new(),
+            socket_kinds: BTreeMap::new(),
+            bound: BTreeMap::new(),
+            connected_streams: BTreeSet::new(),
+            sent: BTreeSet::new(),
         }
     }
 
@@ -273,6 +295,23 @@ impl Fake {
                 .iter()
                 .position(|call| call.starts_with(start))
                 .unwrap_or_else(|| panic!("no call {start} after {after}: {:#?}", self.calls()))
+    }
+
+    /// The record of the file in flight that radix-process(2)'s IN_FLIGHT
+    /// slot `slot` of process `pid` names, by its place among those of the
+    /// socket there: the record a process holds it by, or its own in
+    /// `flying`.
+    fn in_flight(&self, pid: u32, slot: u32) -> Option<Vec<u8>> {
+        let (fd, place) = ((slot & 0xffff) - SLOT_FD_BASE, (slot & !IN_FLIGHT) >> 16);
+        let process = self.processes.iter().find(|process| process.pid == pid)?;
+        let (_, socket) = process.files.iter().find(|(n, _)| *n == fd)?;
+        let socket = FileRecord::read(socket).unwrap();
+        let mut flying = socket.flights().flat_map(|flight| flight.files().map(|(t, _)| t));
+        let token = flying.nth(usize::try_from(place).unwrap())?;
+        let held = self.processes.iter().flat_map(|process| process.files.iter().map(|(_, r)| r));
+        held.chain(&self.flying)
+            .find(|record| FileRecord::read(record).unwrap().token == token)
+            .cloned()
     }
 }
 
@@ -373,15 +412,24 @@ impl Calls for Fake {
         &mut self,
         process: u32,
         slot: u32,
-        _data: BorrowedFd<'_>,
+        data: BorrowedFd<'_>,
         offset: u64,
     ) -> Result<Described, Failed> {
-        let found = self.process(process).clone();
-        let fd = slot - SLOT_FD_BASE;
-        self.call(format!("describe {} {fd} at {offset}", found.pid))?;
-        let (_, record) = found.files.iter().find(|(n, _)| *n == fd).ok_or("no such file")?;
-        let data_size = FileRecord::read(record).unwrap().data_size().unwrap();
-        Ok(Described::File { record: record.clone(), data_size })
+        let pid = self.process(process).pid;
+        let record = if slot & IN_FLIGHT == 0 {
+            let fd = slot - SLOT_FD_BASE;
+            self.call(format!("describe {pid} {fd} at {offset}"))?;
+            let found = self.process(process).files.iter().find(|(n, _)| *n == fd);
+            found.ok_or("no such file")?.1.clone()
+        } else {
+            self.call(format!("describe {pid} in flight {slot:#x} at {offset}"))?;
+            self.in_flight(pid, slot).ok_or("no such file in flight")?
+        };
+        let data_size = FileRecord::read(&record).unwrap().data_size().unwrap();
+        // The queues' bytes, as many as the record counts.
+        let bytes = vec![0x5a; usize::try_from(data_size).unwrap()];
+        File::from(data.try_clone_to_owned().unwrap()).write_all_at(&bytes, offset).unwrap();
+        Ok(Described::File { record, data_size })
     }
     fn copy_content(
         &mut self,
@@ -522,21 +570,38 @@ impl Calls for Fake {
             Make::Ghost { path } => format!("ghost {}", String::from_utf8_lossy(path)),
             other => format!("{other:?}"),
         };
-        self.system.make(format!("make {words}"))
+        let slot = self.system.make(format!("make {words}"))?;
+        if let Make::Socket { kind } = how {
+            self.socket_kinds.insert(slot, *kind);
+        }
+        Ok(slot)
     }
     fn make_pair(&mut self, pair: Pair) -> Result<(u32, u32), Failed> {
         let first = self.system.make(format!("make_pair {pair:?}"))?;
         let second = self.system.make(format!("make_pair {pair:?} other"))?;
+        // A datagram pair's ends are connected to each other, but neither
+        // is a connected stream socket.
+        if let Pair::Sockets { kind } = pair
+            && kind != SocketType::Datagram.raw()
+        {
+            self.connected_streams.extend([first, second]);
+        }
         Ok((first, second))
     }
     fn bind(&mut self, socket: u32, path: &[u8]) -> Result<(), Failed> {
-        self.call(format!("bind {socket} {}", String::from_utf8_lossy(path)))
+        self.call(format!("bind {socket} {}", String::from_utf8_lossy(path)))?;
+        self.bound.insert(socket, path.to_vec());
+        Ok(())
     }
     fn listen(&mut self, socket: u32, backlog: u32) -> Result<(), Failed> {
         self.call(format!("listen {socket} {backlog}"))
     }
     fn connect(&mut self, socket: u32, path: &[u8]) -> Result<(), Failed> {
-        self.call(format!("connect {socket} {}", String::from_utf8_lossy(path)))
+        self.call(format!("connect {socket} {}", String::from_utf8_lossy(path)))?;
+        if self.socket_kinds.get(&socket).is_some_and(|&k| k != SocketType::Datagram.raw()) {
+            self.connected_streams.insert(socket);
+        }
+        Ok(())
     }
     fn write_file(
         &mut self,
@@ -563,8 +628,19 @@ impl Calls for Fake {
         data: (BorrowedFd<'_>, u64),
         passed: &[u32],
     ) -> Result<(), Failed> {
-        let token = FileRecord::read(record).unwrap().token;
-        self.call(format!("restore_file {file} {token:#x} at {} passing {passed:?}", data.1))
+        let record = FileRecord::read(record).unwrap();
+        let token = record.token;
+        self.call(format!("restore_file {file} {token:#x} at {} passing {passed:?}", data.1))?;
+        if self.sent.contains(&file) {
+            return Err("restoring it: busy, as it has been sent".into());
+        }
+        let bound = self.bound.get(&file).map(Vec::as_slice);
+        let unix = record.kind == FileKind::UnixSocket;
+        if unix && !may_take_name(record.name, bound, self.connected_streams.contains(&file)) {
+            return Err("restoring it: not permitted to take its name".into());
+        }
+        self.sent.extend(passed);
+        Ok(())
     }
     fn restore_socket(
         &mut self,
@@ -1041,9 +1117,13 @@ fn joined() -> Joined {
     }
 }
 
-/// An image of [`container`], in a new folder `name`.
+/// An image of a container of `processes`, in a new folder `name`.
 fn image_of(name: &str, processes: Vec<Proc>) -> (Image, Dir) {
-    let mut fake = Fake::new(processes);
+    image_by(name, Fake::new(processes))
+}
+
+/// An image of `fake`'s container, in a new folder `name`.
+fn image_by(name: &str, mut fake: Fake) -> (Image, Dir) {
     let (done, dir) = checkpoint(&mut fake, &request(Options::default()), name);
     done.unwrap();
     (Image::read(&open(&dir)).unwrap(), open(&dir))

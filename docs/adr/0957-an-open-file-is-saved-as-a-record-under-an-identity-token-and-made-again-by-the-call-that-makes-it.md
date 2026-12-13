@@ -63,15 +63,24 @@ these kinds, with the exceptions criu.org lists.
   whose slots `passed` lists in message order; a socket's names, options and
   peers; a timer's time left and expirations; a counter's value; a
   terminal's state; a watch file's numbers; locks; a read-by-position
-  file's offset. The file must be of the record's kind (`wrong_kind`) and
-  nothing may have read or written it (`busy`).
+  file's offset. The file must be of the record's kind (`wrong_kind`).
+  The caller must hold the file's only capability, and nothing may ever
+  have read, written or sent it (`busy`), so that what `restore` gives
+  reaches only the programs the caller then gives the file to. A Unix
+  socket takes only a name it is bound to, or any name if it is a
+  connected stream socket, whose name reaches no other socket
+  (`not_permitted`): Hull binds a listening socket, a socket made alone
+  and each end of a datagram pair to its name before it restores it.
 - **Descriptors in flight** are described by token like any file and may be
   held by no process; Hull makes them and passes their slots in `passed`.
-  Credentials of processes in the domain are carried as container
-  numbers; those of a process outside it refuse the checkpoint
-  (`foreign_credentials`). A socket cannot hold itself in flight
-  (`fs/socket/flight.rs`), so there is no cycle to refuse. Restore puts
-  files into queues by the same `SENDING` rule.
+  As a file once sent is restored no more, Hull restores each file in
+  flight, held or not, before every socket that carries it. Credentials
+  of processes in the domain are carried as container numbers; those of
+  a process outside it refuse the checkpoint (`foreign_credentials`). A
+  socket cannot hold itself in flight (`fs/socket/flight.rs`), so no
+  kernel leaves files in flight in each other; Hull refuses an image
+  that has them, naming the files, as no order restores each before it
+  is sent. Restore puts files into queues by the same `SENDING` rule.
 - **Epoll entries** are added after every target exists, and readiness is
   looked at again as each is added, so no event is lost.
 - **Stdio from outside.** A pipe or socket whose other end no process of

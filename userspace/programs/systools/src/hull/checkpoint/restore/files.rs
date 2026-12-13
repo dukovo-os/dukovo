@@ -11,15 +11,19 @@
 //! for each connection it had not yet accepted, which becomes the
 //! connecting process's, or is closed if that process had closed it; a
 //! datagram socket bound to its name, and connected after every one is.
-//! A file of a filesystem is opened again by its path in the container's
-//! view, a deleted one made again from its content, nameless, and a
-//! netlink socket's as `.netlink/<id>` beneath linuxd's root, once linuxd
-//! has adopted the socket (`super::super::linuxd`); a terminal's
-//! master is opened on the container's own `ptmx` and takes its number
-//! back as it is restored, and only then is its other side opened. The
-//! files in flight in a socket's queues are restored before the sockets
-//! that carry them, and passed to them in the order the record lists
-//! them. The event queues' watches are added last.
+//! The kernel gives a Unix socket its record's name only if it is bound
+//! to that name or is a connected stream socket, so each end of a
+//! datagram pair is bound to its name too. A file of a filesystem is
+//! opened again by its path in the container's view, a deleted one made
+//! again from its content, nameless, and a netlink socket's as
+//! `.netlink/<id>` beneath linuxd's root, once linuxd has adopted the
+//! socket (`super::super::linuxd`); a terminal's master is opened on the
+//! container's own `ptmx` and takes its number back as it is restored,
+//! and only then is its other side opened. The kernel restores no file
+//! once it has been sent, so each file in flight in a socket's queues,
+//! held or not, is restored before every socket that carries it, and
+//! passed to them in the order the record lists them. The event queues'
+//! watches are added last.
 //!
 //! A file the checkpoint marked as one of process 1's standard
 //! descriptors, whose other end was outside the container, is the new
@@ -425,8 +429,8 @@ impl<'a> Files<'a> {
     }
 
     /// Makes the Unix socket `file`, which does not listen: as a pair with
-    /// its peer, if that is in the image and not made yet, else alone and
-    /// bound to its name.
+    /// its peer, if that is in the image and not made yet, each end of a
+    /// datagram pair bound to its name; else alone and bound to its name.
     fn make_unix(
         &mut self,
         calls: &mut dyn Calls,
@@ -449,6 +453,14 @@ impl<'a> Files<'a> {
                 calls.make_pair(Pair::Sockets { kind: state.kind }).map_err(named)?;
             self.made.insert(file.token, ours);
             self.made.insert(peer, theirs);
+            // A datagram pair's ends are not connected stream sockets, which
+            // alone take a name they are not bound to.
+            if let Some(datagram) = record.datagram
+                && let Some(&(_, their_name)) = sockets.by_inbox.get(&datagram.peer)
+            {
+                bind_named(calls, file.token, ours, record.name)?;
+                bind_named(calls, peer, theirs, their_name)?;
+            }
             return Ok(());
         }
         if state.phase == Phase::Connected && record.stream.is_some() {
@@ -456,10 +468,7 @@ impl<'a> Files<'a> {
         }
         let slot = calls.make(&Make::Socket { kind: state.kind }).map_err(named)?;
         self.made.insert(file.token, slot);
-        if !record.name.is_empty() {
-            calls.bind(slot, record.name).map_err(named)?;
-        }
-        Ok(())
+        bind_named(calls, file.token, slot, record.name)
     }
 
     /// Connects the datagram socket `file` to the socket it was connected
@@ -538,9 +547,9 @@ impl<'a> Files<'a> {
         Ok(slot)
     }
 
-    /// Restores each file made: those only in flight first, as the sockets
-    /// that carry them take them; a terminal's master before its other
-    /// side, which is opened then.
+    /// Restores each file made, in [`restore_order`]: a file in flight
+    /// before the sockets that carry it, and a terminal's master before its
+    /// other side, which is opened then.
     fn restore_each(
         &mut self,
         calls: &mut dyn Calls,
@@ -548,9 +557,7 @@ impl<'a> Files<'a> {
         waiting: &BTreeSet<u64>,
     ) -> Result<(), String> {
         let files = &self.image.files;
-        let mut order: Vec<usize> = (0..files.len()).collect();
-        order.sort_by_key(|&index| (!files[index].holders.is_empty(), is_slave(&records[index])));
-        for index in order {
+        for index in restore_order(files, records)? {
             let (file, record) = (&files[index], &records[index]);
             let skip = file.stdio.is_some() || record.kind == FileKind::Inet;
             if skip || waiting.contains(&file.token) {
@@ -605,6 +612,100 @@ impl Sockets<'_, '_> {
 /// restore numbers.
 fn is_slave(record: &FileRecord<'_>) -> bool {
     record.kind == FileKind::Terminal && record.terminal.is_some_and(|terminal| !terminal.master)
+}
+
+/// Binds the Unix socket `token`, in the keeper's slot `slot`, to `name`,
+/// unless it has none.
+fn bind_named(calls: &mut dyn Calls, token: u64, slot: u32, name: &[u8]) -> Result<(), String> {
+    if name.is_empty() {
+        return Ok(());
+    }
+    calls.bind(slot, name).map_err(|why| format!("{}: the socket {token:#x}: {why}", image::FILES))
+}
+
+/// The order to restore `files` in, as their places in the image: each
+/// after every file it must follow ([`restored_after`]), and otherwise as
+/// the image lists them.
+///
+/// # Errors
+///
+/// Files in flight in each other, which no order restores, as each must
+/// be restored before it is sent.
+fn restore_order(files: &[OpenFile], records: &[FileRecord<'_>]) -> Result<Vec<usize>, String> {
+    let after = restored_after(files, records);
+    let mut placed = vec![false; files.len()];
+    // The files on `path`, whose files to follow are still being placed.
+    let mut open = vec![false; files.len()];
+    let mut order = Vec::with_capacity(files.len());
+    for first in 0..files.len() {
+        if placed[first] {
+            continue;
+        }
+        open[first] = true;
+        let mut path = vec![(first, after[first].iter())];
+        while let Some((index, follows)) = path.last_mut() {
+            let index = *index;
+            let Some(&before) = follows.next() else {
+                open[index] = false;
+                placed[index] = true;
+                order.push(index);
+                path.pop();
+                continue;
+            };
+            if open[before] {
+                let round = path.iter().map(|&(index, _)| index).skip_while(|&at| at != before);
+                return Err(cycle(files, round.chain([before])));
+            }
+            if !placed[before] {
+                open[before] = true;
+                path.push((before, after[before].iter()));
+            }
+        }
+    }
+    Ok(order)
+}
+
+/// The places in `files` of the files each one is restored after: those
+/// in flight in it, as the kernel restores no file once it has been sent
+/// (radix-file(2)'s `restore`), and for a terminal's other side, its
+/// master, which numbers it. A file in flight that the image lacks is
+/// refused as the socket that carries it is restored.
+fn restored_after(files: &[OpenFile], records: &[FileRecord<'_>]) -> Vec<Vec<usize>> {
+    let place: BTreeMap<u64, usize> =
+        files.iter().enumerate().map(|(index, file)| (file.token, index)).collect();
+    let masters: BTreeMap<u64, usize> = records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| record.kind == FileKind::Terminal)
+        .filter_map(|(index, record)| {
+            let terminal = record.terminal.filter(|terminal| terminal.master)?;
+            Some((terminal.token, index))
+        })
+        .collect();
+    records
+        .iter()
+        .map(|record| {
+            let flying = record.flights().flat_map(|flight| flight.files().map(|(token, _)| token));
+            let master =
+                record.terminal.filter(|_| is_slave(record)).map(|terminal| terminal.token);
+            let follows = flying.filter_map(|token| place.get(&token));
+            follows.chain(master.and_then(|token| masters.get(&token))).copied().collect()
+        })
+        .collect()
+}
+
+/// The refusal of files in flight in each other, whose places `round`
+/// gives, each file carrying the next, the last the first again. The
+/// kernel lets no Unix socket be sent where it would come to carry itself
+/// (ADR 0525), so only a damaged image holds such files.
+fn cycle(files: &[OpenFile], round: impl Iterator<Item = usize>) -> String {
+    let tokens: Vec<String> = round.map(|index| format!("{:#x}", files[index].token)).collect();
+    format!(
+        "{}: the files in flight go round ({}), which no kernel lets sockets do: a file is \
+         restored before it is sent, so none of them can be",
+        image::FILES,
+        tokens.join(" carries ")
+    )
 }
 
 /// Gives the file in the keeper's slot `slot` to each descriptor that held
