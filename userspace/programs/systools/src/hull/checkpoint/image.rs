@@ -874,9 +874,12 @@ impl Image {
     }
 }
 
+/// A process's record, its threads' records, and whether it had ended.
+type Records = (Vec<u8>, Vec<Vec<u8>>, bool);
+
 /// The records of process `entry` and its threads, each read and checked
 /// against the tree, and whether the process had ended.
-fn read_records(dir: &Dir, entry: &ProcessEntry) -> Result<(Vec<u8>, Vec<Vec<u8>>, bool), String> {
+fn read_records(dir: &Dir, entry: &ProcessEntry) -> Result<Records, String> {
     let name = process_name(entry.pid);
     let record = read_bytes(dir, &name, MAX as u64)?;
     let read =
