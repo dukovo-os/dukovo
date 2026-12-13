@@ -15,7 +15,10 @@ use radix_checkpoint::file::{
 };
 use radix_checkpoint::tags;
 
-use super::{Fake, Proc, counter, file_record, image_by, image_of, restore_by, restore_image};
+use super::{
+    Fake, Options, Proc, checkpoint, counter, file_record, image_by, image_of, request, restore_by,
+    restore_image,
+};
 
 const STREAM: u32 = SocketType::Stream.raw();
 const DATAGRAM: u32 = SocketType::Datagram.raw();
@@ -224,4 +227,23 @@ fn files_in_flight_in_each_other_are_refused_before_any_is_restored() {
     );
     assert!(!fake.has("restore_file"), "{:#?}", fake.calls());
     assert_eq!(fake.calls().last().unwrap(), "stop");
+}
+
+#[test]
+fn a_held_socket_that_carries_a_unix_socket_is_refused_in_flight() {
+    // Process 1 holds a connection's end that carries a Unix socket in
+    // flight, and has sent that end through another connection: a restore
+    // could not send it again once it holds the socket.
+    let mut first = Proc::new(1, 0);
+    first.files = vec![
+        (3, stream_socket(0x93, (0x931, 0x921), b"", &[0x95])),
+        (4, stream_socket(0x92, (0x921, 0x931), b"", &[])),
+        (5, stream_socket(0x90, (0x901, 0x911), b"", &[])),
+        (6, stream_socket(0x91, (0x911, 0x901), b"", &[0x93])),
+    ];
+    let mut fake = Fake::new(vec![first]);
+    fake.flying = vec![stream_socket(0x95, (0x951, 0x952), b"", &[])];
+    let (done, _) = checkpoint(&mut fake, &request(Options::default()), "unix-in-flight");
+    let why = done.unwrap_err();
+    assert!(why.contains("a socket in flight carries a Unix socket in flight"), "{why}");
 }

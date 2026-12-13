@@ -126,6 +126,15 @@ impl Walk<'_, '_> {
         let record =
             FileRecord::read(file).map_err(|why| format!("{}: {}", named(), record_error(why)))?;
         if let Some(&index) = self.seen.get(&record.token) {
+            if holder.is_none() && self.carries_unix_socket(&record) {
+                // A restore could not send it: radix-file(2)'s restore
+                // takes no file once sent, and a socket that holds a Unix
+                // socket in flight is never sent (ADR 0525).
+                return Err(format!(
+                    "{}: a socket in flight carries a Unix socket in flight",
+                    named()
+                ));
+            }
             self.walked.files[index].holders.extend(holder);
             return Ok(());
         }
@@ -175,6 +184,18 @@ impl Walk<'_, '_> {
             self.describe(process, IN_FLIGHT | place << 16 | slot, None)?;
         }
         Ok(())
+    }
+
+    /// Whether a file in flight in the socket `record` describes is a Unix
+    /// socket, of the files walked so far: a socket a process holds has its
+    /// files in flight walked with it.
+    fn carries_unix_socket(&self, record: &FileRecord<'_>) -> bool {
+        record.flights().flat_map(|flight| flight.files().map(|(token, _)| token)).any(|token| {
+            self.seen.get(&token).is_some_and(|&index| {
+                FileRecord::read(&self.walked.files[index].record)
+                    .is_ok_and(|carried| carried.kind == FileKind::UnixSocket)
+            })
+        })
     }
 
     /// What refuses the file `record` describes, with `socket` the record
