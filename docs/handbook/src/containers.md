@@ -750,7 +750,10 @@ and a later checkpoint `--with-previous` writes only the pages written
 since, so that a move stops the container only for a short last dump.
 `--tcp-established` and `--file-locks` carry the connections and file
 locks the container holds; without them a container that holds either is
-refused, with a message that names it. Without Podman, `hull checkpoint`
+refused, with a message that names it. Podman takes no `--tcp-established`
+with `--name`, as a container restored under a new name gets a new
+address: a container you mean to import under another name must hold no
+TCP connection when it is exported. Without Podman, `hull checkpoint`
 and `hull restore` take most of runc's options; hull(1) lists which it
 takes, which it takes and ignores, which it refuses, and the image's
 layout.

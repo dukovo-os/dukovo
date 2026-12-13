@@ -17,7 +17,10 @@
 # with --with-previous exported to ck-export.tar), `import` (the export of
 # the machine at SOURCE, restored here) and `refuse` (the export of SOURCE,
 # which has AVX-512, is refused by a processor without it). Each says
-# `checkpoint: every step passed` or `checkpoint: FAILED step: why`.
+# `checkpoint: every step passed` or `checkpoint: FAILED step: why`. The
+# export's probe holds no TCP connection (--no-tcp): Podman refuses
+# --tcp-established with --name, which an import here needs, as a container
+# restored under a new name gets a new address.
 set -u
 
 podman=/applications/io.podman.podman/bin/podman
@@ -26,6 +29,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 volume=ck-state
 export_file=$HOME/ck-export.tar
 failed=0
+# The items that may say SKIP: the credentials, which a user namespace may
+# not map, and the serve and outside items, which need a client of the lab's;
+# a phase whose probe runs with --no-tcp adds tcp.
+skips="credentials serve outside"
 items="threads credentials memory-pattern memory-fork memory-shared memory-memfd memory-private-file numbers children groups pipe unix-stream unix-seqpacket unix-datagram unix-listener eventfd timerfd signalfd pidfd inotify handlers timers deleted-file locks proc-file settings sysv tcp udp pty in-flight serve outside seccomp clocks"
 
 pass() { echo "checkpoint: ok $1: $2"; }
@@ -76,8 +83,7 @@ start() {
 }
 
 # round NAME N: the probe checks its 35 items for the Nth time, and each
-# must say PASS, but the credentials, which a user namespace may not map,
-# and the serve and outside items, which need a client of the lab's.
+# must say PASS, but those of $skips.
 round() {
 	timeout -k 2 60 $podman kill --signal USR1 "$1" > /dev/null 2>&1
 	tries=0
@@ -96,8 +102,8 @@ round() {
 		case "$line" in
 		"probe: PASS "*) ;;
 		"probe: SKIP "*)
-			case "$item" in
-			credentials | serve | outside) ;;
+			case " $skips " in
+			*" $item "*) ;;
 			*) fail "round-$2-$item" "$line" ;;
 			esac
 			;;
@@ -139,20 +145,22 @@ local)
 	finish
 	;;
 export)
-	start ck-source
+	skips="$skips tcp"
+	start ck-source --no-tcp
 	round ck-source 1
 	rm -f "$export_file"
 	if timeout -k 2 300 $podman container checkpoint --pre-checkpoint ck-source > /tmp/ck-out 2>&1; then pass pre-checkpoint "the container runs on"; else fail pre-checkpoint "$(tail -n 2 /tmp/ck-out | tr '\n' ' ')"; fi
 	sleep 2
-	if timeout -k 2 300 $podman container checkpoint --with-previous --tcp-established --file-locks --export "$export_file" ck-source > /tmp/ck-out 2>&1; then pass export "$(ls -l "$export_file" | tr -s ' ' | cut -d' ' -f5) bytes"; else fail export "$(tail -n 2 /tmp/ck-out | tr '\n' ' ')"; fi
+	if timeout -k 2 300 $podman container checkpoint --with-previous --file-locks --export "$export_file" ck-source > /tmp/ck-out 2>&1; then pass export "$(ls -l "$export_file" | tr -s ' ' | cut -d' ' -f5) bytes"; else fail export "$(tail -n 2 /tmp/ck-out | tr '\n' ' ')"; fi
 	$podman rm --force ck-source > /dev/null 2>&1
 	finish
 	;;
 import)
+	skips="$skips tcp"
 	file=$here/export-$2.tar
 	$podman rm --force --ignore ck-target > /dev/null 2>&1
 	$podman volume rm --force "$volume" > /dev/null 2>&1
-	if timeout -k 2 300 $podman container restore --import "$file" --name ck-target --ignore-static-ip --tcp-established --file-locks > /tmp/ck-out 2>&1; then pass import "$(tail -n 1 /tmp/ck-out)"; else fail import "$(tail -n 2 /tmp/ck-out | tr '\n' ' ')"; fi
+	if timeout -k 2 300 $podman container restore --import "$file" --name ck-target --ignore-static-ip --file-locks > /tmp/ck-out 2>&1; then pass import "$(tail -n 1 /tmp/ck-out)"; else fail import "$(tail -n 2 /tmp/ck-out | tr '\n' ' ')"; fi
 	restored ck-target 2
 	$podman rm --force ck-target > /dev/null 2>&1
 	finish
@@ -164,7 +172,7 @@ refuse)
 		exit 0
 	fi
 	$podman rm --force --ignore ck-refused > /dev/null 2>&1
-	if timeout -k 2 300 $podman container restore --import "$file" --name ck-refused --ignore-static-ip --tcp-established --file-locks > /tmp/ck-out 2>&1; then
+	if timeout -k 2 300 $podman container restore --import "$file" --name ck-refused --ignore-static-ip --file-locks > /tmp/ck-out 2>&1; then
 		fail refuse "the restore went through on a processor without AVX-512"
 	elif grep -q 'which this processor lacks' /tmp/ck-out; then
 		pass refuse "$(grep 'which this processor lacks' /tmp/ck-out | head -n 1)"

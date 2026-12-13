@@ -6,11 +6,14 @@
 // (ADR 0952): a Linux program that makes one of each thing a checkpoint
 // carries, and after a restore says for each whether it came back as it was.
 //
-//     checkpoint-probe run DIR [--serve PORT] [--outside ADDRESS PORT]
+//     checkpoint-probe run DIR [--serve PORT] [--outside ADDRESS PORT] [--no-tcp]
 //
 // makes the things listed below, with its files in DIR (a folder that is not
 // a memory filesystem, whose files a restore finds again), says `probe:
-// ready` and waits. On SIGUSR1 it checks every item and says a line for
+// ready` and waits. With --no-tcp it makes no TCP socket and says SKIP for
+// the tcp item: Podman refuses --tcp-established with --name, since a
+// container restored under a new name gets a new address, so an image that
+// is imported under a new name must hold no established connection. On SIGUSR1 it checks every item and says a line for
 // each, `probe: PASS ITEM: DETAIL`, `probe: FAIL ITEM: WHY` or `probe: SKIP
 // ITEM: WHY`, then `probe: round N: P passed, F failed, S skipped`; each
 // check leaves the thing as it found it, so a container that stays running
@@ -1358,6 +1361,7 @@ static int verify_sysv(void) {
 }
 
 // TCP and UDP on the loopback.
+static int tcp_left_out;
 static int tcp_listener, tcp_client, tcp_server, tcp_waiting, udp;
 static in_port_t tcp_port, tcp_client_port, udp_port;
 
@@ -1396,6 +1400,13 @@ static int setup_tcp(void) {
 		return note(FAIL, "write: %s", strerror(errno));
 	tcp_waiting = tcp_connect_to_listener("tcp-waiting-bytes");
 	return tcp_waiting >= 0 ? PASS : note(FAIL, "the waiting connection: %s", strerror(errno));
+}
+
+// The tcp item's setup, which --no-tcp leaves out.
+static int setup_tcp_item(void) {
+	if(tcp_left_out)
+		return note(SKIP, "left out by --no-tcp");
+	return setup_tcp();
 }
 
 static int verify_tcp(void) {
@@ -1695,7 +1706,7 @@ static const struct item ITEMS[] = {
 	{"proc-file", setup_proc_file, verify_proc_file},
 	{"settings", setup_settings, verify_settings},
 	{"sysv", setup_sysv, verify_sysv},
-	{"tcp", setup_tcp, verify_tcp},
+	{"tcp", setup_tcp_item, verify_tcp},
 	{"udp", setup_udp, verify_udp},
 	{"pty", setup_pty, verify_pty},
 	{"in-flight", setup_in_flight, verify_in_flight},
@@ -1801,6 +1812,8 @@ static int run(int argc, char **argv) {
 		} else if(!strcmp(argv[i], "--outside") && i + 2 < argc) {
 			outside_address = argv[++i];
 			outside_port = atoi(argv[++i]);
+		} else if(!strcmp(argv[i], "--no-tcp")) {
+			tcp_left_out = 1;
 		} else {
 			fprintf(stderr, "checkpoint-probe: %s is not an option of run\n", argv[i]);
 			return 2;
@@ -1889,7 +1902,7 @@ int main(int argc, char **argv) {
 	if(argc == 4 && !strcmp(argv[1], "hold"))
 		return hold(argv[2], argv[3]);
 	fprintf(stderr,
-	        "usage: checkpoint-probe run DIR [--serve PORT] [--outside ADDRESS PORT]\n"
+	        "usage: checkpoint-probe run DIR [--serve PORT] [--outside ADDRESS PORT] [--no-tcp]\n"
 	        "       checkpoint-probe write MIB\n"
 	        "       checkpoint-probe hold lock|tcp|ping DIR\n");
 	return 2;

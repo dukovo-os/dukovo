@@ -36,10 +36,11 @@
 //! port's stream to a native client and a connection to the machine go
 //! through the machine's own stacks, container checkpoint and restore, a
 //! checkpoint that leaves the container running, an export and two imports
-//! of it, a pre-dump and a later checkpoint with the pre-dump as its parent,
-//! with 64 MiB of pages being written, a container with a terminal, and a
-//! restore that fails on a static IP that another container holds and
-//! leaves nothing).
+//! of it under new names, whose probe holds no TCP connection as Podman
+//! takes no --tcp-established with --name, a pre-dump and a later checkpoint
+//! with the pre-dump as its parent, with 64 MiB of pages being written, a
+//! container with a terminal, and a restore that fails on a static IP that
+//! another container holds and leaves nothing).
 //!
 //! Not covered here: an image edited to hold a thread whose instruction
 //! pointer is in the kernel's half or whose filter chain lacks the spec's
@@ -433,31 +434,34 @@ exits ck4-rm 0
 
 # --leave-running keeps the container going and its probe well; --export then
 # --import twice from one export makes two containers with the same state.
-run ck2-run podman run -d --name ck2 -v "$HOME/pstate-ck2:/state" -v "$disk:/probe:ro" $busybox /probe/checkpoint-probe run /state
+# Podman refuses --tcp-established with --name, as a container restored under
+# a new name gets a new address, so this probe holds no TCP connection
+# (--no-tcp); the containers hl and ck4 carry one.
+run ck2-run podman run -d --name ck2 -v "$HOME/pstate-ck2:/state" -v "$disk:/probe:ro" $busybox /probe/checkpoint-probe run /state --no-tcp
 exits ck2-run 0
 waits_on ck2 ck2-ready 90 sh -c "timeout -k 2 60 podman logs ck2 2>&1 | grep -q '^probe: ready: '"
 sleep 3
-podman_round ck2 1 "credentials serve outside"
+podman_round ck2 1 "credentials serve outside tcp"
 run ck2-leave podman container checkpoint --leave-running --tcp-established --file-locks ck2
 exits ck2-leave 0
 run ck2-up podman inspect --format '{{.State.Running}}' ck2
 check ck2-still-runs '^true$' "$out/ck2-up.out"
-podman_round ck2 2 "credentials serve outside"
+podman_round ck2 2 "credentials serve outside tcp"
 rm -f "$HOME/ck2.tar"
 run ck2-export podman container checkpoint --export "$HOME/ck2.tar" --tcp-established --file-locks ck2
 exits ck2-export 0
 if [ -s "$HOME/ck2.tar" ]; then pass ck2-export-file "$(ls -l "$HOME/ck2.tar" | tr -s ' ' | cut -d' ' -f5) bytes"; else fail ck2-export-file "no export"; fi
 run ck2-rm podman rm -f ck2
 exits ck2-rm 0
-run ck2-import-first podman container restore --import "$HOME/ck2.tar" --name ck2b --ignore-static-ip --tcp-established --file-locks
+run ck2-import-first podman container restore --import "$HOME/ck2.tar" --name ck2b --ignore-static-ip --file-locks
 exits ck2-import-first 0
 run ck2b-up podman inspect --format '{{.State.Running}}' ck2b
 check ck2b-runs '^true$' "$out/ck2b-up.out"
 run ck2b-rm podman rm -f ck2b
 exits ck2b-rm 0
-run ck2-import-second podman container restore --import "$HOME/ck2.tar" --name ck2c --ignore-static-ip --tcp-established --file-locks
+run ck2-import-second podman container restore --import "$HOME/ck2.tar" --name ck2c --ignore-static-ip --file-locks
 exits ck2-import-second 0
-podman_round ck2c 1 "credentials serve outside"
+podman_round ck2c 1 "credentials serve outside tcp"
 run ck2c-rm podman rm -f ck2c
 exits ck2c-rm 0
 
@@ -715,6 +719,26 @@ mod tests {
         for arguments in ["run /state", "hold lock /state", "hold tcp /state", "hold ping /state", "write 64", "--serve 8081", "--outside $gateway 7010"] {
             assert!(SCRIPT.contains(arguments), "{arguments}");
         }
+    }
+
+    #[test]
+    fn a_restore_under_a_new_name_never_asks_for_established_connections() {
+        // Podman's own rule (cmd/podman/containers/restore.go): a container
+        // restored under a new name gets a new address, so its image must
+        // hold no established TCP connection, and the probe that makes it
+        // runs with --no-tcp.
+        let lab = include_str!("../../../../../lab/tests/containers/checkpoint.sh");
+        for script in [SCRIPT, lab] {
+            let renamed: Vec<&str> =
+                script.lines().filter(|line| line.contains("container restore") && line.contains(" --name ")).collect();
+            assert!(!renamed.is_empty());
+            for line in renamed {
+                assert!(!line.contains("--tcp-established"), "{line}");
+            }
+        }
+        assert!(SCRIPT.contains("/probe/checkpoint-probe run /state --no-tcp"));
+        assert!(lab.contains("start ck-source --no-tcp"));
+        assert!(PROBE_C.contains("\"--no-tcp\""));
     }
 
     #[test]
