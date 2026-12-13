@@ -307,6 +307,8 @@ interface resource_domain = 0x000d version 7 {
     /// the process of this domain or a domain below it whose machine number
     /// is `machine`, as radix-number-space(2)'s `list` gives them: what
     /// checkpoint reads and restores through (radix-process(2)'s `save`).
+    /// A process that has ended and that its parent has not waited for (a
+    /// zombie) is given too: its record says how it ended.
     /// no_such_process when no process of the domain has that number.
     /// Needs the control right. (Since version 7, ADR 0954.)
     method process_of = 22 (machine: u64, to: slot) -> ()

@@ -32,7 +32,8 @@ through the process's own system calls.
   (ADR 0953). It looks the process up by its machine number from its own
   process capability, so a process made by `create_process` that holds
   read and control only is `no_such_process`: Hull already holds that
-  process's capability.
+  process's capability. A zombie's own capability went with its end, so
+  the call makes it one with read and control, whose release ends nothing.
 - **A process record** has its numbers and its parent's, group's and
   session's in the container's number space, 0 for one outside it (a
   container's process 1 stays in its keeper's group and session, which

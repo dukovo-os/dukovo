@@ -424,10 +424,17 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
         abi::PROCESS_OF => {
             let a = ProcessOfArgs::decode(args)?;
             let domain = domain(user, slot, Rights::CONTROL)?;
+            // A zombie is in the tree alone once its own capability has
+            // gone with its end.
             let process = objects::process_by_number(a.machine)
+                .or_else(|| super::posix::member(a.machine))
                 .filter(|process| process.domain().is_within(&domain))
                 .ok_or(error(Kernel::NoSuchProcess))?;
-            give_process(user, &process, a.to)?;
+            if process.has_exited() {
+                give_ended(user, &process, a.to)?;
+            } else {
+                give_process(user, &process, a.to)?;
+            }
             answer(label, 0, [0; 8])
         }
         _ => Err(error(Kernel::NoSuchMethod)),
@@ -470,5 +477,18 @@ fn give_process(user: &UserRef, process: &ProcessRef, to: u32) -> Result<()> {
         let _ = caps::delete(to);
         return Err(err);
     }
+    Ok(())
+}
+
+/// Puts in `user`'s slot `to` a capability to `process`, which has
+/// exited, with the read and control rights. Its own capability space went
+/// with its end, so the capability is one made for it here, as a process's
+/// is made: no end waits on its capabilities any more, and the release of
+/// this one ends nothing (`process::released`).
+fn give_ended(user: &UserRef, process: &ProcessRef, to: u32) -> Result<()> {
+    let mut object = Some(Object::Process(process.clone()));
+    let rights = Rights::READ.union(Rights::CONTROL);
+    let at = SlotRef::new(user.cspace, to);
+    objects::create(at, ObjectKind::Process, rights, &mut object, None)?;
     Ok(())
 }
