@@ -1158,6 +1158,13 @@ impl BtrfsNode {
         let Some(node) = self.fs.live(self.subvol, ino) else { return Ok(()) };
         if gone {
             node.removed.store(true, Ordering::Release);
+            // Its stat counts no names, as a file open past its last name
+            // does on Linux: its item as the change left it, if this change
+            // touched it last, or the item it had with the count put to 0.
+            let mut inode = node.inode.lock();
+            *inode = files.changed(ino).unwrap_or(*inode);
+            inode.nlink = 0;
+            drop(inode);
             if node.kind == Kind::Socket {
                 self.fs.set_socket(self.subvol, ino, None)?;
             }

@@ -392,6 +392,8 @@ fn a_file_removed_while_open_goes_when_it_closes_or_at_the_next_mount() {
     fs.sync().unwrap();
     root.remove("open").unwrap();
     assert_eq!(root.lookup("open").map(|_| ()), Err(Error::NotFound));
+    // It has no names, as its stat says.
+    assert_eq!(file.stat().links, 0);
     // It still reads, and writes, while open.
     assert_eq!(contents(&*file, 4096).unwrap(), data);
     put(&file, 0, b"still mine");
@@ -405,11 +407,15 @@ fn a_file_removed_while_open_goes_when_it_closes_or_at_the_next_mount() {
     assert_checks(&image);
     assert_eq!(inode_items(&image, ino), (false, false));
 
-    // Removed while open, and the power goes before it closes: the next
-    // writable mount frees it.
+    // Its last name taken by another file renamed onto it while open, and
+    // the power goes before it closes: the next writable mount frees it.
     let file = root.create("crash", Kind::File, FILE).unwrap();
     put(&file, 0, &data);
     let ino = file.stat().id;
+    let other = root.create("other", Kind::File, FILE).unwrap();
+    root.rename("other", &*root, "crash").unwrap();
+    assert_eq!((file.stat().links, other.stat().links), (0, 1));
+    drop(other);
     root.remove("crash").unwrap();
     fs.sync().unwrap();
     let image = image_of(&disk, SIZE as usize);
