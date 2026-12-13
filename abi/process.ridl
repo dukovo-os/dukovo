@@ -1259,11 +1259,16 @@ interface process = 0x000a version 19 {
     /// memory file or a deleted file the process holds; a `from` with its
     /// top bit set names a file in flight, as `describe`'s `slot` does. The
     /// description starts at offset 0 and has the read, copy and transfer
-    /// rights, whatever rights the process holds the file with: a file
-    /// opened only to write is read too, and the process's own offset does
-    /// not move. The caller's own name must pass the second gate to read
-    /// the file (denied otherwise), as on Linux the opener of
-    /// `/proc/PID/fd/N` must; a container's files are its maker's there.
+    /// rights, and the process's own offset does not move. The read right
+    /// is added beyond the rights the process holds the file with, so that
+    /// a file opened only to write is read too, only for a description that
+    /// acts for the caller: its name is the caller's user, or it was opened
+    /// through a user map whose space the caller made, as everything a
+    /// container of the caller's opens or makes is. Any other the process
+    /// must hold with the read right already: missing_rights otherwise. The
+    /// caller's own name must pass the second gate to read the file (denied
+    /// otherwise), as on Linux the opener of `/proc/PID/fd/N` must; a
+    /// container's files are its maker's there.
     /// wrong_kind for anything else: a slot below SLOT_FD_BASE, a
     /// directory, a pipe, a socket, a device. Only on a process of a frozen
     /// domain: invalid_argument otherwise. Needs the control right. (Since

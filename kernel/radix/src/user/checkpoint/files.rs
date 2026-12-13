@@ -51,6 +51,7 @@ use crate::fs::{self, FileObject, FileRef, locks, pipe, socket, tty};
 use crate::user::credentials::Credentials;
 use crate::user::logins::Login;
 use crate::user::methods::{Answer, answer};
+use crate::user::names::Identity;
 use crate::user::numbers::{self, NumbersRef};
 use crate::user::objects::{self, Object};
 use crate::user::process::ProcessRef;
@@ -650,16 +651,18 @@ fn describe_queue(
 /// or in flight, that `from` names, with the read right and never the
 /// write, control or bypass right.
 ///
-/// A keeper copies such a file's content into its image, and the process
-/// may hold it without the read right (a log opened write-only, then
-/// deleted), so the rights the process holds it with are not the ones the
-/// keeper needs. A description of its own also leaves the process's
-/// offset where it is. The keeper reads only what its own name may read,
-/// as the real gate sees it, as Linux checks the opener of
+/// A keeper copies such a file's content into its image, and a container's
+/// process may hold it without the read right (a log opened write-only,
+/// then deleted), so the rights the process holds it with are not the ones
+/// the keeper needs. It gets the read right beyond them only for a
+/// description that acts for the keeper ([`acts_for`]): one a container
+/// of the keeper's opened or made. Any other, such as a file a process
+/// outside sent in, the process must hold with the read right already
+/// (missing_rights otherwise). A description of its own also leaves the
+/// process's offset where it is. The keeper reads only what its own name
+/// may read, as the real gate sees it, as Linux checks the opener of
 /// `/proc/PID/fd/N`: a container's files are its maker's there, as each
-/// id of the container's user map stands for its maker, and a file a
-/// process outside sent in stays out of the keeper's reach unless its
-/// name may read it anyway.
+/// id of the container's user map stands for its maker.
 pub fn copy_out(
     user: &UserRef,
     target: &ProcessRef,
@@ -670,13 +673,16 @@ pub fn copy_out(
     if !target.account().domain().frozen().1 {
         return Err(error(Kernel::InvalidArgument));
     }
-    let Held::File(file, _, _) = held_at(target, a.from)? else {
+    let Held::File(file, rights, _) = held_at(target, a.from)? else {
         return Err(error(Kernel::WrongKind));
     };
     if !matches!(kind_of(&file), Some(FileKind::File | FileKind::MemoryFile)) {
         return Err(error(Kernel::WrongKind));
     }
     let me = user.process.identity();
+    if !rights.contains(Rights::READ) && !acts_for(&file, &me) {
+        return Err(cap_error(CapError::MissingRights(Rights::READ)));
+    }
     let who = me.who(false).ok_or_else(|| fs::status(radix_vfs::Error::Denied))?;
     who.check(&*file.at.node, want::READ).map_err(fs::status)?;
     let own = FileObject::new(file.at.clone(), me).ok_or(error(Kernel::NoMemory))?;
@@ -684,6 +690,16 @@ pub fn copy_out(
     let rights = Rights::READ.union(Rights::COPY).union(Rights::TRANSFER);
     crate::user::files::install_file(user, to, ObjectKind::File, rights, own, false)?;
     answer(label, 0, [0; 8])
+}
+
+/// Whether `file` acts for `keeper`'s user: its name is that user's, as
+/// the name of every description a process of the keeper's container
+/// opens or makes is, or it was opened through a user map whose space
+/// the keeper made, each id of which stands for the keeper
+/// ([`UserMap::space_maker`]).
+fn acts_for(file: &FileObject, keeper: &Identity) -> bool {
+    file.name.user == keeper.user
+        || file.name.map.as_ref().is_some_and(|map| map.space_maker().0 == keeper.user)
 }
 
 /// RESTORE: gives `file`, which the caller made with the ordinary calls

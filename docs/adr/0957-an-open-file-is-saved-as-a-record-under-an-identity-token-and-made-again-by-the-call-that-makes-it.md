@@ -50,13 +50,18 @@ these kinds, with the exceptions criu.org lists.
 - **`copy_out`** (85) gives the caller a description of its own of a memory
   file or a file of a filesystem in a process's slot, or in flight, on a
   frozen domain, so that Hull reads its content. The description has the
-  read right whatever rights the process holds the file with, as a file
-  opened only to write is carried by its content too, and its own offset,
-  so the process's does not move. The caller's own name must pass the
-  second gate to read the file, as the opener of `/proc/PID/fd/N` must on
-  Linux: a container's files are its maker's there, and a file another
-  user sent in stays out of reach. It reads nothing the caller's own name
-  may not, and adds no power beyond what the control right gives through
+  read right and its own offset, so the process's does not move. A file
+  opened only to write is carried by its content too, so the read right
+  is added beyond the rights the process holds the file with, but only
+  for a description that acts for the caller: its name is the caller's
+  user, or it was opened through a user map whose space the caller made,
+  as everything a container of the caller's opens or makes is. Any other
+  description, such as a file a process outside sent in, the process must
+  already hold with the read right (`missing_rights` otherwise). The
+  caller's own name must also pass the second gate to read the file, as
+  the opener of `/proc/PID/fd/N` must on Linux: a container's files are
+  its maker's there. It reads nothing the caller's own name may not, and
+  adds no power beyond what the control right gives through
   `address_space` and `give`. A deleted file's content goes through
   `copy_out`, up to 1 MiB (CRIU's ghost limit); larger is refused.
 - **Making them again.** Hull makes each object by the ordinary call: open by
