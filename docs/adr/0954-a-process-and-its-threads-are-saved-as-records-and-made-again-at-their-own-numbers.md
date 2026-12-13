@@ -34,7 +34,10 @@ through the process's own system calls.
   read and control only is `no_such_process`: Hull already holds that
   process's capability.
 - **A process record** has its numbers and its parent's, group's and
-  session's in the container's number space; name; program and image;
+  session's in the container's number space, 0 for one outside it (a
+  container's process 1 stays in its keeper's group and session, which
+  `getpgrp` and `getsid` in the container read as 0, as in a Linux PID
+  namespace); name; program and image;
   credentials; file mode mask; working folder and root as paths in the
   view; limits and the limits it started with; its 64 signal actions and
   pending signals; job-control stop; the ended state of a zombie; interval
@@ -65,7 +68,9 @@ through the process's own system calls.
   - `memory.jit` is kept only if the process has it already: restore never
     grants it, so a keeper that did not allow it leaves it off;
   - the process group and session are ones `setpgid` and `setsid` could
-    have made beside the processes restored before it;
+    have made beside the processes restored before it, and a group or
+    session outside the space is the caller's own, which a process fork
+    leaves in, so that it reads as 0 again;
   - each seccomp filter passes the filter checker, and `base_filter`, the
     container's own, is the first filter of every chain
     (`invalid_argument` otherwise).

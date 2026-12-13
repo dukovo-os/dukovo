@@ -39,9 +39,11 @@ pub struct Numbers {
     pub pid: u32,
     /// Its parent's, 0 for a parent outside the space.
     pub parent: u32,
-    /// Its process group's.
+    /// Its process group's, 0 for a group outside the space, which
+    /// `getpgrp` in the space reads as 0, as it does in a Linux PID
+    /// namespace.
     pub group: u32,
-    /// Its session's.
+    /// Its session's, 0 for a session outside the space.
     pub session: u32,
 }
 
@@ -521,11 +523,16 @@ fn entries(bytes: &[u8], tag: u32) -> impl Iterator<Item = Field<'_>> {
 }
 
 /// The numbers a [`tag::NUMBERS`] entry holds: each below the number
-/// space's limit, and none 0 but the parent's.
+/// space's limit, and the process's own not 0. A group outside the space
+/// is in a session outside it: a session that a process of the space
+/// started holds only that process's descendants, which are in the space
+/// too.
 fn read_numbers(field: &Field<'_>) -> Result<Numbers, RecordError> {
     let [pid, parent, group, session] = field.words::<4>()?;
     let number = |word: u64| word < u64::from(NUMBER_LIMIT);
-    if [pid, group, session].contains(&0) || ![pid, parent, group, session].into_iter().all(number)
+    if pid == 0
+        || (group == 0 && session != 0)
+        || ![pid, parent, group, session].into_iter().all(number)
     {
         return Err(RecordError::Invalid(field.tag));
     }

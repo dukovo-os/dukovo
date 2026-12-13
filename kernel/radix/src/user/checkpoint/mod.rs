@@ -253,10 +253,18 @@ fn copied_in(address: u64, len: u64, most: u64) -> Result<Vec<u8, Kmalloc>> {
 }
 
 /// The machine number of process group or session `local` of a restored
-/// process: its own for its own number, the process's or the held one
-/// that has it in `space`, or one held for it until its leader is
-/// restored. A thread's number names no group (invalid_argument).
-fn group_or_session(space: &NumbersRef, local: u32, own: (u32, u64)) -> Result<u64> {
+/// process: `outside`, the caller's own, for 0, which names one outside
+/// `space`; its own for its own number; the process's or the held one
+/// that has it in `space`; or one held for it until its leader is
+/// restored. A thread's number names no group, and an `outside` in the
+/// space would not read as 0 again (invalid_argument).
+fn group_or_session(space: &NumbersRef, local: u32, own: (u32, u64), outside: u64) -> Result<u64> {
+    if local == 0 {
+        return match space.local(outside) {
+            None => Ok(outside),
+            Some(_) => Err(Kernel::InvalidArgument.status(tags::process::NUMBERS)),
+        };
+    }
     if local == own.0 {
         return Ok(own.1);
     }
@@ -307,8 +315,13 @@ pub fn restore(user: &UserRef, target: &ProcessRef, label: u32, args: &[u64; 8])
     let held = space.held(record.numbers.pid);
     target.join_numbers_at(&space, record.numbers.pid)?;
     let me = (record.numbers.pid, target.number());
-    let group = group_or_session(&space, record.numbers.group, me)?;
-    let session = group_or_session(&space, record.numbers.session, me)?;
+    // A group or session outside the space is the one the container's
+    // process 1 was started in, its keeper's, as a fork leaves a child in
+    // its parent's: the caller's own, whatever the restored process's
+    // parent in the space has joined since.
+    let (_, outside_group, outside_session) = posix::ids_of(&user.process)?;
+    let group = group_or_session(&space, record.numbers.group, me, outside_group)?;
+    let session = group_or_session(&space, record.numbers.session, me, outside_session)?;
     if let Some(block) = record.credentials {
         credentials::load(target, block)?;
     }

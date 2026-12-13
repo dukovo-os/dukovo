@@ -72,9 +72,13 @@ fn record(kind: RecordKind, write: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
     buf
 }
 
+/// The record of process `pid`, as the kernel writes it for a container
+/// whose process 1 stays in the keeper's group and session, which are
+/// outside its numbers and so 0: process 3 leads a group of its own there.
 fn process_record(pid: u32, parent: u32) -> Vec<u8> {
+    let group = if pid == 3 { 3 } else { 0 };
     record(RecordKind::Process, |writer| {
-        write_numbers(writer, &Numbers { pid, parent, group: pid, session: 1 });
+        write_numbers(writer, &Numbers { pid, parent, group, session: 0 });
     })
 }
 
@@ -925,6 +929,13 @@ fn the_image_reads_back_as_written_with_the_stats_and_log() {
     let order: Vec<(u32, u32)> = header.processes.iter().map(|p| (p.pid, p.parent)).collect();
     assert_eq!(order, [(1, 0), (2, 1), (3, 2)]);
     assert_eq!(header.processes[2].threads, [3, 8]);
+    let groups: Vec<(u32, u32)> = image
+        .processes
+        .iter()
+        .map(|process| radix_checkpoint::process::ProcessRecord::read(&process.record).unwrap())
+        .map(|record| (record.numbers.group, record.numbers.session))
+        .collect();
+    assert_eq!(groups, [(0, 0), (0, 0), (3, 0)]);
     // The container's clocks are the machine's moved by its offsets.
     assert_eq!((header.clocks.monotonic_ns, header.clocks.boottime_ns), (900, 2_050));
     assert_eq!(header.settings.len(), image::SETTINGS.len());

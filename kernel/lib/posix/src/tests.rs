@@ -741,6 +741,28 @@ fn a_restored_process_joins_only_a_group_of_its_own_session() {
 }
 
 #[test]
+fn a_restored_process_outside_its_spaces_groups_joins_its_keepers() {
+    let mut tree = T::new(Global);
+    // The keeper, 10, leads its session; a shell's job 11 is a group of
+    // it. The container's process 30 and its child 31 are restored in the
+    // keeper's group and session; 32 leads a group of its own there.
+    tree.insert_root(10, 10).unwrap();
+    tree.insert_child(11, 10, 11).unwrap();
+    tree.set_group(10, 11, 11).unwrap();
+    assert!(tree.fits(30, 10, 10));
+    tree.insert_child(30, 10, 30).unwrap();
+    assert!(tree.fits(31, 10, 10), "the keeper's group, under process 30");
+    assert!(tree.fits(31, 11, 10), "a group of the keeper's session");
+    assert!(!tree.fits(31, 10, 20), "the keeper's group is in its session");
+    tree.insert_child(31, 30, 31).unwrap();
+    assert!(tree.fits(32, 32, 10));
+    assert!(!tree.fits(32, 10, 32), "a session leader leads its own group");
+    tree.insert_child(32, 30, 32).unwrap();
+    tree.get_mut(32).unwrap().group = 32;
+    assert_eq!(tree.check(), Ok(()));
+}
+
+#[test]
 fn groups_and_sessions_follow_posix() {
     let mut tree = T::new(Global);
     tree.insert_root(10, 10).unwrap();

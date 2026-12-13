@@ -395,8 +395,9 @@ fn join(tree: &mut Tree<ProcessRef, Kmalloc>, process: &ProcessRef) -> Result<()
 }
 
 /// Writes `process`'s place in the process tree as its checkpoint
-/// record's: its numbers in `space`, 0 for a parent outside it, the rest
-/// of its member, and how it ended if it is a zombie.
+/// record's: its numbers in `space`, 0 for a parent, group or session
+/// outside it, the rest of its member, and how it ended if it is a
+/// zombie.
 ///
 /// # Errors
 ///

@@ -292,6 +292,17 @@ fn a_process_record_reads_back_whole() {
 }
 
 #[test]
+fn a_group_and_session_outside_the_space_read_as_0() {
+    // A container's process 1 stays in its keeper's group and session,
+    // and its children with it; one leads a group of its own there.
+    for numbers in [[1, 0, 0, 0], [5, 1, 0, 0], [6, 1, 6, 0]] {
+        let bytes = record(RecordKind::Process, |writer| writer.words(process::NUMBERS, &numbers));
+        let found = ProcessRecord::read(&bytes).unwrap().numbers;
+        assert_eq!([found.pid, found.parent, found.group, found.session].map(u64::from), numbers);
+    }
+}
+
+#[test]
 fn a_process_record_leaves_out_what_a_new_process_has() {
     let bytes = process_record(|_| ());
     let found = ProcessRecord::read(&bytes).unwrap();
@@ -325,7 +336,7 @@ fn a_process_record_with_a_value_no_call_sets_is_refused() {
         ProcessRecord::read(&bytes).err()
     };
     assert_eq!(numbers([0, 1, 1, 1]), invalid(process::NUMBERS));
-    assert_eq!(numbers([5, 1, 0, 1]), invalid(process::NUMBERS));
+    assert_eq!(numbers([5, 1, 0, 1]), invalid(process::NUMBERS), "a group outside, its session in");
     assert_eq!(numbers([5, 1, 5, 4_194_304]), invalid(process::NUMBERS));
     assert_eq!(numbers([1, 0, 1, 1]), None);
     assert_eq!(
