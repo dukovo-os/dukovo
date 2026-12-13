@@ -2664,7 +2664,8 @@ static int timer_signal(int signal, siginfo_t *info) {
 // thread; expiries missed while the signal waited are its overrun; a timer
 // made with no sigevent sends SIGALRM with its number as its value; one
 // with SIGEV_NONE is only read; the time left and the interval read back,
-// on the clock with TIMER_ABSTIME; and the refusals are Linux's.
+// on the clock with TIMER_ABSTIME; a timer_t that cannot be written leaves
+// no timer; and the refusals are Linux's, in its order.
 static void posix_timers(void) {
 	sigset_t blocked, before;
 	sigemptyset(&blocked);
@@ -2733,8 +2734,32 @@ static void posix_timers(void) {
 	CHECK_ERROR(syscall(SYS_timer_gettime, -1L, &left), EINVAL);
 	CHECK_ERROR(syscall(SYS_timer_getoverrun, -1L), EINVAL);
 	CHECK_ERROR(syscall(SYS_timer_delete, (long)id), EINVAL);
+
+	// The call that cannot write its timer_t takes the number after the
+	// first timer's and leaves no timer by it, which Dukovo, giving each
+	// timer the lowest number free, gives the next timer. An alarm clock
+	// is refused only after the number is written.
+	int next = -1;
+	CHECK(timer_make(CLOCK_MONOTONIC, NULL, &id) == 0);
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, NULL, (int *)8), EFAULT);
+	CHECK_ERROR(syscall(SYS_timer_gettime, (long)id + 1, &left), EINVAL);
+	CHECK(timer_make(CLOCK_MONOTONIC, NULL, &next) == 0 && (!on_dukovo || next == id + 1));
+	CHECK_ERROR(timer_make(CLOCK_REALTIME_ALARM, NULL, (int *)8), EFAULT);
+	CHECK_ERROR(syscall(SYS_timer_gettime, (long)next + 1, &left), EINVAL);
+	CHECK(syscall(SYS_timer_delete, (long)next) == 0 && syscall(SYS_timer_delete, (long)id) == 0);
+	// No process on Dukovo has the capability to wake the machine; what
+	// Linux says depends on its alarm clock and the caller's capabilities.
+	if(on_dukovo)
+		CHECK_ERROR(timer_make(CLOCK_BOOTTIME_ALARM, NULL, &id), EPERM);
+
 	CHECK_ERROR(timer_make(CLOCK_MONOTONIC_RAW, NULL, &id), EOPNOTSUPP);
 	CHECK_ERROR(timer_make(CLOCK_REALTIME_COARSE, NULL, &id), EOPNOTSUPP);
+	// The clock of file 0, (~0 << 3) | 3, which has no timers.
+	CHECK_ERROR(timer_make(-5, NULL, &id), EOPNOTSUPP);
+	// A thread's CPU time, whose clock Dukovo's timers do not count
+	// (docs/deferred.md); Linux's do.
+	if(on_dukovo)
+		CHECK_ERROR(timer_make(CLOCK_THREAD_CPUTIME_ID, NULL, &id), EOPNOTSUPP);
 	CHECK_ERROR(timer_make(99, NULL, &id), EINVAL);
 	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, (void *)8, &id), EFAULT);
 	event.notify = SIGEV_SIGNAL;

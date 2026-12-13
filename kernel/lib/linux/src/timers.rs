@@ -36,10 +36,21 @@ pub const SIGEV_THREAD_ID: i32 = 4;
 
 /// `CLOCK_PROCESS_CPUTIME_ID`: the caller's process's CPU time.
 const CLOCK_PROCESS_CPUTIME_ID: i32 = 2;
+/// `CLOCK_THREAD_CPUTIME_ID`: the caller's thread's CPU time.
+const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
 /// The scheduler's CPU-time clock of the caller's own process, as a C
 /// library passes `CLOCK_PROCESS_CPUTIME_ID` to `timer_create`: process
 /// number 0, inverted, above Linux's `CPUCLOCK_SCHED` (2).
 const PROCESS_CLOCK: i32 = (!0 << 3) | 2;
+/// The low three bits of a negative clock id, below the number of the
+/// process, thread or file it names.
+const CLOCK_KIND: i32 = 7;
+/// Those bits of a thread's scheduler CPU-time clock: Linux's
+/// `CPUCLOCK_PERTHREAD_MASK` (4) and `CPUCLOCK_SCHED` (2).
+const THREAD_CLOCK: i32 = 6;
+/// Those bits of an open file's clock, which the file's number names
+/// (Linux's `CLOCKFD`).
+const FILE_CLOCK: i32 = 3;
 
 /// What a timer does when it expires, as its `struct sigevent` asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,20 +71,21 @@ pub struct Event {
 /// for SIGALRM to the process with the timer's number as its value).
 ///
 /// The clocks are `CLOCK_REALTIME`, `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME`,
-/// and the CPU time of the caller's process, by `CLOCK_PROCESS_CPUTIME_ID`
-/// or as a C library passes it; the native timers count no thread's CPU
-/// time and no other process's (docs/deferred.md).
+/// their alarm clocks, which [`alarm_refusal`] refuses last, and the CPU
+/// time of the caller's process, by `CLOCK_PROCESS_CPUTIME_ID` or as a C
+/// library passes it; the native timers count no thread's CPU time and no
+/// other process's (docs/deferred.md).
 ///
 /// # Errors
 ///
-/// In Linux's order: EINVAL for a clock Linux lacks or the native timers
-/// do not count (a thread's CPU time, another process's, `CLOCK_TAI`),
-/// EOPNOTSUPP for the raw and coarse clocks, which have no timers; EINVAL
-/// for a notification other than `SIGEV_SIGNAL`,
-/// `SIGEV_NONE`, `SIGEV_THREAD` and `SIGEV_THREAD_ID`, a signal of 0 or
-/// past `SIGRTMAX` for one that signals, or a thread number below 1; then
-/// EPERM for the two alarm clocks, which need the capability to wake the
-/// machine that no process has.
+/// In Linux's order: EINVAL for a clock Linux or Radix lacks (another
+/// process's CPU time, a CPU time other than the scheduler's,
+/// `CLOCK_TAI`), EOPNOTSUPP for a clock that has no timers (the raw and
+/// coarse clocks and an open file's, as on Linux, and a thread's CPU time,
+/// which Radix's clocks read but its timers do not count); then EINVAL for
+/// a notification other than `SIGEV_SIGNAL`, `SIGEV_NONE`, `SIGEV_THREAD`
+/// and `SIGEV_THREAD_ID`, a signal of 0 or past `SIGRTMAX` for one that
+/// signals, or a thread number below 1.
 pub fn timer_create(
     clockid: i32,
     sigevent: Option<&[u8; SIGEVENT_SIZE]>,
@@ -84,17 +96,32 @@ pub fn timer_create(
         CLOCK_BOOTTIME | CLOCK_BOOTTIME_ALARM => ClockKind::Boottime,
         CLOCK_PROCESS_CPUTIME_ID | PROCESS_CLOCK => ClockKind::Process,
         // CLOCK_MONOTONIC_RAW, CLOCK_REALTIME_COARSE, CLOCK_MONOTONIC_COARSE.
-        4..=6 => return Err(EOPNOTSUPP),
+        4..=6 | CLOCK_THREAD_CPUTIME_ID => return Err(EOPNOTSUPP),
+        _ if clockid < 0 && matches!(clockid & CLOCK_KIND, THREAD_CLOCK | FILE_CLOCK) => {
+            return Err(EOPNOTSUPP);
+        }
         _ => return Err(EINVAL),
     };
     let event = match sigevent {
         Some(bytes) => read_sigevent(bytes)?,
         None => Event { notify: TimerNotify::Alarm, signal: 0, value: 0, thread: 0 },
     };
+    Ok((clock, event))
+}
+
+/// Linux's last check of `timer_create(clockid, ...)`, which it makes once
+/// the timer's number is written, so that a `timerid` that cannot be
+/// written is EFAULT first.
+///
+/// # Errors
+///
+/// EPERM for the two alarm clocks, which need the capability to wake the
+/// machine that no process has.
+pub fn alarm_refusal(clockid: i32) -> Result<(), i32> {
     if matches!(clockid, CLOCK_REALTIME_ALARM | CLOCK_BOOTTIME_ALARM) {
         return Err(EPERM);
     }
-    Ok((clock, event))
+    Ok(())
 }
 
 /// What a `struct sigevent` asks for: `sigev_value` at 0, `sigev_signo` at
@@ -174,13 +201,15 @@ mod tests {
     fn the_process_cpu_clock_is_taken_by_either_name_and_the_raw_ones_have_no_timers() {
         assert_eq!(timer_create(2, None).map(|(clock, _)| clock), Ok(ClockKind::Process));
         assert_eq!(timer_create(-6, None).map(|(clock, _)| clock), Ok(ClockKind::Process));
-        for raw in 4..=6 {
-            assert_eq!(timer_create(raw, None), Err(EOPNOTSUPP), "{raw}");
+        // The raw and coarse clocks; a thread's CPU time, by its name, as
+        // a C library passes it and by another thread's number; and the
+        // clocks of the files numbered 0 and 5.
+        for clock in [4, 5, 6, 3, -2, (!5 << 3) | 6, -5, (!5 << 3) | 3] {
+            assert_eq!(timer_create(clock, None), Err(EOPNOTSUPP), "{clock}");
         }
-        // A thread's CPU time, by its name and as a C library passes it,
-        // another process's, a kind other than the scheduler's, CLOCK_TAI
-        // and a clock Linux lacks.
-        for clock in [3, -2, (!5 << 3) | 2, !0 << 3, 11, 10, 12, -1] {
+        // Another process's CPU time, a kind other than the scheduler's,
+        // for a process and a thread, CLOCK_TAI and clocks Linux lacks.
+        for clock in [(!5 << 3) | 2, !0 << 3, -3, 11, 10, 12, -1] {
             assert_eq!(timer_create(clock, None), Err(EINVAL), "{clock}");
         }
     }
@@ -204,10 +233,17 @@ mod tests {
     }
 
     #[test]
-    fn the_alarm_clocks_are_eperm_once_the_sigevent_is_good() {
+    fn the_alarm_clocks_pass_the_first_checks_and_are_eperm_last() {
         let good = sigevent(SIGEV_SIGNAL, 14, 0, 0);
-        assert_eq!(timer_create(CLOCK_REALTIME_ALARM, Some(&good)), Err(EPERM));
-        assert_eq!(timer_create(CLOCK_BOOTTIME_ALARM, None), Err(EPERM));
+        let (clock, _) = timer_create(CLOCK_REALTIME_ALARM, Some(&good)).unwrap();
+        assert_eq!(clock, ClockKind::Realtime);
+        let (clock, _) = timer_create(CLOCK_BOOTTIME_ALARM, None).unwrap();
+        assert_eq!(clock, ClockKind::Boottime);
+        assert_eq!(alarm_refusal(CLOCK_REALTIME_ALARM), Err(EPERM));
+        assert_eq!(alarm_refusal(CLOCK_BOOTTIME_ALARM), Err(EPERM));
+        for clock in [CLOCK_REALTIME, CLOCK_MONOTONIC, CLOCK_BOOTTIME, 2, -6] {
+            assert_eq!(alarm_refusal(clock), Ok(()), "{clock}");
+        }
     }
 
     #[test]

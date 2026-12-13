@@ -244,8 +244,9 @@ pub fn alarm(me: &ThreadRef, user: &UserRef, seconds: u64) -> Result<u64> {
 /// thread to signal that the caller's number space has not given or that
 /// is not one of its process's, EAGAIN for a process with `TIMERS_MAX`
 /// timers (after the `sigevent`'s checks, where Linux's limit comes before
-/// them), and EFAULT for a `timerid` that cannot be written, which leaves
-/// no timer, as on Linux.
+/// them), EFAULT for a `timerid` that cannot be written, and last EPERM
+/// for an alarm clock (`radix_linux::timers::alarm_refusal`); either of
+/// the last two leaves no timer, as on Linux.
 pub fn timer_create(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
     let [clockid, sevp, timerid, _, _, _] = *a;
     let mut bytes = [0u8; SIGEVENT_SIZE];
@@ -271,7 +272,9 @@ pub fn timer_create(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
     let words = results(me, user, SLOT_PROCESS, abi::TIMER_CREATE, args.encode())?;
     let timer = abi::TimerCreateResults::decode(&words)?.timer;
     // A number below TIMERS_MAX, which an `int` holds.
-    if let Err(err) = copy_out(timerid, &(timer as i32).to_le_bytes()) {
+    let made = copy_out(timerid, &(timer as i32).to_le_bytes())
+        .and_then(|()| timers::alarm_refusal(clockid as i32).map_err(Error::Errno));
+    if let Err(err) = made {
         let args = abi::TimerDeleteArgs { timer };
         results(me, user, SLOT_PROCESS, abi::TIMER_DELETE, args.encode())?;
         return Err(err);
