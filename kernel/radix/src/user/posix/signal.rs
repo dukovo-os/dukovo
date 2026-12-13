@@ -263,9 +263,10 @@ fn spared(process: &ProcessObject, disposition: Disposition, signal: u32) -> boo
 /// `info` as `process` is to see it: its sender's number in `process`'s
 /// number space, 0 for one outside it, when `process` is in one (ADR
 /// 0631). The number is translated as the signal is queued, as Linux's
-/// si_pid is.
+/// si_pid is. A POSIX timer's signal has no sender: its timer's number
+/// is where the sender's would be, and stays.
 fn seen_info(process: &ProcessObject, mut info: Info) -> Info {
-    if process.in_space() {
+    if process.in_space() && info.code != rules::SI_TIMER {
         info.pid = crate::user::numbers::seen_by(process, info.pid).unwrap_or(0);
     }
     info

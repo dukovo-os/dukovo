@@ -5,7 +5,7 @@
 // calls themselves: threads from the C library and from a raw clone, the
 // process calls, the working directory, the memory calls, directories and
 // file status, signals that interrupt a blocked read, interval timers,
-// futexes with absolute timeouts, bit sets, requeues and wake-ops, robust
+// POSIX timers, futexes with absolute timeouts, bit sets, requeues and wake-ops, robust
 // futex lists, what an unprivileged program may not do, the descriptor and
 // identity rules, a pseudo-terminal's settings, waits on thousands of
 // descriptors, vectored reads and writes, sendfile, fallocate, a descriptor's
@@ -2620,6 +2620,136 @@ static void sigtimedwait_eintr(void) {
 	CHECK(sigaction(SIGALRM, &old, NULL) == 0);
 }
 
+// The kernel's `struct sigevent`, which the C libraries' headers name
+// apart: its value, signal and notification, then the thread
+// SIGEV_THREAD_ID signals, in 64 bytes.
+struct kernel_sigevent {
+	union sigval value;
+	int signo;
+	int notify;
+	int tid;
+	char pad[44];
+};
+
+// Linux's SIGEV_THREAD_ID, which not every C library's header has.
+#define LINUX_SIGEV_THREAD_ID 4
+
+// A POSIX timer of the kernel's, by `timer_t`, the `int` the calls take.
+static int timer_make(clockid_t clock, struct kernel_sigevent *event, int *id) {
+	return (int)syscall(SYS_timer_create, (long)clock, event, id);
+}
+
+// Sets timer `id` to expire after `value_ns`, then every `interval_ns`.
+static int timer_arm(int id, int flags, long long value_ns, long long interval_ns,
+		struct itimerspec *old) {
+	struct itimerspec spec = {
+		{interval_ns / 1000000000LL, interval_ns % 1000000000LL},
+		{value_ns / 1000000000LL, value_ns % 1000000000LL},
+	};
+	return (int)syscall(SYS_timer_settime, (long)id, (long)flags, &spec, old);
+}
+
+// Waits up to 2 seconds for `signal`, blocked, and gives what it carried.
+static int timer_signal(int signal, siginfo_t *info) {
+	sigset_t set;
+	sigemptyset(&set);
+	sigaddset(&set, signal);
+	struct timespec limit = {2, 0};
+	return sigtimedwait(&set, info, &limit);
+}
+
+// POSIX timers, made with the calls themselves: a timer's signal carries
+// SI_TIMER, the timer's number and its value, to the process or to one
+// thread; expiries missed while the signal waited are its overrun; a timer
+// made with no sigevent sends SIGALRM with its number as its value; one
+// with SIGEV_NONE is only read; the time left and the interval read back,
+// on the clock with TIMER_ABSTIME; and the refusals are Linux's.
+static void posix_timers(void) {
+	sigset_t blocked, before;
+	sigemptyset(&blocked);
+	sigaddset(&blocked, SIGUSR2);
+	sigaddset(&blocked, SIGALRM);
+	CHECK(pthread_sigmask(SIG_BLOCK, &blocked, &before) == 0);
+	struct kernel_sigevent event;
+	memset(&event, 0, sizeof(event));
+	event.value.sival_int = 0x5eed;
+	event.signo = SIGUSR2;
+	event.notify = SIGEV_SIGNAL;
+	int id = -1;
+	CHECK(timer_make(CLOCK_MONOTONIC, &event, &id) == 0 && id >= 0);
+	siginfo_t info;
+	CHECK(timer_arm(id, 0, 20000000LL, 0, NULL) == 0);
+	CHECK(timer_signal(SIGUSR2, &info) == SIGUSR2);
+	CHECK(info.si_code == SI_TIMER && info.si_timerid == id && info.si_value.sival_int == 0x5eed);
+	CHECK(info.si_overrun == 0);
+
+	// Every millisecond for 50 while the signal waits.
+	CHECK(timer_arm(id, 0, 1000000LL, 1000000LL, NULL) == 0);
+	struct timespec wait = {0, 50000000L};
+	nanosleep(&wait, NULL);
+	CHECK(timer_signal(SIGUSR2, &info) == SIGUSR2);
+	CHECK(info.si_overrun >= 10 && syscall(SYS_timer_getoverrun, (long)id) == info.si_overrun);
+
+	struct itimerspec left;
+	CHECK(timer_arm(id, 0, 5000000000LL, 1000000000LL, NULL) == 0);
+	CHECK(syscall(SYS_timer_gettime, (long)id, &left) == 0);
+	CHECK(left.it_value.tv_sec == 4 && left.it_interval.tv_sec == 1 && left.it_interval.tv_nsec == 0);
+	CHECK(timer_arm(id, 0, 0, 0, &left) == 0 && left.it_value.tv_sec == 4 && left.it_interval.tv_sec == 1);
+	CHECK(syscall(SYS_timer_gettime, (long)id, &left) == 0);
+	CHECK(left.it_value.tv_sec == 0 && left.it_value.tv_nsec == 0 && left.it_interval.tv_sec == 0);
+	CHECK(timer_arm(id, TIMER_ABSTIME, now_ns(CLOCK_MONOTONIC) + 20000000LL, 0, NULL) == 0);
+	CHECK(timer_signal(SIGUSR2, &info) == SIGUSR2 && info.si_timerid == id);
+	CHECK(syscall(SYS_timer_delete, (long)id) == 0);
+	CHECK_ERROR(syscall(SYS_timer_gettime, (long)id, &left), EINVAL);
+
+	event.notify = LINUX_SIGEV_THREAD_ID;
+	event.tid = (int)syscall(SYS_gettid);
+	CHECK(timer_make(CLOCK_REALTIME, &event, &id) == 0);
+	CHECK(timer_arm(id, 0, 10000000LL, 0, NULL) == 0);
+	CHECK(timer_signal(SIGUSR2, &info) == SIGUSR2 && info.si_timerid == id);
+	CHECK(syscall(SYS_timer_delete, (long)id) == 0);
+
+	CHECK(timer_make(CLOCK_MONOTONIC, NULL, &id) == 0);
+	CHECK(timer_arm(id, 0, 10000000LL, 0, NULL) == 0);
+	CHECK(timer_signal(SIGALRM, &info) == SIGALRM);
+	CHECK(info.si_code == SI_TIMER && info.si_timerid == id && info.si_value.sival_int == id);
+	CHECK(syscall(SYS_timer_delete, (long)id) == 0);
+
+	event.notify = SIGEV_NONE;
+	CHECK(timer_make(CLOCK_PROCESS_CPUTIME_ID, &event, &id) == 0);
+	CHECK(syscall(SYS_timer_delete, (long)id) == 0);
+	CHECK(timer_make(CLOCK_BOOTTIME, &event, &id) == 0);
+	CHECK(timer_arm(id, 0, 3000000000LL, 2000000000LL, NULL) == 0);
+	CHECK(syscall(SYS_timer_gettime, (long)id, &left) == 0);
+	CHECK(left.it_value.tv_sec == 2 && left.it_interval.tv_sec == 2);
+
+	struct itimerspec bad = {{0, 0}, {0, 1000000000L}};
+	CHECK_ERROR(syscall(SYS_timer_settime, (long)id, 0L, NULL, NULL), EINVAL);
+	CHECK_ERROR(syscall(SYS_timer_settime, (long)id, 0L, &bad, NULL), EINVAL);
+	CHECK_ERROR(syscall(SYS_timer_settime, (long)id, 0L, (void *)8, NULL), EFAULT);
+	CHECK_ERROR(syscall(SYS_timer_gettime, (long)id, (void *)8), EFAULT);
+	CHECK(syscall(SYS_timer_delete, (long)id) == 0);
+	CHECK_ERROR(syscall(SYS_timer_gettime, -1L, &left), EINVAL);
+	CHECK_ERROR(syscall(SYS_timer_getoverrun, -1L), EINVAL);
+	CHECK_ERROR(syscall(SYS_timer_delete, (long)id), EINVAL);
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC_RAW, NULL, &id), EOPNOTSUPP);
+	CHECK_ERROR(timer_make(CLOCK_REALTIME_COARSE, NULL, &id), EOPNOTSUPP);
+	CHECK_ERROR(timer_make(99, NULL, &id), EINVAL);
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, (void *)8, &id), EFAULT);
+	event.notify = SIGEV_SIGNAL;
+	event.signo = 0;
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, &event, &id), EINVAL);
+	event.signo = 65;
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, &event, &id), EINVAL);
+	event.signo = SIGUSR2;
+	event.notify = 3;
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, &event, &id), EINVAL);
+	event.notify = LINUX_SIGEV_THREAD_ID;
+	event.tid = 0;
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, &event, &id), EINVAL);
+	CHECK(pthread_sigmask(SIG_SETMASK, &before, NULL) == 0);
+}
+
 // prctl's options, as linux/prctl.h numbers them; the C libraries'
 // headers do not all have the newer ones.
 #define LINUX_PR_SET_PDEATHSIG 1
@@ -4446,6 +4576,7 @@ static const struct test_case CASES[] = {
 	{"vectored_flags", vectored_flags},
 	{"wait_time_left", wait_time_left},
 	{"sigtimedwait_eintr", sigtimedwait_eintr},
+	{"posix_timers", posix_timers},
 	{"prctl", prctl_case},
 	{"orphans", orphans},
 	{"capabilities", capabilities},

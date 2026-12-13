@@ -488,6 +488,11 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::CLOCK_NANOSLEEP => time::clock_nanosleep(user, a)?,
         nr::SETITIMER => time::setitimer(me, user, a[0], a[1], a[2])?,
         nr::GETITIMER => time::getitimer(me, user, a[0], a[1])?,
+        nr::TIMER_CREATE => time::timer_create(me, user, a)?,
+        nr::TIMER_SETTIME => time::timer_settime(me, user, a)?,
+        nr::TIMER_GETTIME => time::timer_gettime(me, user, a[0], a[1])?,
+        nr::TIMER_GETOVERRUN => time::timer_getoverrun(me, user, a[0])?,
+        nr::TIMER_DELETE => time::timer_delete(me, user, a[0])?,
         nr::ALARM => time::alarm(me, user, a[0])?,
         nr::GETRANDOM => time::getrandom(me, user, a[0], a[1], a[2])?,
         nr::SCHED_YIELD => {

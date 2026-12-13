@@ -57,6 +57,8 @@
 //!   resource usage, scheduling, `prctl`, `waitid` and `siginfo_t`.
 //! - [`kernel_files`]: the flags and records of `eventfd`, `timerfd`,
 //!   `signalfd` and `pidfd`.
+//! - [`timers`]: the clocks and `struct sigevent` of the POSIX timers of
+//!   `timer_create`.
 //! - [`memfd`]: the flags of `memfd_create` and the seal commands of
 //!   `fcntl`.
 //! - [`magic`]: which paths name a process's own links in /proc that the
@@ -90,6 +92,7 @@ pub mod seccomp;
 pub mod signals;
 pub mod sockets;
 pub mod system;
+pub mod timers;
 
 #[cfg(test)]
 mod tests;

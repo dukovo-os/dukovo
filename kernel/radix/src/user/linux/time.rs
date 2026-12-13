@@ -1,19 +1,20 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Linux's calls for clocks, sleeps, interval timers, futexes and random
-//! bytes (ADR 0610).
+//! Linux's calls for clocks, sleeps, interval timers, POSIX timers, futexes
+//! and random bytes (ADR 0610).
 //!
 //! The clocks are the process's native `clock` and `cpu_time` methods, the
 //! interval timers of `setitimer`, `getitimer` and `alarm` its native
-//! `set_timer`, and random bytes the native random capability's `read`. A
-//! sleep, and a futex wait, wait on the kernel's clock as the native ones
-//! do, until a deadline in it: a relative time from now, a CLOCK_MONOTONIC
-//! or CLOCK_BOOTTIME time as it is less the offset of the process's number
-//! space (ADR 0956), and a CLOCK_REALTIME time as far from now as it is
-//! from the wall clock's now. A signal ends either wait as the
-//! native one's ends it: the call runs again if no handler ran, and fails
-//! with EINTR if one did.
+//! `set_timer`, the POSIX timers of `timer_create` to `timer_delete` its
+//! native `timer_create` to `timer_delete`, and random bytes the native
+//! random capability's `read`. A sleep, and a futex wait, wait on the
+//! kernel's clock as the native ones do, until a deadline in it: a relative
+//! time from now, a CLOCK_MONOTONIC or CLOCK_BOOTTIME time as it is less
+//! the offset of the process's number space (ADR 0956), and a
+//! CLOCK_REALTIME time as far from now as it is from the wall clock's now.
+//! A signal ends either wait as the native one's ends it: the call runs
+//! again if no handler ran, and fails with EINTR if one did.
 //!
 //! The futex is the native one (radix-address-space(2)'s `futex_wait_set`,
 //! `futex_wake_set`, `futex_requeue` and `futex_wake_op`, ADR 0617), on
@@ -22,16 +23,18 @@
 //! priority inheritance are ENOSYS.
 
 use radix_abi::errors::Kernel;
-use radix_abi::process::{self as abi, ClockKind, TimerKind};
+use radix_abi::process::{self as abi, ClockKind, TimerKind, TimerNotify};
 use radix_abi::random;
 use radix_abi::startup::{SLOT_PROCESS, SLOT_RANDOM};
 use radix_abi::{Status, UserBuffer};
 use radix_hal::Timer;
 use radix_linux::errno::{EAGAIN, EFAULT, EINVAL, ENOSYS, EOPNOTSUPP};
 use radix_linux::futex::{self, Command, FUTEX_BITSET_MATCH_ANY, WakeOp};
+use radix_linux::kernel_files::{ITIMERSPEC_SIZE, itimerspec, put_itimerspec};
 use radix_linux::records::{self, ITIMERVAL_SIZE, TIMESPEC_SIZE, Time};
+use radix_linux::timers::{self, SIGEVENT_SIZE, timer_number};
 
-use super::{Args, Error, Result, copy_in, copy_out, fail, is, results};
+use super::{Args, Error, Result, copy_in, copy_out, fail, is, results, state};
 use crate::Arch;
 use crate::sched::{self, ThreadRef, wait};
 use crate::user::UserRef;
@@ -231,6 +234,116 @@ pub fn alarm(me: &ThreadRef, user: &UserRef, seconds: u64) -> Result<u64> {
     let value_ns = u64::from(seconds as u32).saturating_mul(1_000_000_000);
     let (left, _) = set_timer(me, user, TimerKind::Real as u64, value_ns, 0)?;
     Ok(u64::from(records::alarm_left(left)))
+}
+
+/// `timer_create(clockid, sevp, timerid)`: the native `timer_create`,
+/// whose number is the timer's `timer_t`.
+///
+/// Errors as Linux's, in its order: EFAULT for a `sevp` that cannot be
+/// read, then those of `radix_linux::timers::timer_create`, EINVAL for a
+/// thread to signal that the caller's number space has not given or that
+/// is not one of its process's, EAGAIN for a process with `TIMERS_MAX`
+/// timers (after the `sigevent`'s checks, where Linux's limit comes before
+/// them), and EFAULT for a `timerid` that cannot be written, which leaves
+/// no timer, as on Linux.
+pub fn timer_create(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
+    let [clockid, sevp, timerid, _, _, _] = *a;
+    let mut bytes = [0u8; SIGEVENT_SIZE];
+    let sigevent = if sevp == 0 {
+        None
+    } else {
+        copy_in(sevp, &mut bytes)?;
+        Some(&bytes)
+    };
+    let (clock, event) = timers::timer_create(clockid as i32, sigevent).map_err(Error::Errno)?;
+    let thread = if event.notify == TimerNotify::Thread {
+        state::machine_number(user, event.thread).map_err(|_| Error::Errno(EINVAL))?
+    } else {
+        0
+    };
+    let args = abi::TimerCreateArgs {
+        clock,
+        notify: event.notify,
+        signal: event.signal,
+        value: event.value,
+        thread,
+    };
+    let words = results(me, user, SLOT_PROCESS, abi::TIMER_CREATE, args.encode())?;
+    let timer = abi::TimerCreateResults::decode(&words)?.timer;
+    // A number below TIMERS_MAX, which an `int` holds.
+    if let Err(err) = copy_out(timerid, &(timer as i32).to_le_bytes()) {
+        let args = abi::TimerDeleteArgs { timer };
+        results(me, user, SLOT_PROCESS, abi::TIMER_DELETE, args.encode())?;
+        return Err(err);
+    }
+    Ok(0)
+}
+
+/// Writes a timer with `value_ns` left and an interval of `interval_ns` as
+/// a `struct itimerspec` at `address`.
+fn put_timer(address: u64, value_ns: u64, interval_ns: u64) -> Result<u64> {
+    let mut bytes = [0u8; ITIMERSPEC_SIZE];
+    put_itimerspec(value_ns, interval_ns, &mut bytes);
+    copy_out(address, &bytes).map(|()| 0)
+}
+
+/// `timer_settime(timerid, flags, new, old)`: the native `timer_set`, its
+/// time on the timer's clock with TIMER_ABSTIME in `flags`, whose other
+/// bits Linux ignores.
+///
+/// Errors as Linux's, in its order: EINVAL for a null `new`, EFAULT for
+/// one that cannot be read, EINVAL for an `itimerspec` that is not valid
+/// or a timer the process does not have, and EFAULT for an `old` that
+/// cannot be written, which is found after the timer is set.
+pub fn timer_settime(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
+    let [timerid, flags, new, old, _, _] = *a;
+    if new == 0 {
+        return fail(EINVAL);
+    }
+    let mut bytes = [0u8; ITIMERSPEC_SIZE];
+    copy_in(new, &mut bytes)?;
+    let (value_ns, interval_ns) = itimerspec(&bytes).map_err(Error::Errno)?;
+    let args = abi::TimerSetArgs {
+        timer: timer_number(timerid).map_err(Error::Errno)?,
+        absolute: flags & TIMER_ABSTIME != 0,
+        value_ns,
+        interval_ns,
+    };
+    let words = results(me, user, SLOT_PROCESS, abi::TIMER_SET, args.encode())?;
+    let left = abi::TimerSetResults::decode(&words)?;
+    if old == 0 {
+        return Ok(0);
+    }
+    put_timer(old, left.value_ns, left.interval_ns)
+}
+
+/// The native `timer_get` of the timer `timerid` names: EINVAL for one the
+/// process does not have.
+fn timer_get(me: &ThreadRef, user: &UserRef, timerid: u64) -> Result<abi::TimerGetResults> {
+    let args = abi::TimerGetArgs { timer: timer_number(timerid).map_err(Error::Errno)? };
+    let words = results(me, user, SLOT_PROCESS, abi::TIMER_GET, args.encode())?;
+    Ok(abi::TimerGetResults::decode(&words)?)
+}
+
+/// `timer_gettime(timerid, curr)`: EINVAL for a timer the process does not
+/// have, then EFAULT for a `curr` that cannot be written.
+pub fn timer_gettime(me: &ThreadRef, user: &UserRef, timerid: u64, curr: u64) -> Result<u64> {
+    let now = timer_get(me, user, timerid)?;
+    put_timer(curr, now.value_ns, now.interval_ns)
+}
+
+/// `timer_getoverrun(timerid)`: the overrun of the timer's signal last
+/// taken, which the native timer keeps below `INT_MAX` as Linux does.
+pub fn timer_getoverrun(me: &ThreadRef, user: &UserRef, timerid: u64) -> Result<u64> {
+    Ok(u64::from(timer_get(me, user, timerid)?.overrun))
+}
+
+/// `timer_delete(timerid)`: the native `timer_delete`, EINVAL for a timer
+/// the process does not have.
+pub fn timer_delete(me: &ThreadRef, user: &UserRef, timerid: u64) -> Result<u64> {
+    let args = abi::TimerDeleteArgs { timer: timer_number(timerid).map_err(Error::Errno)? };
+    results(me, user, SLOT_PROCESS, abi::TIMER_DELETE, args.encode())?;
+    Ok(0)
 }
 
 /// `futex(uaddr, op, val, timeout or val2, uaddr2, val3)`.
