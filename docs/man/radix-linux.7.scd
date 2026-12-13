@@ -70,9 +70,9 @@ call otherwise. A call a signal interrupts fails with EINTR or runs again
 as Linux's would, *SA_RESTART* included.
 
 The table has Linux's calls for files and descriptors, paths and
-directories, processes and threads, memory, signals and interval timers,
-futexes, clocks and sleeping, System V shared memory and semaphores,
-sockets, *poll*, *select* and *epoll*, the kernel's own files, file watches, identities, limits and scheduling,
+directories, processes and threads, memory, signals, interval timers and
+POSIX timers, futexes, clocks and sleeping, System V shared memory and
+semaphores, sockets, *poll*, *select* and *epoll*, the kernel's own files, file watches, identities, limits and scheduling,
 *seccomp* (below), and *getrandom*. A number it does not know is ENOSYS, as on
 a Linux too old for the call, unless the program has linuxd (below).
 
@@ -232,8 +232,12 @@ numbers the space gave them, and the first process there is 1: *getpid*,
 *gettid*, *getppid* (0 for a parent outside the space), *kill*, *tgkill*,
 *rt_sigqueueinfo*, *wait4*, *waitid*, *getpgid*, *getsid*, *setpgid*,
 *prlimit64*, *getpriority*, *setpriority*, the *sched_* calls,
-*pidfd_open* and a signal's *si_pid* take and give the caller's numbers,
-and a number its space has not given is ESRCH. Orphans go to process 1,
+*pidfd_open*, the thread of a timer's *SIGEV_THREAD_ID*, the process of
+*SO_PEERCRED* and *SCM_CREDENTIALS*, *F_GETLK*'s *l_pid* and a signal's
+*si_pid* take and give the caller's numbers. A number its space has not
+given is ESRCH (EINVAL for *SIGEV_THREAD_ID* and EPERM for a sent
+*SCM_CREDENTIALS*, as on Linux), and a process outside the space reads
+as 0. Orphans go to process 1,
 which takes only the signals it has a handler for, and SIGKILL and
 SIGSTOP only from outside; when it ends, the rest of the space is killed.
 *clone* makes a thread when it shares memory, files,
