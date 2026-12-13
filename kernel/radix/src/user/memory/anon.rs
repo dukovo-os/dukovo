@@ -510,8 +510,9 @@ pub struct FileSource {
     pub base: u64,
     /// How many bytes from `base` come from the file.
     pub size: u64,
-    /// The file's path, for a mapping the program runs (ADR 0530): what
-    /// a crash record names it by.
+    /// The file's path: what a crash record names a mapping the program
+    /// runs by (ADR 0530), and what a checkpoint's restore maps it again
+    /// from (ADR 0952).
     pub name: Option<crate::fs::MapName>,
     /// The pages kept of the file for every space that maps it, if it
     /// cannot change (ADR 0563): [`ProgramPages::of`](super::program::ProgramPages::of).

@@ -246,8 +246,9 @@ struct Mapped {
 }
 
 /// Maps `program`, from `file`, into `space` at a place in `window` (its
-/// own place, for a fixed one). Its parts that run are named `name`, for
-/// crash records (ADR 0530).
+/// own place, for a fixed one). Each part from the file is named `name`:
+/// a crash record names the parts that run by it (ADR 0530), and a
+/// checkpoint's restore maps every part again from that path (ADR 0952).
 #[inline(never)]
 fn map_program(
     space: &SpaceObject,
@@ -275,7 +276,7 @@ fn map_program(
             node: file.node.clone(),
             base: segment.offset - page_offset,
             size: page_offset + segment.filesz,
-            name: name.filter(|_| access == UserAccess::ReadExecute).cloned(),
+            name: name.cloned(),
             kept: kept.clone(),
         });
         let anon = Anon { access: Some(access), file: source, ..Anon::default() };
