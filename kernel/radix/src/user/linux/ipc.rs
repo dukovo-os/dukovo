@@ -28,7 +28,7 @@ use radix_abi::errors::Kernel;
 use radix_abi::startup::{SLOT_ROOT, SLOT_SPACE};
 use radix_cap::Rights;
 use radix_hal::UserAccess;
-use radix_linux::errno::{E2BIG, EACCES, EINVAL, ENOMEM, ENOSYS, EPERM};
+use radix_linux::errno::{E2BIG, EACCES, EINTR, EINVAL, ENOMEM, ENOSYS, EPERM};
 use radix_linux::ipc::{self as linux, Perm, Status as LinuxStatus};
 use radix_mm::Kmalloc;
 use radix_posix::ipc::{Caller, IPCMNI, Operation, SEMAEM, SEMMNI, SEMMSL, SEMOPM, SEMVMX};
@@ -136,7 +136,9 @@ pub fn shmdt(me: &ThreadRef, user: &UserRef, address: u64) -> Result<u64> {
 }
 
 /// What `semop` and `semtimedop` do with `count` operations at
-/// `operations`, waiting until `timeout` if one is given.
+/// `operations`, waiting until `timeout` if one is given. A signal ends
+/// the wait with EINTR, never a restart, a stop and a continue included,
+/// as Linux's `do_semtimedop` ends it (signal(7)).
 pub fn semtimedop(
     user: &UserRef,
     id: u64,
@@ -167,10 +169,13 @@ pub fn semtimedop(
     let alters = ops.iter().any(|op| op.op != 0);
     let needs = if alters { READ_WRITE } else { Rights::READ };
     let pid = user.process.number();
-    with(user, needs, |ipc, caller| {
+    let done = with(user, needs, |ipc, caller| {
         ipc.operate(caller, pid, id, &ops, deadline, || user.process.note_sem_undo())
-    })?;
-    Ok(0)
+    });
+    match done {
+        Err(Error::Native(status)) if is(status, Kernel::Interrupted) => fail(EINTR),
+        done => done.map(|()| 0),
+    }
 }
 
 /// The status of an object as `user`'s process sees it: its owners as

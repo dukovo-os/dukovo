@@ -246,7 +246,12 @@ pub fn rt_sigtimedwait(
     };
     let words = match results(me, user, SLOT_PROCESS, abi::SIGNAL_WAIT, args.encode()) {
         Err(Error::Native(status)) if is(status, Kernel::TimedOut) => return fail(EAGAIN),
-        Err(Error::Native(status)) if is(status, Kernel::Interrupted) => return fail(EINTR),
+        Err(Error::Native(status)) if is(status, Kernel::Interrupted) => {
+            // Linux's never runs again, so the end the wait kept for when
+            // it does goes.
+            user.signals.lock().kept = None;
+            return fail(EINTR);
+        }
         done => done?,
     };
     let got = abi::SignalWaitResults::decode(&words)?;
