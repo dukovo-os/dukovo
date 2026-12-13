@@ -78,7 +78,8 @@ of Podman's own is the nearest system to start from.
   each file's `user.containers.override_stat` record holds, which are its
   owners on Radix (ADR 0632), rewriting the record and never the real
   owner. A file of several links is mapped once, and a symbolic link,
-  which keeps no record, is left as it is.
+  which keeps no record, is left as it is. The C library's `chroot` fails
+  with ENOSYS.
 - **Hull is the OCI runtime and hull-monitor is conmon.** The bundle's
   `containers.conf` names `hull` at `/system/commands/hull`,
   `/system/commands/hull-monitor` as the monitor and `/system/commands` as

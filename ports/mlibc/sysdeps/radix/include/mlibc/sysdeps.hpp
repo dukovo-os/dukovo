@@ -23,6 +23,7 @@ struct RadixSysdepTags :
 	CancellableWrite,
 	Chdir,
 	Chmod,
+	Chroot,
 	ClockGet,
 	ClockGetres,
 	ClockSet,
