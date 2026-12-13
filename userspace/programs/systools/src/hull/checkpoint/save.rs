@@ -71,6 +71,9 @@ pub struct Request<'a> {
     /// keeper made it, and `process_of` gives no capability to a process
     /// its caller made.
     pub first: (u32, u64),
+    /// The machine numbers of the processes `hull exec` started, which
+    /// the keeper made too.
+    pub exec: &'a [u64],
     /// Whether the container has a network space of its own, which is
     /// quieted and whose settings go in the image.
     pub own_space: bool,
@@ -350,6 +353,8 @@ impl Walk<'_, '_> {
         for (pid, machine) in self.calls.numbers()? {
             let slot = if machine == first_machine {
                 first
+            } else if self.request.exec.contains(&machine) {
+                return Err(started_by_exec(pid));
             } else {
                 let slot = self.calls.process_of(machine)?;
                 self.taken.push(slot);
@@ -373,11 +378,10 @@ impl Walk<'_, '_> {
             return Err(format!("process {pid}'s record is of process {}", read.numbers.pid));
         }
         let (parent, ended) = (read.numbers.parent, read.ended.is_some());
+        // No image holds a second process whose parent is outside the
+        // container: the reader refuses that tree.
         if parent == 0 && pid != 1 {
-            return Err(format!(
-                "process {pid} was started by `hull exec`, whose processes are the keeper's \
-                 children: a checkpoint carries none"
-            ));
+            return Err(started_by_exec(pid));
         }
         let mut process = Found {
             pid,
@@ -561,6 +565,16 @@ impl Walk<'_, '_> {
             settings,
         })
     }
+}
+
+/// The refusal of process `pid`, which `hull exec` started: the keeper
+/// made it, as its child, and a restore makes the keeper's child process 1
+/// alone.
+fn started_by_exec(pid: u32) -> String {
+    format!(
+        "process {pid} was started by `hull exec`, whose processes are the keeper's children: a \
+         checkpoint carries none"
+    )
 }
 
 /// Refuses a thread that no restore could let go on: one inside the vDSO,

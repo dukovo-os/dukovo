@@ -28,7 +28,8 @@
 //! that `hull exec` started, whose parent is the keeper; a pipe, socket or
 //! terminal whose other end is outside the container, but process 1's
 //! standard descriptors, which a restore gives the new runtime's of the
-//! same number; a Unix socket bound to a name that is not an absolute
+//! same number, as it does a file of the machine's process 1 holds as one;
+//! a Unix socket bound to a name that is not an absolute
 //! path; a System V segment no process attaches, whose bytes Hull reads
 //! through a mapping; and a thread inside the vDSO, as the kernel does not
 //! name the vDSO's build for a restore to compare.
@@ -225,6 +226,9 @@ pub trait Calls {
     fn ipc_records(&mut self) -> Result<Vec<Vec<u8>>, Failed>;
     /// The SHA-256, in hexadecimal, of the file at `path` in the view.
     fn digest(&mut self, path: &[u8]) -> Result<String, Failed>;
+    /// The node number of the file `path` names in the view, through
+    /// links as an open goes, or none if it names none there.
+    fn node_at(&mut self, path: &[u8]) -> Result<Option<u64>, Failed>;
 
     /// The address space of the process in slot `process`.
     fn space_of(&mut self, process: u32) -> Result<u32, Failed>;

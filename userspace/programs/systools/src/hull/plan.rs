@@ -1181,6 +1181,16 @@ fn setting_needs(name: &str) -> &'static str {
     }
 }
 
+/// The value of the network space's setting `name` (`ip_forward`) as
+/// `linux.sysctl` takes it for the key that holds it, or `None` for a name
+/// no key holds or a value the setting does not take: a checkpoint's
+/// image is held to what a bundle may set.
+#[must_use]
+pub fn setting_value_of(name: &str, text: &str) -> Option<String> {
+    let (key, _) = SYSCTLS.iter().find(|(_, held)| *held == name)?;
+    setting_value(key, text)
+}
+
 /// The value of `key` as the kernel's file shows it, or `None` if it is
 /// not one the setting takes.
 fn setting_value(key: &str, text: &str) -> Option<String> {

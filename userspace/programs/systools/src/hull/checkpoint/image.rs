@@ -51,6 +51,7 @@ use serde::{Deserialize, Serialize};
 use sysapi::dir::Dir;
 
 use super::linuxd;
+use crate::hull::plan;
 use crate::util::strip_os_error;
 
 /// The format this Hull writes, and the newest it reads.
@@ -698,6 +699,17 @@ pub fn read_header(dir: &Dir) -> Result<Header, String> {
     Ok(header)
 }
 
+/// Whether `path`, a parent image's as `--parent-path` gives it and
+/// `hull.json` names it, is `../NAME`: a folder beside the image's own, as
+/// Podman keeps its pre-checkpoint. An image is untrusted, and names no
+/// other folder for a restore to read.
+#[must_use]
+pub fn is_sibling(path: &str) -> bool {
+    path.strip_prefix("../").is_some_and(|name| {
+        !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
+    })
+}
+
 /// The refusal of an image of a format after [`FORMAT`].
 fn newer(format: u64) -> String {
     format!(
@@ -724,16 +736,21 @@ fn check_header(header: &Header) -> Result<(), String> {
     }
     crate::hull::state::check_id(&header.id).map_err(|failure| failure.message)?;
     if let Some(parent) = &header.parent
-        && (parent.is_empty() || parent.contains('\0'))
+        && !is_sibling(parent)
     {
-        return Err(format!("its parent {parent:?} is no path"));
+        return Err(format!("its parent {parent:?} is not ../NAME, a folder beside the image's"));
     }
     if let Some(vdso) = &header.vdso {
         vdso.build_id()?;
     }
-    for setting in &header.settings {
-        if !SETTINGS.contains(&setting.name.as_str()) || setting.value.len() > 64 {
-            return Err(format!("its network setting {:?} is not one Hull sets", setting.name));
+    for Setting { name, value } in &header.settings {
+        if !SETTINGS.contains(&name.as_str()) {
+            return Err(format!("its network setting {name:?} is not one Hull sets"));
+        }
+        if plan::setting_value_of(name, value).is_none() {
+            return Err(format!(
+                "its network setting {name} is {value:?}, which no bundle's linux.sysctl may set"
+            ));
         }
     }
     check_tree(&header.processes)

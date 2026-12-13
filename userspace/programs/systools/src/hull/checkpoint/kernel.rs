@@ -19,7 +19,7 @@ use std::time::Duration;
 use radix_abi::address_space::{self, MapFlags, SaveFlags};
 use radix_abi::capability::Rights;
 use radix_abi::checkpoint::{CheckpointRefusal, PageRun};
-use radix_abi::directory::{self, AttachFlags, OpenFlags};
+use radix_abi::directory::{self, AttachFlags, FileStatus, OpenFlags, PathFlags};
 use radix_abi::errors::{File as FileError, Kernel as KernelError};
 use radix_abi::event_queue::{self, QueueEvent, QueueFilter, QueueFlags, QueueWaitFlags};
 use radix_abi::file::{self, Seals};
@@ -376,6 +376,28 @@ impl Calls for Keeping<'_> {
             context.update(&chunk[..read]);
         }
         Ok(super::image::hex(context.finish().as_ref()))
+    }
+
+    fn node_at(&mut self, path: &[u8]) -> Result<Option<u64>, Failed> {
+        let text = String::from_utf8_lossy(path);
+        let mut status = [0u8; FileStatus::SIZE];
+        let view = self.view_slot();
+        match directory::stat(&SYS, view, relative(&text), PathFlags::NONE, &mut status) {
+            Ok(()) => {
+                let id = FileStatus::OFFSET_ID;
+                let bytes = status.get(id..id + 8).and_then(|bytes| bytes.try_into().ok());
+                Ok(bytes.map(u64::from_le_bytes))
+            }
+            Err(status)
+                if matches!(
+                    FileError::from_status(status),
+                    Some(FileError::NotFound | FileError::NotDirectory | FileError::Outside)
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(status) => Err(failed(&format!("looking at {text}"))(status)),
+        }
     }
 
     fn space_of(&mut self, process: u32) -> Result<u32, Failed> {

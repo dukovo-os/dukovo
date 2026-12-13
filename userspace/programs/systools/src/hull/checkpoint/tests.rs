@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use radix_abi::address_space::PAGE_SIZE;
+use radix_abi::capability::Rights;
 use radix_abi::checkpoint::{PageRun, PageRunKind, RecordKind, RegionKind};
-use radix_abi::startup::SLOT_FD_BASE;
+use radix_abi::startup::{self, SLOT_FD_BASE};
 use radix_checkpoint::Writer;
 use radix_checkpoint::check::{FS_BASE, REGISTERS, RIP, RSP};
 use radix_checkpoint::file::{
@@ -37,6 +38,7 @@ use super::stats;
 use super::{Area, Calls, Described, Make, Map, Pair, Saved};
 use crate::hull::assemble::tests::Fake as System;
 use crate::hull::assemble::{Failed, Joined};
+use crate::hull::plan::Setting;
 
 /// The keeper's slot of process 1, which it made.
 const FIRST: u32 = 900;
@@ -157,6 +159,12 @@ struct Proc {
     areas: Vec<Area>,
     /// The kernel's refusal of it.
     refused: Option<&'static str>,
+    /// Whether it holds itself with the copy right, which `process_of`
+    /// needs: a fork's child does, a process the keeper made does not.
+    holds_itself: bool,
+    /// Whether its heap's pages are still its parent's, as a fork left
+    /// them.
+    forked: bool,
 }
 
 impl Proc {
@@ -174,6 +182,8 @@ impl Proc {
                 area(HEAP, 3, RegionKind::PrivateAnonymous, b""),
             ],
             refused: None,
+            holds_itself: parent != 0,
+            forked: false,
         }
     }
 }
@@ -212,6 +222,8 @@ struct Fake {
     made_threads: BTreeMap<u32, u64>,
     /// The System V objects' records.
     ipc: Vec<Vec<u8>>,
+    /// The node each path names in the view; any other names none.
+    nodes: BTreeMap<Vec<u8>, u64>,
 }
 
 impl Fake {
@@ -226,6 +238,7 @@ impl Fake {
             spaces: BTreeMap::new(),
             made_threads: BTreeMap::new(),
             ipc: Vec::new(),
+            nodes: BTreeMap::new(),
         }
     }
 
@@ -299,8 +312,12 @@ impl Calls for Fake {
     }
     fn process_of(&mut self, machine: u64) -> Result<u32, Failed> {
         let slot = self.system.make(format!("process_of {machine}"))?;
-        let pid = self.processes.iter().find(|p| p.machine == machine).ok_or("gone")?.pid;
-        self.slots.insert(slot, pid);
+        let process = self.processes.iter().find(|p| p.machine == machine).ok_or("gone")?;
+        // The kernel gives a process only as the process holds itself.
+        if !process.holds_itself {
+            return Err("no such process".into());
+        }
+        self.slots.insert(slot, process.pid);
         Ok(slot)
     }
     fn machine_of(&mut self, number: u32) -> Result<u64, Failed> {
@@ -320,7 +337,14 @@ impl Calls for Fake {
     }
     fn setting(&mut self, name: &str) -> Result<String, Failed> {
         self.call(format!("setting {name}"))?;
-        Ok("1\n".into())
+        // Each as a network space's file shows it at first.
+        let value = match name {
+            "ip_local_port_range" => "32768\t60999",
+            "ping_group_range" => "1\t0",
+            "ip_unprivileged_port_start" => "0",
+            _ => "1",
+        };
+        Ok(format!("{value}\n"))
     }
     fn set_setting(&mut self, name: &str, value: &str) -> Result<(), Failed> {
         self.call(format!("set_setting {name} {value}"))
@@ -380,6 +404,10 @@ impl Calls for Fake {
         self.call(format!("digest {}", String::from_utf8_lossy(path)))?;
         Ok(DIGEST.into())
     }
+    fn node_at(&mut self, path: &[u8]) -> Result<Option<u64>, Failed> {
+        self.call(format!("node_at {}", String::from_utf8_lossy(path)))?;
+        Ok(self.nodes.get(path).copied())
+    }
 
     fn space_of(&mut self, process: u32) -> Result<u32, Failed> {
         let space = self.system.make(format!("space_of {process}"))?;
@@ -415,6 +443,15 @@ impl Calls for Fake {
         };
         if written_only {
             return Ok(vec![run(PageRunKind::Unchanged)]);
+        }
+        let process = self.processes.iter().find(|process| process.pid == pid).unwrap();
+        if process.forked && start == HEAP {
+            let from_process = 4000 + u64::from(process.parent);
+            return Ok(vec![PageRun {
+                from_process,
+                from_address: HEAP,
+                ..run(PageRunKind::Shared)
+            }]);
         }
         let file = File::from(file.try_clone_to_owned().unwrap());
         let fill = u8::try_from(pid).unwrap();
@@ -589,6 +626,7 @@ fn request(options: Options) -> save::Request<'static> {
         options,
         parent: None,
         first: (FIRST, 4001),
+        exec: &[],
         own_space: true,
         own_ipc: true,
         linuxd: CONTROL,
@@ -679,7 +717,17 @@ fn each_refusal_names_what_and_leaves_the_container_running() {
     // What each case changes in the container.
     type Change = fn(&mut Vec<Proc>);
     let cases: [(&str, Change, &str); 7] = [
-        ("exec", |p| p.push(Proc::new(9, 0)), "process 9 was started by `hull exec`"),
+        (
+            "stray",
+            |p| {
+                // A process whose parent is outside the container, which the
+                // kernel gives though the keeper names no session of it.
+                let mut stray = Proc::new(9, 0);
+                stray.holds_itself = true;
+                p.push(stray);
+            },
+            "process 9 was started by `hull exec`",
+        ),
         ("traced", |p| p[2].refused = Some("it is traced"), "process 2: it is traced"),
         (
             "lock",
@@ -725,6 +773,26 @@ fn each_refusal_names_what_and_leaves_the_container_running() {
         assert!(fake.has("thaw") && fake.has("set_quiet false"), "{name}: {:#?}", fake.calls());
         assert!(!fake.has("stop"), "{name}");
     }
+}
+
+#[test]
+fn a_process_hull_exec_started_is_refused_by_name_before_it_is_asked_for() {
+    let mut processes = container();
+    // The keeper made it, so it does not hold itself as `process_of` needs.
+    processes.push(Proc::new(9, 0));
+    let unnamed = request(Options::default());
+    let (done, _) = checkpoint(&mut Fake::new(processes.clone()), &unnamed, "exec-unnamed");
+    assert_eq!(done.unwrap_err(), "no such process");
+    let mut fake = Fake::new(processes);
+    let named = save::Request { exec: &[4009], ..request(Options::default()) };
+    let (done, _) = checkpoint(&mut fake, &named, "exec");
+    assert_eq!(
+        done.unwrap_err(),
+        "process 9 was started by `hull exec`, whose processes are the keeper's children: a \
+         checkpoint carries none"
+    );
+    assert!(!fake.has("process_of 4009"), "{:#?}", fake.calls());
+    assert!(fake.has("thaw") && fake.has("set_quiet false") && !fake.has("stop"));
 }
 
 #[test]
@@ -812,6 +880,61 @@ fn an_outside_end_held_as_process_1s_standard_descriptor_is_carried_as_it() {
     assert_eq!(out.stdio, Some(1));
 }
 
+#[test]
+fn a_file_of_the_machines_held_as_process_1s_standard_descriptor_is_carried_as_it() {
+    let mut processes = container();
+    // A shell's `>` opened the first for `create`, by the machine's path,
+    // which names nothing in the view; the second by a path that names
+    // another file there; the third is the container's own. Process 2's is
+    // no standard descriptor of process 1's, and is opened by its path.
+    processes[1].files.push((1, plain_file(0x71, b"/home/person/out.log", 1)));
+    processes[1].files.push((2, plain_file(0x72, b"/etc/motd", 1)));
+    processes[1].files.push((6, plain_file(0x72, b"/etc/motd", 1)));
+    processes[1].files.push((7, plain_file(0x73, b"/var/log/app.log", 1)));
+    processes[2].files.push((1, plain_file(0x74, b"/home/person/other.log", 1)));
+    let mut fake = Fake::new(processes);
+    fake.nodes.insert(b"/etc/motd".to_vec(), 8);
+    fake.nodes.insert(b"/var/log/app.log".to_vec(), 7);
+    let (done, dir) = checkpoint(&mut fake, &request(Options::default()), "stdio-file");
+    done.unwrap();
+    assert!(fake.has("node_at /home/person/out.log") && fake.has("node_at /etc/motd"));
+    assert!(!fake.has("node_at /home/person/other.log"), "{:#?}", fake.calls());
+    let log = std::fs::read_to_string(dir.join(log::DUMP)).unwrap();
+    assert!(
+        log.contains(
+            "descriptor 1 of process 1 is /home/person/out.log of the machine, not of the \
+             container: a restore gives it the runtime's"
+        ),
+        "{log}"
+    );
+    let image = Image::read(&open(&dir)).unwrap();
+    let stdio = |token| image.files.iter().find(|file| file.token == token).unwrap().stdio;
+    assert_eq!(
+        [stdio(0x71), stdio(0x72), stdio(0x73), stdio(0x74)],
+        [Some(1), Some(2), None, None]
+    );
+
+    let (restored, fake) = restore_image(&image, open(&dir), false, None);
+    restored.unwrap();
+    let process = fake.calls()[fake.at("restore 1 in")].split(' ').nth(3).unwrap().to_string();
+    for (slot, fd) in [(STDIO[1], 1), (STDIO[2], 2), (STDIO[2], 6)] {
+        assert!(fake.has(&format!("share {process} {slot} {} ", SLOT_FD_BASE + fd)), "{fd}");
+    }
+    assert!(fake.has("make open /var/log/app.log") && fake.has("make open /home/person/other.log"));
+    assert!(!fake.has("make open /home/person/out.log") && !fake.has("make open /etc/motd"));
+}
+
+#[test]
+fn a_failed_look_at_a_standard_descriptors_path_fails_the_checkpoint_by_name() {
+    let mut processes = container();
+    processes[1].files.push((1, plain_file(0x71, b"/home/person/out.log", 1)));
+    let mut fake = Fake::new(processes);
+    fake.system.failing = Some("node_at");
+    let (done, _) = checkpoint(&mut fake, &request(Options::default()), "stdio-file-failed");
+    let error = done.unwrap_err();
+    assert!(error.contains("descriptor 1 of process 1: "), "{error}");
+}
+
 /// The folder `name` with an image of a container of process 1 alone,
 /// which holds a counter and netlink socket 1: the image the reader's tests
 /// change.
@@ -823,6 +946,84 @@ pub(super) fn small_image(name: &str) -> PathBuf {
     let (done, dir) = checkpoint(&mut fake, &request(Options::default()), name);
     done.unwrap();
     dir
+}
+
+/// Where [`sharing`] maps its shared memory and its memory file, and the
+/// tokens of their pages.
+const SHARED: u64 = 0x100_0000;
+const MEMORY_FILE: u64 = 0x200_0000;
+const SHARED_TOKEN: u64 = 0x5000;
+const MEMORY_FILE_TOKEN: u64 = 0x6000;
+
+/// A container of process 1, which maps four pages of shared memory and
+/// two of a memory file no process holds, and its child 2, which maps the
+/// last two pages of that shared memory again and whose heap is still
+/// process 1's, as a fork left it.
+fn sharing() -> Vec<Proc> {
+    let mut first = Proc::new(1, 0);
+    let mut shared = area(SHARED, 4, RegionKind::SharedAnonymous, b"");
+    shared.token = SHARED_TOKEN;
+    let mut memory_file = area(MEMORY_FILE, 2, RegionKind::MemoryFile, b"/memfd:cache (deleted)");
+    memory_file.token = MEMORY_FILE_TOKEN;
+    first.areas.extend([shared, memory_file]);
+    let mut second = Proc::new(2, 1);
+    second.forked = true;
+    let mut again = area(0x300_0000, 2, RegionKind::SharedAnonymous, b"");
+    again.token = SHARED_TOKEN;
+    again.offset = 2 * PAGE_SIZE;
+    second.areas.push(again);
+    vec![first, second]
+}
+
+/// A pre-dump of [`sharing`] in the folder `name-parent`, and a
+/// checkpoint on it in `name`: the folders of a chain whose restore takes
+/// the private pages from the parent, those a fork shared too.
+pub(super) fn chain_image(name: &str) -> (PathBuf, PathBuf) {
+    let parent_name = format!("{name}-parent");
+    let options = Options { pre_dump: true, ..Options::default() };
+    let (done, parent) = checkpoint(&mut Fake::new(sharing()), &request(options), &parent_name);
+    done.unwrap();
+    let parent_image = Image::read(&open(&parent)).unwrap();
+    let path = format!("../{}", parent.file_name().unwrap().to_string_lossy());
+    let mut asked = request(Options::default());
+    asked.parent = Some((&path, &parent_image));
+    let (done, dir) = checkpoint(&mut Fake::new(sharing()), &asked, name);
+    done.unwrap();
+    (dir, parent)
+}
+
+/// Reads the image in `dir`, on its parent in `parent`, and restores it
+/// through a fake: what failed, if anything did.
+pub(super) fn read_and_restore(dir: &Path, parent: Option<&Path>) -> Result<(), String> {
+    read_and_restore_by(dir, parent).0.map(drop)
+}
+
+/// Reads the image in `dir`, on its parent in `parent`, and restores it
+/// through a fake: what came of it, and the fake if the image read.
+fn read_and_restore_by(
+    dir: &Path,
+    parent: Option<&Path>,
+) -> (Result<Restored, String>, Option<Fake>) {
+    let read = || -> Result<(Image, Vec<Image>), String> {
+        let parents = parent.map(|parent| Image::read(&open(parent))).transpose()?;
+        Ok((Image::read(&open(dir))?, parents.into_iter().collect()))
+    };
+    let (image, parents) = match read() {
+        Ok(read) => read,
+        Err(why) => return (Err(why), None),
+    };
+    let folders: Vec<Dir> = std::iter::once(dir).chain(parent).map(open).collect();
+    let fake = Fake::new(Vec::new());
+    let (restored, fake) = restore_with(&image, &folders, &parents, false, fake, &[]);
+    (restored, Some(fake))
+}
+
+/// Changes the JSON file `path` by `change`.
+fn change_json(path: &Path, change: impl FnOnce(&mut serde_json::Value)) {
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    change(&mut value);
+    std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
 }
 
 /// What each process is put in at a restore.
@@ -867,18 +1068,32 @@ fn restore_by(
     image: &Image,
     dir: Dir,
     frozen: bool,
+    fake: Fake,
+) -> (Result<Restored, String>, Fake) {
+    restore_with(image, &[dir], &[], frozen, fake, &[])
+}
+
+/// Restores `image` from `folders`, its own and then its parents', on
+/// `parents`, with `frozen` by `fake`, from a bundle whose `linux.sysctl`
+/// names `sysctl`.
+fn restore_with(
+    image: &Image,
+    folders: &[Dir],
+    parents: &[Image],
+    frozen: bool,
     mut fake: Fake,
+    sysctl: &[Setting],
 ) -> (Result<Restored, String>, Fake) {
     let joined = joined();
     let plan = crate::hull::assemble::tests::plan();
-    let folders = [dir];
     let request = restore::Request {
         image,
-        folders: &folders,
-        parents: &[],
+        folders,
+        parents,
         joined: &joined,
         process: &plan.process,
         base_filter: b"filter",
+        sysctl,
         keeper: KEEPER,
         stdio: STDIO,
         frozen,
@@ -931,6 +1146,105 @@ fn a_restore_makes_processes_parents_first_then_memory_threads_and_files() {
     // The counter two processes held is made once and given to both.
     assert_eq!(fake.system.all("make Counter").len(), 1);
     assert!(fake.has("make open /etc/hosts"));
+}
+
+#[test]
+fn a_restored_process_holds_itself_and_its_space_as_a_fork_leaves_them() {
+    let (image, dir) = image_of("own-slots", container());
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    restored.unwrap();
+    let all = Rights::ALL.bits();
+    // Process 1 holds itself as the keeper's `start` leaves it, without the
+    // copy right; the others as a fork leaves them, with it, so that the
+    // next checkpoint's `process_of` gives them.
+    let first = Rights::READ.union(Rights::CONTROL).bits();
+    for (pid, rights) in [(1, first), (2, all), (3, all)] {
+        let made = fake.at(&format!("restore {pid} in "));
+        let slot = fake.calls()[made].split(' ').nth(3).unwrap().to_string();
+        let own = format!("share {slot} {slot} {} {rights}", startup::SLOT_PROCESS);
+        let held = fake.after(made, &own);
+        let space = fake.after(held, &format!("space_of {slot}"));
+        let space = fake.calls()[space].rsplit(' ').next().unwrap().to_string();
+        let given =
+            fake.after(held, &format!("share {slot} {space} {} {all}", startup::SLOT_SPACE));
+        // Before any of its memory is mapped, or a thread runs.
+        let mapped = fake.after(held, &format!("map {space} "));
+        assert!(given < mapped, "{pid}: {:#?}", fake.calls());
+    }
+}
+
+#[test]
+fn a_chain_restores_shared_pages_a_forks_heap_and_a_memory_file_no_process_holds() {
+    let (dir, parent) = chain_image("chain");
+    let (restored, fake) = read_and_restore_by(&dir, Some(&parent));
+    restored.unwrap();
+    let fake = fake.unwrap();
+    // Both heaps are process 1's pages in the parent, after its program's
+    // two.
+    let heaps = fake.system.all("load_pages ");
+    let heap = format!("{HEAP:#x} from {} 3", 2 * PAGE_SIZE);
+    assert_eq!(heaps.iter().filter(|call| call.ends_with(&heap)).count(), 2, "{heaps:#?}");
+    // Process 2 maps the last two shared pages from process 1's mapping.
+    let size = 2 * PAGE_SIZE;
+    let like = format!("from_address: {}, at: {}, size: {size},", SHARED + size, 0x300_0000);
+    let maps = fake.system.all("map ");
+    assert!(maps.iter().any(|call| call.contains("Like {") && call.contains(&like)), "{maps:#?}");
+    let made = fake.at("make MemoryFile");
+    let slot = fake.calls()[made].rsplit(' ').next().unwrap().to_string();
+    fake.after(made, &format!("write_file {slot} 0 0 {size}"));
+    fake.after(made, &format!("set_size {slot} {size}"));
+}
+
+#[test]
+fn numbers_of_a_chain_past_the_end_of_memory_or_a_file_are_refused() {
+    let past = u64::MAX - PAGE_SIZE + 1;
+    // What each case changes in which folder's memory file of which
+    // process, and the end of the refusal.
+    type Change = fn(&mut serde_json::Value, u64);
+    let cases: [(&str, bool, u32, Change, &str); 3] = [
+        (
+            "chain-beyond",
+            false,
+            2,
+            |memory, past| memory["regions"][2]["offset"] = past.into(),
+            "memory-2.json at 0x3000000: it maps shared memory beyond the first mapping of it",
+        ),
+        (
+            "chain-file",
+            false,
+            1,
+            |memory, past| memory["regions"][3]["offset"] = past.into(),
+            "its offset in its memory file is past the largest file",
+        ),
+        (
+            "chain-fork",
+            true,
+            2,
+            |memory, past| {
+                memory["regions"][1]["runs"][0]["from"]["process"]["address"] = past.into();
+            },
+            "a run of the parent image names pages past the end of memory",
+        ),
+    ];
+    for (name, in_parent, pid, change, said) in cases {
+        let (dir, parent) = chain_image(name);
+        let folder = if in_parent { &parent } else { &dir };
+        change_json(&folder.join(image::memory_name(pid)), |memory| change(memory, past));
+        let why = read_and_restore(&dir, Some(&parent)).unwrap_err();
+        assert!(why.ends_with(said), "{name}: {why}");
+    }
+}
+
+#[test]
+fn a_network_setting_the_bundle_names_keeps_the_bundles_value() {
+    let (image, dir) = image_of("settings", container());
+    let named = [Setting { name: "ip_forward", value: "0".into() }];
+    let fake = Fake::new(Vec::new());
+    let (restored, fake) = restore_with(&image, &[dir], &[], false, fake, &named);
+    restored.unwrap();
+    assert!(!fake.has("set_setting ip_forward"), "{:#?}", fake.calls());
+    assert!(fake.has("set_setting ip_local_port_range 32768\t60999"));
+    assert_eq!(fake.system.all("set_setting ").len(), image::SETTINGS.len() - 1);
 }
 
 #[test]

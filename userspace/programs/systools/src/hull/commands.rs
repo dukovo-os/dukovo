@@ -740,8 +740,10 @@ impl Context {
         let work = make_folder(&options.image.work_path)?;
         let parent = match &options.parent_path {
             None => None,
-            Some(path) if Path::new(path).is_absolute() => {
-                return Err(fail("--parent-path must be relative".into()));
+            Some(path) if !image::is_sibling(path) => {
+                return Err(fail(format!(
+                    "--parent-path {path}: it must be ../NAME, a folder beside --image-path"
+                )));
             }
             Some(path) => {
                 let real = Path::new(&options.image.image_path).join(path);
