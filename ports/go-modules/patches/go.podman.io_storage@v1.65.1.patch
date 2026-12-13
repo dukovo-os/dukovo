@@ -17,7 +17,14 @@ to enter and the identity mappings Hull gives (pkg/unshare).
 Hull keeps every layer's owners, modes and kinds in each file's
 ContainersOverrideXattr record, as storage's ForceMask does, and a
 container shows them (Dukovo's ADR 0632), so on Radix SafeChown and
-SafeLchown keep the owners asked for in the record, as on macOS. The new
+SafeLchown keep the owners asked for in the record, as on macOS. Radix,
+like Linux, keeps user.* attributes only on regular files and
+directories and refuses one elsewhere with EPERM, so SafeLchown keeps
+no record on a symbolic link, a pipe or a device, which stays its
+maker's (keepsRecord), and an unpacked symbolic link keeps the mode it
+was made with, as archive_linux.go leaves it, since fchmodat with
+AT_SYMLINK_NOFOLLOW fails on one with EOPNOTSUPP: a checkpoint exported
+with --with-previous holds the link checkpoint/parent. The new
 SafeChmod puts the mode in a file's record where it has one and gives
 the file force_mask's mode, 0700 or 0600; elsewhere it is os.Chmod. The
 new ShownStat gives the owners and mode a container shows for a file:
@@ -1123,12 +1130,33 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive.go b/go.podman.io_s
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go b/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
 --- a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
-@@ -1,4 +1,4 @@
+@@ -1,10 +1,11 @@
 -//go:build netbsd || freebsd || darwin
 +//go:build netbsd || freebsd || darwin || radix
  
  package archive
  
+ import (
+ 	"archive/tar"
+ 	"os"
++	"runtime"
+ 
+ 	"golang.org/x/sys/unix"
+ )
+@@ -30,5 +31,13 @@
+ 	if forceMask != nil {
+ 		permissionsMask = *forceMask
+ 	}
++	// On Radix, as on Linux, a symbolic link has no mode of its own:
++	// fchmodat with AT_SYMLINK_NOFOLLOW fails on one with EOPNOTSUPP, so a
++	// link is left as it was made, as archive_linux.go leaves it.
++	if runtime.GOOS == "radix" {
++		if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
++			return nil
++		}
++	}
+ 	return unix.Fchmodat(unix.AT_FDCWD, path, syscallMode(permissionsMask), unix.AT_SYMLINK_NOFOLLOW)
+ }
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/records_other.go b/go.podman.io_storage@v1.65.1/pkg/archive/records_other.go
 --- a/go.podman.io_storage@v1.65.1/pkg/archive/records_other.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/archive/records_other.go
@@ -1424,7 +1452,7 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go b/go.podman.io_s
  func parseOverrideXattr(xstat []byte) (Stat, error) {
  	var stat Stat
  	attrs := strings.Split(string(xstat), ":")
-@@ -524,8 +529,17 @@
+@@ -524,8 +529,27 @@
  	return system.Lsetxattr(path, ContainersOverrideXattr, []byte(value), 0)
  }
  
@@ -1437,13 +1465,23 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go b/go.podman.io_s
 +	return runtime.GOOS == "darwin" || runtime.GOOS == "radix"
 +}
 +
++// keepsRecord says whether a file of mode, as Lstat gives it, can keep a
++// ContainersOverrideXattr record. On Radix, as on Linux, only a regular file
++// or a directory takes user.* attributes, and setting one on a symbolic
++// link, a pipe or a device fails with EPERM, so such a file keeps no record
++// and stays its maker's, which a container shows as ShownID does (Dukovo's
++// ADR 0632). macOS keeps a record on any file.
++func keepsRecord(mode os.FileMode) bool {
++	return runtime.GOOS != "radix" || mode.IsRegular() || mode.IsDir()
++}
++
  func SafeChown(name string, uid, gid int) error {
 -	if runtime.GOOS == "darwin" {
 +	if ownersInRecords() {
  		stat := Stat{
  			Mode: os.FileMode(0o0700),
  		}
-@@ -558,7 +572,7 @@
+@@ -558,10 +582,11 @@
  }
  
  func SafeLchown(name string, uid, gid int) error {
@@ -1452,7 +1490,27 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go b/go.podman.io_s
  		stat := Stat{
  			Mode: os.FileMode(0o0700),
  		}
-@@ -590,6 +604,51 @@
++		recorded := true
+ 		xstat, err := system.Lgetxattr(name, ContainersOverrideXattr)
+ 		if err == nil && xstat != nil {
+ 			stat, err = parseOverrideXattr(xstat)
+@@ -574,10 +599,13 @@
+ 				return err
+ 			}
+ 			stat.Mode = st.Mode()
++			recorded = keepsRecord(st.Mode())
+ 		}
+ 		stat.IDs = IDPair{UID: uid, GID: gid}
+-		if err = SetContainersOverrideXattr(name, stat); err != nil {
+-			return err
++		if recorded {
++			if err = SetContainersOverrideXattr(name, stat); err != nil {
++				return err
++			}
+ 		}
+ 		uid = os.Getuid()
+ 		gid = os.Getgid()
+@@ -590,6 +618,51 @@
  	return checkChownErr(os.Lchown(name, uid, gid), name, uid, gid)
  }
  
