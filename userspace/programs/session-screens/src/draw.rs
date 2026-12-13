@@ -13,7 +13,9 @@
 //! rectangle it was drawn in.
 //!
 //! There is no wallpaper yet: the ground is the theme's ground with a
-//! gentle shade from the top of the screen to its bottom. Where a
+//! gentle shade from the top of the screen to its bottom. A prompt
+//! stands over the person's own desktop instead, blurred and dimmed
+//! ([`crate::backdrop`]), when sessiond(8) has a picture of it. Where a
 //! screen looks wrong, draw the view on the host with the built-in
 //! theme and compare it with the mockups of plan 22a.
 
@@ -21,10 +23,11 @@ use window_frame::canvas::{Canvas, Colour, Line, Rect, all_round};
 use window_frame::letters::{Face, Letters, fitted, middle};
 use window_frame::{Theme, Zoom};
 
+use crate::backdrop::Backdrop;
 use crate::view::{
-    Aid, Button, ChangePassword, Control, Entry, FieldText, FieldView, Line as Words, Mark,
-    NewPassword, Note, Page, Panel, People, Person, PowerCheck, PowerItem, Purpose, Secure,
-    TILES_SHOWN, View,
+    Aid, Button, ChangePassword, Command, Control, Entry, FieldText, FieldView, Line as Words,
+    Mark, NewPassword, Note, PERSON_PICTURE, Page, Panel, People, Person, PowerCheck, PowerItem,
+    Prompt, Purpose, Secure, TILE_PICTURE, TILES_SHOWN, View,
 };
 
 /// What the password panel says where the secure key has to be pressed
@@ -33,6 +36,10 @@ pub const SECURE_KEY_WORDS: &str = "Press Ctrl+Alt+Delete to type your password.
 
 /// What a new password's page says under the person's name.
 pub const NEW_PASSWORD_HEADING: &str = "Choose a new password";
+
+/// What a prompt's foot says, for the screen reader; [`draw`] sets the
+/// keys in caps.
+pub const PROMPT_FOOT: &str = "To be sure this is the system asking, press Ctrl+Alt+Delete.";
 
 /// What a screen is drawn with.
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +51,9 @@ pub struct Look<'a> {
     pub letters: &'a dyn Letters,
     /// How many pixels a point is across.
     pub zoom: Zoom,
+    /// The person's desktop, softened, for a prompt to stand over; the
+    /// theme's ground where there is none.
+    pub backdrop: Option<&'a Backdrop>,
 }
 
 /// A screen drawn.
@@ -71,15 +81,28 @@ pub fn button_words(view: &View, button: Button) -> &'static str {
 /// drawn.
 pub fn draw(view: &View, look: &Look<'_>, size: (u32, u32), panel_here: bool) -> Drawn {
     let screen = Rect::new(0, 0, size.0 as i32, size.1 as i32);
-    let mut pixels = vec![0; Canvas::bytes_of(&screen)];
+    let prompt = matches!(view.page, Page::Prompt(_));
+    let behind = look.backdrop.filter(|_| prompt);
+    let mut pixels = match behind {
+        Some(backdrop) => backdrop.cover(size),
+        None => vec![0; Canvas::bytes_of(&screen)],
+    };
     let mut scene = Scene::new(view, look, size, &mut pixels);
-    scene.ground();
-    scene.clock(view);
+    if behind.is_none() {
+        scene.ground();
+    }
+    // A prompt shows no clock, no name of the system and no corners:
+    // nothing but what the system asks stands out on it.
+    if !prompt {
+        scene.clock(view);
+    }
     if panel_here {
         let bottom = scene.page(view);
         scene.notice(view, bottom);
-        scene.corners(view);
-        scene.mark();
+        if !prompt {
+            scene.corners(view);
+            scene.mark();
+        }
     }
     scene.focus_ring();
     let controls = scene.controls;
@@ -178,6 +201,11 @@ impl<'a> Scene<'a> {
     /// The face of letters `points` high.
     fn face(&self, points: i32, weight: u16) -> Face {
         Face::of(self.p(points) * 10, weight)
+    }
+
+    /// The face of letters `tenths` of a point high.
+    fn fine(&self, tenths: i32, weight: u16) -> Face {
+        Face::of(self.p(tenths), weight)
     }
 
     /// The width of a line, in pixels, that the theme draws with.
@@ -312,11 +340,14 @@ impl<'a> Scene<'a> {
             Page::ChangePassword(change) => self.change_password(change, top),
             Page::PowerCheck(check) => self.power_check(check, top),
             Page::Note(note) => self.note(note, top + self.p(60)),
+            Page::Prompt(prompt) => self.prompt(prompt),
         }
     }
 
-    /// The colors and the initials of a round picture's placeholder.
-    fn avatar(&mut self, rect: Rect, shown: &str, account: &str) {
+    /// A round picture: the person's own, `picture`, when it is one of
+    /// this `rect`'s side, else the placeholder with their initials. A
+    /// transparent pixel of the picture shows the placeholder's ground.
+    fn avatar(&mut self, rect: Rect, shown: &str, account: &str, picture: Option<&[u8]>) {
         const HUES: [(u32, u32); 4] = [
             (0x5b_9be0, 0x24_5798),
             (0x78_a85c, 0x36_612a),
@@ -336,6 +367,17 @@ impl<'a> Scene<'a> {
         self.canvas.round(inner, all_round(radius - edge), |y| {
             light.towards(dark, ((y - inner.y) * 255 / inner.h.max(1)).clamp(0, 255) as u8)
         });
+        let side = usize::try_from(rect.w).unwrap_or(0);
+        if let Some(pixels) = picture.filter(|pixels| side > 0 && pixels.len() == side * side * 4) {
+            let from = |x: i32, y: i32| {
+                let at = ((y - rect.y) as usize * side + (x - rect.x) as usize) * 4;
+                let [blue, green, red, cover] =
+                    [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]];
+                Colour { red, green, blue, cover }
+            };
+            self.canvas.round_each(inner, radius - edge, from);
+            return;
+        }
         let face = Face::of(rect.w * 4, 400);
         let letters = initials(shown);
         let left = rect.x + (rect.w - self.width(face, &letters)) / 2;
@@ -348,7 +390,13 @@ impl<'a> Scene<'a> {
     fn who(&mut self, top: i32, person: &Person, picture: i32) -> i32 {
         let mid = self.size.0 / 2;
         let side = self.p(picture);
-        self.avatar(Rect::new(mid - side / 2, top, side, side), &person.shown, &person.account);
+        let picture = person.picture.as_deref().map(Vec::as_slice);
+        self.avatar(
+            Rect::new(mid - side / 2, top, side, side),
+            &person.shown,
+            &person.account,
+            picture,
+        );
         let mut y = top + side + self.p(22);
         let (name, small) = (self.face(34, 400), self.face(15, 400));
         let room = self.size.0 - self.p(80);
@@ -389,9 +437,11 @@ impl<'a> Scene<'a> {
 
     /// A box with a line around it.
     fn boxed(&mut self, rect: Rect, radius: i32, line: Colour, fill: Colour) {
+        // The fill goes on the ground and the line around it, so that a
+        // fill one sees through shows the ground and not the line.
         let hair = self.hairline();
-        self.canvas.round(rect, all_round(radius), |_| line);
         self.canvas.round(rect.grown(-hair), all_round((radius - hair).max(0)), |_| fill);
+        self.canvas.ring(rect, radius, hair, line);
     }
 
     /// Draws a button with its top left corner at `at`, and registers it.
@@ -638,7 +688,7 @@ impl<'a> Scene<'a> {
         if count == 0 {
             return top;
         }
-        let (arrow, gap, side) = (self.p(44), self.p(24), self.p(112));
+        let (arrow, gap, side) = (self.p(44), self.p(24), self.p(TILE_PICTURE));
         let room = self.size.0 - 2 * (arrow + gap + self.p(34));
         let wide = ((room - (count - 1) * gap) / count).clamp(self.p(60), self.p(150));
         let total = count * wide + (count - 1) * gap;
@@ -656,12 +706,14 @@ impl<'a> Scene<'a> {
             let rect = Rect::new(start + at as i32 * (wide + gap), top, wide, height);
             let mid = rect.x + wide / 2;
             let picture = Rect::new(mid - side / 2, top + self.p(18), side, side);
-            self.avatar(picture, &tile.shown, &tile.account);
+            let own = tile.picture.as_deref().map(Vec::as_slice);
+            self.avatar(picture, &tile.shown, &tile.account, own);
             let mut y = picture.bottom() + self.p(14);
             self.centered(mid, y, wide - self.p(8), name, &tile.shown, self.palette.text);
             y += self.rows(name) + self.p(3);
-            if tile.signed_in {
-                self.centered(mid, y, wide - self.p(8), small, "Signed in", self.palette.good);
+            if let Some(words) = tile.under() {
+                let ink = if tile.guest.is_some() { self.palette.text } else { self.palette.good };
+                self.centered(mid, y, wide - self.p(8), small, words, ink);
             }
             self.register(Control::Tile(index), rect, self.p(8));
         }
@@ -705,7 +757,7 @@ impl<'a> Scene<'a> {
         let left = mid - width / 2;
         let mut y = top;
         if let Some(person) = &panel.person {
-            y = self.who(y, person, 144);
+            y = self.who(y, person, PERSON_PICTURE);
             if panel.purpose == Purpose::Unlock {
                 let face = self.face(17, 400);
                 self.centered(mid, y + self.p(8), self.size.0, face, "Locked", self.palette.text);
@@ -758,13 +810,10 @@ impl<'a> Scene<'a> {
                 self.register(Control::Field(view.field), field, self.p(3));
                 self.register(Control::Go, go, self.p(3));
             }
-            PanelEntry::Button(purpose) => {
-                let (control, words) = match purpose {
-                    Purpose::SignIn => (Control::Button(Button::SignIn), Button::SignIn.words()),
-                    Purpose::Unlock => (Control::Button(Button::Unlock), Button::Unlock.words()),
-                };
+            PanelEntry::Button(button) => {
+                let words = button.words();
                 let left = self.size.0 / 2 - self.button_width(words) / 2;
-                self.button(control, (left, at.1), Kind::Primary, words);
+                self.button(Control::Button(*button), (left, at.1), Kind::Primary, words);
             }
         }
         at.1 + height
@@ -775,7 +824,7 @@ impl<'a> Scene<'a> {
         let (mid, width) = (self.size.0 / 2, self.p(346));
         let left = mid - width / 2;
         let on = !new.checking;
-        let mut y = self.who(top, &new.person, 144);
+        let mut y = self.who(top, &new.person, PERSON_PICTURE);
         let face = self.face(17, 400);
         self.centered(
             mid,
@@ -844,7 +893,7 @@ impl<'a> Scene<'a> {
                     .map_or(who.as_str(), |(_, rest)| rest.trim_end_matches(')'));
                 let total = side + gap + self.width(face, &words);
                 let left = (mid - total / 2).max(0);
-                self.avatar(Rect::new(left, y, side, side), shown, account);
+                self.avatar(Rect::new(left, y, side, side), shown, account, None);
                 let row = middle(self.letters, face, y, side);
                 let room = self.size.0 - left - side - gap;
                 self.left(left + side + gap, row, room, face, &words, self.palette.text);
@@ -917,7 +966,7 @@ impl<'a> Scene<'a> {
         let card = Rect::new(card_left, top, width, above + footer);
         self.card(card);
         let shield = Rect::new(card_left + pad, top + pad, icon, icon * 8 / 7);
-        self.shield(shield);
+        self.shield(shield, Colour::rgb(0xe2_7a3f));
         let text = self.palette.text;
         let mut y = top + pad;
         self.left(left, y, room, head, &check.heading, text);
@@ -960,12 +1009,12 @@ impl<'a> Scene<'a> {
         self.canvas.round(inner, all_round(radius - hair), |y| panel.fill.at(y - inner.y, inner.h));
     }
 
-    /// The shield a question about other people's work has.
-    fn shield(&mut self, rect: Rect) {
+    /// The shield a question about other people's work has, in `color`.
+    fn shield(&mut self, rect: Rect, color: Colour) {
         let (x, y, w, h) = (rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
         let corners =
             [(x, y), (x + w, y), (x + w, y + h * 0.55), (x + w / 2.0, y + h), (x, y + h * 0.55)];
-        self.canvas.shape(&corners, Colour::rgb(0xe2_7a3f));
+        self.canvas.shape(&corners, color);
         let lock = Rect::new(
             rect.x + rect.w * 3 / 10,
             rect.y + rect.h * 4 / 10,
@@ -973,6 +1022,296 @@ impl<'a> Scene<'a> {
             rect.h * 3 / 10,
         );
         self.canvas.round(lock, all_round(self.p(2)), |_| Colour::WHITE);
+    }
+
+    /// The rows of `words` in `face`, each no wider than `room`: cut at
+    /// the spaces, and inside a word that is wider than `room` alone.
+    /// A command is shown whole, so a long path or address is broken
+    /// and not cut short.
+    fn broken(&self, face: Face, room: i32, words: &str) -> Vec<String> {
+        let mut rows = Vec::new();
+        for row in self.wrapped(face, room, words) {
+            let mut rest = row.as_str();
+            while self.width(face, rest) > room {
+                let cuts: Vec<usize> = rest.char_indices().skip(1).map(|(at, _)| at).collect();
+                let fits = cuts.partition_point(|&end| self.width(face, &rest[..end]) <= room);
+                let at = match fits {
+                    0 => cuts.first().copied().unwrap_or(rest.len()),
+                    count => cuts[count - 1],
+                };
+                rows.push(rest[..at].to_owned());
+                rest = &rest[at..];
+            }
+            if !rest.is_empty() {
+                rows.push(rest.to_owned());
+            }
+        }
+        rows
+    }
+
+    /// How wide the button that shows all of a cut command is.
+    fn show_all_width(&self) -> i32 {
+        self.width(self.fine(135, 400), Button::ShowAll.words()) + 2 * self.p(12)
+    }
+
+    /// The box of a prompt's command in a column `room` wide: the
+    /// words in its rows, and its size.
+    fn command_box(&self, command: &Command, room: i32) -> CommandBox {
+        let face = self.fine(145, 400);
+        let edge = 2 * self.hairline();
+        let width = if command.cut { room - self.show_all_width() - self.p(8) } else { room };
+        let rows = if command.cut {
+            vec![command.shown.clone()]
+        } else {
+            self.broken(face, width - 2 * self.p(12) - edge, &command.shown)
+        };
+        let height = rows.len() as i32 * self.rows(face) + 2 * self.p(10) + edge;
+        CommandBox { rows, width, height }
+    }
+
+    /// How tall the body of a prompt is, under its heading: the
+    /// command, who asked, the words, the field and the lines, with
+    /// the room between them.
+    fn prompt_body_height(&self, prompt: &Prompt, command: Option<&CommandBox>, room: i32) -> i32 {
+        let (body, meta) = (self.fine(155, 400), self.fine(135, 400));
+        let mut height = self.p(4);
+        if let Some(command) = command {
+            height += command.height + self.p(14);
+        }
+        if let Some(asked_by) = &prompt.asked_by {
+            height += self.wrapped(meta, room, asked_by).len() as i32 * self.rows(meta);
+            height += self.p(14);
+        }
+        let marked = if prompt.warning { self.mark_room(Mark::Warning) } else { 0 };
+        height += self.wrapped(body, room - marked, &prompt.words).len() as i32 * self.rows(body);
+        if prompt.password.is_some() {
+            height += self.p(10) + self.p(40);
+        }
+        if !prompt.lines.is_empty() {
+            height += self.p(8) + self.lines_height(&prompt.lines, room);
+        }
+        height + self.p(20)
+    }
+
+    /// A prompt of the secure screen in a card, in the middle of the
+    /// screen and a little above it; the row under it.
+    fn prompt(&mut self, prompt: &Prompt) -> i32 {
+        let (width, pad, column) = (self.p(560), self.p(26), self.p(92));
+        let room = width - column - pad;
+        let head = self.fine(210, 600);
+        let heading = self.wrapped(head, room, &prompt.heading);
+        let heading_height = heading.len() as i32 * self.rows(head);
+        let shield = Rect::new(0, 0, self.p(50), self.p(56));
+        let header_rows = heading_height.max(shield.h);
+        let header = self.p(22) + header_rows + self.p(14);
+        let command = prompt.command.as_ref().map(|command| self.command_box(command, room));
+        let body = self.prompt_body_height(prompt, command.as_ref(), room);
+        let foot = self.hairline() + 2 * self.p(12) + self.kbd_height();
+        let choices = self.hairline() + self.p(16) + self.p(40) + self.p(16);
+        let height = header + body + choices + foot;
+        let card = Rect::new(
+            (self.size.0 - width) / 2,
+            self.size.1 / 2 - height * 52 / 100,
+            width,
+            height,
+        );
+        self.card(card);
+        let text = self.palette.text;
+        let top = card.y + self.p(22);
+        self.shield(
+            shield.moved(card.x + pad, top + (header_rows - shield.h) / 2),
+            Colour::rgb(0x3f_86d6),
+        );
+        let mut y = top + (header_rows - heading_height) / 2;
+        for row in &heading {
+            self.left(card.x + column, y, room, head, row, text);
+            y += self.rows(head);
+        }
+        let on = !prompt.checking;
+        self.prompt_body(prompt, command.as_ref(), (card.x + column, card.y + header), room);
+        let choices_top = card.bottom() - foot - choices;
+        self.prompt_choices(prompt, card, choices_top, on);
+        self.prompt_foot(Rect::new(card.x, card.bottom() - foot, card.w, foot), pad);
+        card.bottom()
+    }
+
+    /// The command, who asked, the words, the field and the lines of a
+    /// prompt, from the top left corner `at` of its column.
+    fn prompt_body(
+        &mut self,
+        prompt: &Prompt,
+        command: Option<&CommandBox>,
+        at: (i32, i32),
+        room: i32,
+    ) {
+        let (body, meta) = (self.fine(155, 400), self.fine(135, 400));
+        let (left, mut y) = (at.0, at.1 + self.p(4));
+        if let (Some(shown), Some(command)) = (&prompt.command, command) {
+            self.prompt_command(shown, command, (left, y));
+            y += command.height + self.p(14);
+        }
+        if let Some(asked_by) = &prompt.asked_by {
+            for row in self.wrapped(meta, room, asked_by) {
+                self.put((left, y), meta, &row, self.palette.muted);
+                y += self.rows(meta);
+            }
+            y += self.p(14);
+        }
+        let color = self.palette.text.towards(self.palette.muted, 70);
+        let marked = if prompt.warning { self.mark_room(Mark::Warning) } else { 0 };
+        for (at, row) in self.wrapped(body, room - marked, &prompt.words).iter().enumerate() {
+            if prompt.warning && at == 0 {
+                self.line_mark(Mark::Warning, (left, y), self.rows(body), self.palette.warn);
+            }
+            let ink = if prompt.warning { self.palette.warn } else { color };
+            self.put((left + marked, y), body, row, ink);
+            y += self.rows(body);
+        }
+        if let Some(field) = &prompt.password {
+            y += self.p(10);
+            let (field_width, go_width, height) = (self.p(300), self.p(46), self.p(40));
+            let (on, rect) = (!prompt.checking, Rect::new(left, y, field_width, height));
+            let go = Rect::new(rect.right(), y, go_width, height);
+            self.field(rect, field, Some(field.field.label()), true, on);
+            self.go(go, on);
+            self.register(Control::Field(field.field), rect, self.p(3));
+            self.register(Control::Go, go, self.p(3));
+            y += height;
+        }
+        if !prompt.lines.is_empty() {
+            y += self.p(8);
+            for line in &prompt.lines {
+                y = self.line(y, line, 0, Some(left), room);
+            }
+        }
+    }
+
+    /// The box of a prompt's command from `at`, and Show all beside it
+    /// where the command is cut.
+    fn prompt_command(&mut self, command: &Command, laid: &CommandBox, at: (i32, i32)) {
+        let face = self.fine(145, 400);
+        let rect = Rect::new(at.0, at.1, laid.width, laid.height);
+        let line = self.theme.panel.rule;
+        self.boxed(rect, self.p(4), line, Colour::rgb(0x0b_121d));
+        let ink = Colour::rgb(0xe8_f0fa);
+        let inside = self.p(12) + self.hairline();
+        let mut y = rect.y + self.p(10) + self.hairline();
+        for row in &laid.rows {
+            self.left(rect.x + inside, y, rect.w - 2 * inside, face, row, ink);
+            y += self.rows(face);
+        }
+        if !command.cut {
+            return;
+        }
+        let small = self.fine(135, 400);
+        let (width, height) = (self.show_all_width(), self.p(28));
+        let button =
+            Rect::new(rect.right() + self.p(8), rect.y + (rect.h - height) / 2, width, height);
+        let (line, fill, ink) = self.colors(Kind::Plain);
+        self.boxed(button, self.p(3), line, fill);
+        let top = middle(self.letters, small, button.y, button.h);
+        self.centered(button.x + width / 2, top, width, small, Button::ShowAll.words(), ink);
+        self.register(Control::Button(Button::ShowAll), button, self.p(3));
+    }
+
+    /// The bar of a prompt's choices, from row `top` to the foot: a rule
+    /// over it, and the buttons at its right.
+    fn prompt_choices(&mut self, prompt: &Prompt, card: Rect, top: i32, on: bool) {
+        let (pad, hair) = (self.p(26), self.hairline());
+        let bar = Rect::new(card.x + hair, top + hair, card.w - 2 * hair, self.p(72));
+        self.canvas.fill(bar, Colour::BLACK.covering(46));
+        self.canvas.fill(Rect::new(card.x, top, card.w, hair), self.theme.panel.rule);
+        let items: Vec<(Control, Kind, &str)> = prompt
+            .choices
+            .iter()
+            .map(|&choice| {
+                let first = prompt.choices.first() == Some(&choice);
+                let primary = first
+                    && matches!(
+                        choice,
+                        Button::Allow | Button::AllowOnce | Button::Confirm | Button::Yes
+                    );
+                let kind = if primary { Kind::Primary } else { Kind::Plain };
+                (Control::Button(choice), kind, choice.words())
+            })
+            .collect();
+        let mut x = card.right() - pad - self.buttons_width(&items);
+        for &(control, kind, words) in &items {
+            let rect = self.button(control, (x, top + hair + self.p(16)), kind, words);
+            if !on {
+                self.dim(rect);
+            }
+            x += rect.w + self.p(14);
+        }
+    }
+
+    /// How tall a key cap of a prompt's foot is.
+    fn kbd_height(&self) -> i32 {
+        self.rows(self.fine(125, 400)) + self.p(5)
+    }
+
+    /// The foot of a prompt, in `foot`: a keyboard, and what to press
+    /// to be sure the system is asking, with the keys as caps. `pad` is
+    /// the room at its left.
+    fn prompt_foot(&mut self, foot: Rect, pad: i32) {
+        let (words, caps) = (self.fine(135, 400), self.fine(125, 400));
+        let (hair, gap, color) = (self.hairline(), self.p(10), self.palette.muted);
+        self.canvas.round(
+            Rect::new(foot.x + hair, foot.y, foot.w - 2 * hair, foot.h - hair),
+            [
+                0,
+                0,
+                self.theme.panel.radius.max(self.p(5)) - hair,
+                self.theme.panel.radius.max(self.p(5)) - hair,
+            ],
+            |_| Colour::BLACK.covering(70),
+        );
+        self.canvas.fill(Rect::new(foot.x, foot.y, foot.w, hair), self.theme.panel.rule);
+        let middle_row = foot.y + hair + (foot.h - hair) / 2;
+        let mut x = foot.x + pad;
+        let unit = self.p(1) as f32;
+        let (icon_left, icon_top) = (x as f32, (middle_row - self.p(7)) as f32);
+        let icon = Rect::new(x, middle_row - self.p(7), self.p(18), self.p(14));
+        self.canvas.ring(icon, self.p(2), self.p(1).max(1), color);
+        let at = |across: f32, down: f32| (icon_left + across * unit, icon_top + down * unit);
+        let keys = [4.0, 7.0, 10.0, 13.0]
+            .map(|across| Line { from: at(across, 5.0), to: at(across + 1.0, 5.0) });
+        self.canvas.stroke(&keys, unit * 1.4, color);
+        self.canvas.stroke(&[Line { from: at(5.0, 9.0), to: at(13.0, 9.0) }], unit * 1.4, color);
+        x += icon.w + gap;
+        let at_keys = PROMPT_FOOT.find("Ctrl").unwrap_or(PROMPT_FOOT.len());
+        let lead = PROMPT_FOOT[..at_keys].trim_end();
+        let row = middle(self.letters, words, foot.y + hair, foot.h - hair);
+        self.put((x, row), words, lead, color);
+        x += self.width(words, lead) + gap;
+        for (at, key) in PROMPT_FOOT[at_keys..].trim_end_matches('.').split('+').enumerate() {
+            if at > 0 {
+                let plus = middle(self.letters, words, foot.y + hair, foot.h - hair);
+                self.put((x, plus), words, "+", color);
+                x += self.width(words, "+") + gap;
+            }
+            x += self.key_cap((x, middle_row), caps, key) + gap;
+        }
+    }
+
+    /// A key cap with `key` on it, its left edge at column `at.0` and
+    /// its middle at row `at.1`; how wide it is.
+    fn key_cap(&mut self, at: (i32, i32), face: Face, key: &str) -> i32 {
+        let hair = self.hairline();
+        let rect = Rect::new(
+            at.0,
+            at.1 - self.kbd_height() / 2,
+            self.width(face, key) + 2 * self.p(6) + 2 * hair,
+            self.kbd_height(),
+        );
+        let (line, fill) = (self.palette.muted, self.theme.panel.fill.bottom);
+        self.boxed(rect, self.p(3), line, fill);
+        let base =
+            Rect::new(rect.x + self.p(3), rect.bottom() - 2 * hair, rect.w - 2 * self.p(3), hair);
+        self.canvas.fill(base, line);
+        let top = middle(self.letters, face, rect.y, rect.h - self.p(1));
+        self.put((rect.x + hair + self.p(6), top), face, key, self.palette.text);
+        rect.w
     }
 
     /// The two buttons and the menus at the bottom.
@@ -1151,10 +1490,18 @@ impl<'a> Scene<'a> {
     }
 }
 
+/// How a prompt's command box is laid out: its words in rows, and its
+/// size.
+struct CommandBox {
+    rows: Vec<String>,
+    width: i32,
+    height: i32,
+}
+
 /// What a panel takes its password in, for [`Scene::entry`].
 enum PanelEntry<'a> {
     Field(&'a FieldView),
-    Button(Purpose),
+    Button(Button),
 }
 
 impl Panel {
@@ -1162,7 +1509,11 @@ impl Panel {
     fn entry_of(&self) -> PanelEntry<'_> {
         match &self.password {
             Entry::Field(view) => PanelEntry::Field(view),
-            Entry::Button => PanelEntry::Button(self.purpose),
+            Entry::Button => PanelEntry::Button(match self.purpose {
+                Purpose::SignIn => Button::SignIn,
+                Purpose::Unlock => Button::Unlock,
+            }),
+            Entry::AskForTime => PanelEntry::Button(Button::AskForTime),
         }
     }
 }
@@ -1178,12 +1529,14 @@ fn initials(shown: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::{Corners, Field, TileView};
+    use crate::backdrop::Backdrop;
+    use crate::view::{Command, Corners, Field, TileView};
+    use std::sync::Arc;
     use window_frame::letters::Fixed;
     use window_frame::theme::{Chosen, Scheme, Source};
 
     fn person() -> Person {
-        Person { shown: "Ana Lima".into(), account: "ana".into() }
+        Person { shown: "Ana Lima".into(), account: "ana".into(), picture: None }
     }
 
     fn hidden(field: Field, count: usize) -> FieldView {
@@ -1223,12 +1576,75 @@ mod tests {
         })
     }
 
+    /// A prompt for a password, with the answers `choices`.
+    fn prompt(command: Option<(&str, bool)>, choices: &[Button]) -> Prompt {
+        Prompt {
+            heading: "Terminal wants to run a command as administrator".into(),
+            command: command.map(|(shown, cut)| Command { shown: shown.into(), cut }),
+            asked_by: Some("Asked by elevate, started in Terminal by ana".into()),
+            words: "Type ana's password to allow it.".into(),
+            warning: false,
+            password: Some(hidden(Field::Password, 11)),
+            lines: Vec::new(),
+            choices: choices.to_vec(),
+            checking: false,
+        }
+    }
+
+    /// The prompts: a password for a program with its command cut and
+    /// shown all, an app's question with a warning, a question of
+    /// `bundle grant`, a check that it is the person, and one that is
+    /// checking.
+    fn prompts() -> Vec<Page> {
+        let long = "service restart sshd --reason \"the host key changed after the update of the \
+                    base image and every client must see the new one\" /var/lib/containers/storage/overlay/0123456789abcdef0123456789abcdef0123456789abcdef";
+        let cancel = [Button::Allow, Button::Cancel];
+        let mut warning =
+            prompt(None, &[Button::AllowOnce, Button::AlwaysAllow, Button::DontAllow]);
+        warning.heading = "Notes wants to read what other apps keep".into();
+        warning.asked_by = None;
+        warning.words = "Passwords saved by Browser and Mail are kept there. Only allow it for \
+                         an app you trust."
+            .into();
+        warning.warning = true;
+        warning.password = None;
+        let mut grant = prompt(None, &[Button::Yes, Button::No]);
+        grant.heading = "Allow Photos to use the camera?".into();
+        grant.password = None;
+        grant.words = "Photos asks to share the camera with the apps it opens.".into();
+        let mut confirm = prompt(None, &[Button::Confirm, Button::Cancel]);
+        confirm.heading = "Notes wants to make sure it's you".into();
+        confirm.asked_by =
+            Some("Notes learns only whether you confirmed. It never sees your password.".into());
+        confirm.words =
+            "\u{201c}Show the passwords saved in this notebook.\u{201d} Type ana's password to confirm."
+                .into();
+        let mut checking = prompt(Some(("service restart sshd", false)), &cancel);
+        checking.checking = true;
+        let mut wrong = prompt(Some(("service restart sshd", false)), &cancel);
+        wrong.lines = lines();
+        [
+            prompt(Some(("service restart sshd --reason \"the host\u{2026}", true)), &cancel),
+            prompt(Some((long, false)), &cancel),
+            warning,
+            grant,
+            confirm,
+            checking,
+            wrong,
+            prompt(Some(("service restart sshd", false)), &cancel),
+        ]
+        .map(Page::Prompt)
+        .to_vec()
+    }
+
     /// One view of every kind of page, with the corners' menus open.
     fn pages() -> Vec<View> {
         let tile = |at: usize| TileView {
             shown: format!("Person {at}"),
             account: format!("p{at}"),
             signed_in: at == 0,
+            picture: None,
+            guest: None,
         };
         let tiles = |count: usize, first: usize| {
             Page::People(People { tiles: (0..count).map(tile).collect(), first })
@@ -1295,6 +1711,7 @@ mod tests {
             }),
             Page::Note(Note { words: "The desktop is starting.".into(), button: None }),
         ];
+        let pages = pages.into_iter().chain(prompts()).collect::<Vec<_>>();
         pages
             .into_iter()
             .map(|page| {
@@ -1316,7 +1733,7 @@ mod tests {
             let theme = source.theme(Chosen { scheme, ..source.first() });
             for whole in [1.0, 2.0] {
                 let zoom = Zoom::of(whole).unwrap();
-                let look = Look { theme: &theme, letters: &letters, zoom };
+                let look = Look { theme: &theme, letters: &letters, zoom, backdrop: None };
                 let size = (1280 * whole as u32, 800 * whole as u32);
                 check(&look, size, &format!("{} at {whole}", scheme.name()));
             }
@@ -1326,6 +1743,64 @@ mod tests {
     fn pixel(drawn: &Drawn, size: (u32, u32), x: i32, y: i32) -> [u8; 4] {
         let at = (y as usize * size.0 as usize + x as usize) * 4;
         drawn.pixels[at..at + 4].try_into().unwrap()
+    }
+
+    /// A panel's picture of `side` pixels: red on its left half, and
+    /// fully transparent on its right half.
+    fn half_red(side: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for _ in 0..side {
+            for x in 0..side {
+                bytes.extend(if x < side / 2 { [0, 0, 255, 255] } else { [0, 255, 0, 0] });
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_picture_shows_inside_the_circle_and_the_corners_keep_the_ground() {
+        let source = Source::built_in();
+        let letters = Fixed::new();
+        let theme = source.theme(Chosen { scheme: Scheme::ALL[0], ..source.first() });
+        let look =
+            Look { theme: &theme, letters: &letters, zoom: Zoom::of(1.0).unwrap(), backdrop: None };
+        let size = (1280, 800);
+        let page = |picture: Option<Arc<Vec<u8>>>| {
+            let mut panel = panel(Purpose::SignIn, Entry::Button);
+            if let Page::Panel(inner) = &mut panel {
+                inner.person.as_mut().unwrap().picture = picture;
+            }
+            view(panel)
+        };
+        let plain = draw(&page(None), &look, size, true);
+        let with = draw(&page(Some(Arc::new(half_red(144)))), &look, size, true);
+        // The circle is 144 pixels across, from x 568 and y 160.
+        assert_eq!(pixel(&with, size, 600, 232), [0, 0, 255, 255]);
+        // Where the picture is transparent the placeholder's ground shows,
+        // without its letters, which are drawn at the middle.
+        assert_eq!(pixel(&with, size, 680, 190), pixel(&plain, size, 680, 190));
+        assert_ne!(pixel(&with, size, 640, 232), pixel(&plain, size, 640, 232));
+        // The square's corners lie outside the circle.
+        for (x, y) in [(569, 161), (710, 161), (569, 302), (710, 302)] {
+            assert_eq!(pixel(&with, size, x, y), pixel(&plain, size, x, y), "{x} {y}");
+        }
+    }
+
+    #[test]
+    fn a_picture_of_another_side_is_not_drawn() {
+        let source = Source::built_in();
+        let letters = Fixed::new();
+        let theme = source.theme(Chosen { scheme: Scheme::ALL[0], ..source.first() });
+        let look =
+            Look { theme: &theme, letters: &letters, zoom: Zoom::of(1.0).unwrap(), backdrop: None };
+        let size = (1280, 800);
+        let mut wrong = panel(Purpose::SignIn, Entry::Button);
+        if let Page::Panel(inner) = &mut wrong {
+            inner.person.as_mut().unwrap().picture = Some(Arc::new(half_red(100)));
+        }
+        let plain = draw(&view(panel(Purpose::SignIn, Entry::Button)), &look, size, true);
+        let with = draw(&view(wrong), &look, size, true);
+        assert_eq!(with.pixels, plain.pixels);
     }
 
     #[test]
@@ -1372,7 +1847,9 @@ mod tests {
             for screen in pages() {
                 let plain = draw(&screen, look, size, true);
                 let controls = screen.controls();
-                let sampled = [0, controls.len() / 2, controls.len() - 1];
+                // A prompt being checked has nothing to reach.
+                let Some(last) = controls.len().checked_sub(1) else { continue };
+                let sampled = [0, controls.len() / 2, last];
                 for control in sampled.map(|at| controls[at]) {
                     let mut focused = screen.clone();
                     focused.focus = Some(control);
@@ -1419,7 +1896,7 @@ mod tests {
         let source = Source::built_in();
         let letters = Fixed::new();
         let theme = source.theme(Chosen { scheme: Scheme::Dark, ..source.first() });
-        let look = Look { theme: &theme, letters: &letters, zoom: Zoom::ONE };
+        let look = Look { theme: &theme, letters: &letters, zoom: Zoom::ONE, backdrop: None };
         let size = (400, 300);
         let drawn = draw(&pages()[13], &look, size, false);
         assert_ne!(pixel(&drawn, size, 390, 2), pixel(&drawn, size, 390, 297));
@@ -1431,7 +1908,7 @@ mod tests {
         let source = Source::built_in();
         let letters = Fixed::new();
         let theme = source.theme(Chosen { scheme: Scheme::Dark, ..source.first() });
-        let look = Look { theme: &theme, letters: &letters, zoom: Zoom::ONE };
+        let look = Look { theme: &theme, letters: &letters, zoom: Zoom::ONE, backdrop: None };
         let size = (1280, 800);
         let dark_dots = |count: usize| {
             let screen = view(panel(Purpose::SignIn, Entry::Field(hidden(Field::Password, count))));
@@ -1467,6 +1944,73 @@ mod tests {
     }
 
     #[test]
+    fn a_checking_prompt_draws_its_field_and_choices_and_reaches_none_of_them() {
+        each_look(|look, size, name| {
+            let checking = pages()
+                .into_iter()
+                .find(|screen| matches!(&screen.page, Page::Prompt(prompt) if prompt.checking));
+            let drawn = draw(&checking.unwrap(), look, size, true);
+            let page: Vec<Control> = drawn.controls.iter().map(|c| c.0).collect();
+            assert!(
+                page.iter()
+                    .all(|c| !matches!(c, Control::Field(_) | Control::Go | Control::Button(_))),
+                "{name}: {page:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_cut_command_has_show_all_beside_it_and_a_whole_one_has_none() {
+        each_look(|look, size, name| {
+            let (cut, whole) = (prompts().remove(0), prompts().remove(1));
+            let reached = |page: Page| {
+                let drawn = draw(&view(page), look, size, true);
+                drawn.controls.iter().any(|c| c.0 == Control::Button(Button::ShowAll))
+            };
+            assert!(reached(cut), "{name}");
+            assert!(!reached(whole), "{name}");
+        });
+    }
+
+    #[test]
+    fn the_choices_of_a_prompt_are_in_order_and_the_first_allowing_one_is_primary() {
+        each_look(|look, size, name| {
+            let warning = view(prompts().remove(2));
+            let drawn = draw(&warning, look, size, true);
+            let buttons: Vec<(Button, i32)> = drawn
+                .controls
+                .iter()
+                .filter_map(|(c, rect)| match c {
+                    Control::Button(button) => Some((*button, rect.x)),
+                    _ => None,
+                })
+                .collect();
+            let wanted = [Button::AllowOnce, Button::AlwaysAllow, Button::DontAllow];
+            assert_eq!(buttons.iter().map(|b| b.0).collect::<Vec<_>>(), wanted, "{name}");
+            assert!(buttons.windows(2).all(|pair| pair[0].1 < pair[1].1), "{name}");
+        });
+    }
+
+    #[test]
+    fn a_backdrop_is_the_ground_of_a_prompt_and_of_no_other_page() {
+        let source = Source::built_in();
+        let letters = Fixed::new();
+        let theme = source.theme(Chosen { scheme: Scheme::Dark, ..source.first() });
+        let size = (640, 400);
+        let backdrop = Backdrop::soften([200, 100, 50, 255].repeat(64 * 40), (64, 40)).unwrap();
+        let look =
+            Look { theme: &theme, letters: &letters, zoom: Zoom::ONE, backdrop: Some(&backdrop) };
+        let screens = pages();
+        let prompt = screens.iter().find(|s| matches!(s.page, Page::Prompt(_))).unwrap();
+        let over = draw(prompt, &look, size, true);
+        assert_eq!(pixel(&over, size, 5, 5), [110, 55, 27, 255]);
+        assert!(over.pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
+        let panel = draw(&screens[2], &look, size, true);
+        let plain = Look { backdrop: None, ..look };
+        assert_eq!(panel.pixels, draw(&screens[2], &plain, size, true).pixels);
+    }
+
+    #[test]
     fn initials_are_the_capitals_of_the_first_and_the_last_word() {
         assert_eq!(initials("Ana Lima"), "AL");
         assert_eq!(initials("ana maria de lima"), "AL");
@@ -1480,5 +2024,104 @@ mod tests {
         assert_eq!(button_words(&screens[10], Button::ChangePassword), "Change");
         assert_eq!(button_words(&screens[8], Button::ChangePassword), "Change a password");
         assert_eq!(button_words(&screens[8], Button::Lock), "Lock");
+    }
+
+    /// A made-up desktop of `size` pixels: a gradient with a dark
+    /// terminal and a pale page of text over it, for a prompt to stand
+    /// over.
+    fn sample_desktop(size: (u32, u32)) -> Vec<u8> {
+        let (width, height) = (size.0 as usize, size.1 as usize);
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        let inside = |x: usize, y: usize, (left, top, wide, high): (usize, usize, usize, usize)| {
+            x >= left * width / 1440
+                && x < (left + wide) * width / 1440
+                && y >= top * height / 810
+                && y < (top + high) * height / 810
+        };
+        for y in 0..height {
+            for x in 0..width {
+                let shade = (y * 60 / height) as u8;
+                let (red, green, blue) = if inside(x, y, (120, 90, 820, 470)) {
+                    (8, 12, 20)
+                } else if inside(x, y, (700, 330, 620, 380)) {
+                    (110, 112, 118)
+                } else {
+                    (14 - shade / 6, 40 - shade / 2, 90 - shade)
+                };
+                pixels.extend_from_slice(&[blue, green, red, 255]);
+            }
+        }
+        pixels
+    }
+
+    /// The fonts of the folder `SCREENS_FONTS` names (or the image's),
+    /// else the consoles' letters.
+    fn render_letters(source: &Source) -> Box<dyn window_frame::letters::Letters> {
+        let folder =
+            std::env::var("SCREENS_FONTS").unwrap_or_else(|_| "/system/resources/fonts".to_owned());
+        match window_frame::letters::Fonts::load(std::path::Path::new(&folder), &source.fonts()) {
+            Ok(fonts) => Box::new(fonts),
+            Err(error) => {
+                eprintln!("no desktop fonts ({error}): drawing with the consoles' letters");
+                Box::new(Fixed::new())
+            }
+        }
+    }
+
+    /// Writes `drawn` as the PNG `name` in `folder`.
+    fn write_png(folder: &std::path::Path, name: &str, drawn: &Drawn, size: (u32, u32)) {
+        let rgb: Vec<u8> =
+            drawn.pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
+        let file = std::fs::File::create(folder.join(name)).unwrap();
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size.0, size.1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&rgb).unwrap();
+    }
+
+    /// Draws every page of the table, and the prompts over a sample
+    /// desktop, at 1440 by 810 points and zoom 2, as PNG files in the
+    /// folder `SCREENS_OUT` names, to be held against the mockups of
+    /// plan 22a. `SCREENS_FONTS` names the folder of the fonts.
+    #[test]
+    #[ignore = "writes pictures into the folder SCREENS_OUT"]
+    fn every_page_is_written_as_a_picture() {
+        let folder = std::path::PathBuf::from(std::env::var("SCREENS_OUT").unwrap());
+        std::fs::create_dir_all(&folder).unwrap();
+        let source = Source::built_in();
+        let theme = source.theme(Chosen { scheme: Scheme::Dark, ..source.first() });
+        let letters = render_letters(source);
+        let size = (2880, 1620);
+        let desktop = Backdrop::soften(sample_desktop(size), size).unwrap();
+        let plain = Look {
+            theme: &theme,
+            letters: &*letters,
+            zoom: Zoom::of(2.0).unwrap(),
+            backdrop: None,
+        };
+        for (at, screen) in pages().iter().enumerate() {
+            write_png(
+                &folder,
+                &format!("page-{at:02}.png"),
+                &draw(screen, &plain, size, true),
+                size,
+            );
+        }
+        let over = Look { backdrop: Some(&desktop), ..plain };
+        for (at, page) in prompts().into_iter().enumerate() {
+            let mut screen = view(page);
+            screen.focus = screen.controls().first().copied();
+            if let Some(field) =
+                screen.controls().into_iter().find(|c| matches!(c, Control::Field(_)))
+            {
+                screen.focus = Some(field);
+            }
+            write_png(
+                &folder,
+                &format!("prompt-{at}.png"),
+                &draw(&screen, &over, size, true),
+                size,
+            );
+        }
     }
 }

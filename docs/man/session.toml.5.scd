@@ -57,8 +57,19 @@ a person unlocks theirs with their password.
 	screen. 60 as built. 0 never.
 
 *auto-sign-in =* _name_
-	The account that signs in at start with no password. Read from a
-	later step on and ignored now.
+	The account whose session opens by itself, with no password, at
+	*sessiond*'s first start after each boot. *sessiond* marks that start
+	with _/system/live/sessiond/booted_, which a new boot makes anew, so
+	a restart of *sessiond* opens nothing: the person may have signed out
+	since. The session's keyring stays closed until its first unlock
+	with the password. The account must be a person's that signs in at
+	the screen and no administrator's (SES-104); the guest is refused.
+	*session auto* and *session settings --auto-sign-in* (*session*(1))
+	write it and check this; *authd*(8) checks again at the boot, since
+	an account may have become an administrator after, and a managed
+	account outside its hours, one that is disabled or ended and one
+	that must choose a new password are refused too. The sign-in screen
+	shows as usual then, and the log says why. Not set as built.
 
 A value of the wrong kind is said in the log and the key is as built.
 A key that is not in this list is kept and said once in the log.
@@ -88,4 +99,4 @@ _/system/settings/session.toml_
 
 # SEE ALSO
 
-*sessiond*(8), *session*(1), *windowd.json*(5), *prompt.toml*(5)
+*sessiond*(8), *session*(1), *authd*(8), *windowd.json*(5), *prompt.toml*(5), SES-104

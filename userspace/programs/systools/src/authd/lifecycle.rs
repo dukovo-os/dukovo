@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Accounts' end dates and the mark that has a password changed at the
-//! next sign-in (ADR 1115), which only authd reads and writes.
+//! next sign-in (ADR 1115), and the mark of the guest (ADR 1126), which
+//! only authd reads and writes.
 //!
 //! [`LIFECYCLE`] has a line for each fact, `NUMBER KEY VALUE`, as the
 //! managed accounts' file has: `expires DAY`, the last day the account is
-//! usable; `change-password yes`, the mark; and `password-changed
-//! SECONDS`, when its password was last set. Numbers are never given
-//! again (ADR 0220), so a rename keeps the lines. A line whose key this
+//! usable; `change-password yes`, the mark; `password-changed SECONDS`,
+//! when its password was last set; and `guest yes`, on the guest's
+//! account alone. Numbers are never given again (ADR 0220), so a rename
+//! keeps the lines; the guest's are, from its block, and its lines go
+//! with each number it leaves. A line whose key this
 //! does not know is kept as it is when the file is written again, and one
 //! of a known key whose value cannot be read is kept and said once in the
 //! log; its fact is then none.
@@ -61,6 +64,8 @@ enum Fact {
     ChangePassword,
     /// When its password was last set, in seconds since 1970.
     PasswordChanged(i64),
+    /// It is the guest's account (ADR 1126).
+    Guest,
 }
 
 impl Fact {
@@ -69,6 +74,7 @@ impl Fact {
             "expires" => Fact::Expires(Day::parse(value).ok()?),
             "change-password" if value == "yes" => Fact::ChangePassword,
             "password-changed" => Fact::PasswordChanged(value.parse().ok()?),
+            "guest" if value == "yes" => Fact::Guest,
             _ => return None,
         })
     }
@@ -78,13 +84,14 @@ impl Fact {
             Fact::Expires(_) => "expires",
             Fact::ChangePassword => "change-password",
             Fact::PasswordChanged(_) => "password-changed",
+            Fact::Guest => "guest",
         }
     }
 
     fn value(self) -> String {
         match self {
             Fact::Expires(day) => day.to_string(),
-            Fact::ChangePassword => "yes".into(),
+            Fact::ChangePassword | Fact::Guest => "yes".into(),
             Fact::PasswordChanged(at) => at.to_string(),
         }
     }
@@ -97,7 +104,7 @@ impl Fact {
 }
 
 /// The keys this reads: a line of one of them that cannot be read is said.
-const KNOWN: [&str; 3] = ["expires", "change-password", "password-changed"];
+const KNOWN: [&str; 4] = ["expires", "change-password", "password-changed", "guest"];
 
 /// A line of the file: a fact of an account, or a line kept as it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,6 +214,19 @@ impl Lifecycle {
         self.facts(number).any(|fact| fact == Fact::ChangePassword)
     }
 
+    /// Whether `number` is marked the guest's account.
+    pub(super) fn is_guest(&self, number: u32) -> bool {
+        self.facts(number).any(|fact| fact == Fact::Guest)
+    }
+
+    /// The numbers marked the guest's: one, when the guest is on.
+    pub(super) fn guests(&self) -> impl Iterator<Item = u32> + '_ {
+        self.lines.iter().filter_map(|line| match line {
+            Line::Fact { number, fact: Fact::Guest } => Some(*number),
+            _ => None,
+        })
+    }
+
     /// What authd answers of `number`.
     pub(super) fn of(&self, number: u32) -> lifecycle::Lifecycle {
         lifecycle::Lifecycle {
@@ -259,6 +279,12 @@ impl Lifecycle {
     /// since 1970.
     pub(super) fn set_password_changed(&mut self, number: u32, at: i64) -> bool {
         self.set(number, Fact::PasswordChanged(0), Some(Fact::PasswordChanged(at)))
+    }
+
+    /// Marks `number` the guest's account, or not: whether that changed
+    /// it.
+    pub(super) fn set_guest(&mut self, number: u32, guest: bool) -> bool {
+        self.set(number, Fact::Guest, guest.then_some(Fact::Guest))
     }
 
     /// Takes away every line of `number`, those this does not read too:
@@ -538,6 +564,27 @@ mod tests {
         let mut new = Lifecycle::default();
         assert!(new.set_change_password(1004, true));
         assert_eq!(new.text(), format!("{HEADER}\n1004 change-password yes\n"));
+    }
+
+    #[test]
+    fn the_guest_is_marked_by_its_number() {
+        let mut lifecycle = Lifecycle::parse(FILE);
+        assert!(!lifecycle.is_guest(59_000));
+        assert!(lifecycle.set_guest(59_000, true));
+        assert!(!lifecycle.set_guest(59_000, true));
+        assert!(lifecycle.text().ends_with("59000 guest yes\n"), "{}", lifecycle.text());
+        assert!(lifecycle.is_guest(59_000) && !lifecycle.is_guest(1001));
+        assert_eq!(lifecycle.guests().collect::<Vec<_>>(), [59_000]);
+        // Read back as written; a value other than `yes` marks nothing.
+        let read = Lifecycle::parse(&lifecycle.text());
+        assert!(read.is_guest(59_000));
+        assert!(!Lifecycle::parse("59001 guest no\n").is_guest(59_001));
+        // Its next number takes the mark from the last.
+        assert!(lifecycle.forget(59_000));
+        assert!(lifecycle.set_guest(59_001, true));
+        assert_eq!(lifecycle.guests().collect::<Vec<_>>(), [59_001]);
+        assert!(lifecycle.set_guest(59_001, false));
+        assert_eq!(lifecycle.guests().count(), 0);
     }
 
     #[test]

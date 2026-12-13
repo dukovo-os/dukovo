@@ -72,11 +72,19 @@
 //! screen-session\0alice\0secret\0
 //! screen-new-password\09f86d081...\0new secret\0
 //! screen-ready\0412\0
+//! screen-terminal\0412\0
 //! screen-unlock\0412\0secret\0
 //! end-screen-session\0412\0asked\0
 //! screen-events\0
 //! screen-sessions\0412,530\0
 //! session-of\0412\0
+//! guest\0on\0
+//! guest\0off\0now\0
+//! set-picture\0alice\0
+//! set-picture\0alice\0remove\0
+//! ask-time-for\0kim\030\0secret\0
+//! screen-start\0alice\0auto\0
+//! screen-start\0alice\0asked\0terminal\0
 //! ```
 //!
 //! The web console's requests, `console` and a verb, are in
@@ -481,10 +489,16 @@ pub enum Request {
     /// Lock elevate in the asker's terminal pane again, as `sudo -k`
     /// does. Anyone may ask.
     Forget,
-    /// Ask for passwords on the consoles (ADR 0251): authd writes
-    /// [`Prompt`] lines on this connection, which stays open. Root's to
-    /// ask, as consoled runs as root; a later one takes over.
-    Prompts,
+    /// Ask for passwords and answers (ADR 0251): authd writes [`Prompt`]
+    /// lines on this connection, which stays open. On the consoles,
+    /// `prompts`, root's to ask, as consoled runs as root; on the screen
+    /// sessions' secure screen, `prompts screen`, the account `session`'s
+    /// (ADR 1123). A later one of either kind takes over from the
+    /// earlier.
+    Prompts {
+        /// Whether it is sessiond's, for the screen sessions.
+        screen: bool,
+    },
     /// What the person at the console typed for prompt `id`, from the
     /// program that asked [`Request::Prompts`].
     Prompted {
@@ -501,8 +515,11 @@ pub enum Request {
     /// `elsewhere` when the terminal is not a console's or nothing asks
     /// on the consoles.
     Choose {
-        /// The asker's terminal, as /processes names it.
+        /// The asker's terminal, as /processes names it, or `none`.
         terminal: String,
+        /// The asker's login session (ADR 1121), 0 for none: a question
+        /// asked in a screen session is asked on its secure screen.
+        login: u64,
         /// Whose question it is.
         name: String,
         /// What kind of question, which decides its keys and colours.
@@ -847,6 +864,13 @@ pub enum Request {
         /// The session.
         number: u64,
     },
+    /// The person in screen session `number` pressed Ctrl+Alt+T: authd
+    /// starts a terminal in it, as their own program in their own
+    /// domain, as it starts their first (sessiond's to ask).
+    ScreenTerminal {
+        /// The session.
+        number: u64,
+    },
     /// Unlocks screen session `number` if `password` is its person's.
     ScreenUnlock {
         /// The session.
@@ -877,6 +901,51 @@ pub enum Request {
     SessionOf {
         /// The login session's number.
         login: u64,
+    },
+    /// Turns the guest on, making its account, or off, removing it (ADR
+    /// 1126): root's to ask. `now` ends a guest session that runs first,
+    /// which is refused otherwise; it goes with `off` alone.
+    Guest {
+        /// Whether the guest is to be on.
+        on: bool,
+        /// Whether a guest session that runs is ended for it.
+        now: bool,
+    },
+    /// Sets account `name`'s picture (ADR 1127) from the memory file sent
+    /// with the request's first bytes, or removes it when `remove`: the
+    /// person's own, or root's for anyone; never the guest's. authd checks
+    /// the kind, size and header and never decodes it.
+    SetPicture {
+        /// The account.
+        name: String,
+        /// Whether the picture is removed, with no file sent.
+        remove: bool,
+    },
+    /// More time past managed person `name`'s hours, asked at their lock
+    /// screen when time is up (ADR 1111): the account `session`'s to ask,
+    /// with the person's own password, as [`Request::AskTime`] from them.
+    AskTimeFor {
+        /// The person.
+        name: String,
+        /// Their password.
+        password: Vec<u8>,
+        /// How many minutes, 1 to [`managed::MORE_MAX`].
+        minutes: u32,
+    },
+    /// Opens `name`'s screen session with no password, as root's `session
+    /// start` and the boot's automatic sign-in ask sessiond to: the
+    /// account `session`'s to ask, with the two descriptors of
+    /// [`Request::ScreenSession`], and answered as it is. `command`, when
+    /// not empty, takes the place of the person's `at_sign_in` list.
+    ScreenStart {
+        /// The person.
+        name: String,
+        /// Whether it is the automatic sign-in, which an administrator's
+        /// account is refused (SES-104).
+        auto: bool,
+        /// The program and its arguments to start in place of the
+        /// person's own; empty for theirs.
+        command: Vec<String>,
     },
 }
 
@@ -1523,6 +1592,9 @@ pub const JOB_ENDED: &str = "its owner's account has ended";
 pub const JOB_OUT_OF_HOURS: &str = "its owner is outside their sign-in hours";
 /// Why a job did not run: its owner is no person's account, nor root's.
 pub const JOB_NO_USER: &str = "its owner is no person's account";
+/// Why a job did not run: its owner is the guest, who has no jobs (ADR
+/// 1126).
+pub const JOB_GUEST: &str = "its owner is the guest, whose jobs never run";
 
 /// The longest name of an entry in a keyring, in bytes.
 pub const KEYRING_NAME_MAX: usize = 256;
@@ -1586,6 +1658,18 @@ pub enum Prompted {
     Cancelled,
     /// The terminal is not a console's: the asker asks itself.
     Elsewhere,
+}
+
+/// Shows what kind of answer it is, and never a password's bytes.
+impl std::fmt::Debug for Prompted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Prompted::Password(_) => write!(f, "Password(..)"),
+            Prompted::Chose(choice) => write!(f, "Chose({})", choice.word()),
+            Prompted::Cancelled => write!(f, "Cancelled"),
+            Prompted::Elsewhere => write!(f, "Elsewhere"),
+        }
+    }
 }
 
 /// The kind of a [`Request::Choose`] question.
@@ -1910,7 +1994,8 @@ impl Request {
                 vec![b"unlock", kind, password]
             }
             Request::Forget => vec![b"forget"],
-            Request::Prompts => vec![b"prompts"],
+            Request::Prompts { screen: false } => vec![b"prompts"],
+            Request::Prompts { screen: true } => vec![b"prompts", b"screen"],
             Request::Prompted { id, typed } => {
                 id_text = id.to_string();
                 let (kind, password): (&[u8], &[u8]) = match typed {
@@ -1921,13 +2006,17 @@ impl Request {
                 };
                 vec![b"prompted", id_text.as_bytes(), kind, password]
             }
-            Request::Choose { terminal, name, question, text } => vec![
-                b"choose",
-                terminal.as_bytes(),
-                name.as_bytes(),
-                question.word().as_bytes(),
-                text.as_bytes(),
-            ],
+            Request::Choose { terminal, login, name, question, text } => {
+                id_text = login.to_string();
+                vec![
+                    b"choose",
+                    terminal.as_bytes(),
+                    id_text.as_bytes(),
+                    name.as_bytes(),
+                    question.word().as_bytes(),
+                    text.as_bytes(),
+                ]
+            }
             Request::SharePassword { name, current, new } => {
                 let (kind, new): (&[u8], &[u8]) = match new {
                     Some(new) => (b"set", new),
@@ -2103,6 +2192,10 @@ impl Request {
                 number = session.to_string();
                 vec![b"screen-ready", number.as_bytes()]
             }
+            Request::ScreenTerminal { number: session } => {
+                number = session.to_string();
+                vec![b"screen-terminal", number.as_bytes()]
+            }
             Request::ScreenUnlock { number: session, password } => {
                 number = session.to_string();
                 vec![b"screen-unlock", number.as_bytes(), password]
@@ -2120,6 +2213,23 @@ impl Request {
             Request::SessionOf { login } => {
                 number = login.to_string();
                 vec![b"session-of", number.as_bytes()]
+            }
+            Request::Guest { on: true, .. } => vec![b"guest", b"on"],
+            Request::Guest { on: false, now: false } => vec![b"guest", b"off"],
+            Request::Guest { on: false, now: true } => vec![b"guest", b"off", b"now"],
+            Request::SetPicture { name, remove: false } => vec![b"set-picture", name.as_bytes()],
+            Request::SetPicture { name, remove: true } => {
+                vec![b"set-picture", name.as_bytes(), b"remove"]
+            }
+            Request::AskTimeFor { name, password, minutes } => {
+                number = minutes.to_string();
+                vec![b"ask-time-for", name.as_bytes(), number.as_bytes(), password]
+            }
+            Request::ScreenStart { name, auto, command } => {
+                let how: &[u8] = if *auto { b"auto" } else { b"asked" };
+                let mut fields: Vec<&[u8]> = vec![b"screen-start", name.as_bytes(), how];
+                fields.extend(command.iter().map(String::as_bytes));
+                fields
             }
             Request::SshHelp { connection, proof: HelpProof::Key { signed, signature } } => {
                 hexed = [hex(signed), hex(signature), String::new()];
@@ -2348,7 +2458,8 @@ impl Request {
                 Ok(Request::Unlock { password, ask })
             }
             [b"forget"] => Ok(Request::Forget),
-            [b"prompts"] => Ok(Request::Prompts),
+            [b"prompts"] => Ok(Request::Prompts { screen: false }),
+            [b"prompts", b"screen"] => Ok(Request::Prompts { screen: true }),
             [b"prompted", id, kind, password] => {
                 let id = text(id)?.parse().map_err(|_| malformed())?;
                 let typed = match (kind, password) {
@@ -2363,14 +2474,15 @@ impl Request {
                 };
                 Ok(Request::Prompted { id, typed })
             }
-            [b"choose", terminal, name, question, words] => {
+            [b"choose", terminal, login, name, question, words] => {
+                let login = text(login)?.parse().map_err(|_| malformed())?;
                 let question = Question::from_word(&text(question)?).ok_or_else(malformed)?;
                 let (terminal, name, words) = (text(terminal)?, text(name)?, text(words)?);
                 let one_line = |t: &str| !t.is_empty() && !t.chars().any(char::is_control);
                 if !one_line(&terminal) || !one_line(&name) || !one_line(&words) {
                     return Err(malformed());
                 }
-                Ok(Request::Choose { terminal, name, question, text: words })
+                Ok(Request::Choose { terminal, login, name, question, text: words })
             }
             [b"share-password", name, current, kind, new] => {
                 let new = match (kind, new) {
@@ -2584,6 +2696,9 @@ impl Request {
             [b"screen-ready", number] => {
                 Ok(Request::ScreenReady { number: text(number)?.parse().map_err(|_| malformed())? })
             }
+            [b"screen-terminal", number] => Ok(Request::ScreenTerminal {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+            }),
             [b"screen-unlock", number, password] => Ok(Request::ScreenUnlock {
                 number: text(number)?.parse().map_err(|_| malformed())?,
                 password: password.to_vec(),
@@ -2607,6 +2722,27 @@ impl Request {
             }
             [b"session-of", login] => {
                 Ok(Request::SessionOf { login: text(login)?.parse().map_err(|_| malformed())? })
+            }
+            [b"guest", b"on"] => Ok(Request::Guest { on: true, now: false }),
+            [b"guest", b"off"] => Ok(Request::Guest { on: false, now: false }),
+            [b"guest", b"off", b"now"] => Ok(Request::Guest { on: false, now: true }),
+            [b"set-picture", name] => Ok(Request::SetPicture { name: text(name)?, remove: false }),
+            [b"set-picture", name, b"remove"] => {
+                Ok(Request::SetPicture { name: text(name)?, remove: true })
+            }
+            [b"ask-time-for", name, minutes, password] => {
+                let minutes: u32 = text(minutes)?.parse().map_err(|_| malformed())?;
+                if !(1..=managed::MORE_MAX).contains(&minutes) {
+                    return Err(malformed());
+                }
+                Ok(Request::AskTimeFor { name: text(name)?, password: password.to_vec(), minutes })
+            }
+            [b"screen-start", name, how @ (b"auto" | b"asked"), ref command @ ..] => {
+                Ok(Request::ScreenStart {
+                    name: text(name)?,
+                    auto: how == b"auto",
+                    command: command.iter().map(|arg| text(arg)).collect::<Result<_, _>>()?,
+                })
             }
             [b"help-log"] => Ok(Request::HelpLog { id: None }),
             [b"help-log", id] => Ok(Request::HelpLog { id: Some(text(id)?) }),
@@ -2644,6 +2780,7 @@ impl Request {
             | Request::Session { password, .. }
             | Request::ScreenSession { password, .. }
             | Request::ScreenUnlock { password, .. }
+            | Request::AskTimeFor { password, .. }
             | Request::Reset { password, .. } => wipe(password),
             Request::ScreenNewPassword { ticket, new } => {
                 wipe(ticket);
@@ -2690,7 +2827,7 @@ impl Request {
             | Request::KerberosTickets { .. }
             // Its own Drop wipes it.
             | Request::Console(_)
-            | Request::Prompts
+            | Request::Prompts { .. }
             | Request::Prompted { .. }
             | Request::Choose { .. }
             | Request::Disable { .. }
@@ -2732,10 +2869,14 @@ impl Request {
             | Request::Asks
             | Request::Tiles
             | Request::ScreenReady { .. }
+            | Request::ScreenTerminal { .. }
             | Request::EndScreenSession { .. }
             | Request::ScreenEvents
             | Request::ScreenSessions { .. }
-            | Request::SessionOf { .. } => {}
+            | Request::SessionOf { .. }
+            | Request::Guest { .. }
+            | Request::SetPicture { .. }
+            | Request::ScreenStart { .. } => {}
         }
     }
 }
@@ -2833,7 +2974,7 @@ impl std::fmt::Debug for Request {
                 write!(f, "Unlock {{ password: {}, ask: {ask} }}", password.is_some())
             }
             Request::Forget => write!(f, "Forget"),
-            Request::Prompts => write!(f, "Prompts"),
+            Request::Prompts { screen } => write!(f, "Prompts {{ screen: {screen} }}"),
             Request::Prompted { id, typed } => {
                 let typed = match typed {
                     Prompted::Password(_) => "Password",
@@ -2843,10 +2984,10 @@ impl std::fmt::Debug for Request {
                 };
                 write!(f, "Prompted {{ id: {id}, typed: {typed} }}")
             }
-            Request::Choose { terminal, name, question, text } => write!(
+            Request::Choose { terminal, login, name, question, text } => write!(
                 f,
-                "Choose {{ terminal: {terminal:?}, name: {name:?}, question: {question:?}, text: \
-                 {text:?} }}"
+                "Choose {{ terminal: {terminal:?}, login: {login}, name: {name:?}, question: \
+                 {question:?}, text: {text:?} }}"
             ),
             Request::SharePassword { name, new, .. } => {
                 write!(f, "SharePassword {{ name: {name:?}, clear: {} }}", new.is_none())
@@ -2933,6 +3074,9 @@ impl std::fmt::Debug for Request {
             Request::ScreenSession { name, .. } => write!(f, "ScreenSession {{ name: {name:?} }}"),
             Request::ScreenNewPassword { .. } => write!(f, "ScreenNewPassword"),
             Request::ScreenReady { number } => write!(f, "ScreenReady {{ number: {number} }}"),
+            Request::ScreenTerminal { number } => {
+                write!(f, "ScreenTerminal {{ number: {number} }}")
+            }
             Request::ScreenUnlock { number, .. } => {
                 write!(f, "ScreenUnlock {{ number: {number} }}")
             }
@@ -2944,6 +3088,16 @@ impl std::fmt::Debug for Request {
                 write!(f, "ScreenSessions {{ numbers: {numbers:?} }}")
             }
             Request::SessionOf { login } => write!(f, "SessionOf {{ login: {login} }}"),
+            Request::Guest { on, now } => write!(f, "Guest {{ on: {on}, now: {now} }}"),
+            Request::SetPicture { name, remove } => {
+                write!(f, "SetPicture {{ name: {name:?}, remove: {remove} }}")
+            }
+            Request::AskTimeFor { name, minutes, .. } => {
+                write!(f, "AskTimeFor {{ name: {name:?}, minutes: {minutes} }}")
+            }
+            Request::ScreenStart { name, auto, command } => {
+                write!(f, "ScreenStart {{ name: {name:?}, auto: {auto}, command: {command:?} }}")
+            }
         }
     }
 }
@@ -3036,7 +3190,9 @@ impl Relay {
 /// The longest command line a [`Prompt::Ask`] shows, in characters.
 pub const PROMPT_SHOWN_MAX: usize = 256;
 
-/// A line authd writes on consoled's `prompts` connection.
+/// A line authd writes on a `prompts` connection: [`Prompt::Ask`] and
+/// [`Prompt::Choose`] on consoled's, [`Prompt::ScreenAsk`] and
+/// [`Prompt::ScreenChoose`] on sessiond's, [`Prompt::Done`] on both.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Prompt {
     /// Ask `name` for their password on the console of `terminal`, as
@@ -3066,6 +3222,41 @@ pub enum Prompt {
         /// Its words, one line of at most [`PROMPT_SHOWN_MAX`] characters.
         text: String,
     },
+    /// Ask `name` for their password on the secure screen of screen
+    /// session `session` (ADR 1123), for the program `asker`, started in
+    /// the app `app`, to run `shown`, or to unlock elevate if it is
+    /// empty.
+    ScreenAsk {
+        /// The prompt's number, for the answer.
+        id: u64,
+        /// The screen session's number.
+        session: u64,
+        /// Whose password it is.
+        name: String,
+        /// The file name of the asker's program, as /processes names it:
+        /// never words the asker chose.
+        asker: String,
+        /// The same of the app it was started in: its ancestor just
+        /// below the session's first program.
+        app: String,
+        /// The command line, one line of at most [`PROMPT_SHOWN_MAX`]
+        /// characters; empty for an unlock.
+        shown: String,
+    },
+    /// Ask `name` the question `text` on the secure screen of screen
+    /// session `session`, with the answers of `question`.
+    ScreenChoose {
+        /// The prompt's number, for the answer.
+        id: u64,
+        /// The screen session's number.
+        session: u64,
+        /// Whose question it is.
+        name: String,
+        /// Its kind.
+        question: Question,
+        /// Its words, one line of at most [`PROMPT_SHOWN_MAX`] characters.
+        text: String,
+    },
     /// Prompt `id` is no longer wanted: its asker went away.
     Done {
         /// The prompt's number.
@@ -3079,27 +3270,33 @@ impl Prompt {
     /// are only if they have none; the command line takes the rest.
     pub fn encode(&self) -> String {
         let word = |text: &str| -> String {
-            text.chars()
+            let word: String = text
+                .chars()
                 .map(|c| if c.is_whitespace() || c.is_control() { '?' } else { c })
+                .collect();
+            if word.is_empty() { "?".into() } else { word }
+        };
+        let line = |text: &str| -> String {
+            text.chars()
+                .map(|c| if c.is_control() { '?' } else { c })
+                .take(PROMPT_SHOWN_MAX)
                 .collect()
         };
         match self {
             Prompt::Ask { id, terminal, name, shown } => {
-                let shown: String = shown
-                    .chars()
-                    .map(|c| if c.is_control() { '?' } else { c })
-                    .take(PROMPT_SHOWN_MAX)
-                    .collect();
-                format!("ask {id} {} {} {shown}\n", word(terminal), word(name))
+                format!("ask {id} {} {} {}\n", word(terminal), word(name), line(shown))
             }
             Prompt::Choose { id, terminal, name, question, text } => {
-                let text: String = text
-                    .chars()
-                    .map(|c| if c.is_control() { '?' } else { c })
-                    .take(PROMPT_SHOWN_MAX)
-                    .collect();
                 let (terminal, name, question) = (word(terminal), word(name), question.word());
-                format!("choose {id} {terminal} {name} {question} {text}\n")
+                format!("choose {id} {terminal} {name} {question} {}\n", line(text))
+            }
+            Prompt::ScreenAsk { id, session, name, asker, app, shown } => {
+                let (name, asker, app, shown) = (word(name), word(asker), word(app), line(shown));
+                format!("screen-ask {id} {session} {name} {asker} {app} {shown}\n")
+            }
+            Prompt::ScreenChoose { id, session, name, question, text } => {
+                let (name, question, text) = (word(name), question.word(), line(text));
+                format!("screen-choose {id} {session} {name} {question} {text}\n")
             }
             Prompt::Done { id } => format!("done {id}\n"),
         }
@@ -3126,6 +3323,25 @@ impl Prompt {
                 let question = Question::from_word(fields.next()?)?;
                 let text = fields.next().filter(|t| !t.is_empty())?.to_string();
                 Some(Prompt::Choose { id, terminal, name, question, text })
+            }
+            "screen-ask" => {
+                let mut fields = rest.splitn(6, ' ');
+                let id = fields.next()?.parse().ok()?;
+                let session = fields.next()?.parse().ok()?;
+                let name = fields.next().filter(|n| !n.is_empty())?.to_string();
+                let asker = fields.next().filter(|a| !a.is_empty())?.to_string();
+                let app = fields.next().filter(|a| !a.is_empty())?.to_string();
+                let shown = fields.next()?.to_string();
+                Some(Prompt::ScreenAsk { id, session, name, asker, app, shown })
+            }
+            "screen-choose" => {
+                let mut fields = rest.splitn(5, ' ');
+                let id = fields.next()?.parse().ok()?;
+                let session = fields.next()?.parse().ok()?;
+                let name = fields.next().filter(|n| !n.is_empty())?.to_string();
+                let question = Question::from_word(fields.next()?)?;
+                let text = fields.next().filter(|t| !t.is_empty())?.to_string();
+                Some(Prompt::ScreenChoose { id, session, name, question, text })
             }
             "done" => Some(Prompt::Done { id: rest.parse().ok()? }),
             _ => None,

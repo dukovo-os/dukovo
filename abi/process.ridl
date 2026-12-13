@@ -447,7 +447,7 @@ enum LoginKind: u8 {
 }
 
 /// A process.
-interface process = 0x000a version 17 {
+interface process = 0x000a version 18 {
     kind = process;
     /// Makes a kernel object, charged to this process's resource domain,
     /// and puts its capability, with every right, in slot `to`: a process
@@ -1164,4 +1164,18 @@ interface process = 0x000a version 17 {
     method join_login = 80 (logins: slot, process: slot, number: u64) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_permitted, busy,
                 invalid_argument];
+    /// Sends `signal` to every process in the login session numbered
+    /// `number`, whoever runs it and whoever started it, as `kill` from
+    /// the caller would, and answers how many it reached that were not
+    /// ending and had not that signal pending already. A process may make
+    /// another as it ends, so a caller that ends a session sends SIGKILL
+    /// until the answer is 0. This is how authd ends a sign-in whose
+    /// processes are no longer below it, as after authd started again.
+    /// Fails with invalid_argument for signal 0 or past the last, or for
+    /// session 0, which is no session. `logins` is as `new_login` takes
+    /// it. Needs the control right on the caller's own process. (Since
+    /// version 18, ADR 1139.)
+    method signal_login = 81 (logins: slot, number: u64, signal: u32) -> (count: u32)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_permitted,
+                invalid_argument, no_memory];
 }

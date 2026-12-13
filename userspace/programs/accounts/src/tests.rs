@@ -73,6 +73,17 @@ fn new_accounts_take_the_lowest_free_number() {
 }
 
 #[test]
+fn new_accounts_never_take_a_guests_number() {
+    let none = users("root:x:0:0::/:/bin/sh\n");
+    let no_groups = groups("root:x:0:\n");
+    // Every number below the guests' block gone: none is left to give.
+    let below: Vec<u32> = (FIRST_USER..guest::FIRST).collect();
+    assert_eq!(free_number(&none, &no_groups, &below), None);
+    let all_but_last: Vec<u32> = (FIRST_USER..guest::FIRST - 1).collect();
+    assert_eq!(free_number(&none, &no_groups, &all_but_last), Some(guest::FIRST - 1));
+}
+
+#[test]
 fn removing_accounts() {
     let mut users = users(
         "root:x:0:0::/:/bin/sh\nalice:x:1000:1000::/users/alice:/bin/sh\n\
@@ -461,7 +472,8 @@ fn requests_go_and_come_back() {
         Request::Unlock { password: None, ask: false },
         Request::Unlock { password: None, ask: true },
         Request::Forget,
-        Request::Prompts,
+        Request::Prompts { screen: false },
+        Request::Prompts { screen: true },
         Request::Prompted { id: 7, typed: Prompted::Password(b"s3cret".to_vec()) },
         Request::Prompted { id: 0, typed: Prompted::Password(Vec::new()) },
         Request::Prompted { id: u64::MAX, typed: Prompted::Cancelled },
@@ -471,9 +483,17 @@ fn requests_go_and_come_back() {
         Request::Prompted { id: 11, typed: Prompted::Chose(Choice::Never) },
         Request::Choose {
             terminal: "pts/1".into(),
+            login: 0,
             name: "alice".into(),
             question: Question::Warning,
             text: "Notes asks to: use all of your files".into(),
+        },
+        Request::Choose {
+            terminal: "none".into(),
+            login: 412,
+            name: "alice".into(),
+            question: Question::Permission,
+            text: "Notes asks to: use the camera".into(),
         },
         Request::Disable { name: "bob".into() },
         Request::Enable { name: "bob".into() },
@@ -848,11 +868,14 @@ fn requests_go_and_come_back() {
     );
     let choose = Request::Choose {
         terminal: "pts/2".into(),
+        login: 7,
         name: "bob".into(),
         question: Question::Grant,
         text: "Give Notes".into(),
     };
-    assert_eq!(choose.encode(), b"choose\0pts/2\0bob\0grant\0Give Notes\0");
+    assert_eq!(choose.encode(), b"choose\0pts/2\x007\0bob\0grant\0Give Notes\0");
+    assert_eq!(Request::Prompts { screen: false }.encode(), b"prompts\0");
+    assert_eq!(Request::Prompts { screen: true }.encode(), b"prompts\0screen\0");
     assert_eq!(
         Request::ShareSignIn {
             from: "::1".into(),
@@ -1275,6 +1298,60 @@ fn prompt_lines() {
         text: "x\ndone 8".into(),
     };
     assert_eq!(sneaky.encode(), "choose 9 pts/3 alice grant x?done 8\n");
+    // The secure screen's: the session, and the asker's program, which
+    // cannot move a field either.
+    let screen = Prompt::ScreenAsk {
+        id: 10,
+        session: 412,
+        name: "ana".into(),
+        asker: "elevate".into(),
+        app: "terminal".into(),
+        shown: "/system/commands/user add bob".into(),
+    };
+    assert_eq!(
+        screen.encode(),
+        "screen-ask 10 412 ana elevate terminal /system/commands/user add bob\n"
+    );
+    assert_eq!(Prompt::decode(&screen.encode()), Some(screen));
+    let odd = Prompt::ScreenAsk {
+        id: 11,
+        session: 412,
+        name: "ana".into(),
+        asker: "elevate".into(),
+        app: "my app\nok".into(),
+        shown: String::new(),
+    };
+    assert_eq!(odd.encode(), "screen-ask 11 412 ana elevate my?app?ok \n");
+    let nameless = Prompt::ScreenAsk {
+        id: 12,
+        session: 4,
+        name: "ana".into(),
+        asker: String::new(),
+        app: String::new(),
+        shown: "x".into(),
+    };
+    assert_eq!(nameless.encode(), "screen-ask 12 4 ana ? ? x\n");
+    let screen_choose = Prompt::ScreenChoose {
+        id: 13,
+        session: 412,
+        name: "ana".into(),
+        question: Question::Warning,
+        text: "Notes asks to: use all of your files\ndone 1".into(),
+    };
+    assert_eq!(
+        screen_choose.encode(),
+        "screen-choose 13 412 ana warning Notes asks to: use all of your files?done 1\n"
+    );
+    assert_eq!(
+        Prompt::decode("screen-choose 13 412 ana grant Give Notes"),
+        Some(Prompt::ScreenChoose {
+            id: 13,
+            session: 412,
+            name: "ana".into(),
+            question: Question::Grant,
+            text: "Give Notes".into(),
+        })
+    );
     for bad in [
         "ask",
         "ask 1 pts/1",
@@ -1287,6 +1364,12 @@ fn prompt_lines() {
         "choose 1 pts/1 a permission",
         "choose 1 pts/1 a maybe x",
         "choose 1 pts/1 a grant ",
+        "screen-ask 1 x ana elevate terminal ls",
+        "screen-ask 1 4 ana",
+        "screen-ask 1 4 ana elevate",
+        "screen-ask 1 4  elevate terminal ls",
+        "screen-choose 1 4 ana grant ",
+        "screen-choose 1 4 ana maybe x",
     ] {
         assert_eq!(Prompt::decode(bad), None, "{bad}");
     }
@@ -1651,6 +1734,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             b"screen-new-password\x009f86\0new pw\0".to_vec(),
         ),
         (Request::ScreenReady { number: 412 }, b"screen-ready\x00412\0".to_vec()),
+        (Request::ScreenTerminal { number: 412 }, b"screen-terminal\x00412\0".to_vec()),
         (
             Request::ScreenUnlock { number: 412, password: b"pw".to_vec() },
             b"screen-unlock\x00412\0pw\0".to_vec(),
@@ -1685,4 +1769,85 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
     ] {
         assert!(Request::decode(malformed).is_err(), "{malformed:?}");
     }
+}
+
+#[test]
+fn the_guest_requests_read_back() {
+    let requests = [
+        (Request::Guest { on: true, now: false }, b"guest\0on\0".to_vec()),
+        (Request::Guest { on: false, now: false }, b"guest\0off\0".to_vec()),
+        (Request::Guest { on: false, now: true }, b"guest\0off\0now\0".to_vec()),
+    ];
+    for (request, bytes) in requests {
+        assert_eq!(request.encode(), bytes);
+        assert_eq!(Request::decode(&bytes), Ok(request));
+    }
+    assert_eq!(
+        format!("{:?}", Request::Guest { on: false, now: true }),
+        "Guest { on: false, now: true }"
+    );
+    // `now` ends a session for `off` alone: turning the guest on ends none.
+    for malformed in
+        [b"guest\0on\0now\0".as_slice(), b"guest\0\0", b"guest\0yes\0", b"guest\0off\0later\0"]
+    {
+        assert!(Request::decode(malformed).is_err(), "{malformed:?}");
+    }
+}
+
+#[test]
+fn pictures_more_time_at_the_lock_and_started_sessions_read_back() {
+    let requests = [
+        (Request::SetPicture { name: "ana".into(), remove: false }, b"set-picture\0ana\0".to_vec()),
+        (
+            Request::SetPicture { name: "ana".into(), remove: true },
+            b"set-picture\0ana\0remove\0".to_vec(),
+        ),
+        (
+            Request::AskTimeFor { name: "kim".into(), password: b"pw".to_vec(), minutes: 30 },
+            b"ask-time-for\0kim\x0030\0pw\0".to_vec(),
+        ),
+        (
+            Request::ScreenStart { name: "bo".into(), auto: true, command: Vec::new() },
+            b"screen-start\0bo\0auto\0".to_vec(),
+        ),
+        (
+            Request::ScreenStart {
+                name: "bo".into(),
+                auto: false,
+                command: vec!["terminal".into(), "-e".into()],
+            },
+            b"screen-start\0bo\0asked\0terminal\0-e\0".to_vec(),
+        ),
+    ];
+    for (request, bytes) in requests {
+        assert_eq!(request.encode(), bytes);
+        let shown = format!("{request:?}");
+        assert!(!shown.contains("pw"), "{shown}");
+        assert_eq!(Request::decode(&bytes), Ok(request));
+    }
+    let mut asked =
+        Request::AskTimeFor { name: "kim".into(), password: b"pw".to_vec(), minutes: 5 };
+    asked.wipe();
+    let Request::AskTimeFor { password, .. } = &asked else { unreachable!() };
+    assert!(password.iter().all(|&byte| byte == 0));
+    for malformed in [
+        b"set-picture\0ana\0keep\0".as_slice(),
+        b"ask-time-for\0kim\x000\0pw\0",
+        b"ask-time-for\0kim\0x\0pw\0",
+        b"screen-start\0",
+        b"screen-start\0bo\0",
+        b"screen-start\0bo\0maybe\0",
+    ] {
+        assert!(Request::decode(malformed).is_err(), "{malformed:?}");
+    }
+}
+
+#[test]
+fn a_password_typed_at_a_prompt_goes_with_its_request() {
+    let mut prompted = Request::Prompted { id: 3, typed: Prompted::Password(b"hunter2".to_vec()) };
+    prompted.wipe();
+    let Request::Prompted { typed: Prompted::Password(password), .. } = &prompted else {
+        panic!("{prompted:?}");
+    };
+    assert!(password.is_empty());
 }

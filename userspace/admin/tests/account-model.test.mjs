@@ -289,3 +289,22 @@ test('a managed account is said in its line, and one that is not told to be is n
   assert.equal(accountLine(account('kid', { uid: 1005, managed: true }), 'UTC', NOW), 'Managed · account 1005');
   assert.equal(accountLine(account('kid', { uid: 1005, managed: null }), 'UTC', NOW), 'Account 1005');
 });
+
+test('a session at a screen is a row of its own: its number, its state and when it began', () => {
+  const rows = signedIn({
+    machine: [shell('9-1', { kind: 'screen', from: null, terminal: 'tty1', processes: 1 }), shell('s1')],
+    screens: [{
+      session: 12, name: 'ann', state: 'locked', since: Math.floor(at(2026, 11, 14, 8) / 1000),
+    }],
+  }, PRAGUE, NOW);
+  assert.deepEqual(rows.map((row) => `${row.scope}:${row.id}`), ['screen:12', 'machine:s1'], 'user show\'s line for the screen is the list\'s now');
+  assert.equal(rows[0].title, 'At the screen (session 12)');
+  assert.equal(rows[0].detail, 'Locked');
+  assert.equal(rows[0].what, 'the session at the screen (session 12)');
+  assert.ok(rows[0].since.startsWith('since'));
+  const none = signedIn({ machine: [shell('9-1', { kind: 'screen', from: null })], screens: [] }, PRAGUE, NOW);
+  assert.deepEqual(none.map((row) => row.scope), [], 'a list that says none leaves none');
+  const unread = signedIn({ machine: [shell('9-1', { kind: 'screen', from: null })], screens: null }, PRAGUE, NOW);
+  assert.deepEqual(unread.map((row) => row.title), ['The machine\'s screen'], 'a list that was not read leaves what user show says');
+  assert.deepEqual(signedIn({ screens: [{ session: 1, name: 'a', state: 'front', since: null }] }, PRAGUE, NOW).map((row) => [row.detail, row.since]), [['In front', '']]);
+});

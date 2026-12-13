@@ -19,12 +19,13 @@ import { accountLine, canWords, isDisabled, signedIn } from '../../lib/account-m
 import { askToUnlock, isUnlocked } from '../../unlock.js';
 import { atMostEvery } from '../overview/refresh.js';
 import { accountRows } from './change.js';
-import { avatar, bars } from './avatar.js';
+import { avatar, bars, pictureEditsMade } from './avatar.js';
 import { dangerSection } from './danger.js';
 import { keysSection } from './keys.js';
 import { managedSection } from './managed.js';
 import { keyCount, standingOf, viewOf } from './model.js';
 import { ownCards } from './own.js';
+import { pictureSection } from './picture.js';
 import { accountPath, noSuchAccount, soft } from './read.js';
 import { sessionsSection } from './sessions.js';
 import { stepsRows } from './steps.js';
@@ -45,8 +46,8 @@ const missing = (name) => h('section', { class: 'card' },
   h('div', { class: 'btns' }, h('a', { class: 'btn', href: '/accounts' }, 'Back to Accounts')));
 
 /** The top of the card: the account's circle, its name and its line. */
-const top = (account, line) => h('div', { class: 'acc-who acc-top' },
-  avatar(account, true),
+const top = (account, line, picture) => h('div', { class: 'acc-who acc-top' },
+  avatar(account, true, picture),
   h('div', {}, h('h2', { id: 'acc-name' }, account.name), h('span', { class: 'muted' }, line)));
 
 /**
@@ -69,6 +70,8 @@ export async function showAccount(view, { name, route }) {
   let failed = false;
   let drawnSessions = null;
   let sessions = null;
+  /** The sessions at the screens that `session list` gives, only for an unlocked administrator; null when not read. */
+  let screens = null;
   let ssh = null;
 
   const body = h('div', { class: 'acc-body' }, frames());
@@ -88,7 +91,7 @@ export async function showAccount(view, { name, route }) {
       return;
     }
     const rows = signedIn({
-      sessions: sessions?.sessions ?? [], terminals: sessions?.terminals ?? [], machine: model.machine,
+      sessions: sessions?.sessions ?? [], terminals: sessions?.terminals ?? [], machine: model.machine, screens,
     }, view.time.zone);
     const key = JSON.stringify([rows, sessions === null, model.kind]);
     if (key === drawnSessions) return;
@@ -109,9 +112,12 @@ export async function showAccount(view, { name, route }) {
     const rows = accountRows(ctx);
     const second = stepsRows(ctx);
     return h('section', { class: 'card acc-card', 'aria-labelledby': 'acc-name' },
-      top(account, accountLine(account, view.time.zone)),
+      top(account, accountLine(account, view.time.zone), true),
       isDisabled(account) && h('div', { class: 'banner warn', role: 'status' }, icon('lock'), h('div', {}, h('p', {}, `${name} is disabled: nothing signs in to the account.`))),
       h('dl', { class: 'rows' }, ...rows.name, ...rows.groups, ...rows.admin, ...rows.console, ...rows.password, ...rows.changed, ...rows.ends, ...rows.mark, ...second, ...rows.shell),
+      pictureSection({
+        view, name, own, account, reload,
+      }),
       kind === 'full' && managedSection(ctx),
       keysSection(ctx),
       tokensSection(ctx),
@@ -124,7 +130,7 @@ export async function showAccount(view, { name, route }) {
     const unlock = h('button', { class: 'btn small', type: 'button' }, 'Unlock');
     unlock.addEventListener('click', () => askToUnlock(view.session, `see ${name}'s keys, second steps, tokens and sessions`));
     return h('section', { class: 'card acc-card', 'aria-labelledby': 'acc-name' },
-      top(account, [canWords(account), account.full_name && ` · ${account.full_name}`].filter(Boolean).join('')),
+      top(account, [canWords(account), account.full_name && ` · ${account.full_name}`].filter(Boolean).join(''), view.session.admin),
       kind === 'locked'
         ? h('div', { class: 'banner info', role: 'status' }, icon('lock'), h('div', {}, h('p', {}, `Unlock to see ${name}'s keys, second steps, tokens and sessions.`), h('div', { class: 'btns' }, unlock)))
         : h('p', { class: 'muted' }, 'Administrators see the rest.'));
@@ -132,7 +138,7 @@ export async function showAccount(view, { name, route }) {
 
   /** Draws the account unless what is drawn says the same. */
   function draw() {
-    const key = JSON.stringify([model, view.time.zone, ssh]);
+    const key = JSON.stringify([model, view.time.zone, ssh, pictureEditsMade()]);
     if (key !== drawnBody) {
       drawnBody = key;
       fill(body, model.missing ? missing(name) : (model.kind === 'own' || model.kind === 'full') ? wholeCard() : rowCard());
@@ -140,11 +146,18 @@ export async function showAccount(view, { name, route }) {
     drawSessions();
   }
 
-  /** Reads the sessions route, which can fail without the page failing. */
+  /** The lines of `session list` that are the account's, or null when the list is not read or does not answer. */
+  const screensOf = (listed) => (Array.isArray(listed) ? listed.filter((one) => one.name === name) : null);
+
+  /** Reads the sessions route, which can fail without the page failing, and the sessions at the screens for one who may see them. */
   async function refreshSessions() {
     if (model === null || (model.kind !== 'own' && model.kind !== 'full')) return;
-    const found = await soft(view.api.get(accountPath(name, '/sessions')));
+    const [found, listed] = await Promise.all([
+      soft(view.api.get(accountPath(name, '/sessions'))),
+      model.kind === 'full' ? soft(view.api.get('/api/1/screen/sessions')) : null,
+    ]);
     sessions = found && Array.isArray(found.sessions) ? found : null;
+    screens = screensOf(listed);
     drawSessions();
   }
 
@@ -164,10 +177,12 @@ export async function showAccount(view, { name, route }) {
           loneKey(shown) ? soft(view.api.get('/api/1/ssh')) : null,
           soft(view.api.get(accountPath(name, '/sessions'))),
           kind === 'full' && shown.account.managed === true ? soft(view.api.get(accountPath(name, '/rules'))) : null,
+          kind === 'full' ? soft(view.api.get('/api/1/screen/sessions')) : null,
         ]);
         if (mine !== latest) return;
         ssh = found[0]?.passwords ?? null;
         sessions = found[1] && Array.isArray(found[1].sessions) ? found[1] : null;
+        screens = screensOf(found[3]);
         next = {
           kind,
           account: shown.account,

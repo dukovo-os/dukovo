@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Login sessions (Phase 22, radix-process(2)'s `new_login` and
-//! `join_login`, ADR 1121): which sign-in each process came from.
+//! Login sessions (Phase 22, radix-process(2)'s `new_login`,
+//! `join_login` and `signal_login`, ADRs 1121 and 1139): which sign-in
+//! each process came from.
 //!
 //! A login session is a number and a kind. Every process has one, a
 //! service's being none: a child `fork` makes and a process made for
@@ -13,7 +14,9 @@
 //! process's number, which is never used again while the machine runs,
 //! and puts the other processes it starts for that sign-in in it. Either
 //! is done before the process first runs, and it never changes after,
-//! so it is read without a lock.
+//! so it is read without a lock. The same holder may signal every process
+//! of a session, which it may not do by `kill` once they are no longer
+//! below it, as after authd started again.
 //!
 //! What reads it: `/processes/<n>/status`'s `login:` line, and a Unix
 //! socket's peer report (radix-file(2)'s `socket_peer`), by which the
@@ -21,7 +24,9 @@
 //! they serve. The `login-sessions` boot test covers both calls.
 
 use radix_abi::errors::Kernel;
-use radix_abi::process::{JoinLoginArgs, LoginKind, NewLoginArgs, NewLoginResults};
+use radix_abi::process::{
+    JoinLoginArgs, LoginKind, NewLoginArgs, NewLoginResults, SignalLoginArgs, SignalLoginResults,
+};
 use radix_cap::{ObjectKind, Rights, SlotRef};
 
 use super::methods::{Answer, answer};
@@ -88,6 +93,20 @@ pub fn join_login(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer>
         return Err(error(Kernel::Busy));
     }
     answer(label, 0, [0; 8])
+}
+
+/// SIGNAL_LOGIN: sends a signal to every live process in a login session,
+/// whoever runs it.
+#[inline(never)]
+pub fn signal_login(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = SignalLoginArgs::decode(args)?;
+    names_logins(user, a.logins)?;
+    if a.number == 0 {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    let count = posix::signal_login(&user.process, a.number, a.signal)?;
+    let results = SignalLoginResults { count };
+    answer(label, SignalLoginResults::WORDS, results.encode())
 }
 
 /// Whether the caller's slot `slot` holds the domain `people` with the

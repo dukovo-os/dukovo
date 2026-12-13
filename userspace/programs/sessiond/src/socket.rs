@@ -22,6 +22,7 @@ use std::io::{ErrorKind, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 
+use ::display::screen_link::is_id;
 use accounts::request::Answer;
 use radix_abi::file;
 use radix_abi::process::LoginKind;
@@ -85,7 +86,7 @@ impl Peer {
 }
 
 /// A request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// The asker's own screen session's state.
     State,
@@ -102,6 +103,26 @@ pub enum Request {
     /// Show the graphical sign-in, with the asker's tile chosen (`desktop`
     /// at a text console).
     Show,
+    /// Open `name`'s screen session with no password, its first program
+    /// `command`, or the account's own when it is empty (root): `start
+    /// NAME`, each word of the command after a tab.
+    Start {
+        /// The account's name.
+        name: String,
+        /// The words of the command.
+        command: Vec<String>,
+    },
+    /// Keep the connection and say each change of the sessions on it
+    /// (root).
+    Follow,
+    /// The app of a bundle is updated to `version`: each session's window
+    /// server says so to the person (root, bundled(8)).
+    Updated {
+        /// The bundle's ID.
+        app: String,
+        /// Its new version.
+        version: String,
+    },
 }
 
 impl Request {
@@ -118,6 +139,27 @@ impl Request {
             ("sign-out", "") => Request::SignOut,
             ("list", "") => Request::List,
             ("show", "") => Request::Show,
+            ("follow", "") => Request::Follow,
+            ("start", rest) if !rest.is_empty() => {
+                let mut words = rest.split('\t');
+                let name = words.next().unwrap_or_default();
+                if accounts::check_name(name).is_err() {
+                    return Err("start needs an account's name".to_owned());
+                }
+                let command: Vec<String> = words.map(str::to_owned).collect();
+                if command.iter().any(|word| word.is_empty() || word.contains(char::is_control)) {
+                    return Err(
+                        "a word of the command is empty or holds a control character".into()
+                    );
+                }
+                Request::Start { name: name.to_owned(), command }
+            }
+            ("updated", rest) => match rest.split(' ').collect::<Vec<_>>()[..] {
+                [app, version] if is_id(app) && is_id(version) => {
+                    Request::Updated { app: app.to_owned(), version: version.to_owned() }
+                }
+                _ => return Err("updated needs a bundle's ID and its version".to_owned()),
+            },
             ("end", number) if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => {
                 Request::End(number.parse().map_err(|_| "no such session".to_owned())?)
             }
@@ -290,6 +332,12 @@ impl Listening {
         }
     }
 
+    /// The connection of the request `id`, which keeps it: a follower's.
+    pub fn take_stream(&mut self, id: u64) -> Option<UnixStream> {
+        let at = self.clients.iter().position(|c| c.id == id)?;
+        Some(self.clients.remove(at).stream)
+    }
+
     /// The window servers that said `up` with their holder by `now`.
     pub fn arrivals(&mut self, now: u64) -> Vec<Arrived> {
         let whole = self.take(now);
@@ -350,10 +398,39 @@ mod tests {
             ("list", Request::List),
             ("end 4021", Request::End(4021)),
             ("show", Request::Show),
+            ("follow", Request::Follow),
+            ("start ana", Request::Start { name: "ana".into(), command: Vec::new() }),
+            (
+                "start ana\tterminal\t--title\tTwo words",
+                Request::Start {
+                    name: "ana".into(),
+                    command: vec!["terminal".into(), "--title".into(), "Two words".into()],
+                },
+            ),
+            (
+                "updated org.dukovo.notes 1.2.0_3",
+                Request::Updated { app: "org.dukovo.notes".into(), version: "1.2.0_3".into() },
+            ),
         ] {
             assert_eq!(Request::parse(line), Ok(request));
         }
-        for wrong in ["", "end", "end x", "end -1", "lock now", "LOCK", "power off"] {
+        for wrong in [
+            "",
+            "end",
+            "end x",
+            "end -1",
+            "lock now",
+            "LOCK",
+            "power off",
+            "start",
+            "start ../root",
+            "start ana\t",
+            "start ana\tterminal\t\x1b[2J",
+            "follow now",
+            "updated org.dukovo.notes",
+            "updated org.dukovo.notes 1.2 more",
+            "updated org/notes 1.2",
+        ] {
             assert!(Request::parse(wrong).is_err(), "{wrong:?}");
         }
     }

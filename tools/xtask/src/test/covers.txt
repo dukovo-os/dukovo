@@ -1278,6 +1278,14 @@ session-sign-in userspace/programs/systools/src/authd.rs userspace/programs/syst
 session-switching userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/systools/src/session.rs
 session-switching userspace/programs/consoled/ userspace/programs/windowd/ userspace/programs/display/ userspace/programs/installer/src/features.rs
 session-switching userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/login.rs userspace/defaults/spark/services/sessiond.toml
+session-prompts userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/systools/src/session.rs
+session-prompts userspace/programs/consoled/ userspace/programs/windowd/ userspace/programs/display/ userspace/programs/installer/src/features.rs
+session-prompts userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/login.rs userspace/defaults/spark/services/sessiond.toml
+session-guest userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/systools/src/session.rs
+session-guest userspace/programs/consoled/ userspace/programs/windowd/ userspace/programs/display/ userspace/programs/installer/src/features.rs
+session-guest userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/login.rs userspace/defaults/spark/services/sessiond.toml
+session-prompts userspace/programs/systools/src/elevate.rs
+session-guest userspace/programs/accounts/ userspace/programs/systools/src/session_settings.rs userspace/programs/systools/src/account.rs userspace/programs/systools/src/account/
 signin ports/tmux/ userspace/defaults/group userspace/defaults/passwd userspace/posix/authd.h
 signin userspace/posix/signintest.c userspace/programs/accounts/ userspace/programs/consoled/
 signin userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/

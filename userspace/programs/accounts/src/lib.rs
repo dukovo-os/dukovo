@@ -28,12 +28,14 @@
 pub mod console;
 pub mod forwarding;
 pub mod group;
+pub mod guest;
 #[cfg(feature = "hash")]
 pub mod hash;
 pub mod lifecycle;
 pub mod managed;
 #[cfg(feature = "ntlm")]
 pub mod ntlm;
+pub mod picture;
 pub mod policy;
 pub mod request;
 pub mod rescue;
@@ -44,6 +46,7 @@ pub mod sshd_config;
 mod tests;
 
 use std::fmt;
+use std::path::PathBuf;
 
 /// The users: Linux's `/etc/passwd`, which `/etc` links to.
 pub const PASSWD: &str = "/system/settings/passwd";
@@ -60,6 +63,18 @@ pub const PASSWORDS: &str = "/system/state/authd/passwords";
 /// password Windows PCs sign in to shares with. It is worth the password
 /// to anyone who reads it, so it is root's alone, mode 0600.
 pub const SHARING: &str = "/system/state/authd/sharing";
+/// The accounts' pictures (ADR 1127): a file named by the account's
+/// number each, root's, mode 0644, which starts as a PNG or a JPEG. It is
+/// not in [`STATE`], which only root enters, because sessiond(8) reads
+/// them as its own account.
+pub const PICTURES: &str = "/system/state/pictures";
+
+/// Where the picture of the account numbered `uid` is, whether or not it
+/// has one.
+#[must_use]
+pub fn picture_of(uid: u32) -> PathBuf {
+    PathBuf::from(format!("{PICTURES}/{uid}"))
+}
 /// The numbers of removed accounts, which no account gets again (ADR
 /// 0220): a line `number:name:removed`, the day of the removal, each.
 pub const RETIRED: &str = "/system/state/authd/retired";
@@ -73,7 +88,9 @@ pub const USERS: &str = "/users";
 /// The shell an account gets: nukesh(1), Dukovo's own.
 pub const SHELL: &str = "/system/commands/nukesh";
 /// The numbers of people's accounts, as on Debian and Fedora; those below
-/// are the system's (root is 0) and, from Phase 13d, services'.
+/// are the system's (root is 0) and, from Phase 13d, services'. The last
+/// thousand are the guests' ([`guest::BLOCK`]), which no account made
+/// with [`add`] gets.
 pub const FIRST_USER: u32 = 1000;
 /// The last of them.
 pub const LAST_USER: u32 = 59999;
@@ -468,11 +485,12 @@ pub fn retired_line(number: u32, name: &str, day: &str) -> String {
     format!("{number}:{name}:{day}\n")
 }
 
-/// The number a new account gets: the lowest from [`FIRST_USER`] that no
-/// user and no group has, and that no removed account had (`retired`), so
-/// that the files a removed account left are never another's.
+/// The number a new account gets: the lowest from [`FIRST_USER`], below
+/// the guests' block, that no user and no group has, and that no removed
+/// account had (`retired`), so that the files a removed account left are
+/// never another's.
 pub fn free_number(users: &Table<User>, groups: &Table<Group>, retired: &[u32]) -> Option<u32> {
-    free_in(FIRST_USER..=LAST_USER, users, groups, retired)
+    free_in(FIRST_USER..=guest::FIRST - 1, users, groups, retired)
 }
 
 /// The lowest number of `range` that no user and no group has and no
@@ -483,11 +501,13 @@ fn free_in(
     groups: &Table<Group>,
     retired: &[u32],
 ) -> Option<u32> {
-    range.into_iter().find(|&n| {
-        !users.entries().any(|u| u.uid == n)
-            && !groups.entries().any(|g| g.gid == n)
-            && !retired.contains(&n)
-    })
+    let taken: std::collections::HashSet<u32> = users
+        .entries()
+        .map(|u| u.uid)
+        .chain(groups.entries().map(|g| g.gid))
+        .chain(retired.iter().copied())
+        .collect();
+    range.into_iter().find(|n| !taken.contains(n))
 }
 
 /// Adds the account `name` to `users` and `groups`, as authd(8) and `ob

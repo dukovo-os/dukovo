@@ -11,7 +11,12 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+accounts = { path = "../accounts" }
+# The decoders of an account's picture (ADR 1127), both memory safe: they
+# run in sessiond's decoding child, never in sessiond itself.
+png = "0.18"
 window-frame = { path = "../window-frame" }
+zune-jpeg = { version = "0.5" }
 
 [lints]
 workspace = true

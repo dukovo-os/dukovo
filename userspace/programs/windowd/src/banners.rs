@@ -14,7 +14,7 @@
 //! critical one stays until it is pressed on.
 //!
 //! The notice is windowd's own, which no program can send: it is
-//! nearest the corner, in colours no notification has, and stays for as
+//! nearest the corner, in colors no notification has, and stays for as
 //! long as consoled says something is asked for at its prompt. A press
 //! on it does nothing.
 //!

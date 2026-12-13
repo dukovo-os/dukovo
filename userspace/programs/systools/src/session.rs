@@ -7,13 +7,18 @@
 //! one request line to sessiond's socket and reads one answer line, `ok`
 //! with a text or `no` with the reason, as the authd clients do.
 //!
+//! `session guest on` and `off` (root) ask authd(8) itself, which makes
+//! and removes the guest's account and erases its sessions (ADR 1126),
+//! so that they work whether sessiond runs or not.
+//!
 //! When it fails, `service status sessiond` says whether sessiond runs
 //! and what its log says.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
-use accounts::request::Answer;
+use accounts::request::{Answer, Request};
 use serde::Serialize;
 
 use crate::args::Args;
@@ -23,7 +28,15 @@ use crate::util::{self, Fail, fail, usage};
 const SOCKET: &str = "/system/live/sessiond/socket";
 
 /// What the usage line says.
-const USAGE: &str = "usage: session [lock | switch | sign-out | list [--json] | end NUMBER]";
+const USAGE: &str = "usage: session [lock | switch | sign-out | list [--json] | end NUMBER | start \
+                     NAME [-- COMMAND...] | auto NAME|off | follow | guest on | guest off [--now] | \
+                     settings ...]";
+
+/// The longest request sessiond reads, with its newline.
+const LINE_MOST: usize = 256;
+
+/// How long bundled(8) waits for sessiond to take `updated`.
+const UPDATED_WAIT: Duration = Duration::from_secs(1);
 
 /// How a time is written in the table, in local time.
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M";
@@ -43,6 +56,11 @@ enum Command {
     List { json: bool },
     /// End the screen session with this number.
     End(u64),
+    /// Open the account's screen session with no password, its first
+    /// program the command when there is one.
+    Start { name: String, command: Vec<String> },
+    /// Say each change of the sessions as it comes.
+    Follow,
 }
 
 impl Command {
@@ -63,8 +81,39 @@ impl Command {
                 _ => Err(format!("not a session's number: {number}")),
             },
             ["end"] => Err("end needs the session's number".to_string()),
+            ["follow"] => Ok(Command::Follow),
+            ["start"] | ["start", "--", ..] => Err("start needs an account's name".to_string()),
+            ["start", name] => Command::start(name, &[]),
+            ["start", name, "--", ref command @ ..] if !command.is_empty() => {
+                Command::start(name, command)
+            }
+            ["start", _, "--"] => Err("-- needs the command after it".to_string()),
+            ["start", _, other, ..] => Err(format!("unexpected argument '{other}'")),
             [other, ..] => Err(format!("unexpected argument '{other}'")),
         }
+    }
+
+    /// `start NAME -- COMMAND`, checked as sessiond reads it: an account's
+    /// name, words with no control character, on one line it takes.
+    fn start(name: &str, command: &[&str]) -> Result<Command, String> {
+        accounts::check_name(name)
+            .map_err(|why| format!("{name} is not an account's name: {why}"))?;
+        if let Some(word) =
+            command.iter().find(|word| word.is_empty() || word.contains(char::is_control))
+        {
+            return Err(format!(
+                "the command's word {word:?} is empty or holds a control character"
+            ));
+        }
+        let command: Vec<String> = command.iter().map(|word| (*word).to_string()).collect();
+        let start = Command::Start { name: name.to_string(), command };
+        if start.request().len() >= LINE_MOST {
+            return Err(format!(
+                "the command is too long: sessiond reads {} bytes at most",
+                LINE_MOST - 1
+            ));
+        }
+        Ok(start)
     }
 
     /// The line it sends sessiond.
@@ -76,7 +125,35 @@ impl Command {
             Command::SignOut => "sign-out".to_string(),
             Command::List { .. } => "list".to_string(),
             Command::End(number) => format!("end {number}"),
+            Command::Start { name, command } => std::iter::once(format!("start {name}"))
+                .chain(command.iter().cloned())
+                .collect::<Vec<_>>()
+                .join("\t"),
+            Command::Follow => "follow".to_string(),
         }
+    }
+}
+
+/// The request `words`, the arguments after `session guest`, make of
+/// authd: the guest on, or off, `--now` ending a guest session that runs.
+fn guest_change(words: &[String]) -> Result<Request, String> {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words[..] {
+        ["on"] => Ok(Request::Guest { on: true, now: false }),
+        ["off"] => Ok(Request::Guest { on: false, now: false }),
+        ["off", "--now"] => Ok(Request::Guest { on: false, now: true }),
+        [] => Err("guest needs on or off".to_string()),
+        ["off", "--now", other, ..] | ["on" | "off", other, ..] | [other, ..] => {
+            Err(format!("unexpected argument '{other}'"))
+        }
+    }
+}
+
+/// Asks authd `request` and gives the text of its `ok`.
+fn ask_authd(request: &Request) -> Result<String, Fail> {
+    match crate::account::ask(request)? {
+        Answer::Done(text) => Ok(text),
+        Answer::Refused(why) => Err(fail(why)),
     }
 }
 
@@ -155,6 +232,12 @@ fn json(entries: &[Entry]) -> Result<String, Fail> {
 
 /// Asks sessiond `request` and gives the text of its `ok`.
 fn ask(request: &str) -> Result<String, Fail> {
+    let mut reader = send(request)?;
+    answer_of(&mut reader)
+}
+
+/// Sends sessiond `request`, and gives the connection to read its answer.
+fn send(request: &str) -> Result<BufReader<UnixStream>, Fail> {
     let not_running = |err: &io::Error| {
         matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused).then(
             || fail("sessiond is not running (service status sessiond tells why)".to_string()),
@@ -165,13 +248,51 @@ fn ask(request: &str) -> Result<String, Fail> {
     stream
         .write_all(format!("{request}\n").as_bytes())
         .map_err(|err| not_running(&err).unwrap_or_else(|| util::failed(&"sessiond", err)))?;
+    Ok(BufReader::new(stream))
+}
+
+/// The text of the `ok` sessiond answers on `reader`.
+fn answer_of(reader: &mut impl BufRead) -> Result<String, Fail> {
     let mut line = String::new();
-    BufReader::new(stream)
+    reader
         .read_line(&mut line)
         .map_err(|err| fail(format!("sessiond did not answer: {}", util::strip_os_error(&err))))?;
     match Answer::decode(&line) {
         Answer::Done(text) => Ok(text),
         Answer::Refused(why) => Err(fail(why)),
+    }
+}
+
+/// Prints each line sessiond says on `reader` after its `ok`, until it
+/// ends the connection.
+fn follow(reader: &mut impl BufRead) -> Result<(), Fail> {
+    answer_of(reader)?;
+    let mut out = io::stdout().lock();
+    for line in reader.lines() {
+        let line = line.map_err(|err| fail(format!("sessiond: {}", util::strip_os_error(&err))))?;
+        writeln!(out, "{line}")
+            .and_then(|()| out.flush())
+            .map_err(|err| util::failed(&"standard output", err))?;
+    }
+    Err(fail("sessiond ended the connection".to_string()))
+}
+
+/// Tells sessiond(8), when it runs, that the app of bundle `id` is updated
+/// to `version`, so that each screen session's window server tells the
+/// app's running copies (`updated` of dukovo-session-v1, version 2).
+/// bundled(8) calls it after an update; a machine with no graphical
+/// sign-in has no sessiond, and nothing is said. It waits for
+/// [`UPDATED_WAIT`] at most.
+pub fn tell_updated(id: &str, version: &str) {
+    let Ok(mut stream) = UnixStream::connect(SOCKET) else { return };
+    let _ = stream.set_write_timeout(Some(UPDATED_WAIT));
+    let _ = stream.set_read_timeout(Some(UPDATED_WAIT));
+    if let Err(err) = stream.write_all(format!("updated {id} {version}\n").as_bytes()) {
+        eprintln!("bundled: cannot tell sessiond {id} is updated: {err}");
+        return;
+    }
+    if let Err(why) = answer_of(&mut BufReader::new(stream)) {
+        eprintln!("bundled: sessiond did not take {id} {version} as updated: {}", why.message);
     }
 }
 
@@ -182,7 +303,29 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         println!("{USAGE}");
         return Ok(0);
     }
+    if let Some(("settings", rest)) =
+        words.split_first().map(|(first, rest)| (first.as_str(), rest))
+    {
+        let rest = rest.iter().map(std::ffi::OsString::from).collect();
+        return crate::session_settings::main(&mut Args::new("session", rest));
+    }
+    if let Some(("auto", rest)) = words.split_first().map(|(first, rest)| (first.as_str(), rest)) {
+        let [word] = rest else {
+            return Err(usage(format!("auto needs an account's name, or off\n{USAGE}")));
+        };
+        let rest = vec![std::ffi::OsString::from("--auto-sign-in"), std::ffi::OsString::from(word)];
+        return crate::session_settings::main(&mut Args::new("session", rest));
+    }
+    if let Some(("guest", rest)) = words.split_first().map(|(first, rest)| (first.as_str(), rest)) {
+        let request = guest_change(rest).map_err(|why| usage(format!("{why}\n{USAGE}")))?;
+        println!("{}", ask_authd(&request)?);
+        return Ok(0);
+    }
     let command = Command::parse(&words).map_err(|why| usage(format!("{why}\n{USAGE}")))?;
+    if command == Command::Follow {
+        follow(&mut send(&command.request())?)?;
+        return Ok(0);
+    }
     let text = ask(&command.request())?;
     match command {
         Command::State => println!("{text}"),
@@ -191,7 +334,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             let entries = entries(&text).map_err(fail)?;
             print!("{}", table(&entries, |seconds| util::local_time(seconds, TIME_FORMAT)));
         }
-        Command::Lock | Command::Switch | Command::SignOut | Command::End(_) => {
+        Command::Start { .. } => println!("screen session {text}"),
+        Command::Follow | Command::Lock | Command::Switch | Command::SignOut | Command::End(_) => {
             if !text.is_empty() {
                 println!("{text}");
             }
@@ -219,6 +363,45 @@ mod tests {
         assert_eq!(request("list --json"), "list");
         assert_eq!(request("end 12"), "end 12");
         assert_eq!(Command::parse(&words("list --json")), Ok(Command::List { json: true }));
+        assert_eq!(request("follow"), "follow");
+        assert_eq!(request("start ana"), "start ana");
+        assert_eq!(request("start ana -- terminal --title x"), "start ana\tterminal\t--title\tx");
+    }
+
+    #[test]
+    fn a_started_command_is_one_sessiond_reads() {
+        let parse = |words: &[&str]| {
+            Command::parse(&words.iter().map(|w| (*w).to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            parse(&["start", "ana", "--", "terminal", "two words"]),
+            Ok(Command::Start {
+                name: "ana".into(),
+                command: vec!["terminal".into(), "two words".into()]
+            })
+        );
+        for wrong in [
+            &["start"][..],
+            &["start", "--", "terminal"],
+            &["start", "../root"],
+            &["start", "ana", "--"],
+            &["start", "ana", "terminal"],
+            &["start", "ana", "--", ""],
+            &["start", "ana", "--", "a\tb"],
+            &["follow", "now"],
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
+        let long = "x".repeat(LINE_MOST);
+        assert!(parse(&["start", "ana", "--", &long]).unwrap_err().contains("too long"));
+    }
+
+    #[test]
+    fn a_follower_prints_each_line_after_the_ok() {
+        let mut said = &b"ok\nfront 4\nlocked 4\n"[..];
+        assert!(follow(&mut said).unwrap_err().message.contains("ended the connection"));
+        let mut refused = &b"no only root may ask that\n"[..];
+        assert!(follow(&mut refused).unwrap_err().message.contains("only root"));
     }
 
     #[test]
@@ -227,6 +410,18 @@ mod tests {
             assert!(Command::parse(&words(line)).is_err(), "{line}");
         }
         assert!(Command::parse(&words("end 007")).is_err());
+    }
+
+    #[test]
+    fn the_guest_is_turned_on_and_off() {
+        let change = |line: &str| guest_change(&words(line));
+        assert_eq!(change("on"), Ok(Request::Guest { on: true, now: false }));
+        assert_eq!(change("off"), Ok(Request::Guest { on: false, now: false }));
+        assert_eq!(change("off --now"), Ok(Request::Guest { on: false, now: true }));
+        assert_eq!(change(""), Err("guest needs on or off".into()));
+        assert_eq!(change("on --now"), Err("unexpected argument '--now'".into()));
+        assert_eq!(change("maybe"), Err("unexpected argument 'maybe'".into()));
+        assert_eq!(change("off --now again"), Err("unexpected argument 'again'".into()));
     }
 
     #[test]

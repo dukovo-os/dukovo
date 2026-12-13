@@ -11,7 +11,7 @@ import { ApiError } from '../api.js';
 import { checkArgs, formFor } from '../lib/schema-model.js';
 import { setUnlockSeconds } from '../unlock.js';
 import {
-  account, asksShown, lastlog, NOW, people, peopleAsAPerson, rules, rulesShown, sessionsAnswer, shown, time,
+  account, asksShown, lastlog, NOW, people, peopleAsAPerson, rules, rulesShown, screenShown, sessionsAnswer, shown, time,
 } from './accounts-fixtures.mjs';
 import { usePage } from './fake-dom.mjs';
 import { inputSchemas } from './registry.mjs';
@@ -19,8 +19,8 @@ import { inputSchemas } from './registry.mjs';
 /** The input schema of each action, from admind's registry. */
 const SCHEMAS = inputSchemas();
 
-/** The actions whose every call is held to the registry's schema: the groups', the password policy's, and the account's own `add` and `set`. */
-const CHECKED = /^accounts\.(group|password-policy|add$|set$)/;
+/** The actions whose every call is held to the registry's schema: the groups', the password policy's, the guest's, the screens' and the sign-in screen's, and the account's own `add` and `set`. */
+const CHECKED = /^accounts\.(group|password-policy|add$|set$|guest-set$|screen-end$|sign-in-screen-set$)/;
 
 /** Fails the test unless `args` are what admind takes for `action`: a page that sends what admind would refuse fails its test. */
 function heldToSchema(action, args) {
@@ -57,6 +57,8 @@ const reads = (self) => ({
   '/api/1/account/show': shown(self),
   '/api/1/ssh': { passwords: true },
   '/api/1/asks': asksShown([]),
+  '/api/1/screen/sessions': [],
+  '/api/1/screen/settings': screenShown(),
   '/api/1/accounts/kid/rules': rulesShown(),
   ...Object.fromEntries(people().map((one) => [`/api/1/accounts/${one.name}`, shown(one.name)])),
   ...Object.fromEntries(people().map((one) => [`/api/1/accounts/${one.name}/sessions`, sessionsAnswer()])),

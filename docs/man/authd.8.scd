@@ -11,6 +11,8 @@ authd - keep the accounts and check passwords
 
 *authd*
 
+*authd --erase* [_number_...]
+
 # DESCRIPTION
 
 authd keeps Dukovo's accounts and their passwords (ADR 0218). Spark runs
@@ -478,10 +480,11 @@ closes the connection, but for a session (below):
 *tiles*
 	The people the sign-in screen offers, one per line, in order: the
 	one who signed in at the screen last first, then the others by
-	name. A line is _name_*:*_full name_*:*_words_, the words being
-	*picture*, *signed-in=*_N_ (the person has screen session _N_) and
-	*guest*, as they hold. Nothing says whether an account is disabled,
-	ended or managed: that is said only after a right password. Only
+	name, and the guest, when it is on, last (GUEST). A line is
+	_name_*:*_full name_*:*_words_, the words being *picture*,
+	*signed-in=*_N_ (the person has screen session _N_) and *guest*, as
+	they hold. Nothing says whether an account is disabled, ended or
+	managed: that is said only after a right password. Only
 	*sessiond*, the account *session*, may ask.
 
 *screen-session* _name_ _password_
@@ -498,8 +501,9 @@ closes the connection, but for a session (below):
 	_ticket_ (the password is to be changed first, ADR 1115); *busy*
 	_words_ (eight screen sessions are open already, SES-101, or the
 	person has one, or one is being opened: a second request for an
-	account is refused as a whole); and *failed* _words_. Only
-	*sessiond* may ask.
+	account is refused as a whole, or the guest's last session is being
+	erased, SES-103); and *failed* _words_. For the guest, no password
+	is asked or read (GUEST). Only *sessiond* may ask.
 
 *screen-new-password* _ticket_ _new_
 	The new password of the person whose *screen-session* was refused
@@ -519,10 +523,44 @@ closes the connection, but for a session (below):
 	*XDG_SESSION_ID=*_N_ and *XDG_CURRENT_DESKTOP=Dukovo*. Refused for
 	a session that is ready already. Only *sessiond* may ask.
 
+*screen-terminal* _N_
+	Starts _/system/commands/terminal_ (*terminal*(1)) in session _N_,
+	for Ctrl+Alt+T in the session's desktop, as the session's first
+	program starts: as the person, in their own domain, joined to login
+	session _N_, with the same environment and on _/devices/null_. The
+	window server does not start it: what it starts runs in the screen
+	domain. The answer is *ok* and the new process's number, and the
+	start is in the audit log. Refused for a session that is not ready
+	or is ending. Only *sessiond* may ask.
+
 *screen-unlock* _N_ _password_
 	*ok* if _password_ is the password of session _N_'s person and
 	they may sign in now, else *wrong*, *closed* or *not-now* as for
-	*screen-session*. Only *sessiond* may ask.
+	*screen-session*. A guest session's is *ok* with any password, as
+	its lock is a curtain. A session that opened with no password
+	(*screen-start*) has its keyring opened by its first unlock with
+	the password; a keyring that is open stays as it is. Only *sessiond*
+	may ask.
+
+*screen-start* _name_ *auto*|*asked* [_words_...]
+	Opens _name_'s screen session as *screen-session* does, but with no
+	password, for *session start* and the automatic sign-in
+	(*session.toml*(5), *auto-sign-in*). It is *auto* for the
+	automatic sign-in and *asked* for root's request; the words after it
+	replace the account's first program. The checks of a sign-in hold
+	but the password: a person's account, not the guest's, enabled, not
+	ended, inside its hours, allowed at the screen, and not one that
+	must choose a new password. *auto* is refused for an
+	administrator's account, checked at each boot since an account may
+	have become one (SES-104). The keyring stays closed until the first
+	unlock. The answer is that of *screen-session*, and each start is in
+	the audit log. Only *sessiond* may ask.
+
+*ask-time-for* _name_ _minutes_ _password_
+	A managed person's request for _minutes_ more past their hours
+	(1 to 240), made at the time-up
+	lock of their screen session with their own password, as *ask-time*
+	does from them (ADR 1111). Only *sessiond* may ask.
 
 *end-screen-session* _N_ *asked*|*forced*
 	Ends session _N_: with *asked* its processes are hung up, with
@@ -534,8 +572,15 @@ closes the connection, but for a session (below):
 *screen-events*
 	Keeps the connection open for lines about the sessions:
 	*ended* _N_ _how_, with _how_ *signed-out*, *forced* or *keeper*
-	(its keeper ended, SES-102). A later one takes over. Only *sessiond*
-	may ask.
+	(its keeper ended, SES-102); *guest-wiping*, as the guest's last
+	session is being erased and the guest cannot sign in;
+	*frozen* _N_ _until_ and *thawed* _N_, as a managed person's programs
+	are paused at the end of their hours, until the Unix time _until_,
+	and run again (ADR 1111); and *guest-ready*, once the guest may
+	sign in again, or went off or on, when the tiles are to be asked
+	again (GUEST). A guest session ended as authd
+	started is told as *ended* _N_ *forced* on the first such
+	connection. A later one takes over. Only *sessiond* may ask.
 
 *screen-sessions* _N_[,_N_]...
 	After *sessiond* or authd started again: names the sessions
@@ -543,13 +588,38 @@ closes the connection, but for a session (below):
 	the first process of a *screen* login session of that number, in a
 	screen domain, for a person, and answers the named numbers it keeps.
 	A session it has open stays, named or not, until its keeper ends.
-	Only *sessiond* may ask.
+	A guest's is never taken back (GUEST). Only *sessiond* may ask.
 
 *session-of* _N_
 	Who login session _N_ is (LOGIN SESSIONS): its account, kind,
 	terminal, when it started in seconds since 1970, and for an SSH
 	session the client's address, in fields with tabs between. Only
 	root and *sessiond* may ask.
+
+*guest* *on*|*off* [*now*]
+	Turns the guest on, making its account and home, or off, removing
+	them once its last session is erased (GUEST). *off* is refused
+	while a guest session runs, unless *now* ends that session first,
+	killing its processes. *on* is refused with SES-105 when an account
+	or a group named *guest* is there that is not the guest's. Only
+	root may ask, inside *elevate*(8), as *session guest* does
+	(*session*(1)).
+
+*set-picture* _name_ [*remove*]
+	Sets _name_'s picture (ADR 1127) to the one file the request sends
+	as a descriptor, or with *remove* takes it away, which is no error
+	when there is none. The person asks for their own, and root, inside
+	*elevate*(8), for anyone's; the guest and the system's accounts
+	have none. authd reads at most 512 KiB and one byte from the start
+	of the file, which must be a regular file, and refuses one that is
+	longer (*a picture is at most 512 KiB*), that is not a PNG or a
+	JPEG (*a picture is a PNG or a JPEG*), or whose header gives no
+	size, a side of 0 or a side above 4096 (*a picture is at most
+	4096 by 4096 pixels*). It never decodes it. The picture is
+	_/system/state/pictures/_number, root's, mode 0644, written
+	through a temporary file and a rename. Removing an account removes
+	its picture, as erasing the guest does. *tiles* says *picture* for a
+	person who has one.
 
 authd knows who asks by the connection: the kernel gives it the process
 at the other end, and the user and group it acted for when it connected
@@ -981,9 +1051,12 @@ session of any kind ends.
 authd keeps nothing about screen sessions on disk. After it starts again,
 *sessiond* names the sessions it knows with *screen-sessions*, and authd
 takes back each one the kernel still has. Their keepers are no longer its
-children, so it finds their end in _/processes_ (*radix-proc*(5)), and
-its signals may not reach processes that are no longer below it
-(ADR 1120).
+children, so it finds their end in _/processes_ (*radix-proc*(5)), looking
+every 100 ms while it ends one. It signals every session's processes
+through the kernel, whoever runs them and whether or not they are below
+it (*radix-process*(2)'s *signal_login*, ADR 1139): SIGHUP when the
+person signs out, SIGKILL when the session is ended forced or its keeper
+fails.
 
 A command asked for with *elevate*(8) from a screen session gets that
 session's socket as *WAYLAND_DISPLAY*, _/system/live/authd/screens/_*N*_/wayland-0_,
@@ -996,6 +1069,69 @@ person, in a session of any kind, a job or a help session, has
 *XDG_RUNTIME_DIR* name it, but not an NFS worker (*nfsd*(8)); an elevated
 command runs as root and has none. authd removes it, with what is in it,
 once the person has no session left and no process of theirs runs.
+
+# GUEST
+
+The guest is an account anyone signs in to at the sign-in screen without
+a password, once root turns it on with *session guest on* (ADR 1126). It
+is off at first. Its account is *guest*, full name *Guest*, home
+_/users/guest_ with the folders *user add* makes, marked in
+_/system/state/authd/lifecycle_ as _number_ *guest yes*, with a disabled
+password line, so that no password opens it anywhere.
+
+Each guest session has a user number of its own, from the guests'
+block, 59000 to 59999, which no other account gets: *user add* skips it.
+The guest takes the next number of the block in turn, and the first again
+after the last, so that nothing an earlier guest left that is kept by its
+number, such as a log line, a crash report, a shared memory object or a
+file on a removable disk, is the next guest's to read. authd keeps the
+last number given in _/system/state/authd/guest-number_. The block comes
+around again after 1,000 guest sessions.
+
+The guest signs in at the screen alone, one session at a time. authd
+refuses it every other sign-in: a text console, SSH, the shares, NFS and
+the web console. It refuses the guest's own requests to check or set a
+password, open its keyring with one, elevate, unlock *elevate*, start a
+help session or keep its programs running after its sign-out; and root's
+requests to start its jobs (*crontab*(1) and *at*(1) refuse it too), to
+change, disable, enable, rename or remove its account, to set a password
+of it, to put it in a group or name it a manager, and *bundled*(8)'s
+install check for it. Its sessions have no group but its own, whatever
+the group file says. Its keyring lives in authd's memory alone, and goes
+at its sign-out. Its lock is a curtain: *screen-unlock* asks no password.
+
+When a guest session ends, authd erases it, in this order, and refuses
+the guest's sign-in meanwhile (SES-103), telling *sessiond*
+*guest-wiping*:
+
+. it stops the domains the session ran in, *people/guest* and its screen
+  session's, with *resource_domain.stop*, which ends every process in
+  them and below them at once, so that no program slips out by forking,
+  and waits up to 5 seconds until no process of the number is left;
+. it renames _/users/guest_ to _/users/.wiping/guest-_*time*-*number*,
+  a folder of root's, mode 0700, on the same volume, and starts
+  *authd --erase*, which deletes it, and the number's _/tmp_
+  (_/system/live/authd/tmp/_*number*) and runtime folder, while authd
+  goes on answering;
+. it drops the keyring and the notices for the guest, removes the
+  number's sign-in records (the machine's own keep their lines) and its
+  grants file, has *bundled*(8) forget its grants (*forget-person*), and
+  removes the number's shared memory objects in _/devices/shm_;
+. it gives the account the next number of the block and a fresh home,
+  or, when the guest is turned off, removes the account; and tells
+  *sessiond* *guest-ready*.
+
+authd erases the guest each time it starts too, for what a crash left,
+which takes a number. A guest session still running then is ended first:
+authd tells *sessiond* *ended* _N_ *forced*, never takes it back, and
+then erases. authd started again holds no capability to the domains of
+that session, and may not signal processes that are not below it: those
+it cannot end run on as the last number, which the log says, until the
+machine stops. *authd --erase* deletes what waits in _/users/.wiping_ as
+authd starts, too.
+
+System V shared memory segments and semaphore sets of the guest's are not
+removed: the kernel gives no way to list them by owner yet.
 
 # LOGIN SESSIONS
 
@@ -1651,7 +1787,15 @@ _/system/state/authd/passwords_
 
 _/system/state/authd/lifecycle_
 	The accounts' end dates, the marks to change a password and when
-	each password was set, root's alone (ACCOUNTS THAT END).
+	each password was set, root's alone (ACCOUNTS THAT END), and the
+	mark of the guest's account (GUEST).
+
+_/system/state/authd/guest-number_
+	The user number the last guest session had (GUEST).
+
+_/users/.wiping_
+	The guest's last homes, waiting for *authd --erase* to delete
+	them, root's, mode 0700 (GUEST).
 
 _/system/settings/password-policy_
 	The password policy, when it is on (THE PASSWORD POLICY).

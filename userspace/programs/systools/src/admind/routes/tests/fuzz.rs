@@ -693,6 +693,28 @@ fn seeds(actions: &[&'static dyn Registered]) -> Vec<Seed> {
             )
         },
         Seed {
+            params: vec![("name".into(), "chase".into())],
+            ..Seed::new("picture", "GET", "/api/1/accounts/{name}/picture", None)
+        },
+        Seed {
+            params: vec![("name".into(), "chase".into())],
+            ..Seed::new(
+                "picture set",
+                "POST",
+                "/api/1/accounts/{name}/picture",
+                Some(json!({ "picture": "iVBORw0KGgo=" })),
+            )
+        },
+        Seed {
+            params: vec![("name".into(), "chase".into())],
+            ..Seed::new(
+                "picture remove",
+                "POST",
+                "/api/1/accounts/{name}/picture/remove",
+                Some(json!({})),
+            )
+        },
+        Seed {
             params: vec![("draft".into(), super::once::DRAFT.into())],
             ..Seed::new(
                 "phone link",

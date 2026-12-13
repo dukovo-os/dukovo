@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `display-test peer-listen PATH`, `peer-connect PATH`, `own-login` and
-//! `new-login`:
-//! login sessions (ADR 1121) as a program sees them, for the boot test
-//! `login-sessions`. They need no screen.
+//! `display-test peer-listen PATH`, `peer-connect PATH`, `own-login`,
+//! `new-login` and `signal-login`: login sessions (ADRs 1121 and 1139) as
+//! a program sees them, for the boot test `login-sessions`. They need no
+//! screen.
 //!
 //! The two peer commands are the ends of one Unix socket. `peer-listen`
 //! binds PATH, accepts one connection, and `peer-connect` connects to
@@ -18,7 +18,9 @@
 //! `new-login` asks for a login session for this very process, as only
 //! authd may, and says `new_login: refused` with the status if the
 //! kernel refused it, as it must: the program holds its person's
-//! domain, not the domain `people`.
+//! domain, not the domain `people`. `signal-login` asks the same way to
+//! hang up a login session numbered as none is, and says
+//! `signal_login: refused` with the status.
 
 use std::fs;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -82,5 +84,20 @@ pub fn new_login() -> Outcome {
             Ok(())
         }
         other => Err(format!("new_login by a program that is not authd gave {other:?}")),
+    }
+}
+
+/// Asks the kernel to hang up a login session, which must be refused. The
+/// number is one no session has, so that nothing is hung up even if the
+/// kernel let it through.
+pub fn signal_login() -> Outcome {
+    let (own, logins) = (startup::SLOT_PROCESS, startup::SLOT_DOMAIN);
+    let hang_up = libc::SIGHUP.unsigned_abs();
+    match process::signal_login(&SYS, own, logins, u64::MAX >> 8, hang_up) {
+        Err(status) if Kernel::from_status(status) == Some(Kernel::NotPermitted) => {
+            println!("signal_login: refused: not_permitted");
+            Ok(())
+        }
+        other => Err(format!("signal_login by a program that is not authd gave {other:?}")),
     }
 }

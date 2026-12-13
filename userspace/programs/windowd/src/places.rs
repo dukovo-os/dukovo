@@ -50,6 +50,7 @@ use smithay::reexports::wayland_server::backend::{
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use window_protocols::session::{MANAGER, NAME_MOST, manager};
 
+use crate::session_protocol;
 use crate::shell::{Shell, app_of};
 use crate::windows::desks::{self, Desks, Row};
 use crate::windows::zones::{Fills, Level, Side, Splits, Zone};
@@ -449,7 +450,8 @@ fn entry_of(entry: &Value) -> Option<(Key, Place, bool)> {
 }
 
 /// The global, and each program's bound manager: a manager keeps
-/// nothing.
+/// nothing. Its `get_session` makes the session object
+/// ([`session_protocol`]).
 #[derive(Debug)]
 struct Manager;
 
@@ -480,6 +482,9 @@ impl ObjectData<Shell> for Manager {
         _client: ClientId,
         request: Message<ObjectId, OwnedFd>,
     ) -> Option<Arc<dyn ObjectData<Shell>>> {
+        if request.opcode == manager::GET_SESSION {
+            return session_protocol::get_session(handle, shell, &request);
+        }
         // The backend has held the arguments to the table: the other
         // request, `destroy`, has none.
         let [Argument::Object(toplevel), Argument::Str(Some(name))] = &request.args[..] else {

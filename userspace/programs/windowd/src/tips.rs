@@ -9,11 +9,12 @@
 //! of layouts, which shows under it after the same rest. The tip's
 //! look is [`window_frame::tip`]'s.
 
-use smithay::utils::{Logical, Point, Rectangle};
+use smithay::utils::{Logical, Point, Rectangle, Size};
 use window_frame::{Button, Rect, Shape, tip};
 
 use crate::look::Dress;
 use crate::picture::{On, Picture};
+use crate::scene::Over;
 
 /// What a click on `button` does to a window of `shape`, as a tip
 /// says it.
@@ -38,6 +39,58 @@ pub fn under(
     let rect =
         |area: Rectangle<i32, Logical>| Rect::new(area.loc.x, area.loc.y, area.size.w, area.size.h);
     Point::from(tip::under(size, rect(button), below, rect(screen)))
+}
+
+/// What the help line of a desktop with no window says in a screen
+/// session, where Ctrl+Alt+Delete is the secure key.
+pub const HELP_SESSION: &str = "Press Ctrl+Alt+T to open a terminal. \
+                                Press Ctrl+Alt+Delete to lock, sign out or shut down.";
+
+/// What the help line says on a console's desktop.
+pub const HELP_CONSOLE: &str = "Press Ctrl+Alt+T to open a terminal.";
+
+/// The help line of a desktop with no window: one line in the middle of
+/// the first screen, drawn as a tip is, in the frame library's text.
+#[derive(Debug)]
+pub struct Help {
+    /// What it says.
+    words: &'static str,
+    /// The screen it was drawn for.
+    on: On,
+    /// Where on the desktop it lies.
+    at: Point<i32, Logical>,
+    picture: Picture,
+}
+
+impl Help {
+    /// The line `words` in the middle of `screen`, drawn for the pixels
+    /// of that screen, whose area of the desktop and zoom `on` are.
+    pub fn new(dress: &Dress, words: &'static str, on: On) -> Help {
+        let (screen, zoom) = on;
+        let (theme, letters) = (&dress.theme, &*dress.letters);
+        let size = Size::from(tip::size(theme, letters, words));
+        let at = screen.loc + (screen.size - size).downscale(2).to_point();
+        let theme = theme.zoomed(zoom);
+        let all = tip::bounds(&theme, letters, words);
+        let picture = Picture::of(zoom, all, |canvas| tip::draw(&theme, letters, words, canvas));
+        Help { words, on, at, picture }
+    }
+
+    /// What it says.
+    #[cfg(test)]
+    pub fn words(&self) -> &'static str {
+        self.words
+    }
+
+    /// Whether it says `words` and was drawn for the screen `on`.
+    pub fn is_for(&self, words: &str, on: On) -> bool {
+        self.words == words && self.on == on
+    }
+
+    /// Its picture, and where it lies on the desktop.
+    pub fn over(&self) -> Over<'_> {
+        Over { at: self.at, picture: &self.picture }
+    }
 }
 
 /// A tip on the desktop.

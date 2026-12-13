@@ -172,6 +172,7 @@ These keys belong to the desktop, and no program in it reads them:
 | Super+N, Super+Shift+N | Has the screen reader say the notifications that show; closes them ([Notifications](#notifications)). |
 | Shift five times | Turns sticky keys on and off ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
 | Alt+Left Shift+Num Lock | Turns mouse keys on and off: the number pad moves the pointer. |
+| Ctrl+Alt+T | Opens a terminal in the desktop. It does nothing while the screen is locked. |
 | Ctrl+Alt+F1 to Ctrl+Alt+F12 | Show the console of that number. The desktop stays in the console you started it at: that console's key shows it again, as it was, and its programs go on meanwhile. |
 | Ctrl+Alt+Backspace | Ends the desktop. Its program is asked to end. |
 | Ctrl+Alt+Delete | The secure key, as everywhere. When a password or a question waits ([Passwords and questions](#passwords-and-questions)), the system's prompt shows over the desktop. Otherwise consoled's menu does, and Esc there shows the desktop again. |
@@ -612,6 +613,40 @@ Two things to know:
   program of yours, so run as root only what you would trust at a
   console. Your password is safe either way: it is never typed into a
   window.
+
+## When no window is open
+
+With no window open, the desktop shows one line in the middle of the
+screen: Press Ctrl+Alt+T to open a terminal. When you signed in at the
+screen, it adds that Ctrl+Alt+Delete locks, signs out or shuts down. The
+line goes when a window opens and comes back when the last one closes.
+
+## Signing out with work unsaved
+
+When you sign out, each program is told, and the ones that have
+something unsaved say so. If every window closes, you are signed out at
+once. Otherwise the sign-out sheet shows over the desktop, headed These
+windows have unsaved work, with a row for each window, its program's name
+and its title. The sheet has the keys and the mouse while it shows.
+
+- Show brings that window to the front and cancels the sign-out, so that
+  you can save.
+- Cancel, or Esc, cancels the sign-out and leaves everything as it was.
+- Sign out anyway signs out and loses what is not saved.
+
+A program that does not answer in five seconds is treated as one that
+cannot be asked, and its windows are listed. When the system ends the
+session for a shutdown, there is no sheet: the programs are told, and the
+session ends a few seconds later whatever is open.
+
+## Confirming it is you
+
+A program may ask the system to confirm that you are at the computer,
+before it shows something private. It never sees your password: the
+system's own prompt asks for it, as in the next section. A program can
+ask only from the window you are working in, right after you pressed a
+key or a mouse button in it. A program you just refused cannot ask again
+for ten seconds.
 
 ## Passwords and questions
 

@@ -39,9 +39,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use std::os::unix::fs::FileExt;
+
 use display::abi::DisplayEvent;
-use display::loan::Told;
 use display::loan::reader::Speech;
+use display::loan::{Asked, Told};
 use display::screen_link::Look;
 use screen_loan::{Borrowed, Retry, lendable};
 use sysapi::poll::{PollFd, poll};
@@ -62,6 +64,7 @@ use crate::reader::child::Child;
 use crate::screen_link::{Said, Says, ScreenLink};
 use crate::settings::{self, Locking, Looks, Settings, SignIn};
 use crate::socket::Listening;
+use crate::terminal;
 
 /// SIGTERM, SIGHUP or SIGINT came: the desktop is to end.
 pub static END: Caught = Caught::new();
@@ -215,14 +218,6 @@ impl Screen {
         }
     }
 
-    /// sessiond asked at the sign-out, `forced` if nothing may hold it.
-    /// No program holds it yet, so it may go on.
-    fn sign_out(&mut self, forced: bool) {
-        let how = if forced { "forced" } else { "asked" };
-        eprintln!("desktop: sessiond has the session sign out ({how}): it may");
-        self.link.say(&Says::SignOutReady);
-    }
-
     /// When sessiond is next connected to, on the monotonic clock,
     /// while its link is gone.
     pub fn due(&self) -> Option<u64> {
@@ -299,9 +294,11 @@ impl Session {
                 Some(Chord::End) => return Ok(Ended::ByPerson),
                 Some(Chord::Console(console)) => self.leave_for(console)?,
                 Some(Chord::Lock) => self.ask_to_lock(),
+                Some(Chord::Terminal) => self.start_terminal(),
                 None => {}
             }
             let now = time::monotonic_ns();
+            self.pass_on(now);
             if self.desktop.due(now).is_some_and(|due| due <= now) {
                 self.desktop.draw(now).map_err(|err| err.to_string())?;
                 continue;
@@ -318,6 +315,7 @@ impl Session {
                 self.devices.due(),
                 self.reading.due(),
                 self.screen.as_ref().and_then(Screen::due),
+                self.desktop.sign_out_due(),
             ];
             let due = due.into_iter().flatten().min();
             let until = due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
@@ -435,6 +433,71 @@ impl Session {
         true
     }
 
+    /// Settles what the programs and the person have done at `now_ns`
+    /// that sessiond is to hear of: whether a sign-out is held back,
+    /// and what the programs ask of sessiond. The programs' requests
+    /// to confirm the person are answered `unavailable` while there is
+    /// no sessiond.
+    fn pass_on(&mut self, now_ns: u64) {
+        let linked = self.screen.as_ref().is_some_and(|screen| !screen.link.is_gone());
+        self.desktop.sessiond_is_there(linked);
+        self.desktop.sign_out_step(now_ns);
+        let says = self.desktop.take_says();
+        if let Some(screen) = &mut self.screen {
+            for says in says {
+                screen.link.say(&says);
+            }
+        }
+    }
+
+    /// Ctrl+Alt+T: starts a terminal in this desktop, unless a screen
+    /// session is locked. A screen session's window server runs in the
+    /// screen domain, where a program it started would be out of the
+    /// person's limits and could signal it: it asks sessiond, and authd
+    /// starts the terminal as it starts the person's first program.
+    fn start_terminal(&mut self) {
+        if let Some(screen) = &mut self.screen {
+            if !screen.locked {
+                screen.link.say(&Says::Terminal);
+                eprintln!("desktop: Ctrl+Alt+T asks for a terminal");
+            }
+            return;
+        }
+        let socket = self.listening.listener.local_addr().ok();
+        let started = match socket.as_ref().and_then(|socket| socket.as_pathname()) {
+            Some(path) => terminal::start(path),
+            None => {
+                Err(io::Error::new(io::ErrorKind::NotFound, "the desktop's socket has no path"))
+            }
+        };
+        match started {
+            Ok(()) => eprintln!("desktop: Ctrl+Alt+T starts a terminal"),
+            Err(error) => eprintln!("desktop: Ctrl+Alt+T could not start a terminal: {error}"),
+        }
+    }
+
+    /// Draws sessiond's picture under its prompt: the first screen's
+    /// last frame, scaled to `width` by `height`, in the memory file
+    /// that came with the line, and says so. With no frame of windowd's
+    /// own to draw from (none yet, or a window that fills the screen is
+    /// shown from its program's buffer) nothing is said, and sessiond
+    /// draws its prompt over its plain ground.
+    fn draw_picture(&mut self, width: u32, height: u32) {
+        let Some(screen) = &mut self.screen else { return };
+        let Some(file) = screen.link.take_fd() else {
+            eprintln!("desktop: sessiond asked for a picture and sent no memory file");
+            return;
+        };
+        let Some(pixels) = self.desktop.picture(width, height) else { return };
+        // The file is written and never mapped: sessiond's, which it
+        // may map as it likes.
+        if let Err(error) = File::from(file).write_all_at(&pixels, 0) {
+            eprintln!("desktop: the picture for sessiond's prompt could not be written: {error}");
+            return;
+        }
+        screen.link.say(&Says::Picture);
+    }
+
     /// Asks sessiond to lock the screen. A desktop that is not a screen
     /// session's has nothing to lock.
     fn ask_to_lock(&mut self) {
@@ -539,11 +602,20 @@ impl Session {
                 Said::Locked => self.lock(true),
                 Said::Unlocked => self.lock(false),
                 Said::SignOut { forced } => {
-                    if let Some(screen) = &mut self.screen {
-                        screen.sign_out(forced);
-                    }
+                    let how = if forced { "forced" } else { "asked" };
+                    eprintln!("desktop: sessiond has the session sign out ({how})");
+                    self.desktop.sign_out(time::monotonic_ns(), forced);
                 }
                 Said::Access { aid, on } => self.sign_in_had(&aid, on)?,
+                Said::PromptWaiting => {
+                    self.desktop.asks(time::monotonic_ns(), Some(Asked::Password));
+                }
+                Said::PromptNone => self.desktop.asks(time::monotonic_ns(), None),
+                Said::Verified { id, verdict, words } => {
+                    self.desktop.verified(time::monotonic_ns(), id, verdict, &words);
+                }
+                Said::Updated { app, version } => self.desktop.updated(&app, &version),
+                Said::Picture { width, height } => self.draw_picture(width, height),
                 // The layer says when the front is here.
                 Said::Front | Said::ConsoleDone => {}
             }
@@ -737,17 +809,6 @@ mod tests {
 
     fn locking() -> Locking {
         Locking { lock_after: 300, lock_on_lid: true }
-    }
-
-    #[test]
-    fn a_sign_out_is_answered_with_sign_out_ready() {
-        let (link, mut sessiond) = linked();
-        let mut screen = Screen::new(link, true);
-        screen.sign_out(false);
-        screen.sign_out(true);
-        let mut got = [0u8; 64];
-        let read = sessiond.read(&mut got).unwrap();
-        assert_eq!(&got[..read], b"sign-out ready\nsign-out ready\n");
     }
 
     #[test]

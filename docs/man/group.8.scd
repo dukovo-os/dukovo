@@ -53,7 +53,9 @@ show* says.
 *custom*
 	A group made with *group add*, or by hand, with a number from 1000
 	to 59999 that no account's own group has. These are the groups
-	that *group* changes and *group list* lists.
+	that *group* changes and *group list* lists. *group add* gives the
+	lowest number free below 59000, as 59000 to 59999 are the guest's
+	(*authd*(8), GUEST).
 
 *account*
 	The own group of a person's account, which comes and goes with the

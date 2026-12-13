@@ -20,7 +20,8 @@
 //! A graphical session has no terminal (ADR 1121): once its windowd is up,
 //! authd runs `login --screen` as the person, on the null device and in
 //! the session's login session. It starts the command `at_sign_in` names in
-//! the person's windowd.json(5), `terminal` if they set none, in a process
+//! the person's windowd.json(5), `terminal` if they set none, or the
+//! command after `--` when root's `session start` named one, in a process
 //! group of its own, and waits for SIGHUP or SIGTERM, which end the
 //! session: it hangs the command up and exits. A command that cannot start
 //! is said on standard error, which the null device takes; look for it
@@ -683,14 +684,15 @@ fn hang_up(children: &mut [Child]) {
 /// a POSIX session of its own, as every first program of a sign-in does,
 /// starts the person's command, waits for the session's end and hangs it
 /// up.
-fn screen() -> Result<i32, Fail> {
+fn screen(given: Vec<String>) -> Result<i32, Fail> {
     sysapi::process::new_session().map_err(|e| util::failed(&"setsid", e))?;
     let wake = Wake::on_each(&[&END, &CHILD]).map_err(|e| util::failed(&"a pipe", e))?;
     for (number, caught) in [(libc::SIGHUP, &END), (libc::SIGTERM, &END), (libc::SIGCHLD, &CHILD)] {
         signal::catch(number, caught, 0).map_err(|e| util::failed(&"a signal", e))?;
     }
     let mut children = Vec::new();
-    match start_command(&personal_command()) {
+    let command = if given.is_empty() { personal_command() } else { given };
+    match start_command(&command) {
         Ok(child) => children.extend(child),
         Err(why) => eprintln!("login: cannot start {why}"),
     }
@@ -712,8 +714,16 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let mut command = None;
     let mut change = false;
     let mut on_screen = false;
+    let mut given = Vec::new();
     while let Some(arg) = args.next()? {
         match arg {
+            // A screen session's command, which comes after `--`.
+            Arg::Operand(word) if on_screen => {
+                for word in std::iter::once(word).chain(args.rest()) {
+                    let word = word.into_string();
+                    given.push(word.map_err(|_| fail("the command's words are UTF-8".into()))?);
+                }
+            }
             Arg::Long(name) if name == "screen" => on_screen = true,
             Arg::Long(name) if name == "session" => in_session = true,
             Arg::Long(name) if name == "command" => command = Some(args.value()?),
@@ -729,7 +739,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         return Err(fail(format!("{what} runs only in a session (--session)")));
     }
     if on_screen {
-        return screen();
+        return screen(given);
     }
     let _ = io::stdout().flush();
     if in_session { session(command, change) } else { console() }

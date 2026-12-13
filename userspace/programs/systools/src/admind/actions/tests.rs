@@ -601,6 +601,7 @@ fn the_list_says_which_changes_compare_a_probe_and_which_always_changed() {
             "backups.remove",
             "accounts.add",
             "accounts.remove",
+            "accounts.sign-in-screen-set",
             "accounts.add-managed",
             "accounts.group-add",
             "accounts.group-remove",
@@ -1370,6 +1371,8 @@ fn the_service_patterns_are_made_of_the_words_the_checks_refuse() {
 const CODE_DECIDES: &[(&str, &str)] = &[
     // The tests' read takes the key or its file, which one is the code's.
     ("lab.unlock", "file"),
+    // The guest ends a session only as it goes off: `now` goes with `on` false.
+    ("accounts.guest-set", "now"),
     ("metrics.around", "at"),
     ("network.set", "card"),
     ("network.set", "mode"),
@@ -1516,6 +1519,9 @@ const CODE_DECIDES: &[(&str, &str)] = &[
 /// compile, and a value that the clock, a parser or the other fields rule
 /// out.
 const BEYOND_THE_SCHEMA: &[(&str, &str)] = &[
+    // The guest ends a session only as it goes off; a change needs a setting.
+    ("accounts.guest-set", r#"{"now":true,"on":true}"#),
+    ("accounts.sign-in-screen-set", "{}"),
     ("accounts.rules-set", r#"{"name":"lab-made"}"#),
     ("accounts.rules-set", r#"{"hours":"mon-fri 20:00-07:00","installs":"ask","name":"lab-made"}"#),
     ("accounts.rules-set", r#"{"hours":";","installs":"ask","name":"lab-made"}"#),

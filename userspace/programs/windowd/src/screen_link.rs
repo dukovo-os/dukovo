@@ -11,18 +11,24 @@
 //! for it back with `give-back WHY`, which the window server answers by
 //! returning the front at once. It also says `locked` and `unlocked`,
 //! which suspend the toplevels and hold the banners back
-//! (`Desktop::lock`), `sign-out`, which is answered with `sign-out
-//! ready` at once, as no window holds a sign-out back yet, `access AID
-//! on|off`, which turns on at the window server's first start what was
-//! on at the sign-in, and `console-done`, which this server acts on none
-//! of. A line it does
-//! not know is passed over, so that a later sessiond may say more than
-//! this window server hears.
+//! (`Desktop::lock`), `sign-out`, which the programs are told of and
+//! which is answered once nothing holds it back or the person signs out
+//! all the same (`session_protocol`), `access AID on|off`, which turns
+//! on at the window server's first start what was on at the sign-in,
+//! `prompt waiting` and `prompt none`, which show and take away the
+//! notice that a prompt waits for the secure key, `verified` and
+//! `updated`, which are passed on to the programs, `picture W H`, which
+//! comes with a memory file that the window server draws a scaled copy
+//! of its first screen in, and `console-done`, which this server acts on
+//! none of. A line it does not know is passed over, so that a later
+//! sessiond may say more than this window server hears.
 //!
 //! The window server says `up` once it serves, `settings` and `look`
 //! when what the person set of locking, or how their desktop looks, is
-//! known or changes, and `lock` and `console N` when the person asks
-//! for one. No line is longer than
+//! known or changes, `lock` and `console N` when the person asks for
+//! one, `verify` when a program asks to confirm the person, `picture`
+//! once the picture is drawn, and `sign-out ready` and `sign-out
+//! canceled` as the sign-out goes. No line is longer than
 //! [`LINE_MAX`](display::screen_link::LINE_MAX) bytes with its newline: a longer one that arrives is
 //! dropped whole, and one is never sent.
 //!
@@ -50,7 +56,16 @@ impl ScreenLink {
     ///
     /// What fcntl(2) fails with.
     pub fn new(end: OwnedFd) -> io::Result<ScreenLink> {
-        LineLink::new("desktop", "sessiond".to_owned(), end).map(ScreenLink)
+        // One memory file comes with a `picture` line, and is taken
+        // before the next line is read.
+        LineLink::new("desktop", "sessiond".to_owned(), end)
+            .map(|link| ScreenLink(link.keeping_fds(1)))
+    }
+
+    /// The memory file that came with the last line that brought one,
+    /// if it is not taken yet.
+    pub fn take_fd(&mut self) -> Option<OwnedFd> {
+        self.0.take_fd()
     }
 
     /// The link, to wait on, until sessiond has hung up.

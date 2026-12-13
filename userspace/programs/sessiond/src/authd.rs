@@ -14,6 +14,10 @@
 //! The events connection stays open. When it hangs up, authd started
 //! again: it is made anew, and the sessions sessiond knows are named to
 //! authd (`screen-sessions`), which keeps those the kernel still has.
+//! The prompts connection (`prompts screen`) stays open too: authd
+//! writes on it each password and answer a program of a screen session
+//! asks for (ADR 1123), and tells again those still waiting when it is
+//! made anew.
 
 use std::io::{ErrorKind, Read};
 use std::net::Shutdown;
@@ -21,7 +25,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use accounts::request::{Answer, Request};
+use accounts::request::{Answer, Prompt, Request};
 use accounts::screens::ScreenEvent;
 use screen_loan::Retry;
 use sysapi::net;
@@ -61,6 +65,24 @@ pub enum For {
     Check(String),
     /// A password changed from the secure screen.
     Passwd(String),
+    /// What was typed or chosen at prompt `id`.
+    Prompted(u64),
+    /// The password given to confirm the person, at confirming `id` of
+    /// session `number`.
+    Verify(Number, u32),
+    /// More time asked at session `number`'s time-up lock.
+    AskTime(Number),
+    /// A terminal for session `number`, as its person (Ctrl+Alt+T).
+    Terminal(Number),
+    /// A session of the account of this name opened with no password, for
+    /// root's `session start` on the connection `client`, or by itself at
+    /// the boot when there is none.
+    Start {
+        /// The account's name.
+        name: String,
+        /// The request's connection, to answer.
+        client: Option<u64>,
+    },
 }
 
 /// What authd said.
@@ -72,6 +94,11 @@ pub enum Heard {
     Event(ScreenEvent),
     /// The events connection is made: authd may have started again.
     Connected,
+    /// A line of the prompts connection.
+    Prompt(Prompt),
+    /// The prompts connection is made: authd tells the prompts that wait
+    /// again.
+    PromptsConnected,
 }
 
 /// A request that waits for its answer.
@@ -83,15 +110,40 @@ struct Asking {
     until: u64,
 }
 
-/// The connection authd tells the sessions' ends on.
+/// A connection that stays open for authd's lines: the sessions'
+/// events, or the prompts.
 #[derive(Debug)]
-struct Events {
+struct Held {
     stream: UnixStream,
     line: Vec<u8>,
-    /// Whether authd's `ok` came, which starts the events.
+    /// Whether authd's `ok` came, which starts the lines.
     answered: bool,
     /// Whether the loop was told the connection is made.
     told: bool,
+}
+
+/// A held connection, made again after it ends.
+#[derive(Debug)]
+struct Kept {
+    held: Option<Held>,
+    /// When it is made again; at once at the start.
+    retry: Retry,
+    first: bool,
+}
+
+impl Kept {
+    fn new() -> Kept {
+        Kept { held: None, retry: Retry::none(), first: true }
+    }
+
+    /// When it is to be made again, if it is not made.
+    fn due(&self) -> Option<u64> {
+        match (&self.held, self.first) {
+            (Some(_), _) => None,
+            (None, true) => Some(0),
+            (None, false) => self.retry.due(),
+        }
+    }
 }
 
 /// sessiond's end of authd.
@@ -99,10 +151,8 @@ struct Events {
 pub struct Authd {
     socket: &'static Path,
     asking: Vec<Asking>,
-    events: Option<Events>,
-    /// When the events connection is made again; at once at the start.
-    retry: Retry,
-    first: bool,
+    events: Kept,
+    prompts: Kept,
 }
 
 impl Authd {
@@ -112,7 +162,7 @@ impl Authd {
     }
 
     fn at(socket: &'static Path) -> Authd {
-        Authd { socket, asking: Vec::new(), events: None, retry: Retry::none(), first: true }
+        Authd { socket, asking: Vec::new(), events: Kept::new(), prompts: Kept::new() }
     }
 
     /// Asks `request` with `fds`, for `asked`, at `now`. A request that
@@ -154,22 +204,19 @@ impl Authd {
         Ok(stream)
     }
 
-    /// The connections to wait on: the requests' and the events'.
+    /// The connections to wait on: the requests', the events' and the
+    /// prompts'.
     pub fn waited_on(&self) -> Vec<BorrowedFd<'_>> {
-        let events = self.events.as_ref().map(|events| events.stream.as_fd());
-        self.asking.iter().map(|asking| asking.stream.as_fd()).chain(events).collect()
+        let held = [&self.events, &self.prompts].into_iter().filter_map(|kept| kept.held.as_ref());
+        let held = held.map(|held| held.stream.as_fd());
+        self.asking.iter().map(|asking| asking.stream.as_fd()).chain(held).collect()
     }
 
     /// When [`Authd::heard`] has something to do of itself: an answer
-    /// that is late, or the events connection to make again.
+    /// that is late, or a held connection to make again.
     pub fn due(&self) -> Option<u64> {
         let late = self.asking.iter().map(|asking| asking.until).min();
-        let again = match (&self.events, self.first) {
-            (Some(_), _) => None,
-            (None, true) => Some(0),
-            (None, false) => self.retry.due(),
-        };
-        late.into_iter().chain(again).min()
+        [late, self.events.due(), self.prompts.due()].into_iter().flatten().min()
     }
 
     /// What authd said by `now`: the answers that came, a refusal for
@@ -186,39 +233,88 @@ impl Authd {
                 None => at += 1,
             }
         }
-        if self.events.is_none() && (self.first || self.retry.is_due(now)) {
-            self.first = false;
-            match self.connect_events() {
-                Ok(events) => self.events = Some(events),
-                Err(why) => {
-                    eprintln!("sessiond: authd's events: {why}; asked again soon");
-                    self.retry.failed(now);
-                }
+        // A kind of event or prompt this sessiond does not know is
+        // passed over.
+        for line in self.hear_held(Kind::Events, now) {
+            match line {
+                Line::Connected => heard.push(Heard::Connected),
+                Line::Said(line) => heard.extend(ScreenEvent::decode(&line).map(Heard::Event)),
             }
         }
-        if let Some(events) = &mut self.events {
-            match read_events(events) {
-                Ok(said) => {
-                    if events.answered && !events.told {
-                        events.told = true;
-                        heard.push(Heard::Connected);
-                    }
-                    heard.extend(said.into_iter().map(Heard::Event));
-                }
-                Err(why) => {
-                    eprintln!("sessiond: authd's events ended: {why}; connecting again");
-                    self.events = None;
-                    self.retry = Retry::away(now);
-                }
+        for line in self.hear_held(Kind::Prompts, now) {
+            match line {
+                Line::Connected => heard.push(Heard::PromptsConnected),
+                Line::Said(line) => heard.extend(Prompt::decode(&line).map(Heard::Prompt)),
             }
         }
         heard
     }
 
-    fn connect_events(&self) -> Result<Events, String> {
-        let stream = self.write(&Request::ScreenEvents, &[])?;
-        Ok(Events { stream, line: Vec::new(), answered: false, told: false })
+    /// What came on the held connection of `kind` by `now`, which is made
+    /// if it is not, or made again soon if it ended.
+    fn hear_held(&mut self, kind: Kind, now: u64) -> Vec<Line> {
+        let (request, words) = match kind {
+            Kind::Events => (Request::ScreenEvents, "events"),
+            Kind::Prompts => (Request::Prompts { screen: true }, "prompts"),
+        };
+        let kept = self.kept(kind);
+        if kept.held.is_none() && (kept.first || kept.retry.is_due(now)) {
+            let written = self.write(&request, &[]);
+            let kept = self.kept(kind);
+            kept.first = false;
+            match written {
+                Ok(stream) => {
+                    kept.held =
+                        Some(Held { stream, line: Vec::new(), answered: false, told: false });
+                }
+                Err(why) => {
+                    eprintln!("sessiond: authd's {words}: {why}; asked again soon");
+                    kept.retry.failed(now);
+                }
+            }
+        }
+        let kept = self.kept(kind);
+        let Some(held) = &mut kept.held else { return Vec::new() };
+        match read_held(held) {
+            Ok(said) => {
+                let mut lines = Vec::new();
+                if held.answered && !held.told {
+                    held.told = true;
+                    lines.push(Line::Connected);
+                }
+                lines.extend(said.into_iter().map(Line::Said));
+                lines
+            }
+            Err(why) => {
+                eprintln!("sessiond: authd's {words} ended: {why}; connecting again");
+                kept.held = None;
+                kept.retry = Retry::away(now);
+                Vec::new()
+            }
+        }
     }
+
+    fn kept(&mut self, kind: Kind) -> &mut Kept {
+        match kind {
+            Kind::Events => &mut self.events,
+            Kind::Prompts => &mut self.prompts,
+        }
+    }
+}
+
+/// A connection authd holds open.
+#[derive(Clone, Copy)]
+enum Kind {
+    Events,
+    Prompts,
+}
+
+/// What came on a held connection.
+enum Line {
+    /// authd's `ok`: the connection is made.
+    Connected,
+    /// A line after it.
+    Said(String),
 }
 
 /// The answer to `asking`, once it came whole or is late at `now`.
@@ -251,9 +347,10 @@ fn read_answer(asking: &mut Asking, now: u64) -> Option<Answer> {
     }
 }
 
-/// The events that came whole on `events`. The first line is authd's
-/// answer to the request, which [`Events::answered`] marks.
-fn read_events(events: &mut Events) -> Result<Vec<ScreenEvent>, String> {
+/// The lines that came whole on `events`, a held connection. The first
+/// line is authd's answer to the request, which [`Held::answered`]
+/// marks.
+fn read_held(events: &mut Held) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     let mut bytes = [0u8; 4096];
     loop {
@@ -278,10 +375,7 @@ fn read_events(events: &mut Events) -> Result<Vec<ScreenEvent>, String> {
             }
             continue;
         }
-        // A kind of event this sessiond does not know is passed over.
-        if let Some(event) = ScreenEvent::decode(&line) {
-            said.push(event);
-        }
+        said.push(line);
     }
     Ok(said)
 }
@@ -292,6 +386,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+    use crate::testing::soon;
 
     fn authd_at(name: &str) -> (Authd, UnixListener) {
         let folder =
@@ -319,14 +414,17 @@ mod tests {
         asked.write_all(b"k\n").unwrap();
         let heard = authd.heard(3);
         assert_eq!(heard, [Heard::Answer(For::Unlock(40, 3), Answer::Done(String::new()))]);
-        assert!(authd.waited_on().len() <= 1);
+        // Only the held connections are left to wait on.
+        assert!(authd.asking.is_empty());
+        assert!(authd.waited_on().len() <= 2);
     }
 
     #[test]
     fn an_answer_that_does_not_come_in_time_is_a_refusal() {
         let (mut authd, listener) = authd_at("late");
         // The events connection is not made here.
-        authd.first = false;
+        authd.events.first = false;
+        authd.prompts.first = false;
         authd.ask(Request::Tiles, &[], For::Tiles, 0);
         let _asked = listener.accept().unwrap();
         assert_eq!(authd.due(), Some(ANSWER_WITHIN));
@@ -341,6 +439,41 @@ mod tests {
         authd.ask(Request::Tiles, &[], For::Tiles, 0);
         let heard = authd.heard(0);
         assert!(matches!(&heard[..], [Heard::Answer(For::Tiles, Answer::Refused(_))]), "{heard:?}");
+    }
+
+    #[test]
+    fn the_prompts_connection_brings_the_prompts_and_is_made_again() {
+        let (mut authd, listener) = authd_at("prompts");
+        assert_eq!(authd.heard(0), []);
+        let (_events, _) = listener.accept().unwrap();
+        let (mut prompts, _) = listener.accept().unwrap();
+        let mut bytes = Vec::new();
+        prompts.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"prompts\x00screen\x00");
+        prompts.write_all(b"ok\nscreen-ask 7 40 ana elevate terminal ls\nsome").unwrap();
+        let ask = Prompt::ScreenAsk {
+            id: 7,
+            session: 40,
+            name: "ana".into(),
+            asker: "elevate".into(),
+            app: "terminal".into(),
+            shown: "ls".into(),
+        };
+        assert_eq!(authd.heard(1), [Heard::PromptsConnected, Heard::Prompt(ask)]);
+        // A line it does not know is passed over.
+        prompts.write_all(b"thing\ndone 7\n").unwrap();
+        assert_eq!(authd.heard(2), [Heard::Prompt(Prompt::Done { id: 7 })]);
+        drop(prompts);
+        assert!(soon(|| {
+            assert_eq!(authd.heard(3), []);
+            authd.prompts.held.is_none()
+        }));
+        let again = authd.due().unwrap();
+        assert!(again > 3);
+        assert_eq!(authd.heard(again), []);
+        let (mut prompts, _) = listener.accept().unwrap();
+        prompts.write_all(b"ok\n").unwrap();
+        assert_eq!(authd.heard(again + 1), [Heard::PromptsConnected]);
     }
 
     #[test]
@@ -373,7 +506,10 @@ mod tests {
             })]
         );
         drop(events);
-        assert_eq!(authd.heard(3), []);
+        assert!(soon(|| {
+            assert_eq!(authd.heard(3), []);
+            authd.events.held.is_none()
+        }));
         assert!(authd.due().is_some_and(|due| due > 3));
     }
 }

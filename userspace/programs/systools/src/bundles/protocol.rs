@@ -138,6 +138,9 @@ pub enum Request {
     /// are installed for the asker or for everyone (ADR 0930): what an
     /// app given other apps' data finds their folders by.
     Folders { ids: Vec<String> },
+    /// Forgets every grant held for the account `uid`, in memory and on
+    /// disk: root's, which authd asks as it erases the guest (ADR 1126).
+    ForgetPerson { uid: u32 },
 }
 
 /// The most apps one `folders` request names.
@@ -355,6 +358,7 @@ impl Request {
                 }
                 line + "\n"
             }
+            Request::ForgetPerson { uid } => format!("forget-person\t{uid}\n"),
         }
     }
 
@@ -484,6 +488,9 @@ impl Request {
                 permission: checked_permission(permission)?,
             }),
             ["watch", id] => Ok(Request::Watch { id: checked_id(id)? }),
+            ["forget-person", uid] => Ok(Request::ForgetPerson {
+                uid: uid.parse().map_err(|_| format!("{uid:?} is no account's number"))?,
+            }),
             ["folders", ids @ ..] if (1..=FOLDERS_MAX).contains(&ids.len()) => {
                 Ok(Request::Folders {
                     ids: ids.iter().map(|id| checked_id(id)).collect::<Result<_, _>>()?,
@@ -1331,6 +1338,7 @@ mod tests {
             Request::AddOns,
             Request::AutomaticForEveryone,
             Request::Folders { ids: vec!["org.example.notes".into(), "org.nodejs.node@22".into()] },
+            Request::ForgetPerson { uid: 59_001 },
         ] {
             let line = request.line();
             assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
@@ -1390,6 +1398,10 @@ mod tests {
             "history",
             "folders",
             "folders\tnotes",
+            "forget-person",
+            "forget-person\tguest",
+            "forget-person\t-1",
+            "forget-person\t59001\t59002",
         ] {
             assert!(Request::read(bad).is_err(), "{bad:?}");
         }

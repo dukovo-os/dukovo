@@ -1355,6 +1355,66 @@ compares = false
 tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
 
 [[action]]
+id = "accounts.guest-set"
+title = "Turn the guest on or off"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/screen/guest/set"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::sign_in_screen::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.screens"
+title = "List the sessions at the screens"
+area = "accounts"
+changes = false
+method = "GET"
+path = "/api/1/screen/sessions"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::sign_in_screen::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.screen-end"
+title = "End a session at a screen"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/screen/sessions/{session}/end"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::sign_in_screen::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.sign-in-screen"
+title = "Show the sign-in screen's settings"
+area = "accounts"
+changes = false
+method = "GET"
+path = "/api/1/screen/settings"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::sign_in_screen::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "accounts.sign-in-screen-set"
+title = "Change the sign-in screen's settings"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/screen/settings/set"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::sign_in_screen::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
 id = "accounts.add-managed"
 title = "Add a managed account"
 area = "accounts"

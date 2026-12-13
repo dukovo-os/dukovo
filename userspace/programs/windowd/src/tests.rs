@@ -29,6 +29,7 @@ mod reader;
 mod rig;
 mod screens;
 mod seeing;
+mod session;
 mod shared;
 mod snap;
 mod suspended;
@@ -490,7 +491,9 @@ fn look(active: bool) -> Look<'static> {
 fn a_program_s_window_shows_in_the_middle_of_the_screen_pixel_for_pixel() {
     let mut world = World::one_screen();
     assert_eq!(world.colour(0, 0), BACKGROUND);
-    assert_eq!(world.colour(512, 384), BACKGROUND);
+    // The middle of an empty desktop has its help line, which a window
+    // takes away.
+    assert_eq!(world.colour(512, 200), BACKGROUND);
     let program = world.program();
     world.show(&program, (320, 200), 7);
     let (left, top) = middle((320, 200));
@@ -540,6 +543,29 @@ fn a_frame_drawn_before_the_one_before_it_showed_takes_its_place() {
     world.desktop.draw(now).unwrap();
     assert!(world.desktop.front());
     world.settle();
+    let program = world.program();
+    world.show(&program, (320, 200), 7);
+    let (left, top) = middle((320, 200));
+    assert_eq!(world.colour(left, top), pattern::colour(7, 0, 0));
+}
+
+#[test]
+fn a_desktop_lent_the_screens_after_it_started_sets_their_modes_then() {
+    // A screen session's window server arranges its screens before
+    // sessiond lends it the front: the change that sets their modes is
+    // refused, and frames alone would leave the screens dark.
+    let (holder, card) = rig::unlent(&[Some((1024, 768))], false);
+    let kernel = holder.file().0.clone();
+    let desktop = Desktop::new(holder, "us").unwrap();
+    let mut world = World { desktop, kernel, card };
+    world.motion(false);
+    world.settle();
+    assert!(!world.desktop.front());
+    assert_eq!(world.kernel.borrow().running(), []);
+    world.kernel.borrow_mut().lend(true);
+    world.settle();
+    assert!(world.desktop.front());
+    assert_eq!(world.kernel.borrow().running(), [(1024, 768)]);
     let program = world.program();
     world.show(&program, (320, 200), 7);
     let (left, top) = middle((320, 200));

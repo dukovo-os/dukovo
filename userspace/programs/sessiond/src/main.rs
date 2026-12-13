@@ -23,17 +23,23 @@
 
 mod access;
 mod authd;
+mod decode;
 mod display;
+mod follow;
 mod idle;
 mod input;
 mod link;
+mod pictures;
 mod power;
+mod prompts;
 mod sessions;
 mod settings;
 mod socket;
+#[cfg(test)]
+mod testing;
 mod ui;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -45,11 +51,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ::display::loan::reader::{Screen, Speech};
 use ::display::loan::{Ask, Power, Told};
-use ::display::screen_link::{Look, Said};
-use accounts::request::{Answer, Request};
+use ::display::screen_link::{Look, PICTURE_SIDE_MOST, Said, Says, Verdict, WITHIN_MOST_MS, Why};
+use accounts::request::{Answer, Prompted, Request};
 use accounts::screens::{Ended, ScreenEvent, ScreenRefusal, Tile};
 use radix_abi::process::LoginKind;
 use screen_loan::Borrowed;
+use session_screens::backdrop::Backdrop;
 use session_screens::view::{Aid, Control, PowerItem};
 use session_screens::{draw, magnify, spoken};
 use sysapi::poll::{self, PollFd};
@@ -62,14 +69,17 @@ use window_frame::theme::{Scheme, Size, Source, Theme};
 
 use crate::authd::{Authd, For};
 use crate::display::Display;
+use crate::follow::Followers;
 use crate::idle::{Showing, Step};
 use crate::input::{Heard as Input, Input as Devices};
 use crate::link::Link;
+use crate::pictures::Pictures;
 use crate::power::{Asked, Open};
-use crate::sessions::{Do, Layer, Locks, Number, Phase, Sessions};
+use crate::prompts::{Asked as Prompt, Key, Prompts, What};
+use crate::sessions::{Do, Layer, Locks, Number, Phase, Session, Sessions};
 use crate::settings::Settings;
 use crate::socket::{Arrived, Listening, Peer, Request as Asking};
-use crate::ui::{Checking, Intent, Password, Speak, Ui};
+use crate::ui::{Answer as Given, Checking, Intent, Password, Speak, Ui};
 
 /// A second, in nanoseconds.
 const SECOND: u64 = 1_000_000_000;
@@ -100,6 +110,10 @@ const POINTER_SIDE: u32 = 32;
 const STARTING_AGAIN: &str = "The desktop is starting again.";
 const DID_NOT_START: &str =
     "Your desktop did not start. Try again, or use a text console with Ctrl+Alt+F2.";
+/// How many minutes Ask for more time asks for at the time-up lock: as
+/// many as `user ask time` suggests.
+const ASK_MINUTES: u32 = 30;
+
 const STOPPED: &str = "Your desktop stopped and could not start again. Sign in again, or use a \
                        text console with Ctrl+Alt+F2.";
 const WRONG_PASSWORD: &str = "That password is not right.";
@@ -108,12 +122,17 @@ const WRONG_PASSWORD: &str = "That password is not right.";
 const CONSOLED_AWAY: &str = "consoled is not reachable now";
 const NOT_ADMINISTRATOR: &str = "That account is not an administrator's.";
 const BUSY: &str = "Another sign-in is being checked. Try again in a moment.";
+/// Made at sessiond's first start since the boot, in its live folder.
+const BOOTED: &str = "/system/live/sessiond/booted";
 const NOT_STARTED: &str = "The sign-in could not start. The log says why.";
 
 /// SIGTERM, SIGINT or SIGHUP: sessiond ends.
 static END: Caught = Caught::new();
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|argument| argument == "--decode") {
+        return decode::child();
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
@@ -271,6 +290,27 @@ struct Sessiond {
     last_input: u64,
     power_check: Option<(PowerItem, Needs)>,
     going: Option<Going>,
+    /// The passwords and answers programs of the sessions ask for.
+    prompts: Prompts,
+    /// The sessions told that a prompt waits for them, whose window
+    /// servers show the banner of `secure-key = "required"`.
+    told_waiting: BTreeSet<Number>,
+    /// The softened picture of the session whose prompt shows, from its
+    /// window server, drawn under the prompt.
+    backdrop: Option<(Number, Backdrop)>,
+    /// When each person last confirmed to each app, by account name and
+    /// bundle ID: a yes the app may take again within the time it gives.
+    confirmed: BTreeMap<(String, String), u64>,
+    /// The sessions whose people's hours are over, each with the Unix
+    /// second their hours start again, 0 for none today (ADR 1111).
+    frozen: BTreeMap<Number, u64>,
+    /// The password typed at a frozen session's lock, kept while its
+    /// time-up lock shows, for Ask for more time; wiped when it goes.
+    kept: Option<(Number, Password)>,
+    /// The people's pictures, decoded at the sides drawn.
+    pictures: Pictures,
+    /// The services that follow the sessions.
+    followers: Followers,
 }
 
 impl Sessiond {
@@ -332,6 +372,14 @@ impl Sessiond {
             last_input: 0,
             power_check: None,
             going: None,
+            prompts: Prompts::default(),
+            told_waiting: BTreeSet::new(),
+            backdrop: None,
+            confirmed: BTreeMap::new(),
+            frozen: BTreeMap::new(),
+            kept: None,
+            pictures: Pictures::new(),
+            followers: Followers::default(),
         }
     }
 
@@ -347,6 +395,7 @@ impl Sessiond {
         self.devices.connect(self.display.waited_on(), now);
         // consoled lends the front when the graphical console shows,
         // which the layer says (EVENT_FRONT).
+        self.sign_in_by_itself(now);
     }
 
     /// Serves until sessiond is asked to end, with the signals' pipe
@@ -388,6 +437,7 @@ impl Sessiond {
                 self.heard_input(heard, now);
             }
             self.tick(now);
+            self.offer_prompts(now);
             self.borrowed.write();
             for link in self.links.values_mut() {
                 link.write();
@@ -413,6 +463,8 @@ impl Sessiond {
             self.ui.due(),
             self.idle(now).map(|(at, _)| at),
             self.going.map(|going| going.until),
+            // Only a picture left for the next draw leaves it dirty.
+            (self.dirty && !self.sessions.dark()).then_some(now),
             clock,
         ]
         .into_iter()
@@ -468,6 +520,7 @@ impl Sessiond {
                     match lent {
                         Some(Ok(())) => {
                             eprintln!("sessiond: session {number} is in front");
+                            self.followers.tell(&format!("front {number}"));
                             // The secure key counts while sessiond's own
                             // screens show, and is pressed again after.
                             self.ui.secure_key_forgotten();
@@ -490,12 +543,29 @@ impl Sessiond {
                     match said {
                         Said::Locked => {
                             eprintln!("sessiond: session {number} is locked");
+                            self.followers.tell(&format!("locked {number}"));
+                            self.verify_ends(number, "The session is locked.");
                             self.shows_locked(number, now);
                         }
-                        Said::Unlocked => eprintln!("sessiond: session {number} is unlocked"),
+                        Said::Unlocked => {
+                            eprintln!("sessiond: session {number} is unlocked");
+                            self.followers.tell(&format!("unlocked {number}"));
+                        }
+                        Said::SignOut { .. } => {
+                            self.verify_ends(number, "The session is signing out.");
+                        }
                         _ => {}
                     }
+                    let picture = picture_size(&self.display.screens());
                     if let Some(link) = self.links.get_mut(&number) {
+                        // The picture under the prompt is asked for just
+                        // before the front, and drawn before it comes.
+                        if said == Said::GiveBack(Why::Prompt) {
+                            self.backdrop = None;
+                            if let Some(size) = picture {
+                                link.ask_picture(size);
+                            }
+                        }
                         link.say(&said);
                     }
                 }
@@ -527,6 +597,10 @@ impl Sessiond {
                     self.authd.ask(request, &[], For::End(number), now);
                 }
                 Do::LeaveFor(console) => self.leave_for(console, now),
+                Do::Terminal(number) => {
+                    let request = Request::ScreenTerminal { number };
+                    self.authd.ask(request, &[], For::Terminal(number), now);
+                }
             }
         }
     }
@@ -650,7 +724,25 @@ impl Sessiond {
     fn raised(&mut self, now: u64) {
         match self.sessions.lent().and_then(|number| self.sessions.get(number)) {
             Some(session) => {
-                let name = session.name.clone();
+                let (number, name) = (session.number, session.name.clone());
+                // A prompt that waits for the session shows in place of
+                // the choices: the key proves it is the system asking.
+                if let Some(asked) = self.prompts.first_for(number).cloned() {
+                    let (shows, done) = self.sessions.prompt(number, now);
+                    if shows {
+                        eprintln!("sessiond: {} of session {number} shows", asked.id);
+                        // The window server keeps the front under the
+                        // raise: its picture is asked for now.
+                        self.backdrop = None;
+                        let picture = picture_size(&self.display.screens());
+                        if let (Some(size), Some(link)) = (picture, self.links.get_mut(&number)) {
+                            link.ask_picture(size);
+                        }
+                        self.ui.prompt_screen(&asked, true);
+                        self.perform(done, now);
+                        return;
+                    }
+                }
                 self.ui.secure_screen(&name);
             }
             None => {
@@ -696,7 +788,29 @@ impl Sessiond {
                 authd::Heard::Event(ScreenEvent::Ended { number, how }) => {
                     self.ended(number, how, now);
                 }
+                authd::Heard::Event(ScreenEvent::Frozen { number, until }) => {
+                    self.frozen_at(number, until, now);
+                }
+                authd::Heard::Event(ScreenEvent::Thawed { number }) => {
+                    if self.frozen.remove(&number).is_some() {
+                        eprintln!("sessiond: session {number} has time again");
+                    }
+                    self.kept = self.kept.take().filter(|(of, _)| *of != number);
+                    self.ui.thawed(number);
+                }
+                authd::Heard::Event(ScreenEvent::GuestWiping) => self.ui.set_guest_busy(true),
+                authd::Heard::Event(ScreenEvent::GuestReady) => {
+                    self.ui.set_guest_busy(false);
+                    self.ask_tiles(now);
+                }
                 authd::Heard::Answer(asked, answer) => self.answered(asked, answer, now),
+                authd::Heard::Prompt(prompt) => {
+                    if let Some((id, typed)) = self.prompts.heard(prompt) {
+                        self.prompted(id, typed, now);
+                    }
+                }
+                // authd tells again the prompts that still wait.
+                authd::Heard::PromptsConnected => self.prompts.clear(),
             }
             self.dirty = true;
         }
@@ -720,7 +834,9 @@ impl Sessiond {
             (For::SignIn(name) | For::NewPassword(name), answer) => {
                 let opening = self.opening.take_if(|opening| opening.name == name);
                 match (answer, opening) {
-                    (Answer::Done(text), Some(opening)) => self.opened(&text, opening, now),
+                    (Answer::Done(text), Some(opening)) => {
+                        self.opened(&text, opening, now);
+                    }
                     (Answer::Done(_), None) => {
                         eprintln!("sessiond: authd opened a session sessiond did not ask for");
                     }
@@ -733,13 +849,62 @@ impl Sessiond {
                     }
                 }
             }
+            (For::Start { name, client }, answer) => {
+                let opening = self.opening.take_if(|opening| opening.name == name);
+                let answer = match (answer, opening) {
+                    (Answer::Done(text), Some(opening)) => match self.opened(&text, opening, now) {
+                        Some(number) => Answer::Done(number.to_string()),
+                        None => {
+                            Answer::Refused("the session's window server is not reached".into())
+                        }
+                    },
+                    (Answer::Done(_), None) => {
+                        Answer::Refused("sessiond did not ask for the session authd opened".into())
+                    }
+                    (Answer::Refused(words), _) => Answer::Refused(refusal_words(&words)),
+                };
+                if let Answer::Refused(why) = &answer {
+                    eprintln!("sessiond: {name}'s session did not start: {why}");
+                }
+                if let Some(client) = client {
+                    self.requests.answer(client, &answer);
+                }
+            }
             (For::Unlock(number, generation), Answer::Done(_)) => {
                 let done = self.sessions.unlocked(number, generation, now);
                 self.perform(done, now);
             }
             (For::Unlock(number, _), Answer::Refused(words)) => {
-                if self.ui.checking() == Some(Checking::Unlock(number)) {
-                    self.ui.refused(ScreenRefusal::decode(&words), now);
+                if self.ui.checking() != Some(Checking::Unlock(number)) {
+                    return;
+                }
+                match (ScreenRefusal::decode(&words), self.frozen.get(&number)) {
+                    // The right password, past the hours.
+                    (ScreenRefusal::NotNow(_), Some(&until)) => {
+                        self.ui.time_up(number, again_words(until, unix_seconds()));
+                    }
+                    (refusal, _) => {
+                        self.kept = None;
+                        self.ui.refused(refusal, now);
+                    }
+                }
+            }
+            (For::Terminal(number), Answer::Done(process)) => {
+                eprintln!("sessiond: session {number} has a new terminal: process {process}");
+            }
+            (For::Terminal(number), Answer::Refused(words)) => {
+                eprintln!("sessiond: session {number}'s terminal did not start: {words}");
+            }
+            (For::AskTime(number), answer) => {
+                if self.ui.checking() != Some(Checking::AskTime(number)) {
+                    return;
+                }
+                match answer {
+                    Answer::Done(_) => {
+                        eprintln!("sessiond: session {number} asked for more time");
+                        self.ui.time_asked(number);
+                    }
+                    Answer::Refused(words) => self.ui.failed(&words),
                 }
             }
             (For::Sessions(numbers), Answer::Done(text)) => {
@@ -766,28 +931,40 @@ impl Sessiond {
             (For::Tiles | For::Ready(_) | For::End(_), Answer::Refused(words)) => {
                 eprintln!("sessiond: authd refused: {words}");
             }
+            (For::Prompted(id), Answer::Refused(words)) => {
+                eprintln!("sessiond: authd refused the answer to prompt {id}: {words}");
+            }
             // authd wrote down the sign-in just before it answered, and
             // the one who signed in last is the first tile: the tiles
             // asked for when the session opened came before that.
             (For::Ready(_), Answer::Done(_)) => self.ask_tiles(now),
-            (For::End(_), Answer::Done(_)) => {}
+            (For::End(_) | For::Prompted(_), Answer::Done(_)) => {}
+            (For::Verify(number, id), Answer::Done(_)) => {
+                self.verified(number, id, Verdict::Yes, "", now);
+            }
+            (For::Verify(number, id), Answer::Refused(_)) => {
+                if self.ui.checking() == Some(Checking::Verify(Key::Verify(number, id))) {
+                    self.ui.failed(WRONG_PASSWORD);
+                }
+            }
         }
     }
 
     /// authd opened the session of `opening`, and answered `text`, its
     /// number, at `now`.
-    fn opened(&mut self, text: &str, opening: Opening, now: u64) {
+    fn opened(&mut self, text: &str, opening: Opening, now: u64) -> Option<Number> {
         let Ok(number) = text.trim().parse::<Number>() else {
             eprintln!("sessiond: authd answered `{text}` for a session's number");
-            return;
+            return None;
         };
-        match Link::new(number, opening.link, opening.holder) {
+        let linked = match Link::new(number, opening.link, opening.holder) {
             Ok(link) => {
                 eprintln!("sessiond: session {number} of {} opened", opening.name);
                 self.links.insert(number, link);
                 self.opened.insert(number, unix_seconds());
                 let done = self.sessions.opened(number, &opening.name, now);
                 self.perform(done, now);
+                Some(number)
             }
             Err(err) => {
                 // A session sessiond cannot reach is of no use to the
@@ -796,9 +973,11 @@ impl Sessiond {
                 let request = Request::EndScreenSession { number, forced: true };
                 self.authd.ask(request, &[], For::End(number), now);
                 self.ui.failed(DID_NOT_START);
+                None
             }
-        }
+        };
         self.ask_tiles(now);
+        linked
     }
 
     /// authd keeps the sessions `kept` of those `asked` about: the others
@@ -833,11 +1012,17 @@ impl Sessiond {
         let name = self.sessions.get(number).map(|session| session.name.clone());
         if name.is_some() {
             eprintln!("sessiond: session {number} ended: {}", how.word());
+            self.followers.tell(&format!("ended {number}"));
         }
         let chosen = self.sessions.chosen() == Some(number);
         self.links.remove(&number);
         self.opened.remove(&number);
         self.adopting.remove(&number);
+        self.prompts.ended(number);
+        self.told_waiting.remove(&number);
+        self.backdrop = self.backdrop.take().filter(|(of, _)| *of != number);
+        self.frozen.remove(&number);
+        self.kept = self.kept.take().filter(|(of, _)| *of != number);
         let done = self.sessions.ended(number, now);
         self.perform(done, now);
         if let Some(name) = name {
@@ -848,6 +1033,19 @@ impl Sessiond {
             }
         }
         self.ask_tiles(now);
+    }
+
+    /// Session `number`'s person is past their hours until `until`
+    /// (ADR 1111): authd paused their programs, and the session locks at
+    /// once, showing nothing of it. Its lock looks like any other until
+    /// their right password.
+    fn frozen_at(&mut self, number: Number, until: u64, now: u64) {
+        let Some(session) = self.sessions.get(number) else { return };
+        if self.frozen.insert(number, until).is_none() {
+            eprintln!("sessiond: session {number} of {} is past its hours, locked", session.name);
+        }
+        let done = self.sessions.lock(number, Locks::AtOnce, now);
+        self.perform(done, now);
     }
 
     /// authd answered whether the power check's password was right.
@@ -874,9 +1072,10 @@ impl Sessiond {
     fn heard_requests(&mut self, now: u64) {
         for heard in self.requests.requests(now) {
             let answer = match heard.request {
-                Ok(request) => self.request(request, heard.peer, now),
-                Err(why) => Answer::Refused(why),
+                Ok(request) => self.request(request, heard.peer, heard.id, now),
+                Err(why) => Some(Answer::Refused(why)),
             };
+            let Some(answer) = answer else { continue };
             if let Answer::Refused(why) = &answer {
                 eprintln!("sessiond: refused process {}: {why}", heard.peer.process);
             }
@@ -884,11 +1083,12 @@ impl Sessiond {
         }
     }
 
-    /// The answer to `request` of `peer`, at `now`.
-    fn request(&mut self, request: Asking, peer: Peer, now: u64) -> Answer {
+    /// The answer to `request` of `peer` on connection `id`, at `now`;
+    /// none when it comes later, or the connection is kept.
+    fn request(&mut self, request: Asking, peer: Peer, id: u64, now: u64) -> Option<Answer> {
         let own = peer.screen().filter(|&number| self.sessions.get(number).is_some());
         let refused = |words: &str| Answer::Refused(words.to_owned());
-        match request {
+        let answer = match request {
             Asking::State => match own {
                 Some(number) => Answer::Done(format!("screen {number} {}", self.state_of(number))),
                 None => Answer::Done("not a screen session".to_owned()),
@@ -914,7 +1114,35 @@ impl Sessiond {
                 self.perform(done, now);
                 Answer::Done(String::new())
             }
-            Asking::List | Asking::End(_) if !peer.is_root() => refused("only root may ask that"),
+            Asking::List
+            | Asking::End(_)
+            | Asking::Start { .. }
+            | Asking::Follow
+            | Asking::Updated { .. }
+                if !peer.is_root() =>
+            {
+                refused("only root may ask that")
+            }
+            Asking::Start { name, command } => {
+                return self.start_session(name, command, Some(id), now);
+            }
+            Asking::Follow => match self.followers.refusal() {
+                Some(why) => Answer::Refused(why),
+                None => {
+                    if let Some(stream) = self.requests.take_stream(id) {
+                        let lines = self.standing();
+                        self.followers.add(stream, &lines);
+                    }
+                    return None;
+                }
+            },
+            Asking::Updated { app, version } => {
+                eprintln!("sessiond: {app} is updated to {version}");
+                for link in self.links.values_mut() {
+                    link.say(&Said::Updated { app: app.clone(), version: version.clone() });
+                }
+                Answer::Done(String::new())
+            }
             Asking::List => Answer::Done(self.list()),
             Asking::End(number) if self.sessions.get(number).is_none() => {
                 Answer::Refused(format!("there is no screen session {number}"))
@@ -929,7 +1157,7 @@ impl Sessiond {
             }
             Asking::Show => {
                 if !self.borrowed.tell(&Ask::Show) {
-                    return refused(CONSOLED_AWAY);
+                    return Some(refused(CONSOLED_AWAY));
                 }
                 // The person who typed it finds their own tile chosen
                 // (section 4.4).
@@ -942,7 +1170,8 @@ impl Sessiond {
                 }
                 Answer::Done(String::new())
             }
-        }
+        };
+        Some(answer)
     }
 
     /// The sessions sessiond knows, with `new` if one is: each is named
@@ -1033,11 +1262,18 @@ impl Sessiond {
         let heard = link.hear(number);
         let gone = link.is_gone();
         for says in heard {
-            match self.sessions.said(number, says, now) {
-                Ok(done) => self.perform(done, now),
-                Err(why) => {
-                    eprintln!("sessiond: session {number} said a line out of turn: {}", why.0);
+            match says {
+                Says::Picture => self.picture_drawn(number),
+                Says::Verify { id, bundle, within_ms, app, words } => {
+                    let what = What::Verify { name: String::new(), app, words, bundle, within_ms };
+                    self.verify(number, id, what, now);
                 }
+                says => match self.sessions.said(number, says, now) {
+                    Ok(done) => self.perform(done, now),
+                    Err(why) => {
+                        eprintln!("sessiond: session {number} said a line out of turn: {}", why.0);
+                    }
+                },
             }
         }
         if gone {
@@ -1130,19 +1366,45 @@ impl Sessiond {
             Intent::SignIn { name, password } => {
                 let request =
                     Request::ScreenSession { name: name.clone(), password: password.take() };
-                self.open(name.clone(), request, For::SignIn(name), now);
+                if let Err(words) = self.open(name.clone(), request, For::SignIn(name), now) {
+                    self.ui.failed(words);
+                }
             }
             Intent::NewPassword { name, ticket, new } => {
                 let request = Request::ScreenNewPassword { ticket, new: new.take() };
-                self.open(name.clone(), request, For::NewPassword(name), now);
+                if let Err(words) = self.open(name.clone(), request, For::NewPassword(name), now) {
+                    self.ui.failed(words);
+                }
             }
             Intent::Unlock { number, password } => match self.sessions.generation(number) {
                 Some(generation) => {
-                    let request = Request::ScreenUnlock { number, password: password.take() };
+                    let password = password.take();
+                    // Its person's hours are over: a right password shows
+                    // the time-up lock, whose Ask for more time sends it.
+                    self.kept = self
+                        .frozen
+                        .contains_key(&number)
+                        .then(|| (number, Password::from(password.clone())));
+                    let request = Request::ScreenUnlock { number, password };
                     self.authd.ask(request, &[], For::Unlock(number, generation), now);
                 }
                 None => self.ui.people_screen(),
             },
+            Intent::AskTime { number } => {
+                let kept = self.kept.take_if(|(of, _)| *of == number);
+                match (kept, self.sessions.get(number)) {
+                    (Some((_, password)), Some(session)) => {
+                        let request = Request::AskTimeFor {
+                            name: session.name.clone(),
+                            password: password.take(),
+                            minutes: ASK_MINUTES,
+                        };
+                        self.authd.ask(request, &[], For::AskTime(number), now);
+                    }
+                    // The password went with the page that showed it.
+                    _ => self.ui.failed("Type your password again to ask for more time."),
+                }
+            }
             Intent::Choose(number) => {
                 let done = self.sessions.choose(number, now);
                 self.perform(done, now);
@@ -1183,16 +1445,213 @@ impl Sessiond {
                 self.power_confirmed(item, administrator, now);
             }
             Intent::Aid(aid, on) => self.turn(aid, on, true),
+            Intent::Prompted { id: Key::Verify(number, id), answer } => {
+                self.confirm(number, id, answer, now);
+            }
+            Intent::Prompted { id: Key::Authd(id), answer } => {
+                // Never what was given: only that it was. A password for a
+                // prompt that is gone is wiped as it is dropped.
+                if let Some(asked) = self.prompts.take(Key::Authd(id)) {
+                    eprintln!("sessiond: prompt {id} of session {} answered", asked.session);
+                    let typed = match answer {
+                        Given::Password(password) => Prompted::Password(password.take()),
+                        Given::Chose(choice) => Prompted::Chose(choice),
+                        Given::Canceled => Prompted::Cancelled,
+                    };
+                    self.prompted(id, typed, now);
+                }
+                // The session's next prompt shows, or the session again.
+                self.offer_prompts(now);
+            }
         }
+    }
+
+    /// An app of session `number` asks, as `what`, to confirm that the
+    /// person is at the screens (section 4.9), after its window server
+    /// checked that the person pressed a key or a button in its window
+    /// just now. `what` comes without the person's name, which is the
+    /// session's.
+    fn verify(&mut self, number: Number, id: u32, mut what: What, now: u64) {
+        let Some(session) = self.sessions.get(number) else { return };
+        let tile = self.tiles.iter().find(|tile| tile.name == session.name);
+        let busy = self.prompts.verify_of(number).is_some();
+        if let Some(words) = unavailable(session, tile, busy) {
+            eprintln!("sessiond: confirmation {id} of session {number} is unavailable: {words}");
+            return self.answer_verify(number, id, Verdict::Unavailable, words);
+        }
+        let name = session.name.clone();
+        let What::Verify { name: whose, bundle, within_ms, .. } = &mut what else { return };
+        whose.clone_from(&name);
+        // A yes this person gave the app within the time it gives now;
+        // a program outside a bundle chose its own name, so it keeps
+        // none.
+        let within = u64::from((*within_ms).min(WITHIN_MOST_MS)) * 1_000_000;
+        let kept = bundle.as_ref().and_then(|bundle| self.confirmed.get(&(name, bundle.clone())));
+        if kept.is_some_and(|&at| now.saturating_sub(at) <= within) {
+            eprintln!("sessiond: confirmation {id} of session {number}: yes, given before");
+            return self.answer_verify(number, id, Verdict::Yes, "");
+        }
+        let asked = Prompt { id: Key::Verify(number, id), session: number, what };
+        if !self.prompts.verify(asked) {
+            let words = "Too many prompts wait.";
+            eprintln!("sessiond: confirmation {id} of session {number} is unavailable: {words}");
+            return self.answer_verify(number, id, Verdict::Unavailable, words);
+        }
+        eprintln!("sessiond: confirmation {id} of session {number} waits");
+        self.offer_prompts(now);
+    }
+
+    /// The person gave `answer` at confirming `id` of session `number`,
+    /// at `now`: a password, which authd checks, or a cancel.
+    fn confirm(&mut self, number: Number, id: u32, answer: Given, now: u64) {
+        let asked =
+            self.prompts.verify_of(number).filter(|asked| asked.id == Key::Verify(number, id));
+        let Some(What::Verify { name, .. }) = asked.map(|asked| &asked.what) else { return };
+        match answer {
+            Given::Password(password) => {
+                let request = Request::Check { name: name.clone(), password: password.take() };
+                self.authd.ask(request, &[], For::Verify(number, id), now);
+            }
+            Given::Chose(_) | Given::Canceled => {
+                self.verified(number, id, Verdict::Canceled, "", now);
+            }
+        }
+    }
+
+    /// Confirming `id` of session `number` is answered `verdict`, at
+    /// `now`: the app is told, a yes is kept for its bundle, and the
+    /// session's next prompt shows, or the session again.
+    fn verified(&mut self, number: Number, id: u32, verdict: Verdict, words: &str, now: u64) {
+        let Some(asked) = self.prompts.take(Key::Verify(number, id)) else { return };
+        eprintln!("sessiond: confirmation {id} of session {number}: {}", verdict.word());
+        if let (Verdict::Yes, What::Verify { name, bundle: Some(bundle), .. }) =
+            (verdict, asked.what)
+        {
+            let most = u64::from(WITHIN_MOST_MS) * 1_000_000;
+            self.confirmed.retain(|_, at| now.saturating_sub(*at) <= most);
+            self.confirmed.insert((name, bundle), now);
+        }
+        self.answer_verify(number, id, verdict, words);
+        self.offer_prompts(now);
+    }
+
+    /// The confirming that waits for session `number`, if one does, is
+    /// answered unavailable, for `words`: the session locked or signs
+    /// out.
+    fn verify_ends(&mut self, number: Number, words: &str) {
+        let Some(Key::Verify(_, id)) = self.prompts.verify_of(number).map(|asked| asked.id) else {
+            return;
+        };
+        self.prompts.take(Key::Verify(number, id));
+        eprintln!("sessiond: confirmation {id} of session {number} is unavailable: {words}");
+        self.answer_verify(number, id, Verdict::Unavailable, words);
+    }
+
+    /// Tells session `number`'s window server the answer to its `verify`
+    /// `id`.
+    fn answer_verify(&mut self, number: Number, id: u32, verdict: Verdict, words: &str) {
+        if let Some(link) = self.links.get_mut(&number) {
+            link.say(&Said::Verified { id, verdict, words: words.to_owned() });
+        }
+    }
+
+    /// Session `number`'s window server drew the picture asked of it
+    /// under the prompt: it is softened and dimmed, and shown under the
+    /// prompt while the session's prompts show.
+    fn picture_drawn(&mut self, number: Number) {
+        if self.sessions.prompting() != Some(number) {
+            eprintln!("sessiond: session {number} said a line out of turn: no prompt shows for it");
+            return;
+        }
+        let picture = self.links.get(&number).and_then(Link::picture);
+        match picture.and_then(|(pixels, size)| Backdrop::soften(pixels, size)) {
+            Some(backdrop) => {
+                self.backdrop = Some((number, backdrop));
+                self.dirty = true;
+            }
+            None => eprintln!("sessiond: the picture of session {number} cannot be read"),
+        }
+    }
+
+    /// Tells authd what was given at prompt `id`.
+    fn prompted(&mut self, id: u64, typed: Prompted, now: u64) {
+        let request = Request::Prompted { id, typed };
+        self.authd.ask(request, &[], For::Prompted(id), now);
+    }
+
+    /// Shows the first prompt that waits for the person's session, when
+    /// it may show (section 4.8), and leaves the prompt's page once none
+    /// waits. A prompt opens by itself over the session in front; with
+    /// `secure-key = "required"` it opens only on the secure screen the
+    /// key brings, and the session's window server shows a banner
+    /// meanwhile. A secure screen the person opened with the key stays:
+    /// the prompt waits until it is closed. Also tells each session's
+    /// window server whether a prompt waits for it.
+    fn offer_prompts(&mut self, now: u64) {
+        let required = self.settings.secure_key_required;
+        if required {
+            let waiting: BTreeSet<Number> = self.prompts.sessions().collect();
+            for (number, said) in waiting
+                .difference(&self.told_waiting)
+                .map(|&number| (number, Said::PromptWaiting))
+                .chain(self.told_waiting.difference(&waiting).map(|&n| (n, Said::PromptNone)))
+            {
+                if let Some(link) = self.links.get_mut(&number) {
+                    link.say(&said);
+                }
+            }
+            self.told_waiting = waiting;
+        }
+        let first = self.sessions.chosen().and_then(|number| self.prompts.first_for(number));
+        let Some(asked) = first.cloned() else {
+            if self.ui.prompt_shown().is_some() || self.sessions.prompting().is_some() {
+                self.leave_prompt(now);
+            }
+            return;
+        };
+        let raised = self.sessions.raised();
+        let opens = self.sessions.prompting() != Some(asked.session);
+        if opens && (raised || required) {
+            return;
+        }
+        let (shows, done) = self.sessions.prompt(asked.session, now);
+        if shows && self.ui.prompt_shown() != Some(asked.id) {
+            eprintln!("sessiond: {} of session {} shows", asked.id, asked.session);
+            self.ui.prompt_screen(&asked, raised);
+            self.dirty = true;
+        }
+        self.perform(done, now);
+    }
+
+    /// No prompt waits for the session sessiond showed prompts for, at
+    /// `now`: it is in front again, as it was, and a secure screen the
+    /// key brought for them ends.
+    fn leave_prompt(&mut self, now: u64) {
+        self.backdrop = None;
+        let raised = self.sessions.raised();
+        let mut done = self.sessions.prompt_done(now);
+        if raised {
+            done.extend(self.sessions.secure_done(false, false));
+        }
+        if self.ui.prompt_shown().is_some() {
+            self.ui.people_screen();
+        }
+        self.perform(done, now);
+        self.dirty = true;
     }
 
     /// Asks authd to open the session of `name` with `request`, sent with
     /// a new holder of the screens and the window server's end of a new
     /// link, at `now`.
-    fn open(&mut self, name: String, request: Request, asked: For, now: u64) {
+    fn open(
+        &mut self,
+        name: String,
+        request: Request,
+        asked: For,
+        now: u64,
+    ) -> Result<(), &'static str> {
         if self.opening.is_some() {
-            self.ui.failed(BUSY);
-            return;
+            return Err(BUSY);
         }
         let made = File::options()
             .read(true)
@@ -1203,13 +1662,67 @@ impl Sessiond {
             Ok((holder, (ours, theirs))) => {
                 self.authd.ask(request, &[holder.as_fd(), theirs.as_fd()], asked, now);
                 self.opening = Some(Opening { name, link: OwnedFd::from(ours), holder });
+                Ok(())
             }
             Err(err) => {
                 drop(request);
                 eprintln!("sessiond: cannot start a sign-in: {err}");
-                self.ui.failed(NOT_STARTED);
+                Err(NOT_STARTED)
             }
         }
+    }
+
+    /// Opens `name`'s screen session with no password, its first program
+    /// `command` (the account's own when it is empty), for root's `session
+    /// start` on connection `client`, or by itself at the boot when there
+    /// is none. The answer when it cannot be asked; authd's comes later.
+    fn start_session(
+        &mut self,
+        name: String,
+        command: Vec<String>,
+        client: Option<u64>,
+        now: u64,
+    ) -> Option<Answer> {
+        let request = Request::ScreenStart { name: name.clone(), auto: client.is_none(), command };
+        let asked = For::Start { name: name.clone(), client };
+        match self.open(name, request, asked, now) {
+            Ok(()) => None,
+            Err(BUSY) => Some(Answer::Refused("another session is being opened: try again".into())),
+            Err(_) => Some(Answer::Refused("the session could not start: the log says why".into())),
+        }
+    }
+
+    /// The first start since the boot opens the session that
+    /// session.toml's `auto-sign-in` names, if it does; a start after
+    /// sessiond ended does not, as the person may have signed out since.
+    fn sign_in_by_itself(&mut self, now: u64) {
+        // sessiond's live folder is new at each boot.
+        match File::options().write(true).create_new(true).open(BOOTED) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return,
+            Err(err) => {
+                eprintln!("sessiond: {BOOTED}: {err}");
+                return;
+            }
+        }
+        let Some(name) = self.settings.auto_sign_in.clone() else { return };
+        eprintln!("sessiond: signs {name} in by itself");
+        if let Some(Answer::Refused(why)) = self.start_session(name.clone(), Vec::new(), None, now)
+        {
+            eprintln!("sessiond: cannot sign {name} in by itself: {why}");
+        }
+    }
+
+    /// How the sessions stand, as a new follower is told: `unlocked N` or
+    /// `locked N` for each, then `front N` for the one in front.
+    fn standing(&self) -> Vec<String> {
+        let each =
+            self.sessions.all().filter(|session| session.phase != Phase::Ending).map(|session| {
+                let state = if session.locked { "locked" } else { "unlocked" };
+                format!("{state} {}", session.number)
+            });
+        let front = self.sessions.front().map(|number| format!("front {number}"));
+        each.chain(front).collect()
     }
 
     /// The person asked to shut down or restart, at `now`: what that
@@ -1454,6 +1967,14 @@ impl Sessiond {
 
     /// Draws the screens again if they changed, at `now`.
     fn draw(&mut self, now: u64) {
+        // The password kept for Ask for more time goes with the page that
+        // asked for it, or that shows the time-up lock.
+        if let Some((number, _)) = &self.kept
+            && self.ui.time_up_shown() != Some(*number)
+            && self.ui.checking() != Some(Checking::Unlock(*number))
+        {
+            self.kept = None;
+        }
         if !self.dirty || self.sessions.dark() {
             return;
         }
@@ -1461,7 +1982,19 @@ impl Sessiond {
         let seconds = unix_seconds();
         self.minute = seconds.div_euclid(60);
         let (time, date) = clock(seconds);
-        let view = self.ui.view(now, &time, &date);
+        let mut view = self.ui.view(now, &time, &date);
+        // The pictures are drawn on the first screen alone, at its zoom.
+        if let Some(&(_, size)) = self.display.screens().first() {
+            let zoom = zoom_of(size);
+            self.pictures.start();
+            view.give_pictures(|account, points| {
+                let side = u32::try_from(zoom.pixels(points)).ok()?;
+                self.pictures.of(account, side, decode::decoded)
+            });
+            self.pictures.done();
+            // Drawn again at the loop's next turn, with the next picture.
+            self.dirty |= self.pictures.waiting();
+        }
         // Logged as it is drawn: what is put on screens that are off
         // shows only once they turn on.
         let shown = self.ui.shown();
@@ -1473,7 +2006,16 @@ impl Sessiond {
         let in_front = self.sessions.shows_own();
         let magnifier = self.aids[Aid::Magnifier.index()];
         for (at, (left, size)) in self.display.screens().into_iter().enumerate() {
-            let look = draw::Look { theme: &theme, letters: &*self.letters, zoom: zoom_of(size) };
+            let look = draw::Look {
+                theme: &theme,
+                letters: &*self.letters,
+                zoom: zoom_of(size),
+                backdrop: self
+                    .backdrop
+                    .as_ref()
+                    .filter(|(of, _)| self.sessions.prompting() == Some(*of))
+                    .map(|(_, backdrop)| backdrop),
+            };
             let panel_here = at == 0;
             let drawn = draw::draw(&view, &look, size, panel_here);
             let mut pixels = drawn.pixels;
@@ -1580,6 +2122,39 @@ fn clock(seconds: i64) -> (String, String) {
     (format!("{hour}:{:02}", civil.minute), format!("{day}, {month} {}", civil.day))
 }
 
+/// What the time-up lock says of when its person may use the computer
+/// again, their hours starting at `until` (Unix seconds, 0 for none
+/// today), at `now`.
+fn again_words(until: u64, now: i64) -> String {
+    let at = |seconds: i64| {
+        let civil = time::local(seconds).ok()?;
+        let (hour, half) = match civil.hour {
+            0 => (12, "AM"),
+            hour @ 1..=11 => (hour, "AM"),
+            12 => (12, "PM"),
+            hour => (hour - 12, "PM"),
+        };
+        Some((civil, format!("{hour}:{:02} {half}", civil.minute)))
+    };
+    let until = i64::try_from(until).unwrap_or(0);
+    match (until > now).then(|| at(until)).flatten() {
+        Some((civil, time)) => match at(now) {
+            Some((today, _))
+                if (today.year, today.month, today.day) == (civil.year, civil.month, civil.day) =>
+            {
+                format!("You can use this computer again at {time}.")
+            }
+            _ => {
+                const DAYS: [&str; 7] =
+                    ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+                let day = DAYS.get(civil.weekday as usize).copied().unwrap_or_default();
+                format!("You can use this computer again on {day} at {time}.")
+            }
+        },
+        None => "A manager can give you more time.".to_owned(),
+    }
+}
+
 /// The time now, in Unix seconds.
 fn unix_seconds() -> i64 {
     SystemTime::now()
@@ -1590,6 +2165,31 @@ fn unix_seconds() -> i64 {
 /// `value` as an i32, at most i32::MAX.
 fn to_i32(value: u32) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// The words of authd's refusal `words` of a session opened with no
+/// password, for whoever asked for it.
+fn refusal_words(words: &str) -> String {
+    match ScreenRefusal::decode(words) {
+        ScreenRefusal::Closed(words)
+        | ScreenRefusal::NotNow(words)
+        | ScreenRefusal::Busy(words)
+        | ScreenRefusal::Failed(words) => words,
+        ScreenRefusal::Wrong { .. } => "authd refused it".to_owned(),
+        ScreenRefusal::ChangePassword(_) => {
+            "the account chooses a new password at the sign-in screen first".to_owned()
+        }
+    }
+}
+
+/// The size of the picture asked for under a prompt: the first of
+/// `screens`, scaled down by a whole number until each side is at most
+/// [`PICTURE_SIDE_MOST`].
+fn picture_size(screens: &[(i32, (u32, u32))]) -> Option<(u32, u32)> {
+    let &(_, (width, height)) = screens.first()?;
+    let by = width.max(height).div_ceil(PICTURE_SIDE_MOST).max(1);
+    let size = (width.div_ceil(by), height.div_ceil(by));
+    (size.0 > 0 && size.1 > 0).then_some(size)
 }
 
 /// The name of the account numbered `uid`, if there is one.
@@ -1645,9 +2245,65 @@ impl Status {
     }
 }
 
+/// Why confirming the person of `session`, whose tile is `tile`, is
+/// unavailable, if it is: locked, signing out, or `busy` confirming
+/// already; or with no password that only the person knows, as the
+/// guest's and an account whose password is empty, where anyone at the
+/// screens would confirm. With no tile, as before authd's first answer,
+/// that is not known, and authd's check of the password still holds.
+fn unavailable(session: &Session, tile: Option<&Tile>, busy: bool) -> Option<&'static str> {
+    if session.locked {
+        Some("The session is locked.")
+    } else if session.signing_out {
+        Some("The session is signing out.")
+    } else if busy {
+        Some("Another app is confirming that it's you.")
+    } else if tile.is_some_and(|tile| tile.guest) {
+        Some("The guest has no password to confirm with.")
+    } else if tile.is_some_and(|tile| tile.open) {
+        Some("This account has no password to confirm with.")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirming_needs_a_password_only_the_person_knows() {
+        let mut sessions = Sessions::default();
+        sessions.opened(40, "ana", 0);
+        let session = sessions.get(40).unwrap().clone();
+        let tile = |guest, open| Tile {
+            name: "ana".into(),
+            full_name: String::new(),
+            picture: false,
+            signed_in: Some(40),
+            guest,
+            open,
+        };
+        assert_eq!(unavailable(&session, Some(&tile(false, false)), false), None);
+        assert_eq!(unavailable(&session, None, false), None);
+        assert!(unavailable(&session, Some(&tile(true, false)), false).is_some());
+        assert!(unavailable(&session, Some(&tile(false, true)), false).is_some());
+        assert!(unavailable(&session, Some(&tile(false, false)), true).is_some());
+        let locked = Session { locked: true, ..session.clone() };
+        assert!(unavailable(&locked, Some(&tile(false, false)), false).is_some());
+        let leaving = Session { signing_out: true, ..session };
+        assert!(unavailable(&leaving, None, false).is_some());
+    }
+
+    #[test]
+    fn the_picture_under_a_prompt_is_a_small_copy_of_the_first_screen() {
+        assert_eq!(picture_size(&[]), None);
+        assert_eq!(picture_size(&[(0, (1920, 1080)), (1920, (3840, 2160))]), Some((640, 360)));
+        assert_eq!(picture_size(&[(0, (3840, 2160))]), Some((640, 360)));
+        assert_eq!(picture_size(&[(0, (1366, 768))]), Some((456, 256)));
+        assert_eq!(picture_size(&[(0, (640, 480))]), Some((640, 480)));
+        assert_eq!(picture_size(&[(0, (0, 0))]), None);
+    }
 
     #[test]
     fn the_clock_says_the_hour_of_twelve_and_the_day_in_words() {

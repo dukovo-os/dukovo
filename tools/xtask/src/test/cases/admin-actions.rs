@@ -574,6 +574,10 @@ fn seen(document: &Value, name: &str) -> Result<Seen, String> {
 ///   not made: ACC-101, 422. `admin-accounts` makes it, and shows it.
 /// - `accounts.rules` reads the rules of the same account: ACC-101, 422.
 ///   `admin-accounts` makes it managed, and reads them.
+/// - `accounts.screens` lists the sessions at the screens, which
+///   sessiond keeps, and this guest signs in on its text consoles and
+///   does not run it: session list ends with its own words, ADM-123, 422.
+///   `session-switching` lists them with the command (docs/deferred.md).
 /// - `apps.show` shows the app `org.example.notes`, which no catalog of
 ///   this guest lists and nobody installed: bundle info ends with its own
 ///   words, ADM-123, 422. `admin-updates` installs apps and shows one.
@@ -606,6 +610,7 @@ fn may_refuse(id: &str) -> &'static [(u16, &'static str)] {
         "backups.show" | "backups.key" => &[(422, "BAK-101")],
         "move.plan" => &[(422, "ADM-123")],
         "accounts.show" | "accounts.rules" => &[(422, "ACC-101")],
+        "accounts.screens" => &[(422, "ADM-123")],
         "apps.show" | "updates.slots" => &[(422, "ADM-123")],
         "apps.sheet" => &[(422, "APP-101"), (422, "APP-103")],
         "reports.redact" => &[(422, "RPT-101")],

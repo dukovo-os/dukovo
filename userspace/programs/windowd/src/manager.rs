@@ -44,8 +44,10 @@ use crate::panel::{Panel, Row};
 use crate::picker::Picker;
 use crate::pointer::{self, Shape};
 use crate::scene::{Over, Preview, Shade};
+use crate::session_protocol::Listed;
 use crate::settings::Settings;
 use crate::shell::{Shell, app_of};
+use crate::sign_out::{self, Choice};
 use crate::tips::{self, Tip};
 use crate::titlebar::TitleBar;
 use crate::windows::zones::{self, Fills, Then, Zone};
@@ -152,6 +154,9 @@ enum Hold {
     /// chooses a zone or leaves `around`, the rectangle around the
     /// picker and the button it shows under.
     Picker { window: Window, picker: Picker, around: Rectangle<i32, Logical> },
+    /// The sign-out sheet shows: `choices` is what each row does
+    /// ([`crate::sign_out`]).
+    SignOut { panel: Panel, choices: Vec<Option<Choice>> },
     /// The arrow keys move a window, or resize it, from where its
     /// frame's corner was at `start`; `by` is how far they have.
     Keys { window: Window, size: bool, start: Point<i32, Logical>, by: Point<i32, Logical> },
@@ -167,6 +172,8 @@ pub enum Showing<'a> {
     List(&'a Panel, &'a [Window]),
     /// The windows offered for a zone, with the window of each row.
     Offer(&'a Panel, &'a [Window], Zone),
+    /// The sign-out sheet.
+    SignOut(&'a Panel),
 }
 
 /// A press on a title bar, which a second makes a double click.
@@ -245,7 +252,10 @@ impl Manager {
 
     /// Whether windowd keeps the keys from the programs now.
     pub fn takes_keys(&self) -> bool {
-        let keys = matches!(self.hold, Hold::Menu { .. } | Hold::List { .. } | Hold::Keys { .. });
+        let keys = matches!(
+            self.hold,
+            Hold::Menu { .. } | Hold::List { .. } | Hold::Keys { .. } | Hold::SignOut { .. }
+        );
         keys || self.offers()
     }
 
@@ -262,6 +272,7 @@ impl Manager {
             Hold::Menu { panel, .. } => Some(Showing::Menu(panel)),
             Hold::List { panel, listed, .. } => Some(Showing::List(panel, listed)),
             Hold::Offer { panel, listed, zone, .. } => Some(Showing::Offer(panel, listed, *zone)),
+            Hold::SignOut { panel, .. } => Some(Showing::SignOut(panel)),
             _ => None,
         }
     }
@@ -270,9 +281,10 @@ impl Manager {
     /// tip.
     pub fn over(&self) -> Option<Over<'_>> {
         match &self.hold {
-            Hold::Menu { panel, .. } | Hold::List { panel, .. } | Hold::Offer { panel, .. } => {
-                Some(panel.over())
-            }
+            Hold::Menu { panel, .. }
+            | Hold::List { panel, .. }
+            | Hold::Offer { panel, .. }
+            | Hold::SignOut { panel, .. } => Some(panel.over()),
             Hold::Picker { picker, .. } => Some(picker.over()),
             Hold::None => {
                 self.tip.as_ref().map(|tip| Over { at: tip.area().loc, picture: tip.picture() })
@@ -466,7 +478,7 @@ impl Manager {
             shell.windows.framed(window).is_some_and(|framed| !framed.minimized())
         };
         let holds = match &self.hold {
-            Hold::None | Hold::Split { .. } => true,
+            Hold::None | Hold::Split { .. } | Hold::SignOut { .. } => true,
             Hold::Button { window, .. }
             | Hold::Move { window, .. }
             | Hold::Resize { window, .. }
@@ -502,11 +514,18 @@ impl Manager {
         }
         match &mut self.hold {
             Hold::None => {}
-            Hold::Menu { panel, .. } | Hold::List { panel, .. } | Hold::Offer { panel, .. } => {
-                // A press beside the panel puts it away. One in it
-                // chooses the line it is on, which the release does.
+            Hold::Menu { panel, .. }
+            | Hold::List { panel, .. }
+            | Hold::Offer { panel, .. }
+            | Hold::SignOut { panel, .. } => {
+                // A press beside the panel puts it away, but for the
+                // sign-out sheet's, which only its own buttons end. One
+                // in it chooses the line it is on, which the release
+                // does.
                 if !panel.holds(at) {
-                    self.let_go(shell);
+                    if !matches!(self.hold, Hold::SignOut { .. }) {
+                        self.let_go(shell);
+                    }
                 } else if panel.choose(shell.windows.dress(), panel.row_at(at)) {
                     shell.changed.windows = true;
                 }
@@ -586,7 +605,10 @@ impl Manager {
                 shell.windows.fill(&window, Fills::Zone(zone));
                 self.offer(shell, &window);
             }
-            Hold::Menu { panel, .. } | Hold::List { panel, .. } | Hold::Offer { panel, .. }
+            Hold::Menu { panel, .. }
+            | Hold::List { panel, .. }
+            | Hold::Offer { panel, .. }
+            | Hold::SignOut { panel, .. }
                 if code == BTN_LEFT =>
             {
                 if let Some(row) = panel.row_at(at) {
@@ -641,7 +663,10 @@ impl Manager {
                     shell.changed.windows = true;
                 }
             }
-            Hold::Menu { panel, .. } | Hold::List { panel, .. } | Hold::Offer { panel, .. } => {
+            Hold::Menu { panel, .. }
+            | Hold::List { panel, .. }
+            | Hold::Offer { panel, .. }
+            | Hold::SignOut { panel, .. } => {
                 // The pointer chooses the line it comes to, and leaves
                 // the keys' choice when it is on none.
                 let row = panel.row_at(at);
@@ -658,8 +683,12 @@ impl Manager {
     pub fn key(&mut self, shell: &mut Shell, code: u16, ctrl: bool, shift: bool) {
         let dress = shell.windows.dress().clone();
         let offers = self.offers();
+        let sheet = matches!(self.hold, Hold::SignOut { .. });
         match &mut self.hold {
-            Hold::Menu { panel, .. } | Hold::List { panel, .. } | Hold::Offer { panel, .. } => {
+            Hold::Menu { panel, .. }
+            | Hold::List { panel, .. }
+            | Hold::Offer { panel, .. }
+            | Hold::SignOut { panel, .. } => {
                 let back = match code {
                     KEY_UP | KEY_LEFT => Some(true),
                     KEY_DOWN | KEY_RIGHT => Some(false),
@@ -674,6 +703,7 @@ impl Manager {
                 let chosen = panel.chosen();
                 match (code, chosen) {
                     (KEY_ENTER | KEY_KPENTER | KEY_SPACE, Some(row)) => self.choose(shell, row),
+                    (KEY_ESC, _) if sheet => self.cancel_sheet(shell, None),
                     (KEY_ESC, _) => self.let_go(shell),
                     // Any other key puts an offer away.
                     _ if offers => self.let_go(shell),
@@ -818,6 +848,43 @@ impl Manager {
         shell.changed.windows = true;
     }
 
+    /// Shows the sign-out sheet for the windows `listed`, over the
+    /// screen the place `at` is on, with Cancel chosen. Whatever else
+    /// windowd held is let go.
+    pub fn sign_out(&mut self, shell: &mut Shell, listed: &[Listed], at: Point<f64, Logical>) {
+        self.let_go(shell);
+        let sheet = sign_out::Sheet::of(listed);
+        let dress = shell.windows.dress();
+        let screen = shell.windows.on_at(at);
+        let width = dress.theme.panel.list_width;
+        let panel = Panel::in_the_middle(dress, width, sheet.rows, Some(sheet.cancel), screen);
+        self.hold = Hold::SignOut { panel, choices: sheet.choices };
+        shell.changed.windows = true;
+    }
+
+    /// Takes the sign-out sheet away if it shows, without an answer.
+    pub fn put_away_sheet(&mut self, shell: &mut Shell) {
+        if matches!(self.hold, Hold::SignOut { .. }) {
+            self.let_go(shell);
+        }
+    }
+
+    /// The person chose `choice` on the sign-out sheet, or none: Esc
+    /// is Cancel. The sheet goes, and the sign-out ends as the choice
+    /// says: Show also has its window the keyboard, in front.
+    fn cancel_sheet(&mut self, shell: &mut Shell, choice: Option<Choice>) {
+        self.let_go(shell);
+        match choice {
+            Some(Choice::Anyway) => shell.sessions.sign_out_anyway(),
+            Some(Choice::Show(surface)) => {
+                shell.sessions.cancel_sign_out();
+                let window = shell.window_with(&surface);
+                shell.focus(window.as_ref());
+            }
+            Some(Choice::Cancel) | None => shell.sessions.cancel_sign_out(),
+        }
+    }
+
     /// Shows the window menu of `window` with its corner at `at`.
     fn menu(&mut self, shell: &mut Shell, window: Window, at: Point<i32, Logical>) {
         let Some(framed) = shell.windows.framed(&window) else { return };
@@ -896,6 +963,12 @@ impl Manager {
                 shell.windows.drop_at(window, at, Fills::Zone(zone), None);
                 shell.focus(Some(window));
                 self.offer(shell, window);
+            }
+            Hold::SignOut { choices, .. } => {
+                let choice = choices.get(row).cloned().flatten();
+                if let Some(choice) = choice {
+                    self.cancel_sheet(shell, Some(choice));
+                }
             }
             Hold::Menu { window, items, .. } => match items.get(row).copied().flatten() {
                 Some(Item::Restore) => shell.windows.restore(&window),

@@ -103,6 +103,15 @@
 //! change nothing. Turning it off takes the file away. The reader is ADM-122
 //! and alice locked ADM-106.
 //!
+//! Pictures and the sign-in screen (ADRs 1127 and 1129). alice sets her own
+//! picture, which runs as her in her worker, and the reader's, which runs
+//! as an administrator through authd: each is the account's number in
+//! /system/state/pictures, and the page answers it as a PNG. The reader
+//! setting hers is ADM-122. Both are removed, and the page answers 404.
+//! accounts.sign-in-screen is session settings --json as root;
+//! accounts.sign-in-screen-set changes who may shut down at the sign-in and
+//! changes it back, and accounts.guest-set makes the guest and turns it off.
+//!
 //! The own account. alice disabling, removing, demoting or ending a session
 //! of her own account is ADM-136 from her session and from an API token of
 //! hers, and nothing runs. At the serial console the plain elevate user
@@ -149,10 +158,15 @@ const RENAMED: &str = "lab-household";
 /// The size of a terminal as a page opens one, in columns and rows.
 const SIZE: (u32, u32) = (80, 24);
 
+/// A PNG picture of 2 by 2 pixels, in base64 as the page sends it, and
+/// its size in bytes.
+const PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR42mNQcEj4D8IMMAYAOXQG/V32YuUAAAAASUVORK5CYII=";
+const PICTURE_BYTES: usize = 74;
+
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-accounts",
-    about: "The web console's Accounts: accounts.list is user list --json for alice and for lab-reader, and accounts.list-all, accounts.last and accounts.show are user list, lastlog and user show as root, ADM-122 for him and ADM-106 for alice locked; accounts.add with its password on the input makes lab-made, whose sign-in is ADM-104 until accounts.set lets it use the console, and a name in use is ACC-105; accounts.password says it changed something, makes the old password ADM-101 and the new one sign in, with neither in admind's log, authd's audit, logd, the journal or the tasks; accounts.disable ends its session (ADM-107), is in accounts.list-all, and refuses its sign-in until accounts.enable; accounts.key-add puts a key's line in authorized_keys, owned by lab-made with modes 600 and 700, listed by user show with ssh-keygen's fingerprint, and accounts.key-remove takes it away, a second removal being ACC-104; accounts.token-revoke makes a token's next call ADM-115; an authenticator app made lab-made's sign-in ask for a step until accounts.steps-reset; an ssh session of lab-made from inside the machine is listed by accounts.show, recorded as a sign-in over SSH, and ended by accounts.end; its console session and terminal are listed by the sessions route and ended by alice, whose stream is told by-administrator and whose next call is ADM-107, with ADM-139 for a second end and the audit saying who ended what; accounts.manage makes lab-made managed by lab-reader with the strict rules, which accounts.rules and accounts.list-all say and a person's list does not, the command shown for accounts.rules-set and accounts.rules-set change them, accounts.asks is user asks --json, accounts.unmanage makes it Standard again and accounts.add-managed makes lab-managed; accounts.groups is group list --json for alice and the reader, accounts.group-add makes lab-group of alice and the reader, which /system/settings/group lists, a name that an account or a group has is ACC-111, a member that is no account ACC-101 and root ACC-113, accounts.group-members sets the members (and the command the console shows does the same), accounts.group-rename keeps the number, and accounts.group-remove takes the group away and retires its number, a second removal being ACC-110; accounts.add with an end date and the mark makes lab-ends, which accounts.show reads, whose sign-in answers a ticket to choose a new password that POST /api/1/sign-in/new-password takes (the old password is then refused and the mark gone), accounts.set takes its end date away, sets another and sets and clears the mark, and a day that is past refuses its sign-in as ADM-104 until it is taken away; accounts.password-policy is user policy --json for alice and the reader, accounts.password-policy-set turns it on and off, writing /system/settings/password-policy, a short password and one that holds the account's name are ACC-116 from accounts.password and accounts.add, and the reader is ADM-122; alice's own account is ADM-136 to disable, remove, demote or end by her session and by her token, the serial console's elevate user disable is refused by user itself and, with no SUDO_USER, by authd as ACC-102; accounts.remove takes lab-made and its home away (ADR 0515, ADR 0561, ADR 0562)",
+    about: "The web console's Accounts: accounts.list is user list --json for alice and for lab-reader, and accounts.list-all, accounts.last and accounts.show are user list, lastlog and user show as root, ADM-122 for him and ADM-106 for alice locked; accounts.add with its password on the input makes lab-made, whose sign-in is ADM-104 until accounts.set lets it use the console, and a name in use is ACC-105; accounts.password says it changed something, makes the old password ADM-101 and the new one sign in, with neither in admind's log, authd's audit, logd, the journal or the tasks; accounts.disable ends its session (ADM-107), is in accounts.list-all, and refuses its sign-in until accounts.enable; accounts.key-add puts a key's line in authorized_keys, owned by lab-made with modes 600 and 700, listed by user show with ssh-keygen's fingerprint, and accounts.key-remove takes it away, a second removal being ACC-104; accounts.token-revoke makes a token's next call ADM-115; an authenticator app made lab-made's sign-in ask for a step until accounts.steps-reset; an ssh session of lab-made from inside the machine is listed by accounts.show, recorded as a sign-in over SSH, and ended by accounts.end; its console session and terminal are listed by the sessions route and ended by alice, whose stream is told by-administrator and whose next call is ADM-107, with ADM-139 for a second end and the audit saying who ended what; accounts.manage makes lab-made managed by lab-reader with the strict rules, which accounts.rules and accounts.list-all say and a person's list does not, the command shown for accounts.rules-set and accounts.rules-set change them, accounts.asks is user asks --json, accounts.unmanage makes it Standard again and accounts.add-managed makes lab-managed; accounts.groups is group list --json for alice and the reader, accounts.group-add makes lab-group of alice and the reader, which /system/settings/group lists, a name that an account or a group has is ACC-111, a member that is no account ACC-101 and root ACC-113, accounts.group-members sets the members (and the command the console shows does the same), accounts.group-rename keeps the number, and accounts.group-remove takes the group away and retires its number, a second removal being ACC-110; accounts.add with an end date and the mark makes lab-ends, which accounts.show reads, whose sign-in answers a ticket to choose a new password that POST /api/1/sign-in/new-password takes (the old password is then refused and the mark gone), accounts.set takes its end date away, sets another and sets and clears the mark, and a day that is past refuses its sign-in as ADM-104 until it is taken away; accounts.password-policy is user policy --json for alice and the reader, accounts.password-policy-set turns it on and off, writing /system/settings/password-policy, a short password and one that holds the account's name are ACC-116 from accounts.password and accounts.add, and the reader is ADM-122; alice sets her own picture and the reader's, which /system/state/pictures keeps by number and the page answers as a PNG, the reader setting hers is ADM-122, and both are removed (ADR 1127); accounts.sign-in-screen is session settings --json as root, and accounts.sign-in-screen-set and accounts.guest-set change them and back (ADR 1129); alice's own account is ADM-136 to disable, remove, demote or end by her session and by her token, the serial console's elevate user disable is refused by user itself and, with no SUDO_USER, by authd as ACC-102; accounts.remove takes lab-made and its home away (ADR 0515, ADR 0561, ADR 0562)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, admind and authd among
@@ -209,6 +223,7 @@ fn admin_accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
     a_group(vm, &mut test)?;
     an_account_that_ends(vm, &mut test)?;
     a_password_policy(vm, &mut test)?;
+    pictures_and_the_sign_in_screen(vm, &mut test)?;
     the_own_account(vm, &mut test)?;
 
     vm.press_power_button()?;
@@ -1228,6 +1243,55 @@ fn a_password_policy(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
 /// ran. At the serial console user itself refuses the plain command, and
 /// authd, which has no one to name, refuses it as ACC-102. Last, accounts.
 /// remove takes lab-made away with its home.
+/// Pictures (ADR 1127): alice sets her own, which runs as her in her
+/// worker, and the reader's, which runs as an administrator through
+/// authd; each is the account's number in /system/state/pictures, and the
+/// page reads it back as a PNG. The reader may not set alice's (ADM-122),
+/// and both are removed. The sign-in screen's settings (ADR 1129):
+/// accounts.sign-in-screen is session settings --json as root, and
+/// accounts.sign-in-screen-set and accounts.guest-set change them and
+/// change them back. Listing and ending screen sessions need sessiond,
+/// which a Desktop runs and session-prompts tests.
+fn pictures_and_the_sign_in_screen(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
+    test.unlocked()?;
+    let picture = json!({ "picture": PICTURE });
+    let path = |name: &str| format!("/api/1/accounts/{name}/picture");
+    test.post(Who::Alice, &path("alice"), &picture)?.must("alice's own picture", 200)?;
+    test.post(Who::Reader, &path("alice"), &picture)?.refused(
+        "the reader setting alice's picture",
+        403,
+        "ADM-122",
+    )?;
+    test.change(&path(READER), &picture)?;
+    for name in ["alice", READER] {
+        let shown = test.get(Who::Alice, &path(name))?.must(&format!("{name}'s picture"), 200)?;
+        if shown.header("content-type") != Some("image/png") {
+            return Err(format!("{name}'s picture is not answered as a PNG: {:?}", shown.headers));
+        }
+        let size = format!("stat -c %s /system/state/pictures/$(id -u {name})");
+        test.ends_with(vm, &format!("test \"$({size})\" = {PICTURE_BYTES}"), 0)?;
+        test.change(&format!("{}/remove", path(name)), &json!({}))?;
+        test.get(Who::Alice, &path(name))?.must(&format!("{name}'s removed picture"), 404)?;
+    }
+
+    let settings = test.read(Who::Alice, "/api/1/screen/settings")?;
+    let printed = test.printed(vm, "elevate session settings --json")?;
+    if settings != printed {
+        return Err(format!("accounts.sign-in-screen is {settings}, not {printed}"));
+    }
+    let set = |power: &str| json!({ "power_at_sign_in": power });
+    test.change("/api/1/screen/settings/set", &set("administrators"))?;
+    let changed = test.read(Who::Alice, "/api/1/screen/settings")?;
+    if changed == settings {
+        return Err(format!("accounts.sign-in-screen-set changed nothing: {changed}"));
+    }
+    test.change("/api/1/screen/settings/set", &set("anyone"))?;
+    test.change("/api/1/screen/guest/set", &json!({ "on": true }))?;
+    test.ends_with(vm, "grep -q '^guest:' /system/settings/passwd", 0)?;
+    test.change("/api/1/screen/guest/set", &json!({ "on": false }))?;
+    Ok(())
+}
+
 fn the_own_account(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     test.unlocked()?;
     let token = token_of(&test.console, &mut test.alice, "lab-own", ALICE_PASSWORD)?;

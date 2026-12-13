@@ -80,12 +80,16 @@ pub const CASE: Case = Case {
 
 /// The lines of the file a person's screen session runs first: it looks
 /// for `ask-lock`, `ask-switch` or `ask-sign-out` in the person's home
-/// once a second, removes it and asks sessiond what its name says.
+/// once a second, removes it and asks sessiond what its name says; for
+/// `ask-elevate` it runs `elevate`, whose password is asked on the
+/// screens, to add a line to `elevated` in the home (session-prompts).
 const ASK_LINES: &[&str] = &[
     "while sleep 1; do",
     "for verb in lock switch sign-out; do",
     "if [ -e $HOME/ask-$verb ]; then rm $HOME/ask-$verb; session $verb; fi",
     "done",
+    "if [ -e $HOME/ask-elevate ]; then rm $HOME/ask-elevate; \
+     elevate sh -c \"echo ran >> $HOME/elevated\"; fi",
     "done",
 ];
 
@@ -131,11 +135,25 @@ fn person_files(vm: &mut Vm, name: &str, lock_after: u32) -> Result<(), String> 
     vm.expect_screen(&[&format!("settings {}", settings.len() + 1)])
 }
 
-/// The first boot of both sign-in tests: alice, the owner, makes bob's
+/// The first boot of the sign-in tests: alice, the owner, makes bob's
 /// account and sets up sessiond, consoled and the two people's files
 /// for the next boot, with the machine's `session_toml` lines and each
 /// person's `lock_after`, and the machine powers off.
 pub(super) fn set_up(
+    vm: &mut Vm,
+    case: &Case,
+    lock_after: u32,
+    session_toml: &[&str],
+) -> Result<(), String> {
+    prepare(vm, case, lock_after, session_toml)?;
+    vm.press_power_button()?;
+    vm.expect("spark: every service has stopped")?;
+    vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}
+
+/// [`set_up`] up to the power button: it ends at alice's prompt at
+/// console 1.
+pub(super) fn prepare(
     vm: &mut Vm,
     case: &Case,
     lock_after: u32,
@@ -172,10 +190,7 @@ pub(super) fn set_up(
     answer_prompt(vm, "Password:", BOB_PASSWORD)?;
     person_files(vm, "bob", lock_after)?;
     vm.press(&["alt-f1"])?;
-
-    vm.press_power_button()?;
-    vm.expect("spark: every service has stopped")?;
-    vm.expect_exit(QEMU_EXIT_POWER_OFF)
+    Ok(())
 }
 
 fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {

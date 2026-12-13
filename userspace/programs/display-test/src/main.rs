@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! display-test virtio | beat | handover | recall | panic | input SERIAL | cost
-//! display-test own-login | new-login | peer-listen PATH | peer-connect PATH
+//! display-test own-login | new-login | signal-login | peer-listen PATH | peer-connect PATH
 //! display-test backlight NAME LEVEL | video-keys SECONDS
 //! ```
 //!
@@ -30,8 +30,9 @@
 //!   given, as `display-test input /devices/ttyS1`.
 //!
 //! The words of the second line are for the boot test `login-sessions`:
-//! a process's own login session, the refusal of `new_login` to a program
-//! that is not authd, and a socket's peer's login session ([`peer`]).
+//! a process's own login session, the refusal of `new_login` and
+//! `signal_login` to a program that is not authd, and a socket's peer's
+//! login session ([`peer`]).
 //!
 //! `backlight NAME LEVEL` sets a backlight with BACKLIGHT_SET, and
 //! `video-keys SECONDS` says the brightness keys of the firmware's video
@@ -77,14 +78,15 @@ fn main() -> ExitCode {
         ["peer-connect", path] => peer::connect(path),
         ["own-login"] => peer::own_login(),
         ["new-login"] => peer::new_login(),
+        ["signal-login"] => peer::signal_login(),
         ["panic"] => panic::run(),
         ["input", line] => input::run(line),
         ["cost"] => cost::run(),
         ["backlight", name, level] => backlight::run(name, level),
         ["video-keys", seconds] => backlight::video_keys(seconds),
         _ => Err("usage: display-test virtio | beat | handover | recall | panic | input SERIAL | \
-                 cost | own-login | new-login | peer-listen PATH | peer-connect PATH | \
-                 backlight NAME LEVEL | video-keys SECONDS"
+                 cost | own-login | new-login | signal-login | peer-listen PATH | \
+                 peer-connect PATH | backlight NAME LEVEL | video-keys SECONDS"
             .into()),
     };
     match outcome {

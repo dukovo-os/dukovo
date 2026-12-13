@@ -1897,6 +1897,9 @@ pub fn method(
         process::JOIN_LOGIN if ProcessRef::ptr_eq(target, &user.process) => {
             super::logins::join_login(user, label, args)
         }
+        process::SIGNAL_LOGIN if ProcessRef::ptr_eq(target, &user.process) => {
+            super::logins::signal_login(user, label, args)
+        }
         _ if label >= process::FORK => posix::method(user, slot, target, label, args),
         _ => Err(error(Kernel::NoSuchMethod)),
     }

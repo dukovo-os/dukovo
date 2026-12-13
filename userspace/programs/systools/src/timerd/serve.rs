@@ -106,10 +106,21 @@ fn error(message: impl Into<String>) -> Reply {
     Reply::Error { message: message.into() }
 }
 
+/// Why the guest makes no crontab and no `at` job (ADR 1126): authd runs
+/// none of its jobs, and they are kept by its name, which every guest
+/// session has, so that the next guest would read them.
+const NO_GUEST_JOBS: &str = "the guest has no jobs: they would outlast its session";
+
 impl Daemon {
     /// The answer to `request` from `who`.
     fn answer(&self, who: &Asker, request: Request) -> Reply {
         match request {
+            // A number of the guests' block is a guest session's alone.
+            Request::CrontabInstall { .. } | Request::AtAdd { .. }
+                if accounts::guest::BLOCK.contains(&who.uid) =>
+            {
+                error(NO_GUEST_JOBS)
+            }
             Request::Timers if who.uid == 0 => self.timers(),
             Request::Timers => error("only root sees the timers of the services; try elevate"),
             Request::CrontabCheck { text } => match crontab::parse(&text) {
@@ -409,6 +420,24 @@ mod tests {
             environment: vec!["A=b c".into(), "Q=it's".into()],
             command: "echo hi".into(),
         }
+    }
+
+    #[test]
+    fn the_guest_makes_no_jobs() {
+        let dir = super::super::state::tests::Temp::new();
+        let daemon = Daemon::new(super::super::state::Store::open(&dir.0).unwrap());
+        let guest = Asker { uid: 59_001, name: "guest".into() };
+        let install = Request::CrontabInstall { user: None, text: "@reboot true\n".into() };
+        let at = Request::AtAdd {
+            time: 0,
+            folder: "/users/guest".into(),
+            environment: Vec::new(),
+            command: "true".into(),
+        };
+        for request in [install, at] {
+            assert_eq!(daemon.answer(&guest, request), error(NO_GUEST_JOBS));
+        }
+        assert_eq!(daemon.store.crontab("guest"), None);
     }
 
     #[test]

@@ -9,7 +9,7 @@ On a Desktop install the computer starts at a sign-in screen. It shows
 who may sign in, lets a person lock their desktop and leave it running,
 and lets another person sign in meanwhile. The full references are
 sessiond(8), session(1), session.toml(5), prompt.toml(5) and ADRs 1123,
-1124 and 1125.
+1124, 1125 and 1126.
 
 ## Signing in
 
@@ -63,10 +63,39 @@ Choose Switch user on the lock screen or the secure screen, or run
 person signs in or opens theirs. Up to eight people may have a desktop
 open at once. Sound from a desktop that is not in front is not muted.
 
+## The guest
+
+A visitor can use the computer without an account when an administrator
+turns the guest on: `elevate session guest on`. It is off until then.
+The sign-in screen then shows a Guest tile, last, with *No password.
+Everything is erased at sign-out.* Choose it and Sign in: no password is
+asked. One guest can be signed in at a time; a guest's desktop locks as
+anyone's does, and opens again without a password.
+
+When the guest signs out, the computer erases everything it left: its
+home folder, its `/tmp`, its keyring, its sign-in records, the
+permissions it gave apps and its shared memory. Every program it started
+is stopped first, even one that tried to keep running. The next guest
+gets a new user number and an empty home, so a file the last one left
+anywhere else is not theirs to read. While this runs, for a few seconds,
+the tile says *Guest: getting ready* (SES-103).
+
+The guest signs in at this screen alone: not at a text console, over SSH,
+at the shares or the web console. It cannot elevate, install apps for
+itself, run jobs, or keep programs running after it signs out. A file it
+saves on a USB stick stays on the stick, as any file does.
+
+`elevate session guest off` turns the guest off again; if a guest is
+signed in, `elevate session guest off --now` ends its session first, and
+what it had not saved is lost. If an account or a group named `guest` is
+there already, `session guest on` says so (SES-105).
+
 ## Signing out and shutting down
 
-Choose Sign out on the secure screen, or run `session sign-out`. What
-is not saved in the desktop is lost. The power button at the bottom right
+Choose Sign out on the secure screen, or run `session sign-out`. The
+desktop's programs are asked to close first. If a window holds unsaved
+work, a sheet lists it, and you choose Show to save it, Cancel to stay
+signed in, or Sign out anyway to lose it ([The desktop](desktop.md#signing-out-with-work-unsaved)). The power button at the bottom right
 of the sign-in, lock and secure screens shuts down or restarts the
 computer. If other people are signed in, the screen says so and asks for
 an administrator's password, since they may lose work that is not saved.
@@ -94,4 +123,5 @@ Tell the service afterward: `elevate service sessiond restart`. It
 locks every desktop, and each person unlocks theirs with a password.
 
 As an administrator, `session list` shows who has a desktop open, and
-`session end N` ends one.
+`session end N` ends one. `session guest on` and `session guest off`
+turn the guest on and off ([The guest](#the-guest)).

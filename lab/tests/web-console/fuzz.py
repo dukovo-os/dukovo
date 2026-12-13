@@ -185,7 +185,7 @@ WEBSITES = {
 ACCOUNTS = {
     "accounts.set", "accounts.password", "accounts.disable", "accounts.enable", "accounts.remove",
     "accounts.key-add", "accounts.key-remove", "accounts.token-revoke", "accounts.steps-reset", "accounts.end",
-    "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules-set", "accounts.answer",
+    "accounts.screen-end", "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules-set", "accounts.answer",
     "accounts.group-remove", "accounts.group-rename", "accounts.group-members",
 }
 # The other changes that web-console/ansible.py leaves out at its SET_UP, for the reasons it gives there:

@@ -56,6 +56,7 @@ use std::time::{Duration, Instant, SystemTime};
 use accounts::request::{Choice, Question};
 use manifest::bundle::permissions::{self, Tier};
 use manifest::bundle::{Manifest, Need, Request as Asked, RunsWith};
+use radix_abi::process::LoginKind;
 use spark_api::show;
 
 use crate::args::{Arg, Args};
@@ -303,6 +304,20 @@ fn save_grants(grants: &Grants, uid: u32) -> Result<(), String> {
     write_whole(&format!("{}/{uid}", grants::FOLDER), &Grants::text(records), 0o600)
 }
 
+/// Forgets every grant held for the account `uid`, in memory and in its
+/// file: root's to ask, as authd does as it erases the guest (ADR 1126),
+/// whose next session has another number and is asked again.
+fn forget_person(shared: &Shared, asker: u32, uid: u32) -> Result<String, String> {
+    if asker != 0 {
+        return Err("only authd, which runs as root, has bundled forget an account's grants".into());
+    }
+    let mut grants = shared.grants();
+    let forgotten = grants.0.remove(&uid).map_or(0, |records| records.len());
+    save_grants(&grants, uid)?;
+    audit!("forgot the {forgotten} grants of user {uid}, as authd asked");
+    Ok(format!("forgot the {forgotten} grants of user {uid}"))
+}
+
 /// Reads every person's grants. A file bundled cannot read is set aside,
 /// as `UID.bad`, and its person is asked again.
 fn read_grants() -> Result<Grants, Fail> {
@@ -343,16 +358,23 @@ fn asker(stream: &UnixStream) -> Option<u32> {
     radix_abi::file::socket_state(&sys::SYS, slot).ok().map(|state| state.user)
 }
 
-/// The terminal of the process at the other end of `stream`, as
-/// /processes names it, if it acts for `uid`: where to ask its person.
-fn terminal_of(stream: &UnixStream, uid: u32) -> Option<String> {
+/// Where the person of the process at the other end of `stream` is
+/// asked, if it acts for `uid`: its terminal, as /processes names it,
+/// or `none`, and its login session if that is a screen session, whose
+/// secure screen asks (ADR 1123); nowhere when it has neither.
+fn asked_at(stream: &UnixStream, uid: u32) -> Option<(String, u64)> {
     let slot = sys::slot_of(stream.as_raw_fd());
     let state = radix_abi::file::socket_state(&sys::SYS, slot).ok()?;
     let process = proc::process(state.peer).ok()?;
     if process.user != uid {
         return None;
     }
-    process.terminal.filter(|t| t != "none")
+    let screen = process.login_kind == Some(LoginKind::Screen);
+    let login = if screen { process.login } else { 0 };
+    match process.terminal.filter(|t| t != "none") {
+        Some(terminal) => Some((terminal, login)),
+        None => (login != 0).then(|| ("none".to_string(), login)),
+    }
 }
 
 /// The account of user `uid`.
@@ -1093,6 +1115,11 @@ fn install_in(
             Ok(back) => format!("{installed}; but {why}, so bundled {back}"),
             Err(e) => format!("{installed}; but {why}, and it could not go back: {e}"),
         });
+    }
+    // The app's copies running on the screens are told, so that they may
+    // offer to restart into the new version.
+    if previous.is_some() {
+        crate::session::tell_updated(&id, &version);
     }
     Ok(installed)
 }
@@ -3083,11 +3110,21 @@ fn asked_of(manifest: &Manifest, permission: &str) -> Option<Asked> {
     })
 }
 
-/// Asks `name`, on `terminal`, the question `text`, through authd(8) and
-/// the console's trusted prompt: what they chose ([`Choice::word`]),
-/// [`accounts::request::CANCELLED`] or [`accounts::request::ELSEWHERE`].
+/// Where `at` ([`asked_at`]) asks, for the audit log: the screen
+/// session, whose secure screen asks, or the terminal.
+fn place(at: &(String, u64)) -> String {
+    match at {
+        (_, 0) => at.0.clone(),
+        (_, login) => format!("screen session {login}"),
+    }
+}
+
+/// Asks `name`, at `at` ([`asked_at`]), the question `text`, through
+/// authd(8) and the console's trusted prompt or the secure screen: what
+/// they chose ([`Choice::word`]), [`accounts::request::CANCELLED`] or
+/// [`accounts::request::ELSEWHERE`].
 fn ask_person(
-    terminal: &str,
+    at: &(String, u64),
     name: &str,
     question: Question,
     text: &str,
@@ -3096,7 +3133,8 @@ fn ask_person(
         format!("cannot reach authd at {}: {}", accounts::SOCKET, util::strip_os_error(&e))
     })?;
     let request = accounts::request::Request::Choose {
-        terminal: terminal.into(),
+        terminal: at.0.clone(),
+        login: at.1,
         name: name.into(),
         question,
         text: text.into(),
@@ -3169,15 +3207,16 @@ fn ask(
         Some(g) if grants::covers(&g.given, &asked) => return Ok(Choice::Always.word().into()),
         _ => {}
     }
-    let Some(terminal) = terminal_of(&connection.stream, asker) else {
+    let Some(at) = asked_at(&connection.stream, asker) else {
         return Ok(accounts::request::ELSEWHERE.into());
     };
+    let terminal = place(&at);
     let user = account(asker)?;
     let question =
         if found.tier == Tier::Warning { Question::Warning } else { Question::Permission };
     let text =
         format!("{} asks to: {}", named(&manifest), grants::phrase(found, Some(&request), &asked));
-    let word = ask_person(&terminal, &user.name, question, &text)?;
+    let word = ask_person(&at, &user.name, question, &text)?;
     let Some(choice) = Choice::from_word(&word) else { return Ok(word) };
     let words = shown_words(&asked);
     let said = match choice {
@@ -3228,13 +3267,14 @@ fn grant(
     if let Some(twice) = folders.iter().enumerate().find(|(i, f)| folders[..*i].contains(f)) {
         return Err(format!("{} is named twice: give it to read, or to read and change", twice.1));
     }
-    let elsewhere = "bundle grant asks you on a console, where no program can answer for you, \
-                     and this terminal is not one";
-    let terminal = terminal_of(&connection.stream, asker).ok_or(elsewhere)?;
+    let elsewhere = "bundle grant asks you on a console or the secure screen, where no program \
+                     can answer for you, and it was run from neither";
+    let at = asked_at(&connection.stream, asker).ok_or(elsewhere)?;
+    let terminal = place(&at);
     let user = account(asker)?;
     let text =
         format!("Give {}: {}", named(&manifest), grants::phrase(found, Some(&request), &given));
-    let word = ask_person(&terminal, &user.name, Question::Grant, &text)?;
+    let word = ask_person(&at, &user.name, Question::Grant, &text)?;
     match Choice::from_word(&word) {
         Some(Choice::Always) => {}
         Some(_) => return Err("not given: you said no".into()),
@@ -5643,6 +5683,7 @@ fn serve(shared: &Shared, stream: UnixStream) {
         Ok(Request::AddOns) => link_commands(&shared.lock(), add_on_place(asker))
             .map(|()| format!("linked the commands of {}'s add-ons", whom(add_on_place(asker)))),
         Ok(Request::Folders { ids }) => folders(shared, &mut connection, asker, &ids),
+        Ok(Request::ForgetPerson { uid }) => forget_person(shared, asker, uid),
         Ok(Request::Ask { id, permission, list }) => {
             ask(shared, &connection, asker, &id, &permission, &list)
         }
@@ -6569,5 +6610,27 @@ mod tests {
         assert_eq!(theirs.len(), WATCHERS_MAX);
         assert_eq!(theirs.last().map(String::as_str), Some("org.example.mail"));
         drop((runners, only));
+    }
+
+    #[test]
+    fn only_root_has_an_accounts_grants_forgotten() {
+        let shared = Shared {
+            registry: Mutex::new(Registry::default()),
+            grants: Mutex::new(Grants::default()),
+            watchers: Mutex::new(Vec::new()),
+            connections: AtomicUsize::new(0),
+            catalogs: Mutex::new(()),
+            wake: (Mutex::new(Wake::default()), Condvar::new()),
+            tonight: Mutex::new(()),
+            sheet: Kept::default(),
+            in_force: true,
+        };
+        shared.grants().0.insert(59_001, Vec::new());
+        let refused = forget_person(&shared, 59_001, 59_001);
+        assert_eq!(
+            refused,
+            Err("only authd, which runs as root, has bundled forget an account's grants".into())
+        );
+        assert!(shared.grants().0.contains_key(&59_001), "a refusal forgets nothing");
     }
 }

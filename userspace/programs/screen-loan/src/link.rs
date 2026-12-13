@@ -3,13 +3,15 @@
 
 //! Either end of the link between sessiond(8) and a screen session's
 //! window server: lines read and written without waiting, as
-//! [`display::screen_link`] cuts and spells them.
+//! [`display::screen_link`] cuts and spells them, and a descriptor sent
+//! along with a line (SCM_RIGHTS).
 
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
 use display::screen_link::{LINE_MAX, Lines};
+use sysapi::net;
 
 /// How many bytes of lines may wait to be written. Of more, a line is
 /// dropped: the other end reads no slower than that unless it is hung.
@@ -30,11 +32,16 @@ pub struct LineLink {
     lines: Lines,
     /// Lines that wait for the link to take them.
     out: Vec<u8>,
+    /// The descriptors that came along the link, oldest first, until
+    /// they are taken.
+    fds: Vec<OwnedFd>,
+    /// How many may wait: those that come beyond are closed.
+    fds_most: usize,
 }
 
 impl LineLink {
     /// The link whose end is `end`, which is read and written without
-    /// waiting.
+    /// waiting. It keeps none of the descriptors that come along it.
     ///
     /// # Errors
     ///
@@ -42,7 +49,23 @@ impl LineLink {
     pub fn new(who: &'static str, other: String, end: OwnedFd) -> io::Result<LineLink> {
         let stream = UnixStream::from(end);
         stream.set_nonblocking(true)?;
-        Ok(LineLink { who, other, stream: Some(stream), lines: Lines::default(), out: Vec::new() })
+        Ok(LineLink {
+            who,
+            other,
+            stream: Some(stream),
+            lines: Lines::default(),
+            out: Vec::new(),
+            fds: Vec::new(),
+            fds_most: 0,
+        })
+    }
+
+    /// The link, keeping up to `most` of the descriptors that come
+    /// along it until they are taken ([`LineLink::take_fd`]).
+    #[must_use]
+    pub fn keeping_fds(mut self, most: usize) -> LineLink {
+        self.fds_most = most.min(net::FDS_MAX);
+        self
     }
 
     /// The link, to wait on, until the other end has hung up.
@@ -80,6 +103,48 @@ impl LineLink {
         self.write();
     }
 
+    /// Says `line`, with its newline, and `fd` along with it: the
+    /// descriptor reaches the other end with the line's first byte. Only
+    /// when no line waits to be written, so that it goes with this line
+    /// and no other; otherwise, or when the link takes nothing now, the
+    /// line is dropped. Returns whether it was said.
+    pub fn say_with(&mut self, line: &str, fd: BorrowedFd<'_>) -> bool {
+        let shown = line.trim_end();
+        if line.len() > LINE_MAX || !line.ends_with('\n') || shown.contains('\n') {
+            eprintln!("{}: `{shown}` is not one line for {}: not said", self.who, self.other);
+            return false;
+        }
+        self.write();
+        let Some(stream) = self.stream.as_ref() else { return false };
+        if !self.out.is_empty() {
+            eprintln!("{}: {} does not read the link; `{shown}` is dropped", self.who, self.other);
+            return false;
+        }
+        match net::send_once_with_fds(stream, line.as_bytes(), &[fd]) {
+            Ok(sent) => {
+                // What the link did not take goes when it has room: the
+                // descriptor went with the first byte.
+                self.out.extend_from_slice(&line.as_bytes()[sent..]);
+                true
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                eprintln!("{}: the link to {} is full; `{shown}` is dropped", self.who, self.other);
+                false
+            }
+            Err(err) if err.kind() == ErrorKind::Interrupted => false,
+            Err(_) => {
+                self.hung_up();
+                false
+            }
+        }
+    }
+
+    /// The oldest descriptor that came along the link and is not yet
+    /// taken.
+    pub fn take_fd(&mut self) -> Option<OwnedFd> {
+        (!self.fds.is_empty()).then(|| self.fds.remove(0))
+    }
+
     /// Writes as much of what waits as the link takes now. A link that
     /// cannot be written to is gone.
     pub fn write(&mut self) {
@@ -103,8 +168,8 @@ impl LineLink {
         let mut heard = Vec::new();
         let mut bytes = [0u8; 4 * LINE_MAX];
         for _ in 0..READS_MOST {
-            let Some(mut stream) = self.stream.as_ref() else { break };
-            match stream.read(&mut bytes) {
+            let Some(stream) = self.stream.as_ref() else { break };
+            match net::receive_with_fds(stream, &mut bytes, &mut self.fds, self.fds_most) {
                 Ok(0) => self.hung_up(),
                 Ok(read) => {
                     heard.extend(self.lines.push(&bytes[..read]));
@@ -126,11 +191,14 @@ impl LineLink {
         }
         self.out.clear();
         self.lines.clear();
+        self.fds.clear();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+
     use super::*;
 
     fn pair() -> (LineLink, UnixStream) {
@@ -180,6 +248,37 @@ mod tests {
         assert!(link.waited_on().is_none());
         link.say("up\n");
         assert!(!link.writes());
+    }
+
+    #[test]
+    fn a_descriptor_goes_with_its_line_and_is_kept_only_where_asked() {
+        use std::fs::File;
+        use std::io::Seek;
+
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let mut sender =
+            LineLink::new("sessiond", "session 4".into(), OwnedFd::from(ours)).unwrap();
+        let mut keeper = LineLink::new("desktop", "sessiond".into(), OwnedFd::from(theirs))
+            .unwrap()
+            .keeping_fds(1);
+        let mut file = File::from(sysapi::memory::MemoryFile::new().unwrap().into_fd().unwrap());
+        file.write_all(b"pixels").unwrap();
+        assert!(sender.say_with("picture 2 1\n", file.as_fd()));
+        assert!(sender.say_with("picture 2 1\n", file.as_fd()));
+        sender.say("front\n");
+        assert_eq!(keeper.hear(), ["picture 2 1", "picture 2 1", "front"]);
+        // One kept: the second was closed as it came.
+        let mut got = File::from(keeper.take_fd().unwrap());
+        assert!(keeper.take_fd().is_none());
+        got.rewind().unwrap();
+        let mut read = String::new();
+        got.read_to_string(&mut read).unwrap();
+        assert_eq!(read, "pixels");
+        // An end that keeps none closes what comes.
+        assert!(keeper.say_with("picture 2 1\n", file.as_fd()));
+        assert_eq!(sender.hear(), ["picture 2 1"]);
+        assert!(sender.take_fd().is_none());
+        assert!(!keeper.say_with("two\nlines\n", file.as_fd()));
     }
 
     #[test]

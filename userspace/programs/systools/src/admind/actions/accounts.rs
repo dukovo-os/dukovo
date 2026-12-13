@@ -52,7 +52,7 @@ const TESTS: Tests = Tests {
 pub(super) const NAME_PATTERN: &str = "^(?!help$)[a-z_][a-z0-9_.-]*$";
 
 /// An account's name field, for each action that takes one.
-const NAME: Field = Field::text(
+pub(super) const NAME: Field = Field::text(
     "name",
     "The account's name, as user list shows it.",
     1,
@@ -160,7 +160,7 @@ fn check_expires(expires: &str, lasting: bool) -> Result<(), Bad> {
 }
 
 /// An account's name, which `accounts::check_name` takes.
-fn check_name(name: &str) -> Result<(), Bad> {
+pub(super) fn check_name(name: &str) -> Result<(), Bad> {
     accounts::check_name(name).map_err(|_| Bad {
         field: "name",
         why: format!(
