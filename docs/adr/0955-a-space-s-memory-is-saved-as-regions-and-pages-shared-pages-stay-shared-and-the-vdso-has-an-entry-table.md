@@ -26,7 +26,9 @@ the last dump with soft-dirty bits that Radix does not have.
   follows `from`: range, rights, flags, kind (private anonymous, private
   file, shared anonymous, memory file, segment, the vDSO, the clock pages,
   or other), the file's path in the view and offset, the token of shared
-  pages, and the name `PR_SET_VMA_ANON_NAME` gave it. A mapping of frames,
+  pages, and a name: the vDSO's build ID, or the one
+  `PR_SET_VMA_ANON_NAME` gives an anonymous mapping, which the kernel
+  does not keep yet (docs/deferred.md). A mapping of frames,
   a ring or a device is refused with its range and kind.
 - **Pages.** `save_pages` (16) writes a mapping's own pages in address
   order to a file, and reports runs of pages written, the same pages as

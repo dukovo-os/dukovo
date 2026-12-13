@@ -5,7 +5,7 @@
 # The machine's side of containers/checkpoint, migrate-export and
 # migrate-import (ADRs 0952 to 0959): Podman's checkpoint and restore of a
 # container that runs the checkpoint probe, as the lab account. The probe
-# makes 36 kinds of state and says PASS, FAIL or SKIP for each when it gets
+# makes 35 kinds of state and says PASS, FAIL or SKIP for each when it gets
 # USR1, as the boot case containers-checkpoint reads it.
 #
 #   sh checkpoint.sh kind
@@ -26,7 +26,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 volume=ck-state
 export_file=$HOME/ck-export.tar
 failed=0
-items="threads credentials memory-pattern memory-fork memory-shared memory-memfd memory-private-file memory-anon-name numbers children groups pipe unix-stream unix-seqpacket unix-datagram unix-listener eventfd timerfd signalfd pidfd inotify handlers timers deleted-file locks proc-file settings sysv tcp udp pty in-flight serve outside seccomp clocks"
+items="threads credentials memory-pattern memory-fork memory-shared memory-memfd memory-private-file numbers children groups pipe unix-stream unix-seqpacket unix-datagram unix-listener eventfd timerfd signalfd pidfd inotify handlers timers deleted-file locks proc-file settings sysv tcp udp pty in-flight serve outside seccomp clocks"
 
 pass() { echo "checkpoint: ok $1: $2"; }
 fail() {
@@ -75,7 +75,7 @@ start() {
 	return 1
 }
 
-# round NAME N: the probe checks its 36 items for the Nth time, and each
+# round NAME N: the probe checks its 35 items for the Nth time, and each
 # must say PASS, but the credentials, which a user namespace may not map,
 # and the serve and outside items, which need a client of the lab's.
 round() {

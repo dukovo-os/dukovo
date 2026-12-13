@@ -7,7 +7,7 @@
 //! (`userspace/posix/linux/checkpoint-probe.c`), and one native program of
 //! the image, `checkpoint-guard`.
 //!
-//! The probe makes 36 kinds of state (threads, memory of every kind, pipes,
+//! The probe makes 35 kinds of state (threads, memory of every kind, pipes,
 //! Unix and TCP and UDP sockets, event files, timers, locks, System V
 //! objects, a pseudo-terminal, a seccomp filter, clocks, and more). When it
 //! gets USR1 it says, for each, a line that starts with `probe: PASS`, FAIL
@@ -61,7 +61,7 @@ const RUN_SECONDS: u64 = 1500;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-checkpoint",
-    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 36 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; podman container checkpoint and restore keep a published port's stream and a connection to the machine going, --leave-running, --export and --import twice from one export, --pre-checkpoint and --with-previous write fewer pages the second time, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
+    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 35 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; podman container checkpoint and restore keep a published port's stream and a connection to the machine going, --leave-running, --export and --import twice from one export, --pre-checkpoint and --with-previous write fewer pages the second time, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -85,7 +85,7 @@ const PROBE_C: &str = include_str!("../../../../../userspace/posix/linux/checkpo
 const SCRIPT: &str = r#"seconds=120
 # stamp: the seconds since the step began that Hull's logs put before a line.
 stamp='^\([0-9]{2,}\.[0-9]{6}\) '
-all="threads credentials memory-pattern memory-fork memory-shared memory-memfd memory-private-file memory-anon-name numbers children groups pipe unix-stream unix-seqpacket unix-datagram unix-listener eventfd timerfd signalfd pidfd inotify handlers timers deleted-file locks proc-file settings sysv tcp udp pty in-flight serve outside seccomp clocks"
+all="threads credentials memory-pattern memory-fork memory-shared memory-memfd memory-private-file numbers children groups pipe unix-stream unix-seqpacket unix-datagram unix-listener eventfd timerfd signalfd pidfd inotify handlers timers deleted-file locks proc-file settings sysv tcp udp pty in-flight serve outside seccomp clocks"
 unpack
 # fresh NAME: empty folders for the probe's files, the image and the logs.
 fresh() {
@@ -585,7 +585,7 @@ mod tests {
     #[test]
     fn the_scripts_items_are_the_probes_in_its_order() {
         let items = probe_items();
-        assert_eq!(items.len(), 36);
+        assert_eq!(items.len(), 35);
         let listed = SCRIPT
             .lines()
             .find_map(|line| line.strip_prefix("all=\""))

@@ -32,10 +32,10 @@
 // and robust lists), memory-pattern, memory-fork (pages shared with a forked
 // child, and the copy a write makes), memory-shared (shared anonymous
 // memory), memory-memfd (a sealed memory file), memory-private-file,
-// memory-anon-name, children (a zombie and a stopped child), numbers,
-// groups (a group whose leader ended, a session, a subreaper), pipe,
-// unix-stream, unix-seqpacket, unix-datagram, unix-listener (a connection not
-// yet accepted), eventfd, timerfd (one pending, one expired and unread),
+// children (a zombie and a stopped child), numbers, groups (a group whose
+// leader ended, a session, a subreaper), pipe, unix-stream,
+// unix-seqpacket, unix-datagram, unix-listener (a connection not yet
+// accepted), eventfd, timerfd (one pending, one expired and unread),
 // signalfd (a pending signal), pidfd, inotify, timers, handlers,
 // deleted-file, locks, proc-file, settings (working folder, mode mask,
 // limits), seccomp (a filter added with TSYNC), credentials, sysv, tcp
@@ -108,10 +108,6 @@
 #ifndef FUTEX_WAIT_PRIVATE
 #define FUTEX_WAIT_PRIVATE 128
 #define FUTEX_WAKE_PRIVATE 129
-#endif
-#ifndef PR_SET_VMA
-#define PR_SET_VMA 0x53564d41
-#define PR_SET_VMA_ANON_NAME 0
 #endif
 #ifndef F_GET_SEALS
 #define F_ADD_SEALS 1033
@@ -729,32 +725,6 @@ static int verify_private_file(void) {
 	}
 	close(fd);
 	return note(PASS, "a file mapped private, its second page written");
-}
-
-static char *named_memory;
-static int setup_anon_name(void) {
-	named_memory = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if(named_memory == MAP_FAILED)
-		return note(FAIL, "mmap: %s", strerror(errno));
-	named_memory[0] = 1;
-	if(prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, (unsigned long)named_memory, 4096, (unsigned long)"probe-name") != 0)
-		return note(SKIP, "PR_SET_VMA_ANON_NAME: %s", strerror(errno));
-	return PASS;
-}
-
-static int verify_anon_name(void) {
-	FILE *maps = fopen("/proc/self/maps", "r");
-	char line[512];
-	int found = 0;
-	while(maps && fgets(line, sizeof(line), maps)) {
-		unsigned long low;
-		if(sscanf(line, "%lx-", &low) == 1 && low == (unsigned long)named_memory)
-			found = strstr(line, "[anon:probe-name]") != NULL;
-	}
-	if(maps)
-		fclose(maps);
-	return found ? note(PASS, "the mapping is still named probe-name")
-	             : note(FAIL, "/proc/self/maps does not name the mapping probe-name");
 }
 
 // Processes.
@@ -1694,7 +1664,6 @@ static const struct item ITEMS[] = {
 	{"memory-shared", NULL, verify_shared},
 	{"memory-memfd", setup_memfd, verify_memfd},
 	{"memory-private-file", setup_private_file, verify_private_file},
-	{"memory-anon-name", setup_anon_name, verify_anon_name},
 	{"numbers", setup_numbers, verify_numbers},
 	{"children", setup_children, verify_children},
 	{"groups", setup_groups, verify_groups},

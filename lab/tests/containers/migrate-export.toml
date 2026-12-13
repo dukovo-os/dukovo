@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # The first half of a container moved between machines (ADR 0959): a
-# container that holds 36 kinds of state is pre-dumped, then checkpointed with
+# container that holds 35 kinds of state is pre-dumped, then checkpointed with
 # --with-previous and exported to a file with podman container checkpoint
 # --export, and the lab PC keeps the file for containers/migrate-import. The
 # runner has no test that spans two machines, so the two tests run one after
@@ -10,7 +10,7 @@
 # OptiPlex (10.77.0.2), whose export the Lenovo M75q imports, and on the R740
 # (10.77.0.7), whose export an OptiPlex refuses because the R740's processor
 # has AVX-512.
-about = "A container that holds 36 kinds of state is pre-dumped, then checkpointed with --with-previous and exported with podman container checkpoint --export, and the lab PC keeps the file for containers/migrate-import (ADR 0959). Runs on QEMU, the first OptiPlex, the Lenovo M75q and the R740"
+about = "A container that holds 35 kinds of state is pre-dumped, then checkpointed with --with-previous and exported with podman container checkpoint --export, and the lab PC keeps the file for containers/migrate-import (ADR 0959). Runs on QEMU, the first OptiPlex, the Lenovo M75q and the R740"
 time = "30m"
 host_needs = ["scp", "ssh", "cc"]
 
