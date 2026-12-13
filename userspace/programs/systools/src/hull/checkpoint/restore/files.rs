@@ -22,8 +22,8 @@
 //! and only then is its other side opened. The kernel restores no file
 //! once it has been sent, so each file in flight in a socket's queues,
 //! held or not, is restored before every socket that carries it, and
-//! passed to them in the order the record lists them. The event queues'
-//! watches are added last.
+//! passed to them in the order the record lists them. An event queue is
+//! made empty and takes no restore: its watches are added last.
 //!
 //! A file the checkpoint marked as one of process 1's standard
 //! descriptors, whose other end was outside the container, is the new
@@ -559,7 +559,10 @@ impl<'a> Files<'a> {
         let files = &self.image.files;
         for index in restore_order(files, records)? {
             let (file, record) = (&files[index], &records[index]);
-            let skip = file.stdio.is_some() || record.kind == FileKind::Inet;
+            // An event queue is no file, and takes no restore: what its
+            // record holds is its watches, which are added last.
+            let skip = file.stdio.is_some()
+                || matches!(record.kind, FileKind::Inet | FileKind::EventQueue);
             if skip || waiting.contains(&file.token) {
                 continue;
             }

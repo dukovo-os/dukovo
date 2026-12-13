@@ -1724,3 +1724,33 @@ fn the_stats_files_are_criu_s() {
     assert_eq!(dump[12], 1 << 3 | 2);
     assert_eq!(restore[12], 2 << 3 | 2);
 }
+
+#[test]
+fn an_event_queue_is_made_empty_and_takes_its_watches_without_a_restore() {
+    let mut processes = container();
+    let watch = QueueWatch {
+        ident: 5,
+        filter: 3,
+        target: 0x40,
+        options: 0,
+        asked: 1,
+        enabled: true,
+        udata: 0xfeed_0042,
+        triggered: false,
+        fflags: 0,
+        value: 0,
+        exclusive: false,
+    };
+    let queue = file_record(0x70, FileKind::EventQueue, |writer| watch.write(writer));
+    processes[2].files.push((6, queue));
+    let (image, dir) = image_of("event-queue", processes);
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    restored.unwrap();
+    let made = fake.at("make Queue");
+    let slot = fake.calls()[made].rsplit(' ').next().unwrap().to_string();
+    // radix-file(2)'s restore is no method of an event queue's.
+    assert!(!fake.has(&format!("restore_file {slot} ")), "{:#?}", fake.calls());
+    let counter = fake.at("make Counter");
+    let counted = fake.calls()[counter].rsplit(' ').next().unwrap().to_string();
+    fake.after(made, &format!("queue_add {slot} Some({counted}) 5"));
+}
