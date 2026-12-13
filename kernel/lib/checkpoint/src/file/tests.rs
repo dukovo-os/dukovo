@@ -170,6 +170,27 @@ fn a_connected_stream_socket_reads_back() {
 }
 
 #[test]
+fn a_connection_whose_other_end_is_closed_says_so_and_only_a_connection_does() {
+    let stream = Stream { rx: 31, tx: 32, rx_size: 4096, tx_size: 4096, bytes: 5 };
+    let open = record(FileKind::UnixSocket, |writer| stream.write(writer));
+    assert!(!FileRecord::read(&open).unwrap().peer_closed);
+    let closed = record(FileKind::UnixSocket, |writer| {
+        stream.write(writer);
+        Stream::write_peer_closed(writer);
+    });
+    let file = FileRecord::read(&closed).unwrap();
+    assert!(file.peer_closed);
+    assert_eq!(file.data_size(), Some(5));
+    let alone = record(FileKind::UnixSocket, Stream::write_peer_closed);
+    assert_eq!(FileRecord::read(&alone).unwrap_err(), RecordError::Invalid(tag::PEER_CLOSED));
+    let neither = record(FileKind::UnixSocket, |writer| {
+        stream.write(writer);
+        writer.u64(tag::PEER_CLOSED, 2);
+    });
+    assert_eq!(FileRecord::read(&neither).unwrap_err(), RecordError::Invalid(tag::PEER_CLOSED));
+}
+
+#[test]
 fn a_datagram_socket_keeps_its_messages() {
     let state = DatagramState { inbox: 41, peer: 42, shut_read: false, shut_write: true };
     let sender = Peer { number: 9, user: 1, group: 2, real: (33, 33), effective: (0, 33) };

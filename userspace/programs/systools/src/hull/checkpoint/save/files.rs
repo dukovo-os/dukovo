@@ -323,7 +323,10 @@ fn standard(files: &mut [OpenFile]) -> Result<(), String> {
             FileKind::UnixSocket => {
                 let connected =
                     record.socket.is_some_and(|socket| socket.phase == Phase::Connected);
-                let stream = record.stream.is_some_and(|stream| !reads.contains(&stream.tx));
+                // A connection whose other end was closed is whole in the
+                // container: a restore makes the other end and closes it.
+                let stream = record.stream.is_some_and(|stream| !reads.contains(&stream.tx))
+                    && !record.peer_closed;
                 let datagram =
                     record.datagram.is_some_and(|d| d.peer != 0 && !inboxes.contains(&d.peer));
                 (connected && stream) || (datagram && record.peer_name.is_empty())

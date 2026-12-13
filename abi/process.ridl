@@ -1213,7 +1213,10 @@ interface process = 0x000a version 19 {
     /// SLOT_FD_BASE, and a capability to anything but a file, a directory
     /// or an event queue, is refused with native_object; a kind of file no
     /// record carries with file_kind. As `save`, on a process of a frozen,
-    /// settled domain.
+    /// settled domain. A connected Unix stream socket whose other end
+    /// neither reads nor writes any more, closed or shut both ways, says
+    /// so in its record: radix-file(2)'s `restore` takes the record on one
+    /// end of a fresh pair, whose other end the caller then closes.
     ///
     /// A TCP or UDP socket's file record is followed in `record`, at the
     /// length its header gives, by its socket record (radix-checkpoint(2)'s

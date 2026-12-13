@@ -528,6 +528,12 @@ impl Stream {
         writer.words(tag::STREAM, &[self.rx, self.tx, self.rx_size, self.tx_size, self.bytes]);
     }
 
+    /// Writes the [`tag::PEER_CLOSED`] entry of a connection whose other
+    /// end is closed.
+    pub fn write_peer_closed(writer: &mut Writer<'_>) {
+        writer.u64(tag::PEER_CLOSED, 1);
+    }
+
     fn read(field: &Field<'_>) -> Result<Stream, RecordError> {
         let [rx, tx, rx_size, tx_size, bytes] = field.words::<5>()?;
         if bytes > rx_size {
@@ -1077,6 +1083,8 @@ pub struct FileRecord<'a> {
     pub peer: Option<Peer>,
     /// A connected stream socket's connection.
     pub stream: Option<Stream>,
+    /// Whether that connection's other end is closed.
+    pub peer_closed: bool,
     /// A sequenced packet socket's record lengths, as words.
     records: Option<&'a [u8]>,
     /// A datagram socket's queues.
@@ -1126,6 +1134,7 @@ impl<'a> FileRecord<'a> {
             peer_name: &[],
             peer: None,
             stream: None,
+            peer_closed: false,
             records: None,
             datagram: None,
             counter: None,
@@ -1176,6 +1185,8 @@ impl<'a> FileRecord<'a> {
                     record.peer = Some(Peer::from_words(words, field.tag)?);
                 }
                 tag::STREAM => record.stream = Some(Stream::read(&field)?),
+                tag::PEER_CLOSED if field.yes_or_no()? => record.peer_closed = true,
+                tag::PEER_CLOSED => return Err(RecordError::Invalid(field.tag)),
                 tag::RECORDS if field.value.len().is_multiple_of(8) => {
                     record.records = Some(field.value);
                 }
@@ -1220,6 +1231,9 @@ impl<'a> FileRecord<'a> {
         }
         if !kind {
             return Err(RecordError::Missing(tag::KIND));
+        }
+        if record.peer_closed && record.stream.is_none() {
+            return Err(RecordError::Invalid(tag::PEER_CLOSED));
         }
         record.check_records()?;
         Ok(record)

@@ -101,6 +101,14 @@ these kinds, with the exceptions criu.org lists.
   the domain holds is outside. If its token is one of process 1's stdio
   tokens, kept in `descriptors.json` at `create`, it becomes the new
   monitor's matching stdio at restore; otherwise it is refused, named.
+  A connected stream socket whose other end was closed is not outside:
+  its record says so (`PEER_CLOSED`) when nothing writes what it reads
+  and nothing reads what it writes, which a close and a shutdown of both
+  ways leave alike. Hull makes it as a pair, restores this end with its
+  queue, and then closes the other, so that it reads what was left, then
+  the end, and its writes fail with EPIPE, as on Linux, where the peer's
+  close leaves the socket the same way. One whose other end still reads
+  or writes, outside the domain, stays refused.
 - **Locks.** With `--file-locks`, each `flock` and record lock the domain
   holds is written with its owner, range and kind and taken again before any
   thread runs; without it a held lock refuses the checkpoint, as runc's does.

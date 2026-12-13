@@ -247,3 +247,37 @@ fn a_held_socket_that_carries_a_unix_socket_is_refused_in_flight() {
     let why = done.unwrap_err();
     assert!(why.contains("a socket in flight carries a Unix socket in flight"), "{why}");
 }
+
+#[test]
+fn a_connection_whose_other_end_was_closed_is_made_whole_and_that_end_closed_after() {
+    // What a child that inherited a client's socket holds once the server
+    // has closed the connection it accepted: bytes it has yet to read.
+    let closed = |token: u64, peer_closed: bool| {
+        unix_socket(token, (STREAM, Phase::Connected), b"", |writer| {
+            Stream { rx: 0xc01, tx: 0xc02, rx_size: PIPE, tx_size: PIPE, bytes: 3 }.write(writer);
+            if peer_closed {
+                Stream::write_peer_closed(writer);
+            }
+        })
+    };
+    let mut first = Proc::new(1, 0);
+    first.files = vec![(3, closed(0xc0, true))];
+    let (image, dir) = image_of("peer-closed", vec![first]);
+    let file = image.files.iter().find(|file| file.token == 0xc0).unwrap();
+    assert_eq!(file.stdio, None);
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    restored.unwrap();
+    let pair = format!("make_pair Sockets {{ kind: {STREAM} }}");
+    let made = fake.at(&format!("{pair} other -> "));
+    let theirs = fake.calls()[made].rsplit(' ').next().unwrap().to_string();
+    let restore = fake.after(made, &format!("restore_file {} 0xc0 ", slot_of(&fake, 0xc0)));
+    fake.after(restore, &format!("close {theirs}"));
+    assert!(!fake.calls()[..restore].contains(&format!("close {theirs}")), "{:#?}", fake.calls());
+    // One whose other end is open, outside the container, is still refused.
+    let mut first = Proc::new(1, 0);
+    first.files = vec![(3, closed(0xc0, false))];
+    let mut fake = Fake::new(vec![first]);
+    let (done, _) = checkpoint(&mut fake, &request(Options::default()), "peer-outside");
+    let why = done.unwrap_err();
+    assert!(why.contains("whose other end is outside the container"), "{why}");
+}

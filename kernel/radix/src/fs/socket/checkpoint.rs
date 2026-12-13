@@ -235,6 +235,13 @@ pub fn describe(
                 bytes: bytes.len() as u64,
             };
             stream.write(into.writer);
+            // The other end neither writes what this end reads nor reads
+            // what it writes once it is closed or shut both ways, which
+            // this end cannot tell apart: either way it reads what is
+            // left, then the end, and its writes fail.
+            if end.rx.writers() == 0 && end.tx.readers() == 0 {
+                Stream::write_peer_closed(into.writer);
+            }
             if end.rx.keeps_records() {
                 into.writer.word_iter(tag::RECORDS, lengths.len(), lengths.iter().copied());
             }

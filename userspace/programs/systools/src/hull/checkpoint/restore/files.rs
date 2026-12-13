@@ -61,6 +61,10 @@ pub struct Files<'a> {
     folder: &'a sysapi::dir::Dir,
     /// The keeper's slot of each file made, by token.
     made: BTreeMap<u64, u32>,
+    /// The keeper's slots of the other ends of connections whose other
+    /// end was closed, closed once the sockets they connect to are
+    /// restored.
+    closing: Vec<u32>,
     /// The memory file of each token of shared pages.
     memory: BTreeMap<u64, u32>,
 }
@@ -85,6 +89,7 @@ impl<'a> Files<'a> {
             data,
             folder,
             made: BTreeMap::new(),
+            closing: Vec::new(),
             memory: BTreeMap::new(),
         })
     }
@@ -251,6 +256,12 @@ impl<'a> Files<'a> {
         }
         let waiting: BTreeSet<u64> = deferred.sockets.iter().map(|socket| socket.token).collect();
         self.restore_each(calls, &records, &waiting)?;
+        // Closed after the restore, which takes only a socket nothing has
+        // read or written: the end then reads what it had and then the end,
+        // and its writes fail as they did.
+        for slot in self.closing.drain(..) {
+            calls.system().close(slot);
+        }
         for (file, record) in image.files.iter().zip(&records) {
             if waiting.contains(&file.token) {
                 continue;
@@ -431,7 +442,9 @@ impl<'a> Files<'a> {
 
     /// Makes the Unix socket `file`, which does not listen: as a pair with
     /// its peer, if that is in the image and not made yet, each end of a
-    /// datagram pair bound to its name; else alone and bound to its name.
+    /// datagram pair bound to its name; as a pair whose other end is closed
+    /// once it is restored, for a connection whose other end was closed;
+    /// else alone and bound to its name.
     fn make_unix(
         &mut self,
         calls: &mut dyn Calls,
@@ -465,7 +478,14 @@ impl<'a> Files<'a> {
             return Ok(());
         }
         if state.phase == Phase::Connected && record.stream.is_some() {
-            return Err(named("its other end is not in the image".into()));
+            if !record.peer_closed {
+                return Err(named("its other end is not in the image".into()));
+            }
+            let (ours, theirs) =
+                calls.make_pair(Pair::Sockets { kind: state.kind }).map_err(named)?;
+            self.made.insert(file.token, ours);
+            self.closing.push(theirs);
+            return Ok(());
         }
         let slot = calls.make(&Make::Socket { kind: state.kind }).map_err(named)?;
         self.made.insert(file.token, slot);

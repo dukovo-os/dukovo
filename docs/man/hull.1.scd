@@ -536,7 +536,11 @@ shares the same open file, holds in its place the descriptor of that
 number that *restore* was given, as CRIU's *--inherit-fd* gives one, and
 the file is not opened again by its path; _dump.log_ names each such file.
 A pipe, socket or terminal from outside that process 1 does not hold as
-its 0, 1 or 2 is refused.
+its 0, 1 or 2 is refused. A connected Unix stream socket whose other end was closed,
+or shut both ways, is not from outside: *restore* makes the connection
+again, puts back what was left to read and then closes the other end, so
+the socket reads that, then the end, and its writes fail with EPIPE, as
+they did.
 
 Not carried, and refused with a message that names it: a traced process; a
 process waiting for a *vfork* child; a process in a number space made

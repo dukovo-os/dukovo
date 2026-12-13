@@ -352,9 +352,14 @@ pub mod file {
     /// triggered, its flags and value, and whether it is exclusive. One
     /// entry each.
     pub const QUEUE_WATCH: u32 = 30;
+    /// A connected stream socket whose other end is closed, so that it
+    /// reads what [`STREAM`] counts and then the end, and a write to it
+    /// fails as one to a pipe nobody reads: 1. Absent while the other end
+    /// is open.
+    pub const PEER_CLOSED: u32 = 31;
 
     /// Every tag, in order.
-    pub const ALL: [u32; 30] = [
+    pub const ALL: [u32; 31] = [
         TOKEN,
         KIND,
         STATUS,
@@ -385,6 +390,7 @@ pub mod file {
         MEMORY,
         LOCK,
         QUEUE_WATCH,
+        PEER_CLOSED,
     ];
 
     /// The tags that may appear more than once.
