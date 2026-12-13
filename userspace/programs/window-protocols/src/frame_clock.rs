@@ -13,12 +13,17 @@ use crate::{WL_OUTPUT, WL_SURFACE};
 /// of, in nanoseconds: a quarter of a millisecond.
 pub const LEAD_STEP_NS: u32 = 250_000;
 
-/// A message of `signature` that makes and ends nothing.
-const fn message(name: &'static str, signature: &'static [ArgumentType]) -> MessageDesc {
+/// A message of `signature` that makes and ends nothing, which comes
+/// with version `since`.
+const fn message(
+    name: &'static str,
+    since: u32,
+    signature: &'static [ArgumentType],
+) -> MessageDesc {
     MessageDesc {
         name,
         signature,
-        since: 1,
+        since,
         is_destructor: false,
         child_interface: None,
         arg_interfaces: &[],
@@ -39,7 +44,7 @@ const DESTROY: MessageDesc = MessageDesc {
 /// frame clocks.
 pub static MANAGER: Interface = Interface {
     name: "dukovo_frame_clock_manager_v1",
-    version: 1,
+    version: 2,
     requests: &[
         DESTROY,
         MessageDesc {
@@ -58,7 +63,7 @@ pub static MANAGER: Interface = Interface {
 /// `dukovo_frame_clock_v1`: when one window's frames must arrive.
 pub static CLOCK: Interface = Interface {
     name: "dukovo_frame_clock_v1",
-    version: 1,
+    version: 2,
     requests: &[DESTROY],
     events: &[
         MessageDesc {
@@ -69,8 +74,11 @@ pub static CLOCK: Interface = Interface {
             child_interface: None,
             arg_interfaces: &[&WL_OUTPUT],
         },
-        message("timing", &[ArgumentType::Uint; 3]),
-        message("done", &[]),
+        message("timing", 1, &[ArgumentType::Uint; 3]),
+        message("done", 1, &[]),
+        message("about_to_show", 2, &[]),
+        message("show_canceled", 2, &[]),
+        message("screen_size", 2, &[ArgumentType::Uint; 2]),
     ],
     c_ptr: None,
 };
@@ -97,6 +105,17 @@ pub mod clock {
     pub const TIMING: u16 = 1;
     /// The event `done`.
     pub const DONE: u16 = 2;
+    /// The event `about_to_show`, from version 2.
+    pub const ABOUT_TO_SHOW: u16 = 3;
+    /// The event `show_canceled`, from version 2.
+    pub const SHOW_CANCELED: u16 = 4;
+    /// The event `screen_size`, from version 2: width, height.
+    pub const SCREEN_SIZE: u16 = 5;
+
+    /// The version that has `about_to_show`, `show_canceled` and
+    /// `screen_size`, and promises that every `wl_shm` pool is mapped
+    /// read-only.
+    pub const SINCE_HINTS: u32 = 2;
 }
 
 /// The bits of the `timing` event's flags.
@@ -152,6 +171,20 @@ mod tests {
         assert_eq!(CLOCK.events[usize::from(clock::OUTPUT)].name, "output");
         assert_eq!(CLOCK.events[usize::from(clock::TIMING)].name, "timing");
         assert_eq!(CLOCK.events[usize::from(clock::DONE)].name, "done");
+        let hints = [
+            (clock::ABOUT_TO_SHOW, "about_to_show"),
+            (clock::SHOW_CANCELED, "show_canceled"),
+            (clock::SCREEN_SIZE, "screen_size"),
+        ];
+        for (number, name) in hints {
+            let event = &CLOCK.events[usize::from(number)];
+            assert_eq!((event.name, event.since), (name, clock::SINCE_HINTS));
+        }
+    }
+
+    #[test]
+    fn both_interfaces_are_of_the_version_that_has_the_hints() {
+        assert_eq!((MANAGER.version, CLOCK.version), (clock::SINCE_HINTS, clock::SINCE_HINTS));
     }
 
     #[test]

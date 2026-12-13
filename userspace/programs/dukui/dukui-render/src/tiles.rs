@@ -35,7 +35,10 @@ use crate::effects;
 use crate::glyph::{GlyphCache, Placed};
 use crate::scene::{Bounds, Brush, Fill, Geometry, GroupKind, Item, Scene, Shadow};
 
+mod stack;
 mod text;
+
+pub use stack::{Content, Picture, Piece};
 
 use text::TextTools;
 
@@ -68,7 +71,7 @@ impl TileWorkers for CallingThread {
 }
 
 /// A rectangle of whole device pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PixelRect {
     /// Its left edge.
     pub x: u16,
@@ -80,14 +83,27 @@ pub struct PixelRect {
     pub height: u16,
 }
 
-/// Premultiplied sRGB pixels at 8 bits a channel, red first, in rows
-/// `stride` bytes apart: what a scene is drawn into.
+/// The order of a pixel's bytes in memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Order {
+    /// Red, green, blue, alpha: the renderer's own, which pictures keep.
+    #[default]
+    Rgba,
+    /// Blue, green, red, alpha: `wl_shm`'s `ARGB8888` on a little-endian
+    /// processor, a window's buffers (section 35.3).
+    Bgra,
+}
+
+/// Premultiplied sRGB pixels at 8 bits a channel, red first unless
+/// [`Pixels::with_order`] says otherwise, in rows `stride` bytes apart:
+/// what a scene is drawn into.
 #[derive(Debug)]
 pub struct Pixels<'a> {
     data: &'a mut [u8],
     width: u16,
     height: u16,
     stride: usize,
+    order: Order,
 }
 
 impl<'a> Pixels<'a> {
@@ -100,7 +116,21 @@ impl<'a> Pixels<'a> {
             0 => 0,
             rows => stride.checked_mul(usize::from(rows) - 1)?.checked_add(row)?,
         };
-        (stride >= row && data.len() >= needed).then_some(Self { data, width, height, stride })
+        (stride >= row && data.len() >= needed).then_some(Self {
+            data,
+            width,
+            height,
+            stride,
+            order: Order::Rgba,
+        })
+    }
+
+    /// The same pixels, their bytes in `order`. A tile is drawn in the
+    /// renderer's order and swapped as it is copied in, so text drawn in
+    /// a display's stripes keeps them.
+    #[must_use]
+    pub fn with_order(self, order: Order) -> Self {
+        Self { order, ..self }
     }
 
     /// The width in pixels.
@@ -203,24 +233,50 @@ impl Renderer {
         workers: &dyn TileWorkers,
     ) {
         let whole = PixelRect { x: 0, y: 0, width: target.width, height: target.height };
-        let damage = damage.unwrap_or(whole);
-        let tiles = tiles_in(damage, target.width, target.height);
+        let piece =
+            Piece { content: Content::Scene { scene, at: (0, 0) }, clip: None, opacity: 1.0 };
+        self.draw_stack(&[piece], target, &[damage.unwrap_or(whole)], workers);
+    }
+
+    /// Draws `stack`, each piece over those before it, into `target` over
+    /// the tiles the rectangles of `damage` touch, replacing those tiles'
+    /// pixels.
+    pub fn draw_stack(
+        &self,
+        stack: &[Piece<'_>],
+        target: &mut Pixels<'_>,
+        damage: &[PixelRect],
+        workers: &dyn TileWorkers,
+    ) {
+        let (width, height) = (target.width, target.height);
+        let mut tiles: Vec<(u16, u16)> =
+            damage.iter().flat_map(|rect| tiles_in(*rect, width, height)).collect();
+        tiles.sort_unstable_by_key(|&(x, y)| (y, x));
+        tiles.dedup();
         if tiles.is_empty() {
             return;
         }
         let workers: &dyn TileWorkers =
             if tiles.len() <= CALLING_THREAD_TILES { &CallingThread } else { workers };
         let area = tiles.iter().fold(Bounds::EMPTY, |all, &(x, y)| all.union(tile_bounds(x, y)));
-        let canvas =
-            Bounds { x0: 0, y0: 0, x1: i32::from(target.width), y1: i32::from(target.height) };
-        let prepared = self.prepare(scene, area.intersect(canvas), canvas, workers);
+        let canvas = Bounds { x0: 0, y0: 0, x1: i32::from(width), y1: i32::from(height) };
+        let prepared: Vec<Prepared> = stack
+            .iter()
+            .map(|piece| match piece.content {
+                Content::Scene { scene, at } => {
+                    let shift = |bounds: Bounds| bounds.shifted(-at.0, -at.1);
+                    self.prepare(scene, shift(area.intersect(canvas)), shift(canvas), workers)
+                }
+                Content::Picture { .. } | Content::Group { .. } => Prepared::default(),
+            })
+            .collect();
+        let bounds = stack::bounds_of_pieces(stack);
+        let touched = bounds.iter().fold(Bounds::EMPTY, |all, piece| all.union(*piece));
 
-        let stride = target.stride;
+        let (stride, order) = (target.stride, target.order);
         let band_bytes = stride.saturating_mul(usize::from(TILE));
         let bands: Vec<Mutex<&mut [u8]>> =
             target.data.chunks_mut(band_bytes).map(Mutex::new).collect();
-        let (width, height) = (target.width, target.height);
-        let touched = scene.bounds();
         workers.run(tiles.len(), &|piece| {
             let (x, y) = tiles[piece];
             let rows = TILE.min(height - y);
@@ -232,11 +288,10 @@ impl Renderer {
                 return;
             }
             let mut tools = self.take();
-            self.draw_tile(scene, &prepared, x, y, &mut tools);
-            let rows = TILE.min(height - y);
+            self.draw_tile((stack, &prepared, &bounds), x, y, &mut tools);
             let mut band =
                 bands[usize::from(y / TILE)].lock().unwrap_or_else(PoisonError::into_inner);
-            copy_tile(&tools.pixmap, &mut band, stride, x, TILE.min(width - x), rows);
+            copy_tile(&tools.pixmap, &mut band, stride, (x, columns, rows), order);
             drop(band);
             self.give_back(tools);
         });
@@ -262,21 +317,74 @@ impl Renderer {
         RenderSettings { level: self.level, num_threads: 0 }
     }
 
-    /// Draws the tile whose top left is at (`x`, `y`) into `tools.pixmap`.
-    fn draw_tile(&self, scene: &Scene, prepared: &Prepared, x: u16, y: u16, tools: &mut Tools) {
+    /// Draws the tile whose top left is at (`x`, `y`) into `tools.pixmap`:
+    /// each piece of `stack` that meets it, with what `prepared` holds
+    /// for it.
+    fn draw_tile(
+        &self,
+        (stack, prepared, bounds): (&[Piece<'_>], &[Prepared], &[Bounds]),
+        x: u16,
+        y: u16,
+        tools: &mut Tools,
+    ) {
         let Tools { context, pixmap, resources, mask, text } = tools;
-        context.reset();
-        let items = scene.items();
-        Replay {
-            items,
-            prepared,
-            origin: (i32::from(x), i32::from(y)),
-            area: tile_bounds(x, y),
-            masks: MaskTools { tools: mask, settings: self.settings(), size: (TILE, TILE) },
-            text,
+        let tile = tile_bounds(x, y);
+        let origin = (i32::from(x), i32::from(y));
+        // The groups open in the tile, each with the piece it ends before.
+        let mut groups: Vec<(usize, stack::Opened)> = Vec::new();
+        let mut at = 0;
+        while at < stack.len() {
+            while let Some((_, opened)) = groups.pop_if(|(end, _)| *end <= at) {
+                stack::close(context, opened);
+            }
+            let (piece, prepared) = (&stack[at], &prepared[at]);
+            if let Content::Group { members } = piece.content {
+                let end = (at + 1 + members).min(stack.len());
+                if bounds[at].meets(tile) {
+                    groups.push((end, stack::open(context, piece, origin)));
+                    at += 1;
+                } else {
+                    at = end;
+                }
+                continue;
+            }
+            at += 1;
+            if !bounds[at - 1].meets(tile) {
+                continue;
+            }
+            let opened = stack::open(context, piece, origin);
+            match piece.content {
+                Content::Scene { scene, at } => {
+                    let items = scene.items();
+                    Replay {
+                        items,
+                        prepared,
+                        origin: (origin.0 - at.0, origin.1 - at.1),
+                        area: tile.shifted(-at.0, -at.1),
+                        masks: MaskTools {
+                            tools: &mut *mask,
+                            settings: self.settings(),
+                            size: (TILE, TILE),
+                        },
+                        text: &mut *text,
+                    }
+                    .replay(context, 0, items.len());
+                }
+                Content::Picture { picture, transform } => {
+                    stack::paint_picture(context, picture, transform, origin);
+                }
+                Content::Group { .. } => {}
+            }
+            stack::close(context, opened);
         }
-        .replay(context, 0, items.len());
+        while let Some((_, opened)) = groups.pop() {
+            stack::close(context, opened);
+        }
         render(context, pixmap, resources);
+        // Reset now rather than at the next tile, so that a spare context
+        // holds no picture it drew: a layer draws into its picture again,
+        // and gives its memory to the pool, only while nothing else holds it.
+        context.reset();
     }
 
     /// Makes what the pixels of `area` need before any tile: glyph runs
@@ -586,14 +694,31 @@ fn tiles_in(damage: PixelRect, width: u16, height: u16) -> Vec<(u16, u16)> {
 }
 
 /// Copies `columns` by `rows` pixels of a tile into its band, which
-/// starts at the tile's top row, at column `x`.
-fn copy_tile(pixmap: &Pixmap, band: &mut [u8], stride: usize, x: u16, columns: u16, rows: u16) {
+/// starts at the tile's top row, at column `x`, in `order`. Only here are
+/// red and blue swapped, after everything that draws in the renderer's
+/// order, LCD text's stripes included.
+fn copy_tile(
+    pixmap: &Pixmap,
+    band: &mut [u8],
+    stride: usize,
+    (x, columns, rows): (u16, u16, u16),
+    order: Order,
+) {
     let (columns, rows) = (usize::from(columns) * 4, usize::from(rows));
     let tile_row = usize::from(TILE) * 4;
     let source = pixmap.data_as_u8_slice();
     for row in 0..rows {
         let start = row * stride + usize::from(x) * 4;
-        band[start..start + columns].copy_from_slice(&source[row * tile_row..][..columns]);
+        let (to, from) = (&mut band[start..start + columns], &source[row * tile_row..][..columns]);
+        match order {
+            Order::Rgba => to.copy_from_slice(from),
+            Order::Bgra => {
+                for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0)
+                {
+                    *to = [from[2], from[1], from[0], from[3]];
+                }
+            }
+        }
     }
 }
 

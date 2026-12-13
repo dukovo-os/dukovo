@@ -138,12 +138,6 @@ sha256 = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
 license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
 
 [[crate]]
-name = "smithay"
-version = "0.7.0"
-sha256 = "740cea6927892bc182d5bf70c8f79806c8bc9f68f2fb96e55a30be171b63af98"
-license = "MIT"
-
-[[crate]]
 name = "socket2"
 version = "0.6.5"
 sha256 = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"

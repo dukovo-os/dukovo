@@ -151,6 +151,19 @@ impl Bounds {
         }
     }
 
+    /// The box moved by `dx` and `dy` pixels.
+    pub(crate) fn shifted(self, dx: i32, dy: i32) -> Self {
+        if self.is_empty() {
+            return self;
+        }
+        Self {
+            x0: self.x0.saturating_add(dx),
+            y0: self.y0.saturating_add(dy),
+            x1: self.x1.saturating_add(dx),
+            y1: self.y1.saturating_add(dy),
+        }
+    }
+
     /// The box grown by `by` pixels on every side.
     pub(crate) fn grown(self, by: i32) -> Self {
         if self.is_empty() {

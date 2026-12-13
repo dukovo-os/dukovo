@@ -22,6 +22,13 @@ pub struct Paced {
     pub screen: Option<String>,
     /// The screen's refresh and the lead, once said.
     pub timing: Option<Timing>,
+    /// The size in pixels of that screen, once said (version 2).
+    pub size: Option<(u32, u32)>,
+    /// How many times the window server hinted that the window will be
+    /// shown soon (version 2).
+    pub hinted: u32,
+    /// How many times it said the show will not come (version 2).
+    pub canceled: u32,
     /// How many batches ended in `done`.
     pub batches: u32,
 }
@@ -35,10 +42,24 @@ impl Client {
     /// clocks, or is gone: asking for a second clock of the window is
     /// the protocol's error, which ends the connection.
     pub fn hear_frame_clock(&mut self) -> Outcome {
+        self.hear_frame_clock_of_version(u32::MAX)
+    }
+
+    /// Asks for the frame clock of the window with a manager bound in
+    /// the version `version`, or the window server's own if that is
+    /// earlier: a program that speaks an earlier version of the
+    /// protocol than the window server's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::hear_frame_clock`].
+    pub fn hear_frame_clock_of_version(&mut self, version: u32) -> Outcome {
         let backend = self.connection.backend();
-        let (Some(registry), Some(global)) = (&self.told.registry, self.told.clocks) else {
+        let (Some(registry), Some((name, offered))) = (&self.told.registry, self.told.clocks)
+        else {
             return Err("the window server offers no frame clock".into());
         };
+        let global = (name, offered.min(version));
         let surface = self.window()?.surface.id();
         let clock = FrameClock::of(&backend, &registry.id(), global, &surface)?;
         if let Some(window) = &mut self.window {
@@ -83,6 +104,13 @@ impl Client {
             let (_, screen) = self.told.screens.iter().find(|(name, _)| name == global)?;
             Some(screen.name.clone())
         });
-        Ok(Paced { screen, timing: said.timing, batches: said.batches })
+        Ok(Paced {
+            screen,
+            timing: said.timing,
+            size: said.screen,
+            hinted: said.hinted,
+            canceled: said.canceled,
+            batches: said.batches,
+        })
     }
 }
