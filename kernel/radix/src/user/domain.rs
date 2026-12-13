@@ -13,25 +13,32 @@
 //! (`super::hold`), as Hull's `pause` freezes a container. Since ADR 0942
 //! `set_cpus` gives it CPUs and memory nodes: its threads are placed again
 //! at once (`sched::place_within`) and its pages moved after the call
-//! (`super::memory::migrate`).
+//! (`super::memory::migrate`). Since ADR 0953 a domain has a server,
+//! which no freeze holds, and a frozen domain settles for a checkpoint
+//! (`set_server`, `settle`); since ADR 0954 `process_of` gives a
+//! capability to a process of it by its machine number, which checkpoint
+//! reads through.
 
 use radix_abi::UserBuffer;
 use radix_abi::errors::Kernel;
 use radix_abi::resource_domain::{
     self as abi, CpuArgs, CpuResults, CpuUsageArgs, CpuUsageResults, CpusArgs, CpusResults,
     CreateArgs, CreateProcessArgs, FreezingArgs, FreezingResults, InfoArgs, InfoResults, IoArgs,
-    IoResults, NAME_MAX, NO_LIMIT, NO_QUOTA, NO_THREAD_LIMIT, OomClass as AbiClass, ProcessesArgs,
-    SetCpuArgs, SetCpusArgs, SetFrozenArgs, SetFrozenResults, SetIoArgs, SetLimitArgs,
-    SetThreadsArgs, SetWeightArgs, ShareNamespaceArgs, StopArgs, StopResults, UsageArgs,
-    UsageResults,
+    IoResults, NAME_MAX, NO_LIMIT, NO_QUOTA, NO_THREAD_LIMIT, OomClass as AbiClass, ProcessOfArgs,
+    ProcessesArgs, SetCpuArgs, SetCpusArgs, SetFrozenArgs, SetFrozenResults, SetIoArgs,
+    SetLimitArgs, SetServerArgs, SetThreadsArgs, SetWeightArgs, SettleArgs, SettleResults,
+    ShareNamespaceArgs, StopArgs, StopResults, UsageArgs, UsageResults,
 };
-use radix_cap::{ObjectKind, Rights, SlotRef};
+use radix_abi::startup::SLOT_PROCESS;
+use radix_cap::{Derivation, ObjectKind, Rights, SlotRef};
 use radix_hal::{MAX_CPUS, UserMode};
 use radix_klog::info;
 use radix_sched::CpuSet;
 use radix_vfs::mount::{Location, Mount};
 
 use super::methods::{Answer, answer};
+use super::objects::{self, Object};
+use super::process::ProcessRef;
 use super::{Result, UserRef, cap_error, error, hold, memory};
 use crate::domains::{CpuSettings, DomainError, DomainRef, IoRates, OomClass, Settings};
 use crate::fs::FileObject;
@@ -369,6 +376,8 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
                 hold::freeze(&domain, a.wait_ns).map_err(|_| error(Kernel::Interrupted))?
             } else {
                 hold::thaw(&domain);
+                // A checkpoint of its spaces is over.
+                super::memory::checkpoint::forget(&domain);
                 true
             };
             answer(label, SetFrozenResults::WORDS, SetFrozenResults { all_held }.encode())
@@ -384,6 +393,102 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
                 FreezingResults { asked, effective, frozen }.encode(),
             )
         }
+        abi::SET_SERVER => {
+            let a = SetServerArgs::decode(args)?;
+            let domain = domain(user, slot, Rights::CONTROL)?;
+            let process = process_in(user, a.process)?;
+            if !DomainRef::ptr_eq(process.domain(), &domain) {
+                return Err(Kernel::InvalidArgument.status(0));
+            }
+            if !hold::set_server(&domain, process.number()) {
+                return Err(error(Kernel::Occupied));
+            }
+            info!("Domains: process {} serves domain `{}`", process.number(), domain.name());
+            answer(label, 0, [0; 8])
+        }
+        abi::SETTLE => {
+            let a = SettleArgs::decode(args)?;
+            let domain = domain(user, slot, Rights::CONTROL)?;
+            if !domain.frozen().1 {
+                return Err(Kernel::InvalidArgument.status(0));
+            }
+            if user.process.domain().is_within(&domain) {
+                return Err(Kernel::InvalidArgument.status(1));
+            }
+            // Pages its spaces' saves wrote before are written again.
+            super::memory::checkpoint::forget(&domain);
+            let (settled, unsettled) =
+                hold::settle(&domain, a.wait_ns).map_err(|_| error(Kernel::Interrupted))?;
+            answer(label, SettleResults::WORDS, SettleResults { settled, unsettled }.encode())
+        }
+        abi::PROCESS_OF => {
+            let a = ProcessOfArgs::decode(args)?;
+            let domain = domain(user, slot, Rights::CONTROL)?;
+            // A zombie is in the tree alone once its own capability has
+            // gone with its end.
+            let process = objects::process_by_number(a.machine)
+                .or_else(|| super::posix::member(a.machine))
+                .filter(|process| process.domain().is_within(&domain))
+                .ok_or(error(Kernel::NoSuchProcess))?;
+            if process.has_exited() {
+                give_ended(user, &process, a.to)?;
+            } else {
+                give_process(user, &process, a.to)?;
+            }
+            answer(label, 0, [0; 8])
+        }
         _ => Err(error(Kernel::NoSuchMethod)),
     }
+}
+
+/// The process in `user`'s slot `slot`, with the control right.
+fn process_in(user: &UserRef, slot: u32) -> Result<ProcessRef> {
+    let (_, Object::Process(process)) =
+        objects::lookup(user.cspace, slot, ObjectKind::Process, Rights::CONTROL)?
+    else {
+        return Err(error(Kernel::Gone));
+    };
+    Ok(process)
+}
+
+/// Puts in `user`'s slot `to` a capability to `process`, with the read
+/// and control rights: a copy of the one the process holds to itself, so
+/// that the process still ends when its own capabilities go, never when
+/// this one does. A process made by `fork` holds its original there, with
+/// every right; one whose own capability may not be passed on, or that
+/// put another process's there, is refused as gone.
+fn give_process(user: &UserRef, process: &ProcessRef, to: u32) -> Result<()> {
+    let own = SlotRef::new(process.cspace(), SLOT_PROCESS);
+    let is_own = |at: SlotRef| {
+        matches!(objects::object_of(&caps::get(at).map_err(cap_error)?)?,
+            Object::Process(found) if ProcessRef::ptr_eq(&found, process))
+        .then_some(())
+        .ok_or(error(Kernel::NoSuchProcess))
+    };
+    is_own(own)?;
+    let to = SlotRef::new(user.cspace, to);
+    let how = Derivation { rights: Rights::READ.union(Rights::CONTROL), ..Derivation::COPY };
+    caps::derive(own, to, how).map_err(|err| match err {
+        radix_cap::CapError::MissingRights(_) => error(Kernel::NoSuchProcess),
+        err => cap_error(err),
+    })?;
+    // The process may have put another capability in its slot meanwhile.
+    if let Err(err) = is_own(to) {
+        let _ = caps::delete(to);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Puts in `user`'s slot `to` a capability to `process`, which has
+/// exited, with the read and control rights. Its own capability space went
+/// with its end, so the capability is one made for it here, as a process's
+/// is made: no end waits on its capabilities any more, and the release of
+/// this one ends nothing (`process::released`).
+fn give_ended(user: &UserRef, process: &ProcessRef, to: u32) -> Result<()> {
+    let mut object = Some(Object::Process(process.clone()));
+    let rights = Rights::READ.union(Rights::CONTROL);
+    let at = SlotRef::new(user.cspace, to);
+    objects::create(at, ObjectKind::Process, rights, &mut object, None)?;
+    Ok(())
 }

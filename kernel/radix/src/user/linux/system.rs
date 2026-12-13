@@ -363,12 +363,15 @@ fn cpus(user: &UserRef) -> usize {
 }
 
 /// `sysinfo(info)`: the memory `/processes/meminfo` says the machine has
-/// and has free, the time since boot the kernel's clock counts, and one
-/// process (docs/deferred.md).
+/// and has free, the time since boot as CLOCK_BOOTTIME reads it in the
+/// process's number space (ADR 0956), as Linux's reads it in its time
+/// namespace, and one process (docs/deferred.md).
 pub fn sysinfo(user: &UserRef, info: u64) -> Result<u64> {
     let kib =
         |key: &[u8]| proc_field(user, b"processes/meminfo", key).unwrap_or(0).saturating_mul(1024);
-    let uptime = (sched::now_ns() / 1_000_000_000) as i64;
+    let boottime = user.process.clock_offsets().to_process(ClockKind::Boottime, sched::now_ns());
+    // At most u64::MAX / 10^9 seconds, which an i64 holds.
+    let uptime = (boottime / 1_000_000_000) as i64;
     let mut out = [0u8; SYSINFO_SIZE];
     records::put_sysinfo(uptime, kib(b"total"), kib(b"free"), 1, &mut out);
     copy_out(info, &out).map(|()| 0)

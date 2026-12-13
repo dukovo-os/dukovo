@@ -372,6 +372,8 @@ dependencies = [
  "libc",
  "radix-abi",
  "radix-linux",
+ "serde",
+ "serde_json",
  "sysapi",
 ]
 

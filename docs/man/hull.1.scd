@@ -29,10 +29,10 @@ namespace left out is the maker's, a uts namespace left out gives the
 container the machine's name, an ipc one left out gives it your
 _/devices/shm_, and a network one left out gives it your own network. A
 *time* namespace is refused: the kernel has one clock. A _devpts_ mount is
-your _/devices/pts_ when the container has a terminal or can make one (you
-have _/devices/ptmx_), so the terminals it makes can be opened by name;
-otherwise it is an empty folder, and the container sees none of your
-terminals. NAMESPACES AND
+a folder of pseudo-terminals of the container's own, as Linux's
+_newinstance_ makes one: it shows the terminals the container makes,
+numbered from 0, and none of yours, the one *create* makes for a
+container with a terminal among them. NAMESPACES AND
 NETWORKS, below, says how a namespace with a path is joined and what a
 network namespace of its own is.
 
@@ -86,7 +86,22 @@ network namespace of its own is.
 
 *resume* _id_
 	Thaws a paused container's processes, which then run. A container
-	that is not paused fails with "container not paused".
+	restored with *--frozen* first has its sockets made again and its
+	network space let speak again. A container that is not paused fails with
+	"container not paused".
+
+*checkpoint* [_option_...] _id_
+	Writes the container's processes, memory, open files, sockets and
+	clocks to an image and, without *--leave-running* or *--pre-dump*,
+	stops and deletes the container, as runc does (ADRs 0952 to 0958).
+	CHECKPOINT AND RESTORE, below, has the steps, the options and the
+	image. *checkpoint --help* exits 0, which is how Podman asks whether
+	a runtime can checkpoint.
+
+*restore* [_option_...] _id_
+	Makes the container _id_ again from an image and the bundle it was
+	made from (the folder hull runs in, by default).
+	CHECKPOINT AND RESTORE, below, has the options.
 
 *ps* [*--format* *table*|*json*|*figures*] _id_
 	Lists the container's processes but linuxd, from the kernel's own
@@ -183,7 +198,7 @@ network namespace of its own is.
 	on your own network lists none. It asks the keeper, so it works for
 	a container that is created or running. *--interval* is read and
 	ignored, with a line on the standard error, as the line is written
-	once. *events* without *--stats* fails, as *checkpoint* does.
+	once. *events* without *--stats* is refused.
 
 *list* [*--format* *table*|*json*] [*--quiet*]
 	Lists the containers in the root.
@@ -312,8 +327,247 @@ own network, and has no network space of its own to change") and for one
 that joined another process's network by a path ("the container shares the
 network of process N; change that one's").
 
-*checkpoint* and *restore* fail with "Hull cannot checkpoint or restore a
-container yet".
+# CHECKPOINT AND RESTORE
+
+*hull checkpoint* writes a container's state to an image, and *hull
+restore* makes the container again from one: on the same machine, after a
+reboot, or on another Dukovo machine whose processor has what the image
+names. Podman's *podman container checkpoint* and *restore* run them
+(ADR 0959). The kernel reads the state of the frozen container as records
+and makes objects again from records; hull walks the container and writes
+and reads the image (ADR 0952).
+
+*Restore only images you trust.* An image is read as untrusted input, and
+restore gives a container nothing that *create* from the same bundle could
+not: credentials stay within the user map and the bounding set,
+_memory.jit_ is left off unless the keeper allowed it, the bundle's
+seccomp filter is the first filter of every thread's chain, files open
+through the container's view, and memory counts against the container's
+limit. But a restored image runs with the container's rights, as CRIU's
+does, as the programs in it did.
+
+*checkpoint* [*--image-path* _dir_] [*--work-path* _dir_] [*--leave-running*] [*--pre-dump*] [*--parent-path* _dir_] [*--tcp-established*] [*--file-locks*] [*--manage-cgroups-mode* _mode_] _id_
+	*--image-path* is where the image goes, by default _./checkpoint_,
+	and *--work-path* where _dump.log_ and the statistics go, by default
+	the image path. Both are made with mode 0700, and the image files
+	with 0600, as the image holds the container's memory.
+
+	A container in its maker's IPC namespace, whose System V objects
+	are the machine's _/devices/shm_, in the IPC namespace of another
+	process, whose objects are that process's, or in the pid namespace
+	of another process, which a restore cannot number processes in, is
+	refused before anything is frozen; so is, when it is met, a
+	network socket of a container on the person's own network.
+
+	The steps, in order: freeze the container's domain if it is not
+	paused already, failing if its threads do not stop within 10 s;
+	settle it (ADR 0953), waiting up to 5 s for every thread to come
+	to rest, and, if some do not, thaw it and fail with how many did
+	not; unless this is a pre-dump, make the container's own network
+	space quiet (ADR 0958); read every process and, in a full
+	checkpoint, ask *linuxd* for its netlink sockets (*linuxd*(8)),
+	refusing with a reason, before anything large is written, what
+	no record carries; and write the image, _hull.json_ last.
+	Without *--leave-running* and *--pre-dump*, the container's
+	domain is then stopped with its network space still quiet, so
+	that no FIN or RST goes out, and the container is deleted. With
+	them, or when the checkpoint fails, the network space is let
+	speak again and the container thawed, or left frozen if it was
+	paused. A container restored with *--frozen* is refused until it
+	is resumed.
+
+	*--leave-running*
+		Keeps the container running afterwards.
+
+	*--pre-dump*
+		Writes the memory and starts noting which pages are written
+		(ADR 0955), with the container running again as soon as the
+		dump ends, and leaves it running. It writes no records of
+		processes and files, which the final dump does. A later
+		checkpoint with *--parent-path*, a pre-dump too or the final
+		dump, writes only the private pages written since; shared
+		memory is written whole each time.
+
+	*--parent-path* _dir_
+		The image of an earlier *--pre-dump* of the same container,
+		which this image builds on, by a path relative to
+		*--image-path* as runc's is. It must be _../NAME_, a folder
+		beside *--image-path*, as Podman keeps its pre-checkpoint:
+		hull refuses any other path, at the checkpoint and again when
+		a restore reads the parent that _hull.json_ names. The new
+		image names it, and lists the pages it takes from it. A
+		restore reads through the chain, of at most 16 pre-dumps.
+
+	*--tcp-established*
+		Carries established TCP connections (ADR 0958). Without it, a
+		container with one is refused, naming it.
+
+	*--file-locks*
+		Carries the file locks the container holds (_flock_, record
+		and open-description locks). Without it, a held lock refuses
+		the checkpoint.
+
+	*--manage-cgroups-mode* _mode_
+		Read and ignored: hull has no control groups. A mode other
+		than *soft*, *full*, *strict* or *ignore* is an error, as
+		runc's is.
+
+	*--auto-dedup* and *--tcp-skip-in-flight* are read and do nothing.
+	*--ext-unix-sk*, *--shell-job*, *--lazy-pages*, *--page-server*,
+	*--status-fd* and *--empty-ns* are refused, each with a sentence that
+	says why. Any other option fails with the usage lines.
+
+*restore* [*--image-path* _dir_] [*--work-path* _dir_] [*--bundle* _dir_] [*--detach*] [*--pid-file* _file_] [*--console-socket* _socket_] [*--frozen*] [*--tcp-established*] [*--file-locks*] [*--manage-cgroups-mode* _mode_] _id_
+	Reads the image in *--image-path*, by default _./checkpoint_,
+	and makes the container _id_ from the bundle's _config.json_,
+	checking what *create* checks and building what it builds: the
+	domain with the limits of _linux.resources_, the number space,
+	with its clocks' offsets set so that they read what they read at
+	the checkpoint, the user map, the host name, as *create* names
+	it, the view, the memory filesystems, *linuxd* and the keeper.
+	The keeper then freezes the empty domain and quiets its own
+	network space, if it has one; makes the processes in tree
+	order, at their numbers; gives *linuxd* its state
+	(*linuxd*(8)); makes the System V objects, then each process's
+	memory and threads; makes the open files and their locks, and
+	the inet sockets unless *--frozen*, then the epoll entries; and,
+	unless *--frozen*, lets the network space speak again and thaws
+	the container. Any failure ends the domain and removes what was
+	made, and _restore.log_ in *--work-path* says which record
+	failed and why; _stats-restore_ goes there too. It refuses a
+	pre-dump, an image of a newer format, a parent that is missing
+	or not _../NAME_, a mapped file whose SHA-256 changed, a
+	processor that lacks an extended state component or a feature
+	the image names, and an image that holds an established TCP
+	connection or a lock it was not asked to take.
+
+	*--pid-file* gets process 1's number as the machine sees it, as
+	*create* writes it. With *--detach* (*-d*), hull returns once the
+	container is made, with the keeper as process 1's parent, so that
+	*hull-monitor*(8) follows it; without it, hull waits for process 1,
+	passing signals on to it as *run* does, then deletes the container
+	and exits with process 1's status. With a terminal, a new
+	pseudo-terminal's main side is sent to *--console-socket*, as
+	*create*'s. *-b* is *--bundle*.
+
+	*--frozen*
+		Dukovo's own. Leaves the container frozen with its network
+		space quiet and its inet sockets not yet made; *state* says
+		*paused*. *resume* then makes the sockets, lets the space speak
+		again and thaws it. Podman restores this way because it makes
+		the container's network after hull has made the container
+		(ADR 0959).
+
+	*--tcp-established*
+		Makes the established connections again.
+
+	*--file-locks*
+		Takes the file locks again.
+
+	*--manage-cgroups-mode* _mode_
+		Read and ignored, as at *checkpoint*.
+
+	*--auto-dedup*, *--no-subreaper*, *--no-pivot*, *--no-new-keyring*,
+	*--lsm-profile* and *--lsm-mount-context* are read and do nothing.
+	*--ext-unix-sk*, *--shell-job*, *--lazy-pages*, *--empty-ns* and
+	*--tcp-close* are refused, each with a sentence that says why:
+	*--tcp-close* because hull makes each established connection again,
+	with *--tcp-established*, or refuses the image. Any other option
+	fails with the usage lines.
+
+## The image
+
+The image is a folder of files in hull's own format, version 1, which only
+hull reads; it is not CRIU's.
+
+[[ *File*
+:[ *Holds*
+|  _hull.json_
+:  The format, the record versions of hull and the kernel, the container's ID, the options, the clocks (monotonic, boottime and realtime), the processor (extended state components and feature bits), the page size, the parent image and the process tree
+|  _process-N.rec_, _thread-N-T.rec_
+:  The records of process N and of its thread T, as *radix-checkpoint*(2) defines them
+|  _memory-N.json_, _pages-N.img_
+:  Process N's mappings and where each one's pages are, and its own pages
+|  _shared-K.img_
+:  The pages of shared memory by token K, but not those of a memory file or a System V segment, which _files.img_ holds
+|  _files.json_, _files.img_
+:  The open files by token, which slots of which processes hold each, and their bulk data
+|  _ipc.json_
+:  The System V segments and semaphore sets, a segment's bytes in _files.img_
+|  _linuxd.json_
+:  *linuxd*'s netlink sockets, each joined to the file of it in _files.json_ by the file's node number
+|  _sockets.json_
+:  The inet sockets
+|  _mapped.json_
+:  The SHA-256 of every file a mapping reads
+|  _stats-dump_, _stats-restore_
+:  CRIU's statistics image, for *podman --print-stats*, in the work folder
+
+_hull.json_ is written last: an image without it was not finished, and
+Podman looks for it before a restore. _dump.log_ and _restore.log_ in the
+work folder say what was written, refused or slow. A restore refuses an
+image whose files are missing, truncated or not what they should be; hull
+reads each file with its size bounded and every number checked.
+
+## What is carried, and what is not
+
+Carried: every process, at its number in its tree, groups and sessions,
+with its threads, registers, signal state, timers, limits, credentials and
+seccomp filters; memory, with the pages processes share after *fork* still
+shared; open files, pipes, Unix sockets with the descriptors in flight in
+them, event files, epoll sets, memory files, file locks, System V segments
+and semaphores; the netlink sockets *linuxd* serves, each of which takes
+the network space of the first process that calls on it after a restore;
+TCP connections, listeners and UDP sockets; the monotonic and boottime
+clocks, which carry on from where the checkpoint left them (a timer due in
+5 s is due 5 s after the restore), while the realtime clock is the
+machine's; the container's console, on a new pseudo-terminal, and the
+pseudo-terminals its programs opened, at the same _/dev/pts_ numbers; and
+the sysctls its programs wrote in a network space of its own, but those
+the bundle's _linux.sysctl_ names, which keep the bundle's value, as
+*create* sets them.
+
+Process 1's standard input, output and error that come from outside the
+container are carried as standard descriptors, not as what they are: a
+pipe, socket or terminal whose other end no process of the container
+holds, and a file opened by a path of the machine's, such as the one a
+shell's *>* opened for *create*, whose path names another file in the
+container's view, or none. The restored process 1, and any process that
+shares the same open file, holds in its place the descriptor of that
+number that *restore* was given, as CRIU's *--inherit-fd* gives one, and
+the file is not opened again by its path; _dump.log_ names each such file.
+A pipe, socket or terminal from outside that process 1 does not hold as
+its 0, 1 or 2 is refused. A connected Unix stream socket whose other end was closed,
+or shut both ways, is not from outside: *restore* makes the connection
+again, puts back what was left to read and then closes the other end, so
+the socket reads that, then the end, and its writes fail with EPIPE, as
+they did.
+
+Not carried, and refused with a message that names it: a traced process; a
+process waiting for a *vfork* child; a process in a number space made
+inside the container; a window, a device or a ring a process holds; a
+mapping of frames, a ring or a device; ping sockets; a TCP socket neither
+listening nor connected, or a connection being made, ended or reset; a TCP
+connection through the machine's own stacks rather than the container's
+network space, such as one a published port took on the machine's
+loopback or one to the gateway, which carries it to the machine; device files;
+a FUSE file of a server other than the container's own; a Unix socket
+bound to a name that is not an absolute path; a Unix socket whose queue
+holds the credentials of a process outside the container; a deleted file
+of more than 1 MiB; a System V segment no process attaches, or that a
+process maps only part of; and a process *exec* started, whose parent is
+the keeper.
+
+Left out without a refusal: the files of the container's memory
+filesystems (_/dev/shm_ and _tmpfs_ mounts), which a restore makes empty,
+so that a file a process holds open or maps there fails the restore; CPU
+times, which start again from zero; the datagrams queued in a UDP socket;
+inotify's queued events; a folder listing's position; the host and
+domain names a container's programs set, which a restore names as
+*create* does; the routes and addresses a container's programs added; the
+connections the stack drops (half-open and TIME-WAIT); and the content of
+a _/proc_ file, which is read again. The console that *create* makes for a
+container with a terminal still comes from the machine's pseudo-terminals.
 
 # GLOBAL OPTIONS
 
@@ -574,5 +828,6 @@ $ hull image flaws --json ~/containers/layers/$top | jq '.flaws[].package'
 # SEE ALSO
 
 *hull-monitor*(8), *firewall*(8), *linux*(1), *linuxd*(8),
-*radix-containers*(7), *radix-linux*(7), *radix-network-space*(2),
+*radix-checkpoint*(2), *radix-containers*(7), *radix-linux*(7),
+*radix-network-space*(2), *radix-process*(2), *radix-resource-domain*(2),
 *systools*(1)

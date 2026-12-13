@@ -60,6 +60,7 @@ use core::sync::atomic::Ordering;
 
 use radix_abi::address_space::{FUTEX_ALL, FutexWaitFlags};
 use radix_abi::errors::Kernel;
+use radix_abi::process::ClockKind;
 use radix_hal::{Timer, UserMode};
 use radix_linux::futex::WakeOp;
 use radix_mm::Kmalloc;
@@ -69,7 +70,7 @@ use super::anon::SharedRef;
 use super::{FrameRef, RingRef, SpaceObject, kmalloc};
 use crate::Arch;
 use crate::sched::{self, ThinRef, ThreadRef, wait};
-use crate::user::posix::signal::{Restart, interrupted};
+use crate::user::posix::signal::{self, Restart, interrupted};
 use crate::user::{Result, UserRef, error};
 
 /// How many lists waiters are spread over.
@@ -339,9 +340,12 @@ fn key_of(thread: &ThreadRef) -> usize {
 /// `timeout_ns` and `flags` ends, on the kernel's clock: `None` for no
 /// end. A time on the wall clock is made a time on the kernel's clock
 /// once, as the wait begins: a change of the wall clock while it waits
-/// does not move its end, as it does Linux's (ADR 0617). `realtime`
-/// without `absolute` is invalid_argument.
-pub fn deadline(timeout_ns: u64, flags: FutexWaitFlags) -> Result<Option<u64>> {
+/// does not move its end, as it does Linux's (ADR 0617). A time on the
+/// monotonic clock is one as `user`'s process reads it, in its number
+/// space (ADR 0956). A relative time is from now, or the end the call
+/// kept if it runs again after a signal (`signal::relative_deadline`).
+/// `realtime` without `absolute` is invalid_argument.
+pub fn deadline(timeout_ns: u64, flags: FutexWaitFlags, user: &UserRef) -> Result<Option<u64>> {
     let absolute = flags.contains(FutexWaitFlags::ABSOLUTE);
     let realtime = flags.contains(FutexWaitFlags::REALTIME);
     if realtime && !absolute {
@@ -350,15 +354,22 @@ pub fn deadline(timeout_ns: u64, flags: FutexWaitFlags) -> Result<Option<u64>> {
     if flags.contains(FutexWaitFlags::FOREVER) {
         return Ok(None);
     }
-    let now = sched::now_ns();
     Ok(Some(match (absolute, realtime) {
-        (false, _) => now.saturating_add(timeout_ns),
-        (true, false) => timeout_ns,
+        (false, _) => signal::relative_deadline(user, timeout_ns),
+        (true, false) => {
+            user.process.clock_offsets().from_process(ClockKind::Monotonic, timeout_ns)
+        }
         (true, true) => {
             let wall = <Arch as Timer>::wall_clock_ns().unwrap_or(0);
-            now.saturating_add(timeout_ns.saturating_sub(wall))
+            sched::now_ns().saturating_add(timeout_ns.saturating_sub(wall))
         }
     }))
+}
+
+/// Whether a wait of `futex_wait_set` with `flags` waits for a time from
+/// now: one whose end the call keeps if a signal interrupts it.
+pub fn is_relative(flags: FutexWaitFlags) -> bool {
+    !flags.contains(FutexWaitFlags::ABSOLUTE) && !flags.contains(FutexWaitFlags::FOREVER)
 }
 
 /// Waits while the word at `address` of `space`, the running thread's,

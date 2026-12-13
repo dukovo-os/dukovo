@@ -132,6 +132,16 @@ pub const KEEPER_LINUXD: u32 = 7;
 /// when the container has one.
 pub const KEEPER_IPC: u32 = 8;
 pub const KEEPER_CGROUP: u32 = 9;
+/// The keeper's descriptor of its end of linuxd's control socket, which it
+/// asks for linuxd's state at a checkpoint and gives it back through at a
+/// restore.
+pub const KEEPER_CONTROL: u32 = 10;
+/// The keeper's descriptor of the container's own memory filesystem, its
+/// `/dev/shm`, with every right `memory_filesystem` gave, the bypass
+/// right among them, which a checkpoint reads the System V objects
+/// through and a restore makes them again through: held only when the
+/// container has an IPC namespace of its own.
+pub const KEEPER_SHM: u32 = 11;
 
 /// The metric of the default route of a container's place `eth0` on a
 /// network of Hull's own; `ethN`'s is N more, as the kernel's
@@ -202,9 +212,9 @@ pub trait Spaces {
     fn close(&mut self, slot: u32);
 }
 
-/// The kernel calls `create`, the keeper and `exec` make. Each that makes
-/// an object returns the slot it put it in, which stays the caller's until
-/// [`Spaces::close`].
+/// The kernel calls `create`, the keeper and `exec` make, and the
+/// keeper's requests to linuxd. Each that makes an object returns the
+/// slot it put it in, which stays the caller's until [`Spaces::close`].
 pub trait System: Spaces {
     /// `resource_domain create` below `parent`, with every right.
     fn create_domain(
@@ -249,6 +259,9 @@ pub trait System: Spaces {
     fn map_owners(&mut self, tree: u32, map: u32) -> Result<u32, Failed>;
     /// `directory memory_filesystem`, acting for `of`'s name.
     fn memory_filesystem(&mut self, of: u32) -> Result<u32, Failed>;
+    /// `directory pts_instance`, acting for `of`'s name: a folder of
+    /// pseudo-terminals of its own.
+    fn pts_instance(&mut self, of: u32) -> Result<u32, Failed>;
     /// `directory open` of `path` beneath `from`, a folder or a file that
     /// is no link, with [`GIVEN`] or [`READ_ONLY`].
     fn open(&mut self, from: u32, path: &str, folder: bool, write: bool) -> Result<u32, Failed>;
@@ -288,6 +301,9 @@ pub trait System: Spaces {
     fn create_process(&mut self) -> Result<u32, Failed>;
     /// `resource_domain create_process`.
     fn create_process_in(&mut self, domain: u32) -> Result<u32, Failed>;
+    /// `resource_domain set_server`: `child` is the domain's server, which
+    /// a freeze never holds (ADR 0953).
+    fn set_server(&mut self, domain: u32, child: u32) -> Result<(), Failed>;
     /// `process join`.
     fn join(&mut self, child: u32, what: u32) -> Result<(), Failed>;
     /// `process exec_filter`.
@@ -322,6 +338,13 @@ pub trait System: Spaces {
     fn exec(&mut self, child: u32, program: u32, block: &[u8]) -> Result<(), Failed>;
     /// `resource_domain stop`: ends what a failed `create` started.
     fn stop(&mut self, domain: u32);
+    /// A connected pair of Unix stream sockets (socketpair(2)): linuxd's
+    /// control socket, and the end the keeper keeps.
+    fn socket_pair(&mut self) -> Result<(u32, u32), Failed>;
+    /// Sends `request`, one line of JSON, on linuxd's control socket in
+    /// slot `control`, and reads the answer line (linuxd(8)): without its
+    /// newline.
+    fn ask_linuxd(&mut self, control: u32, request: &[u8]) -> Result<Vec<u8>, Failed>;
 }
 
 /// What `create` opened before the assembly, by slot.
@@ -613,6 +636,12 @@ pub fn prepare(
     if let Some(program) = filter {
         sys.exec_filter(child, program, filter_flags(process))?;
     }
+    set_bounds(sys, child, process)
+}
+
+/// Gives `child` `process`'s credentials and limits: the bounds a restore
+/// checks a record's against (radix-process(2)'s `restore`).
+fn set_bounds(sys: &mut dyn System, child: u32, process: &ProcessPlan) -> Result<(), String> {
     sys.set_credentials(child, &credentials(process)?)?;
     for limit in &process.rlimits {
         let kind = limit_kind(&limit.kind).ok_or_else(|| {
@@ -667,14 +696,49 @@ pub struct Daemon {
     pub oom_score_adj: i32,
 }
 
+/// A linuxd started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Linuxd {
+    /// Its machine number.
+    pub number: u64,
+    /// The slot of the starter's end of its control socket, which the
+    /// keeper asks for linuxd's state at a checkpoint and gives it back
+    /// through at a restore.
+    pub control: u32,
+}
+
 /// Starts linuxd for a container (`linuxd serve --container`, linuxd(8)),
-/// in its domain, with the objects in the slots it looks in: its machine
-/// number.
+/// in its domain, with the objects in the slots it looks in and one end
+/// of a socket pair as its control socket, as the domain's server, which
+/// `pause` and checkpoint leave running to answer the calls the
+/// container's threads wait on.
 ///
 /// # Errors
 ///
 /// The step that failed.
-pub fn start_linuxd(sys: &mut dyn System, daemon: &Daemon, again: bool) -> Result<u64, String> {
+pub fn start_linuxd(sys: &mut dyn System, daemon: &Daemon, again: bool) -> Result<Linuxd, String> {
+    let (given, control) = sys.socket_pair()?;
+    let started = run_linuxd(sys, daemon, again, given);
+    // linuxd holds its own end now, and the starter's would keep it open
+    // after the keeper closes the other.
+    sys.close(given);
+    match started {
+        Ok(number) => Ok(Linuxd { number, control }),
+        Err(why) => {
+            sys.close(control);
+            Err(why)
+        }
+    }
+}
+
+/// Makes linuxd's process with its objects and `control` as its
+/// descriptor 5, and runs it: its machine number.
+fn run_linuxd(
+    sys: &mut dyn System,
+    daemon: &Daemon,
+    again: bool,
+    control: u32,
+) -> Result<u64, String> {
     let child = sys.create_process_in(daemon.domain)?;
     let fd = |n: u32| startup::SLOT_FD_BASE + n;
     let mut shares = vec![
@@ -683,6 +747,7 @@ pub fn start_linuxd(sys: &mut dyn System, daemon: &Daemon, again: bool) -> Resul
         (startup::SLOT_LOG, startup::SLOT_LOG, Rights::ALL),
         (daemon.connection, fd(3), Rights::ALL),
         (daemon.fs_root, fd(4), Rights::ALL),
+        (control, fd(5), Rights::ALL),
         (daemon.endpoint, startup::SLOT_LINUX, Rights::RECEIVE),
         (daemon.numbers, startup::SLOT_NUMBERS, Rights::READ),
         (daemon.users, startup::SLOT_USERS, Rights::READ),
@@ -705,6 +770,8 @@ pub fn start_linuxd(sys: &mut dyn System, daemon: &Daemon, again: bool) -> Resul
         "PATH=/system/commands".into(),
     ];
     let block = crate::signin::exec_block_in(b"/", LINUXD.as_bytes(), &args, &env);
+    // Before it runs, so that no pause between can hold it.
+    sys.set_server(daemon.domain, child)?;
     sys.exec(child, daemon.program, &block)?;
     let number = sys.number(child)?;
     sys.close(child);
@@ -987,7 +1054,8 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     let mapped = sys.map_owners(base, users)?;
     // The container's `/dev/shm` is its own memory filesystem in an IPC
     // namespace of its own and in another process's: a mount of the mount
-    // table, which that namespace does not change.
+    // table, which that namespace does not change. Its capability has the
+    // bypass right, which the keeper keeps and the view never gets.
     let ipc_namespace = namespace_file(sys, plan.namespaces.ipc, NamespaceKind::Ipc)?;
     let cgroup_namespace = namespace_file(sys, plan.namespaces.cgroup, NamespaceKind::Cgroup)?;
     let ipc = if plan.namespaces.ipc == Membership::Maker {
@@ -1033,7 +1101,7 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     let linuxd = start_linuxd(sys, &daemon, false)?;
     let view = build_view(sys, input, &o, processes)?;
     let keeper = start_keeper(sys, input, &o, &daemon, view, linuxd)?;
-    Ok(Built { keeper, linuxd })
+    Ok(Built { keeper, linuxd: linuxd.number })
 }
 
 /// Where each kind of [`Source`] is opened from.
@@ -1099,6 +1167,7 @@ fn attach_all(
                 narrowed?
             }
             Source::Ipc => sys.narrow(from.ipc, rights)?,
+            Source::Pts => sys.pts_instance(from.memory)?,
             // The domain gives its processes with the read right alone,
             // which no copy can be made of, and attaching takes no more.
             Source::Processes => {
@@ -1171,7 +1240,7 @@ fn start_keeper(
     o: &Objects,
     daemon: &Daemon,
     view: u32,
-    linuxd: u64,
+    linuxd: Linuxd,
 ) -> Result<u64, String> {
     let child = sys.create_process()?;
     let held = input.held;
@@ -1190,12 +1259,16 @@ fn start_keeper(
         (view, fd(KEEPER_VIEW), Rights::ALL),
         (daemon.root, fd(KEEPER_LINUXD_ROOT), Rights::ALL),
         (held.linuxd, fd(KEEPER_LINUXD), Rights::ALL),
+        (linuxd.control, fd(KEEPER_CONTROL), Rights::ALL),
     ];
     if let Some(space) = o.space {
         shares.push((space, KEEPER_SPACE, Rights::ALL));
     }
     if let Some(file) = o.ipc_namespace {
         shares.push((file, fd(KEEPER_IPC), Rights::ALL));
+    }
+    if input.plan.namespaces.ipc == Membership::New {
+        shares.push((o.ipc, fd(KEEPER_SHM), Rights::ALL));
     }
     if let Some(file) = o.cgroup_namespace {
         shares.push((file, fd(KEEPER_CGROUP), Rights::ALL));
@@ -1211,7 +1284,7 @@ fn start_keeper(
     // segments through for `hull network connect`, when it is not.
     sys.give_network(child)?;
     sys.give_jit(child)?;
-    let args = keeper_args(input.root, input.id, linuxd, &daemon.mounts_file);
+    let args = keeper_args(input.root, input.id, linuxd.number, &daemon.mounts_file);
     let args: Vec<&[u8]> = args.iter().map(String::as_bytes).collect();
     let env = ["PATH=/system/commands".to_string()];
     let block = crate::signin::exec_block_in(b"/", HULL.as_bytes(), &args, &env);
@@ -1368,6 +1441,17 @@ fn set_up(
     descriptors: &[(u32, u32)],
 ) -> Result<(u64, u64), String> {
     sys.join(child, joined.numbers)?;
+    join_spaces(sys, child, joined)?;
+    prepare(sys, child, process, filter)?;
+    give_objects(sys, child, joined, descriptors)?;
+    // Read before the exec, while the process cannot have ended.
+    let machine = sys.number(child)?;
+    let local = sys.local_number(joined.numbers, machine)?;
+    Ok((local, machine))
+}
+
+/// Puts `child` in the container's spaces but its number space.
+fn join_spaces(sys: &mut dyn System, child: u32, joined: &Joined) -> Result<(), String> {
     sys.join(child, joined.users)?;
     if let Some(host) = joined.host {
         sys.join(child, host)?;
@@ -1384,7 +1468,18 @@ fn set_up(
         sys.close(given);
         joined?;
     }
-    prepare(sys, child, process, filter)?;
+    Ok(())
+}
+
+/// Gives `child` what every process of the container has: the view as its
+/// root, linuxd's endpoint, the network and the JIT capability, and
+/// `descriptors`, the keeper's slots and the numbers they become.
+fn give_objects(
+    sys: &mut dyn System,
+    child: u32,
+    joined: &Joined,
+    descriptors: &[(u32, u32)],
+) -> Result<(), String> {
     let mut shares = vec![
         (joined.view, startup::SLOT_ROOT, Rights::ALL),
         (startup::SLOT_RANDOM, startup::SLOT_RANDOM, Rights::ALL),
@@ -1399,11 +1494,31 @@ fn set_up(
     if joined.network.is_none() {
         sys.give_network(child)?;
     }
-    sys.give_jit(child)?;
-    // Read before the exec, while the process cannot have ended.
-    let machine = sys.number(child)?;
-    let local = sys.local_number(joined.numbers, machine)?;
-    Ok((local, machine))
+    sys.give_jit(child)
+}
+
+/// Sets up `child`, which a restore made in the container's domain, as
+/// [`make_process`] sets up a process, but for what its record gives it
+/// (radix-process(2)'s `restore`): its number, at which it joins the
+/// number space, its seccomp filters, and its descriptors, which the
+/// restore gives it after. It gets `process`'s credentials and limits and
+/// memory.jit first, as the record's must lie within them: the kernel
+/// takes no capability outside the bounding set the process has, no
+/// limit above the one it started with, and memory.jit only for a process
+/// that has it.
+///
+/// # Errors
+///
+/// The step that failed.
+pub fn restore_base(
+    sys: &mut dyn System,
+    child: u32,
+    joined: &Joined,
+    process: &ProcessPlan,
+) -> Result<(), String> {
+    join_spaces(sys, child, joined)?;
+    set_bounds(sys, child, process)?;
+    give_objects(sys, child, joined, &[])
 }
 
 /// Starts `process` in a running container, as the keeper does for
@@ -1436,4 +1551,4 @@ pub fn program_of(process: &ProcessPlan) -> Program {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

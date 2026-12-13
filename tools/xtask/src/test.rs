@@ -180,6 +180,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-broadcom-net",
     "radix-btrfs",
     "radix-cap",
+    "radix-checkpoint",
     "radix-cpuflaws",
     "radix-crosec",
     "radix-display",
@@ -4177,6 +4178,7 @@ pub const PROVED_LIBRARIES: &[&str] = &[
     "radix-nvme",
     "radix-net",
     "radix-bpf",
+    "radix-checkpoint",
     "radix-display",
 ];
 

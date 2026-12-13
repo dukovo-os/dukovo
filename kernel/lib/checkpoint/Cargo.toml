@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "radix-checkpoint"
+description = "Checkpoint records: the tagged entries the kernel writes for a process, a thread, an open file, a System V object or a connection, and reads back on restore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+radix-abi = { path = "../../abi" }
+radix-posix = { path = "../posix" }
+
+[lints]
+workspace = true

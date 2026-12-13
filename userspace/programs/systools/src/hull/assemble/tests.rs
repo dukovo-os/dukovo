@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The plan-to-calls mapping of `create`, against a fake system that
-//! records each call in words and makes objects in slots from 1000.
+//! records each call in words and makes objects in slots from 1000, which
+//! the checkpoint's tests make their processes with too.
 
 use std::collections::BTreeSet;
 
@@ -18,11 +19,11 @@ use crate::hull::plan::{Ids, from_json};
 
 /// A system that records what it is asked.
 #[derive(Default)]
-struct Fake {
-    calls: Vec<String>,
+pub(crate) struct Fake {
+    pub(crate) calls: Vec<String>,
     next: u32,
     /// The call, by its first word, that fails.
-    failing: Option<&'static str>,
+    pub(crate) failing: Option<&'static str>,
     /// The paths `open_program` finds.
     programs: BTreeSet<String>,
     /// The places a space has, which `places` says.
@@ -35,20 +36,27 @@ struct Fake {
     /// `cpu_cap` and `cpu_sets` say.
     cap: CpuCap,
     sets: (Vec<u8>, u64),
+    /// The state linuxd describes, as JSON.
+    pub(crate) linuxd_state: serde_json::Value,
+    /// Why linuxd refuses an `adopt`, if it does.
+    pub(crate) adopt_refusal: Option<&'static str>,
+    /// The states linuxd was asked to adopt.
+    pub(crate) adopted: Vec<serde_json::Value>,
 }
 
 impl Fake {
-    fn new() -> Fake {
-        Fake { next: 1000, ..Fake::default() }
+    pub(crate) fn new() -> Fake {
+        let linuxd_state = serde_json::json!({"version": 1, "netlink": {"last": 0, "sockets": {}}});
+        Fake { next: 1000, linuxd_state, ..Fake::default() }
     }
 
-    fn call(&mut self, words: String) -> Result<(), Failed> {
+    pub(crate) fn call(&mut self, words: String) -> Result<(), Failed> {
         let name = words.split(' ').next().unwrap_or_default().to_string();
         self.calls.push(words);
         if self.failing == Some(name.as_str()) { Err(format!("{name}: refused")) } else { Ok(()) }
     }
 
-    fn make(&mut self, words: impl std::fmt::Display) -> Result<u32, Failed> {
+    pub(crate) fn make(&mut self, words: impl std::fmt::Display) -> Result<u32, Failed> {
         let slot = self.next;
         self.next += 1;
         self.call(format!("{words} -> {slot}"))?;
@@ -56,19 +64,19 @@ impl Fake {
     }
 
     /// The calls that start with `start`.
-    fn all(&self, start: &str) -> Vec<&String> {
+    pub(crate) fn all(&self, start: &str) -> Vec<&String> {
         self.calls.iter().filter(|call| call.starts_with(start)).collect()
     }
 
     /// The index of the first call that starts with `start`.
-    fn at(&self, start: &str) -> usize {
+    pub(crate) fn at(&self, start: &str) -> usize {
         self.calls
             .iter()
             .position(|call| call.starts_with(start))
             .unwrap_or_else(|| panic!("no call {start}: {:#?}", self.calls))
     }
 
-    fn has(&self, start: &str) -> bool {
+    pub(crate) fn has(&self, start: &str) -> bool {
         self.calls.iter().any(|call| call.starts_with(start))
     }
 
@@ -224,6 +232,10 @@ impl System for Fake {
     fn memory_filesystem(&mut self, of: u32) -> Result<u32, Failed> {
         self.make(format!("memory_filesystem {of}"))
     }
+
+    fn pts_instance(&mut self, of: u32) -> Result<u32, Failed> {
+        self.make(format!("pts_instance {of}"))
+    }
     fn open(&mut self, from: u32, path: &str, folder: bool, write: bool) -> Result<u32, Failed> {
         self.make(format!("open {from} {path} folder={folder} write={write}"))
     }
@@ -273,6 +285,9 @@ impl System for Fake {
     }
     fn create_process_in(&mut self, domain: u32) -> Result<u32, Failed> {
         self.make(format!("create_process_in {domain}"))
+    }
+    fn set_server(&mut self, domain: u32, child: u32) -> Result<(), Failed> {
+        self.call(format!("set_server {domain} {child}"))
     }
     fn join(&mut self, child: u32, what: u32) -> Result<(), Failed> {
         self.call(format!("join {child} {what}"))
@@ -325,6 +340,24 @@ impl System for Fake {
     fn stop(&mut self, domain: u32) {
         self.calls.push(format!("stop {domain}"));
     }
+    fn socket_pair(&mut self) -> Result<(u32, u32), Failed> {
+        Ok((self.make("socket_pair")?, self.make("socket_pair other")?))
+    }
+    fn ask_linuxd(&mut self, control: u32, request: &[u8]) -> Result<Vec<u8>, Failed> {
+        let request: serde_json::Value = serde_json::from_slice(request).unwrap();
+        let kind = request["request"].as_str().unwrap();
+        self.call(format!("ask_linuxd {control} {kind}"))?;
+        let answer = if kind == "describe" {
+            serde_json::json!({"ok": true, "state": self.linuxd_state})
+        } else {
+            self.adopted.push(request["state"].clone());
+            match self.adopt_refusal {
+                Some(why) => serde_json::json!({"ok": false, "error": why}),
+                None => serde_json::json!({"ok": true}),
+            }
+        };
+        Ok(answer.to_string().into_bytes())
+    }
 }
 
 const OWN: Ids = Ids { uid: 1000, gid: 1000, pid: 4242 };
@@ -348,7 +381,9 @@ fn plan_of(process: &str, linux: &str, extra: &str) -> Plan {
     from_json(text.as_bytes(), OWN).unwrap()
 }
 
-fn plan() -> Plan {
+/// The plan of a root shell in every namespace of its own, as other
+/// modules' tests take it too.
+pub(crate) fn plan() -> Plan {
     plan_of(ROOT_SHELL, ALL, r#", "hostname": "box""#)
 }
 
@@ -374,6 +409,7 @@ fn layout() -> Layout {
             attach("/proc", Source::Linuxd("proc".into()), true, true),
             attach("/dev/null", Source::Person("/devices/null".into()), true, false),
             attach("/dev/shm", Source::Ipc, true, true),
+            attach("/dev/pts", Source::Pts, true, true),
             attach("/tmp", Source::Memory, true, true),
             attach("/usr/lib", Source::Memory, false, true),
             attach("/dev/fd", Source::Link("/proc/self/fd".into()), true, false),
@@ -731,6 +767,45 @@ fn an_ipc_namespace_joined_by_its_path_is_a_file_the_keeper_holds_and_shm_is_its
 }
 
 #[test]
+fn the_keeper_alone_holds_the_containers_shm_with_the_bypass_right_and_views_narrow_it() {
+    let (result, fake) = assembled(&plan(), None);
+    result.unwrap();
+    let base = fake.made(&format!("narrow {} given", startup::SLOT_ROOT));
+    let shm = fake.made(&format!("memory_filesystem {base}"));
+    let keeper = fake.made("create_process ->");
+    // Every right `memory_filesystem` gave, which radix-directory(2)'s
+    // `ipc_records`, `ipc_restore` and `ipc_attach` of any segment need.
+    let slot = startup::SLOT_FD_BASE + KEEPER_SHM;
+    let all = Rights::ALL.bits();
+    assert!(fake.has(&format!("share {keeper} {shm} {slot} {all}")), "{:#?}", fake.calls);
+    let shares: Vec<_> = fake
+        .all("share ")
+        .into_iter()
+        .filter(|call| call.split(' ').nth(2) == Some(&shm.to_string()))
+        .collect();
+    assert_eq!(shares.len(), 1, "{shares:?}");
+    // Each view attaches it narrowed, without bypass: never as it is.
+    let narrowed = format!("narrow {shm} given -> ");
+    let given: Vec<&str> =
+        fake.all(&narrowed).into_iter().filter_map(|call| call.strip_prefix(&narrowed)).collect();
+    let view = fake.made_nth("make_view", 1);
+    let at = fake.all(&format!("attach {view} dev/shm "))[0];
+    assert!(given.iter().any(|slot| at.ends_with(&format!(" {slot}"))), "{at}: {given:?}");
+    let attached = fake.all("attach").into_iter().any(|call| call.ends_with(&format!(" {shm}")));
+    assert!(!attached, "{:#?}", fake.calls);
+    // Without an IPC namespace of its own, the container's System V
+    // objects are not the keeper's to read, and it holds no filesystem.
+    for linux in [without("ipc"), joining("ipc")] {
+        let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None);
+        result.unwrap();
+        let slot = slot.to_string();
+        let shared =
+            fake.all("share ").into_iter().any(|call| call.split(' ').nth(3) == Some(&slot));
+        assert!(!shared, "{linux}");
+    }
+}
+
+#[test]
 fn a_cgroup_namespace_joined_by_its_path_is_a_file_the_keeper_holds_and_none_is_shared() {
     let (result, fake) = assembled(&plan_of(ROOT_SHELL, &joining("cgroup"), ""), None);
     result.unwrap();
@@ -795,6 +870,10 @@ fn linuxd_starts_in_the_domain_with_its_slots_before_the_view_is_built() {
     let exec = fake.at(&format!("exec {linuxd} 72 linuxd serve --container"));
     assert!(fake.calls[exec].contains("LINUXD_MOUNTS=/system/state/hull/1000/x/mounts"));
     assert!(fake.calls[exec].contains("LINUXD_OOM_SCORE_ADJ=0"));
+    // The domain's server, which a pause leaves running (ADR 0953).
+    let made = &fake.calls[fake.at("create_process_in")];
+    let domain = made.split_whitespace().nth(1).unwrap();
+    assert!(fake.at(&format!("set_server {domain} {linuxd}")) < exec);
     let fs_root = fake.made("serve_fuse 70");
     assert!(fake.at(&format!("open {fs_root} proc")) > exec);
     assert!(fake.has(&format!("share {linuxd} 70 {} ", startup::SLOT_FD_BASE + 3)));
@@ -810,6 +889,47 @@ fn linuxd_starts_in_the_domain_with_its_slots_before_the_view_is_built() {
     let root = fake.made("make_view");
     assert!(fake.has(&format!("attach {root} processes {processes}")));
     assert_eq!(built.linuxd, u64::from(linuxd) + 5000);
+}
+
+#[test]
+fn linuxd_has_one_end_of_its_control_socket_as_its_5_and_the_keeper_the_other() {
+    let (result, fake) = assembled(&plan(), None);
+    result.unwrap();
+    let (linuxd, keeper) = (linuxd_of(&fake), fake.made("create_process ->"));
+    let given = fake.made("socket_pair ->");
+    let kept = fake.made("socket_pair other");
+    let all = Rights::ALL.bits();
+    let fd = |n: u32| startup::SLOT_FD_BASE + n;
+    assert!(fake.has(&format!("share {linuxd} {given} {} {all}", fd(5))));
+    assert!(fake.has(&format!("share {keeper} {kept} {} {all}", fd(KEEPER_CONTROL))));
+    // Once linuxd holds its end, the starter's would only keep it open.
+    let exec = fake.at(&format!("exec {linuxd} "));
+    assert!(fake.at(&format!("close {given}")) > exec);
+    assert!(!fake.has(&format!("close {kept}")));
+}
+
+#[test]
+fn a_linuxd_that_cannot_be_started_goes_with_both_ends_of_its_control_socket() {
+    let mut fake = Fake::new();
+    fake.failing = Some("exec");
+    let daemon = Daemon {
+        domain: 1,
+        numbers: 2,
+        users: 3,
+        host: 4,
+        endpoint: 5,
+        connection: 6,
+        fs_root: 7,
+        root: 8,
+        program: 9,
+        stdio: [10, 11, 11],
+        mounts_file: "/mounts".into(),
+        oom_score_adj: 0,
+    };
+    assert_eq!(start_linuxd(&mut fake, &daemon, true).unwrap_err(), "exec: refused");
+    let given = fake.made("socket_pair ->");
+    let kept = fake.made("socket_pair other");
+    assert!(fake.has(&format!("close {given}")) && fake.has(&format!("close {kept}")));
 }
 
 #[test]
@@ -837,6 +957,10 @@ fn each_place_is_opened_from_its_source_and_attached() {
     assert!(fake.has(&format!("attach_link {view} dev/fd /proc/self/fd")));
     let devices = fake.made(&format!("open {mapped} /devices folder=true write=true"));
     assert!(fake.has(&format!("attach_names {view} devices {devices} ptmx,tty")));
+    // A devpts mount is a folder of pseudo-terminals of the container's
+    // own.
+    let pts = fake.at(&format!("attach {view} dev/pts "));
+    assert!(fake.calls[pts - 1].starts_with("pts_instance"));
     // A masked folder is an empty memory filesystem without the write
     // right.
     let lib = fake.at(&format!("attach {view} usr/lib"));

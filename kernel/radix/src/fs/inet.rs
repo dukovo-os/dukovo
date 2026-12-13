@@ -68,6 +68,13 @@
 //! hears only those that say its other end cannot be reached at all. Each
 //! datagram and echo request goes with the hop limit the socket had when
 //! it was sent, for traceroute(8) and mtr(8).
+//!
+//! A socket of a network space is checkpointed and made again as
+//! [`checkpoint`] says (ADR 0958).
+
+mod checkpoint;
+
+pub use checkpoint::restore;
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -3337,6 +3344,10 @@ fn listener(state: &State, protocol: Protocol, versions: Versions, port: u16) ->
 impl Drop for InetSocket {
     fn drop(&mut self) {
         let state = self.state.get_mut();
+        // A socket of a quiet space ends at once, saying nothing (ADR 0958).
+        if state.space.as_ref().is_some_and(|space| space.is_quiet()) {
+            checkpoint::end_quietly(state);
+        }
         // A connection that is still closing keeps its port until it has;
         // one with a linger of 0 seconds is reset instead, as on Linux.
         let connected = matches!(state.phase, Phase::Connecting | Phase::Connected)

@@ -52,13 +52,20 @@
 //! the next fault at one reads it back ([`SpaceObject::resolve`]). A
 //! swapped-out page stays counted and charged, a fork shares its slot as
 //! it shares a page, and unmapping it frees the slot.
+//!
+//! While a space notes which pages of its private memory are written
+//! (ADR 0955, [`SpaceObject::track_writes`]), such a page is writable
+//! only once its entry marks it written: every page made new is marked,
+//! and a page that is not yet faults at its first write, which marks it
+//! and makes it writable. A mark stays with its page wherever the page
+//! goes: to a swap slot and back, to another frame, to a fork's child.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use radix_abi::address_space::{ANONYMOUS_TOP, PAGE_SIZE, USER_START};
 use radix_abi::errors::Kernel;
 use radix_abi::file::Seals;
-use radix_hal::{MapPageError, PageEdit, Scanned, UserAccess, UserMode};
+use radix_hal::{Holding, MapPageError, PageEdit, Scanned, UserAccess, UserMode};
 use radix_mm::{FRAMES, Flags, Owner};
 use radix_vfs::{NodeRef, Out};
 
@@ -69,7 +76,9 @@ use radix_mm::Kmalloc;
 use radix_sync::Mutex;
 
 use super::program::ProgramRef;
-use super::{Backing, Region, SpaceObject, SpaceRef, first_after, insert, overlaps};
+use super::{
+    Backing, Region, SpaceObject, SpaceRef, first_after, insert, overlaps, reserve_region,
+};
 use crate::Arch;
 use crate::domains::DomainRef;
 use crate::sched::wait;
@@ -244,7 +253,13 @@ pub struct SharedPages {
     /// regions locked, and the file changes them with its resize lock held
     /// ([`crate::fs::shm::seal`]).
     seals: AtomicU32,
+    /// A number no other pages have had since the kernel started, which
+    /// a checkpoint names them by (ADR 0955, [`SharedPages::serial`]).
+    serial: u64,
 }
+
+/// The [`SharedPages::serial`] of the next pages made.
+static SERIAL: AtomicU64 = AtomicU64::new(1);
 
 pub type SharedRef = Arc<SharedPages, Kmalloc>;
 
@@ -275,6 +290,7 @@ impl SharedPages {
             end: AtomicU64::new(end),
             made: AtomicU64::new(0),
             seals: AtomicU32::new(0),
+            serial: SERIAL.fetch_add(1, Ordering::Relaxed),
         };
         Arc::try_new_in(pages, super::kmalloc()).map_err(|_| error(Kernel::NoMemory))
     }
@@ -287,6 +303,18 @@ impl SharedPages {
     /// How many pages it holds.
     pub fn made(&self) -> u64 {
         self.made.load(Ordering::Relaxed)
+    }
+
+    /// The number that tells these pages from all others made since the
+    /// kernel started: two regions with one map the same pages.
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
+    /// Whether these are a shared mapping's pages (`MAP_SHARED` anonymous
+    /// memory), rather than a memory file's or a segment's.
+    pub(super) fn of_mapping(&self) -> bool {
+        matches!(self.charge, Charge::Mapping(_))
     }
 
     /// The seals of the memory file whose pages these are.
@@ -302,7 +330,7 @@ impl SharedPages {
 
     /// Whether a shared mapping of the pages may not be written: the file
     /// is sealed with write or future_write.
-    fn deny_writing(&self) -> bool {
+    pub(super) fn deny_writing(&self) -> bool {
         self.seals().intersection(Seals::WRITE.union(Seals::FUTURE_WRITE)) != Seals::NONE
     }
 
@@ -484,8 +512,9 @@ pub struct FileSource {
     pub base: u64,
     /// How many bytes from `base` come from the file.
     pub size: u64,
-    /// The file's path, for a mapping the program runs (ADR 0530): what
-    /// a crash record names it by.
+    /// The file's path: what a crash record names a mapping the program
+    /// runs by (ADR 0530), and what a checkpoint's restore maps it again
+    /// from (ADR 0952).
     pub name: Option<crate::fs::MapName>,
     /// The pages kept of the file for every space that maps it, if it
     /// cannot change (ADR 0563): [`ProgramPages::of`](super::program::ProgramPages::of).
@@ -576,13 +605,13 @@ pub enum Fault {
 
 /// The access a page of a private region gets while `sharers` spaces map
 /// it: read-only while it is shared, so that a write copies it first.
-fn private_access(access: UserAccess, sharers: u32) -> UserAccess {
+pub(super) fn private_access(access: UserAccess, sharers: u32) -> UserAccess {
     if sharers > 1 { access.without_write() } else { access }
 }
 
 /// A page of RAM as a buffer to read a file into.
-struct FrameOut {
-    phys: u64,
+pub(super) struct FrameOut {
+    pub(super) phys: u64,
 }
 
 impl Out for FrameOut {
@@ -611,7 +640,7 @@ pub(super) fn unshare(phys: u64) {
 
 /// Lets go of a pin on a page of anonymous memory lent to a device, as
 /// [`unshare`] lets go of a space's hold on it.
-fn unpin(phys: u64) {
+pub(super) fn unpin(phys: u64) {
     if let Some(info) = FRAMES.info(phys)
         && info.unpin() == 0
     {
@@ -653,7 +682,7 @@ fn unshare_if_anon(phys: u64) -> bool {
 
 impl SpaceObject {
     /// Charges `pages` more pages of anonymous memory to its domain.
-    fn charge(&self, pages: u64) -> Result<()> {
+    pub(super) fn charge(&self, pages: u64) -> Result<()> {
         if let Some(domain) = &self.domain {
             domain.charge(pages).map_err(|_| error(Kernel::NoMemory))?;
         }
@@ -662,11 +691,27 @@ impl SpaceObject {
     }
 
     /// Gives back the charge for `pages` pages it no longer maps.
-    fn uncharge(&self, pages: u64) {
+    pub(super) fn uncharge(&self, pages: u64) {
         if let Some(domain) = &self.domain {
             domain.uncharge(pages);
         }
         self.anon_pages.fetch_sub(pages, Ordering::Relaxed);
+    }
+
+    /// `access` as a page of its private memory gets it when nothing
+    /// writes it: without write access while the space notes written
+    /// pages, so that the first write faults and marks the page.
+    pub(super) fn given(&self, access: UserAccess) -> UserAccess {
+        if self.tracking.load(Ordering::Relaxed) { access.without_write() } else { access }
+    }
+
+    /// Marks the page at `page` of its private memory written, if the
+    /// space notes written pages: a fault made it new, or let a write in.
+    /// Called with the regions locked.
+    fn note_written(&self, page: u64) {
+        if self.tracking.load(Ordering::Relaxed) {
+            Arch::mark_written(&self.arch, page);
+        }
     }
 
     /// Lets go of every page of anonymous memory from `start` to `end`.
@@ -782,7 +827,7 @@ impl SpaceObject {
                 }
             }
         };
-        regions.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+        reserve_region(&mut regions)?;
         let shared = anon.shared.is_some();
         let region = Region {
             start,
@@ -853,7 +898,11 @@ impl SpaceObject {
                 &mut |_, phys, _| {
                     let sharers = FRAMES.info(phys).map_or(1, radix_mm::PageInfo::share_count);
                     PageEdit::Set(
-                        access.map(|a| if shared { a } else { private_access(a, sharers) }),
+                        access.map(
+                            |a| {
+                                if shared { a } else { self.given(private_access(a, sharers)) }
+                            },
+                        ),
                     )
                 },
                 &mut |_| {},
@@ -977,7 +1026,7 @@ impl SpaceObject {
                 }
                 None => self.room_for(&regions, new_pages, how)?,
             };
-            regions.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+            reserve_region(&mut regions)?;
             insert(&mut regions, Region { start: to, ..twice });
             return Ok(to);
         }
@@ -1037,7 +1086,7 @@ impl SpaceObject {
         Self::split_at(regions, end)?;
         // The moved region takes the room its old one leaves; the old
         // place kept empty takes one more.
-        regions.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+        reserve_region(regions)?;
         Arch::move_pages(&self.arch, start, to, pages).map_err(|failed| {
             error(match failed {
                 MapPageError::NoMemory => Kernel::NoMemory,
@@ -1222,7 +1271,12 @@ impl SpaceObject {
                 // makes a page more shared: one space alone stays alone.
                 if anon.shared.is_some() || sharers <= 1 {
                     return match Arch::set_entry(&self.arch, page, phys, Some(access), true) {
-                        Ok(()) => Fault::Resolved,
+                        Ok(()) => {
+                            if anon.shared.is_none() {
+                                self.note_written(page);
+                            }
+                            Fault::Resolved
+                        }
                         Err(_) => Fault::NoMemory,
                     };
                 }
@@ -1242,14 +1296,19 @@ impl SpaceObject {
                 }
                 unshare(phys);
                 region.trim_kept_page(page);
+                self.note_written(page);
                 Fault::Resolved
             }
             Some((phys, None)) => {
                 // Held without access, from before its region allowed it.
                 let sharers = FRAMES.info(phys).map_or(1, radix_mm::PageInfo::share_count);
-                let now =
-                    if anon.shared.is_some() { access } else { private_access(access, sharers) };
-                // Still shared, a write faults again, and copies.
+                let now = if anon.shared.is_some() {
+                    access
+                } else {
+                    self.given(private_access(access, sharers))
+                };
+                // Still shared, or not yet marked written while the space
+                // notes written pages, a write faults again.
                 match Arch::set_entry(&self.arch, page, phys, Some(now), true) {
                     Ok(()) => Fault::Resolved,
                     Err(_) => Fault::NoMemory,
@@ -1268,7 +1327,12 @@ impl SpaceObject {
                 if self.swapped.load(Ordering::Relaxed) > 0
                     && let Some(slot) = Arch::swapped(&self.arch, page)
                 {
-                    return self.swap_in(page, slot, Some(access), wait);
+                    let now = if write { access } else { self.given(access) };
+                    let fault = self.swap_in(page, slot, Some(now), wait);
+                    if fault == Fault::Resolved && write {
+                        self.note_written(page);
+                    }
+                    return fault;
                 }
                 let phys = match self.new_page(region, anon, page, access, wait) {
                     Ok(phys) => phys,
@@ -1279,6 +1343,8 @@ impl SpaceObject {
                     self.uncharge(1);
                     return Fault::NoMemory;
                 }
+                // New since the space's pages were last saved.
+                self.note_written(page);
                 if let Some(file) = &anon.file
                     && let Some(kept) = file.kept_for(access)
                 {
@@ -1560,6 +1626,8 @@ impl SpaceObject {
         }
         let shared = |phys| FRAMES.info(phys).is_some_and(|info| info.share_count() > 1);
         let (phys, _) = Arch::query_entry(&self.arch, page).ok_or(error(Kernel::BadAddress))?;
+        // The caller writes it, and a copy keeps the mark.
+        self.note_written(page);
         // No thread runs here and nothing forks the space, so a page only
         // it maps stays its own.
         if !shared(phys) {
@@ -1637,7 +1705,13 @@ impl SpaceObject {
             // The child maps what this space does, shared memory included.
             child.may_share.store(self.may_share.load(Ordering::Relaxed), Ordering::Release);
             child.vdso.store(self.vdso.load(Ordering::Relaxed), Ordering::Relaxed);
+            // The child's program knows the same old vDSO table this one's
+            // does, and a checkpoint of it names that table's entries.
+            child.vdso_moved.store(self.vdso_moved.load(Ordering::Relaxed), Ordering::Relaxed);
             child.stack.store(self.stack.load(Ordering::Relaxed), Ordering::Relaxed);
+            // The child notes written pages as this space does, and its
+            // pages keep their marks.
+            child.tracking.store(self.tracking.load(Ordering::Relaxed), Ordering::Relaxed);
             for region in regions.iter() {
                 match &region.backing {
                     Backing::Anon(_) => {}
@@ -1751,8 +1825,9 @@ type Found = [(u64, u64); swap::BATCH];
 
 impl SpaceObject {
     /// Gives `child` the pages from `start` to `end` that are swapped out,
-    /// sharing their slots, with this space's regions locked: how many,
-    /// or how many before memory ran out.
+    /// sharing their slots and keeping their written marks, with this
+    /// space's regions locked: how many, or how many before memory ran
+    /// out.
     #[inline(never)]
     fn fork_swapped(
         &self,
@@ -1763,15 +1838,24 @@ impl SpaceObject {
         let mut given = 0;
         let mut at = start;
         while at < end {
-            let (found, n, next) = self.find(at, end, false, |scanned| match scanned {
-                Scanned::Swapped(slot) => Some(slot),
-                Scanned::Frame { .. } => None,
+            let mut found = [(0, 0, false); swap::BATCH];
+            let (mut n, mut next) = (0, end);
+            Arch::holdings(&self.arch, at, end, &mut |virt, holding| {
+                if let Holding::Swapped { slot, written } = holding {
+                    found[n] = (virt, slot, written);
+                    n += 1;
+                    if n == found.len() {
+                        next = virt + PAGE_SIZE;
+                        return false;
+                    }
+                }
+                true
             });
-            for &(virt, slot) in &found[..n] {
+            for &(virt, slot, written) in &found[..n] {
                 if !swap::share(slot) {
                     return Err(given);
                 }
-                if Arch::set_swapped(&child.arch, virt, slot).is_err() {
+                if Arch::set_swapped(&child.arch, virt, slot, written).is_err() {
                     swap::free(slot);
                     return Err(given);
                 }
@@ -1927,9 +2011,11 @@ impl SpaceObject {
                     unshare(phys);
                     out += 1;
                 } else {
-                    // Back as it was: its table is there, with the regions
-                    // locked, so nothing need be made.
-                    let _ = Arch::set_entry(&self.arch, virt, phys, Some(access), false);
+                    // Back as it was, with its written mark: its table is
+                    // there, with the regions locked, so nothing need be
+                    // made.
+                    let _ =
+                        Arch::set_entry(&self.arch, virt, phys, Some(self.given(access)), false);
                     swap::free(first + k as u64);
                 }
             }
@@ -1942,7 +2028,13 @@ impl SpaceObject {
     /// Reads the page at `page` back from `slot`, with `access` (`None`:
     /// held without access), with the regions locked: [`Fault::Short`] if
     /// memory is short and not `wait`.
-    fn swap_in(&self, page: u64, slot: u64, access: Option<UserAccess>, wait: bool) -> Fault {
+    pub(super) fn swap_in(
+        &self,
+        page: u64,
+        slot: u64,
+        access: Option<UserAccess>,
+        wait: bool,
+    ) -> Fault {
         if slot == swap::POISONED {
             return Fault::Poisoned;
         }
@@ -1983,7 +2075,7 @@ impl SpaceObject {
                         _ => None,
                     });
                 for &(virt, slot) in &found[..n] {
-                    match self.swap_in(virt, slot, anon.access, true) {
+                    match self.swap_in(virt, slot, anon.access.map(|a| self.given(a)), true) {
                         Fault::Resolved => {}
                         fault => return Err(fault),
                     }

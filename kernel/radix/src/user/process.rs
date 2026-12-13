@@ -67,13 +67,16 @@ use radix_abi::address_space::USER_TOP;
 use radix_abi::capability::ObjectKind as AbiKind;
 use radix_abi::errors::Kernel;
 use radix_abi::process::{
-    self, EXIT_FAULT, EXIT_STOPPED, KEEP_SLOTS, MAX_SLOTS, MIN_SLOTS, NAME_MAX, ProcessState,
-    UNLIMITED,
+    self, EXIT_FAULT, EXIT_STOPPED, IO_LEVELS, IoClass, KEEP_SLOTS, MAX_SLOTS, MIN_SLOTS, NAME_MAX,
+    ProcessState, UNLIMITED,
 };
 use radix_cap::{Derivation, ObjectKind, Rights, SLOT_BYTES, SlotRef, SpaceId};
+use radix_checkpoint::process::ProcessRecord;
+use radix_checkpoint::{Writer, tags};
 use radix_hal::UserMode;
 use radix_klog::info;
 use radix_mm::{Flags, HEAP, Kmalloc, PAGE_SIZE};
+use radix_posix::clocks::ClockOffsets;
 use radix_sched::Split;
 use radix_sync::{Mutex, SpinLock};
 
@@ -130,6 +133,11 @@ pub enum Start {
     /// With every register as given: a forked thread, which goes on where
     /// its parent called `fork`.
     Registers(<Arch as UserMode>::UserRegisters),
+    /// With every register as given, at the number in its process's number
+    /// space a checkpoint gave it, through the return path a system call
+    /// takes (radix-process(2)'s `restore_thread`): it takes its pending
+    /// signals and runs again the call a settle ended before it goes on.
+    Restored(<Arch as UserMode>::UserRegisters, u32),
 }
 
 /// A process.
@@ -529,6 +537,11 @@ impl ProcessObject {
         result
     }
 
+    /// The domain its threads run in.
+    pub fn domain(&self) -> &DomainRef {
+        self.account.domain()
+    }
+
     /// Its number: its machine number, unique since boot, which the
     /// native methods take and give.
     pub fn number(&self) -> u64 {
@@ -563,6 +576,13 @@ impl ProcessObject {
             return None;
         }
         self.state.lock().memberships.as_ref()?.numbers.clone()
+    }
+
+    /// How far the clocks it reads are from the machine's: its number
+    /// space's offsets (ADR 0956), none in the machine's. Takes its state's
+    /// lock, as [`Self::numbers`] does.
+    pub fn clock_offsets(&self) -> ClockOffsets {
+        self.numbers().map_or(ClockOffsets::NONE, |numbers| numbers.clock_offsets())
     }
 
     /// The number space its children are made in, when `unshare` made one
@@ -710,11 +730,39 @@ impl ProcessObject {
         })
     }
 
+    /// Makes it a member of number space `space` at number `number`, as
+    /// [`Self::join_numbers`] does at the next free one: a process restored
+    /// at the number it had (radix-process(2)'s `restore`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::join_numbers`], and occupied if `number` is taken.
+    pub fn join_numbers_at(&self, space: &NumbersRef, number: u32) -> Result<()> {
+        self.join_at(Some(number), |old| {
+            let mut record = old.map_or_else(Memberships::none, Clone::clone);
+            record.numbers = Some(space.clone());
+            record.children = None;
+            record.owners.numbers = Owner::Initial;
+            record.owners.children = Owner::Initial;
+            record.record()
+        })
+    }
+
     /// The part of [`Self::join_memberships`] and [`Self::join_numbers`]
     /// they share: `make` gives the new record from the one it has now,
     /// which stays its own only if no other call changed it meanwhile.
     fn join_with(
         &self,
+        make: impl FnOnce(Option<&Memberships>) -> Result<MembershipsRef>,
+    ) -> Result<()> {
+        self.join_at(None, make)
+    }
+
+    /// [`Self::join_with`], at `number` in the new number space if one is
+    /// given, or the next free one.
+    fn join_at(
+        &self,
+        number: Option<u32>,
         make: impl FnOnce(Option<&Memberships>) -> Result<MembershipsRef>,
     ) -> Result<()> {
         let unstarted = |state: &State| {
@@ -752,13 +800,21 @@ impl ProcessObject {
             return Err(error(Kernel::InvalidArgument));
         }
         if let Some((space, room)) = room {
-            let local = space.take_from(room, self.number, old_numbers)?;
+            let local = match number {
+                Some(number) => space.claim_from(room, number, self.number, old_numbers)?,
+                None => space.take_from(room, self.number, old_numbers)?,
+            };
             self.local.store(local, Ordering::Release);
         }
         let replaced = state.memberships.replace(memberships.clone());
         drop(state);
         drop(replaced);
-        Ok(())
+        // Its vDSO reads its new number space's clocks, if it was mapped
+        // before it joined.
+        match self.space() {
+            Some(space) => super::vdso::set_offsets(&space, memberships.numbers.as_ref()),
+            None => Ok(()),
+        }
     }
 
     /// Whether the system cannot go on without it: Spark, whose end stops
@@ -766,6 +822,112 @@ impl ProcessObject {
     /// handler for (`posix::signal`).
     pub fn is_vital(&self) -> bool {
         self.on_exit.is_some()
+    }
+
+    /// Writes the parts of its checkpoint record it keeps itself: its
+    /// name, its program's arguments, memory.jit and its I/O priority.
+    /// `super::checkpoint` writes its numbers and its end from its state,
+    /// and the rest from its POSIX state, its Linux side and its
+    /// credentials.
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        // Not in a record: its machine number, slots, memory, domain,
+        // network and login, which the keeper restores it into; how far
+        // it has gone (its state and the marks of its end, written from
+        // `state`); what it has counted (CPU time, switches, bytes moved),
+        // which starts again; what waits on it or watches it, which is
+        // made again by those that wait; and what the POSIX layer and
+        // the Linux side keep (`posix`, `linux`, the file size limit that
+        // follows RLIMIT_FSIZE), written beside their state. A traced
+        // process is refused before this, and record locks and semaphore
+        // undo adjustments go with the files and System V objects.
+        let ProcessObject {
+            number: _,
+            numbered: _,
+            name,
+            credentials: _,
+            in_machine_map: _,
+            cspace: _,
+            keep: _,
+            space: _,
+            account: _,
+            state: _,
+            ending: _,
+            exited: _,
+            live_threads: _,
+            on_exit: _,
+            pending: _,
+            made: _,
+            grown: _,
+            network: _,
+            exited_ns: _,
+            exited_ticks: _,
+            exited_switches: _,
+            split: _,
+            started_ns: _,
+            read_bytes: _,
+            written_bytes: _,
+            disk_read_bytes: _,
+            disk_written_bytes: _,
+            file_size_limit: _,
+            io_priority: _,
+            args,
+            posix: _,
+            child_events: _,
+            child_notify: _,
+            signal_events: _,
+            signal_waiters: _,
+            polled: _,
+            stopped: _,
+            posix_child: _,
+            record_locks: _,
+            sem_undo: _,
+            trace: _,
+            traced: _,
+            jit,
+            jit_refused,
+            linux: _,
+            local: _,
+            login: _,
+        } = self;
+        writer.bytes(tags::process::NAME, name.lock().as_str().as_bytes());
+        if let Some(args) = args.lock().as_ref() {
+            writer.bytes(tags::process::ARGS, args);
+        }
+        let jit = [jit.load(Ordering::Acquire), jit_refused.load(Ordering::Acquire)];
+        writer.words(tags::process::JIT, &jit.map(u64::from));
+        let (class, level) = self.io_priority();
+        writer.words(tags::process::IO_PRIORITY, &[u64::from(class), u64::from(level)]);
+    }
+
+    /// Takes the parts of a process record [`Self::save`] writes, which
+    /// the record checked, as the calls that set them would: a name of
+    /// UTF-8, an I/O class and level `set_io_priority` takes, and
+    /// memory.jit only if the process has it, as only a holder of the jit
+    /// capability gives it (radix-jit(2)'s `allow`): its keeper, before
+    /// the restore.
+    ///
+    /// # Errors
+    ///
+    /// invalid_argument for a name or an I/O priority those refuse;
+    /// not_permitted for memory.jit the process was not given.
+    pub fn load(&self, record: &ProcessRecord<'_>) -> Result<()> {
+        let name = core::str::from_utf8(record.name).map_err(|_| error(Kernel::InvalidArgument))?;
+        let (class, level) = record.io_priority;
+        if IoClass::from_raw(class).is_none() || level >= IO_LEVELS {
+            return Err(error(Kernel::InvalidArgument));
+        }
+        if record.jit && !self.jit() {
+            return Err(Kernel::NotPermitted.status(tags::process::JIT));
+        }
+        self.set_name(Name::new(name));
+        if let Some(args) = record.args {
+            self.set_args(args);
+        }
+        if record.jit_refused {
+            self.refuse_jit();
+        }
+        self.set_io_priority(class, level);
+        Ok(())
     }
 
     /// Notes that it has taken a POSIX record lock.
@@ -1335,9 +1497,38 @@ impl ProcessObject {
         // Its machine number: the process's, for the first thread and the
         // one `exec` starts, or a new one, which in a number space is taken
         // here, so that its numbers there are given before it can run.
+        // A restored thread has the number its record gives: the
+        // process's for the thread that leads it, or that number claimed.
         let numbers = process.numbers();
         let mut given = None;
-        if !process.numbered.swap(true, Ordering::Relaxed) {
+        // Whether this thread took the process's own number from those
+        // started after it, which a spawn that fails gives back.
+        let mut took_own = false;
+        let restored = match start {
+            Start::Restored(.., local) => Some(local),
+            Start::Fresh(..) | Start::Registers(..) => None,
+        };
+        if let Some(local) = restored {
+            let space = numbers.as_ref().ok_or(error(Kernel::InvalidArgument))?;
+            if u64::from(local) == process.local_number() {
+                if process.numbered.swap(true, Ordering::Relaxed) {
+                    return Err(process.restored_leader_refusal());
+                }
+                took_own = true;
+                options = options.number(process.number);
+            } else {
+                let machine = sched::take_number();
+                space.set_aside(None)?.claim(local, machine, false, false)?;
+                options = options.number(machine);
+                given = Some(machine);
+                // A process whose leading thread ended before the
+                // checkpoint is restored without it, and no thread started
+                // after has the process's number, as on Linux.
+                took_own = !process.numbered.swap(true, Ordering::Relaxed);
+            }
+            user.local.store(local, Ordering::Release);
+        } else if !process.numbered.swap(true, Ordering::Relaxed) {
+            took_own = true;
             options = options.number(process.number);
             user.local.store(process.local.load(Ordering::Acquire), Ordering::Release);
         } else if let Some(space) = &numbers {
@@ -1354,6 +1545,9 @@ impl ProcessObject {
             // Never made: its numbers go now.
             if let (Some(space), Some(machine)) = (&numbers, given) {
                 space.release(machine);
+            }
+            if took_own {
+                process.numbered.store(false, Ordering::Relaxed);
             }
             match err {
                 SpawnError::Stopping => error(Kernel::Gone),
@@ -1398,7 +1592,11 @@ impl ProcessObject {
             // under this lock, which a TSYNC holds too, so that the new
             // thread gets the chain the TSYNC gives or is in the list it
             // gives it to (ADR 0623).
-            if let Some(starter) = sched::current().and_then(|me| me.user().cloned()) {
+            // A restored thread has its record's, which `prepare` gave it,
+            // and nothing of the keeper that starts it.
+            if let Some(starter) = sched::current().and_then(|me| me.user().cloned())
+                && restored.is_none()
+            {
                 user.linux.seccomp.inherit(&starter.linux.seccomp);
             }
             if let Some(filter) = &exec_filter {
@@ -1424,6 +1622,21 @@ impl ProcessObject {
         set_ready(&user);
         sched::release(&thread);
         Ok(thread)
+    }
+
+    /// Why the thread that leads it, restored at its own number, cannot
+    /// be started now: occupied if one has its number already, and
+    /// invalid_argument, detail the record's number, if another thread was
+    /// restored first, which made the process one whose leader had ended.
+    #[cold]
+    fn restored_leader_refusal(&self) -> radix_abi::Status {
+        let mut led = false;
+        self.with_threads(&mut |threads| led = threads.iter().any(|t| t.id() == self.number));
+        if led {
+            error(Kernel::Occupied)
+        } else {
+            Kernel::InvalidArgument.status(tags::thread::NUMBER)
+        }
     }
 
     /// Ends it with exit code `code`, unless it is ending already, as
@@ -1573,6 +1786,9 @@ impl ProcessObject {
         if let Some(last) = last {
             sched::leave_domain(last);
         }
+        // As its domain's server, if it was (ADR 0953): the domain may
+        // have another, as Hull starts linuxd again.
+        self.account.domain().end_server(self.number);
         let (code, notify) = {
             let mut state = self.state.lock();
             state.phase = ProcessState::Exited;
@@ -1899,6 +2115,15 @@ pub fn method(
         }
         process::SIGNAL_LOGIN if ProcessRef::ptr_eq(target, &user.process) => {
             super::logins::signal_login(user, label, args)
+        }
+        process::SAVE => super::checkpoint::save(target, label, args),
+        process::SAVE_THREAD => super::checkpoint::save_thread(target, label, args),
+        process::RESTORE => super::checkpoint::restore(user, target, label, args),
+        process::RESTORE_THREAD => super::checkpoint::restore_thread(target, label, args),
+        process::DESCRIBE => super::checkpoint::describe(user, target, label, args),
+        process::COPY_OUT => super::checkpoint::copy_out(user, target, label, args),
+        process::SLOTS_USED if !ProcessRef::ptr_eq(target, &user.process) => {
+            super::checkpoint::slots_used(found, target, label, args)
         }
         _ if label >= process::FORK => posix::method(user, slot, target, label, args),
         _ => Err(error(Kernel::NoSuchMethod)),

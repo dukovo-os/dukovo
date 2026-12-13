@@ -38,7 +38,7 @@ pub fn termios_size(size: u64) -> Option<usize> {
 const DISABLED: u8 = 0;
 
 /// The most complete lines canonical input holds before more are read.
-const LINES: usize = 64;
+pub const LINES: usize = 64;
 
 /// A terminal's settings: the fields of `struct termios`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,6 +227,32 @@ pub struct Ldisc<B> {
     pub output_stopped: bool,
 }
 
+/// The furthest column a restored line discipline takes, as Linux keeps
+/// the column in an unsigned int. Output and erasing add to the column a
+/// few at a time, so from any column up to this no count overflows; a
+/// line of text longer than 65535 columns is real, and is kept.
+pub const COLUMN_MAX: usize = u32::MAX as usize;
+
+/// What a checkpoint keeps of a line discipline besides its settings and
+/// its input's bytes ([`Ldisc::saved`], [`Ldisc::restore`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Saved {
+    /// The bytes of the complete lines, at the front of the input.
+    pub complete: usize,
+    /// Whether the next byte is taken as it is (after LNEXT).
+    pub literal: bool,
+    /// The cursor's column.
+    pub column: usize,
+    /// The column the line being edited started at.
+    pub edit_column: usize,
+    /// Whether output is stopped.
+    pub output_stopped: bool,
+    /// The lengths of the complete lines, oldest first, in canonical mode.
+    pub lines: [u16; LINES],
+    /// How many of `lines` there are.
+    pub line_count: usize,
+}
+
 impl<B: AsRef<[u8]> + AsMut<[u8]>> Ldisc<B> {
     /// A line discipline with the default settings, whose input goes in
     /// `buf` (4 KiB is Linux's).
@@ -272,6 +298,61 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> Ldisc<B> {
         if settings.iflag & IXON == 0 {
             self.output_stopped = false;
         }
+    }
+
+    /// What a checkpoint keeps of it besides its settings and its input's
+    /// bytes, which [`Ldisc::input`] shows.
+    pub fn saved(&self) -> Saved {
+        let mut lines = [0u16; LINES];
+        for (at, len) in lines.iter_mut().take(self.lines_count).enumerate() {
+            *len = self.lines[(self.lines_head + at) % LINES];
+        }
+        Saved {
+            complete: self.complete,
+            literal: self.literal,
+            column: self.column,
+            edit_column: self.edit_column,
+            output_stopped: self.output_stopped,
+            lines,
+            line_count: self.lines_count,
+        }
+    }
+
+    /// Its input, oldest first, without taking it.
+    pub fn input(&self) -> &Ring<B> {
+        &self.input
+    }
+
+    /// Makes it hold `input`, typed and not read, as `saved` says it was
+    /// edited, keeping its settings: what a restore gives a new terminal.
+    /// `false`, and nothing changed, if they do not fit together: more
+    /// input than it holds, complete lines that are not the input's first
+    /// bytes, or, in canonical mode, whose lengths do not add up to them,
+    /// or a column past [`COLUMN_MAX`]. The column may be left of where the
+    /// line being edited started: a program's `\r` moves it there.
+    pub fn restore(&mut self, saved: &Saved, input: &[u8]) -> bool {
+        let lines = saved.lines.get(..saved.line_count).unwrap_or_default();
+        let sum: usize = lines.iter().map(|&len| usize::from(len)).sum();
+        let fits = input.len() <= self.input.capacity()
+            && saved.complete <= input.len()
+            && saved.line_count <= LINES
+            && saved.column <= COLUMN_MAX
+            && saved.edit_column <= COLUMN_MAX
+            && if self.settings.canonical() { sum == saved.complete } else { lines.is_empty() };
+        if !fits {
+            return false;
+        }
+        self.input.clear();
+        self.input.push(input);
+        self.lines = saved.lines;
+        self.lines_head = 0;
+        self.lines_count = saved.line_count;
+        self.complete = saved.complete;
+        self.literal = saved.literal;
+        self.column = saved.column;
+        self.edit_column = saved.edit_column;
+        self.output_stopped = saved.output_stopped;
+        true
     }
 
     /// Drops the input not read yet.

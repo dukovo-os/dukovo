@@ -631,6 +631,29 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
         Ok(caller)
     }
 
+    /// Whether process `pid`, not in the tree, may join it in process
+    /// group `group` of session `session`, as a restore puts a process
+    /// back, and the invariants hold after: a session's leader leads its
+    /// own group and never leaves the session; and a group is in one
+    /// session, its members' and that of the process it is named for,
+    /// which `setsid` keeps in the session while the group lives. Members
+    /// in group or session `pid` are in those it names for itself.
+    pub fn fits(&self, pid: u64, group: u64, session: u64) -> bool {
+        if session == pid && group != pid {
+            return false;
+        }
+        let named_for = |id: u64| self.get(id).filter(|_| id != pid);
+        let group_fits =
+            self.members.iter().filter(|m| m.group == group).all(|m| m.session == session)
+                && named_for(group).is_none_or(|leader| leader.session == session);
+        let session_fits = named_for(session)
+            .is_none_or(|leader| leader.session == session && leader.group == session);
+        let own_fit = self.members.iter().all(|m| {
+            (m.group != pid || m.session == session) && (m.session != pid || session == pid)
+        });
+        group_fits && session_fits && own_fit
+    }
+
     /// Whether process group `group` is orphaned: no member of it has a
     /// parent in another process group of the same session, so no shell
     /// is left to continue it.
@@ -648,6 +671,13 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
     /// Whether any member of process group `group` is stopped.
     pub fn has_stopped(&self, group: u64) -> bool {
         self.members.iter().any(|m| m.group == group && m.life == Life::Stopped)
+    }
+
+    /// Whether a member, live or not, is in process group or session
+    /// `id`: whether a number space holds the number of a reaped leader
+    /// (`numbers::Numbers::hold`).
+    pub fn names_group_or_session(&self, id: u64) -> bool {
+        self.members.iter().any(|m| m.group == id || m.session == id)
     }
 
     /// Whether any live member is in process group `group`.

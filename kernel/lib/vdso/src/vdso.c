@@ -14,6 +14,11 @@
  * offset and as much of its slew as has been applied, as the kernel works
  * it out (radix_hal::clock::Fields::at).
  *
+ * The page below that holds the offsets of the program's number space
+ * (ADR 0956), as Linux's time namespaces have them: CLOCK_MONOTONIC and
+ * CLOCK_BOOTTIME read that much from the machine's, never below 0, as the
+ * kernel's own reading for the process does (radix_posix::clocks).
+ *
  * Linux programs call the `__vdso_` functions, and the names without the
  * prefix, of version LINUX_2.6, as Linux's: each makes Linux's system call
  * for what it cannot read here (a clock it does not have, or a time of day
@@ -24,6 +29,9 @@
  * The code must work wherever it is mapped: it is built position
  * independent, with no relocations and nothing written (build.rs checks
  * the image), and calls nothing.
+ *
+ * Every exported name is an entry of the entry table (ADR 0955), which
+ * jumps to the function: see the end of this file.
  */
 
 #include <stdint.h>
@@ -68,8 +76,7 @@ struct linux_timezone {
 };
 
 extern const struct dukovo_clock_page dukovo_clock_page __attribute__((visibility("hidden")));
-
-#define EXPORT __attribute__((visibility("default")))
+extern const struct dukovo_clock_offsets dukovo_clock_offsets __attribute__((visibility("hidden")));
 
 /* A field of the page, read once. */
 #define FIELD(name) __atomic_load_n(&dukovo_clock_page.name, __ATOMIC_RELAXED)
@@ -135,6 +142,17 @@ static uint64_t wall(const struct reading *r) {
 	return (uint64_t)at;
 }
 
+/* `ns`, a reading of the machine's clock, moved by `offset` as the number
+ * space's clock is, held between 0 and the last nanosecond. */
+static uint64_t moved(uint64_t ns, int64_t offset) {
+	__int128 at = (__int128)ns + offset;
+	if(at < 0)
+		return 0;
+	if(at > (__int128)UINT64_MAX)
+		return UINT64_MAX;
+	return (uint64_t)at;
+}
+
 /* Whether `clock` is one this file reads. */
 static int readable(int clock) {
 	switch(clock) {
@@ -159,8 +177,10 @@ static int clock_ns(int clock, uint64_t *ns) {
 		if(!r.wall_known)
 			return -1;
 		*ns = wall(&r);
+	} else if(clock == CLOCK_BOOTTIME) {
+		*ns = moved(r.now, dukovo_clock_offsets.boottime_ns);
 	} else {
-		*ns = r.now;
+		*ns = moved(r.now, dukovo_clock_offsets.monotonic_ns);
 	}
 	return 0;
 }
@@ -177,11 +197,11 @@ static long linux_call(long number, long first, long second, long third) {
 
 /* Dukovo's C library's clock: `clock` as radix-process(2)'s ClockKind
  * numbers it, in nanoseconds at `ns`. */
-EXPORT int __dukovo_clock_read(int clock, uint64_t *ns) {
+int dukovo_clock_read(int clock, uint64_t *ns) {
 	return clock_ns(clock, ns);
 }
 
-EXPORT int __vdso_clock_gettime(int clock, struct linux_timespec *ts) {
+int vdso_clock_gettime(int clock, struct linux_timespec *ts) {
 	uint64_t ns;
 	if(clock_ns(clock, &ns))
 		return (int)linux_call(SYS_CLOCK_GETTIME, clock, (long)ts, 0);
@@ -190,7 +210,7 @@ EXPORT int __vdso_clock_gettime(int clock, struct linux_timespec *ts) {
 	return 0;
 }
 
-EXPORT int __vdso_gettimeofday(struct linux_timeval *tv, struct linux_timezone *tz) {
+int vdso_gettimeofday(struct linux_timeval *tv, struct linux_timezone *tz) {
 	if(tv) {
 		uint64_t ns;
 		if(clock_ns(CLOCK_REALTIME, &ns))
@@ -206,7 +226,7 @@ EXPORT int __vdso_gettimeofday(struct linux_timeval *tv, struct linux_timezone *
 	return 0;
 }
 
-EXPORT int64_t __vdso_time(int64_t *t) {
+int64_t vdso_time(int64_t *t) {
 	uint64_t ns;
 	if(clock_ns(CLOCK_REALTIME, &ns))
 		return linux_call(SYS_TIME, (long)t, 0, 0);
@@ -216,7 +236,7 @@ EXPORT int64_t __vdso_time(int64_t *t) {
 	return seconds;
 }
 
-EXPORT int __vdso_clock_getres(int clock, struct linux_timespec *res) {
+int vdso_clock_getres(int clock, struct linux_timespec *res) {
 	if(!readable(clock))
 		return (int)linux_call(SYS_CLOCK_GETRES, clock, (long)res, 0);
 	/* The kernel's clocks count nanoseconds. */
@@ -227,7 +247,7 @@ EXPORT int __vdso_clock_getres(int clock, struct linux_timespec *res) {
 	return 0;
 }
 
-EXPORT int __vdso_getcpu(uint32_t *cpu, uint32_t *node, void *cache) {
+int vdso_getcpu(uint32_t *cpu, uint32_t *node, void *cache) {
 	uint64_t flags = FIELD(flags);
 	uint32_t number;
 	if(flags & DUKOVO_CLOCK_CPU_RDPID) {
@@ -249,12 +269,65 @@ EXPORT int __vdso_getcpu(uint32_t *cpu, uint32_t *node, void *cache) {
 	return 0;
 }
 
-/* The names without the prefix, as Linux's vDSO has them. */
-EXPORT int clock_gettime(int, struct linux_timespec *)
-		__attribute__((weak, alias("__vdso_clock_gettime")));
-EXPORT int gettimeofday(struct linux_timeval *, struct linux_timezone *)
-		__attribute__((weak, alias("__vdso_gettimeofday")));
-EXPORT int64_t time(int64_t *) __attribute__((weak, alias("__vdso_time")));
-EXPORT int clock_getres(int, struct linux_timespec *)
-		__attribute__((weak, alias("__vdso_clock_getres")));
-EXPORT int getcpu(uint32_t *, uint32_t *, void *) __attribute__((weak, alias("__vdso_getcpu")));
+/*
+ * The entry table (ADR 0955): an entry of 16 bytes for each function, in
+ * this order, which never changes: new entries go at the end. An entry is
+ * a jump to its function and int3 padding, and the exported names are the
+ * entries, so the address a program keeps of a function leads to that
+ * function in every build of the vDSO. A program checkpointed on one
+ * kernel and restored on another, with another build, goes on calling
+ * the right code. vdso.lds puts the table at a fixed offset of the image,
+ * and build.rs checks every entry.
+ */
+#define ENTRIES 6
+
+#define ENTRY(name, function) \
+	".globl " #name "\n" \
+	".type " #name ", @function\n" \
+	".size " #name ", 16\n" \
+	#name ":\n" \
+	".cfi_startproc\n" \
+	"jmp " #function "\n" \
+	".cfi_endproc\n" \
+	".balign 16, 0xcc\n"
+
+/* A name without the prefix, as Linux's vDSO has them: the same entry. */
+#define ALIAS(name, of) \
+	".weak " #name "\n" \
+	".type " #name ", @function\n" \
+	".size " #name ", 16\n" \
+	".set " #name ", " #of "\n"
+
+__asm__(".pushsection .dukovo_entries, \"ax\", @progbits\n"
+	".balign 16, 0xcc\n"
+	ENTRY(__vdso_clock_gettime, vdso_clock_gettime)
+	ENTRY(__vdso_gettimeofday, vdso_gettimeofday)
+	ENTRY(__vdso_time, vdso_time)
+	ENTRY(__vdso_clock_getres, vdso_clock_getres)
+	ENTRY(__vdso_getcpu, vdso_getcpu)
+	ENTRY(__dukovo_clock_read, dukovo_clock_read)
+	".popsection\n"
+	ALIAS(clock_gettime, __vdso_clock_gettime)
+	ALIAS(gettimeofday, __vdso_gettimeofday)
+	ALIAS(time, __vdso_time)
+	ALIAS(clock_getres, __vdso_clock_getres)
+	ALIAS(getcpu, __vdso_getcpu));
+
+#define STRING(x) #x
+#define NUMBER(x) STRING(x)
+
+/*
+ * The note that describes the table (radix_vdso's NT_DUKOVO_TABLE): its
+ * name "Dukovo", then the version of the table's rules, 2, as the version
+ * node DUKOVO_2 says, and how many entries it has.
+ */
+__asm__(".pushsection .note.dukovo, \"a\", @note\n"
+	".balign 4\n"
+	".long 7\n"
+	".long 8\n"
+	".long 1\n"
+	".asciz \"Dukovo\"\n"
+	".balign 4\n"
+	".long 2\n"
+	".long " NUMBER(ENTRIES) "\n"
+	".popsection\n");

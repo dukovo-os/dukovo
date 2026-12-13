@@ -174,11 +174,38 @@ impl UserMap {
     /// A map made whole (a container's), or below one, has outside ids that
     /// stand for no machine id.
     pub fn of_machine(&self) -> bool {
+        self.topmost().pending
+    }
+
+    /// The map its parents lead to last, the one made below the machine's:
+    /// itself if it has no parent.
+    fn topmost(&self) -> &UserMap {
         let mut at = self;
         while let Some(parent) = &at.parent {
             at = parent;
         }
-        at.pending
+        at
+    }
+
+    /// Whose ids the outside ids of its ranges are, which compose those of
+    /// every map below them into the topmost map's ([`set_ranges`]): 0 for
+    /// the machine's ([`UserMap::of_machine`]), else the number of its
+    /// topmost map, made whole, whose outside ids stand for no machine id
+    /// and mean something only to the maps below it. Ids of the same space
+    /// are one id however the maps in it show them, as Linux's kernel ids
+    /// are.
+    pub fn id_space(&self) -> u64 {
+        let top = self.topmost();
+        if top.pending { 0 } else { top.id }
+    }
+
+    /// The machine user and group that its space's outside ids give the
+    /// person who made it ([`UserMap::id_space`]), as a map made whole gives
+    /// that person's own ids alone: what a machine id of theirs is in that
+    /// space, where every other machine id is none.
+    pub fn space_maker(&self) -> (u32, u32) {
+        let top = self.topmost();
+        (top.map.owner, top.map.owner_group)
     }
 
     /// Whether it lies below `above`: `above` is one of the maps its

@@ -318,7 +318,9 @@ pub struct PerNetwork {
     /// Names the container is also known by on the network.
     #[serde(default, deserialize_with = "list")]
     pub aliases: Vec<String>,
-    /// A fixed MAC address: refused.
+    /// A fixed MAC address: a macvlan link's own, or on a bridge network
+    /// the one made from the container's IPv4 address, which a restore asks
+    /// for; any other is refused.
     #[serde(default)]
     pub static_mac: Option<String>,
     /// The interface's name in the container.

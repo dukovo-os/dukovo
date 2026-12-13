@@ -141,8 +141,11 @@ fn cpu_times(source: &[u8]) -> Vec<(u32, CpuTimes)> {
 
 /// `/proc/stat`, from the text of `/processes/stat`, with `processes`,
 /// the number of processes the kernel lists, as the count of forks,
-/// which it does not keep.
-pub fn stat(source: &[u8], processes: usize) -> String {
+/// which it does not keep. The boot time is moved back by `boottime_ns`,
+/// the offset of the container's CLOCK_BOOTTIME (ADR 0956), as Linux
+/// moves it in a time namespace, so that it and the uptime still add up
+/// to the time of day.
+pub fn stat(source: &[u8], processes: usize, boottime_ns: i64) -> String {
     let cpus = cpu_times(source);
     let get = |key: &str| number(source, key).unwrap_or(0);
     let mut page = Page::new();
@@ -161,7 +164,8 @@ pub fn stat(source: &[u8], processes: usize) -> String {
     }
     page.line(format_args!("intr 0"));
     page.line(format_args!("ctxt {}", get("switches")));
-    page.line(format_args!("btime {}", get("boot_time_ns") / 1_000_000_000));
+    let boot_ns = get("boot_time_ns").saturating_sub_signed(boottime_ns);
+    page.line(format_args!("btime {}", boot_ns / 1_000_000_000));
     page.line(format_args!("processes {processes}"));
     page.line(format_args!("procs_running {}", get("running")));
     page.line(format_args!("procs_blocked {}", get("disk_waiting")));
@@ -169,12 +173,13 @@ pub fn stat(source: &[u8], processes: usize) -> String {
     page.finish()
 }
 
-/// `/proc/uptime`: the seconds since boot, and the seconds every CPU has
-/// idled added up, each with two decimals.
-pub fn uptime(uptime: &[u8], stat: &[u8]) -> String {
+/// `/proc/uptime`: the seconds since boot, as the container's
+/// CLOCK_BOOTTIME reads them with its offset `boottime_ns` (ADR 0956), and
+/// the seconds every CPU has idled added up, each with two decimals.
+pub fn uptime(uptime: &[u8], stat: &[u8], boottime_ns: i64) -> String {
     let hundredths = |ns: u64| format!("{}.{:02}", ns / 1_000_000_000, ns / 10_000_000 % 100);
     let idle_ticks: u64 = cpu_times(stat).iter().map(|(_, times)| times.idle).sum();
-    let up = number(uptime, "uptime_ns").unwrap_or(0);
+    let up = number(uptime, "uptime_ns").unwrap_or(0).saturating_add_signed(boottime_ns);
     format!("{} {}\n", hundredths(up), hundredths(idle_ticks * NS_PER_TICK))
 }
 
@@ -341,7 +346,7 @@ mod tests {
 
     #[test]
     fn stat_has_a_line_a_cpu_in_ticks() {
-        let text = stat(STAT, 42);
+        let text = stat(STAT, 42, 0);
         let golden = "cpu  300 0 60 1700 0 0 0 0 0 0
 cpu0 100 0 50 900 0 0 0 0 0 0
 cpu1 200 0 10 800 0 0 0 0 0 0
@@ -358,8 +363,21 @@ softirq 0 0 0 0 0 0 0 0 0 0 0
 
     #[test]
     fn uptime_adds_the_idle_time_of_every_cpu() {
-        assert_eq!(uptime(b"uptime_ns: 123456789012\n", STAT), "123.45 17.00\n");
-        assert_eq!(uptime(b"", b""), "0.00 0.00\n");
+        assert_eq!(uptime(b"uptime_ns: 123456789012\n", STAT, 0), "123.45 17.00\n");
+        assert_eq!(uptime(b"", b"", 0), "0.00 0.00\n");
+    }
+
+    #[test]
+    fn a_containers_uptime_and_boot_time_move_by_its_boot_time_offset() {
+        let day = 86_400_000_000_000;
+        let up = b"uptime_ns: 123456789012\n";
+        assert_eq!(uptime(up, STAT, day), "86523.45 17.00\n");
+        // Never below 0.
+        assert_eq!(uptime(up, STAT, -2 * day), "0.00 17.00\n");
+        // The time of day at boot moves the other way, so that it and the
+        // uptime add up to the same time of day.
+        assert!(stat(STAT, 42, day).contains("\nbtime 1699913600\n"));
+        assert!(stat(STAT, 42, -day).contains("\nbtime 1700086400\n"));
     }
 
     #[test]

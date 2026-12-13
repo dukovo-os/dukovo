@@ -16,6 +16,14 @@
 //! over a socket are the slots the native `send_files` and `receive_files`
 //! move.
 //!
+//! A peer's credentials (`SO_PEERCRED`, `SCM_CREDENTIALS`) are those the
+//! kernel recorded, the peer's machine number and its effective ids when
+//! the connection was made or its real ids when it sent, each as the space
+//! of its user map keeps it (`crate::fs::socket::Ids`), as the caller sees
+//! them, as Linux translates them into the reader's namespaces: the process
+//! by its number in the caller's number space, 0 outside it, and the ids
+//! through the caller's user map (`crate::fs::socket::Peer::ids_seen_by`).
+//!
 //! The calls that take or give a Radix record (a network address, a
 //! socket's name, the slots of descriptors) run the native method's work on
 //! records in the kernel's memory (`crate::user::files`), so the call maps
@@ -45,14 +53,16 @@ use radix_linux::sockets::{
 };
 use radix_mm::Kmalloc;
 use radix_vfs::Out;
+use radix_vfs::owners::{OVERFLOW_ID, UNMAPPED};
 
 use super::files::directory as call_directory;
 use super::files::{at_path, delete, descriptor, given, into_free, on_object};
 use super::{
-    Args, Error, Result, copy_in, copy_out, fail, is, kmalloc, paths, process as linux_process,
-    results,
+    Args, Error, Result, copy_in, copy_out, credentials, fail, is, kmalloc, paths,
+    process as linux_process, results, state,
 };
 use crate::fs::inet::given_of;
+use crate::fs::socket::Peer;
 use crate::sched::{self, ThreadRef};
 use crate::user::files::{self as native, Buffers, SocketName, UnixReceived};
 use crate::user::{UserRef, objects};
@@ -777,9 +787,23 @@ fn rights_of(me: &ThreadRef, user: &UserRef, control: &[u8]) -> Result<Vec<u32, 
     if control.is_empty() {
         return Ok(slots);
     }
-    let (own_user, own_group) = linux_process::identity(me, user)?;
-    let own = [user.process.number() as u32, own_user, own_group];
-    lx::send_control(control, own, |fd| {
+    // The caller's own credentials as it names them, which `getpid`,
+    // `getuid` and `getgid` give it, and the ids its namespace has: every
+    // id but Linux's invalid one outside a map.
+    let now = user.process.credentials();
+    let (own_user, own_group) = match &now.inside {
+        Some(inside) => {
+            (credentials::get_id(inside, false, false), credentials::get_id(inside, true, false))
+        }
+        None => linux_process::identity(me, user).map(|(id, group)| (id.into(), group.into()))?,
+    };
+    let own =
+        [state::own_number(user, user.process.number()), own_user, own_group].map(|id| id as u32);
+    let holds = |id: u32, group: u32| match &now.inside {
+        Some(inside) => inside.map.map.has_user(id) && inside.map.map.has_group(group),
+        None => id != u32::MAX && group != u32::MAX,
+    };
+    lx::send_control(control, own, &holds, |fd| {
         if slots.len() >= file::SEND_FILES_MAX as usize {
             return Err(EINVAL);
         }
@@ -1097,7 +1121,7 @@ fn unix_message(
     let sender = named.then(|| Sockaddr::unix(got.from.bytes()));
     let put = sender
         .map_or(Ok(()), |sender| put_name(hdr, &sender, &mut received))
-        .and_then(|()| put_control(hdr, &got, &mut received));
+        .and_then(|()| put_control(user, hdr, &got, &mut received));
     if let Err(err) = put {
         // The program never learns of the descriptors that came.
         for &slot in &got.slots {
@@ -1118,15 +1142,19 @@ fn put_name(hdr: &Msghdr, name: &Sockaddr, received: &mut Received) -> Result<()
 }
 
 /// Builds the control messages of `got` in the program's control buffer,
-/// and sets `received`'s `control_len` and flags.
-fn put_control(hdr: &Msghdr, got: &UnixReceived, received: &mut Received) -> Result<()> {
+/// and sets `received`'s `control_len` and flags; `user` is the receiver,
+/// as whose process sees them the sender's credentials are given.
+fn put_control(
+    user: &UserRef,
+    hdr: &Msghdr,
+    got: &UnixReceived,
+    received: &mut Received,
+) -> Result<()> {
     if got.lost != 0 {
         received.flags |= lx::MSG_CTRUNC;
     }
     let room = if hdr.control != 0 { hdr.control_len as usize } else { 0 };
-    let credentials = got
-        .credentials
-        .then(|| lx::put_ucred(got.sender.process as u32, got.sender.user, got.sender.group));
+    let credentials = got.credentials.then(|| seen_ucred(user, &got.sender, got.sender.ids.real));
     if credentials.is_none() && got.slots.is_empty() {
         return Ok(());
     }
@@ -1291,19 +1319,29 @@ pub fn recvfrom(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
 /// The bytes a program reads for a socket option, and how many.
 type OptionValue = ([u8; lx::TIMEVAL_SIZE], usize);
 
-/// `SO_PEERCRED`'s `struct ucred` for the state of Unix socket `slot`: the
-/// process at the other end, and the user and group it acted for when the
-/// connection was made. A socket with none to give has process number 0
-/// and the unset ids of Linux's, never user 0, which would read as root.
-fn peer_credentials(me: &ThreadRef, user: &UserRef, slot: u32) -> Result<[u8; UCRED_SIZE]> {
-    let words = results(me, user, slot, file::SOCKET_STATE, [0; 8]).map_err(socket_error)?;
-    let state = file::SocketStateResults::decode(&words)?;
-    let known = state.peer != 0;
-    Ok(lx::put_ucred(
-        if known { state.peer as u32 } else { 0 },
-        if known { state.user } else { u32::MAX },
-        if known { state.group } else { u32::MAX },
-    ))
+/// A `struct ucred` for `peer`, with its user and group `ids` (its real or
+/// its effective ones), as `user`'s process sees them (the module says
+/// how): an id it has none for is the overflow id, as Linux's
+/// `from_kuid_munged` gives it.
+fn seen_ucred(user: &UserRef, peer: &Peer, ids: (u32, u32)) -> [u8; UCRED_SIZE] {
+    let (uid, gid) = peer.ids_seen_by(&user.process.credentials(), ids);
+    let shown = |id| if id == UNMAPPED { OVERFLOW_ID } else { id };
+    // A `pid_t`'s 32 bits, as the other calls give numbers
+    // (docs/deferred.md: numbers past 2^31).
+    lx::put_ucred(state::own_number(user, peer.process) as u32, shown(uid), shown(gid))
+}
+
+/// `SO_PEERCRED`'s `struct ucred` for Unix socket `slot`: the process at
+/// the other end, and its effective user and group when the connection
+/// was made, as the caller sees them. A socket with none to give has
+/// process number 0 and the unset ids of Linux's, never user 0, which
+/// would read as root.
+fn peer_credentials(user: &UserRef, slot: u32) -> Result<[u8; UCRED_SIZE]> {
+    let peer = on_object(user, slot, native::unix_peer_of).map_err(socket_error)?;
+    if peer.process == 0 {
+        return Ok(lx::put_ucred(0, u32::MAX, u32::MAX));
+    }
+    Ok(seen_ucred(user, &peer, peer.ids.effective))
 }
 
 /// The value of a socket option that is an `int`, in `room` bytes.
@@ -1329,7 +1367,7 @@ fn unix_getsockopt(
     let value = match name {
         lx::SO_PEERCRED => {
             let mut out = [0u8; lx::TIMEVAL_SIZE];
-            out[..UCRED_SIZE].copy_from_slice(&peer_credentials(me, user, slot)?);
+            out[..UCRED_SIZE].copy_from_slice(&peer_credentials(user, slot)?);
             return Ok((out, room.min(UCRED_SIZE)));
         }
         lx::SO_TYPE => match SocketType::from_raw(kind()? as u32) {

@@ -62,11 +62,13 @@ use radix_abi::process::{self, ChildWaitFlags, ClockKind};
 use radix_abi::signal::{SIGCHLD, SIGKILL, SIGNALS, SIGSTOP};
 use radix_abi::startup;
 use radix_cap::Rights;
+use radix_checkpoint::process::{self as checkpoint, ProcessRecord};
+use radix_checkpoint::{Writer, tags};
 use radix_hal::UserMode;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_posix::signal::{Action, Actions, Info, Pending};
 use radix_posix::status::Ended;
-use radix_posix::tree::{Exit, Found, Reaps, Tree, TreeError, WaitFor, Which};
+use radix_posix::tree::{Exit, Found, Member, Reaps, Tree, TreeError, WaitFor, Which};
 use radix_sync::Mutex;
 
 pub use signal::ThreadSignals;
@@ -91,6 +93,27 @@ fn kmalloc() -> Kmalloc {
 fn with_tree<R>(f: impl FnOnce(&mut Tree<ProcessRef, Kmalloc>) -> R) -> R {
     let mut tree = TREE.lock();
     f(tree.get_or_insert_with(|| Tree::new(kmalloc())))
+}
+
+/// Keeps the numbers of a process group or session leader that has been
+/// reaped while its group or session lives on, as Linux keeps a `struct
+/// pid` they name, and lets go of those no group or session names now:
+/// after `process` was reaped (`reaped`), or left a group or session. A
+/// number space alone needs this; the machine's numbers are never given
+/// again. With the tree locked, which comes before the spaces' locks.
+///
+/// Only `process`'s space and those above it are looked at: a space keeps
+/// no list of those below it. So a leader reaped in a space below that of
+/// its group's last member keeps its number held there after that member
+/// goes, until a process of that space is reaped or leaves a group, or the
+/// space ends with its last process. The number then names nothing anyone
+/// there can reach, and is one number fewer to give.
+fn keep_names(tree: &Tree<ProcessRef, Kmalloc>, process: &ProcessObject, reaped: bool) {
+    let Some(space) = process.numbers() else { return };
+    if reaped && tree.names_group_or_session(process.number()) {
+        space.hold(process.number());
+    }
+    space.let_go_unnamed(&|machine| tree.names_group_or_session(machine));
 }
 
 /// Signal actions, kept on the kernel's heap: the kernel's stack frames
@@ -189,6 +212,17 @@ pub fn set_directory(process: &ProcessObject, path: &[u8]) -> bool {
     exec::copied(path).is_ok_and(|copy| keep_directory(process, copy))
 }
 
+/// Notes `path`, from the root, as the file `process` last ran, as a
+/// restore gives it back (ADR 0957): what `/proc/PID/exe` shows. False
+/// with no memory for it.
+pub fn set_image(process: &ProcessObject, path: &[u8]) -> bool {
+    let opened = crate::fs::Opened::from_root(path);
+    let Ok(image) = alloc::sync::Arc::try_new_in(opened, kmalloc()) else { return false };
+    let old = process.posix.lock().image.replace(image);
+    drop(old);
+    true
+}
+
 /// Notes `/` and `real`, a directory's path beneath the root as
 /// radix-directory(2)'s `enter` found it (`.` for the root itself), as
 /// `process`'s working directory, if there is memory for it.
@@ -230,6 +264,74 @@ impl PosixState {
             program: crate::net::firewall::Program::NONE,
             image: None,
         })
+    }
+
+    /// Writes its part of its process's checkpoint record: signal actions
+    /// and pending signals, a job-control stop, its children's CPU time,
+    /// its timers by what is left of them at `clocks`, its limits, file
+    /// mode mask and working folder.
+    pub fn save(&self, process: &ProcessObject, clocks: &timer::Clocks, writer: &mut Writer<'_>) {
+        // How it ended is written with its code, by the checkpoint; it is
+        // in the tree as it is restored into one; its timers are written
+        // by `timer::save`, which reads them here; its terminal and
+        // program are open files, the files part's; its firewall program
+        // is the keeper's to set again; and the limits its maker set
+        // before it started are its own once it runs.
+        let PosixState {
+            actions,
+            pending,
+            stopped,
+            ended_by: _,
+            in_tree: _,
+            children_ns,
+            timers: _,
+            posix_timers: _,
+            terminal: _,
+            limits,
+            started_limits: _,
+            file_mask,
+            directory,
+            program: _,
+            image: _,
+        } = self;
+        checkpoint::write_actions(writer, |signal| actions.get(signal));
+        signal::save_pending(pending, writer, tags::process::PENDING);
+        if let Some(signal) = *stopped {
+            writer.u32(tags::process::STOPPED, signal);
+        }
+        let (user, all) = *children_ns;
+        writer.words(tags::process::CHILDREN_TIMES, &[user, all]);
+        timer::save(process, self, clocks, writer);
+        limits.save(writer);
+        writer.u32(tags::process::FILE_MASK, *file_mask);
+        if let Some(directory) = directory {
+            writer.bytes(tags::process::DIRECTORY, directory);
+        }
+    }
+
+    /// Takes its part of a process record, which the record checked, but
+    /// its timers ([`timer::load`]) and working folder, which take memory:
+    /// for a process that has not started.
+    ///
+    /// # Errors
+    ///
+    /// invalid_argument for an action `sigaction` refuses or a standard
+    /// signal pending twice; not_permitted for a hard limit raised;
+    /// no_memory.
+    pub fn load(&mut self, record: &ProcessRecord<'_>) -> Result<()> {
+        if let Some(limits) = &record.limits {
+            self.limits.load(limits)?;
+        }
+        if let Some(actions) = record.actions() {
+            for (signal, action) in actions {
+                self.actions.set(signal, action).map_err(|_| error(Kernel::InvalidArgument))?;
+            }
+        }
+        signal::load_pending(&mut self.pending, record.pending())?;
+        self.stopped = record.stopped;
+        self.children_ns = record.children_times;
+        self.file_mask = record.file_mask;
+        Ok(())
     }
 
     /// Takes what a child has of its parent's `parent` (`fork`, or `exec`
@@ -292,6 +394,146 @@ fn join(tree: &mut Tree<ProcessRef, Kmalloc>, process: &ProcessRef) -> Result<()
     Ok(())
 }
 
+/// Writes `process`'s place in the process tree as its checkpoint
+/// record's: its numbers in `space`, 0 for a parent, group or session
+/// outside it, the rest of its member, and how it ended if it is a
+/// zombie.
+///
+/// # Errors
+///
+/// invalid_argument for a process not in the tree.
+pub fn save_tree(
+    process: &ProcessObject,
+    space: &numbers::NumberSpace,
+    writer: &mut Writer<'_>,
+) -> Result<()> {
+    with_tree(|tree| {
+        let member = tree.get(process.number()).ok_or(error(Kernel::InvalidArgument))?;
+        // Its machine number and space's process 1 are the space's to
+        // give again, and its handle is the process itself.
+        let radix_posix::tree::Member {
+            pid,
+            parent,
+            group,
+            session,
+            execed,
+            life,
+            report,
+            subreaper,
+            parent_death,
+            space_first: _,
+            handle: _,
+        } = member;
+        let local = |machine: &u64| space.local(*machine).unwrap_or(0);
+        let numbers = checkpoint::Numbers {
+            pid: local(pid),
+            parent: local(parent),
+            group: local(group),
+            session: local(session),
+        };
+        checkpoint::write_numbers(writer, &numbers);
+        let radix_posix::tree::Report { stopped, continued } = *report;
+        let place = checkpoint::Tree {
+            subreaper: *subreaper,
+            parent_death: *parent_death,
+            execed: *execed,
+            stopped,
+            continued,
+        };
+        place.write(writer);
+        if let radix_posix::tree::Life::Zombie { ended, times } = *life {
+            let ended = match ended {
+                Ended::Exited(code) => Ended::Exited(code & 0xff),
+                Ended::Killed(signal) => Ended::Killed(signal),
+            };
+            checkpoint::Ending { ended, times }.write(writer);
+        }
+        Ok(())
+    })
+}
+
+/// Puts `process`, restored, in the process tree as its record says: a
+/// child of `parent`, in process group `group` and session `session`
+/// (machine numbers), with the rest of its member. Members whose group or
+/// session was the number `held` kept for it until now take its own.
+///
+/// # Errors
+///
+/// invalid_argument, detail the record's numbers, for a group or session
+/// `setpgid` and `setsid` could not have put it in, beside the members
+/// restored before it ([`Tree::fits`]); as the tree refuses a child; and
+/// no_memory. The members restored before it are then as they were.
+pub fn restore_tree(
+    process: &ProcessRef,
+    parent: &ProcessRef,
+    record: &ProcessRecord<'_>,
+    (group, session): (u64, u64),
+    held: Option<u64>,
+) -> Result<()> {
+    let pid = process.number();
+    with_tree(|tree| -> Result<()> {
+        join(tree, parent)?;
+        tree.reserve().map_err(tree_error)?;
+        // The members that name the held number are checked as members of
+        // its group or session, which they are once it is in the tree.
+        let mut named: Vec<u64, Kmalloc> = Vec::new_in(kmalloc());
+        if let Some(held) = held {
+            let names = |m: &&Member<ProcessRef>| m.group == held || m.session == held;
+            named
+                .try_reserve(tree.members().filter(names).count())
+                .map_err(|_| error(Kernel::NoMemory))?;
+            for member in tree.members().filter(names) {
+                let _ = named.push_within_capacity(member.pid);
+            }
+            rename(tree, &named, held, pid);
+        }
+        let placed = if tree.fits(pid, group, session) {
+            tree.insert_child(pid, parent.number(), process.clone()).map_err(tree_error)
+        } else {
+            Err(Kernel::InvalidArgument.status(tags::process::NUMBERS))
+        };
+        if let Err(why) = placed {
+            if let Some(held) = held {
+                rename(tree, &named, pid, held);
+            }
+            return Err(why);
+        }
+        tree.set_space(pid, process.space_first());
+        if let Some(member) = tree.get_mut(pid) {
+            let checkpoint::Tree { subreaper, parent_death, execed, stopped, continued } =
+                record.tree;
+            member.group = group;
+            member.session = session;
+            member.execed = execed;
+            member.subreaper = subreaper;
+            member.parent_death = parent_death;
+            member.report = radix_posix::tree::Report { stopped, continued };
+            if record.stopped.is_some() {
+                member.life = radix_posix::tree::Life::Stopped;
+            }
+        }
+        Ok(())
+    })?;
+    process.make_posix_child();
+    process.posix.lock().in_tree = true;
+    Ok(())
+}
+
+/// Puts each of the members numbered in `named` whose group or session is
+/// `from` in `to` instead.
+fn rename(tree: &mut Tree<ProcessRef, Kmalloc>, named: &[u64], from: u64, to: u64) {
+    for &pid in named {
+        if let Some(member) = tree.get_mut(pid) {
+            if member.group == from {
+                member.group = to;
+            }
+            if member.session == from {
+                member.session = to;
+            }
+        }
+    }
+}
+
 /// `process`'s number, process group and session, putting it in the tree
 /// if it is not there.
 pub fn ids_of(process: &ProcessRef) -> Result<(u64, u64, u64)> {
@@ -300,6 +542,25 @@ pub fn ids_of(process: &ProcessRef) -> Result<(u64, u64, u64)> {
         let member = tree.get(process.number()).ok_or(error(Kernel::NoSuchProcess))?;
         Ok((member.pid, member.group, member.session))
     })
+}
+
+/// The live processes of session `session`, which a restored terminal
+/// controls again (ADR 0957).
+pub fn session_members(session: u64) -> Result<Vec<ProcessRef, Kmalloc>> {
+    let mut members = Vec::new_in(kmalloc());
+    with_tree(|tree| -> Result<()> {
+        for member in tree.members() {
+            if member.session != session
+                || matches!(member.life, radix_posix::tree::Life::Zombie { .. })
+            {
+                continue;
+            }
+            members.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+            let _ = members.push_within_capacity(member.handle.clone());
+        }
+        Ok(())
+    })?;
+    Ok(members)
 }
 
 /// Whether `process` adopts its descendants' orphans and the signal it gets
@@ -550,6 +811,9 @@ pub fn exited(process: &ProcessObject) {
                 leftover = Some(handle);
             }
         });
+        for reaped in gone.iter().chain(leftover.iter()) {
+            keep_names(tree, reaped, true);
+        }
         // POSIX: a process group newly orphaned with a stopped member gets
         // SIGHUP and SIGCONT.
         groups.retain(|&(group, was)| !was && tree.orphaned(group) && tree.has_stopped(group));
@@ -679,6 +943,20 @@ pub fn poll_method(user: &UserRef, target: &ProcessRef, args: &[u64; 8]) -> Resu
     answer(process::POLL, process::PollResults::WORDS, process::PollResults { ready }.encode())
 }
 
+/// `slots_used` on `process`: which of the 64 slots from the one the call
+/// names hold capabilities, and how many slots its capability space has.
+/// [`method`] answers it on the caller's own process, and
+/// [`super::checkpoint::slots_used`] on one a checkpoint reads.
+pub(super) fn slots_used(process: &ProcessObject, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = process::SlotsUsedArgs::decode(args)?;
+    let cspace = process.cspace();
+    let (used, slots) = caps::store()
+        .and_then(|store| Ok((store.used_slots(cspace, a.first)?, store.slots(cspace)?)))
+        .map_err(cap_error)?;
+    let results = process::SlotsUsedResults { used, slots };
+    answer(label, process::SlotsUsedResults::WORDS, results.encode())
+}
+
 /// The methods of radix-process(2) from `fork` on, called by `user`'s
 /// thread on `target`, whose capability is in its slot `slot`: its own
 /// process, or for `exec` one `create` made.
@@ -753,7 +1031,13 @@ pub fn method(
             let a = process::SetGroupArgs::decode(args)?;
             with_tree(|tree| -> Result<()> {
                 join(tree, me)?;
-                tree.set_group(me.number(), a.pid, a.group).map_err(tree_error)
+                tree.set_group(me.number(), a.pid, a.group).map_err(tree_error)?;
+                // The group it left may have been a reaped leader's.
+                let moved = if a.pid == 0 { me.number() } else { a.pid };
+                if let Some(moved) = tree.get(moved).map(|member| member.handle.clone()) {
+                    keep_names(tree, &moved, false);
+                }
+                Ok(())
             })?;
             answer(label, 0, [0; 8])
         }
@@ -761,7 +1045,9 @@ pub fn method(
             process::NewSessionArgs::decode(args)?;
             let session = with_tree(|tree| -> Result<u64> {
                 join(tree, me)?;
-                tree.new_session(me.number()).map_err(tree_error)
+                let session = tree.new_session(me.number()).map_err(tree_error)?;
+                keep_names(tree, me, false);
+                Ok(session)
             })?;
             // A new session has no controlling terminal.
             let old = me.posix.lock().terminal.take();
@@ -903,15 +1189,7 @@ pub fn method(
             let ns = cpu_time(user, a.id, a.process)?;
             answer(label, process::CpuTimeResults::WORDS, process::CpuTimeResults { ns }.encode())
         }
-        process::SLOTS_USED => {
-            let a = process::SlotsUsedArgs::decode(args)?;
-            let cspace = me.cspace();
-            let (used, slots) = caps::store()
-                .and_then(|store| Ok((store.used_slots(cspace, a.first)?, store.slots(cspace)?)))
-                .map_err(cap_error)?;
-            let results = process::SlotsUsedResults { used, slots };
-            answer(label, process::SlotsUsedResults::WORDS, results.encode())
-        }
+        process::SLOTS_USED => slots_used(me, label, args),
         process::GROW => {
             let a = process::GrowArgs::decode(args)?;
             let slots = me.grow(a.slots)?;
@@ -1062,7 +1340,11 @@ pub fn wait_child(me: &ProcessRef, pid: i64, flags: ChildWaitFlags) -> Result<Wa
         let found = with_tree(|tree| -> Result<Found<ProcessRef>> {
             join(tree, me)?;
             let group = tree.get(me.number()).map_or(0, |m| m.group);
-            Ok(tree.wait(me.number(), Which::from_wait(pid, group), for_))
+            let found = tree.wait(me.number(), Which::from_wait(pid, group), for_);
+            if let Found::Child { reaped: Some(reaped), .. } = &found {
+                keep_names(tree, reaped, true);
+            }
+            Ok(found)
         })?;
         match found {
             Found::Child { pid, status, times, reaped } => {
@@ -1185,7 +1467,8 @@ fn kill(me: &ProcessRef, pid: i64, sig: u32, info: Info) -> Result<()> {
     Ok(())
 }
 
-/// `clock`: reads `clock`, for `user`'s thread.
+/// `clock`: reads `clock`, for `user`'s thread, as its number space has
+/// the monotonic and boot time clocks (ADR 0956).
 fn clock(user: &UserRef, clock: ClockKind) -> Result<u64> {
     Ok(match clock {
         ClockKind::Realtime | ClockKind::RealtimeCoarse => {
@@ -1194,7 +1477,7 @@ fn clock(user: &UserRef, clock: ClockKind) -> Result<u64> {
         ClockKind::Monotonic
         | ClockKind::MonotonicRaw
         | ClockKind::MonotonicCoarse
-        | ClockKind::Boottime => sched::now_ns(),
+        | ClockKind::Boottime => user.process.clock_offsets().to_process(clock, sched::now_ns()),
         ClockKind::Process => cpu_ns(&user.process),
         ClockKind::Thread => sched::current().map_or(0, |me| me.runtime_ns()),
     })

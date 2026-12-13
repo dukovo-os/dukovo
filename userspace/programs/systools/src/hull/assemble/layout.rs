@@ -38,8 +38,9 @@ pub const VIEW_FILES: usize = 512;
 /// root.
 pub const TERMINAL_FOLDER: &str = "/devices";
 
-/// The ptmx of the person's pseudo-terminals' folder, which a container's
-/// `/dev/ptmx` leads to through its `/dev/pts`.
+/// The ptmx of the person's pseudo-terminals' folder: where the machine
+/// has one, every folder of them has its own, the container's `/dev/pts`
+/// too, which its `/dev/ptmx` leads to.
 const PTS_PTMX: &str = "/devices/pts/ptmx";
 
 /// What a place of the view leads to.
@@ -67,6 +68,10 @@ pub enum Source {
     /// The container's processes, as its resource domain lists them
     /// (`resource_domain processes`): linuxd's `/processes`.
     Processes,
+    /// A folder of pseudo-terminals of its own, with its own `ptmx` and
+    /// numbers from 0 (`directory pts_instance`): a devpts mount, as
+    /// Linux's `newinstance` makes one.
+    Pts,
 }
 
 impl Source {
@@ -82,7 +87,8 @@ impl Source {
             | Source::Ipc
             | Source::Link(_)
             | Source::Names { .. }
-            | Source::Processes => None,
+            | Source::Processes
+            | Source::Pts => None,
         }
     }
 
@@ -200,22 +206,12 @@ fn read_only(options: &[String]) -> bool {
     options.iter().any(|option| option == "ro")
 }
 
-/// What a container's devpts mount is: the person's `/devices/pts` when
-/// the container has a terminal or can make one (the person has a
-/// `/devices/ptmx`, which its `/dev/ptmx` leads to), and the terminals it
-/// makes must be there to be opened by name. Otherwise an empty folder of
-/// its own: `/devices/pts` holds every pseudo-terminal of the person's,
-/// their sessions' among them, which a container that needs none has no
-/// reason to see. A container service is such a one (service.toml(5)).
-/// Linux gives each container a devpts of its own; Radix has one for the
-/// whole machine (docs/deferred.md).
-fn devpts(plan: &Plan, look: &dyn Look) -> (Source, &'static str, bool) {
-    let makes_terminals = look.kind(&Source::Person("/devices/ptmx".into())).is_some();
-    if plan.process.terminal || makes_terminals {
-        (Source::Person("/devices/pts".into()), "devpts", true)
-    } else {
-        (Source::Memory, "devpts", false)
-    }
+/// What a container's devpts mount is: a folder of pseudo-terminals of
+/// its own, which shows the terminals the container makes and no others,
+/// numbered from 0, as Linux gives each container a devpts instance. A
+/// restore makes each again at its number there (ADR 0957).
+fn devpts() -> (Source, &'static str, bool) {
+    (Source::Pts, "devpts", true)
 }
 
 /// Lays out the view of `plan`. `bundle` is the bundle's folder, which a
@@ -252,7 +248,7 @@ pub fn layout(plan: &Plan, bundle: &str, look: &dyn Look) -> Result<Layout, Stri
             MountKind::Tmpfs => (Source::Memory, "tmpfs", write),
             MountKind::Mqueue => (Source::Memory, "mqueue", write),
             MountKind::SharedMemory => (Source::Ipc, "tmpfs", write),
-            MountKind::Devpts => devpts(plan, look),
+            MountKind::Devpts => devpts(),
             MountKind::Bind { source, read_only, .. } => {
                 let path = if source.starts_with('/') {
                     clean(source)
@@ -808,7 +804,7 @@ mod tests {
         assert!(at(&layout, "/sys/fs/cgroup").is_none());
         assert!(!layout.notes.iter().any(|note| note.contains("cgroup")));
         assert_eq!(at(&layout, "/dev/shm").unwrap().source, Source::Ipc);
-        assert_eq!(at(&layout, "/dev/pts").unwrap().source, Source::Person("/devices/pts".into()));
+        assert_eq!(at(&layout, "/dev/pts").unwrap().source, Source::Pts);
         let hosts = at(&layout, "/etc/hosts").unwrap();
         assert_eq!(
             (hosts.source.clone(), hosts.write, hosts.folder),
@@ -817,21 +813,25 @@ mod tests {
     }
 
     #[test]
-    fn a_container_that_neither_has_nor_makes_a_terminal_sees_no_terminals() {
-        // A person without /devices/ptmx, as a container service is.
+    fn every_container_has_a_folder_of_terminals_of_its_own() {
+        // One that can make terminals, as its maker has /devices/ptmx.
+        let pts = at(&layout(&plan(MOUNTS), "/b", &table()).unwrap(), "/dev/pts").unwrap().clone();
+        assert_eq!((pts.source, pts.write, pts.folder), (Source::Pts, true, true));
+        // One whose maker cannot, as a container service's.
         let mut table = table();
         table.0.get_mut("person:/devices").unwrap().retain(|entry| entry.name != "ptmx");
-        let layout = layout(&plan(MOUNTS), "/b", &table).unwrap();
-        let pts = at(&layout, "/dev/pts").unwrap();
-        assert_eq!((pts.source.clone(), pts.write), (Source::Memory, false));
-        // With a terminal of its own, the terminal is in the person's.
+        let pts = at(&layout(&plan(MOUNTS), "/b", &table).unwrap(), "/dev/pts").unwrap().clone();
+        assert_eq!((pts.source, pts.write), (Source::Pts, true));
+        // And one with a terminal: none sees its maker's.
         let text = format!(
             r#"{{"ociVersion": "1.3.0", "process": {{"terminal": true, "cwd": "/", "args": ["sh"]}},
                 "root": {{"path": "rootfs"}} {MOUNTS}}}"#
         );
         let terminal = from_json(text.as_bytes(), Ids { uid: 1000, gid: 1000, pid: 4242 }).unwrap();
         let layout = super::layout(&terminal, "/b", &table).unwrap();
-        assert_eq!(at(&layout, "/dev/pts").unwrap().source, Source::Person("/devices/pts".into()));
+        assert_eq!(at(&layout, "/dev/pts").unwrap().source, Source::Pts);
+        let makers = Source::Person("/devices/pts".into());
+        assert!(!layout.attaches.iter().any(|place| place.source == makers));
     }
 
     #[test]

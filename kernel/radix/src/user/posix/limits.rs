@@ -17,6 +17,8 @@
 
 use radix_abi::errors::Kernel;
 use radix_abi::process::{self, LimitKind, UNLIMITED};
+use radix_checkpoint::Writer;
+use radix_checkpoint::process as checkpoint;
 use radix_posix::signal::QUEUE_MAX;
 use radix_sync::nospec;
 
@@ -89,6 +91,37 @@ impl Limits {
                 *mine = *theirs;
             }
         }
+    }
+}
+
+// A checkpoint record holds as many limits as a process has.
+const _: () = assert!(COUNT == checkpoint::LIMITS);
+
+impl Limits {
+    /// Writes them as a checkpoint record's limits.
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        let Limits(limits) = self;
+        let saved = limits.map(|Limit { current, max }| checkpoint::Limit { current, max });
+        checkpoint::write_limits(writer, &saved);
+    }
+
+    /// Takes a record's limits, each as `setrlimit` would set it: none
+    /// with a hard limit above the one it has now, which is what the
+    /// process was started with ([`start_limit`]). Changes nothing on a
+    /// failure.
+    ///
+    /// # Errors
+    ///
+    /// not_permitted for a hard limit raised.
+    pub fn load(&mut self, saved: &[checkpoint::Limit; COUNT]) -> Result<()> {
+        let Limits(limits) = self;
+        if limits.iter().zip(saved).any(|(now, saved)| saved.max > now.max) {
+            return Err(error(Kernel::NotPermitted));
+        }
+        for (limit, &checkpoint::Limit { current, max }) in limits.iter_mut().zip(saved) {
+            *limit = Limit { current, max };
+        }
+        Ok(())
     }
 }
 

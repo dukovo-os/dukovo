@@ -4,6 +4,9 @@
  *
  * The vDSO's exported names (ADR 0616): Linux's, of version LINUX_2.6,
  * which Linux programs look them up by, and Dukovo's C library's.
+ * DUKOVO_2 names no function: it marks a vDSO whose names are entries of
+ * the table at a fixed place (ADR 0955), and which reads the clock offsets
+ * page below the clock page (ADR 0956).
  */
 LINUX_2.6 {
 	global:
@@ -25,3 +28,6 @@ DUKOVO_1 {
 	global:
 		__dukovo_clock_read;
 };
+
+DUKOVO_2 {
+} DUKOVO_1;

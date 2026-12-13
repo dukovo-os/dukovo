@@ -17,7 +17,14 @@ to enter and the identity mappings Hull gives (pkg/unshare).
 Hull keeps every layer's owners, modes and kinds in each file's
 ContainersOverrideXattr record, as storage's ForceMask does, and a
 container shows them (Dukovo's ADR 0632), so on Radix SafeChown and
-SafeLchown keep the owners asked for in the record, as on macOS. The new
+SafeLchown keep the owners asked for in the record, as on macOS. Radix,
+like Linux, keeps user.* attributes only on regular files and
+directories and refuses one elsewhere with EPERM, so SafeLchown keeps
+no record on a symbolic link, a pipe or a device, which stays its
+maker's (keepsRecord), and an unpacked symbolic link keeps the mode it
+was made with, as archive_linux.go leaves it, since fchmodat with
+AT_SYMLINK_NOFOLLOW fails on one with EOPNOTSUPP: a checkpoint exported
+with --with-previous holds the link checkpoint/parent. The new
 SafeChmod puts the mode in a file's record where it has one and gives
 the file force_mask's mode, 0700 or 0600; elsewhere it is os.Chmod. The
 new ShownStat gives the owners and mode a container shows for a file:
@@ -43,6 +50,24 @@ folder with securejoin, which follows links as if the destination were
 the root, and Tar finds the folder it packs within its root the same
 way. Podman's API builds, volume imports and exports, and kube play
 archives unpack through it.
+
+Nor does a layer's ID mapping chroot (drivers/chown_radix.go, with the
+layer updater of chown.go copied beside it): ChownPathByMaps maps the
+owners in the calling process, where other systems re-execute a helper
+chrooted to the layer, and opens each name in its folder's descriptor
+with O_NOFOLLOW from a descriptor of the layer's root, so that no link
+takes it outside. It maps the owners each file's ContainersOverrideXattr
+record holds, as on Radix the records are the owners, and rewrites the
+record, never the real owner, through a descriptor with the write right,
+which a file opened to read lacks there: a file whose owners change is
+opened again to write, and checked to be the same file. A record keeps
+its mode, set-ID bits and device numbers, and the file its
+security.capability attribute, which the helper saves around its lchown.
+A file of several links is mapped once, as its links share one record,
+and a symbolic link, which keeps no record, is left as it is. chown.go,
+chown_unix.go and its test, and chroot_unix.go are not built for Radix.
+A restore of an export under a new name makes such a copy of the image's
+top layer when the checkpoint's ID maps are not the layer's.
 
 drivers/btrfs/btrfs_radix.go is the "btrfs" driver of Radix: it keeps
 each layer as a subvolume that Hull makes, with hull layer create
@@ -459,6 +484,302 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/dummy_unsupported.go b/go
 +//go:build (!linux || !cgo) && !radix
  
  package btrfs
+diff -ruN a/go.podman.io_storage@v1.65.1/drivers/chown.go b/go.podman.io_storage@v1.65.1/drivers/chown.go
+--- a/go.podman.io_storage@v1.65.1/drivers/chown.go
++++ b/go.podman.io_storage@v1.65.1/drivers/chown.go
+@@ -1,3 +1,5 @@
++//go:build !radix
++
+ package graphdriver
+ 
+ import (
+diff -ruN a/go.podman.io_storage@v1.65.1/drivers/chown_radix.go b/go.podman.io_storage@v1.65.1/drivers/chown_radix.go
+--- a/go.podman.io_storage@v1.65.1/drivers/chown_radix.go
++++ b/go.podman.io_storage@v1.65.1/drivers/chown_radix.go
+@@ -0,0 +1,256 @@
++package graphdriver
++
++import (
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++	"syscall"
++
++	"go.podman.io/storage/pkg/idtools"
++	"golang.org/x/sys/unix"
++)
++
++// On Radix a program does not chroot, so the owners of a layer are mapped in
++// the calling process, where other systems re-execute a helper chrooted to
++// the layer (chown.go, whose layer updater is copied here). The walk opens
++// each name in its folder's descriptor with O_NOFOLLOW, from a descriptor of
++// the layer's root, so that no link in the layer takes it outside, as the
++// chroot keeps the helper inside.
++//
++// The owners mapped are those a layer's files show: on Radix every file is
++// its maker's and keeps the owners, mode and kind a container sees in its
++// ContainersOverrideXattr record (idtools.ShownStat, Dukovo's ADR 0632), so
++// the walk rewrites records, never real owners. A record change clears no
++// set-ID bit and no security.capability attribute, which the helper of other
++// systems saves around its lchown and puts back.
++
++type inode struct {
++	Dev uint64
++	Ino uint64
++}
++
++// recordChowner maps the owners of the files of one layer.
++type recordChowner struct {
++	toContainer *idtools.IDMappings
++	toHost      *idtools.IDMappings
++	// The files of more than one link mapped so far: every link of a file
++	// shares its record, which is mapped once.
++	linked map[inode]bool
++}
++
++// ChownPathByMaps walks the filesystem tree, changing the ownership
++// information using the toContainer and toHost mappings, using them to replace
++// on-disk owner UIDs and GIDs which are "host" values in the first map with
++// UIDs and GIDs for "host" values from the second map which correspond to the
++// same "container" IDs.
++func ChownPathByMaps(path string, toContainer, toHost *idtools.IDMappings) error {
++	if toContainer != nil && toContainer.Empty() {
++		toContainer = nil
++	}
++	if toHost != nil && toHost.Empty() {
++		toHost = nil
++	}
++	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
++	if err != nil {
++		return &os.PathError{Op: "open", Path: path, Err: err}
++	}
++	c := &recordChowner{toContainer: toContainer, toHost: toHost, linked: make(map[inode]bool)}
++	// The root keeps its owners, as the helper's walk leaves "." alone.
++	return c.folder(os.NewFile(uintptr(fd), path))
++}
++
++type naiveLayerIDMapUpdater struct {
++	ProtoDriver
++}
++
++// NewNaiveLayerIDMapUpdater wraps the ProtoDriver in a LayerIDMapUpdater that
++// uses ChownPathByMaps to update the ownerships in a layer's filesystem tree.
++func NewNaiveLayerIDMapUpdater(driver ProtoDriver) LayerIDMapUpdater {
++	return &naiveLayerIDMapUpdater{ProtoDriver: driver}
++}
++
++// UpdateLayerIDMap walks the layer's filesystem tree, changing the ownership
++// information using the toContainer and toHost mappings, using them to replace
++// on-disk owner UIDs and GIDs which are "host" values in the first map with
++// UIDs and GIDs for "host" values from the second map which correspond to the
++// same "container" IDs.
++func (n *naiveLayerIDMapUpdater) UpdateLayerIDMap(id string, toContainer, toHost *idtools.IDMappings, mountLabel string) (retErr error) {
++	driver := n.ProtoDriver
++	options := MountOpts{
++		MountLabel: mountLabel,
++	}
++	layerFs, err := driver.Get(id, options)
++	if err != nil {
++		return err
++	}
++	defer driverPut(driver, id, &retErr)
++
++	return ChownPathByMaps(layerFs, toContainer, toHost)
++}
++
++// SupportsShifting tells whether the driver support shifting of the UIDs/GIDs to the provided mapping in an userNS
++func (n *naiveLayerIDMapUpdater) SupportsShifting(uidmap, gidmap []idtools.IDMap) bool {
++	return false
++}
++
++// folder maps the owners of everything in dir, and closes it.
++func (c *recordChowner) folder(dir *os.File) error {
++	defer dir.Close()
++	names, err := dir.Readdirnames(-1)
++	if err != nil {
++		return err
++	}
++	for _, name := range names {
++		if err := c.entry(dir, name); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++// entry maps the owners of name in dir, and of what it holds if it is a
++// folder. It is opened as storage reads a record on Radix (internal/xattrs'
++// newLHandle): to read, without following a link or waiting for a pipe's
++// writer. A symbolic link, which no open takes, keeps no record and shows its
++// maker as the container's user map shows them, as Hull makes it.
++func (c *recordChowner) entry(dir *os.File, name string) error {
++	at := filepath.Join(dir.Name(), name)
++	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
++	switch {
++	case errors.Is(err, unix.ELOOP):
++		return nil
++	case errors.Is(err, unix.ENOENT):
++		// Gone since its folder was read, which the helper's walk skips too.
++		return nil
++	case err != nil:
++		return &os.PathError{Op: "openat", Path: at, Err: err}
++	}
++	file := os.NewFile(uintptr(fd), at)
++	info, err := file.Stat()
++	if err != nil {
++		file.Close()
++		return err
++	}
++	if err := c.chown(dir, name, file, info); err != nil {
++		file.Close()
++		return err
++	}
++	if info.IsDir() {
++		return c.folder(file)
++	}
++	return file.Close()
++}
++
++// chown maps the owners file, name in dir, shows and writes them into its
++// record, if they change. info describes file.
++func (c *recordChowner) chown(dir *os.File, name string, file *os.File, info os.FileInfo) error {
++	st, ok := info.Sys().(*syscall.Stat_t)
++	if !ok {
++		return fmt.Errorf("no owners known for %s", file.Name())
++	}
++	// Folders have no hard links on Radix, as on Linux and the BSDs.
++	if !info.IsDir() && st.Nlink > 1 {
++		key := inode{Dev: st.Dev, Ino: st.Ino}
++		if c.linked[key] {
++			return nil
++		}
++		c.linked[key] = true
++	}
++	stat, err := shownStat(file, info, st)
++	if err != nil {
++		return err
++	}
++	ids, err := c.mapped(stat.IDs, file.Name())
++	if err != nil {
++		return err
++	}
++	if ids == stat.IDs {
++		return nil
++	}
++	// An attribute is set through a descriptor with the write right, which
++	// on Radix a file opened to read lacks and a folder opened to read has.
++	target := file
++	if !info.IsDir() {
++		writable, err := reopen(dir, name, st)
++		if err != nil {
++			return err
++		}
++		defer writable.Close()
++		target = writable
++	}
++	value := idtools.FormatContainersOverrideXattrDevice(ids.UID, ids.GID, stat.Mode, stat.Major, stat.Minor)
++	if err := unix.Fsetxattr(int(target.Fd()), idtools.ContainersOverrideXattr, []byte(value), 0); err != nil {
++		return &os.PathError{Op: "fsetxattr", Path: target.Name(), Err: err}
++	}
++	return nil
++}
++
++// reopen opens name in dir again, to write, and checks that it is still the
++// file st describes.
++func reopen(dir *os.File, name string, st *syscall.Stat_t) (*os.File, error) {
++	at := filepath.Join(dir.Name(), name)
++	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
++	if err != nil {
++		return nil, &os.PathError{Op: "openat", Path: at, Err: err}
++	}
++	file := os.NewFile(uintptr(fd), at)
++	var again unix.Stat_t
++	if err := unix.Fstat(fd, &again); err != nil {
++		file.Close()
++		return nil, &os.PathError{Op: "fstat", Path: at, Err: err}
++	}
++	if again.Dev != st.Dev || again.Ino != st.Ino {
++		file.Close()
++		return nil, fmt.Errorf("%s was replaced while the owners of its layer were mapped", at)
++	}
++	return file, nil
++}
++
++// mapped gives the owners ids of the file at path become, as the helper of
++// other systems maps a file's: to the container's by toContainer, then from
++// those by toHost. A pair toContainer does not hold is an error, but for 0:0,
++// which stays: a parent layer may have left it unmapped.
++func (c *recordChowner) mapped(ids idtools.IDPair, path string) (idtools.IDPair, error) {
++	if c.toContainer != nil {
++		uid, gid, err := c.toContainer.ToContainer(ids)
++		if err != nil {
++			if ids.UID != 0 || ids.GID != 0 {
++				return ids, fmt.Errorf("mapping host ID pair %#v for %q to container: %w", ids, path, err)
++			}
++			uid, gid = ids.UID, ids.GID
++		}
++		ids = idtools.IDPair{UID: uid, GID: gid}
++	}
++	if c.toHost != nil {
++		host, err := c.toHost.ToHostOverflow(ids)
++		if err != nil {
++			return ids, fmt.Errorf("mapping container ID pair %#v for %q to host: %w", ids, path, err)
++		}
++		ids = host
++	}
++	return ids, nil
++}
++
++// shownStat gives the owners, mode and kind file shows, as idtools.ShownStat
++// gives them for a path: its record's, or with none the ids the container's
++// user map shows for its own, and its own mode. info and st describe file.
++func shownStat(file *os.File, info os.FileInfo, st *syscall.Stat_t) (idtools.Stat, error) {
++	// No record is longer: two ids of ten digits, a mode of four and a
++	// device's kind with two numbers of ten.
++	record := make([]byte, 128)
++	size, err := unix.Fgetxattr(int(file.Fd()), idtools.ContainersOverrideXattr, record)
++	switch {
++	case err == nil:
++		return idtools.ParseContainersOverrideXattr(record[:size])
++	case !errors.Is(err, unix.ENODATA) && !errors.Is(err, unix.ENOTSUP):
++		return idtools.Stat{}, &os.PathError{Op: "fgetxattr", Path: file.Name(), Err: err}
++	}
++	return idtools.Stat{
++		IDs: idtools.IDPair{
++			UID: idtools.ShownID(int(st.Uid), os.Geteuid()),
++			GID: idtools.ShownID(int(st.Gid), os.Getegid()),
++		},
++		Mode: info.Mode(),
++	}, nil
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/drivers/chown_unix.go b/go.podman.io_storage@v1.65.1/drivers/chown_unix.go
+--- a/go.podman.io_storage@v1.65.1/drivers/chown_unix.go
++++ b/go.podman.io_storage@v1.65.1/drivers/chown_unix.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !darwin
++//go:build !windows && !darwin && !radix
+ 
+ package graphdriver
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/drivers/chown_unix_test.go b/go.podman.io_storage@v1.65.1/drivers/chown_unix_test.go
+--- a/go.podman.io_storage@v1.65.1/drivers/chown_unix_test.go
++++ b/go.podman.io_storage@v1.65.1/drivers/chown_unix_test.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !darwin
++//go:build !windows && !darwin && !radix
+ 
+ package graphdriver
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/drivers/chroot_unix.go b/go.podman.io_storage@v1.65.1/drivers/chroot_unix.go
+--- a/go.podman.io_storage@v1.65.1/drivers/chroot_unix.go
++++ b/go.podman.io_storage@v1.65.1/drivers/chroot_unix.go
+@@ -1,4 +1,4 @@
+-//go:build !windows
++//go:build !windows && !radix
+ 
+ package graphdriver
+ 
 diff -ruN a/go.podman.io_storage@v1.65.1/drivers/driver_radix.go b/go.podman.io_storage@v1.65.1/drivers/driver_radix.go
 --- a/go.podman.io_storage@v1.65.1/drivers/driver_radix.go
 +++ b/go.podman.io_storage@v1.65.1/drivers/driver_radix.go
@@ -809,12 +1130,33 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive.go b/go.podman.io_s
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go b/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
 --- a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
-@@ -1,4 +1,4 @@
+@@ -1,10 +1,11 @@
 -//go:build netbsd || freebsd || darwin
 +//go:build netbsd || freebsd || darwin || radix
  
  package archive
  
+ import (
+ 	"archive/tar"
+ 	"os"
++	"runtime"
+ 
+ 	"golang.org/x/sys/unix"
+ )
+@@ -30,5 +31,13 @@
+ 	if forceMask != nil {
+ 		permissionsMask = *forceMask
+ 	}
++	// On Radix, as on Linux, a symbolic link has no mode of its own:
++	// fchmodat with AT_SYMLINK_NOFOLLOW fails on one with EOPNOTSUPP, so a
++	// link is left as it was made, as archive_linux.go leaves it.
++	if runtime.GOOS == "radix" {
++		if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
++			return nil
++		}
++	}
+ 	return unix.Fchmodat(unix.AT_FDCWD, path, syscallMode(permissionsMask), unix.AT_SYMLINK_NOFOLLOW)
+ }
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/records_other.go b/go.podman.io_storage@v1.65.1/pkg/archive/records_other.go
 --- a/go.podman.io_storage@v1.65.1/pkg/archive/records_other.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/archive/records_other.go
@@ -1110,7 +1452,7 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go b/go.podman.io_s
  func parseOverrideXattr(xstat []byte) (Stat, error) {
  	var stat Stat
  	attrs := strings.Split(string(xstat), ":")
-@@ -524,8 +529,17 @@
+@@ -524,8 +529,27 @@
  	return system.Lsetxattr(path, ContainersOverrideXattr, []byte(value), 0)
  }
  
@@ -1123,13 +1465,23 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go b/go.podman.io_s
 +	return runtime.GOOS == "darwin" || runtime.GOOS == "radix"
 +}
 +
++// keepsRecord says whether a file of mode, as Lstat gives it, can keep a
++// ContainersOverrideXattr record. On Radix, as on Linux, only a regular file
++// or a directory takes user.* attributes, and setting one on a symbolic
++// link, a pipe or a device fails with EPERM, so such a file keeps no record
++// and stays its maker's, which a container shows as ShownID does (Dukovo's
++// ADR 0632). macOS keeps a record on any file.
++func keepsRecord(mode os.FileMode) bool {
++	return runtime.GOOS != "radix" || mode.IsRegular() || mode.IsDir()
++}
++
  func SafeChown(name string, uid, gid int) error {
 -	if runtime.GOOS == "darwin" {
 +	if ownersInRecords() {
  		stat := Stat{
  			Mode: os.FileMode(0o0700),
  		}
-@@ -558,7 +572,7 @@
+@@ -558,10 +582,11 @@
  }
  
  func SafeLchown(name string, uid, gid int) error {
@@ -1138,7 +1490,27 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go b/go.podman.io_s
  		stat := Stat{
  			Mode: os.FileMode(0o0700),
  		}
-@@ -590,6 +604,51 @@
++		recorded := true
+ 		xstat, err := system.Lgetxattr(name, ContainersOverrideXattr)
+ 		if err == nil && xstat != nil {
+ 			stat, err = parseOverrideXattr(xstat)
+@@ -574,10 +599,13 @@
+ 				return err
+ 			}
+ 			stat.Mode = st.Mode()
++			recorded = keepsRecord(st.Mode())
+ 		}
+ 		stat.IDs = IDPair{UID: uid, GID: gid}
+-		if err = SetContainersOverrideXattr(name, stat); err != nil {
+-			return err
++		if recorded {
++			if err = SetContainersOverrideXattr(name, stat); err != nil {
++				return err
++			}
+ 		}
+ 		uid = os.Getuid()
+ 		gid = os.Getgid()
+@@ -590,6 +618,51 @@
  	return checkChownErr(os.Lchown(name, uid, gid), name, uid, gid)
  }
  

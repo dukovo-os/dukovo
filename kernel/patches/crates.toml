@@ -17,7 +17,9 @@
 # (ADR 0332), and has a pool of listening sockets hold a SYN it has no
 # room for rather than reset it (ADR 0494), and keeps a socket's wakers
 # registered after they wake, so that only the threads waiting on a
-# socket that changed wake (ADR 0550).
+# socket that changed wake (ADR 0550). A connection can move from one
+# socket to another without a handshake, for checkpoint and restore
+# (`repair_save` and `repair_load`, ADR 0958).
 [[crate]]
 name = "smoltcp"
 version = "0.14.0"

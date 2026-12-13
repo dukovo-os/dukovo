@@ -1318,6 +1318,14 @@ int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
 	return 0;
 }
 
+// chroot(2) fails with ENOSYS: the C library keeps the root each POSIX
+// program is given (radix-posix(7)), and no call changes it. Linux
+// programs have the Linux table's chroot (ADR 0639). mlibc would fail the
+// call the same way without this sysdep, but would print a warning first.
+int Sysdeps<Chroot>::operator()(const char *) {
+	return ENOSYS;
+}
+
 int Sysdeps<Readlink>::operator()(const char *path, void *buffer, size_t max_size,
 		ssize_t *length) {
 	return sysdep<Readlinkat>(AT_FDCWD, path, buffer, max_size, length);

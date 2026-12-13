@@ -85,8 +85,17 @@ const FUTEX_ALL: u32 = 0xffffffff;
 /// ends, as Linux's ROBUST_LIST_LIMIT. (Since version 4, ADR 0617.)
 const ROBUST_LIST_MAX: u32 = 2048;
 
+/// How `save_pages` chooses the pages it writes. (Since version 6, ADR
+/// 0955.)
+flags SaveFlags: u32 {
+    /// Write only the pages written since `track_writes` began or since
+    /// the last save with this flag, and list the other pages the space
+    /// has as `unchanged` runs.
+    written_only = 0;
+}
+
 /// A virtual address space.
-interface address_space = 0x0003 version 5 {
+interface address_space = 0x0003 version 6 {
     kind = address_space;
     /// Whether a page is mapped at `address`, and with which rights.
     method query = 1 (address: addr) -> (mapped: bool, rights: Rights)
@@ -94,9 +103,11 @@ interface address_space = 0x0003 version 5 {
     /// Maps `size` bytes (rounded up to whole pages) of zeroed anonymous
     /// memory with `rights`: any of read, write and execute, and none for
     /// memory that cannot be touched yet. Write and execute go together
-    /// only for private memory of the caller's own address space when its
-    /// process has memory.jit (radix-jit(2), ADR 0624); otherwise they are
-    /// invalid_argument, and they always are with shared. With fixed or
+    /// only for private memory of an address space whose process has
+    /// memory.jit (radix-jit(2), ADR 0624): the caller's own, or another
+    /// process's whose space it holds, as a restore maps a JIT's memory
+    /// (ADR 0955); otherwise they are invalid_argument, and they always
+    /// are with shared. With fixed or
     /// fixed_no_replace it goes at `address` (a page boundary); otherwise
     /// `address` is a hint, and the kernel takes the highest free range
     /// below it, or below ANONYMOUS_TOP, that fits. Returns where it went.
@@ -245,4 +256,102 @@ interface address_space = 0x0003 version 5 {
         -> (address: addr)
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
                 not_mapped, wrong_kind];
+    /// Writes a RegionRecord (radix-checkpoint(2)) for each mapping from
+    /// the one that holds or follows `from`, as many as fit in `records`,
+    /// and answers how many it wrote and where the next one starts (0 after
+    /// the last): its range, rights, flags, kind, and for a file's mapping
+    /// the file's path in the process's view (none if it was too long to
+    /// keep whole) and the offset, for shared pages their token, and the
+    /// name `PR_SET_VMA_ANON_NAME` gave it (flags and names the kernel
+    /// does not keep are 0 and none). The vDSO's record names its build
+    /// ID and how many entries of its table the process calls through, as
+    /// `map_vdso` takes them, so that a restore onto the same build lets a
+    /// thread inside it go on. A buffer too small for the first record is
+    /// invalid_argument. Only on a space of a frozen, settled domain, not
+    /// the caller's: invalid_argument otherwise. Needs the control right.
+    /// (Since version 6, ADR 0955.)
+    method regions = 15 (from: addr, records: out bytes) -> (next: addr, count: u32)
+        raises [no_such_slot, empty_slot, missing_rights, invalid_argument, bad_address,
+                no_memory];
+    /// Writes the pages of the mapping at `address` that are the space's
+    /// own, from `address` for `size` bytes, in order, to the file in the
+    /// caller's slot `file` from `offset` (a page boundary), and a PageRun
+    /// for each run of them in `runs`: written to the file, or the same
+    /// page as one another space of the domain wrote since the settle
+    /// (whose process and address the run names), or with written_only not
+    /// written since the last save. Pages never touched, pages of zeros
+    /// of anonymous memory, and the pages of a program's file that every
+    /// process that maps it shares (ADR 0563) are left out; every other
+    /// page a private mapping of a file has is written. Shared memory's
+    /// pages are written whole, written_only or not; written_only on
+    /// private memory of a space that does not note written pages
+    /// (`track_writes`) is invalid_argument. A page swapped out is read
+    /// back first. A frame, a ring or a device's memory is wrong_kind, as
+    /// is a file that is not a plain one; busy if a page cannot be pinned
+    /// for the write. Stops when `runs` is full, and answers the pages it
+    /// wrote, the runs, and the address it stopped at (the end, when it
+    /// is done). As `regions`, on a frozen, settled domain. (Since version
+    /// 6, ADR 0955.)
+    method save_pages = 16 (address: addr, size: u64, file: slot, offset: u64, runs: out bytes,
+                            flags: SaveFlags)
+        -> (pages: u64, count: u32, next: addr)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                not_mapped, bad_address, no_memory, busy, read_only, no_space, io];
+    /// Fills `pages` pages from `address` of a mapping of private memory,
+    /// or of shared memory that may be written, with the file in slot
+    /// `file` from `offset` (a page boundary), as a program's segments are
+    /// written before it runs: whole pages, io if the file ends first. A
+    /// private page is the space's own, made as the program's first touch
+    /// would make it (bad_address under no rights). Only on a space whose
+    /// process has never run: busy otherwise. Each page counts against the
+    /// space's domain's memory limit (no_memory). Needs the control right.
+    /// (Since version 6, ADR 0955.)
+    method load_pages = 17 (address: addr, file: slot, offset: u64, pages: u64) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                not_mapped, busy, no_memory, bad_address, io];
+    /// Makes `pages` pages from `at` of a private mapping share the pages
+    /// from `from_address` of the space in slot `from`, copy-on-write, as a
+    /// fork leaves a parent's and its child's: one copy, until either side
+    /// writes; a page swapped out shares its slot. Both spaces are of the
+    /// same domain and differ, every page at `at` is empty
+    /// (invalid_argument otherwise), and this one's process has never run
+    /// (busy otherwise). Needs the control right on both. (Since version
+    /// 6, ADR 0955.)
+    method share_pages = 18 (from: slot, from_address: addr, at: addr, pages: u64) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                not_mapped, busy, no_memory];
+    /// Maps `size` bytes at `at` with `rights` to the same shared pages
+    /// that the space in slot `from` maps at `from_address`: shared
+    /// anonymous memory that a fork left to both sides. Both spaces are of
+    /// the same domain, and this one's process has never run. Needs the
+    /// control right on both. (Since version 6, ADR 0955.)
+    method map_shared_like = 19 (from: slot, from_address: addr, at: addr, size: u64,
+                                 rights: Rights)
+        -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                not_mapped, already_mapped, busy, no_memory];
+    /// Maps the vDSO at `at`, with the clock page and the clock offsets
+    /// page below it, on a space whose process has never run: where a
+    /// checkpointed process had its vDSO, whose build `build_id` and number
+    /// of entries `entries` name. Answers whether this kernel's vDSO is the
+    /// same build. Another build is mapped when its entry table holds at
+    /// least `entries` entries, every one of which then leads to the same
+    /// function, and is not_supported otherwise. Needs the control right.
+    /// (Since version 6, ADR 0955.)
+    method map_vdso = 20 (at: addr, build_id: in bytes, entries: u32) -> (same_build: bool)
+        raises [no_such_slot, empty_slot, missing_rights, invalid_argument, already_mapped,
+                busy, not_supported, bad_address, no_memory];
+    /// Starts noting, with `on`, which private pages are written from now
+    /// on, as Linux's soft-dirty bits do, so that `save_pages` with
+    /// written_only writes those alone; or stops. Each page costs one
+    /// fault the first time it is written after each save. Every mark is
+    /// cleared when it starts, so it starts only as `regions` reads, on a
+    /// space of a frozen, settled domain, not the caller's, whose programs
+    /// write nothing while the marks go (invalid_argument otherwise): a
+    /// pre-dump starts it after its save, before the thaw. A fork's child
+    /// notes them as its parent does, its pages marked as they were. Needs
+    /// the control right.
+    /// (Since version 6, ADR 0955.)
+    method track_writes = 21 (on: bool) -> ()
+        raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory];
 }

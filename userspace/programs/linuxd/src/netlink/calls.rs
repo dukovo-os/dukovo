@@ -24,8 +24,8 @@ use super::{Netlinks, id_of};
 /// the flags it takes with them.
 const AF_NETLINK: u16 = 16;
 const AF_UNSPEC: u16 = 0;
-const SOCK_DGRAM: i32 = 2;
-const SOCK_RAW: i32 = 3;
+pub(super) const SOCK_DGRAM: i32 = 2;
+pub(super) const SOCK_RAW: i32 = 3;
 const SOCK_TYPE_MASK: i32 = 0xf;
 const SOCK_NONBLOCK: i32 = 0o4000;
 const SOCK_CLOEXEC: i32 = 0o2000000;
@@ -102,6 +102,7 @@ pub(super) fn call(
 ) -> Answer {
     let node = process.node_of(int(args[0]))?;
     let id = id_of(node).filter(|&id| netlinks.exists(id)).ok_or(libc::ENOTSOCK)?;
+    netlinks.take_restored_space(id, process)?;
     let who = process.who();
     let caller = Caller { process: who.local_process, machine: who.process, root: who.user == 0 };
     match number {

@@ -356,7 +356,7 @@ const SOCKET_NAME_MAX: u64 = 107;
 const PIPE_SIZE_MAX: u64 = 1048576;
 
 /// A file.
-interface file = 0x000c version 15 {
+interface file = 0x000c version 16 {
     kind = file;
     /// Reads from byte `offset` into `buffer`; returns how many bytes it
     /// read, fewer than asked at the end of the file. Needs the read right.
@@ -841,4 +841,59 @@ interface file = 0x000c version 15 {
     method socket_peer = 46 ()
         -> (process: u64, user: u32, group: u32, login: u64, login_kind: u32)
         raises [no_such_slot, empty_slot, not_socket, not_connected];
+    /// Gives an open file that nothing has read or written yet the state
+    /// `record` describes (radix-checkpoint(2), a file record, as
+    /// radix-process(2)'s `describe` wrote it), which no other call sets: a
+    /// pipe's or socket's queued bytes and records, read from the file in
+    /// slot `data` at `offset`, with the descriptors in flight in them, the
+    /// slots of which `passed` lists in order (u32 each); a socket's names,
+    /// options and peers; a timer file's time left and expirations; a
+    /// counter's value; a terminal's settings, queues, number and session;
+    /// a watch file's numbers; its locks; the offset of a file read by
+    /// position. The record's process numbers are those of the number
+    /// space in slot `numbers` (radix-number-space(2)), the container's,
+    /// which needs the control right: only its maker restores into it.
+    ///
+    /// The file needs the read or the write right, and each lock the
+    /// record lists the right `lock` needs for it: none for a whole-file
+    /// lock, read for a shared range, write for an exclusive one
+    /// (missing_rights). It must be of the record's kind (wrong_kind), and
+    /// the caller's capability the only one to it, so that the state goes
+    /// only to the programs the caller then gives the file to: busy while
+    /// another capability holds it, once it has been sent through a socket
+    /// (`send_files`), in flight or received, and once anything has read
+    /// it, written it, moved its offset or asked a request of it, its pipe
+    /// or socket included. A terminal takes its state through its master,
+    /// before its other side is opened (busy after), with its number in its
+    /// folder: occupied if another terminal there has it, gone if the
+    /// folder is. Its other side's `restore` sets none of it. A named pipe
+    /// takes bytes only from a caller who may open it to write (denied). A
+    /// Unix socket's peers must act for the caller's user and group, as
+    /// every process of a container acts for its maker (not_permitted): a
+    /// restore never has a socket say that another user is at its other
+    /// end. Their Linux ids, which the record gives as the container's
+    /// user map numbers them, are taken through the map of process 1 of
+    /// the number space: an id it does not hold is invalid_argument, and
+    /// where its outside ids are the machine's, or there is no map, any id
+    /// but the caller's is not_permitted. A Unix socket takes the name its
+    /// record gives only if it is bound to that name already
+    /// (radix-directory(2)'s `bind_socket`) or is a connected stream
+    /// socket, as each of radix-process(2)'s `socket_pair` is
+    /// (not_permitted): any other would show the socket it connects or
+    /// sends to a name it was never bound to, where replies would go. A
+    /// pipe size past the most a pipe holds is not_permitted, as
+    /// `pipe_size` refuses it.
+    ///
+    /// A TCP or UDP socket is made whole, connection and queues included,
+    /// by radix-network-space(2)'s `restore_socket` from the socket record
+    /// that follows its file record in what `describe` wrote. `restore` on
+    /// the socket file that call made then takes the file record alone, as
+    /// `record`, and gives the socket its status flags, owner and locks:
+    /// a network socket's file record counts no queued bytes and no files
+    /// in flight, so `data` is not read and `passed` is empty. (Since
+    /// version 16, ADRs 0957 and 0958.)
+    method restore = 47 (record: in bytes, data: slot, offset: u64, passed: in bytes,
+                         numbers: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, busy,
+                occupied, gone, not_permitted, denied, bad_address, no_memory, too_many];
 }

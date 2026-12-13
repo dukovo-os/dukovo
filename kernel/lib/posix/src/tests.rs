@@ -12,12 +12,13 @@ use radix_abi::event_queue::{
     QueueEvent, QueueFilter, QueueFlags, USER_AND, USER_CONTROL, USER_COPY, USER_FLAGS, USER_OR,
     USER_TRIGGER,
 };
-use radix_abi::process::{EXEC_VERSION, ExecHeader, PollEvents};
+use radix_abi::process::{ClockKind, EXEC_VERSION, ExecHeader, PollEvents};
 use radix_abi::signal::{
     ActionFlags, IGNORE, SIGCHLD, SIGCONT, SIGINT, SIGKILL, SIGNALS, SIGRTMIN, SIGSEGV, SIGSTOP,
     SIGTERM, SIGTSTP, SIGUSR1,
 };
 
+use crate::clocks::ClockOffsets;
 use crate::exec::{Block, BlockError, Shebang, Stack, aux, shebang};
 use crate::ipc::{
     self, Caller, GetError, NOWAIT, OpError, Operation, Outcome, Perm, SEMVMX, Table, TableError,
@@ -128,6 +129,37 @@ fn faults_come_first_and_real_time_signals_queue() {
     pending.add(SIGRTMIN + 1, info(7));
     pending.discard(signal::REAL_TIME);
     assert_eq!(pending.take(u64::MAX), None);
+}
+
+#[test]
+fn what_is_pending_added_again_makes_the_same_set() {
+    let mut pending = pending();
+    let info = |pid| Info { code: signal::SI_QUEUE, errno: 0, pid, status: pid * 2 };
+    assert!(pending.add(SIGRTMIN + 1, info(1)));
+    assert!(pending.add(SIGTERM, info(2)));
+    assert!(pending.add(SIGRTMIN, info(3)));
+    assert!(pending.add(SIGRTMIN + 1, info(4)));
+    assert!(pending.add(SIGINT, info(5)));
+    let each: std::vec::Vec<_> = pending.each().collect();
+    assert_eq!(
+        each,
+        [
+            (SIGINT, info(5)),
+            (SIGTERM, info(2)),
+            (SIGRTMIN + 1, info(1)),
+            (SIGRTMIN, info(3)),
+            (SIGRTMIN + 1, info(4)),
+        ]
+    );
+    let mut again = self::pending();
+    for (signal, info) in each {
+        assert!(again.add(signal, info));
+    }
+    assert_eq!(again.set(), pending.set());
+    while let Some(taken) = pending.take(u64::MAX) {
+        assert_eq!(again.take(u64::MAX), Some(taken));
+    }
+    assert_eq!(again.take(u64::MAX), None);
 }
 
 #[test]
@@ -488,12 +520,18 @@ fn numbers() -> Numbers<Global> {
 /// Gives `machine` a number in `space`, finding room first as the kernel
 /// does: memory found apart, then taken in.
 fn give(space: &mut Numbers<Global>, machine: u64, process: bool) -> u32 {
+    room(space);
+    space.commit(machine, process).unwrap()
+}
+
+/// Sets room aside for one number, finding memory for it as the kernel
+/// does.
+fn room(space: &mut Numbers<Global>) {
     while !space.reserve() {
         let wants = space.wants().unwrap();
         let old = space.adopt(Vec::with_capacity(wants));
         assert!(old.is_empty());
     }
-    space.commit(machine, process).unwrap()
 }
 
 #[test]
@@ -562,6 +600,85 @@ fn numbers_are_used_again_only_after_release_and_past_the_limit() {
 }
 
 #[test]
+fn a_reaped_leaders_number_is_held_until_its_group_is_empty() {
+    let mut space = numbers();
+    assert_eq!(give(&mut space, 10, true), 1);
+    assert_eq!(give(&mut space, 11, true), 2);
+    assert!(space.hold(10));
+    assert!(!space.hold(99));
+    assert_eq!(space.process_count(), 1, "a held number is no process's");
+    assert_eq!(space.processes().count(), 1);
+    // Its process's last reference goes: the number stays.
+    assert_eq!(space.release(10), None);
+    assert_eq!(space.number(10), Some(1));
+    assert_eq!(space.machine(1), Some(10));
+    assert_eq!(space.held().map(|entry| entry.number).collect::<Vec<_>>(), [1]);
+    // Another number is never given it, even past the limit.
+    space.set_next(NUMBER_LIMIT - 1);
+    assert_eq!(give(&mut space, 12, false), NUMBER_LIMIT - 1);
+    assert_eq!(give(&mut space, 13, false), 3, "1 and 2 are in use");
+    space.let_go_unused(|machine| machine == 10);
+    assert_eq!(space.number(10), Some(1), "still named");
+    space.let_go_unused(|_| false);
+    assert_eq!(space.number(10), None);
+    assert_eq!(space.number(11), Some(2), "only held numbers go");
+    assert_eq!(space.len(), 3);
+}
+
+#[test]
+fn a_number_is_claimed_as_it_was() {
+    let mut space = numbers();
+    assert_eq!(space.claim(7, 70, true, false), Err(NumbersError::NotReserved));
+    room(&mut space);
+    assert_eq!(space.claim(0, 70, true, false), Err(NumbersError::OutOfRange));
+    assert_eq!(space.claim(NUMBER_LIMIT, 70, true, false), Err(NumbersError::OutOfRange));
+    assert_eq!(space.claim(7, 70, true, false), Ok(()));
+    room(&mut space);
+    assert_eq!(space.claim(7, 71, true, false), Err(NumbersError::InUse));
+    assert_eq!(space.claim(3, 70, false, false), Err(NumbersError::Exists));
+    assert_eq!(space.claim(3, 30, true, true), Ok(()), "the room is still set aside");
+    assert_eq!(space.process_count(), 1, "a held claim is no process's");
+    assert_eq!(space.machine(3), Some(30));
+    assert_eq!(space.machine(7), Some(70));
+    // The count goes on from where it was: 1, not 8.
+    assert_eq!(give(&mut space, 80, true), 1);
+    assert_eq!(space.processes().map(|entry| entry.number).collect::<Vec<_>>(), [1, 7]);
+}
+
+#[test]
+fn a_restored_leader_takes_the_place_of_the_number_held_for_its_group() {
+    let mut space = numbers();
+    // A member restored before its group's leader holds the group's number.
+    room(&mut space);
+    assert_eq!(space.claim(5, 50, false, true), Ok(()));
+    assert_eq!(give(&mut space, 60, false), 1, "a thread");
+    room(&mut space);
+    assert_eq!(space.claim(5, 51, false, false), Err(NumbersError::InUse), "a thread may not");
+    assert_eq!(space.claim(5, 52, false, true), Err(NumbersError::InUse), "nor a second hold");
+    assert_eq!(space.claim(5, 70, true, false), Ok(()));
+    assert_eq!(space.machine(5), Some(70));
+    assert_eq!(space.number(50), None, "the held number's machine number has none");
+    assert_eq!(space.held().count(), 0);
+    assert_eq!(space.process_count(), 1);
+    assert_eq!(space.len(), 2);
+    // Its room was taken: the next claim needs more.
+    assert_eq!(space.claim(6, 71, true, false), Err(NumbersError::NotReserved));
+}
+
+#[test]
+fn only_a_process_or_a_held_number_names_a_group() {
+    let mut space = numbers();
+    assert_eq!(give(&mut space, 10, true), 1);
+    assert_eq!(give(&mut space, 11, false), 2);
+    assert_eq!(give(&mut space, 12, true), 3);
+    assert!(space.hold(12));
+    assert_eq!(space.leader(1), Some(10));
+    assert_eq!(space.leader(2), None, "a thread's number");
+    assert_eq!(space.leader(3), Some(12), "a reaped leader's, held");
+    assert_eq!(space.leader(4), None);
+}
+
+#[test]
 fn spaces_nest_eight_levels_deep() {
     let mut level = 0;
     let mut spaces = Vec::new();
@@ -588,6 +705,64 @@ fn spaces_nest_eight_levels_deep() {
 }
 
 #[test]
+fn a_restored_process_joins_only_a_group_of_its_own_session() {
+    let mut tree = T::new(Global);
+    // A shell, 10, leads its session; its job 11 leads a group with 12 in
+    // it; 13 is in the shell's group.
+    tree.insert_root(10, 10).unwrap();
+    for pid in [11, 12, 13] {
+        tree.insert_child(pid, 10, pid).unwrap();
+    }
+    tree.set_group(10, 11, 11).unwrap();
+    tree.set_group(10, 12, 11).unwrap();
+    // 20 leads a session of its own.
+    tree.insert_root(20, 20).unwrap();
+    assert!(tree.fits(14, 11, 10));
+    assert!(tree.fits(14, 14, 10), "a group of its own");
+    assert!(tree.fits(14, 14, 14), "a session of its own");
+    assert!(!tree.fits(14, 15, 14), "a session leader leads its own group");
+    assert!(!tree.fits(14, 11, 20), "group 11 is session 10's");
+    assert!(!tree.fits(14, 20, 10), "group 20's leader is in session 20");
+    assert!(!tree.fits(14, 12, 20), "12 made no group, but is in session 10");
+    assert!(!tree.fits(14, 11, 11), "11 leads no session");
+    assert!(tree.fits(14, 13, 10), "13 is in session 10, if not in a group 13");
+    // Members restored before it in its own group or session.
+    tree.get_mut(12).unwrap().group = 30;
+    assert!(tree.fits(30, 30, 10));
+    assert!(!tree.fits(30, 30, 20), "its group's member 12 is in session 10");
+    tree.get_mut(12).unwrap().session = 30;
+    assert!(!tree.fits(30, 30, 10), "12 is in its session, which only it leads");
+    assert!(tree.fits(30, 30, 30));
+    // Put back as it fits, the tree keeps its invariants.
+    tree.insert_child(30, 10, 30).unwrap();
+    let restored = tree.get_mut(30).unwrap();
+    (restored.group, restored.session) = (30, 30);
+    assert_eq!(tree.check(), Ok(()));
+}
+
+#[test]
+fn a_restored_process_outside_its_spaces_groups_joins_its_keepers() {
+    let mut tree = T::new(Global);
+    // The keeper, 10, leads its session; a shell's job 11 is a group of
+    // it. The container's process 30 and its child 31 are restored in the
+    // keeper's group and session; 32 leads a group of its own there.
+    tree.insert_root(10, 10).unwrap();
+    tree.insert_child(11, 10, 11).unwrap();
+    tree.set_group(10, 11, 11).unwrap();
+    assert!(tree.fits(30, 10, 10));
+    tree.insert_child(30, 10, 30).unwrap();
+    assert!(tree.fits(31, 10, 10), "the keeper's group, under process 30");
+    assert!(tree.fits(31, 11, 10), "a group of the keeper's session");
+    assert!(!tree.fits(31, 10, 20), "the keeper's group is in its session");
+    tree.insert_child(31, 30, 31).unwrap();
+    assert!(tree.fits(32, 32, 10));
+    assert!(!tree.fits(32, 10, 32), "a session leader leads its own group");
+    tree.insert_child(32, 30, 32).unwrap();
+    tree.get_mut(32).unwrap().group = 32;
+    assert_eq!(tree.check(), Ok(()));
+}
+
+#[test]
 fn groups_and_sessions_follow_posix() {
     let mut tree = T::new(Global);
     tree.insert_root(10, 10).unwrap();
@@ -609,6 +784,10 @@ fn groups_and_sessions_follow_posix() {
     assert_eq!(tree.new_session(12), Ok(12));
     assert_eq!(tree.get(12).unwrap().group, 12);
     assert_eq!(tree.set_group(10, 12, 11), Err(TreeError::NotPermitted));
+    // A group or session lives while any member is in it, the leader or
+    // not: 11 leads a group of itself alone, 10 a session of 10 and 11.
+    assert!(tree.names_group_or_session(11) && tree.names_group_or_session(10));
+    assert!(!tree.names_group_or_session(13));
     // Signals: to itself, its descendants, and its user's processes in its
     // session or its resource domain; tracing: only its descendants.
     let same = |_: &u64, _: &u64| true;
@@ -745,6 +924,64 @@ proptest! {
     }
 }
 
+// A number space's clocks (ADR 0956).
+
+#[test]
+fn a_spaces_monotonic_and_boottime_clocks_read_its_offsets() {
+    let offsets = ClockOffsets { monotonic_ns: 5_000, boottime_ns: -2_000 };
+    for clock in [ClockKind::Monotonic, ClockKind::MonotonicRaw, ClockKind::MonotonicCoarse] {
+        assert_eq!(offsets.to_process(clock, 10_000), 15_000, "{clock:?}");
+        assert_eq!(offsets.from_process(clock, 15_000), 10_000, "{clock:?}");
+    }
+    assert_eq!(offsets.to_process(ClockKind::Boottime, 10_000), 8_000);
+    assert_eq!(offsets.from_process(ClockKind::Boottime, 8_000), 10_000);
+    // The time of day and CPU time are the machine's.
+    for clock in
+        [ClockKind::Realtime, ClockKind::RealtimeCoarse, ClockKind::Process, ClockKind::Thread]
+    {
+        assert_eq!(offsets.to_process(clock, 10_000), 10_000, "{clock:?}");
+        assert_eq!(offsets.from_process(clock, 10_000), 10_000, "{clock:?}");
+    }
+    assert_eq!(ClockOffsets::NONE.to_process(ClockKind::Boottime, 7), 7);
+}
+
+#[test]
+fn a_clock_moved_by_its_offset_reads_from_0_to_the_last_nanosecond() {
+    let back = ClockOffsets { monotonic_ns: -1_000, boottime_ns: i64::MIN };
+    // A clock the offset takes below the machine's start reads 0.
+    assert_eq!(back.to_process(ClockKind::Monotonic, 999), 0);
+    assert_eq!(back.to_process(ClockKind::Monotonic, 1_000), 0);
+    assert_eq!(back.to_process(ClockKind::Monotonic, 1_001), 1);
+    assert_eq!(back.to_process(ClockKind::Boottime, u64::MAX), u64::MAX - (1 << 63));
+    // A deadline past the machine's last nanosecond never comes.
+    assert_eq!(back.from_process(ClockKind::Boottime, u64::MAX), u64::MAX);
+    let ahead = ClockOffsets { monotonic_ns: 1_000, boottime_ns: i64::MAX };
+    assert_eq!(ahead.to_process(ClockKind::Monotonic, u64::MAX - 10), u64::MAX);
+    assert_eq!(ahead.to_process(ClockKind::Boottime, 1 << 63), u64::MAX);
+    // A deadline before the machine started has passed.
+    assert_eq!(ahead.from_process(ClockKind::Monotonic, 999), 0);
+    assert_eq!(ahead.from_process(ClockKind::Boottime, 5), 0);
+}
+
+proptest! {
+    #[test]
+    fn a_deadline_given_on_a_spaces_clock_ends_when_that_clock_reads_it(
+        offset in any::<i64>(),
+        machine in any::<u64>(),
+    ) {
+        let offsets = ClockOffsets { monotonic_ns: offset, boottime_ns: offset };
+        let read = offsets.to_process(ClockKind::Monotonic, machine);
+        // Where the reading is not held at either end, the deadline at the
+        // reading is the machine's time it was read at.
+        if read != 0 && read != u64::MAX {
+            prop_assert_eq!(offsets.from_process(ClockKind::Monotonic, read), machine);
+        }
+        // A later machine time never reads earlier.
+        let later = offsets.to_process(ClockKind::Boottime, machine.saturating_add(1));
+        prop_assert!(later >= read);
+    }
+}
+
 // System V IPC (ADR 0490).
 
 fn caller(user: u32, group: u32, groups: &[u32]) -> Caller<'_> {
@@ -822,6 +1059,31 @@ fn ipc_places_name_objects_as_linuxs_stat_commands_ask() {
     assert_eq!((table.id_at(0), table.highest()), (None, Some(1)));
     table.remove(b);
     assert_eq!(table.highest(), None);
+}
+
+#[test]
+fn ipc_objects_go_back_at_their_numbers() {
+    let mut table: Table<&str, Global> = Table::new(4, Global);
+    let id = 5 * ipc::IPCMNI + 2;
+    table.insert_at(id, 7, "a").unwrap();
+    assert_eq!((table.get(id), table.find(7), table.len()), (Some(&"a"), Some(id), 1));
+    // The places before it stay free, and an object made next takes the
+    // first, with the sequence going on.
+    assert_eq!(table.id_at(0), None);
+    let b = table.insert(8, "b").unwrap();
+    assert_eq!(b, 6 * ipc::IPCMNI);
+    // A place or key taken is refused, with the object back.
+    assert_eq!(table.insert_at(ipc::IPCMNI + 2, 9, "c"), Err((TableError::Taken, "c")));
+    assert_eq!(table.insert_at(3, 7, "c"), Err((TableError::Taken, "c")));
+    // Two private objects may be put back.
+    table.insert_at(3, ipc::PRIVATE, "c").unwrap();
+    assert_eq!(table.insert_at(1, ipc::PRIVATE, "d"), Ok(()));
+    assert_eq!(table.insert_at(4, 10, "e"), Err((TableError::Full, "e")));
+    assert_eq!(table.highest(), Some(3));
+    // Past the most places, or a sequence past the largest number.
+    let mut table: Table<&str, Global> = Table::new(2, Global);
+    assert_eq!(table.insert_at(2, 1, "a"), Err((TableError::Full, "a")));
+    assert_eq!(table.insert_at(u32::MAX, 1, "a"), Err((TableError::Taken, "a")));
 }
 
 fn sem(number: u16, op: i16, flags: u16) -> Operation {

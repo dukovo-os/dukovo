@@ -40,7 +40,7 @@
 use alloc::sync::Weak;
 use alloc::vec::Vec;
 use core::any::Any;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use radix_abi::Status;
 use radix_abi::errors::{File as FileError, Kernel};
@@ -78,8 +78,25 @@ pub struct Passed {
     pub kind: ObjectKind,
     /// The rights it has.
     pub rights: Rights,
+    /// The file or directory, private so that each copy is made by
+    /// [`Passed::new`], which marks it sent.
+    file: FileRef,
+}
+
+impl Passed {
+    /// A copy of a capability to `file`, of `kind` with `rights`, on its
+    /// way through a socket. `file` is marked sent first, before any
+    /// receiver can hold it through an object of its own
+    /// ([`FileObject::sent`]).
+    pub fn new(kind: ObjectKind, rights: Rights, file: FileRef) -> Passed {
+        file.note_sent();
+        Passed { kind, rights, file }
+    }
+
     /// The file or directory.
-    pub file: FileRef,
+    pub fn file(&self) -> &FileRef {
+        &self.file
+    }
 }
 
 impl Drop for Passed {
@@ -201,9 +218,9 @@ pub(super) fn copies(files: &Files) -> Result<Files, Status> {
     let mut copies = alloc::vec::Vec::new_in(heap());
     copies.try_reserve_exact(files.len()).map_err(|_| Kernel::NoMemory.status(0))?;
     for passed in files {
-        let (kind, rights, file) = (passed.kind, passed.rights, passed.file.clone());
+        let copy = Passed::new(passed.kind, passed.rights, passed.file.clone());
         // Room was reserved above.
-        let _ = copies.push_within_capacity(Passed { kind, rights, file });
+        let _ = copies.push_within_capacity(copy);
     }
     Ok(copies)
 }
@@ -301,6 +318,20 @@ pub struct Pipe {
     /// Whether it keeps the bounds of the records written to it: one of a
     /// sequenced packet socket's pair (ADR 0633).
     keeps_records: bool,
+    /// Whether anything has been read from it or written to it, a
+    /// restore's own bytes included: radix-file(2)'s `restore` changes
+    /// only a pipe that is still as it was made.
+    touched: AtomicBool,
+}
+
+/// A file riding on a pipe's bytes, as a checkpoint finds it (ADR 0957).
+pub struct Riding {
+    /// Its place: the byte, or for a pipe that keeps records' bounds the
+    /// record, it rides on, counted from the first the pipe holds.
+    pub place: u64,
+    /// The file, and the rights it was sent with.
+    pub file: FileRef,
+    pub rights: Rights,
 }
 
 /// Pipes by the address of their node.
@@ -361,6 +392,7 @@ impl Pipe {
             named,
             own,
             keeps_records,
+            touched: AtomicBool::new(false),
         })
         .map_err(|_| Kernel::NoMemory.status(0))
     }
@@ -421,6 +453,19 @@ impl Pipe {
         } else {
             sched::maybe_handing_on(|| self.changed());
         }
+    }
+
+    /// Notes a read or a write: a load first, so that a pipe in use writes
+    /// the shared word once.
+    fn touch(&self) {
+        if !self.touched.load(Ordering::Relaxed) {
+            self.touched.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether anything has been read from it or written to it.
+    pub fn touched(&self) -> bool {
+        self.touched.load(Ordering::Relaxed)
     }
 
     /// What its pollers count themselves in.
@@ -542,6 +587,76 @@ impl Pipe {
         Ok(wanted)
     }
 
+    /// Its number, which both ends' nodes show.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Whether it is a named pipe.
+    pub fn is_named(&self) -> bool {
+        self.named.is_some()
+    }
+
+    /// The node of the filesystem a named pipe is, which says who may open
+    /// it to write.
+    pub fn named_node(&self) -> Option<&NodeRef> {
+        self.named.as_ref()
+    }
+
+    /// How many files ride on its bytes.
+    pub fn riding(&self) -> usize {
+        self.files.load(Ordering::Acquire)
+    }
+
+    /// What a checkpoint keeps of what it holds (ADR 0957), oldest first:
+    /// its bytes, copied to `bytes`, the lengths of its records, if it
+    /// keeps their bounds, to `records`, and the files riding on them to
+    /// `riding`. Each was given room for them all before, as nothing is
+    /// allocated with the pipe locked: busy if one was not, as a pipe of a
+    /// settled domain does not change.
+    pub fn snapshot(
+        &self,
+        bytes: &mut Vec<u8, Kmalloc>,
+        records: &mut Vec<u64, Kmalloc>,
+        riding: &mut Vec<Riding, Kmalloc>,
+    ) -> Result<(), Status> {
+        let buffer = self.buffer.lock();
+        let len = buffer.ring.len();
+        let count = buffer.records.as_ref().map_or(0, |records| records.count);
+        let files: usize = buffer.attachments.iter().map(|a| a.files.len()).sum();
+        if bytes.capacity() - bytes.len() < len
+            || records.capacity() - records.len() < count
+            || riding.capacity() - riding.len() < files
+        {
+            return Err(Kernel::Busy.status(0));
+        }
+        // Room was made for them all above.
+        let _ = buffer.ring.peek_with::<()>(len, &mut |run| {
+            for &byte in run {
+                let _ = bytes.push_within_capacity(byte);
+            }
+            Ok(())
+        });
+        let first = match &buffer.records {
+            Some(kept) => {
+                for at in 0..kept.count {
+                    let length = kept.lengths[(kept.first + at) % RECORDS_MAX];
+                    let _ = records.push_within_capacity(u64::from(length));
+                }
+                kept.taken
+            }
+            None => buffer.taken,
+        };
+        for attachment in buffer.attachments.iter() {
+            for passed in &attachment.files {
+                let place = attachment.at - first;
+                let file = passed.file.clone();
+                let _ = riding.push_within_capacity(Riding { place, file, rights: passed.rights });
+            }
+        }
+        Ok(())
+    }
+
     /// How many Unix sockets ride on its bytes.
     pub(super) fn sockets(&self) -> usize {
         self.sockets.load(Ordering::Acquire)
@@ -615,6 +730,7 @@ impl Pipe {
         non_blocking: bool,
         peek: bool,
     ) -> Result<(usize, Option<Files>), Status> {
+        self.touch();
         let want = out.len();
         if want == 0 {
             return Ok((0, None));
@@ -695,6 +811,7 @@ impl Pipe {
         non_blocking: bool,
         peek: bool,
     ) -> Result<(usize, usize, Option<Files>), Status> {
+        self.touch();
         loop {
             {
                 let mut buffer = self.buffer.lock();
@@ -842,6 +959,7 @@ impl Pipe {
         signal: bool,
         admit: &mut dyn FnMut(&Files) -> Result<(), Status>,
     ) -> Result<usize, Status> {
+        self.touch();
         let total = data.len();
         if total == 0 {
             return Ok(0);
@@ -956,6 +1074,7 @@ impl Pipe {
         non_blocking: bool,
         admit: &mut dyn FnMut(&Files) -> Result<(), Status>,
     ) -> Result<usize, Status> {
+        self.touch();
         let size = data.len();
         loop {
             {
@@ -1043,6 +1162,11 @@ impl End {
     /// The pipe.
     pub fn pipe(&self) -> &Pipe {
         &self.pipe
+    }
+
+    /// Whether a writing end reads too.
+    pub fn reads_too(&self) -> bool {
+        self.reads_too
     }
 
     /// The events `poll` finds on it ([`Pipe::events`]).

@@ -56,6 +56,10 @@ const EXIT_STOPPED: u64 = 0xdead0001;
 const MIN_SLOTS: u32 = 16;
 /// The most slots a process's capability space may have.
 const MAX_SLOTS: u32 = 4096;
+/// The bit of a slot number given to `describe` or `copy_out` that names
+/// a file in flight in a Unix socket's queues rather than a slot (ADR
+/// 0957). (Since version 19.)
+const IN_FLIGHT: u32 = 0x80000000;
 /// How many capabilities a process keeps for its maker (see `keep`).
 const KEEP_SLOTS: u32 = 32;
 /// The longest name a process may have, in bytes.
@@ -447,7 +451,7 @@ enum LoginKind: u8 {
 }
 
 /// A process.
-interface process = 0x000a version 18 {
+interface process = 0x000a version 19 {
     kind = process;
     /// Makes a kernel object, charged to this process's resource domain,
     /// and puts its capability, with every right, in slot `to`: a process
@@ -637,9 +641,15 @@ interface process = 0x000a version 18 {
     method clock = 23 (clock: ClockKind) -> (ns: u64)
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument];
     /// Which of the 64 slots from `first` hold capabilities, one bit each,
-    /// and how many slots the process's capability space has.
+    /// and how many slots the process's capability space has. Needs the
+    /// control right. On the caller's own process, or, for a checkpoint
+    /// to find the descriptors a process holds, with the read right too
+    /// (missing_rights without it, whatever state the process is in) on a
+    /// process of a frozen, settled domain, as `save` reads one:
+    /// invalid_argument on any other. (Another process's since version
+    /// 19, ADR 0954.)
     method slots_used = 24 (first: u32) -> (used: u64, slots: u32)
-        raises [no_such_slot, empty_slot, missing_rights];
+        raises [no_such_slot, empty_slot, missing_rights, invalid_argument];
     /// Grows the process's capability space to `slots` slots (at most
     /// MAX_SLOTS), charging the slots added. Returns how many it has.
     method grow = 25 (slots: u32) -> (slots: u32)
@@ -1178,4 +1188,143 @@ interface process = 0x000a version 18 {
     method signal_login = 81 (logins: slot, number: u64, signal: u32) -> (count: u32)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_permitted,
                 invalid_argument, no_memory];
+    /// Writes this process's record (radix-checkpoint(2), a process
+    /// record) in `record` if it fits, and answers its size either way:
+    /// its numbers in its number space, its program and memory layout, its
+    /// credentials, limits, signal actions and pending signals, its timers,
+    /// its terminal and session, and the seccomp filters its threads use.
+    /// The process must be of a domain that is frozen and settled
+    /// (radix-resource-domain(2)'s `settle`): invalid_argument otherwise.
+    /// A process the kernel will not checkpoint is answered with the
+    /// reason in `refused`, and no record. Needs the control right. (Since
+    /// version 19, ADR 0954.)
+    method save = 82 (record: out bytes) -> (size: u64, refused: CheckpointRefusal)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                bad_address, no_memory];
+    /// Writes the record of the process's thread `index`, counted from 0 in
+    /// the order the threads were made, in `record` if it fits, and
+    /// answers its size either way: its number, registers and extended
+    /// state, the call it runs again if a settle ended one, its signal mask
+    /// and pending signals, its alternate stack, robust list and seccomp
+    /// chain. out_of_range past the last thread; busy if its seccomp chain
+    /// changed while it was read; not_supported for registers a thread
+    /// record cannot hold on this machine. As `save`, on a process of a
+    /// frozen, settled domain. (Since version 19, ADR 0954.)
+    method save_thread = 83 (index: u32, record: out bytes)
+        -> (size: u64, refused: CheckpointRefusal)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                out_of_range, busy, not_supported, bad_address, no_memory];
+    /// Writes the record of the open file in this process's slot `slot` in
+    /// `record` if it fits, and answers its size either way, with its bulk
+    /// contents (the bytes a pipe or socket holds, a small deleted file's
+    /// data) written to the file in the caller's slot `data` at `offset`:
+    /// `data_size` bytes. The file's token says which open file it is: two
+    /// slots, in one process or two, that answer the same token hold the
+    /// same open file. empty_slot for a slot that holds nothing. A `slot`
+    /// with its top bit set names a file in flight instead (IN_FLIGHT):
+    /// bits 0 to 15 are the slot of the Unix socket whose queues carry it,
+    /// and bits 16 to 30 its place among the files in flight there, counted
+    /// from 0 in the order the socket's record lists them. A slot below
+    /// SLOT_FD_BASE, and a capability to anything but a file, a directory
+    /// or an event queue, is refused with native_object; a kind of file no
+    /// record carries with file_kind. As `save`, on a process of a frozen,
+    /// settled domain. A connected Unix stream socket whose other end
+    /// neither reads nor writes any more, closed or shut both ways, says
+    /// so in its record: radix-file(2)'s `restore` takes the record on one
+    /// end of a fresh pair, whose other end the caller then closes.
+    ///
+    /// A TCP or UDP socket's file record is followed in `record`, at the
+    /// length its header gives, by its socket record (radix-checkpoint(2)'s
+    /// `socket` kind), from which radix-network-space(2)'s `restore_socket`
+    /// makes the socket again: `size` counts both, which are at most
+    /// RECORD_MAX together (no_room otherwise), and the bytes the socket's
+    /// connections have to read and to send follow the file record's own
+    /// in `data`, `data_size` counting them all. A TCP connection is read
+    /// only while its network space is quiet (radix-network-space(2)'s
+    /// `set_quiet`), as are those waiting for a listening socket's
+    /// `accept`: busy otherwise. A network socket no socket record carries
+    /// is refused with ping_socket for a ping socket; tcp_state for a TCP
+    /// socket neither listening nor connected, a connection being made,
+    /// ended or reset, and a listening socket with such a connection
+    /// waiting; and machine_stacks for one of no network space, a
+    /// connection out through the machine's own stacks, and a listening
+    /// socket with such a connection waiting.
+    /// (Since version 19, ADRs 0957 and 0958.)
+    method describe = 84 (slot: u32, record: out bytes, data: slot, offset: u64)
+        -> (size: u64, data_size: u64, refused: CheckpointRefusal)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, busy,
+                bad_address, no_memory, no_room, no_space];
+    /// Puts in the caller's slot `to` an open file description of the
+    /// caller's own of the memory file or file of a filesystem in this
+    /// process's slot `from`, so that a keeper reads the content of a
+    /// memory file or a deleted file the process holds; a `from` with its
+    /// top bit set names a file in flight, as `describe`'s `slot` does. The
+    /// description starts at offset 0 and has the read, copy and transfer
+    /// rights, and the process's own offset does not move. The read right
+    /// is added beyond the rights the process holds the file with, so that
+    /// a file opened only to write is read too, only for a description that
+    /// acts for the caller: its name is the caller's user, or it was opened
+    /// through a user map whose space the caller made, as everything a
+    /// container of the caller's opens or makes is. Any other the process
+    /// must hold with the read right already: missing_rights otherwise. The
+    /// caller's own name must pass the second gate to read the file (denied
+    /// otherwise), as on Linux the opener of `/proc/PID/fd/N` must; a
+    /// container's files are its maker's there.
+    /// wrong_kind for anything else: a slot below SLOT_FD_BASE, a
+    /// directory, a pipe, a socket, a device. Only on a process of a frozen
+    /// domain: invalid_argument otherwise. Needs the control right. (Since
+    /// version 19, ADR 0957.)
+    method copy_out = 85 (from: u32, to: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                occupied, no_memory, denied];
+    /// Makes this process, which the caller made in a frozen domain with
+    /// radix-resource-domain(2)'s `create_process` and which has no thread
+    /// yet, the process `record` describes: it joins the number space in
+    /// slot `numbers` at the record's number (occupied if that number is
+    /// taken), takes the process in slot `parent` as its parent (a process
+    /// of the same domain, or the caller's own process), and has every
+    /// other part of the record set as the call that sets it on a running
+    /// process would check it: credentials by the number space's user map,
+    /// with no capability outside the bounding set the process has
+    /// (not_permitted); limits no higher than the limits the process was
+    /// started with; memory.jit only if the process has it already
+    /// (radix-jit(2)'s `allow`, not_permitted otherwise); a process group
+    /// and session `setpgid` and `setsid` could have put it in, beside the
+    /// processes restored before it; and each seccomp filter by the filter
+    /// checker, with `base_filter`, the container's own, the first filter
+    /// of every chain (invalid_argument otherwise). A record of an ended
+    /// process makes it ended, with its code, for its parent to wait for.
+    /// busy once it has a thread. Needs the control right on this process,
+    /// on `parent`, and on `numbers`, which only the number space's maker
+    /// holds, so that a process is restored only into a container its
+    /// caller keeps. (Since version 19, ADR 0954.)
+    method restore = 86 (record: in bytes, numbers: slot, parent: slot, base_filter: in bytes)
+        -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                occupied, busy, not_permitted, gone, bad_address, no_memory, over_limit];
+    /// Makes a thread of this process, which `restore` made and whose
+    /// threads have not run yet (invalid_argument otherwise), from
+    /// `record`, at the record's number, and answers that number. The
+    /// thread numbered as its process comes first, if the process has one:
+    /// after another thread it is invalid_argument, as that thread made it
+    /// a process whose first thread had ended. The thread is held as its
+    /// domain is frozen; when it runs, it takes its pending signals, then
+    /// runs again the call a settle ended, if any, then goes on at the
+    /// record's registers. Its seccomp chain is the one in `restore`'s
+    /// record that it was saved with (invalid_argument for another), and
+    /// under a `base_filter` it has one (invalid_argument for a thread no
+    /// filter limits); a record may give it `no_new_privs`, never take it
+    /// away. Registers and extended state are checked as a return from a
+    /// signal handler checks them, and a state component this machine's
+    /// processor lacks is not_supported. Where the process's vDSO is
+    /// another build than the one it had (radix-address-space(2)'s
+    /// `map_vdso`), a thread that would go on in the vDSO outside its entry
+    /// table, or that has a signal handler's frame pushed there and not yet
+    /// returned from, is not_supported, detail 1. gone once the process
+    /// has ended. Needs the control right. (Since version 19, ADRs 0954
+    /// and 0955.)
+    method restore_thread = 87 (record: in bytes) -> (number: u64)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                occupied, not_permitted, not_supported, gone, bad_address, no_memory,
+                too_many_threads];
 }

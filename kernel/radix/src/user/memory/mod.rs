@@ -46,19 +46,29 @@
 //! moves the pages of its spaces' private anonymous memory to them
 //! (ADR 0942, [`migrate`]).
 //!
+//! A checkpoint (ADR 0955, [`checkpoint`]) reads a frozen space's regions
+//! and writes its pages to a file, and a restore makes a new space from
+//! them. While a space notes the pages written ([`track_writes`]), each
+//! entry of its private memory marks its page written the first time it
+//! is written, so that a checkpoint taken while the programs run
+//! (a pre-dump) writes again only those pages.
+//!
+//! [`track_writes`]: SpaceObject::track_writes
+//!
 //! Lock order: the capability store, then a frame's zeroing step, then its
 //! list of address spaces, then an address space's regions, then a shared
 //! mapping's pages or a file's kept pages (then the architecture's
 //! page-table lock, then the frame allocator's).
 
 mod anon;
+pub mod checkpoint;
 pub mod futex;
 pub mod migrate;
 mod program;
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use radix_abi::address_space::{ANONYMOUS_TOP, PAGE_SIZE};
 use radix_abi::capability::Rights as AbiRights;
@@ -66,7 +76,7 @@ use radix_abi::errors::Kernel;
 use radix_cap::CapError;
 use radix_hal::{MAX_CPUS, MapPageError, PageEdit, Smp, UserAccess, UserMode};
 use radix_ipc::range::user_pages;
-use radix_mm::{Flags, HEAP, Kmalloc};
+use radix_mm::{FRAMES, Flags, HEAP, Kmalloc, Owner};
 use radix_sync::Mutex;
 
 pub use anon::{
@@ -77,7 +87,7 @@ pub use program::{ProgramPages, ProgramRef};
 
 use super::device::DevicePages;
 use super::ring::RingRef;
-use super::{Result, error};
+use super::{Result, error, vdso};
 use crate::Arch;
 use crate::domains::DomainRef;
 use crate::percpu::{PerCpu, Slot};
@@ -94,6 +104,10 @@ pub type RunningFile<'a> = dyn FnMut(u64, u64, u64, Option<&crate::fs::Opened>) 
 fn kmalloc() -> Kmalloc {
     HEAP.with(Flags::MAY_SLEEP)
 }
+
+/// The pages `map_vdso` maps below the vDSO: the clock offsets page and the
+/// clock page.
+const VDSO_BELOW: u64 = 2;
 
 /// What a region maps.
 #[derive(Clone)]
@@ -188,9 +202,37 @@ fn first_after(regions: &[Region], at: u64) -> usize {
     regions.partition_point(|r| r.end() <= at)
 }
 
+/// Whether `region` is one of the pages `map_vdso` maps below the vDSO
+/// whose code starts at `vdso` (0 for none): the clock page or the clock
+/// offsets page.
+fn below_vdso(region: &Region, vdso: u64) -> bool {
+    matches!(region.backing, Backing::Frame(_))
+        && vdso != 0
+        && region.start >= vdso.saturating_sub(VDSO_BELOW * PAGE_SIZE)
+        && region.end() <= vdso
+}
+
 /// Whether any of `regions` meets the range from `start` to `end`.
 fn overlaps(regions: &[Region], start: u64, end: u64) -> bool {
     regions.get(first_after(regions, start)).is_some_and(|r| r.start < end)
+}
+
+/// The most regions a space holds: as many as fit in the largest
+/// allocation the kernel heap makes, a block of 2^MAX_ORDER pages.
+const MOST_REGIONS: usize = (radix_mm::PAGE_SIZE << radix_mm::MAX_ORDER) / size_of::<Region>();
+
+/// Makes room in `regions` for one more region. Room doubles as a list
+/// grows, but a doubled list may be more than one allocation can hold
+/// while a smaller one still fits: then the list grows by a quarter, or
+/// by what is left up to [`MOST_REGIONS`]. So how many regions a space
+/// can map does not hang on where its doublings happen to fall.
+fn reserve_region(regions: &mut Vec<Region, Kmalloc>) -> Result<()> {
+    if regions.try_reserve(1).is_ok() {
+        return Ok(());
+    }
+    let len = regions.len();
+    let more = (len / 4).min(MOST_REGIONS.saturating_sub(len)).max(1);
+    regions.try_reserve_exact(more).map_err(|_| error(Kernel::NoMemory))
 }
 
 /// Puts `region`, which meets none of them, in its place among
@@ -238,12 +280,22 @@ pub struct SpaceObject {
     /// Where its vDSO's code starts, for `/processes/<n>/maps`; 0 for
     /// none.
     vdso: AtomicU64,
+    /// One more than the entries of the vDSO table a checkpointed program
+    /// had, when another build of the vDSO was mapped for it (ADR 0955):
+    /// 0 while its vDSO is this build's own.
+    vdso_moved: AtomicU32,
     /// An address in its first thread's stack, for `/processes/<n>/maps`;
     /// 0 for none known.
     stack: AtomicU64,
     /// How many of its pages of anonymous memory the last walk that moved
     /// them to its domain's memory nodes left on others ([`migrate`]).
     unmoved: AtomicU64,
+    /// Whether it notes which pages of its private memory are written
+    /// ([`SpaceObject::track_writes`]): while it does, such a page's
+    /// entry gives write access only once the page is marked written, so
+    /// that the first write after a mark is cleared faults and marks it.
+    /// Changed with the regions locked.
+    tracking: AtomicBool,
 }
 
 /// A region as `/processes/<n>/maps` shows it ([`SpaceObject::each_mapping`]).
@@ -273,7 +325,7 @@ pub struct Mapping<'a> {
 pub enum Place {
     /// The vDSO's code.
     Vdso,
-    /// The clock page above it, Linux's `[vvar]`.
+    /// The clock page or the clock offsets page below it, Linux's `[vvar]`.
     Vvar,
     /// The first thread's stack.
     Stack,
@@ -413,6 +465,10 @@ pub const ZERO_STEP: u64 = 64;
 pub struct FrameObject {
     phys: u64,
     pages: u64,
+    /// Whether its pages are its own, which the kernel allocated for it:
+    /// they go back to the frame allocator with the last reference to it
+    /// ([`FrameObject::owned`]).
+    owned: bool,
     /// Set when its last capability is gone; nothing maps it after.
     closed: AtomicBool,
     /// How many of its pages, from the first, are zero: all of them before
@@ -444,8 +500,10 @@ impl SpaceObject {
             swap_cursor: AtomicU64::new(0),
             running: AtomicBool::new(false),
             vdso: AtomicU64::new(0),
+            vdso_moved: AtomicU32::new(0),
             stack: AtomicU64::new(0),
             unmoved: AtomicU64::new(0),
+            tracking: AtomicBool::new(false),
         };
         let space = Arc::try_new_in(space, kmalloc()).ok()?;
         let mut spaces = SPACES.lock();
@@ -533,30 +591,102 @@ impl SpaceObject {
         Ok(start)
     }
 
-    /// Maps the clock page, `clock`'s one page, read-only, and the vDSO,
-    /// `image`'s pages, read and execute, right above it (ADR 0616), where
-    /// the kernel places anonymous memory given no hint; returns where the
-    /// vDSO went. For a space nothing runs in yet, whose end takes away
-    /// the clock page if the vDSO cannot be mapped.
-    pub fn map_vdso(&self, clock: &FrameRef, image: &FrameRef) -> Result<u64> {
-        let pages = image.pages + 1;
+    /// Maps the clock offsets page, `offsets`'s one page (ADR 0956), and
+    /// the clock page, `clock`'s one page, read-only, and the vDSO,
+    /// `image`'s pages, read and execute, each right above the one before
+    /// (ADR 0616), where the kernel places anonymous memory given no hint,
+    /// or with the vDSO at `at` (already_mapped if anything is there, busy
+    /// on a space a thread was made to run in); returns where the vDSO
+    /// went. For a space nothing runs in yet, whose end takes away the
+    /// pages below the vDSO if the vDSO cannot be mapped.
+    pub fn map_vdso(
+        &self,
+        offsets: &FrameRef,
+        clock: &FrameRef,
+        image: &FrameRef,
+        at: Option<u64>,
+    ) -> Result<u64> {
+        let pages = image.pages + VDSO_BELOW;
         let mut regions = self.regions.lock();
-        let start = Self::free_range(&regions, pages, self.anon_top)
-            .or_else(|| Self::free_range(&regions, pages, ANONYMOUS_TOP))
-            .ok_or(error(Kernel::NoMemory))?;
+        let start = match at {
+            // Where a checkpointed program had it (ADR 0955), on a space
+            // no thread was made to run in.
+            Some(at) => {
+                if self.running.load(Ordering::Acquire) {
+                    return Err(error(Kernel::Busy));
+                }
+                let start = at
+                    .checked_sub(VDSO_BELOW * PAGE_SIZE)
+                    .ok_or(Kernel::InvalidArgument.status(0))?;
+                let end = user_pages(start, pages).ok_or(Kernel::InvalidArgument.status(0))?;
+                if overlaps(&regions, start, end) {
+                    return Err(error(Kernel::AlreadyMapped));
+                }
+                start
+            }
+            None => Self::free_range(&regions, pages, self.anon_top)
+                .or_else(|| Self::free_range(&regions, pages, ANONYMOUS_TOP))
+                .ok_or(error(Kernel::NoMemory))?,
+        };
         // The kernel's own frames, which no capability names, so no space
         // writes them: a futex word in them is named by the space alone
         // (`shared_futex_key`), and mapping them leaves `may_share` as it
         // was, so that a program's futexes go on being named without a
         // look at its regions.
         let read = UserAccess::Read;
-        self.map_kept_in(&mut regions, start, 1, &Backing::Frame(clock.clone()), 0, read)?;
-        let code = start + PAGE_SIZE;
+        self.map_kept_in(&mut regions, start, 1, &Backing::Frame(offsets.clone()), 0, read)?;
+        let clock_at = start + PAGE_SIZE;
+        self.map_kept_in(&mut regions, clock_at, 1, &Backing::Frame(clock.clone()), 0, read)?;
+        let code = clock_at + PAGE_SIZE;
         let run = UserAccess::ReadExecute;
         let image_backing = Backing::Frame(image.clone());
         self.map_kept_in(&mut regions, code, image.pages, &image_backing, 0, run)?;
         self.vdso.store(code, Ordering::Relaxed);
         Ok(code)
+    }
+
+    /// Has the clock offsets page below its vDSO map `offsets` instead
+    /// (ADR 0956), as its process joined a number space whose clocks are
+    /// that far from the machine's; nothing if it has no vDSO, or the page
+    /// there is no longer the vDSO's own, or is `offsets` already. Only
+    /// before its process runs, when no thread can read the old page.
+    ///
+    /// # Errors
+    ///
+    /// no_memory if the page cannot be mapped.
+    pub fn set_clock_offsets(&self, offsets: &FrameRef) -> Result<()> {
+        let mut regions = self.regions.lock();
+        let code = self.vdso.load(Ordering::Relaxed);
+        let Some(at) = code.checked_sub(VDSO_BELOW * PAGE_SIZE).filter(|_| code != 0) else {
+            return Ok(());
+        };
+        let mapped =
+            regions.get(first_after(&regions, at)).and_then(|region| match &region.backing {
+                Backing::Frame(frame) if region.start == at && region.pages == 1 => Some(frame),
+                _ => None,
+            });
+        if mapped.is_none_or(|frame| Arc::ptr_eq(frame, offsets) || !vdso::is_offsets_page(frame)) {
+            return Ok(());
+        }
+        self.cut(&mut regions, at, at + PAGE_SIZE)?;
+        self.map_kept_in(&mut regions, at, 1, &Backing::Frame(offsets.clone()), 0, UserAccess::Read)
+    }
+
+    /// Where its vDSO's code starts, 0 if it has none.
+    pub fn vdso_code(&self) -> u64 {
+        self.vdso.load(Ordering::Relaxed)
+    }
+
+    /// Notes that its vDSO is another build than the one a restored
+    /// program had, whose table had `entries` entries.
+    pub fn set_vdso_moved(&self, entries: u32) {
+        self.vdso_moved.store(entries.saturating_add(1), Ordering::Relaxed);
+    }
+
+    /// The entries of the table of the vDSO a restored program had, if
+    /// its vDSO is another build now.
+    pub fn vdso_moved(&self) -> Option<u32> {
+        self.vdso_moved.load(Ordering::Relaxed).checked_sub(1)
     }
 
     /// Notes that its first thread's stack holds `address`, for
@@ -581,7 +711,7 @@ impl SpaceObject {
             };
             let place = if vdso != 0 && region.start == vdso {
                 Place::Vdso
-            } else if vdso != 0 && region.end() == vdso {
+            } else if below_vdso(region, vdso) {
                 Place::Vvar
             } else if stack != 0 && region.start <= stack && stack < region.end() {
                 Place::Stack
@@ -635,7 +765,7 @@ impl SpaceObject {
         if overlaps(regions, start, end) {
             return Err(error(Kernel::AlreadyMapped));
         }
-        regions.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+        reserve_region(regions)?;
         let failed = |err| {
             error(match err {
                 MapPageError::AlreadyMapped => Kernel::AlreadyMapped,
@@ -701,7 +831,7 @@ impl SpaceObject {
         if regions.get(index).is_none_or(|r| r.start >= at) {
             return Ok(());
         }
-        regions.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+        reserve_region(regions)?;
         let region = &mut regions[index];
         let before = (at - region.start) / PAGE_SIZE;
         let tail = Region {
@@ -903,9 +1033,9 @@ impl SpaceObject {
                 Some(pages) => (Arc::as_ptr(pages) as usize, futex::Held::Pages(pages.clone())),
                 None => return self.own_futex_key(address),
             },
-            // The clock page and the vDSO are named as `map_vdso` leaves
+            // The clock pages and the vDSO are named as `map_vdso` leaves
             // them, whatever else the space maps.
-            Backing::Frame(frame) if super::vdso::is_kept(frame) => {
+            Backing::Frame(frame) if vdso::is_kept(frame) => {
                 return self.own_futex_key(address);
             }
             Backing::Frame(frame) => {
@@ -938,6 +1068,7 @@ impl FrameObject {
         let frame = FrameObject {
             phys,
             pages,
+            owned: false,
             closed: AtomicBool::new(false),
             zeroed: AtomicU64::new(0),
             zeroing: Mutex::new(()),
@@ -954,6 +1085,31 @@ impl FrameObject {
         let frame = FrameObject::new(phys, pages)?;
         frame.zeroed.store(pages, Ordering::Release);
         Some(frame)
+    }
+
+    /// A frame for the page at `phys`, which the kernel allocated from the
+    /// frame allocator and filled, for programs to read: a number space's
+    /// clock offsets page (ADR 0956). As a kept frame, it is never zeroed
+    /// or closed; its page goes back to the allocator when the last
+    /// reference to it goes, which is after the last space that mapped it
+    /// let go of its region. `None` if there is no memory for the object,
+    /// and then the page has gone back already.
+    pub fn owned(phys: u64) -> Option<FrameRef> {
+        let frame = FrameObject {
+            phys,
+            pages: 1,
+            owned: true,
+            closed: AtomicBool::new(false),
+            zeroed: AtomicU64::new(1),
+            zeroing: Mutex::new(()),
+            spaces: Mutex::new(Vec::new_in(kmalloc())),
+        };
+        Arc::try_new_in(frame, kmalloc()).ok()
+    }
+
+    /// Whether its page is the kernel's own ([`FrameObject::owned`]).
+    pub fn is_owned(&self) -> bool {
+        self.owned
     }
 
     /// Zeroes the pages not zeroed yet, a step of [`ZERO_STEP`] pages at a
@@ -1046,6 +1202,16 @@ impl FrameObject {
         let backing = Backing::Frame(frame.clone());
         for space in spaces.iter().filter_map(Weak::upgrade) {
             space.unmap_backing(&backing);
+        }
+    }
+}
+
+impl Drop for FrameObject {
+    fn drop(&mut self) {
+        if self.owned {
+            // A page the allocator gave and nothing else holds: freeing it
+            // fails only for a page it never gave.
+            let _ = FRAMES.free(self.phys, 0, Owner::Kernel);
         }
     }
 }

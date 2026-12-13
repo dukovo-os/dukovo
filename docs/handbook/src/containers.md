@@ -158,7 +158,8 @@ you do.
 A container is on one network at a time, and one that asks for two is
 refused with the reason. The networks that need a layer-2 link, `macvlan`
 and `ipvlan`, are refused, and so are an `--internal` network, the bridge options (`mtu`, `vlan`, `mode`,
-`isolate`), a fixed MAC address, the `dhcp` and `none` address assignments
+`isolate`), a fixed MAC address other than the one made from the
+container's address, the `dhcp` and `none` address assignments
 and a second subnet of a family, each with its reason. The hardware address
 `podman inspect` shows is made from the container's address, since no frame
 carries one.
@@ -343,8 +344,7 @@ says what the service's view holds.
   container, and Podman pulls `registry.k8s.io/pause:3.10` for it on the
   first use of a pod.
 - **`podman machine`, `podman farm`,** which run virtual machines for other
-  systems, are not built. **`pause`, checkpoint and restore** are refused by
-  Hull.
+  systems, are not built. **Restoring a pod** is refused by Podman itself.
 - **CPU quotas and sets, SELinux and AppArmor labels, GPUs and other
   devices.** Hull refuses them by name.
 - **A container on two networks, macvlan and ipvlan, internal networks.**
@@ -729,6 +729,46 @@ must be of a process of yours: another person's is refused. A `mount` path
 is refused, with the reason that Hull builds the container's root in the
 mount namespace it has and cannot do that inside another process's.
 
+## Checkpoint and restore
+
+A container can be saved to an image and made again: on the same machine,
+after a restart, or on another Dukovo machine whose processor has the
+features the image names. Its processes come back at the same numbers with
+the same memory and open files, its listening sockets and (with
+`--tcp-established`) its TCP connections, and its clocks carry on from
+where they were stopped.
+
+```
+podman container checkpoint --export web.tar.gz web
+podman container restore --import web.tar.gz
+```
+
+`podman container checkpoint` stops the container unless you give
+`--leave-running`. `--pre-checkpoint` writes most of the memory ahead,
+freezing the container only while it writes and then letting it run on,
+and a later checkpoint `--with-previous` writes only the pages written
+since, so that a move stops the container only for a short last dump.
+`--tcp-established` and `--file-locks` carry the connections and file
+locks the container holds; without them a container that holds either is
+refused, with a message that names it. Podman takes no `--tcp-established`
+with `--name`, as a container restored under a new name gets a new
+address: a container you mean to import under another name must hold no
+TCP connection when it is exported. Without Podman, `hull checkpoint`
+and `hull restore` take most of runc's options; hull(1) lists which it
+takes, which it takes and ignores, which it refuses, and the image's
+layout.
+
+An image holds the container's whole memory, so it is private to you
+(mode 0700), and you should restore only images you trust. What is
+refused (a debugged process, a process that holds a window or a device,
+raw sockets, a process `podman exec` started, a System V shared memory
+segment no process attaches) is named in the message and listed in
+hull(1). The files in `/dev/shm` and other `tmpfs` mounts are not carried:
+a restore makes those filesystems empty, and a container with a file open
+or mapped there does not restore. The addresses and routes a container's
+programs added to its network are not carried: Podman makes the network
+again.
+
 ## Limits
 
 A container runs in a resource domain below your own, so what it uses is
@@ -760,11 +800,11 @@ fields of `linux.resources` that Hull takes:
   each other. `linux.resources.cpu.quota`, `cpus` and the like are refused
   by name; so are huge page limits, a limit that turns the out-of-memory
   killer off, RDMA, network classes and priorities, and `linux.resources.unified`.
-- **A time namespace,** as the machine has one clock for every container,
-  and **SELinux and AppArmor labels,** which Dukovo has no counterpart of.
-- **Pause, resume and checkpoint.** `hull pause`, `resume`, `checkpoint`,
-  `restore` and `ps` are read and refused with "Hull cannot pause or
-  checkpoint a container yet".
+- **A time namespace.** Only a restore moves a container's clocks.
+  **SELinux and AppArmor labels,** which Dukovo has no counterpart of.
+- **Lazy pages and page servers,** `--ext-unix-sk`, `--shell-job`,
+  `--tcp-close` and the other checkpoint and restore options hull(1)
+  lists as refused.
 - **Logs in the journal.** `hull-monitor` keeps a container's log in a
   file; the `journald` driver is refused until Dukovo has a journal for it.
 - **Linux bundles with services.** A bundle of Linux programs may not

@@ -244,6 +244,33 @@ pub fn lock(
     }
 }
 
+/// How many locks the file of `node` has: room for what [`held_on`]
+/// copies.
+pub fn count_on(node: &NodeRef) -> usize {
+    let mut guard = TABLE.lock();
+    let file = guard.as_mut().and_then(|table| table.file(radix_vfs::address(node)));
+    file.map_or(0, |file| file.locks.len())
+}
+
+/// Copies to `out` the locks of the file of `node` that `owns` says are
+/// wanted, as a checkpoint keeps them (ADR 0957): false, and nothing
+/// copied, if `out` has no room for them all.
+pub fn held_on(node: &NodeRef, owns: &dyn Fn(Owner) -> bool, out: &mut Vec<Lock, Kmalloc>) -> bool {
+    let mut guard = TABLE.lock();
+    let Some(file) = guard.as_mut().and_then(|table| table.file(radix_vfs::address(node))) else {
+        return true;
+    };
+    let wanted = file.locks.iter().filter(|lock| owns(lock.owner));
+    if wanted.clone().count() > out.capacity() - out.len() {
+        return false;
+    }
+    for lock in wanted {
+        // Room was looked for above.
+        let _ = out.push_within_capacity(*lock);
+    }
+    true
+}
+
 /// The first lock of the file of `node` that stands in `lock`'s way.
 /// radix-file(2)'s `lock_holder`.
 pub fn holder(node: &NodeRef, lock: &Lock) -> Option<Lock> {

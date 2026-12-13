@@ -37,6 +37,7 @@ radix-bootfs = { path = "../lib/bootfs" }
 # Classic BPF: Linux programs' seccomp filters (ADR 0623).
 radix-bpf = { path = "../lib/bpf" }
 radix-cap = { path = "../cap" }
+radix-checkpoint = { path = "../lib/checkpoint" }
 radix-crosec = { path = "../drivers/crosec" }
 radix-elf = { path = "../lib/elf" }
 radix-ena = { path = "../drivers/ena" }

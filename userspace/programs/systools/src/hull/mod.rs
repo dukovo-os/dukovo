@@ -32,6 +32,7 @@
 //! hull-monitor, which Podman starts as it starts conmon.
 
 pub(crate) mod assemble;
+mod checkpoint;
 mod cli;
 mod commands;
 mod config;

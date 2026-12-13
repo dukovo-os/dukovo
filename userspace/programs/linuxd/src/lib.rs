@@ -14,7 +14,10 @@
 //! - on descriptor 3, the connection of `/devices/fuse` whose filesystem
 //!   the sandbox shows at `/proc` and `/sys` ([`fs`]);
 //! - on descriptor 4, that filesystem's root, where it opens the files
-//!   that stand for netlink sockets ([`netlink`]).
+//!   that stand for netlink sockets ([`netlink`]);
+//! - in a container, on descriptor 5 if Hull gave one, the control socket
+//!   on which Hull asks for linuxd's state at a checkpoint and gives it
+//!   back at a restore ([`control`]).
 //!
 //! Run as `linuxd serve`, or `linuxd serve --again` when started again,
 //! so that the filesystem takes up the connection where it was.
@@ -22,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod call;
+pub mod control;
 pub mod fs;
 pub mod netlink;
 pub mod serve;

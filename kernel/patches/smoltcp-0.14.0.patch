@@ -227,6 +227,22 @@ short connections at a time on the loopback interface, most of the
 instructions a connection cost the stack went to the others, which had
 nothing to send (ADR 0653).
 
+For checkpoint and restore (ADR 0958):
+
+- A connection could not move from one socket to another: a container
+  checkpointed on one machine and restored on another lost every TCP
+  connection it had. `repair_save` gives a synchronized connection as a
+  `Repair` (its endpoints, state, sequence numbers, the windows and their
+  scales, the remote end's MSS and SACK, the timestamp it sends now and
+  the last it heard, and the octets it has yet to read and to have
+  acknowledged), and `repair_load` has a closed socket go on with it
+  without a handshake, as Linux's TCP_REPAIR does: octets sent and not
+  acknowledged go again when the retransmission timer, set at the load,
+  runs out, and timestamps go on rising from where they were, as the
+  remote end's PAWS check needs. What a socket learns of its path (RTT,
+  congestion window, out-of-order octets) starts afresh. SYN-SENT,
+  SYN-RECEIVED and TIME-WAIT are not carried.
+
 To be offered upstream.
 
 --- a/src/iface/interface/tcp.rs
@@ -4763,3 +4779,515 @@ To be offered upstream.
      pub(crate) fn items_mut(&mut self) -> impl Iterator<Item = &mut Item<'a>> + '_ {
          self.sockets[..self.used].iter_mut().filter_map(|x| x.inner.as_mut())
      }
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -98,6 +98,97 @@
+ 
+ impl core::error::Error for RecvError {}
+ 
++/// Error returned by [`Socket::repair_save`] and [`Socket::repair_load`]
++#[derive(Debug, PartialEq, Eq, Clone, Copy)]
++#[cfg_attr(feature = "defmt", derive(defmt::Format))]
++pub enum RepairError {
++    /// The connection is in a state a repair does not carry, or the socket
++    /// to load it into is not closed.
++    InvalidState,
++    /// Its endpoints are no connection's: a port or an address unspecified,
++    /// or addresses of two versions of IP.
++    Unaddressable,
++    /// Its octets do not fit in the socket's buffers.
++    NoRoom,
++    /// Its numbers do not agree: the octets sent past those it holds, a
++    /// FIN acknowledged with octets still to send, a window scale past 14,
++    /// an MSS below the least one taken, or timestamps on a socket that
++    /// has no clock for them.
++    Invalid,
++}
++
++impl Display for RepairError {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        match *self {
++            RepairError::InvalidState => write!(f, "invalid state"),
++            RepairError::Unaddressable => write!(f, "unaddressable destination"),
++            RepairError::NoRoom => write!(f, "no room in the buffers"),
++            RepairError::Invalid => write!(f, "invalid connection state"),
++        }
++    }
++}
++
++impl core::error::Error for RepairError {}
++
++/// A connection, as [`Socket::repair_save`] gives it and
++/// [`Socket::repair_load`] takes it: what a socket needs to go on with a
++/// connection another socket had, perhaps on another machine, without a
++/// handshake, as Linux's `TCP_REPAIR` does. Neither end learns of the move
++/// but by its own retransmissions while no socket has the connection, so
++/// whoever moves it drops the connection's segments both ways meanwhile.
++///
++/// Only a synchronized connection is carried: one in ESTABLISHED,
++/// CLOSE-WAIT, FIN-WAIT-1, FIN-WAIT-2, CLOSING or LAST-ACK. One being made
++/// starts again when its peer sends its SYN again, and TIME-WAIT owes
++/// nothing. What a socket learns of its path as it goes (its RTT, the
++/// congestion window, out-of-order octets, SACK blocks) starts afresh, as
++/// on a new path. The socket's settings (Nagle, keep-alive, the timeout,
++/// the ACK delay, the hop limit) are its own, set as usual.
++#[derive(Debug, PartialEq, Eq, Clone, Copy)]
++pub struct Repair<'r> {
++    /// Its state.
++    pub state: State,
++    /// Its endpoints.
++    pub local: IpEndpoint,
++    pub remote: IpEndpoint,
++    /// The first octet sent and not yet acknowledged (SND.UNA): the first
++    /// of `send`, or past the FIN once it was acknowledged.
++    pub send_unacknowledged: TcpSeqNumber,
++    /// The octet after the last one sent (SND.NXT), at most past every
++    /// octet of `send` and a FIN.
++    pub send_next: TcpSeqNumber,
++    /// The sequence number of the first octet of `receive`, counting a FIN
++    /// received after it.
++    pub receive_first: TcpSeqNumber,
++    /// The last acknowledgement number sent, if any.
++    pub ack_sent: Option<TcpSeqNumber>,
++    /// The last window sent, as the segment's field had it.
++    pub window_sent: u16,
++    /// The scale of the windows it sends (RFC 7323), 0 to 14.
++    pub window_shift: u8,
++    /// The window the remote end offers, scaled.
++    pub remote_window: usize,
++    /// The scale of the remote end's windows, if it scales them.
++    pub remote_window_scale: Option<u8>,
++    /// Whether the remote end takes SACK blocks (RFC 2018).
++    pub remote_has_sack: bool,
++    /// The most octets the remote end takes in a segment.
++    pub remote_mss: usize,
++    /// The timestamp it sends now (TSval), for one that sends timestamps
++    /// (RFC 7323): its timestamps go on rising from it, as the remote
++    /// end's PAWS check needs.
++    pub timestamp: Option<u32>,
++    /// The last timestamp the remote end sent, which it echoes (TS.Recent):
++    /// 0 for none.
++    pub remote_timestamp: u32,
++    /// The octets it received in order that its owner has yet to read, in
++    /// one or two pieces.
++    pub receive: [&'r [u8]; 2],
++    /// The octets it has yet to send or to have acknowledged, from
++    /// `send_unacknowledged` on, in one or two pieces.
++    pub send: [&'r [u8]; 2],
++}
++
+ /// A TCP socket ring buffer.
+ pub type SocketBuffer<'a> = RingBuffer<'a, u8>;
+ 
+@@ -856,6 +947,169 @@
+         }
+     }
+ 
++    // Repair: a connection moved from one socket to another (`Repair`).
++
++    /// Whether `state` is one a repair carries.
++    fn is_repairable(state: State) -> bool {
++        matches!(
++            state,
++            State::Established
++                | State::CloseWait
++                | State::FinWait1
++                | State::FinWait2
++                | State::Closing
++                | State::LastAck
++        )
++    }
++
++    /// The octets `buffer` holds, in the one or two pieces they lie in.
++    fn pieces<'b>(buffer: &'b SocketBuffer<'a>) -> [&'b [u8]; 2] {
++        let first = buffer.get_allocated(0, buffer.len());
++        let second = buffer.get_allocated(first.len(), buffer.len() - first.len());
++        [first, second]
++    }
++
++    /// Gives its connection, for another socket to go on with
++    /// ([`Repair`]). It changes nothing: whoever moves the connection
++    /// takes the socket away without a FIN or RST, once its peer can no
++    /// longer reach it.
++    ///
++    /// # Errors
++    ///
++    /// [`RepairError::InvalidState`] in a state a repair does not carry.
++    pub fn repair_save(&self) -> Result<Repair<'_>, RepairError> {
++        let tuple = self.tuple.ok_or(RepairError::InvalidState)?;
++        if !Self::is_repairable(self.state) {
++            return Err(RepairError::InvalidState);
++        }
++        let timestamp = self
++            .tsval_generator
++            .map(|generator| generator().wrapping_add(self.tsval_offset));
++        Ok(Repair {
++            state: self.state,
++            local: tuple.local,
++            remote: tuple.remote,
++            send_unacknowledged: self.local_seq_no,
++            send_next: self.remote_last_seq,
++            receive_first: self.remote_seq_no,
++            ack_sent: self.remote_last_ack,
++            window_sent: self.remote_last_win,
++            window_shift: self.remote_win_shift,
++            remote_window: self.remote_win_len,
++            remote_window_scale: self.remote_win_scale,
++            remote_has_sack: self.remote_has_sack,
++            remote_mss: self.remote_mss,
++            timestamp,
++            remote_timestamp: self.last_remote_tsval,
++            receive: Self::pieces(&self.rx_buffer),
++            send: Self::pieces(&self.tx_buffer),
++        })
++    }
++
++    /// Goes on at `now` with `repair`'s connection, which another socket
++    /// gave ([`Socket::repair_save`]), without a handshake. It must be
++    /// closed. Octets that were sent and not acknowledged go again when
++    /// the retransmission timer, set now, runs out, and its timeout runs
++    /// from now. A connection with timestamps needs the socket to have a
++    /// timestamp generator, whose values go on from `repair`'s.
++    ///
++    /// # Errors
++    ///
++    /// [`RepairError::InvalidState`] unless it is closed and `repair` is in
++    /// a state a repair carries, and as [`RepairError`] says for the rest:
++    /// the socket is unchanged then.
++    pub fn repair_load(&mut self, repair: &Repair<'_>, now: Instant) -> Result<(), RepairError> {
++        if self.state != State::Closed || !Self::is_repairable(repair.state) {
++            return Err(RepairError::InvalidState);
++        }
++        let (local, remote) = (repair.local, repair.remote);
++        if local.port == 0
++            || remote.port == 0
++            || local.addr.is_unspecified()
++            || remote.addr.is_unspecified()
++            || local.addr.version() != remote.addr.version()
++        {
++            return Err(RepairError::Unaddressable);
++        }
++        let receive = repair.receive[0].len() + repair.receive[1].len();
++        let send = repair.send[0].len() + repair.send[1].len();
++        if receive > self.rx_buffer.capacity() || send > self.tx_buffer.capacity() {
++            return Err(RepairError::NoRoom);
++        }
++        // A FIN sent takes the sequence number after the last octet.
++        let fin_sent = matches!(
++            repair.state,
++            State::FinWait1 | State::Closing | State::LastAck
++        );
++        let (una, next) = (repair.send_unacknowledged, repair.send_next);
++        let sent_in_reach = next >= una && next - una <= send + usize::from(fin_sent);
++        let fin_acknowledged = repair.state == State::FinWait2;
++        let max_window = (u16::MAX as usize) << 14;
++        if !sent_in_reach
++            || (fin_acknowledged && (send > 0 || next != una))
++            || repair.window_shift > 14
++            || repair.remote_window_scale.is_some_and(|scale| scale > 14)
++            || repair.remote_window > max_window
++            || !(MIN_REMOTE_MSS..=u16::MAX as usize).contains(&repair.remote_mss)
++            || (repair.timestamp.is_some() && self.tsval_generator.is_none())
++        {
++            return Err(RepairError::Invalid);
++        }
++
++        self.reset();
++        self.tuple = Some(Tuple { local, remote });
++        self.local_seq_no = una;
++        self.remote_last_seq = next;
++        self.remote_seq_no = repair.receive_first;
++        self.remote_last_ack = repair.ack_sent;
++        self.remote_last_win = repair.window_sent;
++        self.remote_win_shift = repair.window_shift;
++        self.remote_win_len = repair.remote_window;
++        self.remote_win_scale = repair.remote_window_scale;
++        self.remote_has_sack = repair.remote_has_sack;
++        self.remote_mss = repair.remote_mss;
++        // A FIN came in each state past it.
++        self.rx_fin_received = matches!(
++            repair.state,
++            State::CloseWait | State::Closing | State::LastAck
++        );
++        for piece in repair.receive {
++            self.rx_buffer.enqueue_slice(piece);
++        }
++        for piece in repair.send {
++            self.tx_buffer.enqueue_slice(piece);
++        }
++        // The congestion controller starts as on a new path, with what it
++        // knows of the remote end.
++        self.set_congestion_control(self.congestion_control());
++        self.congestion_controller
++            .inner_mut()
++            .set_mss(self.remote_mss);
++        self.congestion_controller
++            .inner_mut()
++            .set_remote_window(self.remote_win_len);
++        match (repair.timestamp, self.tsval_generator) {
++            (Some(timestamp), Some(generator)) => {
++                self.tsval_offset = timestamp.wrapping_sub(generator());
++                self.last_remote_tsval = repair.remote_timestamp;
++                self.last_remote_tsval_at = (repair.remote_timestamp != 0).then_some(now);
++            }
++            _ => {
++                self.tsval_generator = None;
++                self.last_remote_tsval = 0;
++            }
++        }
++        self.remote_last_ts = Some(now);
++        if next != una {
++            let delay = self.rtte.retransmission_timeout();
++            self.timer.set_for_retransmit(now, delay);
++        } else {
++            self.timer.set_for_idle(now, self.keep_alive);
++        }
++        self.set_state(repair.state);
++        Ok(())
++    }
++
+     /// Enable or disable TCP Timestamp.
+     pub fn set_tsval_generator(&mut self, generator: Option<TcpTimestampGenerator>) {
+         self.tsval_generator = generator;
+@@ -11227,4 +11481,241 @@
+         recv_nothing!(s);
+         assert_eq!(s.state, State::Closed);
+     }
++
++    // =========================================================================================//
++    // Tests for repair: a connection moved from one socket to another
++    // =========================================================================================//
++
++    /// The clock both ends' timestamps count, in milliseconds.
++    static CLOCK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
++
++    fn clock() -> u32 {
++        CLOCK.load(core::sync::atomic::Ordering::Relaxed)
++    }
++
++    /// A socket on the local end's address, with timestamps.
++    fn local_socket() -> TestSocket {
++        let mut s = socket_with_buffer_sizes(64, 64);
++        s.set_tsval_generator(Some(clock));
++        s
++    }
++
++    /// A socket on the remote end's address, with timestamps.
++    fn remote_socket() -> TestSocket {
++        let mut s = local_socket();
++        let mut addrs = heapless::Vec::<IpCidr, IFACE_MAX_ADDR_COUNT>::new();
++        addrs.push(IpCidr::new(REMOTE_ADDR.into(), 24)).unwrap();
++        s.cx.set_ip_addrs(addrs);
++        s
++    }
++
++    /// Has `from` send at `now` what it has to, if anything, and `to` take
++    /// it, and `from` take `to`'s answer, if any: whether a segment went.
++    fn carry(from: &mut TestSocket, to: &mut TestSocket, now: Instant) -> bool {
++        from.cx.set_now(now);
++        to.cx.set_now(now);
++        let (to_socket, to_cx) = (&mut to.socket, &mut to.cx);
++        let mut went = false;
++        let mut answer = None;
++        let sent: Result<(), ()> = from.socket.dispatch(&mut from.cx, |_, _, (ip_repr, repr)| {
++            went = true;
++            assert!(to_socket.accepts(to_cx, &ip_repr, &repr));
++            answer = to_socket.process(to_cx, &ip_repr, &repr);
++            Ok(())
++        });
++        assert_eq!(sent, Ok(()));
++        if let Some((ip_repr, repr)) = answer
++            && from.socket.accepts(&mut from.cx, &ip_repr, &repr)
++        {
++            from.socket.process(&mut from.cx, &ip_repr, &repr);
++        }
++        went
++    }
++
++    /// Has the two ends send to each other at `now` until neither has
++    /// anything more to send.
++    fn converse(a: &mut TestSocket, b: &mut TestSocket, now: Instant) {
++        for _ in 0..64 {
++            let a_sent = carry(a, b, now);
++            let b_sent = carry(b, a, now);
++            if !a_sent && !b_sent {
++                return;
++            }
++        }
++        panic!("the two ends never fell quiet");
++    }
++
++    /// Has `socket` send what it has to at `now`, which is lost on its
++    /// way.
++    fn lose(socket: &mut TestSocket, now: Instant) {
++        socket.cx.set_now(now);
++        let sent: Result<(), ()> = socket.socket.dispatch(&mut socket.cx, |_, _, _| Ok(()));
++        assert_eq!(sent, Ok(()));
++    }
++
++    /// A connection's octets, copied out of its socket, as a checkpoint
++    /// keeps them.
++    struct Kept {
++        receive: std::vec::Vec<u8>,
++        send: std::vec::Vec<u8>,
++    }
++
++    impl Kept {
++        fn of(repair: &Repair<'_>) -> Kept {
++            Kept {
++                receive: repair.receive.concat(),
++                send: repair.send.concat(),
++            }
++        }
++
++        /// `repair` with these octets.
++        fn with<'k>(&'k self, repair: &Repair<'_>) -> Repair<'k> {
++            Repair {
++                receive: [&self.receive[..], &[]],
++                send: [&self.send[..], &[]],
++                ..*repair
++            }
++        }
++    }
++
++    /// A pair connected through a handshake at time 0.
++    fn connected_pair() -> (TestSocket, TestSocket) {
++        let (mut a, mut b) = (local_socket(), remote_socket());
++        b.listen(REMOTE_END).unwrap();
++        a.socket
++            .connect(&mut a.cx, REMOTE_END, LOCAL_END)
++            .unwrap();
++        converse(&mut a, &mut b, Instant::ZERO);
++        assert_eq!(a.state, State::Established);
++        assert_eq!(b.state, State::Established);
++        (a, b)
++    }
++
++    #[test]
++    fn test_repaired_pair_carries_a_transfer() {
++        CLOCK.store(1000, core::sync::atomic::Ordering::Relaxed);
++        let (mut a, mut b) = connected_pair();
++        // What `a` sends first comes; what it sends next is lost on the
++        // way, and waits to be acknowledged. `b`'s comes, and no one reads
++        // either.
++        a.send_slice(b"hello, ").unwrap();
++        b.send_slice(b"pong").unwrap();
++        converse(&mut a, &mut b, Instant::from_millis(10));
++        a.send_slice(b"world").unwrap();
++        lose(&mut a, Instant::from_millis(20));
++
++        let (saved_a, saved_b) = (a.repair_save().unwrap(), b.repair_save().unwrap());
++        assert_eq!(saved_a.state, State::Established);
++        assert_eq!(saved_a.send_next - saved_a.send_unacknowledged, 5);
++        let (kept_a, kept_b) = (Kept::of(&saved_a), Kept::of(&saved_b));
++        assert_eq!(kept_a.receive, b"pong");
++        assert_eq!(kept_a.send, b"world");
++        assert_eq!(kept_b.receive, b"hello, ");
++
++        // Both go on in new sockets, on a clock that moved on.
++        CLOCK.store(500_000, core::sync::atomic::Ordering::Relaxed);
++        let now = Instant::from_millis(5000);
++        let (mut a2, mut b2) = (local_socket(), remote_socket());
++        a2.repair_load(&kept_a.with(&saved_a), now).unwrap();
++        b2.repair_load(&kept_b.with(&saved_b), now).unwrap();
++        assert_eq!(a2.state, State::Established);
++        // Its timestamps go on from where they were.
++        assert_eq!(a2.repair_save().unwrap().timestamp, saved_a.timestamp);
++        assert_eq!(a2.recv_queue(), 4);
++        assert_eq!(b2.recv_queue(), 7);
++
++        // Nothing goes until the retransmission timer runs out; then what
++        // was lost goes again.
++        converse(&mut a2, &mut b2, now);
++        assert_eq!(b2.recv_queue(), 7);
++        converse(&mut a2, &mut b2, now + Duration::from_millis(1000));
++        let mut got = [0u8; 64];
++        let n = b2.recv_slice(&mut got).unwrap();
++        assert_eq!(&got[..n], b"hello, world");
++        let n = a2.recv_slice(&mut got).unwrap();
++        assert_eq!(&got[..n], b"pong");
++
++        // And the connection goes on, to its end.
++        a2.send_slice(b"!").unwrap();
++        a2.close();
++        converse(&mut a2, &mut b2, now + Duration::from_millis(1100));
++        let n = b2.recv_slice(&mut got).unwrap();
++        assert_eq!(&got[..n], b"!");
++        assert_eq!(b2.state, State::CloseWait);
++        assert_eq!(a2.state, State::FinWait2);
++    }
++
++    #[test]
++    fn test_repaired_fin_goes_again() {
++        let (mut a, mut b) = connected_pair();
++        a.close();
++        lose(&mut a, Instant::from_millis(10));
++        let saved = a.repair_save().unwrap();
++        assert_eq!(saved.state, State::FinWait1);
++        assert_eq!(saved.send_next - saved.send_unacknowledged, 1);
++
++        let now = Instant::from_millis(20);
++        let mut a2 = local_socket();
++        a2.repair_load(&saved, now).unwrap();
++        converse(&mut a2, &mut b, now + Duration::from_millis(1000));
++        assert_eq!(a2.state, State::FinWait2);
++        assert_eq!(b.state, State::CloseWait);
++    }
++
++    #[test]
++    fn test_repair_refused() {
++        let mut listening = local_socket();
++        listening.listen(LOCAL_END).unwrap();
++        assert_eq!(listening.repair_save(), Err(RepairError::InvalidState));
++
++        let (a, _b) = connected_pair();
++        let saved = a.repair_save().unwrap();
++        // Only into a closed socket.
++        let (mut open, _) = connected_pair();
++        assert_eq!(
++            open.repair_load(&saved, Instant::ZERO),
++            Err(RepairError::InvalidState)
++        );
++        let mut fresh = local_socket();
++        let refused = |fresh: &mut TestSocket, repair: Repair<'_>| {
++            let refused = fresh.repair_load(&repair, Instant::ZERO);
++            assert_eq!(fresh.state, State::Closed);
++            refused
++        };
++        assert_eq!(
++            refused(&mut fresh, Repair { state: State::TimeWait, ..saved }),
++            Err(RepairError::InvalidState)
++        );
++        let nowhere = IpEndpoint { port: 0, ..LOCAL_END };
++        assert_eq!(
++            refused(&mut fresh, Repair { local: nowhere, ..saved }),
++            Err(RepairError::Unaddressable)
++        );
++        let too_much = [0u8; 65];
++        assert_eq!(
++            refused(&mut fresh, Repair { send: [&too_much[..], &[]], ..saved }),
++            Err(RepairError::NoRoom)
++        );
++        // Sent past the octets it holds.
++        let past = saved.send_unacknowledged + 1;
++        assert_eq!(
++            refused(&mut fresh, Repair { send_next: past, ..saved }),
++            Err(RepairError::Invalid)
++        );
++        assert_eq!(
++            refused(&mut fresh, Repair { window_shift: 15, ..saved }),
++            Err(RepairError::Invalid)
++        );
++        // Timestamps need a clock.
++        let mut no_clock = socket();
++        assert_eq!(
++            refused(&mut no_clock, saved),
++            Err(RepairError::Invalid)
++        );
++        // Without timestamps, it goes on without them.
++        fresh
++            .repair_load(&Repair { timestamp: None, ..saved }, Instant::ZERO)
++            .unwrap();
++        assert!(!fresh.timestamp_enabled());
++    }
+ }

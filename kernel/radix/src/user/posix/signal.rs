@@ -31,14 +31,17 @@ use core::sync::atomic::Ordering;
 use radix_abi::Status;
 use radix_abi::errors::File as FileError;
 use radix_abi::errors::Kernel;
-use radix_abi::process;
+use radix_abi::process::{self, ClockKind};
 use radix_abi::signal::{
     ActionFlags, MaskHow, SIGBUS, SIGCHLD, SIGCONT, SIGFPE, SIGILL, SIGKILL, SIGNALS, SIGSEGV,
     SIGSTOP, SIGTRAP, SIGTTIN, SignalInfo, StackFlags,
 };
 use radix_abi::trace::TraceSignal;
+use radix_checkpoint::thread::{self as checkpoint, ThreadRecord};
+use radix_checkpoint::{Signal, Writer, tags};
 use radix_hal::{CpuLocal, SignalFrame, SyscallRegs, UserFault, UserFaultKind, UserMode};
 use radix_klog::warn;
+use radix_posix::clocks::ClockOffsets;
 use radix_posix::signal::{
     self as rules, Action, ActionError, Disposition, Info, UNBLOCKABLE, bit,
 };
@@ -55,6 +58,10 @@ use crate::user::methods::{Answer, answer};
 use crate::user::process::{Ending, ProcessObject, ProcessRef};
 use crate::user::{EXIT_FAULT, EXIT_STOPPED, Result, UserRef, UserThread, error, exit_current};
 
+/// The wait a thread stopped for job control shows, which settle (ADR
+/// 0953) counts as settled: the thread is on its way back to user mode.
+pub(crate) const STOPPED: &str = "stopped";
+
 /// A thread's own signal state.
 pub struct ThreadSignals {
     /// The signals it blocks.
@@ -69,9 +76,19 @@ pub struct ThreadSignals {
     /// The system call a signal interrupted, as it was made, and when it
     /// may run again.
     pub restart: Option<(SyscallRegs, Restart)>,
+    /// The end that the relative wait of `restart` keeps for when it runs
+    /// again ([`relative_deadline`]). Dropped when a handler runs, which
+    /// makes that call fail with EINTR.
+    pub kept: Option<Kept>,
     /// What a fault that raised a signal for it left: the signal, the
     /// vector, the error code and the address.
     pub trap: Option<(u32, u64, u64, u64)>,
+    /// How many of its signal frames were pushed while it was in the vDSO
+    /// and have not been returned from: a restore onto another build of
+    /// the vDSO is refused while there are any (ADR 0955). A handler that
+    /// leaves its frame by `longjmp` leaves the count high, which only
+    /// refuses such a move.
+    pub vdso_frames: u32,
 }
 
 impl ThreadSignals {
@@ -84,9 +101,105 @@ impl ThreadSignals {
             stack: (0, 0, StackFlags::DISABLED.0),
             saved_mask: None,
             restart: None,
+            kept: None,
             trap: None,
+            vdso_frames: 0,
         })
     }
+}
+
+impl ThreadSignals {
+    /// Writes its part of a thread's checkpoint record: its masks, the
+    /// signals pending for it alone, its alternate stack, the call it runs
+    /// again and the end that call keeps, on CLOCK_MONOTONIC as its
+    /// process reads it through `offsets`, and a fault's signal it has yet
+    /// to take.
+    pub fn save(&self, offsets: &ClockOffsets, writer: &mut Writer<'_>) {
+        let ThreadSignals { mask, pending, stack, saved_mask, restart, kept, trap, vdso_frames } =
+            self;
+        checkpoint::write_masks(writer, *mask, *saved_mask);
+        if *vdso_frames != 0 {
+            writer.u32(tags::thread::VDSO_FRAMES, *vdso_frames);
+        }
+        save_pending(pending, writer, tags::thread::PENDING);
+        let &(base, size, flags) = stack;
+        writer.words(tags::thread::STACK, &[base, size, u64::from(flags)]);
+        // A call that never runs again has failed with EINTR already.
+        if let Some((regs, kind @ (Restart::Always | Restart::NoHandler))) = restart {
+            let SyscallRegs { number, args } = *regs;
+            let mut call = [0u64; 11];
+            call[0] = number;
+            call[1..].copy_from_slice(&args);
+            let restart = checkpoint::Restart { call, no_handler: *kind == Restart::NoHandler };
+            checkpoint::write_restart(writer, &restart);
+        }
+        if let (Some((_, Restart::NoHandler)), Some(Kept { asked_ns, deadline })) = (restart, kept)
+        {
+            let monotonic_ns = offsets.to_process(ClockKind::Monotonic, *deadline);
+            checkpoint::Deadline { asked_ns: *asked_ns, monotonic_ns }.write(writer);
+        }
+        if let &Some((signal, vector, error, address)) = trap {
+            checkpoint::write_trap(writer, &checkpoint::Trap { signal, vector, error, address });
+        }
+    }
+
+    /// Takes a thread record's part, which the record checked: for a
+    /// thread that has not run yet, whose signals are as `new` makes them,
+    /// in a process whose clocks `offsets` moves.
+    ///
+    /// # Errors
+    ///
+    /// As [`load_pending`].
+    pub fn load(&mut self, record: &ThreadRecord<'_>, offsets: &ClockOffsets) -> Result<()> {
+        let ThreadSignals { mask, pending, stack, saved_mask, restart, kept, trap, vdso_frames } =
+            self;
+        *mask = record.mask;
+        *vdso_frames = record.vdso_frames;
+        *saved_mask = record.saved_mask;
+        *stack = record.stack;
+        *restart = record.restart.map(|restart| {
+            let checkpoint::Restart { call, no_handler } = restart;
+            let mut args = [0u64; 10];
+            args.copy_from_slice(&call[1..]);
+            let kind = if no_handler { Restart::NoHandler } else { Restart::Always };
+            (SyscallRegs { number: call[0], args }, kind)
+        });
+        *kept = record.deadline.map(|checkpoint::Deadline { asked_ns, monotonic_ns }| Kept {
+            asked_ns,
+            deadline: offsets.from_process(ClockKind::Monotonic, monotonic_ns),
+        });
+        *trap = record.trap.map(|checkpoint::Trap { signal, vector, error, address }| {
+            (signal, vector, error, address)
+        });
+        load_pending(pending, record.pending())
+    }
+}
+
+/// Writes the signals of `pending` as entries of `tag`, in an order that
+/// makes the same set again ([`radix_posix::signal::Pending::each`]).
+pub fn save_pending(pending: &PendingSignals, writer: &mut Writer<'_>, tag: u32) {
+    for (number, info) in pending.each() {
+        Signal { number, info }.write(writer, tag);
+    }
+}
+
+/// Adds `signals`, a record's, to `pending`.
+///
+/// # Errors
+///
+/// invalid_argument for a standard signal twice; no_memory for a
+/// real-time one past the queue or the memory it takes.
+pub fn load_pending(
+    pending: &mut PendingSignals,
+    signals: impl Iterator<Item = Signal>,
+) -> Result<()> {
+    for Signal { number, info } in signals {
+        if !pending.add(number, info) {
+            let twice = pending.set() & bit(number) != 0 && bit(number) & rules::REAL_TIME == 0;
+            return Err(error(if twice { Kernel::InvalidArgument } else { Kernel::NoMemory }));
+        }
+    }
+    Ok(())
 }
 
 /// When a system call a signal interrupted runs again, as Linux's
@@ -106,6 +219,46 @@ pub enum Restart {
 /// `restart` says.
 pub fn interrupted(restart: Restart) -> Status {
     Kernel::Interrupted.status(restart as u32)
+}
+
+/// The end that a relative wait keeps when a signal interrupts it and its
+/// call is to run again if no handler runs, as Linux's calls that answer
+/// ERESTART_RESTARTBLOCK keep theirs (`nanosleep`, `poll`, a `futex` wait
+/// with a timeout): the call that runs again waits until that end, as
+/// Linux's `restart_syscall` does, so that a stop and a continue, or a
+/// checkpoint and a restore, do not start the wait over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// The nanoseconds the call asked to wait.
+    pub asked_ns: u64,
+    /// Where the wait ends, on the kernel's clock.
+    pub deadline: u64,
+}
+
+/// Where a relative wait of `asked_ns` by `user`'s thread, the running
+/// one, ends on the kernel's clock: `asked_ns` from now, or, for the call
+/// that runs again after a signal interrupted it ([`keep_deadline`]),
+/// which asks the same time, the end that call kept. A kept end never
+/// makes the wait longer than one from now, so one left by a call that
+/// ran again and failed before its wait can only cut short a later wait
+/// that asks the same time. A wait takes the kept end before anything
+/// it does can end it, so that it goes with the call that runs again.
+pub fn relative_deadline(user: &UserThread, asked_ns: u64) -> u64 {
+    let fresh = sched::now_ns().saturating_add(asked_ns);
+    match user.signals.lock().kept.take() {
+        Some(kept) if kept.asked_ns == asked_ns => kept.deadline.min(fresh),
+        _ => fresh,
+    }
+}
+
+/// Keeps `deadline`, the end of a relative wait of `asked_ns` that
+/// failed with `status`, for the call that runs it again
+/// ([`relative_deadline`]), if a signal interrupted it and no handler is to
+/// run first.
+pub fn keep_deadline(user: &UserThread, asked_ns: u64, deadline: u64, status: Status) {
+    if status == interrupted(Restart::NoHandler) {
+        user.signals.lock().kept = Some(Kept { asked_ns, deadline });
+    }
 }
 
 /// The system call `number` with `args`, made by `user`'s thread, failed
@@ -170,9 +323,10 @@ fn spared(process: &ProcessObject, disposition: Disposition, signal: u32) -> boo
 /// `info` as `process` is to see it: its sender's number in `process`'s
 /// number space, 0 for one outside it, when `process` is in one (ADR
 /// 0631). The number is translated as the signal is queued, as Linux's
-/// si_pid is.
+/// si_pid is. A POSIX timer's signal has no sender: its timer's number
+/// is where the sender's would be, and stays.
 fn seen_info(process: &ProcessObject, mut info: Info) -> Info {
-    if process.in_space() {
+    if process.in_space() && info.code != rules::SI_TIMER {
         info.pid = crate::user::numbers::seen_by(process, info.pid).unwrap_or(0);
     }
     info
@@ -761,7 +915,7 @@ pub fn deliver(me: &ThreadRef, user: &UserRef) -> bool {
         match step {
             Step::Next => {}
             Step::Park => {
-                wait::wait_until(stop_key(process), "stopped", || {
+                wait::wait_until(stop_key(process), STOPPED, || {
                     !process.stopped.load(Ordering::Acquire) || me.should_stop()
                 });
             }
@@ -790,6 +944,8 @@ pub fn deliver(me: &ThreadRef, user: &UserRef) -> bool {
             }
             Step::Handle { signal, info, action, handling } => {
                 trace::signal(process, me.id(), signal, TraceSignal::Handled);
+                // Looked at before the frame moves it to the handler.
+                let in_vdso = in_vdso(user);
                 if !run_handler(signal, &info, &action, &handling) {
                     // No room for the frame: the process cannot go on.
                     warn!(
@@ -801,10 +957,20 @@ pub fn deliver(me: &ThreadRef, user: &UserRef) -> bool {
                     kill_process(process, SIGSEGV);
                     exit_current(user.clone(), EXIT_FAULT, Ending::Stop);
                 }
+                if in_vdso {
+                    let mut signals = user.signals.lock();
+                    signals.vdso_frames = signals.vdso_frames.saturating_add(1);
+                }
                 return true;
             }
         }
     }
+}
+
+/// Whether `user`'s thread, the running one, goes on in its process's
+/// vDSO when it returns to user mode.
+fn in_vdso(user: &UserRef) -> bool {
+    crate::user::vdso::holds(user.space(), Arch::user_instruction_pointer())
 }
 
 /// What a handler's frame keeps of its thread's signals.
@@ -826,6 +992,8 @@ impl Handling {
     /// and blocks the handler's mask.
     fn take(signals: &mut ThreadSignals, signal: u32, action: &Action) -> Handling {
         let mask = signals.saved_mask.take().unwrap_or(signals.mask);
+        // A call that keeps its end runs again only if no handler runs.
+        signals.kept = None;
         if let Some((regs, Restart::Always)) = signals.restart.take()
             && action.has(ActionFlags::RESTART)
         {
@@ -921,10 +1089,15 @@ pub fn method(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
             let mut regs = SyscallRegs::default();
             let mask =
                 Arch::pop_signal_frame(a.context, &mut regs).ok_or(error(Kernel::BadAddress))?;
+            let back_in_vdso = in_vdso(user);
             let posix = process.posix.lock();
             let mut signals = user.signals.lock();
             signals.mask = mask & !UNBLOCKABLE;
             signals.restart = None;
+            signals.kept = None;
+            if back_in_vdso {
+                signals.vdso_frames = signals.vdso_frames.saturating_sub(1);
+            }
             if let Some(me) = sched::running() {
                 me.set_signalled(has_work(&posix, &signals));
             }
@@ -1004,7 +1177,7 @@ pub fn method(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
         process::SIGNAL_WAIT => {
             let a = process::SignalWaitArgs::decode(args)?;
             let set = a.set & !UNBLOCKABLE;
-            let deadline = (!a.forever).then(|| sched::now_ns().saturating_add(a.timeout_ns));
+            let deadline = (!a.forever).then(|| relative_deadline(user, a.timeout_ns));
             let _waiting = Waiting::new(process);
             loop {
                 let seen = process.signal_events.load(Ordering::SeqCst);
@@ -1018,7 +1191,11 @@ pub fn method(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
                     return answer(label, process::SignalWaitResults::WORDS, results.encode());
                 }
                 if sched::interrupted() {
-                    return Err(interrupted(Restart::NoHandler));
+                    let status = interrupted(Restart::NoHandler);
+                    if let Some(deadline) = deadline {
+                        keep_deadline(user, a.timeout_ns, deadline, status);
+                    }
+                    return Err(status);
                 }
                 let changed = || {
                     process.signal_events.load(Ordering::Acquire) != seen || sched::interrupted()

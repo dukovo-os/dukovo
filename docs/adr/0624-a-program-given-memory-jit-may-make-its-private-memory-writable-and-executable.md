@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0624. A program given memory.jit may make its private memory writable and executable
 
-- Status: Accepted
+- Status: Accepted; the process whose space it is, not the caller, must have
+  memory.jit since [0955](0955-a-space-s-memory-is-saved-as-regions-and-pages-shared-pages-stay-shared-and-the-vdso-has-an-entry-table.md)
 - Date: 2026-11-27
 
 ## Context

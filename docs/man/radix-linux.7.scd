@@ -70,9 +70,9 @@ call otherwise. A call a signal interrupts fails with EINTR or runs again
 as Linux's would, *SA_RESTART* included.
 
 The table has Linux's calls for files and descriptors, paths and
-directories, processes and threads, memory, signals and interval timers,
-futexes, clocks and sleeping, System V shared memory and semaphores,
-sockets, *poll*, *select* and *epoll*, the kernel's own files, file watches, identities, limits and scheduling,
+directories, processes and threads, memory, signals, interval timers and
+POSIX timers, futexes, clocks and sleeping, System V shared memory and
+semaphores, sockets, *poll*, *select* and *epoll*, the kernel's own files, file watches, identities, limits and scheduling,
 *seccomp* (below), and *getrandom*. A number it does not know is ENOSYS, as on
 a Linux too old for the call, unless the program has linuxd (below).
 
@@ -232,8 +232,12 @@ numbers the space gave them, and the first process there is 1: *getpid*,
 *gettid*, *getppid* (0 for a parent outside the space), *kill*, *tgkill*,
 *rt_sigqueueinfo*, *wait4*, *waitid*, *getpgid*, *getsid*, *setpgid*,
 *prlimit64*, *getpriority*, *setpriority*, the *sched_* calls,
-*pidfd_open* and a signal's *si_pid* take and give the caller's numbers,
-and a number its space has not given is ESRCH. Orphans go to process 1,
+*pidfd_open*, the thread of a timer's *SIGEV_THREAD_ID*, the process of
+*SO_PEERCRED* and *SCM_CREDENTIALS*, *F_GETLK*'s *l_pid* and a signal's
+*si_pid* take and give the caller's numbers. A number its space has not
+given is ESRCH (EINVAL for *SIGEV_THREAD_ID* and EPERM for a sent
+*SCM_CREDENTIALS*, as on Linux), and a process outside the space reads
+as 0. Orphans go to process 1,
 which takes only the signals it has a handler for, and SIGKILL and
 SIGSTOP only from outside; when it ends, the rest of the space is killed.
 *clone* makes a thread when it shares memory, files,
@@ -279,8 +283,16 @@ descriptors of *SCM_RIGHTS* and a *poll* array, into its own memory and
 gives the program's buffers to the socket as they are: the buffers of
 one *sendmsg* or *recvmsg* are one send or one receive, so a datagram is
 never cut in pieces, and no call maps memory into the program. A Unix
-socket's *SCM_CREDENTIALS* is the sender's process number and identity,
-and *SO_PEERCRED* is the peer's.
+socket's *SCM_CREDENTIALS* is the sender's process number and real user
+and group: on a datagram socket as they were when it sent, and on a
+stream or sequenced packet socket as the other end's were when the
+connection was made, whatever it changed since, where Linux gives those
+of each send. *SO_PEERCRED* is the peer's number and effective ones as
+they were when it connected or listened, as on Linux. The ids read
+through the reader's user map, and as the overflow id, 65534, when it
+holds none of them. Outside the user map the peer had,
+a reader in no user map sees the person the peer acts for, and one in
+another map the overflow id (*radix-containers*(7)).
 
 *SOCK_SEQPACKET* makes an *AF_UNIX* sequenced packet socket, a stream
 socket whose connection keeps the bounds of each send (ADR 0633), with

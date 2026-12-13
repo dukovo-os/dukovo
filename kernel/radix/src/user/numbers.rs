@@ -22,33 +22,49 @@
 //! spared the signals it has no handler for, and its end kills the rest
 //! of the space and closes it to new processes ([`NumberSpace::end`]).
 //!
+//! A reaped process group or session leader's numbers are held while a
+//! member of its group or session lives on (`posix` holds and lets them
+//! go with the process tree locked), so that `getpgid` and `kill(-pgid)`
+//! go on naming the group.
+//!
+//! A space may have clocks of its own (ADR 0956): CLOCK_MONOTONIC and
+//! CLOCK_BOOTTIME a fixed distance from the machine's, as Linux's time
+//! namespaces have them, set before its first process joins
+//! ([`NumberSpace::set_clock_offsets`]) and copied into a space made below
+//! it. The kernel's readings and deadlines for its processes go through
+//! `radix_posix::clocks`, and the vDSO reads the offsets from a page of
+//! the space's own (`super::vdso::offsets_page`).
+//!
 //! Locking: a space's map is locked alone, after the process tree's lock
 //! or a process's state lock if one is held, and nothing is locked or
-//! allocated under it. The room a number takes is found first, with no
+//! allocated under it but its clock offsets page's lock, which is taken
+//! alone otherwise. The room a number takes is found first, with no
 //! lock held ([`NumberSpace::set_aside`]), so that a number is given under
 //! any lock: a process keeps its space with its threads, under its state's
 //! lock, which `join` holds as it gives the process its numbers.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use radix_abi::errors::{File, Kernel};
 use radix_abi::number_space::{
-    self as abi, InfoResults, ListArgs, ListResults, LocalArgs, LocalResults, MachineArgs,
-    MachineResults, NumberPair,
+    self as abi, ClockOffsetsResults, InfoResults, ListArgs, ListResults, LocalArgs, LocalResults,
+    MachineArgs, MachineResults, NumberPair, SetClockOffsetsArgs,
 };
 use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
 use radix_klog::info;
 use radix_mm::{Flags, HEAP, Kmalloc};
-use radix_posix::numbers::{self as rules, LEVEL_MAX, Numbers};
+use radix_posix::clocks::ClockOffsets;
+use radix_posix::numbers::{self as rules, LEVEL_MAX, Numbers, NumbersError};
 use radix_sync::SpinLock;
 
+use super::memory::FrameRef;
 use super::methods::{Answer, answer};
 use super::objects::{self, Object};
 use super::process::ProcessObject;
-use super::{Result, UserRef, error};
+use super::{Result, UserRef, error, vdso};
 use crate::Arch;
 
 /// A number space, shared. Its allocator is a reference, so that a
@@ -75,13 +91,23 @@ pub struct NumberSpace {
     count: AtomicU32,
     /// Its id, which a Linux program's `/proc/<n>/ns/pid` shows.
     id: u64,
+    /// How far its CLOCK_MONOTONIC and CLOCK_BOOTTIME are from the
+    /// machine's. Set only with its map locked and empty: a process that
+    /// takes a number here after reads them with no lock.
+    monotonic_ns: AtomicI64,
+    boottime_ns: AtomicI64,
+    /// The clock offsets page its processes' spaces map, `None` while it
+    /// has no offsets.
+    clock_page: SpinLock<Option<FrameRef>>,
 }
 
 fn kmalloc() -> Kmalloc {
     HEAP.with(Flags::MAY_SLEEP)
 }
 
-/// Makes a space below `parent`, or below the machine's for `None`.
+/// Makes a space below `parent`, or below the machine's for `None`, with
+/// `parent`'s clock offsets, as Linux copies a time namespace's offsets
+/// into one made below it.
 ///
 /// # Errors
 ///
@@ -89,6 +115,7 @@ fn kmalloc() -> Kmalloc {
 pub fn make(parent: Option<&NumbersRef>) -> Result<NumbersRef> {
     let level = rules::level_below(parent.map_or(0, |parent| parent.level))
         .ok_or(error(Kernel::InvalidArgument))?;
+    let offsets = parent.map_or(ClockOffsets::NONE, |parent| parent.clock_offsets());
     let space = NumberSpace {
         level,
         parent: parent.cloned(),
@@ -97,6 +124,9 @@ pub fn make(parent: Option<&NumbersRef>) -> Result<NumbersRef> {
         ended: AtomicBool::new(false),
         count: AtomicU32::new(0),
         id: super::memberships::next_id(),
+        monotonic_ns: AtomicI64::new(offsets.monotonic_ns),
+        boottime_ns: AtomicI64::new(offsets.boottime_ns),
+        clock_page: SpinLock::new(parent.and_then(|parent| parent.clock_page())),
     };
     Arc::try_new_in(space, &SPACES).map_err(|_| error(Kernel::NoMemory))
 }
@@ -115,6 +145,44 @@ impl NumberSpace {
     /// Whether its process 1 has ended.
     pub fn has_ended(&self) -> bool {
         self.ended.load(Ordering::Acquire)
+    }
+
+    /// How far its clocks are from the machine's.
+    pub fn clock_offsets(&self) -> ClockOffsets {
+        ClockOffsets {
+            monotonic_ns: self.monotonic_ns.load(Ordering::Relaxed),
+            boottime_ns: self.boottime_ns.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The clock offsets page of its own, `None` while it has no offsets.
+    pub fn clock_page(&self) -> Option<FrameRef> {
+        self.clock_page.lock().clone()
+    }
+
+    /// Sets how far its clocks are from the machine's (radix-number-space(2)'s
+    /// `set_clock_offsets`), with a clock offsets page of its own for them.
+    ///
+    /// # Errors
+    ///
+    /// busy once a process has had a number here, as Linux refuses a time
+    /// namespace's offsets once a process has entered it; no_memory if
+    /// there is no memory for the page.
+    pub fn set_clock_offsets(&self, offsets: ClockOffsets) -> Result<()> {
+        let page = vdso::offsets_page(offsets)?;
+        let old = {
+            let ids = self.ids.lock();
+            if !ids.is_empty() || self.first() != 0 {
+                return Err(error(Kernel::Busy));
+            }
+            self.monotonic_ns.store(offsets.monotonic_ns, Ordering::Relaxed);
+            self.boottime_ns.store(offsets.boottime_ns, Ordering::Relaxed);
+            core::mem::replace(&mut *self.clock_page.lock(), page)
+        };
+        // An old page goes with the locks let go: no space maps it, as no
+        // process was here to map it.
+        drop(old);
+        Ok(())
     }
 
     /// Sets room aside for one number, finding memory for it with no lock
@@ -219,6 +287,37 @@ impl NumberSpace {
         Ok(number)
     }
 
+    /// [`NumberSpace::take_from`], at `number` here: a process restored at
+    /// the number it had. Returns that number.
+    ///
+    /// # Errors
+    ///
+    /// As [`Room::claim`], and then it keeps the numbers it had; occupied
+    /// if it is in a space below this one, where it has another number
+    /// here already.
+    pub fn claim_from(
+        &self,
+        room: Room<'_>,
+        number: u32,
+        machine: u64,
+        from: Option<&NumberSpace>,
+    ) -> Result<u32> {
+        // `room` has no room here when `from` is this space or below it:
+        // the process has its number here, which must be `number`, or it
+        // would be told one that may be another process's.
+        if from.is_some_and(|from| from.is_within(self)) {
+            if self.local(machine) != Some(number) {
+                return Err(error(Kernel::Occupied));
+            }
+        } else {
+            room.claim(number, machine, true, false)?;
+        }
+        if let Some(from) = from {
+            from.release_apart(machine, Some(self));
+        }
+        Ok(number)
+    }
+
     /// Lets go of the numbers `machine` has here and in each space above
     /// that `kept` does not share: `kept` and those above it keep theirs.
     fn release_apart(&self, machine: u64, kept: Option<&NumberSpace>) {
@@ -240,8 +339,53 @@ impl NumberSpace {
     }
 
     /// Lets go of the numbers `machine` has here and in each space above.
+    /// A held number stays ([`NumberSpace::hold`]).
     pub fn release(&self, machine: u64) {
         self.release_apart(machine, None);
+    }
+
+    /// Keeps the numbers `machine`, a reaped process, has here and in each
+    /// space above, for the process group or session it still names
+    /// (`radix_posix::numbers::Numbers::hold`).
+    pub fn hold(&self, machine: u64) {
+        for space in self.chain() {
+            let mut ids = space.ids.lock();
+            if ids.hold(machine) {
+                space.count.store(ids.process_count(), Ordering::Release);
+            }
+        }
+    }
+
+    /// Lets go of the held numbers here and in each space above that
+    /// `named` says no process group or session names now. `named` runs
+    /// under each space's lock, so it takes no lock and allocates nothing.
+    pub fn let_go_unnamed(&self, named: &dyn Fn(u64) -> bool) {
+        for space in self.chain() {
+            space.ids.lock().let_go_unused(named);
+        }
+    }
+
+    /// The machine number held for number `number` here: a process
+    /// group's or session's whose leader has gone, or is still to be
+    /// restored.
+    pub fn held(&self, number: u32) -> Option<u64> {
+        self.ids.lock().held().find(|entry| entry.number == number).map(|entry| entry.machine)
+    }
+
+    /// Lets go of `machine`'s held numbers here and in each space above,
+    /// as the leader restored at that number takes it.
+    pub fn let_go_held(&self, machine: u64) {
+        self.let_go_unnamed(&|held| held != machine);
+    }
+
+    /// The space it was made below, `None` for one below the machine's.
+    pub fn parent(&self) -> Option<&NumbersRef> {
+        self.parent.as_ref()
+    }
+
+    /// It and the spaces above it, nearest first.
+    fn chain(&self) -> impl Iterator<Item = &NumberSpace> {
+        core::iter::successors(Some(self), |space| space.parent.as_deref())
     }
 
     /// The number here of the thread or process whose machine number is
@@ -253,6 +397,12 @@ impl NumberSpace {
     /// The machine number of number `number` here, if one has it.
     pub fn machine(&self, number: u64) -> Option<u64> {
         self.ids.lock().machine(u32::try_from(number).ok()?)
+    }
+
+    /// The machine number of number `number` here if it may name a process
+    /// group or session: a process's, or one held for a group or session.
+    pub fn leader(&self, number: u32) -> Option<u64> {
+        self.ids.lock().leader(number)
     }
 
     /// Closes the space to new processes, as its process 1 has ended:
@@ -316,6 +466,77 @@ impl Room<'_> {
             let _ = first.first.compare_exchange(0, machine, Ordering::AcqRel, Ordering::Acquire);
         }
         Ok(number)
+    }
+}
+
+impl Room<'_> {
+    /// Gives `machine` the number `number` in the room's first space, and
+    /// numbers in the spaces above as [`Room::take`] does: a process's
+    /// (`process`) restored at the number it had, or with `held` the number
+    /// of a process group or session whose leader is gone, kept as a
+    /// reaped leader's is ([`NumberSpace::hold`]). A process given number
+    /// 1 in a space no process has joined yet is its process 1.
+    ///
+    /// # Errors
+    ///
+    /// occupied if `number` is in use in the first space; invalid_argument
+    /// if it is 0 or past NUMBER_LIMIT; no_memory as [`Room::take`]. Then
+    /// it is given none.
+    pub fn claim(mut self, number: u32, machine: u64, process: bool, held: bool) -> Result<()> {
+        let levels = core::mem::replace(&mut self.levels, [None; LEVEL_MAX as usize]);
+        let count = core::mem::take(&mut self.count);
+        let mut failed = None;
+        let mut given = 0;
+        for (index, space) in levels[..count].iter().flatten().enumerate() {
+            let mut ids = space.ids.lock();
+            if failed.is_some() || space.has_ended() {
+                ids.unreserve();
+                failed.get_or_insert(error(Kernel::NoMemory));
+                continue;
+            }
+            let claimed = if index == 0 {
+                ids.claim(number, machine, process, held).map_err(|why| match why {
+                    NumbersError::InUse => error(Kernel::Occupied),
+                    NumbersError::OutOfRange => error(Kernel::InvalidArgument),
+                    NumbersError::NotReserved | NumbersError::Full | NumbersError::Exists => {
+                        error(Kernel::NoMemory)
+                    }
+                })
+            } else {
+                // Above, a held number is held as a reaped leader's is.
+                ids.commit(machine, process)
+                    .map(|_| {
+                        if held {
+                            ids.hold(machine);
+                        }
+                    })
+                    .map_err(|_| error(Kernel::NoMemory))
+            };
+            match claimed {
+                Ok(()) => {
+                    given += 1;
+                    space.count.store(ids.process_count(), Ordering::Release);
+                }
+                Err(why) => {
+                    ids.unreserve();
+                    failed = Some(why);
+                }
+            }
+        }
+        if let Some(why) = failed {
+            for space in levels[..given].iter().flatten() {
+                space.forget(machine);
+            }
+            return Err(why);
+        }
+        if process
+            && !held
+            && number == 1
+            && let Some(first) = levels[0]
+        {
+            let _ = first.first.compare_exchange(0, machine, Ordering::AcqRel, Ordering::Acquire);
+        }
+        Ok(())
     }
 }
 
@@ -440,7 +661,12 @@ fn write_pairs(address: u64, len: u64, space: &NumberSpace) -> Result<u32> {
 /// The number_space interface, on the capability in `user`'s slot `slot`.
 #[inline(never)]
 pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<Answer> {
-    let space = space_at(user, slot, Rights::READ)?;
+    let needs = match label {
+        abi::SET_CLOCK_OFFSETS => Rights::WRITE,
+        abi::CLOCK_OFFSETS => Rights::NONE,
+        _ => Rights::READ,
+    };
+    let space = space_at(user, slot, needs)?;
     match label {
         abi::INFO => {
             abi::InfoArgs::decode(args)?;
@@ -467,6 +693,26 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             let a = ListArgs::decode(args)?;
             let count = write_pairs(a.buffer.address, a.buffer.len, &space)?;
             answer(label, ListResults::WORDS, ListResults { count }.encode())
+        }
+        abi::SET_CLOCK_OFFSETS => {
+            let a = SetClockOffsetsArgs::decode(args)?;
+            let offsets = ClockOffsets { monotonic_ns: a.monotonic_ns, boottime_ns: a.boottime_ns };
+            space.set_clock_offsets(offsets)?;
+            info!(
+                "Numbers: number space {} reads CLOCK_MONOTONIC {} ns and CLOCK_BOOTTIME {} ns \
+                 from the machine's",
+                space.id, offsets.monotonic_ns, offsets.boottime_ns
+            );
+            answer(label, 0, [0; 8])
+        }
+        abi::CLOCK_OFFSETS => {
+            abi::ClockOffsetsArgs::decode(args)?;
+            let offsets = space.clock_offsets();
+            let results = ClockOffsetsResults {
+                monotonic_ns: offsets.monotonic_ns,
+                boottime_ns: offsets.boottime_ns,
+            };
+            answer(label, ClockOffsetsResults::WORDS, results.encode())
         }
         _ => Err(error(Kernel::NoSuchMethod)),
     }

@@ -37,7 +37,7 @@ send end of an endpoint, and linuxd's holds the receive end. A call the
 kernel's table does not know, a *socket* of a family the kernel does not
 have, a socket call on a descriptor that is no socket of the kernel's, and
 an interface *ioctl*, go there as a message with the call's number and six
-arguments (*radix-linux-call*(2)). A few threads of linuxd receive them. Each
+arguments (*radix-linux-call*(2)). Three threads of linuxd receive them. Each
 takes a capability to the call, which reaches the program's memory and
 descriptors for as long as the call lasts, and replies with Linux's
 result. The threads take them in the last six of the 256 slots a
@@ -137,7 +137,7 @@ below), and _kernel/mm/transparent_hugepage/enabled_.
 # IN A CONTAINER
 
 Hull starts *linuxd serve --container* for a container (ADR 0635),
-where *linux run* starts the plain one. It finds five more things:
+where *linux run* starts the plain one. It finds six more things:
 
 - in slot 59 (*SLOT_NUMBERS*), the container's number space
   (*radix-number-space*(2));
@@ -146,12 +146,17 @@ where *linux run* starts the plain one. It finds five more things:
 - in slot 56 (*SLOT_DOMAIN*), a capability to its resource domain with
   the read right, for the cgroup files (*radix-resource-domain*(2));
 - as its _/processes_, the view of the domain's processes
-  (*resource_domain processes*).
+  (*resource_domain processes*);
+- on descriptor 5, the control socket (CONTROL SOCKET, below); a
+  linuxd Hull gave none runs without the thread that serves it.
 
 It fails with status 2 if one of the four slots is empty. linuxd runs in
 the container's domain, so its memory counts with the container, and in
 the machine's number space, so that it is never among the container's
-processes. Its worker slots are 250 to 255, clear of slots 56 to 61.
+processes. It runs five threads there: the filesystem's, the control
+socket's and the three that answer calls, which the domain's thread limit
+has room for beside the container's own. Its worker slots are 250 to
+255, clear of slots 56 to 61.
 
 *Numbers.* Every process and thread number linuxd shows is the number
 in the container's number space, and every number it is given is taken
@@ -213,7 +218,7 @@ the processes the view lists:
    out-of-memory policy stopped the domain
 |  *pids.current*, *pids.max*
 :  the domain's threads, and its thread limit or *max*, both without
-   linuxd's own four threads
+   linuxd's own five threads
 |  *cpu.weight*
 :  the domain's CPU weight
 |  *cpu.max*
@@ -335,13 +340,48 @@ that has no linuxd, as one run from a shell by its name has none, gets
 ENOTTY of all five.
 
 
+# CONTROL SOCKET
+
+In a container, descriptor 5 is a connected stream socket whose other end
+the container's keeper holds (ADR 0952). A thread of linuxd's own reads
+one request from it at a time and writes one answer, each one line of
+JSON:
+
+```
+{"request":"describe"}
+{"ok":true,"state":{"version":1,"netlink":{"last":3,"sockets":{"1":{...}}}}}
+
+{"request":"adopt","state":{"version":1,"netlink":{...}}}
+{"ok":true}
+
+{"ok":false,"error":"this linuxd has made netlink sockets already"}
+```
+
+*describe* gives linuxd's state and changes nothing: the number the last
+netlink socket was given, and each open socket by the number in its file's
+name, with its port, groups, options, queued answers, the list it is
+giving out and the number in the container of the process that made it.
+*hull checkpoint* asks for it once the container is frozen and settled,
+and keeps it in the image as _linuxd.json_. *adopt* takes such a state
+back, all of it or none, in a linuxd that has made no socket yet, and
+refuses a state of another version or a socket it cannot make, naming the
+socket; *hull restore* gives the image's state to the new linuxd once the
+container's processes are made and before any of them runs. A restored
+socket takes the network space of the first process that calls on it;
+the call fails with EPERM if the caller's right to change that space is
+not the one the socket had, and with ENETDOWN if the caller is in no
+space. A request that is not one is answered with its error; one longer than 128
+MiB is refused and ends the service. When the keeper closes its end, the
+thread ends and linuxd goes on.
+
 # STARTING AND STARTING AGAIN
 
 *linuxd serve* finds the connection on descriptor 3, the filesystem's root
-on descriptor 4, and the endpoint in slot 57, and writes its messages to
-the standard error, which is the terminal's. It serves until the
-filesystem ends, which is when the program's last process has gone and the
-kernel lets go of the mount, and exits 0.
+on descriptor 4, and the endpoint in slot 57 (and in a container the
+control socket on descriptor 5), and writes its messages to the standard
+error, which is the terminal's. It serves until the filesystem ends, which
+is when the program's last process has gone and the kernel lets go of the
+mount, and exits 0.
 
 *linuxd serve --again* is how *linux* starts it when the one before ended
 while the program runs: the connection is the same and its filesystem is

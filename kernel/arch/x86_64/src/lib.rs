@@ -84,7 +84,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use radix_hal::cmdline::CommandLine;
 use radix_hal::{
-    Aml, BootParams, Cpu, CpuInfo, CpuLocal, CpuPlace, Devices, Fault, FaultTest,
+    Aml, BootParams, Cpu, CpuInfo, CpuLocal, CpuPlace, Devices, Fault, FaultTest, Holding,
     InterruptController, Ipi, MapPageError, PageEdit, PageTable, PciSegment, Platform, Scanned,
     Shootdowns, SignalFrame, Smp, StackWord, SyscallRegs, Threads, Timer, UserAccess, UserFault,
     UserMode,
@@ -1042,12 +1042,17 @@ impl UserMode for Arch {
         virt < user::USER_TOP && space.space().migrate(virt, from, to)
     }
 
-    fn set_swapped(space: &Self::Space, virt: u64, slot: u64) -> Result<(), MapPageError> {
+    fn set_swapped(
+        space: &Self::Space,
+        virt: u64,
+        slot: u64,
+        written: bool,
+    ) -> Result<(), MapPageError> {
         assert!(
             (user::USER_START..user::USER_TOP).contains(&virt),
             "{virt:#x} is outside the user half"
         );
-        space.space().set_swapped(virt, slot)
+        space.space().set_swapped(virt, slot, written)
     }
 
     fn swapped(space: &Self::Space, virt: u64) -> Option<u64> {
@@ -1059,6 +1064,25 @@ impl UserMode for Arch {
 
     fn clear_swapped(space: &Self::Space, start: u64, end: u64, each: &mut impl FnMut(u64)) {
         space.space().clear_swapped(start, end.min(user::USER_TOP), each);
+    }
+
+    fn holdings(
+        space: &Self::Space,
+        start: u64,
+        end: u64,
+        each: &mut impl FnMut(u64, Holding) -> bool,
+    ) {
+        space.space().holdings(start, end.min(user::USER_TOP), each);
+    }
+
+    fn mark_written(space: &Self::Space, virt: u64) {
+        if virt < user::USER_TOP {
+            space.space().mark_written(virt);
+        }
+    }
+
+    fn clear_written(space: &Self::Space, start: u64, end: u64) {
+        space.space().clear_written(start, end.min(user::USER_TOP));
     }
 
     fn set_entry(
@@ -1199,8 +1223,51 @@ impl UserMode for Arch {
         context.copy_extended_state();
     }
 
+    fn parked_registers(context: &Self::Context) -> Option<Self::UserRegisters> {
+        user::parked_registers(context)
+    }
+
+    fn fresh_registers(entry: u64, stack_top: u64, arg: u64) -> Option<Self::UserRegisters> {
+        Some(user::fresh_registers(entry, stack_top, arg))
+    }
+
+    fn registers_to_words(regs: &Self::UserRegisters, words: &mut [u64]) -> usize {
+        user::registers_to_words(regs, words)
+    }
+
+    fn registers_from_words(words: &[u64]) -> Option<Self::UserRegisters> {
+        user::registers_from_words(words)
+    }
+
+    fn extended_components() -> u64 {
+        fpu::components()
+    }
+
+    fn extended_image_size() -> usize {
+        fpu::image_size()
+    }
+
+    fn extended_image(context: &Self::Context, into: &mut [u8]) -> usize {
+        context.extended_image(into)
+    }
+
+    fn set_extended_image(
+        context: &Self::Context,
+        image: &[u8],
+    ) -> Result<(), radix_hal::ExtendedError> {
+        context.set_extended_image(image)
+    }
+
+    fn enter_user_restored(regs: &Self::UserRegisters) -> ! {
+        user::enter_user_restored(regs)
+    }
+
     fn user_stack_pointer() -> u64 {
         user::user_stack_pointer()
+    }
+
+    fn user_instruction_pointer() -> u64 {
+        user::user_instruction_pointer()
     }
 
     fn push_signal_frame(frame: &SignalFrame<'_>) -> bool {

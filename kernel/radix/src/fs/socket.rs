@@ -60,6 +60,7 @@ use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_mm::Kmalloc;
 use radix_sync::{Mutex, Once, SpinLock};
 use radix_vfs::mount::{Location, Vfs};
+use radix_vfs::owners::UNMAPPED;
 use radix_vfs::{In, KArc, Kind, Node, NodeRef, Out, SocketBinding, Stat, mem, next_id};
 
 use self::datagram::{Datagram, Inbox};
@@ -68,9 +69,11 @@ use super::pipe::{self, Files, Pipe};
 use super::{Description, FileObject, FileRef};
 use crate::sched::{self, wait::WaitCount};
 use crate::user::Fifo;
+use crate::user::credentials::Credentials;
 use crate::user::posix::poll::{self, Polled};
 use crate::user::posix::signal::{Restart, interrupted};
 
+pub mod checkpoint;
 mod datagram;
 mod flight;
 
@@ -111,9 +114,9 @@ pub struct End {
     shut_read: AtomicBool,
     shut_write: AtomicBool,
     /// The name of the socket at the other end, and its process, as they
-    /// were when the connection was made.
-    peer_name: Name,
-    peer: Peer,
+    /// were when the connection was made: a restore sets them again as
+    /// they were before the checkpoint (ADR 0957).
+    peer: SpinLock<(Name, Peer)>,
 }
 
 /// The process at one end of a connection, as it was when the connection
@@ -129,20 +132,110 @@ pub struct Peer {
     pub group: u32,
     /// Its login session (ADR 1121).
     pub login: Login,
+    /// Its ids as Linux keeps them for a Linux program that reads them.
+    pub ids: Ids,
 }
 
 impl Peer {
     /// No process: what a socket gives that has none to give.
-    pub const NONE: Peer = Peer { process: 0, user: 0, group: 0, login: Login::NONE };
+    pub const NONE: Peer =
+        Peer { process: 0, user: 0, group: 0, login: Login::NONE, ids: Ids::NONE };
 
     /// `process` as it is now.
     pub fn of(process: &crate::user::process::ProcessObject) -> Peer {
-        let identity = process.identity();
+        let credentials = process.credentials();
+        let identity = &credentials.identity;
         Peer {
             process: process.number(),
             user: identity.user,
             group: identity.group,
             login: process.login(),
+            ids: Ids::of(&credentials),
+        }
+    }
+
+    /// Its user and group `ids` (its real or its effective ones, of
+    /// [`Peer::ids`]) as a process with `credentials` numbers them, as
+    /// Linux's `from_kuid` gives a kernel id in the reader's user
+    /// namespace; [`UNMAPPED`] for one it has no id for.
+    ///
+    /// Ids of the space the reader's map lies in, the machine's for a
+    /// reader in none, are the inside ids its map gives them. The machine's
+    /// ids, to a reader in a container's map, are the ids that map gives
+    /// its maker's own, the only machine ids it has (radix-user-map(2)). A
+    /// container's ids, to a reader in no map, are the person the peer
+    /// acts for, as the kernel names it to every program (`socket_state`).
+    /// Any other has none: a reader never takes a peer for one of its own
+    /// users that the peer is not, root least of all.
+    pub fn ids_seen_by(&self, credentials: &Credentials, ids: (u32, u32)) -> (u32, u32) {
+        let Some(inside) = &credentials.inside else {
+            return if self.ids.space == 0 { ids } else { (self.user, self.group) };
+        };
+        let map = &inside.map;
+        let (user, group) = if self.ids.space == map.id_space() {
+            ids
+        } else if self.ids.space == 0 {
+            let (maker, maker_group) = map.space_maker();
+            (
+                if ids.0 == maker { ids.0 } else { UNMAPPED },
+                if ids.1 == maker_group { ids.1 } else { UNMAPPED },
+            )
+        } else {
+            (UNMAPPED, UNMAPPED)
+        };
+        (map.map.lift_user(user).unwrap_or(UNMAPPED), map.map.lift_group(group).unwrap_or(UNMAPPED))
+    }
+}
+
+/// The user and group ids of the process at one end, as Linux keeps those
+/// of a socket's peer for the programs that read them: the effective ones
+/// for SO_PEERCRED, as when the connection was made or the listening
+/// began, and the real ones for SCM_CREDENTIALS, as when the message was
+/// sent. Each is the outside id its user map gives it, an id of the space
+/// that map lies in ([`crate::user::users::UserMap::id_space`]), as Linux
+/// keeps a kernel id whatever namespace it was given in, so that a reader
+/// shows it through its own map ([`Peer::ids_seen_by`]): a process in a
+/// container that became user 33 reads as 33 there, not as the person it
+/// acts for. A process in no map has the ids of the person it acts for,
+/// which are the machine's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ids {
+    /// Whose ids they are: 0 for the machine's, or the number of the map
+    /// made whole (a container's) that the process's own map is or lies
+    /// below, whose outside ids stand for no machine id.
+    pub space: u64,
+    /// The real user and group.
+    pub real: (u32, u32),
+    /// The effective user and group.
+    pub effective: (u32, u32),
+}
+
+impl Ids {
+    /// No ids: [`UNMAPPED`] for each, which every reader shows as Linux's
+    /// overflow id.
+    pub const NONE: Ids =
+        Ids { space: 0, real: (UNMAPPED, UNMAPPED), effective: (UNMAPPED, UNMAPPED) };
+
+    /// The ids of a process with `credentials`. One its map gives no
+    /// outside id, as a map whose ranges are not written yet gives none, is
+    /// [`UNMAPPED`].
+    pub fn of(credentials: &Credentials) -> Ids {
+        let Some(inside) = &credentials.inside else {
+            let person = (credentials.identity.user, credentials.identity.group);
+            return Ids { space: 0, real: person, effective: person };
+        };
+        let map = &inside.map.map;
+        let outside = |user, group| {
+            (
+                map.outside_user(user).unwrap_or(UNMAPPED),
+                map.outside_group(group).unwrap_or(UNMAPPED),
+            )
+        };
+        let held = &inside.credentials;
+        Ids {
+            space: inside.map.id_space(),
+            real: outside(held.user, held.group),
+            effective: outside(held.effective_user, held.effective_group),
         }
     }
 }
@@ -193,13 +286,12 @@ impl End {
         // Each pipe starts with one reader and one writer, which the ends
         // are from here.
         let (one, other) = (Pipe::of_socket(records)?, Pipe::of_socket(records)?);
-        let end = |rx: &KArc<Pipe>, tx: &KArc<Pipe>, (peer_name, peer)| End {
+        let end = |rx: &KArc<Pipe>, tx: &KArc<Pipe>, peer| End {
             rx: rx.clone(),
             tx: tx.clone(),
             shut_read: AtomicBool::new(false),
             shut_write: AtomicBool::new(false),
-            peer_name,
-            peer,
+            peer: SpinLock::new(peer),
         };
         Ok((end(&one, &other, first_peer), end(&other, &one, second_peer)))
     }
@@ -321,9 +413,9 @@ pub struct Listener {
     /// Whether the socket has gone.
     closed: AtomicBool,
     /// The socket's name, and its process, as they were when it began to
-    /// listen.
+    /// listen (a restore sets the process again).
     name: Name,
-    process: Peer,
+    process: SpinLock<Peer>,
     /// Its pollers.
     polled: Polled,
 }
@@ -566,6 +658,9 @@ pub struct Socket {
     /// connects or listens, and look at its connection or listener from
     /// then on.
     polled: Polled,
+    /// Whether it has sent, received or accepted: radix-file(2)'s
+    /// `restore` changes only a socket that has done none of these.
+    touched: AtomicBool,
 }
 
 impl Socket {
@@ -582,7 +677,21 @@ impl Socket {
             records,
             pass_credentials: AtomicBool::new(false),
             polled: Polled::new(),
+            touched: AtomicBool::new(false),
         }
+    }
+
+    /// Notes a send, a receive or an accept: a load first, so that a
+    /// socket in use writes the shared word once.
+    fn touch(&self) {
+        if !self.touched.load(Ordering::Relaxed) {
+            self.touched.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether it has sent, received or accepted.
+    pub fn touched(&self) -> bool {
+        self.touched.load(Ordering::Relaxed)
     }
 
     /// A connected stream socket, with `end`, of the type its pipes say.
@@ -627,12 +736,14 @@ impl Socket {
         non_blocking: bool,
         peek: bool,
     ) -> Result<Received, Status> {
+        self.touch();
         if let Some(datagram) = &self.datagram {
             return datagram.receive(out, non_blocking, peek);
         }
         let end = self.connected()?;
         let (count, size, files) = end.receive(out, non_blocking, peek)?;
-        Ok(Received { count, size, files, from: end.peer_name, sender: end.peer })
+        let (from, sender) = *end.peer.lock();
+        Ok(Received { count, size, files, from, sender })
     }
 
     /// Sends `data`, with `files`, for `sender`, waiting for room unless
@@ -648,6 +759,7 @@ impl Socket {
         non_blocking: bool,
         signal: bool,
     ) -> Result<usize, Status> {
+        self.touch();
         if let Some(datagram) = &self.datagram {
             let from = self.state.lock().name;
             return datagram.send_to_peer(data, files, from, sender, non_blocking);
@@ -709,7 +821,7 @@ impl Socket {
     pub fn peer(&self) -> Peer {
         match &self.datagram {
             Some(datagram) => datagram.pair_maker(),
-            None => self.end.get().map_or(Peer::NONE, |end| end.peer),
+            None => self.end.get().map_or(Peer::NONE, |end| end.peer.lock().1),
         }
     }
 
@@ -720,7 +832,7 @@ impl Socket {
         }
         match &self.datagram {
             Some(datagram) => datagram.peer_name(),
-            None => Ok(self.connected()?.peer_name),
+            None => Ok(self.connected()?.peer.lock().0),
         }
     }
 
@@ -1070,7 +1182,7 @@ pub fn listen(socket: &Socket, backlog: u32, process: Peer) -> Result<(), Status
         connecting: WaitCount::new(),
         closed: AtomicBool::new(false),
         name,
-        process,
+        process: SpinLock::new(process),
         polled: Polled::new(),
     })
     .map_err(|_| Kernel::NoMemory.status(0))?;
@@ -1139,7 +1251,9 @@ pub fn connect(
 /// name whose socket does not listen, or has gone, and for any other
 /// file; wrong_type for a datagram socket's name, and for a socket of
 /// the other type of the two that connect, stream or sequenced packet, as
-/// Linux's EPROTOTYPE.
+/// Linux's EPROTOTYPE. Its own frame, so that the two ends it makes, each
+/// with a name and a peer, are off `connect`'s stack.
+#[inline(never)]
 fn connect_to(
     socket: &Socket,
     named: &NodeRef,
@@ -1153,7 +1267,8 @@ fn connect_to(
     }
     let listener = binding.listener.lock().clone().ok_or(Kernel::Refused.status(0))?;
     let ours = (name, process);
-    let (end, theirs) = End::pair(socket.records, (listener.name, listener.process), ours)?;
+    let process_there = *listener.process.lock();
+    let (end, theirs) = End::pair(socket.records, (listener.name, process_there), ours)?;
     // Once the other side is queued, it can be accepted and write to the
     // pipe this end reads.
     socket.state.lock().connecting = Some(end.rx.clone());
@@ -1179,6 +1294,7 @@ pub fn accept(
         return Err(Kernel::NotSupported.status(0));
     }
     let listener = socket.listener.get().ok_or(Kernel::InvalidArgument.status(0))?;
+    socket.touch();
     let end = listener.accept(non_blocking)?;
     // The new socket can be sent nowhere until it is in the slot and has
     // the end, which can go back until then.
@@ -1223,6 +1339,7 @@ pub fn send_datagram(
         let connected = socket.end.get().is_some();
         return Err(if connected { Kernel::Connected } else { Kernel::NotSupported }.status(0));
     };
+    socket.touch();
     datagram.may_send(data.len())?;
     let from = socket.state.lock().name;
     let mut target = || inbox_named(&find()?).map(|(inbox, _)| inbox);

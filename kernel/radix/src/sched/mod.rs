@@ -712,7 +712,7 @@ fn make_thread(
     // As for a stop: a freeze marks its domain first, then walks the
     // registry (`user::hold::freeze`). The thread waits before its first
     // instruction in user mode.
-    if thread.domain().holds_thread() {
+    if thread.domain().holds_thread(true) {
         thread.set_held();
     }
     // As for a stop: a change of the domain's CPUs stores them first, then

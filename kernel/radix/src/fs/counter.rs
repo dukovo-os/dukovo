@@ -106,6 +106,20 @@ impl Counter {
         &self.polled
     }
 
+    /// Its count, and whether it counts as a semaphore: what a checkpoint
+    /// keeps (ADR 0957).
+    pub fn saved(&self) -> (u64, bool) {
+        (self.value.load(Ordering::Acquire), self.semaphore)
+    }
+
+    /// Gives it the count `value` a checkpoint kept, as a restore does:
+    /// readers and pollers look again.
+    pub fn restore(&self, value: u64) {
+        self.value.store(value, Ordering::Release);
+        self.waits.wake_all(self.key());
+        self.polled.changed();
+    }
+
     /// The count changed: the waits look again, and so do its pollers.
     fn changed(&self) {
         self.waits.wake_all(self.key());

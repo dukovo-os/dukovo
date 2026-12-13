@@ -25,6 +25,8 @@
 //!   semaphore operation does (ADR 0490);
 //! - [`numbers`]: the numbers a number space gives its processes and
 //!   threads, as Linux's PID namespaces do (ADR 0631);
+//! - [`clocks`]: how far a number space's clocks are from the machine's,
+//!   as Linux's time namespaces have them (ADR 0956);
 //! - [`watch`]: what a change does to an event queue's watch, and what a
 //!   look at one reports, as kqueue's (ADR 0353).
 //!
@@ -40,6 +42,7 @@
 
 extern crate alloc;
 
+pub mod clocks;
 pub mod exec;
 pub mod ipc;
 pub mod numbers;

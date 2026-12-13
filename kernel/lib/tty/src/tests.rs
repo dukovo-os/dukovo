@@ -5,9 +5,11 @@
 
 use proptest::prelude::*;
 use radix_abi::signal::{SIGINT, SIGTSTP};
-use radix_abi::terminal::{ECHO, ICANON, ISIG, VLNEXT, VMIN, VTIME};
+use radix_abi::terminal::{ECHO, ICANON, ISIG, VEOF, VERASE, VLNEXT, VMIN, VTIME};
 
-use crate::{LINUX_TERMIOS_SIZE, Ldisc, Received, Ring, Settings, TERMIOS_SIZE, termios_size};
+use crate::{
+    COLUMN_MAX, LINUX_TERMIOS_SIZE, Ldisc, Received, Ring, Settings, TERMIOS_SIZE, termios_size,
+};
 
 /// Types `bytes`, collecting the echo and the signals.
 fn typed(ldisc: &mut Ldisc<[u8; 64]>, bytes: &[u8]) -> (Vec<u8>, Vec<u32>) {
@@ -453,4 +455,132 @@ fn a_raw_line_carries_bytes_as_they_are() {
     let mut out = Vec::new();
     assert_eq!(ldisc.output(b"ok\n", 64, &mut |run| out.extend_from_slice(run)), 3);
     assert_eq!(out, b"ok\n");
+}
+
+#[test]
+fn a_saved_line_discipline_comes_back_as_it_was() {
+    let mut ldisc = Ldisc::new(vec![0u8; 4096]);
+    for &byte in b"one\ntwo\nthr" {
+        ldisc.receive(byte, &mut |_| {});
+    }
+    let saved = ldisc.saved();
+    assert_eq!((saved.complete, saved.line_count), (8, 2));
+    assert_eq!(&saved.lines[..2], [4, 4]);
+    let mut input = Vec::new();
+    ldisc
+        .input()
+        .peek_with(usize::MAX, &mut |run| -> Result<(), ()> {
+            input.extend_from_slice(run);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(input, b"one\ntwo\nthr");
+    let mut again = Ldisc::new(vec![0u8; 4096]);
+    assert!(again.restore(&saved, &input));
+    assert_eq!(again.saved(), saved);
+    assert_eq!(again.readable(), Some(4));
+    let mut out = Vec::new();
+    again
+        .read_with(64, &mut |run| -> Result<(), ()> {
+            out.extend_from_slice(run);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(out, b"one\n");
+    // Typing goes on where the line being edited was.
+    again.receive(b'e', &mut |_| {});
+    again.receive(b'\n', &mut |_| {});
+    assert_eq!(again.saved().line_count, 2);
+    assert_eq!(again.saved().lines[1], 5);
+}
+
+#[test]
+fn a_saved_line_discipline_that_does_not_fit_is_refused() {
+    let mut ldisc = Ldisc::new(vec![0u8; 16]);
+    let mut saved = ldisc.saved();
+    // More than it holds.
+    assert!(!ldisc.restore(&saved, &[b'x'; 17]));
+    // Lines that are not the complete bytes.
+    saved.complete = 3;
+    saved.lines[0] = 2;
+    saved.line_count = 1;
+    assert!(!ldisc.restore(&saved, b"abcd"));
+    saved.lines[0] = 3;
+    assert!(ldisc.restore(&saved, b"abcd"));
+    // Outside canonical mode no lines are kept.
+    ldisc.set(Settings { lflag: 0, ..Settings::new() });
+    assert!(!ldisc.restore(&saved, b"abcd"));
+    saved.line_count = 0;
+    assert!(ldisc.restore(&saved, b"abcd"));
+    assert_eq!(ldisc.readable(), Some(4));
+}
+
+#[test]
+fn a_saved_column_past_the_most_is_refused() {
+    let mut ldisc = Ldisc::new(vec![0u8; 16]);
+    let mut saved = ldisc.saved();
+    // A record could name a column that the next byte of output would
+    // carry past usize::MAX.
+    saved.column = usize::MAX;
+    assert!(!ldisc.restore(&saved, b""));
+    saved.column = 0;
+    saved.edit_column = COLUMN_MAX + 1;
+    assert!(!ldisc.restore(&saved, b""));
+    // A line longer than 65535 columns is a real one.
+    saved.column = COLUMN_MAX;
+    saved.edit_column = 70_000;
+    assert!(ldisc.restore(&saved, b"ab"));
+    // Output and erasing go on from there without overflowing: a tab
+    // moves to the next multiple of 8, then a letter one more.
+    ldisc.output(b"\tx", usize::MAX, &mut |_| {});
+    assert_eq!(ldisc.saved().column, COLUMN_MAX + 2);
+    ldisc.receive(ldisc.settings.cc[VERASE as usize], &mut |_| {});
+    assert_eq!(ldisc.input().len(), 1);
+}
+
+#[test]
+fn a_program_s_carriage_return_leaves_the_column_left_of_the_line_being_edited() {
+    let mut ldisc = Ldisc::new(vec![0u8; 64]);
+    ldisc.output(b"$ ", usize::MAX, &mut |_| {});
+    // An end of file ends the line where its cursor is: no newline is
+    // echoed, so the next line is edited from column 3.
+    ldisc.receive(b'a', &mut |_| {});
+    ldisc.receive(ldisc.settings.cc[VEOF as usize], &mut |_| {});
+    ldisc.output(b"\r", usize::MAX, &mut |_| {});
+    let saved = ldisc.saved();
+    assert_eq!((saved.column, saved.edit_column), (0, 3));
+    // Such a state is one a checkpoint finds, and a restore takes it.
+    let mut again = Ldisc::new(vec![0u8; 64]);
+    assert!(again.restore(&saved, b"a"));
+    assert_eq!(again.saved(), saved);
+}
+
+#[test]
+fn pseudo_terminals_take_the_lowest_free_number() {
+    use crate::numbers::{Place, exactly, lowest_free};
+    let taken = [true, false, true];
+    let at = |n: usize| taken[n];
+    assert_eq!(lowest_free(3, 8, at), Some(Place::Free(1)));
+    assert_eq!(lowest_free(3, 8, |_| true), Some(Place::Past(3)));
+    assert_eq!(lowest_free(0, 8, |_| true), Some(Place::Past(0)));
+    assert_eq!(lowest_free(3, 3, |_| true), None);
+    // A restore takes its number, if it is free.
+    assert_eq!(exactly(3, 8, 1, at), Some(Place::Free(1)));
+    assert_eq!(exactly(3, 8, 2, at), None);
+    assert_eq!(exactly(3, 8, 6, at), Some(Place::Past(6)));
+    assert_eq!(exactly(3, 8, 8, at), None);
+    assert_eq!(Place::Past(6).number(), 6);
+}
+
+#[test]
+fn a_container_s_terminals_leave_the_reserve_to_the_machine() {
+    use crate::numbers::{MACHINE_MAX, RESERVE, may_make};
+    let shared = MACHINE_MAX - RESERVE;
+    assert!(may_make(0, false));
+    assert!(may_make(shared - 1, false));
+    assert!(!may_make(shared, false));
+    // The machine's own folder goes on into the reserve, and no further.
+    assert!(may_make(shared, true));
+    assert!(may_make(MACHINE_MAX - 1, true));
+    assert!(!may_make(MACHINE_MAX, true));
 }

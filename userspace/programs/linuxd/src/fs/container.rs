@@ -3,8 +3,9 @@
 
 //! What a container's linuxd knows of the container (`linuxd serve
 //! --container`, ADR 0631, 0632 and 0634): the numbers its processes have
-//! in the container's number space, its user map, its host name and the
-//! figures of its resource domain.
+//! in the container's number space, its user map, its host name, the
+//! figures of its resource domain, and how far its CLOCK_BOOTTIME is from
+//! the machine's (ADR 0956).
 //!
 //! The filesystem works through [`Container`], so that the host's tests
 //! run it against [`Fake`], a container in memory. [`Inside`] is the real
@@ -253,6 +254,10 @@ pub trait Container: Send + Sync {
     ///
     /// If the kernel does not answer for the domain.
     fn figures(&self) -> io::Result<Figures>;
+
+    /// How far the container's CLOCK_BOOTTIME is from the machine's, in
+    /// nanoseconds: what its uptime and its processes' start times add.
+    fn boottime_offset_ns(&self) -> i64;
 }
 
 /// The kernel's buffer for a CPU mask, which holds a bit for each of its
@@ -277,13 +282,18 @@ fn failed(status: radix_abi::Status) -> io::Error {
 }
 
 /// The container linuxd was started in: the objects in its startup slots.
+#[derive(Clone)]
 pub struct Inside {
     users: UserMap,
+    /// The number space's boot time offset, which never changes once a
+    /// process is in the space.
+    boottime_ns: i64,
 }
 
 impl Inside {
     /// The container of the objects in SLOT_NUMBERS, SLOT_USERS, SLOT_HOST
-    /// and SLOT_DOMAIN, whose user map is read now: a map never changes.
+    /// and SLOT_DOMAIN, whose user map and clock offsets are read now:
+    /// neither changes.
     ///
     /// # Errors
     ///
@@ -295,6 +305,7 @@ impl Inside {
         let info =
             user_map::info(&SYS, startup::SLOT_USERS, &mut users, &mut groups).map_err(failed)?;
         number_space::info(&SYS, startup::SLOT_NUMBERS).map_err(failed)?;
+        let offsets = number_space::clock_offsets(&SYS, startup::SLOT_NUMBERS).map_err(failed)?;
         host_name::get(&SYS, startup::SLOT_HOST, &mut [0u8; 64], &mut [0u8; 64]).map_err(failed)?;
         resource_domain::info(&SYS, startup::SLOT_DOMAIN).map_err(failed)?;
         Ok(Inside {
@@ -303,6 +314,7 @@ impl Inside {
                 groups: IdMap::parse(&groups, info.group_ranges as usize),
                 owner: info.owner,
             },
+            boottime_ns: offsets.boottime_ns,
         })
     }
 }
@@ -383,6 +395,10 @@ impl Container for Inside {
             effective_nodes: sets.effective_nodes,
         })
     }
+
+    fn boottime_offset_ns(&self) -> i64 {
+        self.boottime_ns
+    }
 }
 
 /// A container in memory, for the host's tests: a table of numbers, a
@@ -398,6 +414,8 @@ pub struct Fake {
     pub host: HostName,
     /// The domain's figures.
     pub figures: Figures,
+    /// The boot time offset.
+    pub boottime_ns: i64,
 }
 
 #[cfg(test)]
@@ -427,6 +445,7 @@ impl Fake {
                 effective_nodes: 1,
                 ..Figures::default()
             },
+            boottime_ns: 0,
         }
     }
 }
@@ -451,6 +470,10 @@ impl Container for Fake {
 
     fn figures(&self) -> io::Result<Figures> {
         Ok(self.figures)
+    }
+
+    fn boottime_offset_ns(&self) -> i64 {
+        self.boottime_ns
     }
 }
 

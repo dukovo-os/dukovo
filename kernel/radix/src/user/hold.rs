@@ -31,37 +31,65 @@
 //! reported frozen; and that a thread a thaw leaves throttled is not left
 //! parked once its period ends.
 //!
+//! A domain's server (ADR 0953), the one process of it that answers what
+//! its other threads wait on, as a container's linuxd answers their
+//! forwarded calls, is never frozen: only a throttle holds its threads.
+//! A frozen domain *settles* (`settle`) for a checkpoint: each held thread
+//! is marked SETTLE, so a wait it is in ends as a signal's would, with the
+//! restart its call asks for, and a wait it would start fails at once;
+//! nothing is delivered. Each then parks with nothing half done: its
+//! registers and the call it runs again are all of its state, as after
+//! SIGSTOP and SIGCONT on Linux. A thaw takes the marks away. `Settle.tla`
+//! checks that a frozen domain settles while its server answers, and that
+//! no thread sleeps on once marked.
+//!
 //! A parked thread shows as sleeping, its wait `held`, in
 //! `/processes/PID/threads`; the `containers-pause` boot test covers
-//! freezing, thawing, new threads, stops and signals.
+//! freezing, thawing, new threads, stops and signals, and
+//! `containers-checkpoint` settling.
 
 use radix_sync::barrier;
 
 use crate::domains::{Domain, DomainRef};
-use crate::sched::{self, Run, ThreadRef, wait};
+use crate::sched::{self, Run, Thread, ThreadRef, wait};
+use crate::user::linux::VFORK;
+use crate::user::posix::signal::STOPPED;
 
 /// The wait a parked thread shows.
 const HELD: &str = "held";
 
-/// How often a freeze looks whether every thread waits.
+/// How often a freeze or a settle looks whether every thread waits.
 const FREEZE_POLL_NS: u64 = 1_000_000;
 
+/// Whether `thread` is a process's that is its domain's server (ADR
+/// 0953), which no freeze holds. Reads only: a wait's condition may ask.
+pub(crate) fn is_server(thread: &Thread) -> bool {
+    let server = thread.domain().server();
+    server != 0 && thread.user().is_some_and(|user| user.process.number() == server)
+}
+
 /// Waits, on the way back to user mode, while `me`'s domain or one above
-/// it holds it back; returns once none does, with `me`'s mark cleared, or
-/// at once if `me` is asked to stop, which the caller then ends.
+/// it holds it back; returns once none does, with `me`'s marks cleared,
+/// or at once if `me` is asked to stop, which the caller then ends.
 pub(super) fn park(me: &ThreadRef) {
     let domain = me.domain();
     loop {
         if me.should_stop() {
             return;
         }
-        if !domain.holds_thread() {
+        // Looked at each time: a process made the server while its
+        // threads were parked runs on.
+        let frozen_too = !is_server(me);
+        if !domain.holds_thread(frozen_too) {
             me.clear_held();
             // A freeze marks the domain and then the thread; clearing the
             // mark and then looking at the domain again, in this order,
             // sees one or the other.
             barrier::full();
-            if !domain.holds_thread() {
+            if !domain.holds_thread(frozen_too) {
+                // A settle marks only held threads of a frozen domain: one
+                // left is stale, and would end its next wait for nothing.
+                me.set_settle(false);
                 return;
             }
             me.set_held();
@@ -69,48 +97,73 @@ pub(super) fn park(me: &ThreadRef) {
         }
         // A wait's condition may only read, so it looks at the marks; the
         // loop's `holds_thread` refills a quota whose period has ended.
-        match domain.hold_deadline() {
+        match domain.hold_deadline(frozen_too) {
             // A freeze: until no domain at or above is frozen, as a thaw
-            // wakes the threads no other freeze holds (`release`).
+            // wakes the threads no other freeze holds (`release`), or the
+            // process is made the server (`set_server`).
             None => {
                 wait::wait_until(domain.hold_key(), HELD, || {
-                    !domain.frozen().1 || me.should_stop()
+                    !domain.frozen().1 || me.should_stop() || is_server(me)
                 });
             }
             // A throttle: until the marks go or the period ends. Whether it
             // ended in time or not, the loop looks again.
             Some(deadline) => {
                 wait::wait_until_or_timeout(domain.hold_key(), HELD, deadline, || {
-                    !domain.marks_hold() || me.should_stop()
+                    !domain.marks_hold(frozen_too) || me.should_stop()
                 });
             }
         }
     }
 }
 
-/// Why a freeze did not wait to its end.
+/// Why a freeze or a settle did not wait to its end.
 pub(super) struct Interrupted;
 
 /// Freezes `domain` and the domains below it, and waits up to `wait_ns`
 /// until each of their threads is frozen ([`all_frozen`]). Returns
 /// whether they all are; the domain stays frozen either way, and also
-/// when the caller is interrupted by a signal meanwhile.
+/// when the caller is interrupted by a signal meanwhile. Servers' threads
+/// run on.
 pub(super) fn freeze(domain: &DomainRef, wait_ns: u64) -> Result<bool, Interrupted> {
     domain.set_frozen(true);
     sched::for_each_thread(|thread| {
-        if thread.domain().is_within(domain) {
+        if thread.domain().is_within(domain) && !is_server(thread) {
             thread.set_held();
             sched::interrupt_running(thread);
         }
     });
+    poll(wait_ns, || (all_frozen(domain), ())).map(|(frozen, ())| frozen)
+}
+
+/// Settles `domain`, frozen, and the domains below it (ADR 0953): marks
+/// each held thread SETTLE and wakes it, so that a wait it is in ends as
+/// interrupted, and waits up to `wait_ns` until each is parked, stopped
+/// for job control, not yet started or exited, servers aside. Returns
+/// whether they all are, and how many are not. The marks stay until a
+/// thaw; the caller, outside the domain, looks that it is frozen.
+pub(super) fn settle(domain: &DomainRef, wait_ns: u64) -> Result<(bool, u32), Interrupted> {
+    sched::for_each_thread(|thread| {
+        if thread.is_held() && thread.domain().is_within(domain) && !is_server(thread) {
+            thread.set_settle(true);
+            sched::interrupt(thread);
+        }
+    });
+    poll(wait_ns, || unsettled(domain))
+}
+
+/// Asks `look` every [`FREEZE_POLL_NS`], for up to `wait_ns`, until it
+/// says done; returns its last answer, with what it counted.
+fn poll<T>(wait_ns: u64, mut look: impl FnMut() -> (bool, T)) -> Result<(bool, T), Interrupted> {
     let deadline = sched::now_ns().saturating_add(wait_ns);
     loop {
-        if all_frozen(domain) {
-            return Ok(true);
+        let seen = look();
+        if seen.0 {
+            return Ok(seen);
         }
         let now = sched::now_ns();
         if now >= deadline {
-            return Ok(false);
+            return Ok(seen);
         }
         if sched::interrupted() {
             return Err(Interrupted);
@@ -131,34 +184,84 @@ pub(super) fn thaw(domain: &DomainRef) {
 /// One a throttle holds looks again and waits on with its period's end as
 /// the deadline, which it had none of if it parked while frozen. A thread
 /// on its way to park is woken too, so its wait ends at once; one held in
-/// another wait is left to finish its call.
+/// another wait is left to finish its call. The settle marks of the
+/// threads no freeze holds go, so that no wait of theirs ends for one.
 pub(super) fn release(domain: &Domain) {
     sched::for_each_thread(|thread| {
-        if !thread.is_held() || !thread.domain().is_within(domain) {
+        if !thread.domain().is_within(domain) {
+            return;
+        }
+        let frozen = thread.domain().frozen().1 && !is_server(thread);
+        if !frozen && thread.settles() {
+            thread.set_settle(false);
+        }
+        if frozen || !thread.is_held() {
             return;
         }
         if matches!(thread.run(), Run::Blocked(reason) if reason != HELD) {
             return;
         }
-        if !thread.domain().frozen().1 {
-            sched::wake(thread);
-        }
+        sched::wake(thread);
     });
 }
 
+/// Makes `number`, a process of `domain` itself, its server (ADR 0953):
+/// false if the domain has another. Its threads a freeze holds run on.
+pub(super) fn set_server(domain: &DomainRef, number: u64) -> bool {
+    if !domain.set_server(number) {
+        return false;
+    }
+    release(domain);
+    true
+}
+
 /// Whether every thread within `domain` is frozen: parked, blocked in a
-/// call, not yet started or exited. A thread blocked in a call runs no
-/// user code, and parks if the call ends while the domain is frozen. The
-/// caller counts as frozen if it is within: it parks on its way out.
+/// call, not yet started or exited, servers aside. A thread blocked in a
+/// call runs no user code, and parks if the call ends while the domain is
+/// frozen. The caller counts as frozen if it is within: it parks on its
+/// way out.
 pub(super) fn all_frozen(domain: &Domain) -> bool {
     let me = sched::running().map(|me| me.token());
     let mut frozen = true;
     sched::for_each_thread(|thread| {
-        if !frozen || !thread.domain().is_within(domain) {
+        if !frozen || !thread.domain().is_within(domain) || is_server(thread) {
             return;
         }
         let waits = matches!(thread.run(), Run::New | Run::Blocked(_) | Run::Dead);
         frozen = waits || me == Some(thread.token());
     });
     frozen
+}
+
+/// Whether every thread within `domain` has settled ([`settle`]), servers
+/// aside: what a checkpoint reads a domain's processes in.
+pub(crate) fn settled(domain: &Domain) -> bool {
+    unsettled(domain).0
+}
+
+/// Whether every thread within `domain` has settled, servers aside, and
+/// how many have not ([`has_settled`]).
+fn unsettled(domain: &Domain) -> (bool, u32) {
+    let mut count = 0u32;
+    sched::for_each_thread(|thread| {
+        if !thread.domain().is_within(domain) || is_server(thread) {
+            return;
+        }
+        count += u32::from(!has_settled(thread));
+    });
+    (count == 0, count)
+}
+
+/// Whether `thread` of a frozen domain has settled: parked on its way
+/// back to user mode, stopped for job control, not yet started or ended;
+/// or a vfork parent's, which waits for a child the freeze holds before
+/// its `exec`, so that no settle would end. That one is halfway through
+/// its call, and radix-process(2)'s `save` refuses its process by name
+/// (`VforkParent`), which a settle that never ended would hide.
+pub(crate) fn has_settled(thread: &Thread) -> bool {
+    match thread.run() {
+        Run::New | Run::Dead => true,
+        Run::Blocked(reason) => reason == HELD || reason == STOPPED || reason == VFORK,
+        _ => false,
+    }
 }

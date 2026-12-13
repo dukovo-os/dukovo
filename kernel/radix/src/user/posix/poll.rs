@@ -788,6 +788,15 @@ pub(crate) fn poll_entries(
 ) -> Result<u32> {
     debug_assert_eq!(entries.len(), found.len() * PollEntry::SIZE);
     let cspace = user.process.cspace();
+    // A wait with a timeout takes the end that its call kept, if it runs
+    // again, before anything can end it (`signal::relative_deadline`).
+    let deadline = (!a.flags.contains(PollFlags::FOREVER)).then(|| {
+        if a.timeout_ns == 0 {
+            sched::now_ns()
+        } else {
+            signal::relative_deadline(user, a.timeout_ns)
+        }
+    });
     // The signal mask is in place from the first look, as on Linux, so
     // that no signal the mask blocks runs a handler between the call's
     // entry and its wait.
@@ -802,7 +811,7 @@ pub(crate) fn poll_entries(
     let ready = look(cspace, a.base, entries, found);
     let waits = a.flags.contains(PollFlags::FOREVER) || a.timeout_ns > 0;
     let done = if ready == 0 && (waits || masked) {
-        wait_ready(user, a, cspace, entries, found)
+        wait_ready(user, a, deadline, cspace, entries, found)
     } else {
         Ok(ready)
     };
@@ -816,12 +825,15 @@ pub(crate) fn poll_entries(
     done
 }
 
-/// Waits, as `a` says, until one of `entries` is ready, writing what
-/// each one is ready for in `found` (all 0, from a first look); returns
-/// how many are, 0 if the time ran out.
+/// Waits, as `a` says, until one of `entries` is ready or `deadline`,
+/// writing what each one is ready for in `found` (all 0, from a first
+/// look); returns how many are, 0 if the time ran out. Interrupted, it
+/// keeps `deadline` for the call that runs again, as Linux's `poll` keeps
+/// its end.
 fn wait_ready(
     user: &UserRef,
     a: &PollArgs,
+    deadline: Option<u64>,
     cspace: SpaceId,
     entries: &[u8],
     found: &mut [u16],
@@ -844,8 +856,6 @@ fn wait_ready(
     }
     let me = sched::current().ok_or(error(Kernel::Gone))?;
     let polling = Polling::new(held, entries, me)?;
-    let deadline = (!a.flags.contains(PollFlags::FOREVER))
-        .then(|| sched::now_ns().saturating_add(a.timeout_ns));
     let ready = loop {
         // Cleared, and the barrier taken, before the look: a change the
         // look misses sets it again (the module's doc says why).
@@ -857,7 +867,11 @@ fn wait_ready(
         }
         if sched::interrupted() {
             // The mask stays until the handler has run.
-            return Err(interrupted(Restart::NoHandler));
+            let status = interrupted(Restart::NoHandler);
+            if let Some(deadline) = deadline.filter(|_| a.timeout_ns > 0) {
+                signal::keep_deadline(user, a.timeout_ns, deadline, status);
+            }
+            return Err(status);
         }
         if !sleep_until_changed(user, deadline) {
             break look_held(held, entries, found);

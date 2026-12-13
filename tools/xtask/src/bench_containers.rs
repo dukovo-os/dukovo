@@ -98,6 +98,17 @@ pub const TCP_CARRIED_ROW: &str = "ct_tcp_carried";
 pub const PODMAN_RUN_ROW: &str = "ct_podman_run";
 pub const NGINX_ROW: &str = "ct_nginx";
 pub const FREEZE_ROW: &str = "ct_freeze";
+/// The time to checkpoint a container that holds [`HOLD_MIB`] MiB of written
+/// memory and keeps running, and to restore one, both through Podman.
+pub const CHECKPOINT_ROW: &str = "ct_checkpoint";
+pub const RESTORE_ROW: &str = "ct_restore";
+/// The MiB the container of the checkpoint rows writes (`pingpong hold`),
+/// and how many times each row is timed: the memory is the work, so a few
+/// rounds are enough.
+pub(crate) const HOLD_MIB: u64 = 64;
+pub(crate) const CHECKPOINT_ROUNDS: u64 = 5;
+/// The container of the checkpoint rows.
+pub(crate) const CHECKPOINT_CONTAINER: &str = "ob-bench-checkpoint";
 /// A pipe round trip between CPUs 0 and 1 (`pingpong pipes`) in a container
 /// whose domain has a quota of four CPUs, which never throttles it: what a
 /// switch between threads of a limited domain costs. The runner's side is
@@ -180,6 +191,7 @@ pub fn host_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
     let mut numbers = runtime_numbers(ctx, work)?;
     numbers.extend(tcp_numbers(ctx, work)?);
     numbers.extend(podman_numbers(ctx, work)?);
+    numbers.extend(checkpoint_numbers(ctx, work)?);
     Ok(numbers)
 }
 
@@ -372,10 +384,30 @@ const PINGPONG: &str = r#"#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+// Writes MIB MiB of memory, says so, and waits to be killed: the memory a
+// checkpoint has to write.
+static int hold(long mib) {
+	size_t bytes = (size_t)mib << 20;
+	char *memory = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (memory == MAP_FAILED) {
+		perror("hold");
+		return 1;
+	}
+	for (size_t at = 0; at < bytes; at += 4096) {
+		memory[at] = (char)(at / 4096 + 1);
+	}
+	printf("held %ld MiB\n", mib);
+	fflush(stdout);
+	for (;;) {
+		pause();
+	}
+}
 
 static void pin(int cpu) {
 	cpu_set_t set;
@@ -450,6 +482,9 @@ static int address(struct sockaddr_in *to, const char *host, const char *port) {
 
 int main(int argc, char **argv) {
 	struct sockaddr_in to;
+	if (argc == 3 && strcmp(argv[1], "hold") == 0) {
+		return hold(atol(argv[2]));
+	}
 	if (argc == 3 && strcmp(argv[1], "pipes") == 0) {
 		return pipes(atol(argv[2]));
 	}
@@ -504,7 +539,7 @@ int main(int argc, char **argv) {
 		printf("ns_per_exchange %.1f\n", ns / (double)rounds);
 		return 0;
 	}
-	fprintf(stderr, "usage: pingpong server ADDRESS PORT | client ADDRESS PORT EXCHANGES | pipes ROUNDS\n");
+	fprintf(stderr, "usage: pingpong server ADDRESS PORT | client ADDRESS PORT EXCHANGES | pipes ROUNDS | hold MIB\n");
 	return 2;
 }
 "#;
@@ -904,6 +939,130 @@ fn start_nginx(
     Err(format!("nginx did not start in {NGINX_START_SECONDS} s"))
 }
 
+/// Measures [`CHECKPOINT_ROW`] and [`RESTORE_ROW`] with the Podman, runc and
+/// CRIU of the runner, which must run as root, as CRIU does: Podman cannot
+/// checkpoint a rootless container. `runc` and `criu` come from the
+/// distribution's packages, CRIU from `ppa:criu/ppa` where the release has
+/// none recent enough. A runner without them gives no numbers and says so.
+///
+/// # Errors
+///
+/// If the fixtures' archives cannot be made or `pingpong` built.
+fn checkpoint_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
+    let (Some(program), Some(runtime), Some(_)) = (
+        process::find_program("podman"),
+        process::find_program("runc"),
+        process::find_program("criu"),
+    ) else {
+        eprintln!(
+            "    No podman, runc and criu on this machine (CRIU is in ppa:criu/ppa), so no \
+             ct_checkpoint and ct_restore on Linux yet."
+        );
+        return Ok(Vec::new());
+    };
+    if !running_as_root()? {
+        eprintln!("    CRIU needs root, so no ct_checkpoint and ct_restore on Linux.");
+        return Ok(Vec::new());
+    }
+    step(&format!("Measuring Podman's checkpoint with {} and criu", runtime.display()));
+    let fixtures = crate::test::container_fixtures::fixtures().map_err(Error::new)?;
+    let archives = crate::test::container_fixtures::archive_cache(ctx);
+    let state = std::env::temp_dir().join(format!("ob-checkpoint-{}", std::process::id()));
+    let podman = Podman { program, runtime, state };
+    podman.clear();
+    process::create_dir(&podman.state)?;
+    let numbers = checkpoint_rows(ctx, work, &podman, &fixtures, &archives);
+    podman.clear();
+    numbers
+}
+
+/// The rows of [`checkpoint_numbers`], with the state of `podman` in place.
+fn checkpoint_rows(
+    ctx: &Ctx,
+    work: &Path,
+    podman: &Podman,
+    fixtures: &std::collections::BTreeMap<String, Fixture>,
+    archives: &Path,
+) -> Result<Vec<Measurement>> {
+    let busybox = &fixtures["busybox"];
+    let archive =
+        crate::test::container_fixtures::cached_archive(ctx, "busybox", busybox, archives)?;
+    build_pingpong(ctx, work)?;
+    let volume = format!("{}:{CONTAINER_DISK}:ro", work.display());
+    let held = format!("{CONTAINER_DISK}/{DISK_PINGPONG}");
+    let mib = HOLD_MIB.to_string();
+    let started = podman
+        .say(&["load", "-i", &archive.to_string_lossy()])
+        .and_then(|_| {
+            podman.say(&[
+                "run",
+                "--detach",
+                "--name",
+                CHECKPOINT_CONTAINER,
+                "-v",
+                &volume,
+                &busybox.reference(),
+                &held,
+                "hold",
+                &mib,
+            ])
+        })
+        .and_then(|_| wait_held(podman));
+    let numbers = match started {
+        Ok(()) => checkpoint_times(podman),
+        Err(reason) => Err(reason),
+    };
+    // A container that never started is not there to remove.
+    let _ = podman.say(&["rm", "--force", CHECKPOINT_CONTAINER]);
+    match numbers {
+        Ok(numbers) => Ok(numbers),
+        Err(reason) => {
+            eprintln!("    A checkpoint under Podman failed ({reason}), so no ct_checkpoint.");
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// Waits until the container says it holds its memory.
+fn wait_held(podman: &Podman) -> std::result::Result<(), String> {
+    for _ in 0..NGINX_START_SECONDS {
+        if podman.say(&["logs", CHECKPOINT_CONTAINER])?.contains(&format!("held {HOLD_MIB} MiB")) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    Err(format!("the container did not hold its memory in {NGINX_START_SECONDS} s"))
+}
+
+/// The two rows: the average of `podman container checkpoint
+/// --leave-running`, and of `podman container restore` after a checkpoint
+/// that stops the container, which is not counted.
+fn checkpoint_times(podman: &Podman) -> std::result::Result<Vec<Measurement>, String> {
+    let leave = ["container", "checkpoint", "--leave-running", CHECKPOINT_CONTAINER];
+    let stop = ["container", "checkpoint", CHECKPOINT_CONTAINER];
+    let restore = ["container", "restore", CHECKPOINT_CONTAINER];
+    let rounds = CHECKPOINT_ROUNDS;
+    let mut checkpointed = std::time::Duration::ZERO;
+    let mut restored = std::time::Duration::ZERO;
+    for _ in 0..rounds {
+        let began = std::time::Instant::now();
+        podman.say(&leave)?;
+        checkpointed += began.elapsed();
+    }
+    for _ in 0..rounds {
+        podman.say(&stop)?;
+        let began = std::time::Instant::now();
+        podman.say(&restore)?;
+        restored += began.elapsed();
+    }
+    let row = |name: &str, total: std::time::Duration| Measurement {
+        name: name.into(),
+        ns: total.as_secs_f64() * 1e9 / rounds as f64,
+        iterations: rounds,
+    };
+    Ok(vec![row(CHECKPOINT_ROW, checkpointed), row(RESTORE_ROW, restored)])
+}
+
 /// The number `pingpong`'s client printed, `ns_per_exchange N`.
 fn exchange_ns(output: &str) -> Option<f64> {
     output
@@ -1147,6 +1306,16 @@ mod tests {
         assert_eq!((START_ROW, EXEC_ROW), ("ct_start", "ct_exec"));
         assert_eq!((TCP_SEGMENT_ROW, TCP_CARRIED_ROW), ("ct_tcp_segment", "ct_tcp_carried"));
         assert_eq!((PODMAN_RUN_ROW, NGINX_ROW), ("ct_podman_run", "ct_nginx"));
+        assert_eq!((CHECKPOINT_ROW, RESTORE_ROW), ("ct_checkpoint", "ct_restore"));
+    }
+
+    #[test]
+    fn the_checkpoint_rows_hold_the_same_memory_and_count_the_same_rounds_on_both_sides() {
+        assert_eq!(bench_c("CT_HOLD_MIB"), HOLD_MIB.to_string());
+        assert_eq!(bench_c("CT_CHECKPOINT_ROUNDS"), CHECKPOINT_ROUNDS.to_string());
+        assert_eq!(bench_c("CT_CHECKPOINT_NAME"), CHECKPOINT_CONTAINER);
+        assert!(PINGPONG.contains("hold(atol(argv[2]))") && PINGPONG.contains("\"held %ld MiB"));
+        assert!(include_str!("bench_containers.rs").contains("held {HOLD_MIB} MiB"));
     }
 
     #[test]

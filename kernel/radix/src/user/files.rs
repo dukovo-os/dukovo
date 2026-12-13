@@ -532,7 +532,7 @@ pub(super) fn vfs() -> Result<&'static radix_vfs::mount::Vfs> {
     fs::vfs().ok_or(error(Kernel::Gone))
 }
 
-fn file_kind(kind: Kind) -> FileKind {
+pub(super) fn file_kind(kind: Kind) -> FileKind {
     match kind {
         Kind::File => FileKind::File,
         Kind::Directory => FileKind::Directory,
@@ -638,6 +638,20 @@ pub(super) fn acting<'a>(me: &'a Caller, bypass: bool, object: &'a FileObject) -
         inside: map.map(|map| me.inside(map)),
         ..who
     })
+}
+
+/// Checks that the caller, holding `file`, an end of a named pipe, with
+/// `rights`, may open the pipe's `node` to write, as `open` checks: a
+/// restore that puts bytes in the pipe writes them in its place.
+///
+/// # Errors
+///
+/// denied, as `open` fails.
+pub(crate) fn may_write_named(rights: Rights, file: &FileObject, node: &NodeRef) -> Result<()> {
+    let me = Caller::new();
+    let mut at = file.at.clone();
+    at.node = node.clone();
+    check_access(&who(&me, rights, file)?, &at, want::WRITE)
 }
 
 /// The file `found` designates, if its capability has the rights `needs`,
@@ -847,6 +861,7 @@ pub(super) fn send_file_of(
         }
     };
     if offset == file::CURRENT {
+        source.touch();
         *source.offset.lock() = at;
     }
     match stopped {
@@ -1678,6 +1693,10 @@ pub(super) fn directory_call(
         | directory::SEMAPHORE_CONTROL
         | directory::SEMAPHORE_VALUES
         | directory::SET_SEMAPHORE_VALUES => ipc_method(user, found, label, args),
+        directory::IPC_RECORDS | directory::IPC_RESTORE => {
+            ipc_checkpoint_method(user, found, label, args)
+        }
+        directory::PTS_INSTANCE => pts_instance_method(user, found, label, args),
         _ => Err(error(Kernel::NoSuchMethod)),
     }
 }
@@ -2174,6 +2193,85 @@ fn ipc_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Res
     }
 }
 
+/// The most bytes of records one `ipc_records` writes: room for a few of
+/// the largest a record may be.
+const IPC_RECORDS_MAX: usize = 4 * radix_checkpoint::MAX;
+
+/// A checkpoint's System V methods (ADR 0957), out of
+/// [`directory_method`]: `ipc_records` writes a record of each segment
+/// and set of the memory filesystem a path leads to, and `ipc_restore`
+/// makes one again from its record. Both need the bypass right, which
+/// `memory_filesystem` gives the filesystem's maker, a container's
+/// runtime: they read and make objects whatever their modes say.
+#[inline(never)]
+fn ipc_checkpoint_method(
+    user: &UserRef,
+    found: &Found,
+    label: u32,
+    args: &[u64; 8],
+) -> Result<Answer> {
+    use radix_checkpoint::ipc::{IpcKind, IpcRecord};
+
+    let me = Caller::new();
+    match label {
+        directory::IPC_RECORDS => {
+            let a = directory::IpcRecordsArgs::decode(args)?;
+            let needs = Rights::READ.union(Rights::BYPASS);
+            let (ipc, _) = ipc_of(&me, found, needs, a.path, Paths::Caller)?;
+            let len = usize::try_from(a.records.len).unwrap_or(usize::MAX).min(IPC_RECORDS_MAX);
+            let mut out = alloc::vec::Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+            out.try_reserve_exact(len).map_err(|_| error(Kernel::NoMemory))?;
+            while out.len() < len {
+                // Room was reserved above.
+                let _ = out.push_within_capacity(0u8);
+            }
+            let (used, count, next) = ipc.records(a.from, &mut out)?;
+            if used > 0
+                && (!radix_ipc::range::user_bytes(a.records.address, used as u64)
+                    || !Arch::copy_to_user(a.records.address, &out[..used]))
+            {
+                return Err(error(Kernel::BadAddress));
+            }
+            let results = directory::IpcRecordsResults { next, count };
+            answer(label, directory::IpcRecordsResults::WORDS, results.encode())
+        }
+        directory::IPC_RESTORE => {
+            let a = directory::IpcRestoreArgs::decode(args)?;
+            let needs = Rights::WRITE.union(Rights::BYPASS);
+            let (ipc, _) = ipc_of(&me, found, needs, a.path, Paths::Caller)?;
+            let space = super::numbers::space_at(user, a.numbers, Rights::CONTROL)?;
+            let bytes = copy_in(a.record, radix_checkpoint::MAX as u64)?;
+            let record =
+                IpcRecord::read(&bytes).map_err(|why| Kernel::InvalidArgument.status(why.tag()))?;
+            match record.head.kind {
+                IpcKind::Segment => {
+                    let (_, data) = objects::file(user.cspace, a.data, Rights::READ)?;
+                    if data.is_special() || data.at.node.stat().kind != radix_vfs::Kind::File {
+                        return Err(error(Kernel::WrongKind));
+                    }
+                    let pages = record.head.size.div_ceil(radix_abi::address_space::PAGE_SIZE);
+                    ipc.restore_segment(&record, |shared| {
+                        crate::user::memory::checkpoint::fill_shared(
+                            shared,
+                            &data.at.node,
+                            a.offset,
+                            pages,
+                        )
+                    })?;
+                }
+                // An undo entry is kept by a process of the container,
+                // whose end applies it: one outside the container's
+                // numbers is no keeper a restore may give one to.
+                IpcKind::Set => ipc.restore_set(&record, |machine| {
+                    space.local(machine).and_then(|_| objects::process_by_number(machine))
+                })?,
+            }
+            answer(label, 0, [0; 8])
+        }
+        _ => Err(error(Kernel::NoSuchMethod)),
+    }
+}
+
 /// `mount`, out of [`directory_method`]: Spark's mount of a Btrfs root is
 /// the deepest path of the kernel's stack, and it then has this frame
 /// instead of the one every directory method shares.
@@ -2309,6 +2407,14 @@ fn map_owners_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
 /// tree, with a capability to its root for a view to attach, as
 /// `serve_fuse`'s (`fs::shm::apart`). It needs no right, for the same
 /// reason. Out of line, as `serve_fuse` is.
+///
+/// The capability has the bypass right: the filesystem is new and its
+/// maker alone holds it, and a container's runtime reads and makes its
+/// System V objects whatever their modes say (`ipc_records`,
+/// `ipc_restore`). The right reaches nothing else: a walk from it stays beneath its root, and
+/// a view made from it takes only places reached with the bypass right
+/// (`radix_vfs::view`), so the maker passes the second gate nowhere it
+/// did not before.
 #[inline(never)]
 fn memory_filesystem_method(
     user: &UserRef,
@@ -2327,7 +2433,38 @@ fn memory_filesystem_method(
     let (root, mount) = fs::shm::apart().map_err(fs::status)?;
     let object = FileObject::new(Location::new(mount, root), dir.name.clone())
         .ok_or(error(Kernel::NoMemory))?;
-    // Never control: nothing is mounted on it, and it makes no views.
+    // Never control: nothing is mounted on it.
+    let rights = Rights::READ
+        .union(Rights::WRITE)
+        .union(Rights::COPY)
+        .union(Rights::TRANSFER)
+        .union(Rights::BYPASS);
+    install_file(user, to, ObjectKind::Directory, rights, object, false)?;
+    answer(label, 0, [0; 8])
+}
+
+/// `pts_instance`: a folder of pseudo-terminals of its own (ADR 0957),
+/// on a mount in no tree, with a capability to it for a view to attach at
+/// a container's `/dev/pts`, as `memory_filesystem` gives one. It needs no
+/// right, for the same reason.
+#[inline(never)]
+fn pts_instance_method(
+    user: &UserRef,
+    found: &Found,
+    label: u32,
+    args: &[u64; 8],
+) -> Result<Answer> {
+    let a = directory::PtsInstanceArgs::decode(args)?;
+    let dir = directory_of(found, Rights::NONE)?;
+    let to = SlotRef::new(user.cspace, a.to);
+    match caps::get(to) {
+        Err(radix_cap::CapError::Empty) => {}
+        Ok(_) => return Err(error(Kernel::Occupied)),
+        Err(err) => return Err(cap_error(err)),
+    }
+    let (root, mount) = tty::instance().map_err(fs::status)?;
+    let object = FileObject::new(Location::new(mount, root), dir.name.clone())
+        .ok_or(error(Kernel::NoMemory))?;
     let rights = Rights::READ.union(Rights::WRITE).union(Rights::COPY).union(Rights::TRANSFER);
     install_file(user, to, ObjectKind::Directory, rights, object, false)?;
     answer(label, 0, [0; 8])
@@ -3039,6 +3176,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
         file::CONTROL => {
             let a = file::ControlArgs::decode(args)?;
             let file = file_of(found, Rights::NONE)?;
+            file.touch();
             let result = match target(file) {
                 Target::Tty(handle) => {
                     handle.control(user, a.request, a.argument, a.buffer, a.size)?
@@ -3463,6 +3601,10 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
         file::TIMER_SET | file::TIMER_GET | file::SET_SIGNAL_MASK | file::PROCESS_OF => {
             kernel_file_method(user, found, label, args)
         }
+        file::RESTORE => {
+            let file = file_of(found, Rights::NONE)?;
+            super::checkpoint::restore_file(user, &found.cap, file, label, args)
+        }
         _ => Err(error(Kernel::NoSuchMethod)),
     }
 }
@@ -3499,7 +3641,14 @@ fn watch_add_of(
         return Err(fs::status(radix_vfs::Error::NotDirectory));
     }
     who.check(&*at.node, want::READ).map_err(fs::status)?;
-    fs::watch_file::add(user, file, &at.node, events)
+    // The path the watch was added by, as an open would note it, for a
+    // checkpoint (ADR 0957).
+    let named = if path.starts_with('/') {
+        fs::Opened::from_root(path.as_bytes())
+    } else {
+        dir.opened.beneath(path.as_bytes())
+    };
+    fs::watch_file::add(user, file, (&at.node, &named), events)
 }
 
 /// [`watch_add_of`] for the Linux table (ADR 0610): the path in the
@@ -3534,14 +3683,18 @@ fn kernel_file_method(
         file::TIMER_SET => {
             let a = file::TimerSetArgs::decode(args)?;
             file.timer_file().ok_or_else(wrong)?;
+            file.touch();
+            let offsets = user.process.clock_offsets();
             let (value_ns, interval_ns) =
-                fs::timer_file::set(&file.at.node, a.flags, a.value_ns, a.interval_ns)?;
+                fs::timer_file::set(&file.at.node, a.flags, a.value_ns, a.interval_ns, offsets)?;
             let results = file::TimerSetResults { value_ns, interval_ns };
             answer(label, file::TimerSetResults::WORDS, results.encode())
         }
         file::TIMER_GET => {
             file::TimerGetArgs::decode(args)?;
-            let (value_ns, interval_ns) = file.timer_file().ok_or_else(wrong)?.get();
+            let timer = file.timer_file().ok_or_else(wrong)?;
+            file.touch();
+            let (value_ns, interval_ns) = timer.get();
             let results = file::TimerGetResults { value_ns, interval_ns };
             answer(label, file::TimerGetResults::WORDS, results.encode())
         }
@@ -3631,6 +3784,13 @@ pub(super) fn socket_name_of(found: &Found, peer: bool) -> Result<SocketName> {
         AnySocket::Unix(socket) => Ok(SocketName::Unix(socket.name(peer)?)),
         AnySocket::Inet(socket) => Ok(SocketName::Inet(socket.name(peer)?)),
     }
+}
+
+/// `socket_state`'s process at the other end of the Unix socket `found`
+/// designates ([`socket::Socket::peer`]), with the ids a Linux program
+/// reads for it, which the method does not give.
+pub(super) fn unix_peer_of(found: &Found) -> Result<socket::Peer> {
+    Ok(socket_of(found, Rights::NONE)?.1.peer())
 }
 
 /// `bind_address`: binds the network socket `found` designates to the
@@ -4085,7 +4245,7 @@ fn files_in_slots(
             return Err(error(Kernel::Gone));
         };
         // Room was reserved above.
-        let _ = files.push_within_capacity(pipe::Passed { kind, rights: found.cap.rights(), file });
+        let _ = files.push_within_capacity(pipe::Passed::new(kind, found.cap.rights(), file));
     }
     Ok(Some(files))
 }
@@ -4118,7 +4278,7 @@ fn install_received(
                 to,
                 passed.kind,
                 passed.rights,
-                passed.file.clone(),
+                passed.file().clone(),
                 close_on_exec,
             ) {
                 Ok(()) => break Some(slot),
@@ -4374,6 +4534,11 @@ fn read_into(
     out: &mut dyn Out,
     never_wait: bool,
 ) -> Result<u64> {
+    // A positioned read of a plain file changes nothing of its
+    // description; any other read does.
+    if file.is_special() || offset == file::CURRENT {
+        file.touch();
+    }
     if file.is_special() {
         let read = read_special(user, file, out, never_wait)?;
         user.process.note_read(read);
@@ -4477,6 +4642,11 @@ fn write_from(
     never_wait: bool,
     appends: bool,
 ) -> Result<u64> {
+    // As in `read_into`: a positioned write of a plain file changes its
+    // contents, not its description.
+    if file.is_special() || offset == file::CURRENT {
+        file.touch();
+    }
     if file.is_special() {
         let written = write_special(user, file, data, never_wait)?;
         user.process.note_written(written);
@@ -4613,6 +4783,7 @@ fn write_special(
 
 /// `seek`: moves `file`'s offset `offset` bytes from where `whence` says.
 fn seek(file: &FileObject, offset: i64, whence: Whence) -> Result<u64> {
+    file.touch();
     match target(file) {
         Target::Node => {}
         Target::Kmsg => return fs::kmsg::seek(file, offset, whence),

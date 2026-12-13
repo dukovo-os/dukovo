@@ -45,6 +45,7 @@
 //! a thread's IPC state; a ring's queues. None is held across a block.
 
 pub(crate) mod account;
+pub(crate) mod checkpoint;
 mod clock;
 pub mod crash;
 pub(crate) mod credentials;
@@ -267,6 +268,7 @@ fn thread_main(_: usize) {
     match start {
         Start::Fresh([entry, stack, arg]) => Arch::enter_user(entry, stack, arg),
         Start::Registers(regs) => Arch::enter_user_registers(&regs),
+        Start::Restored(regs, _) => Arch::enter_user_restored(&regs),
     }
 }
 
@@ -494,8 +496,15 @@ fn returning_interrupted(me: &ThreadRef) {
         exit_current(user.clone(), EXIT_STOPPED, Ending::Stop);
     }
     loop {
-        if me.is_held() {
+        // A settle mark a thaw left behind is taken away there too, or the
+        // way back would find the flags set on every pass.
+        if me.is_held() || me.settles() {
             hold::park(me);
+            // A restored thread parks first in its frozen domain: once it
+            // goes on, the restore of its process is over.
+            if matches!(user.start, Start::Restored(..)) {
+                checkpoint::restore_over(&user.process);
+            }
         }
         let handler = posix::signal::deliver(me, user);
         if me.should_stop() {

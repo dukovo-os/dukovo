@@ -206,6 +206,10 @@ impl<K: Kernel> Tree<K> {
             process.process_group = local(process.process_group).unwrap_or(0);
             process.session = local(process.session).unwrap_or(0);
             process.terminal_group = process.terminal_group.and_then(local);
+            // Started on the container's CLOCK_BOOTTIME, as Linux shows a
+            // start time in a time namespace.
+            process.started_ns =
+                process.started_ns.saturating_add_signed(container.boottime_offset_ns());
             let users = container.users();
             process.user = users.user(process.user);
             process.group = users.group(process.group);
@@ -707,16 +711,18 @@ impl<K: Kernel> Tree<K> {
             Generated::Meminfo => system::meminfo(&self.read("/processes/meminfo")?),
             Generated::Stat => {
                 let listed = self.processes()?.len();
-                system::stat(&self.read("/processes/stat")?, listed)
+                system::stat(&self.read("/processes/stat")?, listed, self.boottime_offset_ns())
             }
             Generated::Loadavg => system::loadavg(
                 &self.read("/processes/loadavg")?,
                 &self.read("/processes/stat")?,
                 self.population()?,
             ),
-            Generated::Uptime => {
-                system::uptime(&self.read("/processes/uptime")?, &self.read("/processes/stat")?)
-            }
+            Generated::Uptime => system::uptime(
+                &self.read("/processes/uptime")?,
+                &self.read("/processes/stat")?,
+                self.boottime_offset_ns(),
+            ),
             Generated::Version => system::version(),
             Generated::Ostype => format!("{}\n", system::OSTYPE),
             Generated::Osrelease => format!("{}\n", system::RELEASE),
@@ -795,6 +801,12 @@ impl<K: Kernel> Tree<K> {
             return Err(libc::EINVAL);
         }
         space.setting(name, Some(text)).map(drop)
+    }
+
+    /// How far the container's CLOCK_BOOTTIME is from the machine's: 0
+    /// outside a container.
+    fn boottime_offset_ns(&self) -> i64 {
+        self.container.as_ref().map_or(0, |container| container.boottime_offset_ns())
     }
 
     /// The container linuxd serves: EINVAL for a file that only a

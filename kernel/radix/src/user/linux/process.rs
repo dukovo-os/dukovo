@@ -289,12 +289,15 @@ fn put_tid(word: u64, tid: u32) {
     }
 }
 
+/// The wait of a vfork parent until its child runs `exec` or ends.
+pub(crate) const VFORK: &str = "vfork";
+
 /// Waits until `child`, made by `vfork` or CLONE_VFORK, has run `exec` or
 /// begun to end, as Linux's parent waits; or until `me` is to stop. A
 /// signal does not end the wait, as it does not end Linux's.
 fn wait_for_exec(me: &ThreadRef, child: &ProcessObject) {
     // `exec` and every thread's end wake the child's threads key.
-    wait::wait_until(child.threads_key(), "vfork", || {
+    wait::wait_until(child.threads_key(), VFORK, || {
         child.linux.execed() || child.is_ending() || me.should_stop()
     });
 }

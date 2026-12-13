@@ -16,24 +16,28 @@
 //! A container's linuxd (`--container`) is in the container's resource
 //! domain and the machine's number space. Its workers' slots, 250 to 255,
 //! are clear of the number space, user map and host name in slots 59 to
-//! 61, and of the domain in slot 56.
+//! 61, and of the domain in slot 56. It also serves the control socket
+//! Hull gives it on descriptor 5 ([`crate::control`]).
 
+use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use radix_abi::linux_call::FORWARDED;
 use radix_abi::{startup, syscalls};
 
 use crate::call::{Answer, Call, Process};
+use crate::control::Control;
 use crate::fs;
 use crate::fs::container::{Container, Inside};
 use crate::netlink::{self, Netlinks};
 use crate::sys::{SYS, errno_of};
 
 /// The workers that answer calls: one program's threads seldom wait on
-/// linuxd at once, and the calls it answers are short. With the thread
-/// that serves the filesystem they are the threads a container's domain
-/// leaves out of the container's own (`sysapi::domain::LINUXD_THREADS`).
-const WORKERS: u32 = sysapi::domain::LINUXD_THREADS - 1;
+/// linuxd at once, and the calls it answers are short. With the threads
+/// that serve the filesystem and the control socket they are the threads
+/// a container's domain leaves out of the container's own
+/// (`sysapi::domain::LINUXD_THREADS`).
+const WORKERS: u32 = sysapi::domain::LINUXD_THREADS - 2;
 /// The first of the workers' slots, two each (the call's capability, and
 /// one for the call's own use), empty between calls: the last of the
 /// SLOTS a program's capability space has by radix-startup(2). The slots
@@ -56,6 +60,8 @@ const _: () = assert!(SLOTS_FIRST > startup::SLOT_FD_BASE + ROOT.unsigned_abs())
 const CONNECTION: i32 = 3;
 /// The descriptor of the filesystem's root, from `linux run`.
 const ROOT: i32 = 4;
+/// The descriptor of the control socket, from Hull, beside the two above.
+const CONTROL: i32 = 5;
 
 /// Linux's x86-64 call numbers that linuxd answers, from Linux's call
 /// table (`arch/x86/entry/syscalls/syscall_64.tbl`).
@@ -113,9 +119,9 @@ pub fn run(again: bool, container: bool) -> i32 {
             return 2;
         }
     };
-    let inside: Option<Box<dyn Container>> = if container {
+    let inside = if container {
         match Inside::open() {
-            Ok(inside) => Some(Box::new(inside)),
+            Ok(inside) => Some(inside),
             Err(error) => {
                 eprintln!(
                     "linuxd: the container's number space, user map, host name or resource \
@@ -128,6 +134,10 @@ pub fn run(again: bool, container: bool) -> i32 {
         None
     };
     let netlinks = Arc::new(Netlinks::new(Box::new(netlink::RootFiles::new(root))));
+    if let Err(error) = start_control(&netlinks, inside.as_ref()) {
+        eprintln!("linuxd: cannot serve the control socket: {error}");
+        return 2;
+    }
     for index in 0..WORKERS {
         let netlinks = Arc::clone(&netlinks);
         let spawned = std::thread::Builder::new()
@@ -138,6 +148,7 @@ pub fn run(again: bool, container: bool) -> i32 {
             return 1;
         }
     }
+    let inside = inside.map(|inside| Box::new(inside) as Box<dyn Container>);
     match fs::serve(fs::LinuxFs::new(netlinks, inside), connection, again) {
         Ok(()) => 0,
         Err(error) => {
@@ -145,6 +156,27 @@ pub fn run(again: bool, container: bool) -> i32 {
             1
         }
     }
+}
+
+/// Starts the thread that serves the control socket Hull handed down as
+/// [`CONTROL`]. A linuxd that serves no container has none, and a
+/// container's linuxd started with none (by a Hull that does not
+/// checkpoint) serves without.
+fn start_control(netlinks: &Arc<Netlinks>, inside: Option<&Inside>) -> Result<(), String> {
+    let Some(inside) = inside else { return Ok(()) };
+    let stream = match sysapi::fd::handed_down(CONTROL) {
+        Ok(fd) => UnixStream::from(fd),
+        Err(error) if error.raw_os_error() == Some(libc::EBADF) => return Ok(()),
+        Err(error) => {
+            return Err(format!("descriptor {CONTROL} is not a handed-down one: {error}"));
+        }
+    };
+    let control = Control::new(Arc::clone(netlinks), Box::new(inside.clone()));
+    std::thread::Builder::new()
+        .name("control".to_string())
+        .spawn(move || control.serve(&stream))
+        .map(drop)
+        .map_err(|error| error.to_string())
 }
 
 /// Keeps the workers' slots for them: lowers linuxd's descriptor limit,

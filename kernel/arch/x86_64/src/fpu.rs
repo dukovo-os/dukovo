@@ -41,6 +41,7 @@ use core::fmt::Write;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
+use radix_hal::ExtendedError;
 use radix_klog::TextBuf;
 use radix_sync::Once;
 
@@ -397,6 +398,50 @@ impl Iterator for Parts {
         }
         Some(part)
     }
+}
+
+/// The components an image may name on this CPU: those saves ask for,
+/// but AMX's, which are never loaded from an image ([`sanitize`]). With
+/// FXSAVE, x87 and SSE.
+pub fn components() -> u64 {
+    match MODE.load(Ordering::Relaxed) {
+        NONE => 0,
+        FXSAVE => X87 | SSE,
+        _ => ASKED.load(Ordering::Relaxed) & !AMX,
+    }
+}
+
+/// Checks an image another CPU saved, in the standard form, before a
+/// context here takes it (a checkpoint's): it holds the head and every
+/// component its header names, each one this CPU saves. Bytes past this
+/// CPU's image are left behind; they belong to components the header does
+/// not name.
+pub fn check_image(image: &[u8]) -> Result<(), ExtendedError> {
+    if MODE.load(Ordering::Relaxed) == NONE {
+        return Err(ExtendedError::NotSupported);
+    }
+    if image.len() < 512 {
+        return Err(ExtendedError::Invalid);
+    }
+    // An FXSAVE image has no header; an XSAVE one names its components.
+    let Some(bv) = image.get(512..520) else { return Ok(()) };
+    if MODE.load(Ordering::Relaxed) >= XSAVE && image.len() < HEAD {
+        return Err(ExtendedError::Invalid);
+    }
+    let bv = u64::from_le_bytes(bv.try_into().unwrap_or([0; 8]));
+    if bv & !components() != 0 {
+        return Err(ExtendedError::NotSupported);
+    }
+    let mut rest = bv & !(X87 | SSE);
+    while rest != 0 {
+        let component = rest.trailing_zeros() as usize;
+        rest &= rest - 1;
+        let end = ENDS.get(component).map_or(0, |end| end.load(Ordering::Relaxed) as usize);
+        if end > image.len() {
+            return Err(ExtendedError::Invalid);
+        }
+    }
+    Ok(())
 }
 
 /// Makes an image that came from user memory (a signal frame's) safe to

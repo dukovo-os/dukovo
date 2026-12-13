@@ -23,9 +23,10 @@ use radix_abi::network::{AddressFamily, SegmentKind, SocketType};
 use radix_abi::network_space::{
     self as abi, AddressArgs, InfoArgs, InfoResults, JoinPlaceArgs, JoinPlaceResults,
     JoinSegmentArgs, LeavePlaceArgs, LeaveSegmentArgs, LinksArgs, LinksResults, PlaceFlags,
-    PlaceRequest, PlacesArgs, PlacesResults, PortsArgs, PortsResults, PublishArgs, RestrictArgs,
-    ServeNamesArgs, SetLinkArgs, SetPlaceAddressArgs, SetRoutesArgs, SettingArgs, SettingResults,
-    SocketArgs, SpaceInfo, SpaceLink, SpacePlace, SpaceProtocol, SpaceRoute, UnpublishArgs,
+    PlaceRequest, PlacesArgs, PlacesResults, PortsArgs, PortsResults, PublishArgs,
+    RestoreSocketArgs, RestrictArgs, ServeNamesArgs, SetLinkArgs, SetPlaceAddressArgs,
+    SetQuietArgs, SetRoutesArgs, SettingArgs, SettingResults, SocketArgs, SpaceInfo, SpaceLink,
+    SpacePlace, SpaceProtocol, SpaceRoute, UnpublishArgs,
 };
 use radix_cap::{Capability, Derivation, ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
@@ -647,6 +648,13 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             space.set_place_address(a.index, lease)?;
             answer(label, 0, [0; 8])
         }
+        abi::SET_QUIET => {
+            let a = SetQuietArgs::decode(args)?;
+            let (_, space) = lookup(user, slot, Rights::CONTROL)?;
+            space.set_quiet(a.quiet)?;
+            answer(label, 0, [0; 8])
+        }
+        abi::RESTORE_SOCKET => restore_socket(user, slot, label, args),
         _ => Err(error(Kernel::NoSuchMethod)),
     }
 }
@@ -714,6 +722,31 @@ fn set_routes(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
         let _ = routes.push_within_capacity(route_in(record)?);
     }
     space.set_routes(a.index, routes)?;
+    answer(label, 0, [0; 8])
+}
+
+/// Method `restore_socket`: makes a socket of the space again from its
+/// checkpoint record, reading the bytes its connections had to read and
+/// to send from the data file (ADR 0958).
+/// Never inlined into [`method`], so that its record and the sockets it
+/// makes are in its own frame, not added to every method's (ADR 0058).
+#[inline(never)]
+fn restore_socket(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = RestoreSocketArgs::decode(args)?;
+    let (cap, space) = lookup(user, slot, Rights::CONTROL)?;
+    let (_, data) = objects::file(user.cspace, a.data, Rights::READ)?;
+    let len = usize::try_from(a.record.len)
+        .ok()
+        .filter(|&len| len <= radix_checkpoint::MAX)
+        .ok_or(error(Kernel::InvalidArgument))?;
+    let mut record = Vec::new_in(radix_mm::HEAP.with(radix_mm::Flags::MAY_SLEEP));
+    record.try_reserve_exact(len).map_err(|_| error(Kernel::NoMemory))?;
+    while record.len() < len {
+        // Room was reserved above.
+        let _ = record.push_within_capacity(0u8);
+    }
+    read(a.record, &mut record)?;
+    inet::restore(user, &space, cap.rights(), &record, (&data.at.node, a.offset), a.to)?;
     answer(label, 0, [0; 8])
 }
 

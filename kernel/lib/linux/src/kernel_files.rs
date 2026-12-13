@@ -60,15 +60,15 @@ pub const TFD_CLOEXEC: u32 = O_CLOEXEC;
 pub const TFD_NONBLOCK: u32 = O_NONBLOCK;
 
 /// `CLOCK_REALTIME`.
-const CLOCK_REALTIME: i32 = 0;
+pub(crate) const CLOCK_REALTIME: i32 = 0;
 /// `CLOCK_MONOTONIC`.
-const CLOCK_MONOTONIC: i32 = 1;
+pub(crate) const CLOCK_MONOTONIC: i32 = 1;
 /// `CLOCK_BOOTTIME`.
-const CLOCK_BOOTTIME: i32 = 7;
+pub(crate) const CLOCK_BOOTTIME: i32 = 7;
 /// `CLOCK_REALTIME_ALARM`, which wakes a suspended machine.
-const CLOCK_REALTIME_ALARM: i32 = 8;
+pub(crate) const CLOCK_REALTIME_ALARM: i32 = 8;
 /// `CLOCK_BOOTTIME_ALARM`.
-const CLOCK_BOOTTIME_ALARM: i32 = 9;
+pub(crate) const CLOCK_BOOTTIME_ALARM: i32 = 9;
 
 /// The clock and native flags of the timer file `timerfd_create` makes
 /// with `clockid` and `flags`.
@@ -167,7 +167,7 @@ pub const SIGNALFD_SIGINFO_SIZE: usize = 128;
 /// `si_code` of a signal sent with `sigqueue`.
 const SI_QUEUE: i32 = -1;
 /// `si_code` of a POSIX timer's signal.
-const SI_TIMER: i32 = -2;
+pub(crate) const SI_TIMER: i32 = -2;
 /// `si_code` of a signal sent to a thread.
 const SI_TKILL: i32 = -6;
 /// `si_code` of a signal the kernel sent: the first code that is no

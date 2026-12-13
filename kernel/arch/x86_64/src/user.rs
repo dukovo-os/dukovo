@@ -287,6 +287,9 @@ radix_syscall_entry:
     r#"
     mov rdi, rsp
     call radix_syscall_dispatch
+    /* A restored thread's first return joins here
+       (radix_enter_user_frame). */
+radix_syscall_exit:
     cli
     /* ESI keeps the result while the exit sites use EAX, ECX and EDX;
        both ways out load RSI from the saved registers. */
@@ -389,6 +392,25 @@ radix_enter_user_registers:
     crate::speculation::verw_site!(),
     r#"
     iretq
+
+    .global radix_enter_user_frame
+radix_enter_user_frame:
+    /* RDI points at a SyscallFrame, RSI is the top of this thread's
+       kernel stack. The frame goes where the system call entry saves one,
+       last word first: if it lies on this stack it is below where it
+       goes, so no word is overwritten before it is read. */
+    cli
+    mov ecx, 16
+2:
+    mov rax, [rdi + rcx * 8 - 8]
+    mov [rsi + rcx * 8 - 8 - 16 * 8], rax
+    dec ecx
+    jnz 2b
+    lea rsp, [rsi - 16 * 8]
+    xor ebp, ebp
+    mov rdi, rsp
+    call radix_restored_dispatch
+    jmp radix_syscall_exit
 
     .global radix_enter_user
 radix_enter_user:
@@ -595,6 +617,9 @@ unsafe extern "C" {
     fn radix_enter_user(entry: u64, stack: u64, arg: u64) -> !;
     /// Leaves for user mode with every register from `regs`.
     fn radix_enter_user_registers(regs: *const UserRegisters) -> !;
+    /// Puts `frame` at `top`, the top of this thread's kernel stack, and
+    /// leaves for user mode through the system call's return path.
+    fn radix_enter_user_frame(frame: *const SyscallFrame, top: u64) -> !;
     /// Copies `len` bytes from `src` to `dst`, one side of them user
     /// memory; returns how many were left when a fault stopped it.
     fn radix_user_copy(dst: *mut u8, src: *const u8, len: usize) -> usize;
@@ -683,6 +708,24 @@ extern "C" fn radix_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
     // this thread's kernel stack, which nothing else uses while the call
     // runs; the borrow of its registers ends when the handler returns.
     radix_syscall(unsafe { &mut (*frame).regs });
+    leave(frame)
+}
+
+/// Called by `radix_enter_user_frame` with a restored thread's frame,
+/// which it has put at the top of the thread's kernel stack as the system
+/// call entry would: the thread leaves as from a call, after the return
+/// handler. Returns as [`radix_syscall_dispatch`] does.
+#[unsafe(no_mangle)]
+extern "C" fn radix_restored_dispatch(frame: *mut SyscallFrame) -> u64 {
+    thread::set_user_entry(UserEntry::Syscall);
+    leave(frame)
+}
+
+/// The way back to user mode from a system call with its frame at
+/// `frame`: the return handler, then the frame made safe to return with.
+/// Returns nonzero for a full return, with RCX and R11 in this CPU's data.
+#[inline(always)]
+fn leave(frame: *mut SyscallFrame) -> u64 {
     // Back to the program with interrupts masked from here to the return.
     cpu::mask_interrupts();
     on_return();
@@ -792,6 +835,19 @@ pub fn user_registers() -> Option<UserRegisters> {
     capture(false)
 }
 
+/// Where the running thread goes on in user mode, or 0 before it has
+/// been there.
+pub fn user_instruction_pointer() -> u64 {
+    // SAFETY: as in `user_stack_pointer`.
+    unsafe {
+        match saved() {
+            Some(Saved::Syscall(frame)) => (*frame).rip,
+            Some(Saved::Trap(frame)) => (*frame).rip,
+            None => 0,
+        }
+    }
+}
+
 /// The running thread's stack pointer in user mode, or 0 before it has
 /// been there.
 pub fn user_stack_pointer() -> u64 {
@@ -820,6 +876,181 @@ pub fn enter_user_registers(regs: &UserRegisters) -> ! {
     // `regs`, on this stack above where it pushes, before it leaves. The
     // kernel stack is abandoned, as in `enter_user`.
     unsafe { radix_enter_user_registers(&raw const regs) }
+}
+
+/// Leaves the kernel for user mode with every register from `regs`, as
+/// a restored thread first does: through the system call's return path,
+/// so that the return handler runs first, and with a full return, which
+/// gives back RCX and R11 too. FS base stays the context's thread pointer.
+pub fn enter_user_restored(regs: &UserRegisters) -> ! {
+    let cpu = percpu::current();
+    assert!(cpu.space.load(Ordering::Relaxed) != 0, "entering user mode without an address space");
+    let UserRegisters {
+        r8,
+        r9,
+        r10,
+        r11,
+        r12,
+        r13,
+        r14,
+        r15,
+        rdi,
+        rsi,
+        rbp,
+        rbx,
+        rdx,
+        rax,
+        rcx,
+        rsp,
+        rip,
+        rflags,
+        fs_base: _,
+    } = *regs;
+    let frame = SyscallFrame {
+        regs: SyscallRegs { number: rax, args: [rdi, rsi, rdx, r10, r8, r9, r12, r13, r14, r15] },
+        rbx,
+        rbp,
+        // The return path clamps both again after the return handler.
+        rip: rip.min(USER_TOP),
+        rflags: user_flags(rflags),
+        rsp,
+    };
+    thread::request_full_return(rcx, r11);
+    // SAFETY: the running context has an address space loaded (checked
+    // above) and has not been in user mode since it started, so the top
+    // of its kernel stack holds no frame yet; the stub copies `frame`
+    // there before it uses that stack again. The kernel stack below is
+    // abandoned, as in `enter_user`.
+    unsafe { radix_enter_user_frame(&raw const frame, cpu.kernel_stack_top()) }
+}
+
+/// The registers a thread that [`enter_user`] starts has: what a
+/// checkpoint saves of one that has not run yet.
+pub fn fresh_registers(entry: u64, stack_top: u64, arg: u64) -> UserRegisters {
+    let flags = FLAG_INTERRUPT | FLAG_RESERVED;
+    UserRegisters {
+        rip: entry,
+        rsp: stack_top,
+        rdi: arg,
+        rflags: flags,
+        // SYSRET takes the return address and flags from these.
+        rcx: entry,
+        r11: flags,
+        ..UserRegisters::default()
+    }
+}
+
+/// The user registers of `context`, which is not running, as it last
+/// came into the kernel from user mode: its frame at the top of its
+/// kernel stack, and its thread pointer.
+pub fn parked_registers(context: &thread::Context) -> Option<UserRegisters> {
+    let parked = context.parked()?;
+    let mut regs = match parked.entry {
+        UserEntry::Syscall => {
+            let at = parked.top - core::mem::size_of::<SyscallFrame>();
+            // SAFETY: a context that came into the kernel from a system
+            // call saved this frame at the top of its stack, which stays
+            // mapped while the context lives; it is not running, and the
+            // caller keeps it from running while it reads (a volatile
+            // read: nothing is assumed of memory another CPU could write).
+            let frame = unsafe { core::ptr::read_volatile(at as *const SyscallFrame) };
+            let SyscallFrame { regs: words, rbx, rbp, rip, rflags, rsp } = frame;
+            let (rcx, r11) = parked.full.unwrap_or((rip, rflags));
+            let mut regs =
+                UserRegisters { rbx, rbp, rip, rflags, rsp, rcx, r11, ..UserRegisters::default() };
+            regs.set_results(&words);
+            regs
+        }
+        UserEntry::Trap => {
+            let at = parked.top - core::mem::size_of::<TrapFrame>();
+            // SAFETY: as above, for the frame an interrupt or exception
+            // saved.
+            let f = unsafe { core::ptr::read_volatile(at as *const TrapFrame) };
+            UserRegisters {
+                r8: f.r8,
+                r9: f.r9,
+                r10: f.r10,
+                r11: f.r11,
+                r12: f.r12,
+                r13: f.r13,
+                r14: f.r14,
+                r15: f.r15,
+                rdi: f.rdi,
+                rsi: f.rsi,
+                rbp: f.rbp,
+                rbx: f.rbx,
+                rdx: f.rdx,
+                rax: f.rax,
+                rcx: f.rcx,
+                rsp: f.rsp,
+                rip: f.rip,
+                rflags: f.rflags,
+                fs_base: 0,
+            }
+        }
+        UserEntry::None => return None,
+    };
+    regs.fs_base = context.thread_pointer();
+    Some(regs)
+}
+
+/// Writes `regs` into `words` as a checkpoint keeps them: the general
+/// registers in `mcontext_t`'s order, then the FS base. Returns how many
+/// words, 0 if `words` is too short.
+pub fn registers_to_words(regs: &UserRegisters, words: &mut [u64]) -> usize {
+    let Some(words) = words.get_mut(..GREGS + 1) else { return 0 };
+    words[..GREGS].copy_from_slice(&regs.words());
+    words[GREGS] = regs.fs_base;
+    GREGS + 1
+}
+
+/// The registers [`registers_to_words`] wrote as `words`.
+pub fn registers_from_words(words: &[u64]) -> Option<UserRegisters> {
+    let &[
+        r8,
+        r9,
+        r10,
+        r11,
+        r12,
+        r13,
+        r14,
+        r15,
+        rdi,
+        rsi,
+        rbp,
+        rbx,
+        rdx,
+        rax,
+        rcx,
+        rsp,
+        rip,
+        rflags,
+        fs_base,
+    ] = words
+    else {
+        return None;
+    };
+    Some(UserRegisters {
+        r8,
+        r9,
+        r10,
+        r11,
+        r12,
+        r13,
+        r14,
+        r15,
+        rdi,
+        rsi,
+        rbp,
+        rbx,
+        rdx,
+        rax,
+        rcx,
+        rsp,
+        rip,
+        rflags,
+        fs_base,
+    })
 }
 
 /// Makes the running thread's system call run again when it returns to

@@ -547,16 +547,26 @@ pub fn put_ucred(process: u32, user: u32, group: u32) -> [u8; UCRED_SIZE] {
     out
 }
 
-/// Checks the `SCM_CREDENTIALS` message of a send on a Unix socket, as the
-/// C library does: the message must be a `struct ucred`'s size (EINVAL),
-/// and name the caller's own process, user and group (EPERM), as Linux
+/// Checks the `SCM_CREDENTIALS` message of a send on a Unix socket, in
+/// Linux's order (`__scm_send`, `scm_check_creds`): the message must be a
+/// `struct ucred`'s size (EINVAL); its user and group must be ids the
+/// caller's user namespace has, which `holds` says of a user and a group
+/// (EINVAL, as `make_kuid` gives no id for the others); and it must name
+/// the caller's own process, user and group, `own` (EPERM), as Linux
 /// answers a process without the privilege to send another's. The kernel
 /// records the sender itself, so the message is not sent.
-pub fn check_credentials(data: &[u8], own: [u32; 3]) -> Result<(), i32> {
+pub fn check_credentials(
+    data: &[u8],
+    own: [u32; 3],
+    holds: &dyn Fn(u32, u32) -> bool,
+) -> Result<(), i32> {
     if data.len() != UCRED_SIZE {
         return Err(EINVAL);
     }
     let sent = [get(data, 0), get(data, 4), get(data, 8)].map(u32::from_le_bytes);
+    if !holds(sent[1], sent[2]) {
+        return Err(EINVAL);
+    }
     if sent == own { Ok(()) } else { Err(EPERM) }
 }
 
@@ -564,22 +574,25 @@ pub fn check_credentials(data: &[u8], own: [u32; 3]) -> Result<(), i32> {
 /// `each` with every descriptor an `SCM_RIGHTS` message carries, in order.
 /// An `SCM_CREDENTIALS` message is checked ([`check_credentials`]) and not
 /// sent, and a message of another level than `SOL_SOCKET` is passed over,
-/// as Linux passes it over. `own` is the caller's process, user and group.
+/// as Linux passes it over. `own` is the caller's process, user and group,
+/// and `holds` says whether its user namespace has a user and a group.
 ///
 /// # Errors
 ///
 /// EINVAL for a `SOL_SOCKET` message of any other kind, as Linux gives it,
-/// or a message whose length is wrong, and EPERM for credentials that are
-/// not the caller's. An error from `each` ends the walk and is returned.
+/// a message whose length is wrong, or credentials of ids the caller's
+/// namespace does not have, and EPERM for credentials that are not the
+/// caller's. An error from `each` ends the walk and is returned.
 pub fn send_control(
     control: &[u8],
     own: [u32; 3],
+    holds: &dyn Fn(u32, u32) -> bool,
     mut each: impl FnMut(i32) -> Result<(), i32>,
 ) -> Result<(), i32> {
     for message in cmsgs(control) {
         let message = message?;
         match (message.level, message.kind) {
-            (SOL_SOCKET, SCM_CREDENTIALS) => check_credentials(message.data, own)?,
+            (SOL_SOCKET, SCM_CREDENTIALS) => check_credentials(message.data, own, holds)?,
             (SOL_SOCKET, SCM_RIGHTS) => {
                 for fd in message.data.as_chunks::<4>().0 {
                     each(i32::from_le_bytes(*fd))?;
@@ -1122,6 +1135,12 @@ mod tests {
         assert_eq!(cmsgs(&control).collect::<Vec<_>>(), [Err(EINVAL)]);
     }
 
+    /// Whether a namespace that maps users and groups 0 to 99 has `user`
+    /// and `group`.
+    fn holds(user: u32, group: u32) -> bool {
+        user < 100 && group < 100
+    }
+
     #[test]
     fn rights_are_collected_and_credentials_checked() {
         let own = [10, 20, 30];
@@ -1130,7 +1149,7 @@ mod tests {
         put_cmsg(&mut control, 32, SOL_SOCKET, SCM_RIGHTS, &[5, 0, 0, 0, 6, 0, 0, 0]);
         let mut fds = Vec::new();
         assert_eq!(
-            send_control(&control[..56], own, |fd| {
+            send_control(&control[..56], own, &holds, |fd| {
                 fds.push(fd);
                 Ok(())
             }),
@@ -1139,15 +1158,15 @@ mod tests {
         assert_eq!(fds, [5, 6]);
         // Another process's credentials.
         put_cmsg(&mut control, 0, SOL_SOCKET, SCM_CREDENTIALS, &put_ucred(11, 20, 30));
-        assert_eq!(send_control(&control[..56], own, |_| Ok(())), Err(EPERM));
+        assert_eq!(send_control(&control[..56], own, &holds, |_| Ok(())), Err(EPERM));
         // Another message, and a credentials message of the wrong length.
         put_cmsg(&mut control, 0, SOL_SOCKET, 29, &[0; 4]);
-        assert_eq!(send_control(&control[..20], own, |_| Ok(())), Err(EINVAL));
+        assert_eq!(send_control(&control[..20], own, &holds, |_| Ok(())), Err(EINVAL));
         put_cmsg(&mut control, 0, SOL_SOCKET, SCM_CREDENTIALS, &[0; 8]);
-        assert_eq!(send_control(&control[..24], own, |_| Ok(())), Err(EINVAL));
+        assert_eq!(send_control(&control[..24], own, &holds, |_| Ok(())), Err(EINVAL));
         // A descriptor the caller refuses ends the walk.
         put_cmsg(&mut control, 0, SOL_SOCKET, SCM_RIGHTS, &[5, 0, 0, 0]);
-        assert_eq!(send_control(&control[..20], own, |_| Err(9)), Err(9));
+        assert_eq!(send_control(&control[..20], own, &holds, |_| Err(9)), Err(9));
         // A message of another level is passed over.
         put_cmsg(&mut control, 0, SOL_IP, 8, &[1, 0, 0, 0]);
         put_cmsg(&mut control, 24, SOL_SOCKET, SCM_RIGHTS, &[7, 0, 0, 0]);
@@ -1156,8 +1175,24 @@ mod tests {
             fds.push(fd);
             Ok(())
         };
-        assert_eq!(send_control(&control[..44], own, collect), Ok(()));
+        assert_eq!(send_control(&control[..44], own, &holds, collect), Ok(()));
         assert_eq!(fds, [7]);
+    }
+
+    #[test]
+    fn credentials_of_ids_the_namespace_lacks_are_invalid_before_they_are_another_s() {
+        let own = [10, 20, 30];
+        let check =
+            |process, user, group| check_credentials(&put_ucred(process, user, group), own, &holds);
+        assert_eq!(check(10, 20, 30), Ok(()));
+        assert_eq!(check(10, 100, 30), Err(EINVAL));
+        assert_eq!(check(10, 20, 100), Err(EINVAL));
+        // Another process with an id the namespace lacks: the id first.
+        assert_eq!(check(11, 100, 30), Err(EINVAL));
+        assert_eq!(check(11, 20, 30), Err(EPERM));
+        // An id the namespace has that is not the caller's.
+        assert_eq!(check(10, 21, 30), Err(EPERM));
+        assert_eq!(check(10, 20, 31), Err(EPERM));
     }
 
     #[test]
@@ -1310,7 +1345,7 @@ mod tests {
             let _ = unix_path(&bytes);
             let _ = inet_address(&bytes);
             let _ = cmsgs(&bytes).count();
-            let _ = send_control(&bytes, [1, 2, 3], |_| Ok(()));
+            let _ = send_control(&bytes, [1, 2, 3], &holds, |_| Ok(()));
             let _ = iov_total(&bytes);
         }
     }

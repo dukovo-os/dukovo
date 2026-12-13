@@ -407,6 +407,17 @@ impl<S: AsRef<[Info]> + AsMut<[Info]>, A: Allocator> Pending<S, A> {
         true
     }
 
+    /// Each signal pending, with what it carries: the standard ones by
+    /// number, then the real-time ones in the order they were sent. Added
+    /// in this order to nothing pending, they make the same pending set (a
+    /// checkpoint's).
+    pub fn each(&self) -> impl Iterator<Item = (u32, Info)> + '_ {
+        let standard = (1..SIGRTMIN)
+            .filter(|&signal| self.set & bit(signal) != 0)
+            .map(|signal| (signal, self.info.as_ref()[(signal - 1) as usize]));
+        standard.chain(self.queue.iter().copied())
+    }
+
     /// Drops every signal of `set` that is pending.
     pub fn discard(&mut self, set: u64) {
         let gone = self.set & set;

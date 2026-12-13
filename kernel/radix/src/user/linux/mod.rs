@@ -57,7 +57,7 @@ mod paths;
 mod poll;
 mod process;
 mod robust;
-mod seccomp;
+pub(super) mod seccomp;
 mod signals;
 mod sockets;
 mod state;
@@ -72,6 +72,7 @@ use radix_linux::errno::{self, EAFNOSUPPORT, EINTR, ENOSYS, ENOTSOCK, ENOTTY, EP
 use radix_linux::{flags, nr};
 use radix_mm::{Flags, HEAP, Kmalloc};
 
+pub(crate) use process::VFORK;
 pub use robust::ending;
 pub use seccomp::{
     exec_filter, exec_filter_permitted, exec_filter_waiting, forget_exec_filter, take_exec_filter,
@@ -185,13 +186,9 @@ pub fn call(me: &ThreadRef, user: &UserRef, regs: &mut SyscallRegs) {
         Err(Error::Errno(errno)) => regs.number = negative(errno),
         Err(Error::Native(status)) if is(status, Kernel::Interrupted) => {
             // Kept with the registers it was made with, which this leaves
-            // as they were, to run again if the signal allows; a `poll`
-            // keeps its timeout as what is left of it.
-            let mut args = regs.args;
-            if let Some(left) = user.linux.take_poll_left() {
-                args[2] = left;
-            }
-            posix::signal::call_failed(me, user, number, &args, status);
+            // as they were, to run again if the signal allows; a relative
+            // wait keeps its end beside them (`posix::signal::Kept`).
+            posix::signal::call_failed(me, user, number, &regs.args, status);
             regs.number = negative(EINTR);
         }
         Err(Error::Native(status)) => regs.number = negative(errno::from_status(status)),
@@ -487,6 +484,11 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::CLOCK_NANOSLEEP => time::clock_nanosleep(user, a)?,
         nr::SETITIMER => time::setitimer(me, user, a[0], a[1], a[2])?,
         nr::GETITIMER => time::getitimer(me, user, a[0], a[1])?,
+        nr::TIMER_CREATE => time::timer_create(me, user, a)?,
+        nr::TIMER_SETTIME => time::timer_settime(me, user, a)?,
+        nr::TIMER_GETTIME => time::timer_gettime(me, user, a[0], a[1])?,
+        nr::TIMER_GETOVERRUN => time::timer_getoverrun(me, user, a[0])?,
+        nr::TIMER_DELETE => time::timer_delete(me, user, a[0])?,
         nr::ALARM => time::alarm(me, user, a[0])?,
         nr::GETRANDOM => time::getrandom(me, user, a[0], a[1], a[2])?,
         nr::SCHED_YIELD => {

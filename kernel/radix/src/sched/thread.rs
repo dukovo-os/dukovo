@@ -276,6 +276,10 @@ const SIGNALLED: u8 = 2;
 /// A bit of [`Thread`]'s flags: its domain, or one above it, holds it
 /// back from user mode (ADR 0941).
 const HELD: u8 = 4;
+/// A bit of [`Thread`]'s flags: it is held while its domain settles (ADR
+/// 0953), so a wait it is in ends as a signal's would, and one it would
+/// start fails at once, with nothing delivered.
+const SETTLE: u8 = 8;
 
 /// Which queue a thread is on, in [`Thread::queued`].
 pub(super) const NOT_QUEUED: u8 = 0;
@@ -333,8 +337,8 @@ pub struct Thread {
     /// Whether it is round robin, while queued real-time.
     pub(super) round_robin: AtomicBool,
     // Seldom written, in what would be padding.
-    /// `STOP`, `SIGNALLED` and `HELD`: what its way back to user mode
-    /// looks at, with one load (`user::on_return`).
+    /// `STOP`, `SIGNALLED`, `HELD` and `SETTLE`: what its way back to
+    /// user mode looks at, with one load (`user::on_return`).
     flags: AtomicU8,
     /// Set once the reaper is done with it.
     pub(super) reaped: AtomicBool,
@@ -457,6 +461,25 @@ impl Thread {
         <crate::Arch as radix_hal::UserMode>::copy_extended_state(&self.context);
     }
 
+    /// Its user registers as it last came into the kernel, if it is not
+    /// running (radix-process(2)'s `save_thread`): settled only while it
+    /// is kept from running, which the caller sees to.
+    pub fn parked_registers(&self) -> Option<<crate::Arch as radix_hal::UserMode>::UserRegisters> {
+        <crate::Arch as radix_hal::UserMode>::parked_registers(&self.context)
+    }
+
+    /// Copies its extended state into `into`, if it is not running;
+    /// returns the length, or 0.
+    pub fn extended_image(&self, into: &mut [u8]) -> usize {
+        <crate::Arch as radix_hal::UserMode>::extended_image(&self.context, into)
+    }
+
+    /// Gives it, before it first runs, an extended state a checkpoint
+    /// saved (radix-process(2)'s `restore_thread`).
+    pub fn set_extended_image(&self, image: &[u8]) -> Result<(), radix_hal::ExtendedError> {
+        <crate::Arch as radix_hal::UserMode>::set_extended_image(&self.context, image)
+    }
+
     /// Its name.
     pub fn name(&self) -> Name {
         self.name.get()
@@ -560,10 +583,27 @@ impl Thread {
     }
 
     /// Whether a wait it is in should end early: it has been asked to stop,
-    /// or has a signal to take. A hold does not end a wait: a thread held
-    /// in a call finishes it, and waits on its way out.
+    /// has a signal to take, or settles with its domain. A hold alone does
+    /// not end a wait: a thread held in a call finishes it, and waits on
+    /// its way out.
     pub fn interrupted(&self) -> bool {
-        self.flags.load(Ordering::Acquire) & (STOP | SIGNALLED) != 0
+        self.flags.load(Ordering::Acquire) & (STOP | SIGNALLED | SETTLE) != 0
+    }
+
+    /// Whether it is marked as settling ([`Thread::set_settle`]).
+    pub fn settles(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & SETTLE != 0
+    }
+
+    /// Marks that it settles with its domain (ADR 0953), or clears that.
+    /// Whoever marks it then wakes it ([`super::interrupt`]), so that a
+    /// wait it is in ends as interrupted.
+    pub fn set_settle(&self, settle: bool) {
+        if settle {
+            self.flags.fetch_or(SETTLE, Ordering::AcqRel);
+        } else {
+            self.flags.fetch_and(!SETTLE, Ordering::AcqRel);
+        }
     }
 
     /// Marks that its domain, or one above it, holds it back from user

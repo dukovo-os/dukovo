@@ -5,12 +5,14 @@
 // calls themselves: threads from the C library and from a raw clone, the
 // process calls, the working directory, the memory calls, directories and
 // file status, signals that interrupt a blocked read, interval timers,
-// futexes with absolute timeouts, bit sets, requeues and wake-ops, robust
-// futex lists, what an unprivileged program may not do, the descriptor and
+// POSIX timers, relative sleeps that keep their end across a stop, futexes
+// with absolute timeouts, bit sets, requeues and wake-ops, robust futex
+// lists, what an unprivileged program may not do, the descriptor and
 // identity rules, a pseudo-terminal's settings, waits on thousands of
 // descriptors, vectored reads and writes, sendfile, fallocate, a descriptor's
 // owner, getcpu, the vDSO, a PID namespace's numbers, sequenced packet
-// sockets, the interface requests of ioctl, System V shared memory and
+// sockets, a Unix socket's peer as a program in namespaces of its own reads
+// it, the interface requests of ioctl, System V shared memory and
 // semaphores, the namespace links of /proc/self/ns,
 // user namespaces and their maps, unshare and setns of every kind, a child
 // that is process 1 of a new PID namespace, bind mounts in a mount
@@ -2620,6 +2622,263 @@ static void sigtimedwait_eintr(void) {
 	CHECK(sigaction(SIGALRM, &old, NULL) == 0);
 }
 
+// The relative sleeps sleep_across_stop makes, one to a thread.
+enum { STOP_SLEEPERS = 4, STOP_SLEEP_MS = 1500 };
+static const char *const STOP_SLEEP_NAMES[STOP_SLEEPERS] = {
+	"nanosleep", "clock_nanosleep", "poll", "futex wait",
+};
+
+// What the sleepers of sleep_across_stop share with the process that stops
+// them: how many are about to sleep, and what each call answered and how
+// long it took.
+struct stop_sleeps {
+	atomic_int ready;
+	long result[STOP_SLEEPERS];
+	int error[STOP_SLEEPERS];
+	long long elapsed_ns[STOP_SLEEPERS];
+};
+
+static struct stop_sleeps *stop_sleeps;
+static int stop_futex_word;
+
+// Sleeper `which` of sleep_across_stop: one relative sleep of
+// STOP_SLEEP_MS, made with the call itself.
+static void *stop_sleeper(void *argument) {
+	int which = (int)(intptr_t)argument;
+	struct timespec asked = {STOP_SLEEP_MS / 1000, (STOP_SLEEP_MS % 1000) * 1000000L}, left;
+	atomic_fetch_add(&stop_sleeps->ready, 1);
+	long long began = now_ns(CLOCK_MONOTONIC);
+	long got;
+	if(which == 0)
+		got = syscall(SYS_nanosleep, &asked, &left);
+	else if(which == 1)
+		got = syscall(SYS_clock_nanosleep, (long)CLOCK_MONOTONIC, 0L, &asked, &left);
+	else if(which == 2)
+		got = syscall(SYS_poll, NULL, 0L, (long)STOP_SLEEP_MS);
+	else
+		got = syscall(SYS_futex, &stop_futex_word, FUTEX_WAIT | FUTEX_PRIVATE_FLAG, 0, &asked,
+				NULL, 0);
+	stop_sleeps->error[which] = got < 0 ? errno : 0;
+	stop_sleeps->result[which] = got;
+	stop_sleeps->elapsed_ns[which] = now_ns(CLOCK_MONOTONIC) - began;
+	return NULL;
+}
+
+// A relative sleep that a stop cuts short keeps its end: nanosleep,
+// clock_nanosleep, poll and a futex wait run again when the process is
+// continued, as Linux runs them again through restart_syscall, and end when
+// they would have ended had the process never stopped, not a whole sleep
+// after it went on.
+static void sleep_across_stop(void) {
+	stop_sleeps = mmap(NULL, sizeof(*stop_sleeps), PROT_READ | PROT_WRITE,
+			MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	CHECK(stop_sleeps != MAP_FAILED);
+	if(stop_sleeps == MAP_FAILED)
+		return;
+	memset(stop_sleeps, 0, sizeof(*stop_sleeps));
+	fflush(stdout);
+	pid_t child = fork();
+	if(child == 0) {
+		pthread_t threads[STOP_SLEEPERS];
+		for(int i = 0; i < STOP_SLEEPERS; i++)
+			if(pthread_create(&threads[i], NULL, stop_sleeper, (void *)(intptr_t)i) != 0)
+				_exit(2);
+		for(int i = 0; i < STOP_SLEEPERS; i++)
+			pthread_join(threads[i], NULL);
+		_exit(0);
+	}
+	CHECK(child > 0);
+	if(child < 0) {
+		munmap(stop_sleeps, sizeof(*stop_sleeps));
+		return;
+	}
+
+	// Each sleeper says it is ready just before it sleeps; 200 ms on, the
+	// child stops for 800 ms, so that a sleep that keeps its end takes
+	// 1500 ms and one made again in full at least 2500 ms.
+	long long give_up = now_ns(CLOCK_MONOTONIC) + 5000000000LL;
+	while(atomic_load(&stop_sleeps->ready) < STOP_SLEEPERS && now_ns(CLOCK_MONOTONIC) < give_up)
+		sleep_ms(10);
+	CHECK(atomic_load(&stop_sleeps->ready) == STOP_SLEEPERS);
+	sleep_ms(200);
+	CHECK(kill(child, SIGSTOP) == 0);
+	int status = 0;
+	CHECK(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status) &&
+			WSTOPSIG(status) == SIGSTOP);
+	sleep_ms(800);
+	CHECK(kill(child, SIGCONT) == 0);
+	CHECK_EXITED(child, 0);
+
+	for(int i = 0; i < STOP_SLEEPERS; i++) {
+		long long ms = stop_sleeps->elapsed_ns[i] / 1000000;
+		if(ms < STOP_SLEEP_MS || ms >= STOP_SLEEP_MS + 600) {
+			char text[96];
+			snprintf(text, sizeof(text), "%s of %d ms took %lld ms", STOP_SLEEP_NAMES[i],
+					STOP_SLEEP_MS, ms);
+			FAIL(text);
+		}
+	}
+	CHECK(stop_sleeps->result[0] == 0 && stop_sleeps->result[1] == 0);
+	CHECK(stop_sleeps->result[2] == 0);
+	CHECK(stop_sleeps->result[3] == -1 && stop_sleeps->error[3] == ETIMEDOUT);
+	munmap(stop_sleeps, sizeof(*stop_sleeps));
+}
+
+// The kernel's `struct sigevent`, which the C libraries' headers name
+// apart: its value, signal and notification, then the thread
+// SIGEV_THREAD_ID signals, in 64 bytes.
+struct kernel_sigevent {
+	union sigval value;
+	int signo;
+	int notify;
+	int tid;
+	char pad[44];
+};
+
+// Linux's SIGEV_THREAD_ID, which not every C library's header has.
+#define LINUX_SIGEV_THREAD_ID 4
+
+// A POSIX timer of the kernel's, by `timer_t`, the `int` the calls take.
+static int timer_make(clockid_t clock, struct kernel_sigevent *event, int *id) {
+	return (int)syscall(SYS_timer_create, (long)clock, event, id);
+}
+
+// Sets timer `id` to expire after `value_ns`, then every `interval_ns`.
+static int timer_arm(int id, int flags, long long value_ns, long long interval_ns,
+		struct itimerspec *old) {
+	struct itimerspec spec = {
+		{interval_ns / 1000000000LL, interval_ns % 1000000000LL},
+		{value_ns / 1000000000LL, value_ns % 1000000000LL},
+	};
+	return (int)syscall(SYS_timer_settime, (long)id, (long)flags, &spec, old);
+}
+
+// Waits up to 2 seconds for `signal`, blocked, and gives what it carried.
+static int timer_signal(int signal, siginfo_t *info) {
+	sigset_t set;
+	sigemptyset(&set);
+	sigaddset(&set, signal);
+	struct timespec limit = {2, 0};
+	return sigtimedwait(&set, info, &limit);
+}
+
+// POSIX timers, made with the calls themselves: a timer's signal carries
+// SI_TIMER, the timer's number and its value, to the process or to one
+// thread; expiries missed while the signal waited are its overrun; a timer
+// made with no sigevent sends SIGALRM with its number as its value; one
+// with SIGEV_NONE is only read; the time left and the interval read back,
+// on the clock with TIMER_ABSTIME; a timer_t that cannot be written leaves
+// no timer; and the refusals are Linux's, in its order.
+static void posix_timers(void) {
+	sigset_t blocked, before;
+	sigemptyset(&blocked);
+	sigaddset(&blocked, SIGUSR2);
+	sigaddset(&blocked, SIGALRM);
+	CHECK(pthread_sigmask(SIG_BLOCK, &blocked, &before) == 0);
+	struct kernel_sigevent event;
+	memset(&event, 0, sizeof(event));
+	event.value.sival_int = 0x5eed;
+	event.signo = SIGUSR2;
+	event.notify = SIGEV_SIGNAL;
+	int id = -1;
+	CHECK(timer_make(CLOCK_MONOTONIC, &event, &id) == 0 && id >= 0);
+	siginfo_t info;
+	CHECK(timer_arm(id, 0, 20000000LL, 0, NULL) == 0);
+	CHECK(timer_signal(SIGUSR2, &info) == SIGUSR2);
+	CHECK(info.si_code == SI_TIMER && info.si_timerid == id && info.si_value.sival_int == 0x5eed);
+	CHECK(info.si_overrun == 0);
+
+	// Every millisecond for 50 while the signal waits.
+	CHECK(timer_arm(id, 0, 1000000LL, 1000000LL, NULL) == 0);
+	struct timespec wait = {0, 50000000L};
+	nanosleep(&wait, NULL);
+	CHECK(timer_signal(SIGUSR2, &info) == SIGUSR2);
+	CHECK(info.si_overrun >= 10 && syscall(SYS_timer_getoverrun, (long)id) == info.si_overrun);
+
+	struct itimerspec left;
+	CHECK(timer_arm(id, 0, 5000000000LL, 1000000000LL, NULL) == 0);
+	CHECK(syscall(SYS_timer_gettime, (long)id, &left) == 0);
+	CHECK(left.it_value.tv_sec == 4 && left.it_interval.tv_sec == 1 && left.it_interval.tv_nsec == 0);
+	CHECK(timer_arm(id, 0, 0, 0, &left) == 0 && left.it_value.tv_sec == 4 && left.it_interval.tv_sec == 1);
+	CHECK(syscall(SYS_timer_gettime, (long)id, &left) == 0);
+	CHECK(left.it_value.tv_sec == 0 && left.it_value.tv_nsec == 0 && left.it_interval.tv_sec == 0);
+	CHECK(timer_arm(id, TIMER_ABSTIME, now_ns(CLOCK_MONOTONIC) + 20000000LL, 0, NULL) == 0);
+	CHECK(timer_signal(SIGUSR2, &info) == SIGUSR2 && info.si_timerid == id);
+	CHECK(syscall(SYS_timer_delete, (long)id) == 0);
+	CHECK_ERROR(syscall(SYS_timer_gettime, (long)id, &left), EINVAL);
+
+	event.notify = LINUX_SIGEV_THREAD_ID;
+	event.tid = (int)syscall(SYS_gettid);
+	CHECK(timer_make(CLOCK_REALTIME, &event, &id) == 0);
+	CHECK(timer_arm(id, 0, 10000000LL, 0, NULL) == 0);
+	CHECK(timer_signal(SIGUSR2, &info) == SIGUSR2 && info.si_timerid == id);
+	CHECK(syscall(SYS_timer_delete, (long)id) == 0);
+
+	CHECK(timer_make(CLOCK_MONOTONIC, NULL, &id) == 0);
+	CHECK(timer_arm(id, 0, 10000000LL, 0, NULL) == 0);
+	CHECK(timer_signal(SIGALRM, &info) == SIGALRM);
+	CHECK(info.si_code == SI_TIMER && info.si_timerid == id && info.si_value.sival_int == id);
+	CHECK(syscall(SYS_timer_delete, (long)id) == 0);
+
+	event.notify = SIGEV_NONE;
+	CHECK(timer_make(CLOCK_PROCESS_CPUTIME_ID, &event, &id) == 0);
+	CHECK(syscall(SYS_timer_delete, (long)id) == 0);
+	CHECK(timer_make(CLOCK_BOOTTIME, &event, &id) == 0);
+	CHECK(timer_arm(id, 0, 3000000000LL, 2000000000LL, NULL) == 0);
+	CHECK(syscall(SYS_timer_gettime, (long)id, &left) == 0);
+	CHECK(left.it_value.tv_sec == 2 && left.it_interval.tv_sec == 2);
+
+	struct itimerspec bad = {{0, 0}, {0, 1000000000L}};
+	CHECK_ERROR(syscall(SYS_timer_settime, (long)id, 0L, NULL, NULL), EINVAL);
+	CHECK_ERROR(syscall(SYS_timer_settime, (long)id, 0L, &bad, NULL), EINVAL);
+	CHECK_ERROR(syscall(SYS_timer_settime, (long)id, 0L, (void *)8, NULL), EFAULT);
+	CHECK_ERROR(syscall(SYS_timer_gettime, (long)id, (void *)8), EFAULT);
+	CHECK(syscall(SYS_timer_delete, (long)id) == 0);
+	CHECK_ERROR(syscall(SYS_timer_gettime, -1L, &left), EINVAL);
+	CHECK_ERROR(syscall(SYS_timer_getoverrun, -1L), EINVAL);
+	CHECK_ERROR(syscall(SYS_timer_delete, (long)id), EINVAL);
+
+	// The call that cannot write its timer_t takes the number after the
+	// first timer's and leaves no timer by it, which Dukovo, giving each
+	// timer the lowest number free, gives the next timer. An alarm clock
+	// is refused only after the number is written.
+	int next = -1;
+	CHECK(timer_make(CLOCK_MONOTONIC, NULL, &id) == 0);
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, NULL, (int *)8), EFAULT);
+	CHECK_ERROR(syscall(SYS_timer_gettime, (long)id + 1, &left), EINVAL);
+	CHECK(timer_make(CLOCK_MONOTONIC, NULL, &next) == 0 && (!on_dukovo || next == id + 1));
+	CHECK_ERROR(timer_make(CLOCK_REALTIME_ALARM, NULL, (int *)8), EFAULT);
+	CHECK_ERROR(syscall(SYS_timer_gettime, (long)next + 1, &left), EINVAL);
+	CHECK(syscall(SYS_timer_delete, (long)next) == 0 && syscall(SYS_timer_delete, (long)id) == 0);
+	// No process on Dukovo has the capability to wake the machine; what
+	// Linux says depends on its alarm clock and the caller's capabilities.
+	if(on_dukovo)
+		CHECK_ERROR(timer_make(CLOCK_BOOTTIME_ALARM, NULL, &id), EPERM);
+
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC_RAW, NULL, &id), EOPNOTSUPP);
+	CHECK_ERROR(timer_make(CLOCK_REALTIME_COARSE, NULL, &id), EOPNOTSUPP);
+	// The clock of file 0, (~0 << 3) | 3, which has no timers.
+	CHECK_ERROR(timer_make(-5, NULL, &id), EOPNOTSUPP);
+	// A thread's CPU time, whose clock Dukovo's timers do not count
+	// (docs/deferred.md); Linux's do.
+	if(on_dukovo)
+		CHECK_ERROR(timer_make(CLOCK_THREAD_CPUTIME_ID, NULL, &id), EOPNOTSUPP);
+	CHECK_ERROR(timer_make(99, NULL, &id), EINVAL);
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, (void *)8, &id), EFAULT);
+	event.notify = SIGEV_SIGNAL;
+	event.signo = 0;
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, &event, &id), EINVAL);
+	event.signo = 65;
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, &event, &id), EINVAL);
+	event.signo = SIGUSR2;
+	event.notify = 3;
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, &event, &id), EINVAL);
+	event.notify = LINUX_SIGEV_THREAD_ID;
+	event.tid = 0;
+	CHECK_ERROR(timer_make(CLOCK_MONOTONIC, &event, &id), EINVAL);
+	CHECK(pthread_sigmask(SIG_SETMASK, &before, NULL) == 0);
+}
+
 // prctl's options, as linux/prctl.h numbers them; the C libraries'
 // headers do not all have the newer ones.
 #define LINUX_PR_SET_PDEATHSIG 1
@@ -3129,6 +3388,173 @@ static void seqpacket(void) {
 	CHECK(unlink(addr.sun_path) == 0);
 }
 
+// Sends the byte `byte` on `fd` with an SCM_CREDENTIALS message that names
+// process `pid`, user `uid` and group `gid`: what sendmsg returned.
+static ssize_t send_credentials(int fd, char byte, pid_t pid, uid_t uid, gid_t gid) {
+	union {
+		struct cmsghdr header;
+		char room[CMSG_SPACE(sizeof(struct ucred))];
+	} control;
+	memset(&control, 0, sizeof(control));
+	struct ucred cred = {pid, uid, gid};
+	struct iovec iov = {&byte, 1};
+	struct msghdr message = {.msg_iov = &iov, .msg_iovlen = 1};
+	message.msg_control = control.room;
+	message.msg_controllen = sizeof(control.room);
+	struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+	cmsg->cmsg_level = SOL_SOCKET;
+	cmsg->cmsg_type = SCM_CREDENTIALS;
+	cmsg->cmsg_len = CMSG_LEN(sizeof(struct ucred));
+	memcpy(CMSG_DATA(cmsg), &cred, sizeof(cred));
+	return sendmsg(fd, &message, 0);
+}
+
+// Receives one byte from `fd`, a socket that passes credentials, into
+// `byte`, and the SCM_CREDENTIALS message that came with it into `cred`:
+// 1 if both came, else 0.
+static int receive_credentials(int fd, char *byte, struct ucred *cred) {
+	union {
+		struct cmsghdr header;
+		char room[CMSG_SPACE(sizeof(struct ucred))];
+	} control;
+	memset(&control, 0, sizeof(control));
+	struct iovec iov = {byte, 1};
+	struct msghdr message = {.msg_iov = &iov, .msg_iovlen = 1};
+	message.msg_control = control.room;
+	message.msg_controllen = sizeof(control.room);
+	if(recvmsg(fd, &message, 0) != 1)
+		return 0;
+	struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+	if(!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_CREDENTIALS ||
+			cmsg->cmsg_len != CMSG_LEN(sizeof(struct ucred)))
+		return 0;
+	memcpy(cred, CMSG_DATA(cmsg), sizeof(*cred));
+	return 1;
+}
+
+// Whether the credentials `cred` are of process `pid`, user `uid` and
+// group `gid`.
+static int ucred_is(const struct ucred *cred, pid_t pid, uid_t uid, gid_t gid) {
+	return cred->pid == pid && cred->uid == uid && cred->gid == gid;
+}
+
+// A listening Unix stream socket at `name` in this run's directory, its
+// address in `addr`; -1 if it could not be made.
+static int listen_at(const char *name, struct sockaddr_un *addr) {
+	char path[512];
+	in_scratch(path, sizeof(path), name);
+	memset(addr, 0, sizeof(*addr));
+	addr->sun_family = AF_UNIX;
+	if(strlen(path) >= sizeof(addr->sun_path)) {
+		FAIL("the socket's path fits in sun_path");
+		return -1;
+	}
+	memcpy(addr->sun_path, path, strlen(path) + 1);
+	unlink(path);
+	int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+	CHECK(listener >= 0);
+	CHECK(bind(listener, (struct sockaddr *)addr, sizeof(*addr)) == 0);
+	CHECK(listen(listener, 4) == 0);
+	return listener;
+}
+
+// The connection that comes next to `listener`, waited for for ten seconds
+// at most; -1 if none came.
+static int accept_soon(int listener) {
+	struct pollfd poller = {listener, POLLIN, 0};
+	if(poll(&poller, 1, 10000) != 1) {
+		FAIL("a connection comes within ten seconds");
+		return -1;
+	}
+	int conn = accept(listener, NULL, NULL);
+	CHECK(conn >= 0);
+	return conn;
+}
+
+// A Unix stream socket connected to `addr`; -1, said, if it could not be.
+static int connected_to(const struct sockaddr_un *addr) {
+	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if(fd < 0 || connect(fd, (const struct sockaddr *)addr, sizeof(*addr)) != 0) {
+		FAIL("the child connects to the program's socket");
+		if(fd >= 0)
+			close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+// What a child that has made itself user `real` with effective user
+// `effective` (and group 0) does at the socket `addr`: it connects, reads
+// this process at the other end as the user it is (root of the namespace),
+// waits for the byte on `go` that says this process's end passes
+// credentials, and sends one byte. It ends with 0, or 1 if a check failed.
+static int peer_child(const struct sockaddr_un *addr, int go, uid_t real, uid_t effective) {
+	case_failures = 0;
+	CHECK(setresuid(real, effective, real) == 0);
+	int fd = connected_to(addr);
+	if(fd < 0)
+		return 1;
+	struct ucred cred;
+	socklen_t size = sizeof(cred);
+	CHECK(getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0);
+	CHECK(size == sizeof(cred) && ucred_is(&cred, getppid(), 0, 0));
+	char byte = 0;
+	CHECK(read(go, &byte, 1) == 1);
+	CHECK(send(fd, "u", 1, 0) == 1);
+	close(fd);
+	fflush(stdout);
+	return case_failures ? 1 : 0;
+}
+
+// A peer that is another user of the namespace this runs in, which maps
+// user 33: a child that becomes user 33 connects to this process, root
+// there, and reads as 33, as it was when it connected (SO_PEERCRED, the
+// effective user) and as it sends (SCM_CREDENTIALS, the real user), never
+// as the person the namespace's root stands for. A child whose effective
+// user alone is 33 reads as 33 at SO_PEERCRED and as root in its messages.
+static void peer_as_another_user(void) {
+	struct sockaddr_un addr;
+	int listener = listen_at("another-user.sock", &addr);
+	if(listener < 0)
+		return;
+	// Another user connects only to a socket it may write.
+	CHECK(chmod(addr.sun_path, 0777) == 0);
+	const uid_t users[2][2] = {{33, 33}, {0, 33}};
+	for(int i = 0; i < 2; i++) {
+		uid_t real = users[i][0], effective = users[i][1];
+		int go[2];
+		CHECK(pipe(go) == 0);
+		fflush(stdout);
+		pid_t child = fork();
+		if(child == 0) {
+			close(go[1]);
+			_exit(peer_child(&addr, go[0], real, effective));
+		}
+		close(go[0]);
+		int conn = accept_soon(listener);
+		if(conn < 0) {
+			close(go[1]);
+			wait_raw(child);
+			break;
+		}
+		struct ucred cred;
+		socklen_t size = sizeof(cred);
+		CHECK(getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0);
+		CHECK(size == sizeof(cred) && ucred_is(&cred, child, effective, 0));
+		int on = 1;
+		CHECK(setsockopt(conn, SOL_SOCKET, SO_PASSCRED, &on, sizeof(on)) == 0);
+		CHECK(write(go[1], "g", 1) == 1);
+		char byte = 0;
+		CHECK(receive_credentials(conn, &byte, &cred) && byte == 'u');
+		CHECK(ucred_is(&cred, child, real, 0));
+		close(go[1]);
+		close(conn);
+		CHECK_EXITED(child, 0);
+	}
+	close(listener);
+	unlink(addr.sun_path);
+}
+
 // Whether the user namespace this runs in maps `id` (inside), by
 // /proc/self/uid_map; -1 if it cannot be read.
 static int map_holds(uint32_t id) {
@@ -3158,8 +3584,9 @@ static int in_container(void) {
 
 // A process's credentials inside a container (ADR 0632): root there, with
 // the OCI runtime's capability sets; a user it becomes is checked as that
-// user; an id outside the map is EINVAL; and setgroups after `deny` is
-// EPERM. Run outside a container it has nothing to run on.
+// user, and a Unix socket's peer reads as that user; an id outside the map
+// is EINVAL; and setgroups after `deny` is EPERM. Run outside a container
+// it has nothing to run on.
 static void credentials(void) {
 	if(!in_container()) {
 		skip("not in a container's user namespace");
@@ -3212,6 +3639,7 @@ static void credentials(void) {
 	}
 	CHECK_EXITED(child, 0);
 	unlink(path);
+	peer_as_another_user();
 }
 
 // A container's host name (ADR 0634): uname gives the name the container
@@ -3885,6 +4313,103 @@ static void clone_newpid(void) {
 	in_child(clone_newpid_body);
 }
 
+// What a child that is process 1 of a PID namespace of its own does at the
+// socket `addr`, root of this program's user namespace still: it connects,
+// reads the listening process outside its PID namespace as process 0 and
+// as root, and gives up its capabilities. Then, once the byte on `go` says
+// the other end passes credentials, it sends credentials that name a user
+// or group the namespace does not map (EINVAL, which Linux checks first),
+// another process (EPERM, for a process without CAP_SYS_ADMIN), and then
+// its own, followed by a byte with none. It ends with 0, or 1 if a check
+// failed.
+static int peer_numbers_child(const struct sockaddr_un *addr, int go) {
+	case_failures = 0;
+	int fd = connected_to(addr);
+	if(fd < 0)
+		return 1;
+	struct ucred cred;
+	socklen_t size = sizeof(cred);
+	CHECK(getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0);
+	CHECK(size == sizeof(cred) && ucred_is(&cred, 0, 0, 0));
+	struct cap_header header = {LINUX_CAP_VERSION_3, 0};
+	struct cap_data none[2] = {{0, 0, 0}, {0, 0, 0}};
+	CHECK(syscall(SYS_capset, &header, none) == 0);
+	char byte = 0;
+	CHECK(read(go, &byte, 1) == 1);
+	CHECK_ERROR(send_credentials(fd, 'x', 1, 1, 0), EINVAL);
+	CHECK_ERROR(send_credentials(fd, 'x', 1, 0, 1), EINVAL);
+	CHECK_ERROR(send_credentials(fd, 'x', 2, 1, 0), EINVAL);
+	CHECK_ERROR(send_credentials(fd, 'x', 2, 0, 0), EPERM);
+	CHECK(send_credentials(fd, 'c', getpid(), getuid(), getgid()) == 1);
+	CHECK(send(fd, "p", 1, 0) == 1);
+	close(fd);
+	fflush(stdout);
+	return case_failures ? 1 : 0;
+}
+
+// A Unix socket's peer as a program in a user namespace of its own reads
+// it, which Linux gives in the reader's namespaces (SO_PEERCRED and
+// SCM_CREDENTIALS): a child that is process 1 of a PID namespace of its own
+// reads this process, outside that namespace, as process 0, and this
+// process reads the child by the number it has for it; each reads the
+// other as root of the user namespace, which both are; and a message's
+// credentials are checked in the child's namespace.
+static void peer_numbers_body(void) {
+	uid_t uid = geteuid();
+	gid_t gid = getegid();
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(map_to_root(uid, gid) == 0);
+	struct sockaddr_un addr;
+	int listener = listen_at("peer-numbers.sock", &addr);
+	if(listener < 0)
+		return;
+	int go[2];
+	CHECK(pipe(go) == 0);
+	fflush(stdout);
+	long child = syscall(SYS_clone, (long)(CLONE_NEWPID | SIGCHLD), 0L, 0L, 0L, 0L);
+	if(child == 0) {
+		close(go[1]);
+		_exit(peer_numbers_child(&addr, go[0]));
+	}
+	CHECK(child > 1);
+	close(go[0]);
+	int conn = child > 1 ? accept_soon(listener) : -1;
+	if(conn < 0) {
+		close(go[1]);
+		close(listener);
+		if(child > 0)
+			wait_raw((pid_t)child);
+		return;
+	}
+	struct ucred cred;
+	socklen_t size = sizeof(cred);
+	CHECK(getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0);
+	CHECK(size == sizeof(cred) && ucred_is(&cred, (pid_t)child, 0, 0));
+	int on = 1;
+	CHECK(setsockopt(conn, SOL_SOCKET, SO_PASSCRED, &on, sizeof(on)) == 0);
+	CHECK(write(go[1], "g", 1) == 1);
+	char byte = 0;
+	CHECK(receive_credentials(conn, &byte, &cred) && byte == 'c');
+	CHECK(ucred_is(&cred, (pid_t)child, 0, 0));
+	CHECK(receive_credentials(conn, &byte, &cred) && byte == 'p');
+	CHECK(ucred_is(&cred, (pid_t)child, 0, 0));
+	close(go[1]);
+	close(conn);
+	close(listener);
+	unlink(addr.sun_path);
+	CHECK_EXITED((pid_t)child, 0);
+}
+
+// A Unix socket's peer in a user and PID namespace of the program's own.
+// The namespace maps the program's own id alone, as an unprivileged
+// program's does, so a peer of another user is the `credentials` case's,
+// in a container.
+static void peer_numbers(void) {
+	if(!namespaces_allowed())
+		return;
+	in_child(peer_numbers_body);
+}
+
 // The paths the mount rules use, made before the program leaves its
 // namespaces: `source` with a file in it, an empty `target`, and `tree`
 // with a place `tree/mounted` to mount on.
@@ -4446,6 +4971,8 @@ static const struct test_case CASES[] = {
 	{"vectored_flags", vectored_flags},
 	{"wait_time_left", wait_time_left},
 	{"sigtimedwait_eintr", sigtimedwait_eintr},
+	{"sleep_across_stop", sleep_across_stop},
+	{"posix_timers", posix_timers},
 	{"prctl", prctl_case},
 	{"orphans", orphans},
 	{"capabilities", capabilities},
@@ -4461,6 +4988,7 @@ static const struct test_case CASES[] = {
 	{"net_namespace_sockets", net_namespace_sockets},
 	{"setns_errors", setns_errors},
 	{"clone_newpid", clone_newpid},
+	{"peer_numbers", peer_numbers},
 	{"mount_rules", mount_rules},
 	{"unshare_nested", unshare_nested},
 	{"pivot_root_dot", pivot_root_dot},

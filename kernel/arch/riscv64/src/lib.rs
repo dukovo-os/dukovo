@@ -29,7 +29,7 @@ use core::ops::Range;
 use core::sync::atomic::AtomicUsize;
 
 use radix_hal::{
-    Aml, BootParams, Cpu, CpuInfo, CpuLocal, CpuPlace, Devices, Dma, Fault, FaultTest,
+    Aml, BootParams, Cpu, CpuInfo, CpuLocal, CpuPlace, Devices, Dma, Fault, FaultTest, Holding,
     InterruptController, Ipi, MapPageError, Mmio, MsiMessage, PageEdit, PageTable, PciSegment,
     Platform, Scanned, Shootdowns, SignalFrame, Smp, SyscallRegs, Threads, Timer, UserAccess,
     UserFault, UserMode,
@@ -457,10 +457,16 @@ impl Aml for Arch {
     fn stop_firmware_interrupt() {}
 }
 
+/// A user thread's saved registers, which this port does not keep yet: a
+/// type of its own rather than `()`, so that code shared by every port can
+/// name a value of it.
+#[derive(Clone, Copy, Debug)]
+pub struct UserRegisters;
+
 impl UserMode for Arch {
     type Space = Space;
     type Shared = Shared;
-    type UserRegisters = ();
+    type UserRegisters = UserRegisters;
 
     const USER_TOP: u64 = 0x0000_7fff_ffff_f000;
 
@@ -530,7 +536,7 @@ impl UserMode for Arch {
         false
     }
 
-    fn set_swapped(_: &Space, _: u64, _: u64) -> Result<(), MapPageError> {
+    fn set_swapped(_: &Space, _: u64, _: u64, _: bool) -> Result<(), MapPageError> {
         Err(MapPageError::NoMemory)
     }
 
@@ -539,6 +545,12 @@ impl UserMode for Arch {
     }
 
     fn clear_swapped(_: &Space, _: u64, _: u64, _: &mut impl FnMut(u64)) {}
+
+    fn holdings(_: &Space, _: u64, _: u64, _: &mut impl FnMut(u64, Holding) -> bool) {}
+
+    fn mark_written(_: &Space, _: u64) {}
+
+    fn clear_written(_: &Space, _: u64, _: u64) {}
 
     fn edit_pages(
         _: &Space,
@@ -579,29 +591,33 @@ impl UserMode for Arch {
 
     fn set_user_page_handler(_: fn(u64, bool) -> bool) {}
 
-    fn user_registers() -> Option<()> {
+    fn user_registers() -> Option<UserRegisters> {
         None
     }
 
-    fn set_results((): &mut (), _: &SyscallRegs) {}
+    fn set_results(_: &mut UserRegisters, _: &SyscallRegs) {}
 
-    fn set_stack_pointer((): &mut (), _: u64) {}
+    fn set_stack_pointer(_: &mut UserRegisters, _: u64) {}
 
-    fn thread_pointer((): &()) -> u64 {
+    fn thread_pointer(_: &UserRegisters) -> u64 {
         0
     }
 
-    fn frame_registers((): &()) -> [u64; 3] {
+    fn frame_registers(_: &UserRegisters) -> [u64; 3] {
         [0; 3]
     }
 
-    fn enter_user_registers((): &()) -> ! {
+    fn enter_user_registers(_: &UserRegisters) -> ! {
         Self::halt()
     }
 
     fn copy_extended_state(_: &Context) {}
 
     fn user_stack_pointer() -> u64 {
+        0
+    }
+
+    fn user_instruction_pointer() -> u64 {
         0
     }
 
