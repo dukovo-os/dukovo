@@ -27,8 +27,53 @@ use std::fmt;
 /// The longest line, with its newline.
 pub const LINE_MAX: usize = 512;
 
-/// The most bytes of the words of an inhibit, so that the line fits.
+/// The most bytes of the words of an inhibit or a `verify`, so that the
+/// line fits.
 pub const WORDS_MAX: usize = 200;
+
+/// The most bytes of an app's name in a `verify`.
+pub const APP_MAX: usize = 64;
+
+/// The most bytes of a bundle's ID or of a version.
+pub const ID_MAX: usize = 128;
+
+/// The most a yes to `verify` may be kept, in milliseconds (section 4.9
+/// of the design).
+pub const WITHIN_MOST_MS: u32 = 300_000;
+
+/// The widest and tallest the picture under a prompt is, in pixels: it
+/// is blurred and dimmed, so a small one, scaled to the screens, looks
+/// as a large one would, and the memory it takes stays small.
+pub const PICTURE_SIDE_MOST: u32 = 640;
+
+/// How a `verify` was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The person typed their password.
+    Yes,
+    /// The person canceled, or the prompt could not wait.
+    Canceled,
+    /// No prompt could be shown; the words say why.
+    Unavailable,
+}
+
+impl Verdict {
+    /// Every verdict.
+    pub const ALL: [Verdict; 3] = [Verdict::Yes, Verdict::Canceled, Verdict::Unavailable];
+
+    /// Its word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Verdict::Yes => "yes",
+            Verdict::Canceled => "canceled",
+            Verdict::Unavailable => "unavailable",
+        }
+    }
+
+    fn of(word: &str) -> Option<Verdict> {
+        Verdict::ALL.into_iter().find(|verdict| verdict.word() == word)
+    }
+}
 
 /// Why sessiond asks for the front back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +139,40 @@ pub enum Said {
         /// Whether it is on.
         on: bool,
     },
+    /// A prompt waits for the secure key, where `secure-key =
+    /// "required"`: the window server shows its banner.
+    PromptWaiting,
+    /// No prompt waits: the banner goes.
+    PromptNone,
+    /// The answer to [`Says::Verify`] `id`, with why when it is
+    /// [`Verdict::Unavailable`].
+    Verified {
+        /// The request's number.
+        id: u32,
+        /// The answer.
+        verdict: Verdict,
+        /// Why, for an unavailable one; empty otherwise.
+        words: String,
+    },
+    /// A newer version of the app of this bundle is installed.
+    Updated {
+        /// The bundle's ID.
+        app: String,
+        /// Its new version.
+        version: String,
+    },
+    /// A prompt is to show over the session's screens: the window
+    /// server draws its first screen, scaled down to `width` by
+    /// `height` pixels, into the memory file of sessiond's that comes
+    /// with this line, `width * 4` bytes a row of XRGB8888, then says
+    /// [`Says::Picture`]. Said just before `give-back prompt`; each side
+    /// is at most [`PICTURE_SIDE_MOST`].
+    Picture {
+        /// How wide the picture is.
+        width: u32,
+        /// How tall.
+        height: u32,
+    },
 }
 
 impl Said {
@@ -111,6 +190,27 @@ impl Said {
             ("sign-out", Some("forced"), None) => Said::SignOut { forced: true },
             ("access", Some(aid), Some(on)) if is_word(aid) && words.next().is_none() => {
                 Said::Access { aid: aid.to_owned(), on: yes_or_no(on, "on", "off")? }
+            }
+            ("prompt", Some("waiting"), None) => Said::PromptWaiting,
+            ("prompt", Some("none"), None) => Said::PromptNone,
+            ("verified", Some(id), Some(verdict)) => {
+                let rest: Vec<&str> = words.collect();
+                Said::Verified {
+                    id: number_of(id)?,
+                    verdict: Verdict::of(verdict)?,
+                    words: rest.join(" "),
+                }
+            }
+            ("updated", Some(app), Some(version))
+                if is_id(app) && is_id(version) && words.next().is_none() =>
+            {
+                Said::Updated { app: app.to_owned(), version: version.to_owned() }
+            }
+            ("picture", Some(width), Some(height)) if words.next().is_none() => {
+                let side = |side: &str| {
+                    number_of(side).filter(|side| (1..=PICTURE_SIDE_MOST).contains(side))
+                };
+                Said::Picture { width: side(width)?, height: side(height)? }
             }
             _ => return None,
         };
@@ -136,6 +236,16 @@ impl fmt::Display for Said {
             Said::Access { aid, on } => {
                 write!(f, "access {aid} {}", if *on { "on" } else { "off" })
             }
+            Said::PromptWaiting => f.write_str("prompt waiting"),
+            Said::PromptNone => f.write_str("prompt none"),
+            Said::Verified { id, verdict, words } if words.is_empty() => {
+                write!(f, "verified {id} {}", verdict.word())
+            }
+            Said::Verified { id, verdict, words } => {
+                write!(f, "verified {id} {} {}", verdict.word(), plain(words, WORDS_MAX, ' '))
+            }
+            Said::Updated { app, version } => write!(f, "updated {app} {version}"),
+            Said::Picture { width, height } => write!(f, "picture {width} {height}"),
         }
     }
 }
@@ -189,6 +299,31 @@ pub enum Says {
     SignOutReady,
     /// The person canceled the sign-out on the sheet.
     SignOutCanceled,
+    /// An app asks to confirm that the person is at the screens
+    /// (`dukovo_session_v1.verify_person`, section 4.9 of the design),
+    /// after the window server's own checks.
+    Verify {
+        /// The window server's number for the request.
+        id: u32,
+        /// The app's bundle ID, by which a yes is kept; none for a
+        /// program outside a bundle, which gets no kept yes.
+        bundle: Option<String>,
+        /// How long a yes may be kept, in milliseconds, at most
+        /// [`WITHIN_MOST_MS`].
+        within_ms: u32,
+        /// The app's name as the window server knows it, never one the
+        /// app chose.
+        app: String,
+        /// The app's reason, plain text.
+        words: String,
+    },
+    /// The picture [`Said::Picture`] asked for is drawn in its memory
+    /// file, before the window server gives back the front for the
+    /// prompt.
+    Picture,
+    /// The person pressed Ctrl+Alt+T: authd is to start a terminal in
+    /// the session, in the person's own domain.
+    Terminal,
 }
 
 impl Says {
@@ -218,6 +353,9 @@ impl Says {
             ("uninhibit", id) => Says::Uninhibit(number_of(id)?),
             ("sign-out", "ready") => Says::SignOutReady,
             ("sign-out", "canceled") => Says::SignOutCanceled,
+            ("picture", "") => Says::Picture,
+            ("terminal", "") => Says::Terminal,
+            ("verify", rest) => verify_of(rest)?,
             _ => return None,
         };
         Some(said)
@@ -249,19 +387,61 @@ impl fmt::Display for Says {
             Says::Switch => f.write_str("switch"),
             Says::Console(console) => write!(f, "console {console}"),
             Says::Inhibit { id, words } => {
-                let mut end = words.len().min(WORDS_MAX);
-                while !words.is_char_boundary(end) {
-                    end -= 1;
-                }
-                let words: String =
-                    words[..end].chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-                write!(f, "inhibit {id} {words}")
+                write!(f, "inhibit {id} {}", plain(words, WORDS_MAX, ' '))
             }
             Says::Uninhibit(id) => write!(f, "uninhibit {id}"),
             Says::SignOutReady => f.write_str("sign-out ready"),
             Says::SignOutCanceled => f.write_str("sign-out canceled"),
+            Says::Picture => f.write_str("picture"),
+            Says::Terminal => f.write_str("terminal"),
+            Says::Verify { id, bundle, within_ms, app, words } => {
+                let bundle = bundle.as_deref().unwrap_or("-");
+                let within = (*within_ms).min(WITHIN_MOST_MS);
+                let (app, words) = (plain(app, APP_MAX, ' '), plain(words, WORDS_MAX, ' '));
+                write!(f, "verify {id} {bundle} {within} {app}\t{words}")
+            }
         }
     }
+}
+
+/// `text` cut to `most` bytes, with each control character, the tab
+/// among them, made `with`, so that it stays one field of one line.
+fn plain(text: &str, most: usize, with: char) -> String {
+    let mut end = text.len().min(most);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].chars().map(|c| if c.is_control() { with } else { c }).collect()
+}
+
+/// A bundle's ID or a version: letters, digits, `.`, `-`, `_` and `+`,
+/// at most [`ID_MAX`] bytes.
+pub fn is_id(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= ID_MAX
+        && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+}
+
+/// The `verify` of `ID BUNDLE|- WITHIN_MS APP<TAB>WORDS`.
+fn verify_of(rest: &str) -> Option<Says> {
+    let mut words = rest.splitn(4, ' ');
+    let (id, bundle, within, texts) = (words.next()?, words.next()?, words.next()?, words.next()?);
+    let (app, words) = texts.split_once('\t')?;
+    let bundle = match bundle {
+        "-" => None,
+        id if is_id(id) => Some(id.to_owned()),
+        _ => return None,
+    };
+    let fits = |text: &str, most: usize| text.len() <= most && !text.contains(char::is_control);
+    if app.trim().is_empty() || !fits(app, APP_MAX) || !fits(words, WORDS_MAX) {
+        return None;
+    }
+    let within_ms = number_of(within)?;
+    if within_ms > WITHIN_MOST_MS {
+        return None;
+    }
+    let (app, words) = (app.to_owned(), words.to_owned());
+    Some(Says::Verify { id: number_of(id)?, bundle, within_ms, app, words })
 }
 
 /// A word of a line: lowercase letters, digits and `-`, as the
@@ -381,6 +561,17 @@ mod tests {
             Said::SignOut { forced: true },
             Said::Access { aid: "screen-reader".into(), on: true },
             Said::Access { aid: "sticky-keys".into(), on: false },
+            Said::PromptWaiting,
+            Said::PromptNone,
+            Said::Verified { id: 3, verdict: Verdict::Yes, words: String::new() },
+            Said::Verified {
+                id: 4,
+                verdict: Verdict::Unavailable,
+                words: "The session is locked.".into(),
+            },
+            Said::Updated { app: "org.dukovo.notes".into(), version: "1.2.0_3".into() },
+            Said::Picture { width: 640, height: 360 },
+            Said::Picture { width: 1, height: 1 },
         ];
         said.extend(Why::ALL.map(Said::GiveBack));
         for one in said {
@@ -409,6 +600,20 @@ mod tests {
             "access magnifier yes",
             "access Magnifier on",
             "access magnifier on now",
+            "prompt",
+            "prompt maybe",
+            "verified 3",
+            "verified x yes",
+            "verified 3 perhaps",
+            "updated org.dukovo.notes",
+            "updated org/dukovo 1.0",
+            "updated a 1.0 more",
+            "picture",
+            "picture 640",
+            "picture 0 360",
+            "picture 641 360",
+            "picture 640 360 more",
+            "picture -1 360",
         ] {
             assert_eq!(Said::parse(unknown), None, "{unknown:?}");
         }
@@ -431,6 +636,22 @@ mod tests {
             Says::Uninhibit(7),
             Says::SignOutReady,
             Says::SignOutCanceled,
+            Says::Picture,
+            Says::Terminal,
+            Says::Verify {
+                id: 9,
+                bundle: Some("org.dukovo.settings".into()),
+                within_ms: 300_000,
+                app: "Settings".into(),
+                words: "Change who may sign in".into(),
+            },
+            Says::Verify {
+                id: 10,
+                bundle: None,
+                within_ms: 0,
+                app: "window test".into(),
+                words: String::new(),
+            },
         ];
         for one in says {
             let line = one.line();
@@ -457,6 +678,27 @@ mod tests {
     }
 
     #[test]
+    fn the_texts_of_a_verify_are_made_to_fit_and_cannot_add_a_field() {
+        let says = Says::Verify {
+            id: 1,
+            bundle: None,
+            within_ms: 900_000,
+            app: format!("Notes\t{}", "n".repeat(100)),
+            words: format!("{}\nverify 2", "é".repeat(150)),
+        };
+        let line = says.line();
+        assert!(line.len() <= LINE_MAX);
+        assert_eq!(line.matches('\n').count(), 1);
+        assert_eq!(line.matches('\t').count(), 1);
+        let Some(Says::Verify { within_ms, app, words, .. }) =
+            Says::parse(line.trim_end_matches('\n'))
+        else {
+            panic!("{line:?}");
+        };
+        assert_eq!((within_ms, app.len(), words.len()), (WITHIN_MOST_MS, APP_MAX, WORDS_MAX));
+    }
+
+    #[test]
     fn lines_the_window_server_does_not_say_are_passed_over() {
         for unknown in [
             "",
@@ -477,6 +719,12 @@ mod tests {
             "sign-out",
             "sign-out maybe",
             "verify 1 app words 5",
+            "verify 1 - 5000 Notes",
+            "verify 1 - 5000 \twhy",
+            "verify 1 - 300001 Notes\twhy",
+            "verify 1 org/x 5000 Notes\twhy",
+            "verify x - 5000 Notes\twhy",
+            "picture now",
         ] {
             assert_eq!(Says::parse(unknown), None, "{unknown:?}");
         }

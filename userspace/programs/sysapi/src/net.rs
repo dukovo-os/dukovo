@@ -36,14 +36,35 @@ type Control = [u64; 16];
 /// what sendmsg(2) and write(2) fail with: EPIPE when the other end is
 /// closed.
 pub fn send_with_fds(stream: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
-    if fds.len() > FDS_MAX {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "too many descriptors for one message",
-        ));
-    }
     if fds.is_empty() {
         return (&mut &*stream).write_all(bytes);
+    }
+    let sent = send_once_with_fds(stream, bytes, fds)?;
+    let rest = &bytes[sent..];
+    if rest.is_empty() { Ok(()) } else { (&mut &*stream).write_all(rest) }
+}
+
+/// Sends what one message of `stream` takes of `bytes`, at least one
+/// byte, with `fds` (SCM_RIGHTS), and returns how many bytes it took: a
+/// socket that does not block may take fewer than all, and the
+/// descriptors go with the first. For a sender that writes the rest
+/// when the socket has room, as one that never waits does.
+///
+/// # Errors
+///
+/// `ErrorKind::InvalidInput` for no bytes or more than [`FDS_MAX`]
+/// descriptors, and what sendmsg(2) fails with: EAGAIN when a socket
+/// that does not block has no room, when nothing went.
+pub fn send_once_with_fds(
+    stream: &UnixStream,
+    bytes: &[u8],
+    fds: &[BorrowedFd<'_>],
+) -> io::Result<usize> {
+    if fds.len() > FDS_MAX || bytes.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a message of descriptors has at least a byte and at most FDS_MAX descriptors",
+        ));
     }
     let mut iov = libc::iovec { iov_base: bytes.as_ptr().cast_mut().cast(), iov_len: bytes.len() };
     let mut control: Control = [0; 16];
@@ -60,7 +81,7 @@ pub fn send_with_fds(stream: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) 
     // SAFETY: the control space holds one header and the descriptors, as
     // CMSG_SPACE said, and the macros point into it; sendmsg reads the
     // message, its bytes and its descriptors, which are borrowed, so open.
-    let sent = checked_size(unsafe {
+    checked_size(unsafe {
         let header = libc::CMSG_FIRSTHDR(&raw const message);
         (*header).cmsg_level = libc::SOL_SOCKET;
         (*header).cmsg_type = libc::SCM_RIGHTS;
@@ -70,9 +91,7 @@ pub fn send_with_fds(stream: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) 
             data.add(k * size_of::<c_int>()).cast::<c_int>().write_unaligned(fd.as_raw_fd());
         }
         libc::sendmsg(stream.as_raw_fd(), &raw const message, 0)
-    })?;
-    let rest = &bytes[sent..];
-    if rest.is_empty() { Ok(()) } else { (&mut &*stream).write_all(rest) }
+    })
 }
 
 /// Reads from `socket` into `buffer`, as read(2) does, and keeps the

@@ -55,6 +55,7 @@ mod follow;
 #[cfg(feature = "lab")]
 mod lab;
 mod mcp;
+mod picture;
 mod reports;
 mod session;
 mod sign_in;
@@ -150,6 +151,8 @@ impl Deref for Text {
 enum Content {
     Json(Value),
     File(File),
+    /// An account's picture, with its content type.
+    Picture(&'static str, Bytes),
     Events(events::Events),
     /// A follow of the log's events (ADR 0518).
     Follow(super::follow::Followed),
@@ -180,6 +183,16 @@ impl Reply {
         Reply {
             status: StatusCode::OK,
             content: Content::Json(value),
+            cookies: Vec::new(),
+            retry_after: None,
+        }
+    }
+
+    /// A 200 with the picture `bytes` of content type `kind`.
+    fn picture(kind: &'static str, bytes: Bytes) -> Reply {
+        Reply {
+            status: StatusCode::OK,
+            content: Content::Picture(kind, bytes),
             cookies: Vec::new(),
             retry_after: None,
         }
@@ -309,6 +322,9 @@ pub(super) enum Route {
     TerminalSocket,
     SignedIn,
     SignedInEnd,
+    Picture,
+    PictureSet,
+    PictureRemove,
     Phone,
     Once,
     OnceHead,
@@ -438,6 +454,9 @@ pub(super) const TABLE: &[Entry] = &[
     entry(Verb::Get, "/api/1/terminal", Route::TerminalSocket, Access::Full),
     entry(Verb::Get, "/api/1/accounts/{name}/sessions", Route::SignedIn, Access::Full),
     entry(Verb::Post, "/api/1/accounts/{name}/sessions/{id}/end", Route::SignedInEnd, Access::Full),
+    entry(Verb::Get, "/api/1/accounts/{name}/picture", Route::Picture, Access::Full),
+    entry(Verb::Post, "/api/1/accounts/{name}/picture", Route::PictureSet, Access::Full),
+    entry(Verb::Post, "/api/1/accounts/{name}/picture/remove", Route::PictureRemove, Access::Full),
     entry(Verb::Get, "/api/1/logs/follow", Route::Follow, Access::Full),
     entry(Verb::Get, "/api/1/console/fresh/{trial}", Route::Fresh, Access::Full),
     entry(Verb::Post, "/api/1/reports/drafts/{draft}/phone", Route::Phone, Access::Full),
@@ -1054,6 +1073,9 @@ async fn dispatch(
         (Route::TerminalSocket, Some(live)) => terminals::open(cx, &live),
         (Route::SignedIn, Some(live)) => signed_in::list(cx, &live),
         (Route::SignedInEnd, Some(live)) => signed_in::end(cx, &live),
+        (Route::Picture, Some(live)) => picture::show(cx, &live),
+        (Route::PictureSet, Some(live)) => picture::set(cx, &live).await,
+        (Route::PictureRemove, Some(live)) => picture::remove(cx, &live).await,
         (Route::Follow, Some(live)) => follow::open(cx, &live).await,
         (Route::Fresh, Some(_)) => session::fresh(cx).await,
         (Route::Phone, Some(live)) => reports::phone(cx, &live).await,
@@ -1268,6 +1290,9 @@ fn render(shared: &Shared, reply: Reply) -> Response<Body> {
             } else {
                 (Some(file.content_type), "no-cache", Full::new(file.bytes).boxed_unsync())
             }
+        }
+        Content::Picture(kind, bytes) => {
+            (Some(kind), "private, no-cache", Full::new(bytes).boxed_unsync())
         }
         Content::Events(events) => (Some("text/event-stream"), "no-store", events.boxed_unsync()),
         Content::Follow(body) => (Some("text/event-stream"), "no-store", body.boxed_unsync()),

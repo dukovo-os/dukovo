@@ -31,6 +31,9 @@
 
 /* The letter in a circle: four fixed colours with white letters of at least 4.5 to 1 */
 .acc-avatar { display: inline-grid; place-items: center; flex: none; width: 2.143rem; height: 2.143rem; border-radius: 50%; color: #fff; font-weight: 700; background: #1C62B0; }
+.acc-avatar { position: relative; overflow: hidden; }
+.acc-avatar.has-picture { color: transparent; }
+.acc-picture { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 .acc-avatar.big { width: 3.143rem; height: 3.143rem; font-size: 1.286rem; }
 .acc-avatar.shade-1 { background: #6B4FA0; }
 .acc-avatar.shade-2 { background: #2E7D4F; }

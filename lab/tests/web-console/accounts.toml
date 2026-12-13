@@ -47,7 +47,11 @@
 # accounts.asks, accounts.answer, accounts.groups, accounts.group-add,
 # accounts.group-members, accounts.group-rename, accounts.group-remove,
 # accounts.password-policy, accounts.password-policy-set, account.show,
-# account.name, account.password, account.key-add, account.key-remove.
+# account.name, account.password, account.key-add, account.key-remove,
+# accounts.guest-set, accounts.screens, accounts.screen-end, accounts.sign-in-screen,
+# accounts.sign-in-screen-set. The page's calls of these five are held by the
+# console's script tests (userspace/admin/tests); no step of this lab test drives
+# them in a browser yet.
 about = "The web console's Accounts page and Your account in each engine: the list against user list and lastlog, Add an account and its first sign-in, Can sign in to Dukovo Admin off, a new password, Disable and Enable, SSH keys and the only way in, Revoke, Remove second steps, the guards of the account in use, the sessions and terminals of an account ended by the person and by an administrator, a reader, the groups made, given members, renamed and removed, an account's last day and the mark for a new password, the password policy turned on and off, and the phone"
 time = "30m"
 host_needs = ["curl"]

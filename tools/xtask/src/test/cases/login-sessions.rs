@@ -12,9 +12,10 @@
 //! A program's `socket_peer` reports the login session of the process
 //! at the other end: the SSH session's program, which connects to a
 //! socket the console's program listens on, reads the console's, and the
-//! listener reads the SSH session's. `new_login` from a program that is
-//! not authd is refused with not_permitted. Last, display-test borrows the
-//! screens from consoled and lends them to a second holder: RECALL takes them back, the borrower reads
+//! listener reads the SSH session's. `new_login` and `signal_login` from
+//! a program that is not authd are refused with not_permitted. Last,
+//! display-test borrows the screens from consoled and lends them to a
+//! second holder: RECALL takes them back, the borrower reads
 //! EVENT_RECALLED and the lender is in front again; a holder that lent
 //! nothing is refused RECALL, and one the secure key has not raised is
 //! refused ATTENTION_PASS.
@@ -32,7 +33,7 @@ fn wait_for(file: &str, seconds: u32) -> String {
 /// The test.
 pub const CASE: Case = Case {
     name: "login-sessions",
-    about: "login sessions (ADR 1121): a console sign-in, an SSH sign-in and an at job each have a session of their own, of kind console, ssh and job, in /processes/N/status; who and users list the console's and the SSH one; a child keeps its parent's session; a program's socket_peer reports the session of the process at the other end; new_login from a program that is not authd is refused; RECALL takes the front back from a borrower, which reads EVENT_RECALLED, and a holder that lent nothing is refused it, as is ATTENTION_PASS from a holder that is not raised",
+    about: "login sessions (ADR 1121): a console sign-in, an SSH sign-in and an at job each have a session of their own, of kind console, ssh and job, in /processes/N/status; who and users list the console's and the SSH one; a child keeps its parent's session; a program's socket_peer reports the session of the process at the other end; new_login and signal_login from a program that is not authd are refused; RECALL takes the front back from a borrower, which reads EVENT_RECALLED, and a holder that lent nothing is refused it, as is ATTENTION_PASS from a holder that is not raised",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -224,6 +225,8 @@ fn login_sessions(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // Only authd names a login session.
     answer_prompt(vm, "$", &format!("clear; {PROGRAM} new-login"))?;
     vm.expect_screen(&["new_login: refused: not_permitted", "display-test: passed"])?;
+    answer_prompt(vm, "$", &format!("clear; {PROGRAM} signal-login"))?;
+    vm.expect_screen(&["signal_login: refused: not_permitted", "display-test: passed"])?;
 
     // RECALL and ATTENTION_PASS on the display layer, as the administrator
     // who may open it.

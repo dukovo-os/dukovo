@@ -660,6 +660,31 @@ pub fn live_login(number: u64) -> Option<crate::user::logins::Login> {
     })
 }
 
+/// Sends `sig` from `me` to every process in login session `number`,
+/// whoever runs it: the logins capability `me` holds stands in for
+/// `kill`'s check (radix-process(2)'s `signal_login`, ADR 1139). It looks
+/// in the object store, not the tree, so that a native process a session's
+/// process made, which never joined the tree, is reached too. Returns how
+/// many it reached that were not ending and had not the signal pending.
+/// SIGKILL and SIGSTOP still spare a number space's process 1 from inside
+/// its space, as `kill` does.
+pub fn signal_login(me: &ProcessRef, number: u64, sig: u32) -> Result<u32> {
+    if sig == 0 || sig > SIGNALS {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    let processes = objects::processes().ok_or(error(Kernel::NoMemory))?;
+    let info = Info { code: radix_posix::signal::SI_USER, errno: 0, pid: me.number(), status: 0 };
+    let mut count = 0u32;
+    for target in processes.iter().filter(|p| p.login().number == number) {
+        if !shielded(me, target, sig)
+            && signal::send_process(target, sig, info) != signal::Sent::Dropped
+        {
+            count = count.saturating_add(1);
+        }
+    }
+    Ok(count)
+}
+
 /// Whether process group `group` has a live member in session `session`.
 pub fn group_in_session(group: u64, session: u64) -> bool {
     with_tree(|tree| {

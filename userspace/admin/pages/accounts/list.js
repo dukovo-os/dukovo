@@ -12,6 +12,8 @@
 // administrator who has not unlocked sees the list without Last active, and a
 // reader sees Account and Can only. An administrator who has unlocked also
 // sees the asks of managed people, those that wait first, each with Yes and No.
+// An administrator also sees the Guest, with its switch, and the sign-in
+// screen's settings, which only an unlocked console reads (ADRs 1120 to 1127).
 
 import { fill, h, icon } from '../../dom.js';
 import { askRows, isManaged } from '../../lib/managed-model.js';
@@ -21,6 +23,8 @@ import { atMostEvery } from '../overview/refresh.js';
 import { answerAsk, asksSection } from './asks.js';
 import { avatar, bars } from './avatar.js';
 import { groupsSection } from './groups.js';
+import { guestCall, guestOf } from './screen-model.js';
+import { guestSection, screenSection } from './screen.js';
 import {
   accountHref, groupChips, keyCount, listRows, ruleWords, standingOf,
 } from './model.js';
@@ -41,15 +45,19 @@ const hasPage = (id) => PAGES.some((entry) => entry.id === id && entry.load !== 
  * which says which accounts are disabled and which have no password; when
  * each account was last active; and the keys of each account that has no
  * password (the list does not say whether it can sign in with a key).
- * And the asks of the managed people. Gives `{all, last, keys, asks}`;
- * `all`, `last` and `asks` are null when the server does not answer, and the
- * page then shows the person's list and no asks.
+ * And the asks of the managed people, the sessions at the screens and the
+ * sign-in screen's settings. Gives `{all, last, keys, asks, screens,
+ * settings}`; `all`, `last`, `asks`, `screens` and `settings` are null when
+ * the server does not answer, and the page then shows the person's list and
+ * no asks.
  */
 async function readAsAdministrator(view) {
-  const [all, last, asked] = await Promise.all([
+  const [all, last, asked, listed, settings] = await Promise.all([
     soft(view.api.get('/api/1/accounts/list/all')),
     soft(view.api.get('/api/1/sign-ins/last')),
     soft(view.api.get('/api/1/asks')),
+    soft(view.api.get('/api/1/screen/sessions')),
+    soft(view.api.get('/api/1/screen/settings')),
   ]);
   const whole = Array.isArray(all) ? all : null;
   const shown = await Promise.all((whole ?? []).filter((account) => account.password === 'none')
@@ -59,6 +67,8 @@ async function readAsAdministrator(view) {
     last: Array.isArray(last) ? new Map(last.map((one) => [one.name, one])) : null,
     keys: new Map(shown),
     asks: Array.isArray(asked?.asks) ? asked.asks : null,
+    screens: Array.isArray(listed) ? listed : null,
+    settings: typeof settings?.show_people === 'boolean' ? settings : null,
   };
 }
 
@@ -82,6 +92,9 @@ export async function showList(view, { add }) {
   let groups = null;
   /** The password policy, as `user policy --json` says it; null while the server does not answer, and for a person who is not an administrator, who is not shown it. */
   let policy = null;
+  /** The sessions at the screens, as `session list --json` gives them, and the sign-in screen's settings; null while they are not read, which only an unlocked console does. */
+  let screens = null;
+  let screenSettings = null;
   const content = h('div', { class: 'acc-list' }, h('div', { class: 'card acc-loading', 'aria-hidden': 'true' }, bars()));
   view.main.append(content);
 
@@ -100,7 +113,7 @@ export async function showList(view, { add }) {
   const rowOf = ({ account, own, disabled, can, last }) => h('tr', { class: own ? 'sel' : null },
     h('td', { 'data-label': 'Account' },
       h('div', { class: 'acc-who' },
-        avatar(account),
+        avatar(account, false, admin || own),
         h('span', {}, h('a', { href: accountHref(account.name) }, h('b', {}, account.name)),
           own && [' ', h('span', { class: 'pill info' }, 'Your account')],
           account.full_name && h('small', {}, account.full_name)))),
@@ -119,7 +132,8 @@ export async function showList(view, { add }) {
     const asked = standing === 'open' && asks !== null && (asks.length > 0 || accounts.some(isManaged))
       ? askRows(asks, view.time)
       : null;
-    const key = JSON.stringify([rows, rules, standing, asked, groups, policy]);
+    const guest = guestOf(accounts, screens);
+    const key = JSON.stringify([rows, rules, standing, asked, groups, policy, guest, screenSettings]);
     if (key === drawn) return;
     drawn = key;
     const withLast = rows.length > 0 && rows[0].last !== null;
@@ -139,6 +153,8 @@ export async function showList(view, { add }) {
       asked !== null && asksSection({ rows: asked, answer }),
       groups !== null && groupsSection({ groups, change: admin ? groupChanges() : null, session: view.session }),
       admin && policy !== null && policySection({ policy, change: policyChange, session: view.session }),
+      admin && guestSection({ guest, toggle: toggleGuest }),
+      admin && screenSection({ settings: screenSettings, locked: standing !== 'open', change: changeScreen }),
       rows.length === 1 && h('p', { class: 'muted' }, 'Add the people who use this server, so that each signs in as themselves.'));
   }
 
@@ -164,6 +180,44 @@ export async function showList(view, { add }) {
     if (await openPolicy(view, { policy })) read();
   };
 
+  /** Turns the guest on, or off: with a guest session that runs, it asks before that session is ended. */
+  async function toggleGuest(button) {
+    if (!guestOf(accounts, screens).on) {
+      const call = guestCall(true);
+      const done = await view.api.run(call.action, call.args, {
+        button, words: { unlock: 'turn the guest on', done: 'The guest is on.' },
+      });
+      if (done.ok) read();
+      return;
+    }
+    if (!isUnlocked() && !(await askToUnlock(view.session, 'turn the guest off'))) return;
+    // A session may have begun or ended since the page read the list.
+    const running = guestOf(accounts, await soft(view.api.get('/api/1/screen/sessions'))).running;
+    if (running) {
+      const { openGuestOff } = await import('./screen-dialog.js');
+      if (await openGuestOff(view, { running })) read();
+      return;
+    }
+    const call = guestCall(false);
+    const done = await view.api.run(call.action, call.args, {
+      button, words: { unlock: 'turn the guest off', done: 'The guest is off.' },
+    });
+    if (done.ok) read();
+  }
+
+  /** Opens the dialog of the sign-in screen's settings once the console is unlocked, and reads the page again when it changed them. */
+  async function changeScreen() {
+    if (!isUnlocked() && !(await askToUnlock(view.session, 'change the sign-in screen'))) return;
+    // The settings are read when the console is unlocked; one that was unlocked a moment ago has them in a read soon.
+    const settings = screenSettings ?? await soft(view.api.get('/api/1/screen/settings'));
+    if (typeof settings?.show_people !== 'boolean') {
+      view.notice('The sign-in screen\'s settings could not be read just now. Try again in a moment.', { kind: 'warn' });
+      return;
+    }
+    const { openScreen } = await import('./screen-dialog.js');
+    if (await openScreen(view, { settings, accounts })) read();
+  }
+
   /** Says yes or no to an ask, and reads the accounts again when it was answered. */
   async function answer(row, yes, button) {
     if (await answerAsk(view, row, yes, button)) read();
@@ -183,12 +237,14 @@ export async function showList(view, { add }) {
       const more = admin && isUnlocked() && Array.isArray(found)
         ? await readAsAdministrator(view)
         : {
-          all: null, last: null, keys: new Map(), asks: null,
+          all: null, last: null, keys: new Map(), asks: null, screens: null, settings: null,
         };
       if (mine !== latest) return;
       accounts = more.all ?? (Array.isArray(found) ? found : []);
       groups = Array.isArray(grouped?.groups) ? grouped.groups : null;
       policy = typeof policed?.on === 'boolean' ? policed : null;
+      screens = more.screens;
+      screenSettings = more.settings;
       if (failed) {
         failed = false;
         view.slot.replaceChildren();

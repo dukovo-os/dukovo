@@ -10,7 +10,7 @@
 //! hold a character of a password: a field is read as its label and
 //! its count. The words match what [`crate::draw`] shows.
 
-use crate::draw::{NEW_PASSWORD_HEADING, SECURE_KEY_WORDS, button_words};
+use crate::draw::{NEW_PASSWORD_HEADING, PROMPT_FOOT, SECURE_KEY_WORDS, button_words};
 use crate::view::{
     Button, Control, Entry, Field, FieldText, FieldView, Line, Mark, Page, Purpose, View,
 };
@@ -68,11 +68,27 @@ pub fn page(view: &View) -> String {
             }
         }
         Page::Note(note) => said.push(note.words.clone()),
+        Page::Prompt(prompt) => {
+            said.push(prompt.heading.clone());
+            said.extend(prompt.command.iter().map(|command| command.shown.clone()));
+            said.extend(prompt.asked_by.iter().cloned());
+            said.push(if prompt.warning {
+                format!("Warning: {}", prompt.words)
+            } else {
+                prompt.words.clone()
+            });
+        }
     }
     said.extend(
         view.controls().into_iter().filter(|&at| on_the_page(at)).map(|at| control(view, at)),
     );
     said.extend(lines(&view.page).iter().map(line_words));
+    if let Page::Prompt(prompt) = &view.page {
+        if prompt.checking {
+            said.push("Checking".to_owned());
+        }
+        said.push(PROMPT_FOOT.to_owned());
+    }
     said.extend(view.notice.iter().cloned());
     said.join("\n")
 }
@@ -82,8 +98,8 @@ pub fn page(view: &View) -> String {
 pub fn control(view: &View, control: Control) -> String {
     match control {
         Control::Tile(at) => match tile(view, at) {
-            Some((shown, true)) => format!("{shown}, signed in, button"),
-            Some((shown, false)) => format!("{shown}, button"),
+            Some((shown, Some(under))) => format!("{shown}, {}, button", under.to_lowercase()),
+            Some((shown, None)) => format!("{shown}, button"),
             None => "Person, button".to_owned(),
         },
         Control::TilesBefore => "Earlier people, button".to_owned(),
@@ -91,6 +107,9 @@ pub fn control(view: &View, control: Control) -> String {
         Control::Field(field) => field_words(field, field_view(view, field)),
         Control::Go => match &view.page {
             Page::Panel(panel) if panel.purpose == Purpose::Unlock => "Unlock, button".to_owned(),
+            Page::Prompt(prompt) => {
+                format!("{}, button", prompt.choices.first().map_or("Go", |first| first.words()))
+            }
             _ => "Sign in, button".to_owned(),
         },
         Control::Button(button) => format!("{}, button", button_words(view, button)),
@@ -113,10 +132,10 @@ fn on_the_page(control: Control) -> bool {
     )
 }
 
-/// The name and whether the person is signed in, of tile `at`.
-fn tile(view: &View, at: usize) -> Option<(&str, bool)> {
+/// The name and the line under it, of tile `at`.
+fn tile(view: &View, at: usize) -> Option<(&str, Option<&'static str>)> {
     let Page::People(people) = &view.page else { return None };
-    people.tiles.get(at).map(|tile| (tile.shown.as_str(), tile.signed_in))
+    people.tiles.get(at).map(|tile| (tile.shown.as_str(), tile.under()))
 }
 
 /// The field the page shows as `field`.
@@ -127,7 +146,8 @@ fn field_view(view: &View, field: Field) -> Option<&FieldView> {
         Page::NewPassword(new) => [&new.new, &new.again].into_iter().find(found),
         Page::ChangePassword(change) => change.fields.iter().find(found),
         Page::PowerCheck(check) => check.administrator.iter().flatten().find(found),
-        _ => None,
+        Page::Prompt(prompt) => prompt.password.iter().find(found),
+        Page::People(_) | Page::Secure(_) | Page::Note(_) => None,
     }
 }
 
@@ -135,7 +155,7 @@ fn field_view(view: &View, field: Field) -> Option<&FieldView> {
 fn password_of(entry: &Entry) -> Option<&FieldView> {
     match entry {
         Entry::Field(field) => Some(field),
-        Entry::Button => None,
+        Entry::Button | Entry::AskForTime => None,
     }
 }
 
@@ -162,6 +182,7 @@ fn lines(page: &Page) -> &[Line] {
         Page::NewPassword(new) => &new.lines,
         Page::ChangePassword(change) => &change.lines,
         Page::PowerCheck(check) => &check.lines,
+        Page::Prompt(prompt) => &prompt.lines,
         Page::People(_) | Page::Secure(_) | Page::Note(_) => &[],
     }
 }
@@ -179,12 +200,12 @@ mod tests {
     use super::*;
     use crate::secret::Secret;
     use crate::view::{
-        Aid, ChangePassword, Corners, NewPassword, Note, Panel, People, Person, PowerCheck,
-        PowerItem, Secure, TileView,
+        Aid, ChangePassword, Command, Corners, NewPassword, Note, Panel, People, Person,
+        PowerCheck, PowerItem, Prompt, Secure, TileView,
     };
 
     fn person() -> Person {
-        Person { shown: "Ana Lima".into(), account: "ana".into() }
+        Person { shown: "Ana Lima".into(), account: "ana".into(), picture: None }
     }
 
     fn hidden(field: Field, count: usize) -> FieldView {
@@ -215,12 +236,28 @@ mod tests {
         })
     }
 
+    fn prompt(count: usize) -> Prompt {
+        Prompt {
+            heading: "Terminal wants to run a command as administrator".into(),
+            command: Some(Command { shown: "service restart sshd \u{2026}".into(), cut: true }),
+            asked_by: Some("Asked by elevate, started in Terminal by ana".into()),
+            words: "Type ana's password to allow it.".into(),
+            warning: false,
+            password: Some(hidden(Field::Password, count)),
+            lines: Vec::new(),
+            choices: vec![Button::Allow, Button::Cancel],
+            checking: false,
+        }
+    }
+
     #[test]
     fn a_tile_is_read_with_whether_the_person_is_signed_in() {
         let tiles = ["Ana Lima", "Ben Ortiz"].map(|shown| TileView {
             shown: shown.into(),
             account: "x".into(),
             signed_in: shown == "Ana Lima",
+            picture: None,
+            guest: None,
         });
         let screen = view(Page::People(People { tiles: tiles.to_vec(), first: 0 }));
         assert_eq!(control(&screen, Control::Tile(0)), "Ana Lima, signed in, button");
@@ -301,6 +338,7 @@ mod tests {
                 choices: vec![Button::Lock, Button::Cancel],
             }),
             Page::Note(Note { words: "The desktop is starting.".into(), button: None }),
+            Page::Prompt(prompt(count)),
         ]
     }
 
@@ -342,5 +380,50 @@ mod tests {
             control(&administrator, Control::Field(Field::AdministratorName)),
             "Administrator, ana, field"
         );
+    }
+
+    #[test]
+    fn a_prompt_is_read_whole_from_its_heading_to_the_foot() {
+        let screen = view(Page::Prompt(prompt(5)));
+        let said = page(&screen);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "Terminal wants to run a command as administrator",
+                "service restart sshd \u{2026}",
+                "Asked by elevate, started in Terminal by ana",
+                "Type ana's password to allow it.",
+                "Show all, button",
+                "Password, 5 characters, field",
+                "Allow, button",
+                "Allow, button",
+                "Cancel, button",
+                PROMPT_FOOT,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_warning_is_read_as_one_and_a_prompt_that_waits_says_so() {
+        let mut waiting = prompt(0);
+        waiting.warning = true;
+        waiting.checking = true;
+        waiting.command = None;
+        let screen = view(Page::Prompt(waiting));
+        let said = page(&screen);
+        assert!(said.contains("Warning: Type ana's password to allow it."));
+        let lines: Vec<&str> = said.lines().collect();
+        let checking = lines.iter().position(|&line| line == "Checking").unwrap();
+        assert_eq!(lines[checking + 1], PROMPT_FOOT);
+        assert!(!said.contains("Allow, button"));
+    }
+
+    #[test]
+    fn the_go_arrow_of_a_prompt_says_what_the_first_choice_does() {
+        let screen = view(Page::Prompt(prompt(0)));
+        assert_eq!(control(&screen, Control::Go), "Allow, button");
+        assert_eq!(control(&screen, Control::Button(Button::ShowAll)), "Show all, button");
+        assert_eq!(control(&screen, Control::Field(Field::Password)), "Password, empty, field");
     }
 }

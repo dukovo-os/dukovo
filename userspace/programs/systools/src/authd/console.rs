@@ -894,6 +894,9 @@ fn may_sign_in(files: &Files, user: &User) -> Result<(), String> {
                     makes changes there once the session is unlocked"
             .into());
     }
+    if files.is_guest(user) {
+        return Err(super::guest::AT_THE_SCREEN_ALONE.into());
+    }
     if files.disabled(&user.name) {
         return Err(format!("the account {} is disabled", user.name));
     }

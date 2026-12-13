@@ -645,6 +645,22 @@ const FOLLOW: &[Kind] = &[
 /// session is locked.
 const SIGNED_IN: &[Kind] = &[Kind::BadRequest, Kind::NotAdmin, Kind::Locked, Kind::Internal];
 
+/// What an account's picture can answer with besides: another account's,
+/// asked by one who is not an administrator, and an account with none.
+const PICTURE: &[Kind] = &[Kind::BadRequest, Kind::NotAdmin, Kind::NoRoute, Kind::Internal];
+
+/// What setting or removing an account's picture can answer with besides:
+/// another account's, asked by one who is not an administrator, a locked
+/// session, a picture that is none or too large, and the command's refusal.
+const PICTURE_SET: &[Kind] = &[
+    Kind::BadRequest,
+    Kind::BadValue,
+    Kind::NotAdmin,
+    Kind::Locked,
+    Kind::CommandFailed,
+    Kind::Internal,
+];
+
 /// What ending one of them can answer with besides: the session in use,
 /// which Sign out ends, and one that has ended already.
 const SIGNED_IN_END: &[Kind] = &[
@@ -740,6 +756,8 @@ fn own_kinds(route: Route) -> &'static [Kind] {
         Route::TerminalSocket => SOCKET,
         Route::SignedIn => SIGNED_IN,
         Route::SignedInEnd => SIGNED_IN_END,
+        Route::Picture => PICTURE,
+        Route::PictureSet | Route::PictureRemove => PICTURE_SET,
         Route::Phone => PHONE,
         // A link used, or none, in plain words for a phone; too many tries
         // from its address.
@@ -1092,6 +1110,13 @@ fn success_of(route: Route) -> (&'static str, Value) {
                 },
             })),
         ),
+        Route::Picture => (
+            "200",
+            json!({
+                "description": "The account's picture, as authd keeps it.",
+                "content": { "image/png": {}, "image/jpeg": {} },
+            }),
+        ),
         Route::Once | Route::OnceHead => (
             "200",
             json!({
@@ -1142,6 +1167,9 @@ fn summary(route: Route) -> &'static str {
         Route::Session => "Says who is signed in and what the page needs to go on.",
         Route::SignedIn => "Lists an account's console sessions and terminals.",
         Route::SignedInEnd => "Ends another console session of an account, as a sign-out does.",
+        Route::Picture => "Gives an account's picture, a PNG or JPEG file.",
+        Route::PictureSet => "Sets an account's picture from a PNG or JPEG file in base64.",
+        Route::PictureRemove => "Takes an account's picture away.",
         Route::SignOut => "Ends the session.",
         Route::Unlock => "Unlocks the session with a password, a code or a passkey.",
         Route::UnlockPasskeyOptions => "Asks what a passkey is to answer, to unlock.",

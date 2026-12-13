@@ -133,23 +133,26 @@ export const keyCount = (shown) => (Array.isArray(shown?.keys) ? shown.keys.filt
  * Whether End is offered on `row` (a row of `signedIn`) in `view`. The
  * session in use is Sign out's; the person ends their own other browsers and
  * terminals, and an unlocked administrator ends anything of another account.
- * A session at the machine is ended by `user end`, which is an
- * administrator's and never of the account in use (ADM-136).
+ * A session at the machine is ended by `user end`, and one at a screen by
+ * `session end`: an administrator's, and `user end`'s never of the account
+ * in use (ADM-136).
  */
 export function mayEnd(row, view) {
   if (row.this) return false;
   if (view === 'full') return true;
-  return view === 'own' && row.scope !== 'machine';
+  return view === 'own' && row.scope !== 'machine' && row.scope !== 'screen';
 }
 
 /**
  * What End asks for on `row`: `{path}` for a console session or a terminal,
  * which are routes of admind's own, and `{action, args}` for a session at
- * the machine, which `accounts.end` ends.
+ * the machine, which `accounts.end` ends, and one at a screen, which
+ * `accounts.screen-end` ends.
  */
 export function endCall(name, row) {
   if (row.scope === 'console') return { path: `/api/1/accounts/${encodeURIComponent(name)}/sessions/${encodeURIComponent(row.id)}/end` };
   if (row.scope === 'terminal') return { path: `/api/1/terminals/${encodeURIComponent(row.id)}/end` };
+  if (row.scope === 'screen') return { action: 'accounts.screen-end', args: { session: row.id } };
   return { action: 'accounts.end', args: { name, session: row.id } };
 }
 

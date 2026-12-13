@@ -584,3 +584,10 @@ SPDX-License-Identifier = "LicenseRef-Dukovo-Marks"
 path = ["boot/speech/clips/*.ima", "boot/speech/clips.toml"]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors, with eSpeak NG's voice data"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# A small JPEG the sign-in screen's picture decoder is tested on
+# (userspace/programs/session-screens/src/picture.rs), made for the test.
+[[annotations]]
+path = "userspace/programs/session-screens/tests/picture.jpg"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"

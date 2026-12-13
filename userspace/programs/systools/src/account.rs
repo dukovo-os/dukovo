@@ -34,6 +34,7 @@ use crate::util::{self, Fail, fail, usage};
 mod ends;
 pub(crate) mod keys;
 mod password_policy;
+mod picture;
 mod read;
 mod rules;
 mod second;
@@ -237,6 +238,8 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
                 user rules [--preset strict | balanced | light] [--installs allowed | ask | never]\n                \
                            [--places screen,ssh,shares] [--hours WINDOW]... [--no-hours]\n                \
                            [--more MINUTES] name\n       \
+                user picture name file\n       \
+                user picture name --remove\n       \
                 user ask time MINUTES\n       \
                 user asks [--json]\n       \
                 user answer ask yes | no\n       \
@@ -253,8 +256,8 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
             }
             Some(other) => Err(args.unknown(&other)),
             None => Err(usage(format!(
-                "which? add, list, show, disable, enable, remove, rename, set, policy, rules, ask, \
-                 asks, answer, key, end, steps or token\n{help}"
+                "which? add, list, show, disable, enable, remove, rename, set, policy, rules, picture, \
+                 ask, asks, answer, key, end, steps or token\n{help}"
             ))),
         };
     };
@@ -269,6 +272,7 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
         Some("set") => set(args),
         Some("policy") => password_policy::policy(args),
         Some("rules") => rules::rules(args),
+        Some("picture") => picture::picture(args),
         Some("ask") => rules::ask_for(args),
         Some("asks") => rules::asks(args),
         Some("answer") => rules::answer(args),

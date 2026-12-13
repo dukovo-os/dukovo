@@ -16,6 +16,9 @@
 //! lent the front again until authd says the person's password was
 //! right for that lock ([`Sessions::unlocked`] checks the lock's
 //! generation), and none is lent while the secure key's screen shows.
+//! A prompt a program of the session asks for is shown by sessiond,
+//! which holds the front for it ([`Sessions::prompt`]) only while that
+//! session is the person's, unlocked and in front.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -141,6 +144,9 @@ pub enum Do {
     End(Number, bool),
     /// Have consoled show this text console, and give it the front.
     LeaveFor(u32),
+    /// Ask authd to start a terminal in the session, as its person
+    /// (`screen-terminal`).
+    Terminal(Number),
 }
 
 /// A line of a window server that came out of turn, for the log.
@@ -172,6 +178,9 @@ pub struct Sessions {
     /// Whether the screens are off for idle: nothing is lent until the
     /// next input turns them on.
     dark: bool,
+    /// The session whose prompt sessiond shows: it is not lent the
+    /// front until the prompts are done ([`Sessions::prompt_done`]).
+    prompting: Option<Number>,
 }
 
 impl Sessions {
@@ -206,6 +215,45 @@ impl Sessions {
     /// The session the person works in.
     pub fn chosen(&self) -> Option<Number> {
         self.chosen
+    }
+
+    /// The session whose prompt sessiond shows, if it shows one.
+    pub fn prompting(&self) -> Option<Number> {
+        self.prompting
+    }
+
+    /// Session `number` has a prompt to show, at `now`: whether it may
+    /// show now, with the steps that bring sessiond in front for it. It
+    /// may while the session is the person's, up, unlocked and in front,
+    /// or under the secure key's screen, which shows it in place of the
+    /// secure screen's choices; then the session is asked for the front
+    /// (`give-back prompt`), and is not lent it again until
+    /// [`Sessions::prompt_done`]. Otherwise it waits.
+    pub fn prompt(&mut self, number: Number, now: u64) -> (bool, Vec<Do>) {
+        if self.prompting == Some(number) {
+            return (true, Vec::new());
+        }
+        let working = self.chosen == Some(number)
+            && self.sessions.get(&number).is_some_and(|session| {
+                session.phase == Phase::Up && !session.locked && !session.signing_out
+            });
+        let raised_over = self.raised && self.lent == Some(number);
+        if !working || self.dark || !(self.front() == Some(number) || raised_over) {
+            return (false, Vec::new());
+        }
+        self.prompting = Some(number);
+        // The raise holds the front already; else it is asked back.
+        let done = if raised_over { Vec::new() } else { self.settle(now) };
+        (true, done)
+    }
+
+    /// The prompts sessiond showed for a session are done, at `now`: the
+    /// session is in front again, as it was.
+    pub fn prompt_done(&mut self, now: u64) -> Vec<Do> {
+        if self.prompting.take().is_none() {
+            return Vec::new();
+        }
+        self.settle(now)
     }
 
     /// The session of `number`.
@@ -344,9 +392,12 @@ impl Sessions {
             }
             // What the person asks of the session in front, and of no
             // other: a window server behind hears no keys.
-            Says::Lock | Says::Switch | Says::Console(_) if !in_front => {
+            Says::Lock | Says::Switch | Says::Console(_) | Says::Terminal if !in_front => {
                 return Err(OutOfTurn("asked while not in front"));
             }
+            // In front is unlocked; a lock is taken as asked first.
+            Says::Terminal if session.locked => return Err(OutOfTurn("asked while locked")),
+            Says::Terminal => return Ok(vec![Do::Terminal(number)]),
             Says::Lock => return Ok(self.lock(number, Locks::Asked, now)),
             Says::Switch => return Ok(self.switch(now)),
             Says::Console(console) if CONSOLES.contains(&console) => {
@@ -364,6 +415,9 @@ impl Sessions {
             Says::SignOutReady | Says::SignOutCanceled => {
                 return Err(OutOfTurn("no sign-out was asked"));
             }
+            // sessiond's prompts take these, before the session table
+            // hears the rest.
+            Says::Verify { .. } | Says::Picture => return Err(OutOfTurn("not the table's")),
         }
         done.extend(self.settle(now));
         Ok(done)
@@ -689,18 +743,30 @@ impl Sessions {
 
     /// The step that brings who is in front closer to who should be.
     fn settle(&mut self, now: u64) -> Vec<Do> {
+        let working = |sessions: &Sessions, number: &Number| {
+            sessions
+                .sessions
+                .get(number)
+                .is_some_and(|s| s.phase == Phase::Up && !s.locked && !s.signing_out)
+        };
+        // A prompt shows only for the person's session while it works:
+        // one that locked, ended or is no longer theirs has its prompts
+        // wait again.
+        if let Some(prompting) = self.prompting
+            && (self.chosen != Some(prompting) || !working(self, &prompting))
+        {
+            self.prompting = None;
+        }
         if !self.stacked || self.raised || self.dark {
             return Vec::new();
         }
-        let wanted = self.chosen.filter(|number| {
-            self.sessions
-                .get(number)
-                .is_some_and(|s| s.phase == Phase::Up && !s.locked && !s.signing_out)
-        });
+        let wanted =
+            self.chosen.filter(|number| working(self, number) && self.prompting != Some(*number));
         match (self.lent, wanted) {
             (Some(lent), wanted) if wanted != Some(lent) => {
                 let why = match self.sessions.get(&lent) {
                     Some(session) if session.locked => Why::Lock,
+                    _ if self.prompting == Some(lent) => Why::Prompt,
                     _ => Why::Switch,
                 };
                 self.take_back(Some(why), now)
@@ -743,6 +809,65 @@ mod tests {
         assert_eq!(sessions.layer(Layer::Back, 2 * S), []);
         assert_eq!(sessions.front(), Some(40));
         sessions
+    }
+
+    #[test]
+    fn a_prompt_takes_the_front_from_its_session_until_it_is_done() {
+        let mut sessions = ana_in_front();
+        let (shows, done) = sessions.prompt(40, 10 * S);
+        assert!(shows);
+        assert_eq!(done, [Do::Say(40, Said::GiveBack(Why::Prompt))]);
+        assert_eq!(sessions.prompting(), Some(40));
+        // Asked again while it shows: nothing more.
+        assert_eq!(sessions.prompt(40, 10 * S), (true, Vec::new()));
+        // The window server gives the front back: sessiond shows the
+        // prompt, and the session is not lent the front.
+        assert_eq!(sessions.layer(Layer::Front, 10 * S + 1), []);
+        assert!(sessions.shows_own());
+        assert_eq!(sessions.get(40).unwrap().phase, Phase::Up);
+        assert_eq!(sessions.prompt_done(11 * S), [Do::Lend(40), Do::Say(40, Said::Front)]);
+        assert_eq!(sessions.prompting(), None);
+        assert_eq!(sessions.prompt_done(12 * S), []);
+    }
+
+    #[test]
+    fn a_prompt_waits_while_its_session_is_locked_or_not_in_front() {
+        let mut sessions = ana_in_front();
+        sessions.lock(40, Locks::AtOnce, 10 * S);
+        sessions.layer(Layer::Front, 10 * S);
+        assert_eq!(sessions.prompt(40, 11 * S), (false, Vec::new()));
+        // Another session's prompt never shows over this one.
+        let mut sessions = ana_in_front();
+        assert_eq!(sessions.prompt(41, 11 * S), (false, Vec::new()));
+        // Nor one while the screens are off.
+        sessions.set_dark(true, 12 * S);
+        sessions.layer(Layer::Front, 12 * S);
+        assert_eq!(sessions.prompt(40, 13 * S), (false, Vec::new()));
+    }
+
+    #[test]
+    fn a_session_that_locks_under_its_prompt_has_it_wait_again() {
+        let mut sessions = ana_in_front();
+        sessions.prompt(40, 10 * S);
+        sessions.layer(Layer::Front, 10 * S + 1);
+        sessions.lock(40, Locks::AtOnce, 20 * S);
+        assert_eq!(sessions.prompting(), None);
+        // Its unlock brings the session back, and the prompt may show
+        // again once it is in front.
+        let generation = sessions.generation(40).unwrap();
+        let done = sessions.unlocked(40, generation, 21 * S);
+        assert_eq!(done, [Do::Say(40, Said::Unlocked), Do::Lend(40), Do::Say(40, Said::Front)]);
+    }
+
+    #[test]
+    fn under_the_secure_key_a_prompt_shows_without_asking_for_the_front() {
+        let mut sessions = ana_in_front();
+        assert_eq!(sessions.layer(Layer::Raised, 10 * S), []);
+        assert_eq!(sessions.prompt(40, 10 * S), (true, Vec::new()));
+        // Done, then the raise ends: the session is in front as it was.
+        assert_eq!(sessions.prompt_done(11 * S), []);
+        assert_eq!(sessions.secure_done(false, false), [Do::AttentionEnd]);
+        assert_eq!(sessions.lent(), Some(40));
     }
 
     #[test]
@@ -865,9 +990,11 @@ mod tests {
     #[test]
     fn a_window_server_behind_or_locked_is_not_heard_asking() {
         let mut sessions = ana_in_front();
+        // A terminal is the session in front's, started as its person.
+        assert_eq!(sessions.said(40, Says::Terminal, 2 * S), Ok(vec![Do::Terminal(40)]));
         sessions.opened(41, "ben", 3 * S);
         sessions.said(41, Says::Up, 4 * S).unwrap();
-        for says in [Says::Lock, Says::Switch, Says::Console(2)] {
+        for says in [Says::Lock, Says::Switch, Says::Console(2), Says::Terminal] {
             assert!(sessions.said(41, says, 5 * S).is_err());
         }
         assert!(sessions.said(40, Says::Console(7), 5 * S).is_err());
@@ -876,6 +1003,7 @@ mod tests {
         assert!(sessions.said(99, Says::Up, 5 * S).is_err());
         sessions.lock(40, Locks::Asked, 6 * S);
         assert!(sessions.said(40, Says::Console(2), 6 * S).is_err());
+        assert!(sessions.said(40, Says::Terminal, 6 * S).is_err());
         // What changes nothing of the front is heard from any session.
         assert!(
             sessions.said(41, Says::Settings { lock_after: 60, lock_on_lid: false }, 7 * S).is_ok()

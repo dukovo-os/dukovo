@@ -2113,6 +2113,9 @@ pub fn method(
         process::JOIN_LOGIN if ProcessRef::ptr_eq(target, &user.process) => {
             super::logins::join_login(user, label, args)
         }
+        process::SIGNAL_LOGIN if ProcessRef::ptr_eq(target, &user.process) => {
+            super::logins::signal_login(user, label, args)
+        }
         process::SAVE => super::checkpoint::save(target, label, args),
         process::SAVE_THREAD => super::checkpoint::save_thread(target, label, args),
         process::RESTORE => super::checkpoint::restore(user, target, label, args),

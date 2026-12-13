@@ -41,6 +41,9 @@ pub struct Settings {
     pub secure_key_required: bool,
     /// How the sign-in screen looks.
     pub look: Look,
+    /// The account whose session opens by itself at the boot
+    /// (`auto-sign-in`), with no password.
+    pub auto_sign_in: Option<String>,
 }
 
 impl Default for Settings {
@@ -56,6 +59,7 @@ impl Default for Settings {
                 intensity: None,
                 size: "normal".into(),
             },
+            auto_sign_in: None,
         }
     }
 }
@@ -124,9 +128,16 @@ impl Settings {
                         self.idle.sign_in_screen_off = s;
                     }
                 }
-                // Read by the battery (L2b) and by authd at the boot
-                // (`session auto`): known, and not sessiond's here.
-                "screen-off-on-battery" | "auto-sign-in" => {}
+                // authd checks the account again when it is asked to
+                // open its session (SES-104).
+                "auto-sign-in" => match value.as_str() {
+                    Some(name) if accounts::check_name(name).is_ok() => {
+                        self.auto_sign_in = Some(name.to_owned());
+                    }
+                    _ => problems.push(format!("{SESSION}: auto-sign-in: not an account's name")),
+                },
+                // Read by the battery (L2b): known, and not sessiond's here.
+                "screen-off-on-battery" => {}
                 other => problems.push(format!("{SESSION}: {other}: no such key")),
             }
         }
@@ -216,6 +227,10 @@ mod tests {
         let (settings, problems) = Settings::of("show-people = ", "", "");
         assert!(settings.show_people);
         assert_eq!(problems.len(), 1);
+        let (settings, problems) = Settings::of("auto-sign-in = \"ana\"\n", "", "");
+        assert_eq!((settings.auto_sign_in.as_deref(), problems.len()), (Some("ana"), 0));
+        let (settings, problems) = Settings::of("auto-sign-in = \"../root\"\n", "", "");
+        assert_eq!((settings.auto_sign_in, problems.len()), (None, 1));
     }
 
     #[test]

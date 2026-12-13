@@ -1206,9 +1206,11 @@ jobs:
             # run, the Linux base, the suite's programs or the suite itself.
             echo "linux=$(needs '^(kernel/radix/src/user/linux/|kernel/lib/(linux|bpf)/|userspace/programs/linuxd/|userspace/programs/systools/src/linux/|userspace/linux/|userspace/posix/linux/|ports/linux-base/|tools/xtask/src/test/linux(_suite\.rs|-suite-skips\.txt))')"
             # The wheels are built for a pull request that changes the recipes,
-            # the Python ports and what they are built on (the C library, the
-            # C++ runtime, Rust's standard library and crates, maturin, and
-            # the ports whose static libraries python3 links), or the code and
+            # the Python ports and what they are built on (the kernel's
+            # interface, from which the C library and Rust's standard library
+            # are built again, the C library, the C++ runtime, Rust's standard
+            # library and crates, maturin, and the ports whose static
+            # libraries python3 links), or the code and
             # the policy that build, check and write them: ob's wheels, its
             # ELF reader, its ports, its rustc wrapper and its CRC, and dkv's
             # zip and base64. So are the ports of Python applications, which
@@ -1218,7 +1220,7 @@ jobs:
             # or to the boot test of one: the bundles exist only in a run
             # whose wheels job built them, or in the cache of an earlier run
             # whose key, which names all of this, is the same.
-            echo "wheels=$(needs '^(wheels/|ports/(python|python3\.12|libffi|openssl|zlib|xz|zstd|bzip2|libedit|ncurses|sqlite|mlibc|llvm-runtimes|rust-std|rust-crates|maturin|libxml2|libxslt|libjpeg-turbo|freetype|libwebp|libyaml|abseil-cpp|re2|postgresql|open-webui)/|tools/xtask/src/(wheels(\.rs|/)|python_packages(\.rs|/)|bundles(\.rs|/)|elf/|ports\.rs|npm\.rs|licenses\.rs|repro\.rs|rustc_wrapper\.rs|image\.rs|test/cases/open-webui\.rs)|userspace/programs/(dkv|manifest)/)')"
+            echo "wheels=$(needs '^(wheels/|abi/|ports/(python|python3\.12|libffi|openssl|zlib|xz|zstd|bzip2|libedit|ncurses|sqlite|mlibc|llvm-runtimes|rust-std|rust-crates|maturin|libxml2|libxslt|libjpeg-turbo|freetype|libwebp|libyaml|abseil-cpp|re2|postgresql|open-webui)/|tools/xtask/src/(wheels(\.rs|/)|python_packages(\.rs|/)|bundles(\.rs|/)|elf/|ports\.rs|npm\.rs|licenses\.rs|repro\.rs|rustc_wrapper\.rs|image\.rs|test/cases/open-webui\.rs)|userspace/programs/(dkv|manifest)/)')"
             # VirtualBox boots the cloud image: cloud-setup, the guest
             # agent, the image, and the drivers VirtualBox's machine uses.
             echo "virtualbox=$(needs '^(userspace/programs/systools/src/(cloud|guest_agent)|userspace/defaults/spark/services/(cloud-setup|guest-agent)\.toml|tools/xtask/src/image\.rs|tools/virtualbox/|kernel/drivers/(ahci|intel)/)')"

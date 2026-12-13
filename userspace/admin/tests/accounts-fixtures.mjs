@@ -55,6 +55,16 @@ export const groupsShown = (groups = [
   { name: 'club', number: 1008, members: [] },
 ]) => ({ groups });
 
+/** `session settings --json`: what session.toml says for the sign-in screen, as built unless `more` says. */
+export const screenShown = (more = {}) => ({
+  format: 1, show_people: true, power_at_sign_in: 'anyone', auto_sign_in: null, lock_after_most: null, wrong: null, ...more,
+});
+
+/** A line of `session list --json`. */
+export const screenLine = (session, name, more = {}) => ({
+  session, name, state: 'front', since: 1_794_000_000, ...more,
+});
+
 /** `user policy --json`: the password policy, off, or on as `more` says (a policy that is on has its three fields). */
 export const policyShown = (more = {}) => ({ format: 1, on: false, ...more });
 

@@ -48,6 +48,8 @@ struct Time {
     told: Option<(i64, i64)>,
     /// Whether their domain is frozen.
     frozen: bool,
+    /// While it is, when their hours start again, if a window comes.
+    until: Option<i64>,
 }
 
 /// The time of the managed people with a session.
@@ -67,6 +69,15 @@ impl Times {
     /// rules changed.
     pub(super) fn look_again(&mut self) {
         self.changed = true;
+    }
+
+    /// The people whose programs are paused past their hours, each with
+    /// when their hours start again.
+    pub(super) fn frozen(&self) -> impl Iterator<Item = (u32, Option<i64>)> + '_ {
+        self.people
+            .iter()
+            .filter(|(_, time)| time.frozen)
+            .map(|(&number, time)| (number, time.until))
     }
 }
 
@@ -300,6 +311,9 @@ pub(super) fn check_managers(
                 shown(name)
             ));
         };
+        if files.is_guest(manager) {
+            return Err(super::guest::NO_MANAGING.into());
+        }
         if name == account {
             return Err(format!("{name} cannot manage itself (ACC-107)"));
         }
@@ -482,6 +496,9 @@ pub(super) fn install_check(files: &Files, check: &InstallCheck, peer: Peer) -> 
     else {
         return Answer::Done(request::INSTALL_ALLOWED.into());
     };
+    if files.is_guest(&user) {
+        return Answer::Refused(super::guest::NO_INSTALLS.into());
+    }
     let rules = match Managed::read() {
         Ok(managed) => managed.rules(user.uid),
         Err(why) => return Answer::Refused(why),
@@ -790,7 +807,8 @@ impl Authd {
         let mut time = self.times.people.get(&number).copied().unwrap_or_default();
         let may = !matches!(allowed, Allowed::NotUntil(_));
         if time.frozen && may && self.freeze(number, &name, false) {
-            time.frozen = false;
+            (time.frozen, time.until) = (false, None);
+            self.tell_thawed(number);
             notify(format!("{name} may go on"), "Programs go on where they were.".into());
         }
         let next = match allowed {
@@ -819,7 +837,8 @@ impl Authd {
             }
             Allowed::NotUntil(start) => {
                 if !time.frozen && self.freeze(number, &name, true) {
-                    time.frozen = true;
+                    (time.frozen, time.until) = (true, start);
+                    self.tell_frozen(number, start);
                     let until = start
                         .map_or_else(String::new, |at| format!(", or at {}", when_words(at, wall)));
                     notify(

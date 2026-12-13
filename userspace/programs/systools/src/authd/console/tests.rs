@@ -496,3 +496,12 @@ fn the_console_runs_the_systems_commands_and_never_a_shell() {
     let long = format!("echo {}", "a".repeat(COMMAND_BYTES_MAX));
     assert!(refusal(&long, "/system/commands/echo").is_some());
 }
+
+#[test]
+fn the_guest_never_signs_in_to_the_web_console() {
+    let files = super::super::guest::tests::with_guest();
+    let guest = files.guest().unwrap().clone();
+    assert_eq!(may_sign_in(&files, &guest), Err(super::super::guest::AT_THE_SCREEN_ALONE.into()));
+    let alice = files.user("alice").unwrap().clone();
+    assert_eq!(may_sign_in(&files, &alice), Ok(()));
+}

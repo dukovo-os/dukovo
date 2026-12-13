@@ -28,6 +28,10 @@ the job runs then.
 *atq* lists your jobs, one for each line: the number, the time, and
 the owner. An administrator sees every job. *atrm* removes jobs.
 
+The guest has no jobs: timerd refuses one from a user number of the
+guests' block, 59000 to 59999, as it would outlast its session
+(*authd*(8), GUEST).
+
 *batch* does not run jobs: *at* jobs that wait for a low load are not
 built (docs/deferred.md). It says so and exits with status 1.
 

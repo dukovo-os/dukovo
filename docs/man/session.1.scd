@@ -21,11 +21,24 @@ session - the graphical session: show its state, lock it, switch people, sign ou
 
 *session end* _N_
 
+*session start* _NAME_ [*--* _COMMAND_...]
+
+*session auto* _NAME_|*off*
+
+*session follow*
+
+*session guest* *on*|*off* [*--now*]
+
+*session settings* [*--json*]
+
+*session settings* [*--show-people* *on*|*off*] [*--power-at-sign-in* *anyone*|*administrators*] [*--auto-sign-in* *off*|_NAME_] [*--lock-after-most* *off*|_SECONDS_]
+
 # DESCRIPTION
 
 *session* asks *sessiond*(8) about the graphical sessions on the screens
 (ADR 1125). It sends one request to _/system/live/sessiond/socket_ and
-prints the answer.
+prints the answer. *session guest* asks *authd*(8) instead, at
+_/system/live/authd/socket_, which keeps the guest's account.
 
 # COMMANDS
 
@@ -55,16 +68,76 @@ prints the answer.
 	Root only. Ends session _N_ and what it runs, as *user end* does for
 	an account. What was not saved is lost.
 
+*session start* _NAME_ [*--* _COMMAND_...]
+	Root only. Opens _NAME_'s session on the screens with no password,
+	for tests and an administrator's own use, and prints *screen
+	session* _N_. The account must be one that may sign in at the screen
+	now: a person's, not the guest's, not disabled or ended, inside its
+	hours, and not one that has to choose a new password. With a
+	command, it replaces the account's first program in the session;
+	the session ends when the command does. sessiond reads the request
+	as one line of at most 255 bytes, and the words of the command may
+	hold no control character, so a longer one is refused by the
+	command. The start is written to the audit log. Its keyring stays
+	closed until the first unlock with the password (*authd*(8)).
+
+*session auto* _NAME_|*off*
+	Root only. Sets, or with *off* takes away, the account whose session
+	opens by itself at the boot; it is *session settings --auto-sign-in*
+	(*session.toml*(5), *auto-sign-in*). Refused for an administrator's
+	account, the guest and an account that is not a person's (SES-104).
+
+*session follow*
+	Root only. Prints a line for each session as it stands, *unlocked*
+	_N_ or *locked* _N_, then *front* _N_ for the one in front, and
+	then a line for each change as it happens: *front* _N_, *locked*
+	_N_, *unlocked* _N_ and *ended* _N_. It runs until *sessiond* ends
+	the connection, which it does for a follower that does not keep up,
+	and then exits with a failure. At most 8 follow at once. System
+	services that mute or hold the sessions behind use the same lines
+	(ADR 1130).
+
+*session guest on*
+	Root only. Turns the guest on (ADR 1126): the sign-in screen offers
+	Guest, which anyone signs in to without a password, one session at
+	a time, and everything it leaves is erased at its sign-out
+	(*authd*(8), GUEST). Refused with SES-105 when an account or a group
+	named *guest* is there already. The guest is off at first.
+
+*session guest off* [*--now*]
+	Root only. Turns the guest off: its account and home go once its
+	last session is erased. Refused while a guest session runs, unless
+	*--now* ends that session first; what the guest did not save is lost
+	either way.
+
+*session settings* [*--json*]
+	Says what _/system/settings/session.toml_ gives for *show-people*,
+	*power-at-sign-in*, *auto-sign-in* and *lock-after-most*
+	(*session.toml*(5)); with *--json*, as one JSON object.
+
+*session settings* _options_
+	Root only. Sets the keys given and writes nothing else: the file's
+	other keys and its comments stay. *--auto-sign-in* is refused for an
+	administrator's account (SES-104). *--auto-sign-in off* and
+	*--lock-after-most off* take the key away. A time is 1 to 86400
+	seconds. The change takes effect when *sessiond* starts again,
+	which locks every session, and the command does not restart it.
+	The web console's Accounts page does the same.
+
 # EXIT STATUS
 
-0 when *sessiond* answered *ok*. Otherwise not 0, with its words, or
-that it is not running, on the standard error.
+0 when *sessiond*, or *authd* for *guest*, answered *ok*. Otherwise
+not 0, with its words, or that it is not running, on the standard
+error.
 
 # FILES
 
 _/system/live/sessiond/socket_
 	*sessiond*'s socket.
 
+_/system/live/authd/socket_
+	*authd*'s socket, for *guest*.
+
 # SEE ALSO
 
-*sessiond*(8), *session.toml*(5), *desktop*(1), *user*(1), *who*(1)
+*sessiond*(8), *authd*(8), *session.toml*(5), *desktop*(1), *user*(1), *who*(1), SES-104

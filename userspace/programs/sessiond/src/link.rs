@@ -8,12 +8,21 @@
 //! The lines are [`display::screen_link`]'s. A line sessiond does not
 //! know is dropped with a line in the log; whether a line it knows is in
 //! turn is the session table's to say ([`crate::sessions`]).
+//!
+//! The picture under a prompt comes in a memory file of sessiond's own,
+//! lent to the window server with `picture`, and read back with read(2)
+//! once the window server says it drew it: a file a window server chose
+//! could be one whose reads wait without end, or that shrinks under a
+//! mapping, and sessiond must never stop for a session.
 
+use std::fs::File;
 use std::io;
-use std::os::fd::{BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::FileExt;
 
-use display::screen_link::{Said, Says};
+use display::screen_link::{PICTURE_SIDE_MOST, Said, Says};
 use screen_loan::LineLink;
+use sysapi::memory::MemoryFile;
 
 use crate::sessions::Number;
 
@@ -24,6 +33,9 @@ pub struct Link {
     /// sessiond's description of the session's holder, which it lends
     /// the front to; the window servers hold their own of the same.
     holder: OwnedFd,
+    /// The memory file lent for the picture under a prompt, made at the
+    /// first and kept for the next, and the size last asked for.
+    picture: Option<(File, (u32, u32))>,
 }
 
 impl Link {
@@ -35,7 +47,7 @@ impl Link {
     /// What fcntl(2) fails with.
     pub fn new(number: Number, end: OwnedFd, holder: OwnedFd) -> io::Result<Link> {
         let line = LineLink::new("sessiond", format!("session {number}"), end)?;
-        Ok(Link { line, holder })
+        Ok(Link { line, holder, picture: None })
     }
 
     /// The session's holder.
@@ -69,6 +81,45 @@ impl Link {
         self.line.say(&said.line());
     }
 
+    /// Asks the window server for a picture of its first screen, of
+    /// `size`, in the memory file lent with the line. Returns whether it
+    /// was asked.
+    pub fn ask_picture(&mut self, size: (u32, u32)) -> bool {
+        let (width, height) = size;
+        let bytes = u64::from(width) * u64::from(height) * 4;
+        if !(1..=PICTURE_SIDE_MOST).contains(&width) || !(1..=PICTURE_SIDE_MOST).contains(&height) {
+            return false;
+        }
+        if self.picture.is_none() {
+            match MemoryFile::new().and_then(MemoryFile::into_fd) {
+                Ok(fd) => self.picture = Some((File::from(fd), size)),
+                Err(err) => {
+                    eprintln!("sessiond: no memory file for a picture under a prompt: {err}");
+                    return false;
+                }
+            }
+        }
+        let Some((file, asked)) = self.picture.as_mut() else { return false };
+        // Its old bytes go: a window server that draws nothing leaves
+        // black, never a picture of before.
+        if let Err(err) = file.set_len(0).and_then(|()| file.set_len(bytes)) {
+            eprintln!("sessiond: cannot size the memory file of a picture: {err}");
+            return false;
+        }
+        *asked = size;
+        let line = Said::Picture { width, height }.line();
+        self.line.say_with(&line, file.as_fd())
+    }
+
+    /// The picture the window server drew in the lent memory file, and
+    /// its size; none when it made the file too small to hold it.
+    pub fn picture(&self) -> Option<(Vec<u8>, (u32, u32))> {
+        let (file, size) = self.picture.as_ref()?;
+        let mut pixels = vec![0; size.0 as usize * size.1 as usize * 4];
+        file.read_exact_at(&mut pixels, 0).ok()?;
+        Some((pixels, *size))
+    }
+
     /// What the window server said that sessiond knows. The rest is
     /// dropped, with a line in the log.
     pub fn hear(&mut self, number: Number) -> Vec<Says> {
@@ -100,6 +151,7 @@ mod tests {
     use display::screen_link::Why;
 
     use super::*;
+    use crate::testing::soon;
 
     #[test]
     fn lines_known_are_heard_and_the_others_dropped() {
@@ -113,7 +165,35 @@ mod tests {
         let read = windowd.read(&mut got).unwrap();
         assert_eq!(&got[..read], b"give-back lock\n");
         drop(windowd);
-        assert_eq!(link.hear(40), []);
-        assert!(link.is_gone());
+        assert!(soon(|| {
+            assert_eq!(link.hear(40), []);
+            link.is_gone()
+        }));
+    }
+
+    #[test]
+    fn a_picture_is_drawn_in_a_file_of_sessiond_and_read_back() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (holder, _) = UnixStream::pair().unwrap();
+        let mut link = Link::new(40, OwnedFd::from(ours), OwnedFd::from(holder)).unwrap();
+        let mut windowd = LineLink::new("desktop", "sessiond".into(), OwnedFd::from(theirs))
+            .unwrap()
+            .keeping_fds(1);
+        assert!(!link.ask_picture((641, 10)));
+        assert!(!link.ask_picture((0, 10)));
+        assert!(link.ask_picture((2, 1)));
+        assert_eq!(windowd.hear(), ["picture 2 1"]);
+        let file = File::from(windowd.take_fd().unwrap());
+        // Nothing drawn yet: black.
+        assert_eq!(link.picture(), Some((vec![0; 8], (2, 1))));
+        file.write_all_at(&[1, 2, 3, 255, 4, 5, 6, 255], 0).unwrap();
+        assert_eq!(link.picture(), Some((vec![1, 2, 3, 255, 4, 5, 6, 255], (2, 1))));
+        // The next is asked in the same file, emptied first.
+        assert!(link.ask_picture((1, 1)));
+        assert_eq!(windowd.hear(), ["picture 1 1"]);
+        assert_eq!(link.picture(), Some((vec![0; 4], (1, 1))));
+        // A window server that shrinks the file gives no picture.
+        file.set_len(2).unwrap();
+        assert_eq!(link.picture(), None);
     }
 }

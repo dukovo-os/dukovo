@@ -290,7 +290,7 @@ SET_UP = {
     "move.plan", "move.stage", "move.cancel",
     "accounts.show", "accounts.add", "accounts.set", "accounts.password", "accounts.disable", "accounts.enable",
     "accounts.remove", "accounts.key-add", "accounts.key-remove", "accounts.token-revoke", "accounts.steps-reset",
-    "accounts.end", "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules-set",
+    "accounts.end", "accounts.screen-end", "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules-set",
     "accounts.answer", "accounts.group-add", "accounts.group-remove", "accounts.group-rename", "accounts.group-members",
     "accounts.password-policy-set",
     "account.name", "account.password", "account.key-add", "account.key-remove",

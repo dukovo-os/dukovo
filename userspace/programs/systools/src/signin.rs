@@ -934,9 +934,53 @@ pub fn start_keeper(
 /// Starts the first program of `user`'s screen session `number`, `login
 /// --screen`, acting for them and the groups `groups`, joined to that
 /// login session, in the domain in slot `domain` if there is one, with
-/// `null` as its 0, 1 and 2. Returns the number of its process, a child
-/// of authd's.
+/// `null` as its 0, 1 and 2, and `command` after `--` when it is not
+/// empty, which login starts in place of the person's own. Returns the
+/// number of its process, a child of authd's.
 pub fn start_screen(
+    names: u32,
+    user: &User,
+    groups: &[u32],
+    number: u64,
+    null: BorrowedFd<'_>,
+    domain: Option<u32>,
+    command: &[String],
+) -> Result<u64, String> {
+    let mut args: Vec<&[u8]> = vec![b"login", b"--screen"];
+    if !command.is_empty() {
+        args.push(b"--");
+        args.extend(command.iter().map(String::as_bytes));
+    }
+    let program = Program {
+        what: "the screen session",
+        path: FIRST_PROGRAM,
+        args: &args,
+        folder: b"/",
+        env: screen_environment(user, number),
+        descriptors: &[(null, 0), (null, 1), (null, 2)],
+        network: true,
+        jit: true,
+        shares: None,
+        domain,
+        divides: true,
+        login: Login::Join(number),
+    };
+    launch(names, user, groups, &program)
+}
+
+/// The terminal of the system (ADR 1063), which Ctrl+Alt+T starts in a
+/// screen session.
+pub const TERMINAL: &str = "/system/commands/terminal";
+
+/// Starts [`TERMINAL`] in `user`'s screen session `number`, for
+/// Ctrl+Alt+T, as [`start_screen`] starts its first program: acting for
+/// them and the groups `groups`, joined to that login session, in the
+/// domain in slot `domain` if there is one, with `null` as its 0, 1 and
+/// 2. It is started itself, with no `login` waiting for it: a first
+/// program's end signs the session out, and one that waits for each
+/// terminal would stay until then. Returns the number of its process, a
+/// child of authd's, which the session's end hangs up with the rest.
+pub fn start_terminal(
     names: u32,
     user: &User,
     groups: &[u32],
@@ -945,9 +989,9 @@ pub fn start_screen(
     domain: Option<u32>,
 ) -> Result<u64, String> {
     let program = Program {
-        what: "the screen session",
-        path: FIRST_PROGRAM,
-        args: &[b"login", b"--screen"],
+        what: "the terminal",
+        path: TERMINAL,
+        args: &[b"terminal"],
         folder: b"/",
         env: screen_environment(user, number),
         descriptors: &[(null, 0), (null, 1), (null, 2)],
@@ -989,6 +1033,20 @@ pub fn give_login(child: u32, login: Login) -> Result<u64, Status> {
             process::join_login(&SYS, own, logins, child, number).map(|()| number)
         }
     }
+}
+
+/// Sends `signal` to every process of login session `number`, whoever runs
+/// it, with the logins capability authd holds in SLOT_DOMAIN (ADR 1139):
+/// how many it was sent to. authd ends a sign-in so whether or not its
+/// processes are below it, as they are not after authd started again.
+///
+/// # Errors
+///
+/// The kernel's refusal: not_permitted when authd holds no people domain
+/// there.
+pub fn signal_login(number: u64, signal: u32) -> Result<u32, Status> {
+    let (own, logins) = (startup::SLOT_PROCESS, startup::SLOT_DOMAIN);
+    process::signal_login(&SYS, own, logins, number, signal).map(|r| r.count)
 }
 
 /// What [`launch_then`] adds to a program once its process is made: more

@@ -12,7 +12,8 @@
 //!
 //! Some chords never reach a program. Ctrl+Alt+F1 to F12 shows the
 //! console of that number, as it does at a console (consoled(8)).
-//! Ctrl+Alt+Backspace ends the desktop. Ctrl+Alt+Delete is the secure
+//! Ctrl+Alt+Backspace ends the desktop. Ctrl+Alt+T starts a terminal in
+//! the desktop. Ctrl+Alt+Delete is the secure
 //! key (ADR 0708): the kernel keeps it from every program and puts
 //! consoled in front, so windowd seldom reads it at all. Where it does,
 //! as while no consoled runs, it asks nothing and still reaches no
@@ -43,7 +44,7 @@ use input::abi::{
     KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_L, KEY_LEFT,
     KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK,
     KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_SCROLLLOCK,
-    KEY_SPACE, KEY_TAB, KEY_UP,
+    KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
 };
 use keymap::{Keymap, Sym};
 use smithay::input::keyboard::{LedState, ModifiersState};
@@ -91,6 +92,8 @@ pub enum Chord {
     End,
     /// The screen is to lock (Super+L).
     Lock,
+    /// A terminal is to start in the desktop (Ctrl+Alt+T).
+    Terminal,
 }
 
 /// What pressing the key of Linux code `code` asks of windowd while the
@@ -107,6 +110,7 @@ pub fn chord(held: &ModifiersState, code: u16) -> Option<Chord> {
         KEY_F11 => Some(Chord::Console(11)),
         KEY_F12 => Some(Chord::Console(12)),
         KEY_BACKSPACE => Some(Chord::End),
+        KEY_T => Some(Chord::Terminal),
         _ => None,
     }
 }
@@ -344,6 +348,9 @@ mod tests {
         assert_eq!(chord(&held(true, true, false), KEY_F11), Some(Chord::Console(11)));
         assert_eq!(chord(&held(true, true, false), KEY_F12), Some(Chord::Console(12)));
         assert_eq!(chord(&held(true, true, false), KEY_BACKSPACE), Some(Chord::End));
+        assert_eq!(chord(&held(true, true, false), KEY_T), Some(Chord::Terminal));
+        assert_eq!(chord(&held(true, false, false), KEY_T), None);
+        assert_eq!(chord(&held(true, true, true), KEY_T), None);
         assert_eq!(chord(&held(true, true, false), input::abi::KEY_A), None);
         assert_eq!(chord(&held(true, false, false), KEY_F1), None);
         assert_eq!(chord(&held(false, true, false), KEY_F1), None);

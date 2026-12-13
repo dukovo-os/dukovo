@@ -106,6 +106,8 @@ test('End is offered by who the person is: their own other sessions and terminal
   const machine = { scope: 'machine', id: '4123-1763110000', this: false };
   assert.deepEqual([console_, terminal, machine, mine].map((row) => mayEnd(row, 'own')), [true, true, false, false], 'a session at the machine is an administrator\'s to end, never of the account in use');
   assert.deepEqual([console_, terminal, machine, mine].map((row) => mayEnd(row, 'full')), [true, true, true, false], 'and the session in use is Sign out\'s');
+  const screen = { scope: 'screen', id: '12', this: false };
+  assert.deepEqual(['own', 'full', 'locked', 'reader'].map((view) => mayEnd(screen, view)), [false, true, false, false], 'a session at a screen is ended by session end, an administrator\'s');
   for (const view of ['locked', 'reader']) assert.deepEqual([console_, terminal, machine].map((row) => mayEnd(row, view)), [false, false, false]);
 });
 
@@ -113,6 +115,7 @@ test('End asks the route of what it ends: admind\'s for a console session and a 
   assert.deepEqual(endCall('sam', { scope: 'console', id: 's-2' }), { path: '/api/1/accounts/sam/sessions/s-2/end' });
   assert.deepEqual(endCall('sam', { scope: 'terminal', id: 3 }), { path: '/api/1/terminals/3/end' });
   assert.deepEqual(endCall('sam', { scope: 'machine', id: '4123-1763110000' }), { action: 'accounts.end', args: { name: 'sam', session: '4123-1763110000' } });
+  assert.deepEqual(endCall('sam', { scope: 'screen', id: '12' }), { action: 'accounts.screen-end', args: { session: '12' } });
   assert.deepEqual(endCall('a b', { scope: 'console', id: 'x/y' }), { path: '/api/1/accounts/a%20b/sessions/x%2Fy/end' });
 });
 
