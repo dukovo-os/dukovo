@@ -151,6 +151,7 @@ mod tests {
     use display::screen_link::Why;
 
     use super::*;
+    use crate::testing::soon;
 
     #[test]
     fn lines_known_are_heard_and_the_others_dropped() {
@@ -164,8 +165,10 @@ mod tests {
         let read = windowd.read(&mut got).unwrap();
         assert_eq!(&got[..read], b"give-back lock\n");
         drop(windowd);
-        assert_eq!(link.hear(40), []);
-        assert!(link.is_gone());
+        assert!(soon(|| {
+            assert_eq!(link.hear(40), []);
+            link.is_gone()
+        }));
     }
 
     #[test]

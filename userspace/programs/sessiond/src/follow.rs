@@ -74,6 +74,7 @@ mod tests {
     use std::io::{BufRead, BufReader};
 
     use super::*;
+    use crate::testing::soon;
 
     fn lines(reader: &mut BufReader<UnixStream>, count: usize) -> Vec<String> {
         (0..count)
@@ -103,8 +104,10 @@ mod tests {
         ours.set_nonblocking(true).unwrap();
         followers.add(ours, &[]);
         drop(theirs);
-        followers.tell("ended 4");
-        assert_eq!(followers.len(), 0);
+        assert!(soon(|| {
+            followers.tell("ended 4");
+            followers.len() == 0
+        }));
     }
 
     #[test]

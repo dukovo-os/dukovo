@@ -35,6 +35,8 @@ mod prompts;
 mod sessions;
 mod settings;
 mod socket;
+#[cfg(test)]
+mod testing;
 mod ui;
 
 use std::collections::{BTreeMap, BTreeSet};

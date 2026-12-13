@@ -386,6 +386,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+    use crate::testing::soon;
 
     fn authd_at(name: &str) -> (Authd, UnixListener) {
         let folder =
@@ -463,7 +464,10 @@ mod tests {
         prompts.write_all(b"thing\ndone 7\n").unwrap();
         assert_eq!(authd.heard(2), [Heard::Prompt(Prompt::Done { id: 7 })]);
         drop(prompts);
-        assert_eq!(authd.heard(3), []);
+        assert!(soon(|| {
+            assert_eq!(authd.heard(3), []);
+            authd.prompts.held.is_none()
+        }));
         let again = authd.due().unwrap();
         assert!(again > 3);
         assert_eq!(authd.heard(again), []);
@@ -502,7 +506,10 @@ mod tests {
             })]
         );
         drop(events);
-        assert_eq!(authd.heard(3), []);
+        assert!(soon(|| {
+            assert_eq!(authd.heard(3), []);
+            authd.events.held.is_none()
+        }));
         assert!(authd.due().is_some_and(|due| due > 3));
     }
 }
