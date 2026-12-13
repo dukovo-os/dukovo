@@ -82,6 +82,16 @@ fn process_record(pid: u32, parent: u32) -> Vec<u8> {
     })
 }
 
+/// The record of process `pid`, a zombie that exited with `code`, as
+/// `process_record` has it otherwise.
+fn zombie_record(pid: u32, parent: u32, code: u64) -> Vec<u8> {
+    record(RecordKind::Process, |writer| {
+        write_numbers(writer, &Numbers { pid, parent, group: 0, session: 0 });
+        // Exited, not killed, with no CPU time.
+        writer.words(tags::process::ENDED, &[0, code, 0, 0]);
+    })
+}
+
 fn thread_record(tid: u32) -> Vec<u8> {
     record(RecordKind::Thread, |writer| {
         writer.u64(tags::thread::NUMBER, u64::from(tid));
@@ -175,6 +185,8 @@ struct Proc {
     /// Whether its heap's pages are still its parent's, as a fork left
     /// them.
     forked: bool,
+    /// The exit code of a zombie.
+    ended: Option<u64>,
 }
 
 impl Proc {
@@ -194,6 +206,20 @@ impl Proc {
             refused: None,
             holds_itself: parent != 0,
             forked: false,
+            ended: None,
+        }
+    }
+
+    /// Process `pid`, a child of `parent` that exited with `code` and
+    /// waits for it: its threads, memory and files went with its end, and
+    /// so did the capability it held to itself.
+    fn zombie(pid: u32, parent: u32, code: u64) -> Proc {
+        Proc {
+            threads: Vec::new(),
+            areas: Vec::new(),
+            holds_itself: false,
+            ended: Some(code),
+            ..Proc::new(pid, parent)
         }
     }
 }
@@ -356,8 +382,9 @@ impl Calls for Fake {
     fn process_of(&mut self, machine: u64) -> Result<u32, Failed> {
         let slot = self.system.make(format!("process_of {machine}"))?;
         let process = self.processes.iter().find(|p| p.machine == machine).ok_or("gone")?;
-        // The kernel gives a process only as the process holds itself.
-        if !process.holds_itself {
+        // The kernel gives a live process only as the process holds
+        // itself, and a zombie a capability made for it.
+        if process.ended.is_none() && !process.holds_itself {
             return Err("no such process".into());
         }
         self.slots.insert(slot, process.pid);
@@ -396,9 +423,10 @@ impl Calls for Fake {
     fn save(&mut self, process: u32) -> Result<Saved, Failed> {
         let found = self.process(process).clone();
         self.call(format!("save {}", found.pid))?;
-        Ok(match found.refused {
-            Some(why) => Saved::Refused(why),
-            None => Saved::Record(process_record(found.pid, found.parent)),
+        Ok(match (found.refused, found.ended) {
+            (Some(why), _) => Saved::Refused(why),
+            (None, Some(code)) => Saved::Record(zombie_record(found.pid, found.parent, code)),
+            (None, None) => Saved::Record(process_record(found.pid, found.parent)),
         })
     }
     fn save_thread(&mut self, process: u32, index: u32) -> Result<Option<Saved>, Failed> {
@@ -1262,6 +1290,66 @@ fn a_restored_process_holds_itself_and_its_space_as_a_fork_leaves_them() {
         let mapped = fake.after(held, &format!("map {space} "));
         assert!(given < mapped, "{pid}: {:#?}", fake.calls());
     }
+}
+
+/// The container of `container`, with process 4, a child of 2 that exited
+/// with status 7 and that 2 has not waited for.
+fn with_zombie() -> Vec<Proc> {
+    let mut processes = container();
+    processes.push(Proc::zombie(4, 2, 7));
+    processes
+}
+
+#[test]
+fn a_zombie_is_reached_by_its_number_and_written_with_its_end_alone() {
+    let mut fake = Fake::new(with_zombie());
+    let (done, dir) = checkpoint(&mut fake, &request(Options::default()), "zombie");
+    done.unwrap();
+    // It holds no capability to itself, and `process_of` gives it anyway.
+    let reached = fake.at("process_of 4004");
+    let slot = fake.calls()[reached].rsplit(' ').next().unwrap().to_string();
+    fake.after(reached, "save 4");
+    assert!(!fake.has(&format!("space_of {slot}")), "{:#?}", fake.calls());
+    assert!(!fake.has("save_thread 4 ") && !fake.has("descriptors 4"), "{:#?}", fake.calls());
+    let image = Image::read(&open(&dir)).unwrap();
+    let zombie = image.process(4).unwrap();
+    assert!(zombie.ended && zombie.threads.is_empty() && zombie.memory.regions.is_empty());
+    let read = radix_checkpoint::process::ProcessRecord::read(&zombie.record).unwrap();
+    assert!(read.ended.is_some());
+    assert!(!image.process(2).unwrap().ended);
+}
+
+#[test]
+fn a_zombie_is_restored_from_its_record_under_its_parent_and_never_holds_itself() {
+    let (image, dir) = image_of("zombie-restore", with_zombie());
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    let restored = restored.unwrap();
+    let parent = fake.at("restore 2 in ");
+    let parent_slot = fake.calls()[parent].split(' ').nth(3).unwrap().to_string();
+    let made = fake.after(parent, "restore 4 in ");
+    assert!(fake.calls()[made].contains(&format!("parent {parent_slot} ")));
+    // Its capability space went with its end: nothing is given to it, and
+    // nothing of its memory or threads is made.
+    let slot = fake.calls()[made].split(' ').nth(3).unwrap().to_string();
+    let given = format!("share {slot} ");
+    assert!(fake.calls()[made..].iter().all(|call| !call.starts_with(&given)));
+    assert!(!fake.has(&format!("space_of {slot}")) && !fake.has("restore_thread 4 "));
+    // Its number is read as any process's, and the keeper lets go of it.
+    fake.after(made, &format!("number {slot}"));
+    assert!(restored.others.contains_key(&4));
+}
+
+#[test]
+fn a_zombie_the_image_gives_memory_is_refused() {
+    let dir = {
+        let mut fake = Fake::new(with_zombie());
+        let (done, dir) = checkpoint(&mut fake, &request(Options::default()), "zombie-memory");
+        done.unwrap();
+        dir
+    };
+    std::fs::copy(dir.join(image::memory_name(2)), dir.join(image::memory_name(4))).unwrap();
+    let refused = Image::read(&open(&dir)).unwrap_err();
+    assert!(refused.contains("process-4.rec: it had ended"), "{refused}");
 }
 
 #[test]

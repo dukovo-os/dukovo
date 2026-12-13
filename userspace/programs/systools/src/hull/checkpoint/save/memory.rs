@@ -72,10 +72,12 @@ impl<'a> Pages<'a> {
     /// restore could not make again.
     pub fn write(&mut self, walk: &mut Walk<'_, '_>, process: &Found) -> Result<(), String> {
         let pid = process.pid;
+        // Every process has its pages file, which the image's reader
+        // counts the pages of: a zombie's is empty.
+        let own = walk.image.create(&image::pages_name(pid))?;
         let Some(space) = process.space else {
             return walk.image.json(&image::memory_name(pid), &Memory::default());
         };
-        let own = walk.image.create(&image::pages_name(pid))?;
         let written_only = has_parent(walk, process);
         let mut written = 0;
         let mut regions = Vec::with_capacity(process.regions.len());

@@ -602,6 +602,9 @@ pub struct Process {
     pub memory: Memory,
     /// How many pages `pages-N.img` holds.
     pub pages: u64,
+    /// Whether it had ended and waited for its parent (a zombie): its
+    /// record says how, and it has no threads or memory.
+    pub ended: bool,
 }
 
 /// An image, read and checked.
@@ -807,16 +810,23 @@ impl Image {
         let mut before = BTreeSet::new();
         let mut shared = BTreeMap::new();
         for entry in &header.processes {
-            let (record, threads) =
-                if full { read_records(dir, entry)? } else { (Vec::new(), Vec::new()) };
+            let (record, threads, ended) =
+                if full { read_records(dir, entry)? } else { (Vec::new(), Vec::new(), false) };
             let name = memory_name(entry.pid);
             let memory: Memory = read_json(dir, &name)?;
+            if ended && (!threads.is_empty() || !memory.regions.is_empty()) {
+                return Err(format!(
+                    "{}: it had ended, and the image gives it threads or memory",
+                    process_name(entry.pid)
+                ));
+            }
             let pages = pages_in(dir, &pages_name(entry.pid))?;
             let context = Context { before: &before, parent: header.parent.is_some(), pages };
             check_memory(dir, &memory, &context, &mut shared, header.vdso.is_some())
                 .map_err(|why| format!("{name}: {why}"))?;
-            processes.push(Process { entry: entry.clone(), record, threads, memory, pages });
             before.insert(entry.pid);
+            let entry = entry.clone();
+            processes.push(Process { entry, record, threads, memory, pages, ended });
         }
         let mut image = Image {
             header,
@@ -865,8 +875,8 @@ impl Image {
 }
 
 /// The records of process `entry` and its threads, each read and checked
-/// against the tree.
-fn read_records(dir: &Dir, entry: &ProcessEntry) -> Result<(Vec<u8>, Vec<Vec<u8>>), String> {
+/// against the tree, and whether the process had ended.
+fn read_records(dir: &Dir, entry: &ProcessEntry) -> Result<(Vec<u8>, Vec<Vec<u8>>, bool), String> {
     let name = process_name(entry.pid);
     let record = read_bytes(dir, &name, MAX as u64)?;
     let read =
@@ -888,7 +898,8 @@ fn read_records(dir: &Dir, entry: &ProcessEntry) -> Result<(Vec<u8>, Vec<Vec<u8>
         }
         threads.push(record);
     }
-    Ok((record, threads))
+    let ended = read.ended.is_some();
+    Ok((record, threads, ended))
 }
 
 /// What a process's runs are checked against.

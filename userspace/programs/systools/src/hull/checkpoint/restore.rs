@@ -353,9 +353,13 @@ impl Restoring<'_, '_> {
         // process's own capability, which a restore does not give it.
         // Process 1 holds itself as `start` leaves the process the keeper
         // made; every other process as a fork leaves it, with every right,
-        // so that `process_of` reaches it at the next checkpoint.
-        let own = if pid == 1 { Rights::READ.union(Rights::CONTROL) } else { Rights::ALL };
-        self.calls.system().share(slot, slot, startup::SLOT_PROCESS, own).map_err(named)?;
+        // so that `process_of` reaches it at the next checkpoint. A process
+        // that had ended is a zombie once its record is given, its
+        // capability space gone with its end, as a zombie's is.
+        if !process.ended {
+            let own = if pid == 1 { Rights::READ.union(Rights::CONTROL) } else { Rights::ALL };
+            self.calls.system().share(slot, slot, startup::SLOT_PROCESS, own).map_err(named)?;
+        }
         let machine = self.calls.system().number(slot).map_err(named)?;
         self.machines.insert(process.entry.machine, machine);
         Ok(())
