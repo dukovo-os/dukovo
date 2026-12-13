@@ -88,7 +88,8 @@ fn check_settled(process: &ProcessObject) -> Result<()> {
 
 /// SLOTS_USED on `target`, a process other than the caller's, which
 /// `found` holds: which of its slots hold capabilities, as a checkpoint
-/// reads its descriptors. Only with the read and control rights, and as
+/// reads its descriptors. Only with the read right as well as control
+/// (missing_rights otherwise, before the domain is looked at), and as
 /// `save`, on a process of a frozen, settled domain: invalid_argument
 /// otherwise, so that no one reads what a running process holds.
 pub fn slots_used(
