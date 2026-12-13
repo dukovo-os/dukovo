@@ -477,7 +477,7 @@ hull reads; it is not CRIU's.
 |  _memory-N.json_, _pages-N.img_
 :  Process N's mappings and where each one's pages are, and its own pages
 |  _shared-K.img_
-:  The pages of shared memory, a memory file or a segment, by token K
+:  The pages of shared memory by token K, but not those of a memory file or a System V segment, which _files.img_ holds
 |  _files.json_, _files.img_
 :  The open files by token, which slots of which processes hold each, and their bulk data
 |  _ipc.json_

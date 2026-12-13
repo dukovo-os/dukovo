@@ -25,6 +25,10 @@ runs CRIU through runc. What changes:
   Hull thaws once its network sockets are made. Upstream sets the network
   up before the runtime and notes that this does not work with
   PostConfigureNetNS.
+  If the setup or the resume fails, Podman kills the runtime's container
+  and saves it as stopped before it returns, so that the cleanup that
+  follows deletes it from the runtime, as it does not for a paused
+  container, and the restore leaves no frozen container behind.
 - pkg/criu/hullstats: a test that go-criu's stats package reads the bytes
   Hull writes as stats-dump and stats-restore (the magics 0x55105940 at 0
   and 0x57093306 at 4, the payload's size at 8, a StatsEntry from 12), and
@@ -78,10 +82,51 @@ index 0aba5d3..d8e8cbf 100644
  	}
  
 diff --git a/libpod/container_internal_common.go b/libpod/container_internal_common.go
-index 177fc0b..83c4334 100644
+index 177fc0b..940b88c 100644
 --- a/libpod/container_internal_common.go
 +++ b/libpod/container_internal_common.go
-@@ -1658,7 +1658,12 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+@@ -1330,6 +1330,40 @@ func (c *Container) exportCheckpoint(options ContainerCheckpointOptions) error {
+ 	return nil
+ }
+ 
++// resumeRestored sets up the network of a container that the runtime restored
++// frozen, and resumes it. The runtime holds the container frozen, which its
++// state shows as paused. The network setup reads the state back from the
++// database first, so the PIDs the runtime just gave go there before it.
++func (c *Container) resumeRestored() error {
++	c.state.State = define.ContainerStatePaused
++	if err := c.save(); err != nil {
++		return err
++	}
++	if err := c.completeNetworkSetup(); err != nil {
++		return fmt.Errorf("complete network setup: %w", err)
++	}
++	if err := c.ociRuntime.UnpauseContainer(c); err != nil {
++		return fmt.Errorf("resuming the restored container: %w", err)
++	}
++	return nil
++}
++
++// dropRestored ends a container that the runtime restored frozen and that
++// could not be resumed. The cleanup that follows a failed restore removes a
++// container from the runtime only if its state is stopped, and one left
++// paused would stay frozen with its network and root gone.
++func (c *Container) dropRestored() {
++	if err := c.ociRuntime.KillContainer(c, uint(unix.SIGKILL), true); err != nil {
++		logrus.Errorf("Killing the restored container %s: %v", c.ID(), err)
++	}
++	c.state.State = define.ContainerStateStopped
++	c.state.PID = 0
++	c.state.ConmonPID = 0
++	if err := c.save(); err != nil {
++		logrus.Errorf("Saving container %s: %v", c.ID(), err)
++	}
++}
++
+ func (c *Container) checkpointRestoreSupported(version int) error {
+ 	if err := criu.CheckForCriu(version); err != nil { //nolint:staticcheck,nolintlint // false-positives on freebsd because this always errors there
+ 		return err
+@@ -1658,7 +1692,12 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
  
  	// Let's try to stat() CRIU's inventory file. If it does not exist, it makes
  	// no sense to try a restore. This is a minimal check if a checkpoint exists.
@@ -95,7 +140,7 @@ index 177fc0b..83c4334 100644
  		return nil, 0, fmt.Errorf("a complete checkpoint for this container cannot be found, cannot restore: %w", err)
  	}
  
-@@ -1934,13 +1939,22 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+@@ -1934,13 +1973,22 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
  		}
  	}
  
@@ -120,23 +165,14 @@ index 177fc0b..83c4334 100644
  	}
  
  	runtimeRestoreDuration, err = c.ociRuntime.CreateContainer(c, &options)
-@@ -1948,6 +1962,22 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
+@@ -1948,6 +1996,13 @@ func (c *Container) restore(ctx context.Context, options ContainerCheckpointOpti
  		return nil, 0, err
  	}
  
 +	if holdForNetwork {
-+		// The runtime holds the container frozen, which its state shows as
-+		// paused. The network setup reads the state back from the database
-+		// first, so the PIDs the runtime just gave go there before it.
-+		c.state.State = define.ContainerStatePaused
-+		if err := c.save(); err != nil {
++		if err := c.resumeRestored(); err != nil {
++			c.dropRestored()
 +			return nil, 0, err
-+		}
-+		if err := c.completeNetworkSetup(); err != nil {
-+			return nil, 0, fmt.Errorf("complete network setup: %w", err)
-+		}
-+		if err := c.ociRuntime.UnpauseContainer(c); err != nil {
-+			return nil, 0, fmt.Errorf("resuming the restored container: %w", err)
 +		}
 +	}
 +

@@ -23,7 +23,7 @@ set -u
 podman=/applications/io.podman.podman/bin/podman
 image=docker.io/library/alpine:3.24.4
 here=$(cd "$(dirname "$0")" && pwd)
-state=$HOME/ck-state
+volume=ck-state
 export_file=$HOME/ck-export.tar
 failed=0
 items="threads credentials memory-pattern memory-fork memory-shared memory-memfd memory-private-file memory-anon-name numbers children groups pipe unix-stream unix-seqpacket unix-datagram unix-listener eventfd timerfd signalfd pidfd inotify handlers timers deleted-file locks proc-file settings sysv tcp udp pty in-flight serve outside seccomp clocks"
@@ -53,15 +53,15 @@ kind() {
 }
 
 # start NAME [PROBE ARGUMENT]...: a container of the probe, with its files in
-# a folder of the account's, as a container's memory filesystems are not
-# carried.
+# a named volume, as a container's memory filesystems are not carried, and
+# podman container checkpoint --export takes a named volume with it, which a
+# folder bind-mounted from this machine it would not.
 start() {
 	name=$1
 	shift
 	$podman rm --force --ignore "$name" > /dev/null 2>&1
-	rm -rf "$state"
-	mkdir -p "$state"
-	if ! timeout -k 2 120 $podman run -d --name "$name" -v "$here:/probe:ro" -v "$state:/state" $image /probe/checkpoint-probe run /state "$@" > /tmp/ck-run 2>&1; then
+	$podman volume rm --force "$volume" > /dev/null 2>&1
+	if ! timeout -k 2 120 $podman run -d --name "$name" -v "$here:/probe:ro" -v "$volume:/state" $image /probe/checkpoint-probe run /state "$@" > /tmp/ck-run 2>&1; then
 		fail "$name-run" "$(tail -n 2 /tmp/ck-run | tr '\n' ' ')"
 		return 1
 	fi
@@ -151,8 +151,7 @@ export)
 import)
 	file=$here/export-$2.tar
 	$podman rm --force --ignore ck-target > /dev/null 2>&1
-	rm -rf "$state"
-	mkdir -p "$state"
+	$podman volume rm --force "$volume" > /dev/null 2>&1
 	if timeout -k 2 300 $podman container restore --import "$file" --name ck-target --ignore-static-ip --tcp-established --file-locks > /tmp/ck-out 2>&1; then pass import "$(tail -n 1 /tmp/ck-out)"; else fail import "$(tail -n 2 /tmp/ck-out | tr '\n' ' ')"; fi
 	restored ck-target 2
 	$podman rm --force ck-target > /dev/null 2>&1

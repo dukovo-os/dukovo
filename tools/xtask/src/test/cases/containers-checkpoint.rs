@@ -17,11 +17,16 @@
 //! and fails for every item that does not pass, and for each skip the step
 //! did not allow.
 //!
+//! Hull's containers keep their output in a pipe that a program outside
+//! copies to a log, as a restore makes a pipe again but cannot reopen a
+//! file of the machine.
+//!
 //! Steps: the guard's checks of the kernel's side (a plain program cannot
 //! restore a file it did not just make, one that is used or shared, or a
 //! socket whose peer is another user's, and a pseudo-terminal instance stops
 //! at its limit); Hull alone (checkpoint, ten seconds away, restore, the
-//! logs' words, memory within 5%, the container's end); a paused container
+//! logs' words, memory within 5%, a second checkpoint and restore of the
+//! restored container, the container's end); a paused container
 //! that is checkpointed and left running stays paused; what is refused, each
 //! time with the container still there or not made: a lock or a TCP
 //! connection without the option that carries it, a ping socket, a hull exec
@@ -31,7 +36,8 @@
 //! client keeps reading and a connection to the machine, a checkpoint that
 //! leaves the container running, an export and two imports of it, a pre-dump
 //! and a later checkpoint with the pre-dump as its parent, with 64 MiB of
-//! pages being written, and a container with a terminal).
+//! pages being written, a container with a terminal, and a restore that
+//! fails on a static IP that another container holds and leaves nothing).
 //!
 //! Not covered here: an image edited to hold a thread whose instruction
 //! pointer is in the kernel's half or whose filter chain lacks the spec's
@@ -55,7 +61,7 @@ const RUN_SECONDS: u64 = 1500;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-checkpoint",
-    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 36 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; podman container checkpoint and restore keep a published port's stream and a connection to the machine going, --leave-running, --export and --import twice from one export, --pre-checkpoint and --with-previous write fewer pages the second time, and a container with a terminal is restored; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
+    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 36 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; podman container checkpoint and restore keep a published port's stream and a connection to the machine going, --leave-running, --export and --import twice from one export, --pre-checkpoint and --with-previous write fewer pages the second time, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -77,6 +83,8 @@ const PROBE_C: &str = include_str!("../../../../../userspace/posix/linux/checkpo
 
 /// The steps of this case.
 const SCRIPT: &str = r#"seconds=120
+# stamp: the seconds since the step began that Hull's logs put before a line.
+stamp='^\([0-9]{2,}\.[0-9]{6}\) '
 all="threads credentials memory-pattern memory-fork memory-shared memory-memfd memory-private-file memory-anon-name numbers children groups pipe unix-stream unix-seqpacket unix-datagram unix-listener eventfd timerfd signalfd pidfd inotify handlers timers deleted-file locks proc-file settings sysv tcp udp pty in-flight serve outside seccomp clocks"
 unpack
 # fresh NAME: empty folders for the probe's files, the image and the logs.
@@ -96,9 +104,22 @@ probe_bundle() {
 		-e 's|"ociVersion": "1.3.0",|"ociVersion": "1.3.0", "annotations": {"org.dukovo.hull.network": "none"},|' \
 		"$bundles/$1/config.json" > "$bundles/$1/config.edited" && mv "$bundles/$1/config.edited" "$bundles/$1/config.json"
 }
+# up_logged NAME: as up, but process 1's output goes into a pipe that a
+# program outside the container copies to NAME.log. A restore cannot reopen
+# a file of the machine in the container's view, and makes a pipe again.
+up_logged() {
+	rm -f "$out/$1.created"
+	{ timeout -k 2 60 hull create --bundle "$bundles/$1" "$1"; echo "$?" > "$out/$1.created"; } 2>&1 < /dev/null | cat > "$out/$1.log" &
+	i=0
+	while [ $i -lt 60 ] && [ ! -s "$out/$1.created" ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	timeout -k 2 60 hull start "$1" > "$out/$1.start" 2>&1 < /dev/null
+}
 # launch NAME: the container created, started and running, or a failed step.
 launch() {
-	up "$1"
+	up_logged "$1"
 	if running "$1"; then pass "$1-running" "state says running"; else fail "$1-running" "$(tail -n 2 "$out/$1.log" | tr '\n' ' ')"; fi
 }
 # gone NAME: no container of the name is left, as a checkpoint deletes it.
@@ -160,15 +181,32 @@ close() {
 	if echo "$2 $3" | awk '{ d = $1 - $2; if (d < 0) d = -d; exit !($1 > 0 && d * 100 <= $1 * 5) }'; then pass "$1" "$2 then $3 bytes"; else fail "$1" "$2 then $3 bytes: more than 5% apart"; fi
 }
 # hull_restore NAME [OPTION]...: the container made again from its image, its
-# output in NAME.r.log; the status is $code, for exits.
+# output, through a pipe as up_logged has it, in NAME.r.log; the status is
+# $code, for exits.
 hull_restore() {
 	run_name=$1-restore
 	name=$1
 	shift
-	timeout -k 2 120 hull restore --detach --image-path "$HOME/image-$name" --work-path "$HOME/work-$name" --bundle "$bundles/$name" --pid-file "$HOME/work-$name/pid" "$@" "$name" > "$out/$name.r.log" 2>&1 < /dev/null
-	code=$?
+	rm -f "$out/$name.r.code"
+	{ timeout -k 2 120 hull restore --detach --image-path "$HOME/image-$name" --work-path "$HOME/work-$name" --bundle "$bundles/$name" --pid-file "$HOME/work-$name/pid" "$@" "$name"; echo "$?" > "$out/$name.r.code"; } 2>&1 < /dev/null | cat > "$out/$name.r.log" &
+	i=0
+	while [ $i -lt 130 ] && [ ! -s "$out/$name.r.code" ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	sleep 1
+	code=$(cat "$out/$name.r.code" 2> /dev/null)
+	code=${code:-124}
 	echo "exit-status: $code" >> "$out/$run_name.out"
 	cat "$out/$name.r.log" >> "$out/$run_name.out"
+}
+# stats_image STEP FILE: FILE is CRIU's statistics image, which podman
+# --print-stats reads: the magics 0x55105940 and 0x57093306 as little-endian
+# words, the payload's size, and a payload.
+stats_image() {
+	size=$(wc -c < "$2" 2> /dev/null | tr -d ' ')
+	magic=$(echo $(od -An -tx1 -N8 -v "$2" 2> /dev/null))
+	if [ "${size:-0}" -gt 12 ] && [ "$magic" = "40 59 10 55 06 33 09 57" ]; then pass "$1" "$size bytes, magic $magic"; else fail "$1" "$size bytes, magic '$magic': wanted more than 12 and 40 59 10 55 06 33 09 57"; fi
 }
 # hull_dump NAME [OPTION]...: the container's checkpoint.
 hull_dump() {
@@ -193,24 +231,38 @@ used=$(memory hl)
 hull_dump hl --tcp-established --file-locks
 exits hl-checkpoint 0
 gone hl
-check hl-dump-frozen '^frozen in [0-9]+ us$' "$HOME/work-hl/dump.log"
-check hl-dump-settled '^settled in [0-9]+ us$' "$HOME/work-hl/dump.log"
-check hl-dump-wrote '^wrote [0-9]+ processes, [0-9]+ pages$' "$HOME/work-hl/dump.log"
-check hl-dump-stopped '^stopped the container$' "$HOME/work-hl/dump.log"
-check hl-dump-done '^done in [0-9]+ us$' "$HOME/work-hl/dump.log"
-check hl-stats-dump 'frozen|pages' "$HOME/work-hl/stats-dump"
+check hl-dump-frozen "${stamp}frozen in [0-9]+ us\$" "$HOME/work-hl/dump.log"
+check hl-dump-settled "${stamp}settled in [0-9]+ us\$" "$HOME/work-hl/dump.log"
+check hl-dump-wrote "${stamp}wrote [0-9]+ processes, [0-9]+ pages\$" "$HOME/work-hl/dump.log"
+check hl-dump-stopped "${stamp}stopped the container\$" "$HOME/work-hl/dump.log"
+check hl-dump-done "${stamp}done in [0-9]+ us\$" "$HOME/work-hl/dump.log"
+stats_image hl-stats-dump "$HOME/work-hl/stats-dump"
 if [ -s "$HOME/image-hl/hull.json" ]; then pass hl-image-finished "hull.json is there"; else fail hl-image-finished "no hull.json"; fi
 sleep 10
 hull_restore hl --tcp-established --file-locks
 exits hl-restore 0
-check hl-restore-made '^made [0-9]+ processes$' "$HOME/work-hl/restore.log"
-check hl-restore-away '^the container was away [0-9]+ s; its clocks go on$' "$HOME/work-hl/restore.log"
-check hl-restore-done '^restored in [0-9]+ us$' "$HOME/work-hl/restore.log"
-check hl-stats-restore 'restore|pages' "$HOME/work-hl/stats-restore"
+check hl-restore-made "${stamp}made [0-9]+ processes\$" "$HOME/work-hl/restore.log"
+check hl-restore-away "${stamp}the container was away [0-9]+ s; its clocks go on\$" "$HOME/work-hl/restore.log"
+check hl-restore-done "${stamp}restored in [0-9]+ us\$" "$HOME/work-hl/restore.log"
+stats_image hl-stats-restore "$HOME/work-hl/stats-restore"
 if running hl; then pass hl-restored-running "state says running"; else fail hl-restored-running "$(tail -n 2 "$out/hl.r.log" | tr '\n' ' ')"; fi
 hull_round hl "$out/hl.r.log" 2 "credentials serve outside"
 check hl-clock-gap 'largest gap: monotonic [0-9]+ ms, boottime [0-9]+ ms, real [0-9]{5,} ms' "$out/hl-round-2.txt"
 close hl-memory "$used" "$(memory hl)"
+# The restored container, with all its processes, is checkpointed and
+# restored again: its standard descriptors are pipes of the restore's.
+atleast hl-again-processes 2 "$(timeout -k 2 30 hull ps --format json hl | tr -d '[]' | tr ',' '\n' | wc -l)"
+rm -rf "$HOME/image-hl" "$HOME/work-hl"
+mkdir -p "$HOME/image-hl" "$HOME/work-hl"
+hull_dump hl --tcp-established --file-locks
+exits hl-checkpoint-again 0
+gone hl
+sleep 2
+hull_restore hl --tcp-established --file-locks
+exits hl-restore-again 0
+check hl-restore-again-made "${stamp}made [0-9]+ processes\$" "$HOME/work-hl/restore.log"
+if running hl; then pass hl-again-running "state says running"; else fail hl-again-running "$(tail -n 2 "$out/hl.r.log" | tr '\n' ' ')"; fi
+hull_round hl "$out/hl.r.log" 3 "credentials serve outside"
 run hl-term hull kill hl TERM
 exits hl-term 0
 waits hl-finished 60 grep '^probe: finished: 0 failed$' "$out/hl.r.log"
@@ -264,7 +316,7 @@ launch pg
 sleep 3
 if grep -q -x 'hold: ping ready' "$out/pg.log"; then
 	hull_dump pg --file-locks --tcp-established
-	check pg-refused '[Pp]ing|[Rr]aw' "$out/pg-checkpoint.out"
+	check pg-refused 'a kind of file no checkpoint carries: a raw or ping socket' "$out/pg-checkpoint.out"
 	if [ "$code" != 0 ]; then pass pg-failed "exit $code"; else fail pg-failed "the checkpoint went through"; fi
 else
 	pass pg-no-socket "the probe has no ping socket here: $(tail -n 1 "$out/pg.log")"
@@ -315,7 +367,7 @@ else
 	run_name=bad-other
 	timeout -k 2 120 hull restore --detach --image-path "$HOME/image-bad" --work-path "$HOME/work-bad" --bundle "$bundles/other" --tcp-established --file-locks bad > "$out/bad-other.out" 2>&1 < /dev/null
 	code=$?
-	if [ "$code" != 0 ]; then pass bad-seccomp-refused "exit $code"; else fail bad-seccomp-refused "the restore went through"; fi
+	if [ "$code" = 0 ]; then fail bad-seccomp-refused "the restore went through"; else check bad-seccomp-refused '\.rec: restoring (it|the thread): invalid_argument' "$out/bad-other.out"; fi
 	gone bad
 fi
 # And the image itself is whole: the same bundle restores it.
@@ -435,6 +487,32 @@ run sh-exec podman exec sh1 cat /tmp/mark
 check sh-state-kept '^marked$' "$out/sh-exec.out"
 run sh-rm podman rm -f sh1
 exits sh-rm 0
+
+# A restore that fails once the runtime has made the container, here because
+# another container holds its static IP, leaves no frozen container, nothing
+# in Hull's list, and a container that restores when the IP is free.
+run ip-run podman run -d --name ipk --ip 10.88.0.51 $busybox sleep 600
+exits ip-run 0
+run ip-checkpoint podman container checkpoint ipk
+exits ip-checkpoint 0
+run ip-hold podman run -d --name iph --ip 10.88.0.51 $busybox sleep 600
+exits ip-hold 0
+run ip-restore podman container restore ipk
+if [ "$code" != 0 ]; then pass ip-restore-refused "exit $code: $(tail -n 2 "$out/ip-restore.out" | tr '\n' ' ')"; else fail ip-restore-refused "the restore went through with the IP held"; fi
+run ip-state podman ps -a --format '{{.Names}} {{.Status}}'
+check ip-left-stopped '^ipk .*(Exited|Stopped|Checkpointed)' "$out/ip-state.out"
+lacks ip-not-paused '^ipk .*[Pp]aused' "$out/ip-state.out"
+ipk_id=$(timeout -k 2 30 podman inspect --format '{{.ID}}' ipk)
+run ip-hull-list hull list
+lacks ip-nothing-in-hull "${ipk_id:-no-id}" "$out/ip-hull-list.out"
+run ip-free podman rm -f iph
+exits ip-free 0
+run ip-again podman container restore ipk
+exits ip-again 0
+run ipk-up podman inspect --format '{{.State.Running}}' ipk
+check ipk-runs '^true$' "$out/ipk-up.out"
+run ipk-rm podman rm -f ipk
+exits ipk-rm 0
 "#;
 
 /// Writes the case's script and the probe into `staged`, the folder of the
@@ -544,6 +622,41 @@ mod tests {
         ] {
             assert!(SCRIPT.contains(text) && SCRIPT.contains(wanted), "{text}");
         }
+    }
+
+    /// The part of a line of Hull's log that the script's `stamp` matches:
+    /// two digits or more, a point, six digits, a parenthesis and a space,
+    /// in parentheses.
+    fn stamped(line: &str) -> Option<&str> {
+        let rest = line.strip_prefix('(')?;
+        let (seconds, rest) = rest.split_once('.')?;
+        let (micros, rest) = rest.split_once(") ")?;
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        (seconds.len() >= 2 && digits(seconds) && micros.len() == 6 && digits(micros)).then_some(rest)
+    }
+
+    #[test]
+    fn the_logs_needles_expect_the_stamp_hull_puts_before_each_line() {
+        let log = include_str!("../../../../../userspace/programs/systools/src/hull/checkpoint/log.rs");
+        assert!(log.contains(r#"format!("({:02}.{:06}) {line}\n","#));
+        assert!(SCRIPT.contains(r"stamp='^\([0-9]{2,}\.[0-9]{6}\) '"));
+        // The line Log::line writes for the first dump word, formatted as it does.
+        let line = format!("({:02}.{:06}) {}", 3, 1234, format_args!("frozen in {} us", 77));
+        assert_eq!(stamped(&line), Some("frozen in 77 us"));
+        assert_eq!(stamped("frozen in 77 us"), None);
+        for needle in SCRIPT.lines().filter(|line| line.starts_with("check hl-dump-") || line.starts_with("check hl-restore-")) {
+            assert!(needle.contains("\"${stamp}"), "{needle}");
+            assert!(!needle.contains("'^"), "{needle}");
+        }
+    }
+
+    #[test]
+    fn the_statistics_images_are_checked_by_their_magics() {
+        let stats = include_str!("../../../../../userspace/programs/systools/src/hull/checkpoint/stats.rs");
+        assert!(stats.contains("0x5510_5940") && stats.contains("0x5709_3306"));
+        // 0x55105940 then 0x57093306, as little-endian bytes.
+        assert!(SCRIPT.contains("40 59 10 55 06 33 09 57"));
+        assert!(SCRIPT.contains("stats_image hl-stats-dump") && SCRIPT.contains("stats_image hl-stats-restore"));
     }
 
     #[test]
