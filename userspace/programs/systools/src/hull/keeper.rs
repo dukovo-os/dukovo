@@ -823,8 +823,8 @@ mod running {
     };
     use crate::hull::assemble::{
         self, Daemon, Joined, KEEPER_CGROUP, KEEPER_CONNECTION, KEEPER_CONTROL, KEEPER_ENDPOINT,
-        KEEPER_FS_ROOT, KEEPER_IPC, KEEPER_LINUXD, KEEPER_LINUXD_ROOT, KEEPER_SPACE, KEEPER_VIEW,
-        Kernel, Made, Program, Spaces, System,
+        KEEPER_FS_ROOT, KEEPER_IPC, KEEPER_LINUXD, KEEPER_LINUXD_ROOT, KEEPER_SHM, KEEPER_SPACE,
+        KEEPER_VIEW, Kernel, Made, Program, Spaces, System,
     };
     use crate::hull::checkpoint::image::{self, Folder, Image};
     use crate::hull::checkpoint::log::{self, Log};
@@ -900,6 +900,9 @@ mod running {
         /// that the container joins by path, which `create` gave it.
         ipc: Option<OwnedFd>,
         cgroup: Option<OwnedFd>,
+        /// The container's own memory filesystem, with the bypass right,
+        /// when it has an IPC namespace of its own.
+        shm: Option<OwnedFd>,
         /// The processes `exec` started, which are the keeper's children.
         sessions: Vec<Session>,
         /// The DHCP clients of its places, once it has started in a
@@ -1206,6 +1209,13 @@ mod running {
         let namespaces = plan_in(dir).map_err(fail)?.namespaces;
         let ipc = held_file(KEEPER_IPC, namespaces.ipc)?;
         let cgroup = held_file(KEEPER_CGROUP, namespaces.cgroup)?;
+        let shm = match namespaces.ipc {
+            Membership::New => Some(
+                sysapi::fd::handed_down(KEEPER_SHM.cast_signed())
+                    .map_err(|error| fail(format!("descriptor {KEEPER_SHM}: {error}")))?,
+            ),
+            Membership::Maker | Membership::Of(_) => None,
+        };
         let control = sysapi::fd::handed_down(KEEPER_CONTROL.cast_signed())
             .map_err(|error| fail(format!("descriptor {KEEPER_CONTROL}: {error}")))?;
         let mut kernel = Kernel::new();
@@ -1227,6 +1237,7 @@ mod running {
             view,
             ipc,
             cgroup,
+            shm,
             sessions: Vec::new(),
             leases: None,
             thawing: None,
@@ -1508,12 +1519,22 @@ mod running {
             ))
         }
 
+        /// The keeper's calls of a checkpoint and a restore, on what it
+        /// holds of the container.
+        fn keeping(&mut self) -> Keeping<'_> {
+            Keeping {
+                kernel: &mut self.kernel,
+                view: self.view.as_fd(),
+                shm: self.shm.as_ref().map(AsFd::as_fd),
+            }
+        }
+
         /// Thaws the domain: after a restore with `--frozen`, once the
         /// network sockets are made and the space may speak, and its DHCP
         /// clients have started.
         fn resume(&mut self) -> Result<(), String> {
             if let Some(thawing) = self.thawing.take() {
-                let mut calls = Keeping { kernel: &mut self.kernel, view: self.view.as_fd() };
+                let mut calls = self.keeping();
                 if let Err(why) = thawing.finish(&mut calls) {
                     // What was made of it cannot go on: it ends as a
                     // restore that failed does.
@@ -1589,7 +1610,7 @@ mod running {
                 own_ipc: plan.namespaces.ipc == Membership::New,
                 linuxd: self.control?,
             };
-            let mut calls = Keeping { kernel: &mut self.kernel, view: self.view.as_fd() };
+            let mut calls = self.keeping();
             let done =
                 save::checkpoint(&mut calls, &request, &Folder::new(image), &Folder::new(work))
                     .inspect_err(|_| self.note_closed_control())?;
@@ -1648,7 +1669,7 @@ mod running {
                 linuxd: self.control?,
                 linuxd_root: self.daemon.fs_root,
             };
-            let mut calls = Keeping { kernel: &mut self.kernel, view: self.view.as_fd() };
+            let mut calls = self.keeping();
             let restored = restore::restore(&mut calls, &request, &mut log)
                 .inspect_err(|_| self.note_closed_control())?;
             // The processes hold their own.

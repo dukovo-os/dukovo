@@ -136,6 +136,12 @@ pub const KEEPER_CGROUP: u32 = 9;
 /// asks for linuxd's state at a checkpoint and gives it back through at a
 /// restore.
 pub const KEEPER_CONTROL: u32 = 10;
+/// The keeper's descriptor of the container's own memory filesystem, its
+/// `/dev/shm`, with every right `memory_filesystem` gave, the bypass
+/// right among them, which a checkpoint reads the System V objects
+/// through and a restore makes them again through: held only when the
+/// container has an IPC namespace of its own.
+pub const KEEPER_SHM: u32 = 11;
 
 /// The metric of the default route of a container's place `eth0` on a
 /// network of Hull's own; `ethN`'s is N more, as the kernel's
@@ -1048,7 +1054,8 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     let mapped = sys.map_owners(base, users)?;
     // The container's `/dev/shm` is its own memory filesystem in an IPC
     // namespace of its own and in another process's: a mount of the mount
-    // table, which that namespace does not change.
+    // table, which that namespace does not change. Its capability has the
+    // bypass right, which the keeper keeps and the view never gets.
     let ipc_namespace = namespace_file(sys, plan.namespaces.ipc, NamespaceKind::Ipc)?;
     let cgroup_namespace = namespace_file(sys, plan.namespaces.cgroup, NamespaceKind::Cgroup)?;
     let ipc = if plan.namespaces.ipc == Membership::Maker {
@@ -1259,6 +1266,9 @@ fn start_keeper(
     }
     if let Some(file) = o.ipc_namespace {
         shares.push((file, fd(KEEPER_IPC), Rights::ALL));
+    }
+    if input.plan.namespaces.ipc == Membership::New {
+        shares.push((o.ipc, fd(KEEPER_SHM), Rights::ALL));
     }
     if let Some(file) = o.cgroup_namespace {
         shares.push((file, fd(KEEPER_CGROUP), Rights::ALL));

@@ -33,6 +33,11 @@
 //! path; a System V segment no process attaches, whose bytes Hull reads
 //! through a mapping; and a thread inside the vDSO, as the kernel does not
 //! name the vDSO's build for a restore to compare.
+//!
+//! The keeper reads and makes the System V objects through the capability
+//! to the container's own memory filesystem that `memory_filesystem` gave
+//! `create`, with the bypass right (`assemble::KEEPER_SHM`), never through
+//! the view, which gives the container the filesystem without it.
 
 pub mod image;
 mod kernel;

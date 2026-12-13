@@ -49,15 +49,19 @@ const BATCH: usize = 256;
 /// How many bytes a copy between files moves at a time.
 const COPY_CHUNK: usize = 1 << 16;
 
-/// Where the container's System V objects are kept, in its view.
-const SHM: &[u8] = b"dev/shm";
-
-/// The keeper's calls: its [`Kernel`], and the container's view, which
-/// files are opened through.
+/// The keeper's calls: its [`Kernel`]; the container's view, which files
+/// are opened through; and the root of the container's own memory
+/// filesystem, its `/dev/shm`, if it has an IPC namespace of its own.
 #[derive(Debug)]
 pub struct Keeping<'a> {
     pub kernel: &'a mut Kernel,
     pub view: BorrowedFd<'a>,
+    /// The capability `memory_filesystem` gave `create`, with the bypass
+    /// right that radix-directory(2)'s `ipc_records`, `ipc_restore` and,
+    /// for a segment whatever its mode, `ipc_attach` need: the view has
+    /// the filesystem without it, as the container must not pass the
+    /// objects' modes.
+    pub shm: Option<BorrowedFd<'a>>,
 }
 
 /// A refusal in words.
@@ -103,6 +107,16 @@ impl Keeping<'_> {
     /// The view's slot.
     fn view_slot(&self) -> u32 {
         slot_of(self.view)
+    }
+
+    /// The slot of the container's own memory filesystem, whose System V
+    /// objects the ipc calls name by the empty path, its root.
+    fn shm_slot(&self) -> Result<u32, Failed> {
+        self.shm.map(slot_of).ok_or_else(|| {
+            "the container has no IPC namespace of its own, whose System V objects the keeper \
+             holds"
+                .into()
+        })
     }
 
     /// The file the keeper holds in `slot`, to read and write.
@@ -344,8 +358,9 @@ impl Calls for Keeping<'_> {
         let mut records = Vec::new();
         let mut buffer = vec![0u8; BATCH * 256];
         let mut from = 0;
+        let shm = self.shm_slot()?;
         loop {
-            let done = directory::ipc_records(&SYS, self.view_slot(), SHM, from, &mut buffer)
+            let done = directory::ipc_records(&SYS, shm, b"", from, &mut buffer)
                 .map_err(failed("its System V objects"))?;
             let mut rest = buffer.as_slice();
             for _ in 0..done.count {
@@ -533,8 +548,8 @@ impl Calls for Keeping<'_> {
                         flags |= AttachFlags::EXECUTE.bits();
                     }
                 }
-                let view = self.view_slot();
-                directory::ipc_attach(&SYS, view, SHM, id, space, at, AttachFlags(flags)).map(drop)
+                let shm = self.shm_slot()?;
+                directory::ipc_attach(&SYS, shm, b"", id, space, at, AttachFlags(flags)).map(drop)
             }
         }
         .map_err(failed("mapping it"))
@@ -743,8 +758,8 @@ impl Calls for Keeping<'_> {
         data: BorrowedFd<'_>,
         offset: u64,
     ) -> Result<(), Failed> {
-        let numbers = startup::SLOT_NUMBERS;
-        directory::ipc_restore(&SYS, self.view_slot(), SHM, record, slot_of(data), offset, numbers)
+        let (shm, numbers) = (self.shm_slot()?, startup::SLOT_NUMBERS);
+        directory::ipc_restore(&SYS, shm, b"", record, slot_of(data), offset, numbers)
             .map_err(failed("restoring it"))
     }
 

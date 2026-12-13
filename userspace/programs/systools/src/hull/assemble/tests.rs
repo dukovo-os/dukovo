@@ -767,6 +767,45 @@ fn an_ipc_namespace_joined_by_its_path_is_a_file_the_keeper_holds_and_shm_is_its
 }
 
 #[test]
+fn the_keeper_alone_holds_the_containers_shm_with_the_bypass_right_and_views_narrow_it() {
+    let (result, fake) = assembled(&plan(), None);
+    result.unwrap();
+    let base = fake.made(&format!("narrow {} given", startup::SLOT_ROOT));
+    let shm = fake.made(&format!("memory_filesystem {base}"));
+    let keeper = fake.made("create_process ->");
+    // Every right `memory_filesystem` gave, which radix-directory(2)'s
+    // `ipc_records`, `ipc_restore` and `ipc_attach` of any segment need.
+    let slot = startup::SLOT_FD_BASE + KEEPER_SHM;
+    let all = Rights::ALL.bits();
+    assert!(fake.has(&format!("share {keeper} {shm} {slot} {all}")), "{:#?}", fake.calls);
+    let shares: Vec<_> = fake
+        .all("share ")
+        .into_iter()
+        .filter(|call| call.split(' ').nth(2) == Some(&shm.to_string()))
+        .collect();
+    assert_eq!(shares.len(), 1, "{shares:?}");
+    // Each view attaches it narrowed, without bypass: never as it is.
+    let narrowed = format!("narrow {shm} given -> ");
+    let given: Vec<&str> =
+        fake.all(&narrowed).into_iter().filter_map(|call| call.strip_prefix(&narrowed)).collect();
+    let view = fake.made_nth("make_view", 1);
+    let at = fake.all(&format!("attach {view} dev/shm "))[0];
+    assert!(given.iter().any(|slot| at.ends_with(&format!(" {slot}"))), "{at}: {given:?}");
+    let attached = fake.all("attach").into_iter().any(|call| call.ends_with(&format!(" {shm}")));
+    assert!(!attached, "{:#?}", fake.calls);
+    // Without an IPC namespace of its own, the container's System V
+    // objects are not the keeper's to read, and it holds no filesystem.
+    for linux in [without("ipc"), joining("ipc")] {
+        let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None);
+        result.unwrap();
+        let slot = slot.to_string();
+        let shared =
+            fake.all("share ").into_iter().any(|call| call.split(' ').nth(3) == Some(&slot));
+        assert!(!shared, "{linux}");
+    }
+}
+
+#[test]
 fn a_cgroup_namespace_joined_by_its_path_is_a_file_the_keeper_holds_and_none_is_shared() {
     let (result, fake) = assembled(&plan_of(ROOT_SHELL, &joining("cgroup"), ""), None);
     result.unwrap();
