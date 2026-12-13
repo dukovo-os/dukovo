@@ -61,10 +61,14 @@ and lets a peer's retransmissions carry the connection over the gap. runc's
   socket is carried with the connections made and not yet accepted, as
   repaired sockets in the restored listener's queue (without
   `--tcp-established` they refuse the checkpoint, named). A socket that no
-  record carries is refused as `file_kind`: a ping socket, one of no
-  network space, a TCP socket neither listening nor connected, a connection
-  being made, ended or reset, one out through the machine's own stacks, and
-  a listening socket with one of those waiting.
+  record carries is refused by a reason of its own, which Hull names: a
+  ping socket as `ping_socket`; a TCP socket neither listening nor
+  connected, a connection being made, ended or reset, and a listening
+  socket with one of those waiting as `tcp_state`; and a socket of no
+  network space, a connection out through the machine's own stacks (one a
+  published port took on the machine's loopback, or one to the gateway
+  that the gateway carries to the machine), and a listening socket with
+  one of those waiting as `machine_stacks`.
 - **Making them again.** `restore_socket` (method 20) makes a socket of the
   space from a socket record and its data: a UDP socket, bound or connected;
   a listening TCP socket with its waiting connections; or a connection in

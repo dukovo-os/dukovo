@@ -66,12 +66,26 @@ enum CheckpointRefusal: u32 {
     native_object = 4;
     /// A mapping of frames, a ring or a device.
     mapping_kind = 5;
-    /// An open file of a kind no record carries: a raw or ping socket, a
-    /// device file, a FUSE file of a server other than the domain's own.
+    /// An open file of a kind no record carries: a device file, a FUSE
+    /// file of a server other than the domain's own.
     file_kind = 6;
     /// A Unix socket's queue holds credentials of a process outside the
     /// domain.
     foreign_credentials = 7;
+    /// A ping socket. (Since Phase 18, ADR 0958.)
+    ping_socket = 8;
+    /// A TCP socket in a state no record carries: neither listening nor
+    /// connected, a connection being made (SYN-SENT, SYN-RECEIVED), or one
+    /// that has ended or was reset (TIME-WAIT, CLOSED); or a listening
+    /// socket with such a connection waiting. (Since Phase 18, ADR 0958.)
+    tcp_state = 9;
+    /// A network socket on the machine's own stacks rather than its
+    /// network space's, which a quiet space does not cover: a connection a
+    /// published port took on the machine's loopback, one to the gateway
+    /// that the gateway carries to the machine, a listening socket with
+    /// such a connection waiting, or a socket of no network space. (Since
+    /// Phase 18, ADR 0958.)
+    machine_stacks = 10;
 }
 
 /// The start of every record.

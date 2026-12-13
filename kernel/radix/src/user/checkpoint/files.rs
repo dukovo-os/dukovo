@@ -255,10 +255,10 @@ pub fn describe(
     if let Held::File(file, ..) = &held
         && let Some(socket) = file.inet()
     {
-        let Some(socket_len) = socket.describe(&mut buf[len..], &mut data)? else {
-            return described(label, (0, 0), CheckpointRefusal::FileKind);
-        };
-        len += socket_len;
+        match socket.describe(&mut buf[len..], &mut data)? {
+            Ok(socket_len) => len += socket_len,
+            Err(why) => return described(label, (0, 0), why),
+        }
     }
     let (size, data_size) = (len as u64, data.len() as u64);
     // The keeper asks again with room for a record that does not fit, and

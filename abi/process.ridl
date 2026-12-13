@@ -1228,10 +1228,12 @@ interface process = 0x000a version 19 {
     /// only while its network space is quiet (radix-network-space(2)'s
     /// `set_quiet`), as are those waiting for a listening socket's
     /// `accept`: busy otherwise. A network socket no socket record carries
-    /// is refused with file_kind: a ping socket, one of no network space, a
-    /// TCP socket neither listening nor connected, a connection being made,
-    /// ended or reset, one out through the machine's own stacks, and a
-    /// listening socket with such a connection waiting.
+    /// is refused with ping_socket for a ping socket; tcp_state for a TCP
+    /// socket neither listening nor connected, a connection being made,
+    /// ended or reset, and a listening socket with such a connection
+    /// waiting; and machine_stacks for one of no network space, a
+    /// connection out through the machine's own stacks, and a listening
+    /// socket with such a connection waiting.
     /// (Since version 19, ADRs 0957 and 0958.)
     method describe = 84 (slot: u32, record: out bytes, data: slot, offset: u64)
         -> (size: u64, data_size: u64, refused: CheckpointRefusal)

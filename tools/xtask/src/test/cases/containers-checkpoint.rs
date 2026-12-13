@@ -32,19 +32,21 @@
 //! connection without the option that carries it, a ping socket, a hull exec
 //! process, a restore without the options, an image of a newer format or a
 //! truncated record, and a bundle whose filter is not the image's; and Podman
-//! (container checkpoint and restore with a published port that a native
-//! client keeps reading and a connection to the machine, a checkpoint that
-//! leaves the container running, an export and two imports of it, a pre-dump
-//! and a later checkpoint with the pre-dump as its parent, with 64 MiB of
-//! pages being written, a container with a terminal, and a restore that
-//! fails on a static IP that another container holds and leaves nothing).
+//! (a checkpoint refused, with the container running on, while a published
+//! port's stream to a native client and a connection to the machine go
+//! through the machine's own stacks, container checkpoint and restore, a
+//! checkpoint that leaves the container running, an export and two imports
+//! of it, a pre-dump and a later checkpoint with the pre-dump as its parent,
+//! with 64 MiB of pages being written, a container with a terminal, and a
+//! restore that fails on a static IP that another container holds and
+//! leaves nothing).
 //!
 //! Not covered here: an image edited to hold a thread whose instruction
 //! pointer is in the kernel's half or whose filter chain lacks the spec's
 //! (the kernel's tests cover both), System V message queues (which are not
-//! carried), nginx behind a published port and a shell at its prompt (the
-//! probe's stream stands in for the first, and podman exec for the second),
-//! and another machine, which the lab's tests containers/migrate-export and
+//! carried), a connection kept through a published port (which goes
+//! through the machine's own stacks and is refused), a shell at its prompt
+//! (podman exec stands in for it), and another machine, which the lab's tests containers/migrate-export and
 //! containers/migrate-import cover.
 //!
 //! Every wait is bounded and every command runs under `timeout`. Each check
@@ -61,7 +63,7 @@ const RUN_SECONDS: u64 = 1500;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-checkpoint",
-    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 35 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; podman container checkpoint and restore keep a published port's stream and a connection to the machine going, --leave-running, --export and --import twice from one export, --pre-checkpoint and --with-previous write fewer pages the second time, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
+    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 35 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; podman refuses a checkpoint while a published port's stream and a connection to the machine go through the machine's own stacks and the container runs on, podman container checkpoint and restore bring a container back after 10 s, --leave-running, --export and --import twice from one export, --pre-checkpoint and --with-previous write fewer pages the second time, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -316,7 +318,7 @@ launch pg
 sleep 3
 if grep -q -x 'hold: ping ready' "$out/pg.log"; then
 	hull_dump pg --file-locks --tcp-established
-	check pg-refused 'a kind of file no checkpoint carries: a raw or ping socket' "$out/pg-checkpoint.out"
+	check pg-refused ': a ping socket, which no checkpoint carries' "$out/pg-checkpoint.out"
 	if [ "$code" != 0 ]; then pass pg-failed "exit $code"; else fail pg-failed "the checkpoint went through"; fi
 else
 	pass pg-no-socket "the probe has no ping socket here: $(tail -n 1 "$out/pg.log")"
@@ -382,12 +384,14 @@ run load-busybox podman load -i "$disk/busybox.tar"
 check load-busybox "^Loaded image: $busybox\$" "$out/load-busybox.out"
 gateway=10.88.0.1
 card=10.0.2.15
-for name in ck1 ck2 ck3; do
+for name in ck1 ck2 ck3 ck4; do
 	rm -rf "$HOME/pstate-$name"
 	mkdir -p "$HOME/pstate-$name"
 done
-# A published port with a stream to a native client, and a connection to the
-# machine, both of which go on across a checkpoint and a restore of 10 s.
+# A published port's stream to a native client and a connection to the
+# machine both go through the machine's own stacks, which a quiet network
+# space does not cover (ADR 0958): the checkpoint is refused, naming them,
+# and the container runs on.
 ( sleep 200 ) | timeout -k 2 220 nc -nvl "$card" 7010 > "$out/outside.out" 2> "$out/outside.err" &
 outside=$!
 run ck1-run podman run -d --name ck1 -p 8081:8081 -v "$HOME/pstate-ck1:/state" -v "$disk:/probe:ro" $busybox /probe/checkpoint-probe run /state --serve 8081 --outside $gateway 7010
@@ -397,26 +401,35 @@ waits_on ck1 ck1-ready 90 sh -c "timeout -k 2 60 podman logs ck1 2>&1 | grep -q 
 client=$!
 sleep 3
 podman_round ck1 1 "credentials"
-lines_before=$(wc -l < "$out/stream.out")
-atleast ck1-stream-before 3 "$lines_before"
+atleast ck1-stream-before 3 "$(wc -l < "$out/stream.out")"
 atleast ck1-outside-before 3 "$(wc -l < "$out/outside.out")"
-run ck1-checkpoint podman container checkpoint --tcp-established --file-locks --print-stats ck1
-exits ck1-checkpoint 0
-check ck1-pages-written '"pages_written": *[0-9]+' "$out/ck1-checkpoint.out"
-run ck1-state podman ps -a --format '{{.Names}} {{.Status}}'
-check ck1-stopped '^ck1 .*(Exited|Stopped|Checkpointed)' "$out/ck1-state.out"
-sleep 10
-run ck1-restore podman container restore --tcp-established --file-locks --print-stats ck1
-exits ck1-restore 0
-check ck1-pages-restored '"pages_restored": *[0-9]+' "$out/ck1-restore.out"
-podman_round ck1 2 "credentials"
-sleep 2
-atleast ck1-stream-after "$((lines_before + 3))" "$(wc -l < "$out/stream.out")"
-atleast ck1-outside-after 6 "$(wc -l < "$out/outside.out")"
-check ck1-clock-gap 'largest gap: monotonic [0-9]+ ms, boottime [0-9]+ ms, real [0-9]{5,} ms' "$out/ck1-round-2.txt"
+run ck1-checkpoint podman container checkpoint --tcp-established --file-locks ck1
+refused ck1-machine-stacks "a TCP connection through the machine's own stacks"
+run ck1-up podman inspect --format '{{.State.Running}}' ck1
+check ck1-runs-on '^true$' "$out/ck1-up.out"
 kill $client $outside 2> /dev/null
 run ck1-rm podman rm -f ck1
 exits ck1-rm 0
+# A checkpoint stops a container whose connections are its own, and a
+# restore 10 s later brings it back with its clocks' gap.
+run ck4-run podman run -d --name ck4 -v "$HOME/pstate-ck4:/state" -v "$disk:/probe:ro" $busybox /probe/checkpoint-probe run /state
+exits ck4-run 0
+waits_on ck4 ck4-ready 90 sh -c "timeout -k 2 60 podman logs ck4 2>&1 | grep -q '^probe: ready: '"
+sleep 3
+podman_round ck4 1 "credentials serve outside"
+run ck4-checkpoint podman container checkpoint --tcp-established --file-locks --print-stats ck4
+exits ck4-checkpoint 0
+check ck4-pages-written '"pages_written": *[0-9]+' "$out/ck4-checkpoint.out"
+run ck4-state podman ps -a --format '{{.Names}} {{.Status}}'
+check ck4-stopped '^ck4 .*(Exited|Stopped|Checkpointed)' "$out/ck4-state.out"
+sleep 10
+run ck4-restore podman container restore --tcp-established --file-locks --print-stats ck4
+exits ck4-restore 0
+check ck4-pages-restored '"pages_restored": *[0-9]+' "$out/ck4-restore.out"
+podman_round ck4 2 "credentials serve outside"
+check ck4-clock-gap 'largest gap: monotonic [0-9]+ ms, boottime [0-9]+ ms, real [0-9]{5,} ms' "$out/ck4-round-2.txt"
+run ck4-rm podman rm -f ck4
+exits ck4-rm 0
 
 # --leave-running keeps the container going and its probe well; --export then
 # --import twice from one export makes two containers with the same state.

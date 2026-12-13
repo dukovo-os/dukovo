@@ -77,11 +77,22 @@ fn refusal(why: CheckpointRefusal) -> &'static str {
         }
         CheckpointRefusal::MappingKind => "it maps frames, a ring or a device",
         CheckpointRefusal::FileKind => {
-            "a kind of file no checkpoint carries: a raw or ping socket, a device file, or a \
-             FUSE file not of the container's linuxd"
+            "a kind of file no checkpoint carries: a device file, or a FUSE file not of the \
+             container's linuxd"
         }
         CheckpointRefusal::ForeignCredentials => {
             "a Unix socket's queue holds credentials of a process outside the container"
+        }
+        CheckpointRefusal::PingSocket => "a ping socket, which no checkpoint carries",
+        CheckpointRefusal::TcpState => {
+            "a TCP socket neither listening nor connected, or a connection being made, ended or \
+             reset, which no checkpoint carries; a listening socket with such a connection \
+             waiting is refused with it"
+        }
+        CheckpointRefusal::MachineStacks => {
+            "a TCP connection through the machine's own stacks, not the container's network \
+             space, which no checkpoint carries: one a published port took on the machine's \
+             loopback, or one to the gateway that it carries to the machine"
         }
     }
 }

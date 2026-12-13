@@ -21,12 +21,14 @@
 //!
 //! Only what is on the space's own stacks goes: its `lo`, its segments'
 //! and its LAN ports'. A connection out through the machine's stacks, or
-//! one being made or ended, has no record.
+//! one being made or ended, has no record, and each is refused by a
+//! reason of its own (radix-checkpoint(2)'s CheckpointRefusal), which Hull
+//! names.
 
 use alloc::vec::Vec;
 
 use radix_abi::Status;
-use radix_abi::checkpoint::RecordKind;
+use radix_abi::checkpoint::{CheckpointRefusal, RecordKind};
 use radix_abi::errors::Kernel;
 use radix_abi::process::PipeFlags;
 use radix_cap::Rights;
@@ -64,12 +66,13 @@ impl InetSocket {
     /// connection, waiting ones included, is read only while its space is
     /// quiet, so that what is read is what the other end last heard.
     ///
-    /// The record's size, or `Ok(None)`, with `data` as it was, for a
-    /// socket no record carries, which the checkpoint refuses: a ping
-    /// socket, one of no space, a stream socket neither listening nor
-    /// connected, a connection being made, ended or reset, a connection out
-    /// through the machine's stacks, and a listening socket with such a
-    /// connection waiting.
+    /// The record's size, or, with `data` as it was, the refusal of a
+    /// socket no record carries: a ping socket (ping_socket); a stream
+    /// socket neither listening nor connected, a connection being made,
+    /// ended or reset, and a listening socket with such a connection
+    /// waiting (tcp_state); a socket of no space, a connection out through
+    /// the machine's stacks, and a listening socket with such a connection
+    /// waiting (machine_stacks).
     ///
     /// # Errors
     ///
@@ -79,15 +82,17 @@ impl InetSocket {
         &self,
         out: &mut [u8],
         data: &mut Vec<u8, Kmalloc>,
-    ) -> Result<Option<usize>, Status> {
+    ) -> Result<Result<usize, CheckpointRefusal>, Status> {
         let before = data.len();
         let state = self.state.lock();
-        let Some(space) = state.space.clone() else { return Ok(None) };
+        let Some(space) = state.space.clone() else {
+            return Ok(Err(CheckpointRefusal::MachineStacks));
+        };
         let mut writer = Writer::new(out, RecordKind::Socket);
-        let written = match (self.kind, state.phase) {
+        let why = match (self.kind, state.phase) {
             (Kind::Datagram, _) => {
                 describe_datagram(&state, &mut writer);
-                true
+                CheckpointRefusal::None
             }
             (Kind::Stream, Phase::Connected) => {
                 describe_connection(&state, &space, &mut writer, data)?
@@ -95,13 +100,14 @@ impl InetSocket {
             (Kind::Stream, Phase::Listening) => {
                 describe_listener(&state, &space, &mut writer, data)?
             }
-            (Kind::Ping, _) | (Kind::Stream, Phase::Fresh | Phase::Connecting) => false,
+            (Kind::Ping, _) => CheckpointRefusal::PingSocket,
+            (Kind::Stream, Phase::Fresh | Phase::Connecting) => CheckpointRefusal::TcpState,
         };
-        if !written {
+        if why != CheckpointRefusal::None {
             data.truncate(before);
-            return Ok(None);
+            return Ok(Err(why));
         }
-        writer.finish().map(Some).map_err(|_| status(Kernel::NoRoom))
+        writer.finish().map(Ok).map_err(|_| status(Kernel::NoRoom))
     }
 }
 
@@ -120,41 +126,41 @@ fn describe_datagram(state: &State, writer: &mut Writer<'_>) {
     kept_of(&state.options).write(writer);
 }
 
-/// Writes a TCP connection's record, and adds its bytes to `data`: false
-/// if no record carries it.
+/// Writes a TCP connection's record, and adds its bytes to `data`: the
+/// refusal of one no record carries.
 fn describe_connection(
     state: &State,
     space: &SpaceRef,
     writer: &mut Writer<'_>,
     data: &mut Vec<u8, Kmalloc>,
-) -> Result<bool, Status> {
-    let Some(part) = state.parts.first() else { return Ok(false) };
+) -> Result<CheckpointRefusal, Status> {
+    let Some(part) = state.parts.first() else { return Ok(CheckpointRefusal::TcpState) };
     if matches!(part.interface, InterfaceRef::Machine(_)) {
-        return Ok(false);
+        return Ok(CheckpointRefusal::MachineStacks);
     }
     if !space.is_quiet() {
         return Err(status(Kernel::Busy));
     }
     let Some(connection) = save(&part.interface.stack.lock(), part.handle, data)? else {
-        return Ok(false);
+        return Ok(CheckpointRefusal::TcpState);
     };
     write_socket(writer, SocketKind::Connection, state.v6, state.shut_read, state.shut_write);
     kept_of(&state.options).write(writer);
     connection.write(writer, tag::CONNECTION);
     writer.u64(tag::OWN_PORT, u64::from(state.held.is_some()));
-    Ok(true)
+    Ok(CheckpointRefusal::None)
 }
 
 /// Writes a listening socket's record, and adds the bytes of the
-/// connections waiting for its `accept` to `data`: false if no record
-/// carries one of them.
+/// connections waiting for its `accept` to `data`: the refusal of one of
+/// them that no record carries.
 fn describe_listener(
     state: &State,
     space: &SpaceRef,
     writer: &mut Writer<'_>,
     data: &mut Vec<u8, Kmalloc>,
-) -> Result<bool, Status> {
-    let Some(local) = state.local else { return Ok(false) };
+) -> Result<CheckpointRefusal, Status> {
+    let Some(local) = state.local else { return Ok(CheckpointRefusal::TcpState) };
     let backlog = state.pools.first().map_or(1, |pool| pool.members.lock().backlog);
     write_socket(writer, SocketKind::Listener, state.v6, state.shut_read, state.shut_write);
     ends_of(local).write(writer, tag::LOCAL);
@@ -166,16 +172,18 @@ fn describe_listener(
         let members = pool.members.lock();
         for part in members.parts.iter().filter(|part| waits(&stack, part)) {
             if matches!(pool.interface, InterfaceRef::Machine(_)) {
-                return Ok(false);
+                return Ok(CheckpointRefusal::MachineStacks);
             }
             if !space.is_quiet() {
                 return Err(status(Kernel::Busy));
             }
-            let Some(connection) = save(&stack, part.handle, data)? else { return Ok(false) };
+            let Some(connection) = save(&stack, part.handle, data)? else {
+                return Ok(CheckpointRefusal::TcpState);
+            };
             connection.write(writer, tag::WAITING);
         }
     }
-    Ok(true)
+    Ok(CheckpointRefusal::None)
 }
 
 /// The connection of the TCP socket `handle` on `stack`, its stack, with

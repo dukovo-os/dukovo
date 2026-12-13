@@ -545,7 +545,11 @@ they did.
 Not carried, and refused with a message that names it: a traced process; a
 process waiting for a *vfork* child; a process in a number space made
 inside the container; a window, a device or a ring a process holds; a
-mapping of frames, a ring or a device; raw and ping sockets; device files;
+mapping of frames, a ring or a device; ping sockets; a TCP socket neither
+listening nor connected, or a connection being made, ended or reset; a TCP
+connection through the machine's own stacks rather than the container's
+network space, such as one a published port took on the machine's
+loopback or one to the gateway, which carries it to the machine; device files;
 a FUSE file of a server other than the container's own; a Unix socket
 bound to a name that is not an absolute path; a Unix socket whose queue
 holds the credentials of a process outside the container; a deleted file
