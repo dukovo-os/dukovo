@@ -889,6 +889,41 @@ fn what_the_options_ask_that_a_segment_cannot_give_is_refused_before_the_kernel_
 }
 
 #[test]
+fn a_fixed_mac_address_on_a_bridge_network_is_taken_only_as_the_one_made_from_its_ipv4_address() {
+    // Podman's restore asks for the address the container showed at its
+    // checkpoint, with the IPv4 address it had.
+    let asked = |mac: &str| {
+        setup_input(&json!({"networks": [{
+            "name": "lab", "static_ips": ["10.89.1.7"], "interface_name": "eth0", "static_mac": mac
+        }]}))
+    };
+    let (log, mut sys, _) = rig();
+    let got =
+        setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&asked("0A:58:0a:59:01:07")))
+            .unwrap();
+    let status = serde_json::to_value(&got).unwrap();
+    assert_eq!(status["lab"]["interfaces"]["eth0"]["mac_address"], "0a:58:0a:59:01:07");
+    let joined = "join_place eth0 metric=100 v4=Some(10.89.1.7) v6=None mac=None".to_string();
+    assert!(lines(&log).contains(&joined), "{:?}", lines(&log));
+    // Any other address, the one another IPv4 address makes among them, is
+    // refused before the kernel is asked.
+    let (log, mut sys, _) = rig();
+    for other in ["0a:58:0a:59:01:08", "02:42:c0:a8:4d:34"] {
+        let why =
+            setup::setup(&mut sys, None, "/proc/9/ns/net", 5, &options(&asked(other))).unwrap_err();
+        assert_eq!(
+            why,
+            format!(
+                "the MAC address {other} is not 0a:58:0a:59:01:07, the one made from the \
+                 container's IPv4 address 10.89.1.7: a link of a bridge network has no MAC \
+                 address of its own, and another fixed one needs a macvlan network"
+            )
+        );
+    }
+    assert!(lines(&log).is_empty(), "{:?}", lines(&log));
+}
+
+#[test]
 fn more_ports_than_a_space_publishes_are_refused_with_the_limit_named() {
     let (log, mut sys, _) = rig();
     let refused = |sys: &mut Fake, mappings: Value| {

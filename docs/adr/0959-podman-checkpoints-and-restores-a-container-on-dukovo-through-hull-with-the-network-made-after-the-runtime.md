@@ -53,7 +53,10 @@ is the runtime on Dukovo and takes runc's command line, and
     then resumes the container. Upstream calls `completeNetworkSetup` before
     the runtime and notes in `libpod/container_internal_common.go` that this
     does not work with `PostConfigureNetNS`; Hull makes its network after
-    the container, so the order is reversed.
+    the container, so the order is reversed. On a bridge network the MAC
+    from `network.status` is the one hull-network made from the container's
+    IPv4 address, which it takes with the same IPv4 address and refuses
+    with another (hull-network(8)).
 - **`stats-dump` and `stats-restore`** are CRIU's `StatsEntry` protobuf behind
   CRIU's image magic (`0x55105940` and `0x57093306`, then the payload's
   size), with the dump's freezing, frozen, memory dump and write times and

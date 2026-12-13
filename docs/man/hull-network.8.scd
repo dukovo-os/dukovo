@@ -218,8 +218,12 @@ frame carries it.
 
 A place on a macvlan network has a real one: Podman's *static_mac*, which
 must be six hexadecimal bytes that are a unicast address, or the one the
-kernel made, which *setup* reports. A fixed address on any other network is
-refused.
+kernel made, which *setup* reports. On a bridge network, *static_mac* is
+taken only when it is the address made from the container's IPv4 address,
+which *podman container restore* asks for with the address the container
+showed at its checkpoint; there is nothing to set, and any other address is
+refused. A place on an ipvlan network shows its parent's address, and a
+fixed one there is refused.
 
 # FILES
 
@@ -276,7 +280,8 @@ A container on one network twice, or two networks on one interface name
 	A network space has one place on a segment, and *setup* says which, as
 	Podman says it: "container ID is already connected to network NAME".
 
-A fixed MAC address on a network that is not macvlan, a malformed one
+A fixed MAC address on a network that is not macvlan, other than the one
+made from the container's IPv4 address on a bridge network, a malformed one
 or a group address, interface options, a port with no machine port or the
 protocol *sctp*, more than one address of a family for a container
 	A bridge segment has no link layer to give an address to, and a space

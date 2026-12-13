@@ -110,7 +110,7 @@ struct Planned {
     /// The metric of the default route.
     metric: u32,
     no_default_route: bool,
-    /// The fixed MAC address of a macvlan link.
+    /// The fixed MAC address of a macvlan link (`fixed_mac`).
     mac: Option<[u8; 6]>,
     /// The addresses Podman gave, as the kernel takes them.
     v4: Option<Ipv4Addr>,
@@ -194,6 +194,41 @@ fn parse_mac(text: &str) -> Result<[u8; 6], String> {
         ));
     }
     Ok(mac)
+}
+
+/// The MAC address a place is joined with for Podman's `static_mac`
+/// `text`, on a network of `driver` where the container's IPv4 address is
+/// `v4`: a macvlan link's own, or none to set on a bridge network, whose
+/// link has no MAC address and shows the one made from `v4`
+/// ([`mac_address`]). Podman's restore asks for the address the container
+/// showed at its checkpoint, which on a bridge network is that one when the
+/// container gets its IPv4 address back.
+///
+/// # Errors
+///
+/// A malformed or group address, an address on a bridge network that is not
+/// the one made from `v4`, or any address on an ipvlan network, whose links
+/// have their parent's.
+fn fixed_mac(text: &str, driver: Driver, v4: Option<Ipv4Addr>) -> Result<Option<[u8; 6]>, String> {
+    let mac = parse_mac(text)?;
+    match (driver, v4) {
+        (Driver::Lan(Lan::Macvlan(_)), _) => Ok(Some(mac)),
+        (Driver::Bridge, Some(v4)) if mac == mac_of(v4) => Ok(None),
+        (Driver::Bridge, Some(v4)) => Err(format!(
+            "the MAC address {text} is not {}, the one made from the container's IPv4 address \
+             {v4}: a link of a bridge network has no MAC address of its own, and another fixed \
+             one needs a macvlan network",
+            mac_address(v4)
+        )),
+        (Driver::Bridge, None) => Err(String::from(
+            "a fixed MAC address needs a macvlan network: a link of a bridge network has none of \
+             its own, and the container has no IPv4 address to make the one shown from",
+        )),
+        (Driver::Lan(Lan::Ipvlan(_)), _) => Err(String::from(
+            "a fixed MAC address needs a macvlan network: the links of an ipvlan network have \
+             their parent's",
+        )),
+    }
 }
 
 fn ipv4_of(address: &[IpAddr]) -> Option<Ipv4Addr> {
@@ -317,21 +352,6 @@ fn plan_network(
         Settings { driver: Driver::Bridge, mtu: 0, metric: None, no_default_route: false }
     });
     let own = &named.options;
-    let mac = match own.static_mac.as_deref().filter(|mac| !mac.is_empty()) {
-        None => None,
-        Some(text) if matches!(settings.driver, Driver::Lan(Lan::Macvlan(_))) => {
-            parse_mac(text).map_err(|why| refusals.refuse(why)).ok()
-        }
-        Some(_) => {
-            refusals.refuse(
-                "a fixed MAC address needs a macvlan network: the links of the other networks \
-                 have none of their own, and the address shown is made from the container's IPv4 \
-                 address"
-                    .into(),
-            );
-            None
-        }
-    };
     if let Some(option) = own.options.keys().next() {
         refusals.refuse(format!(
             "the network option {option} is not available: a network on Dukovo is a segment of \
@@ -378,6 +398,13 @@ fn plan_network(
         }
         slot.push(*address);
     }
+    let mac = match own.static_mac.as_deref().filter(|mac| !mac.is_empty()) {
+        None => None,
+        Some(text) => fixed_mac(text, settings.driver, ipv4_of(&first))
+            .map_err(|why| refusals.refuse(why))
+            .ok()
+            .flatten(),
+    };
     let lan = matches!(settings.driver, Driver::Lan(_));
     let planned = Planned {
         network: named.name.clone(),
@@ -429,15 +456,26 @@ fn interface_order(name: &str) -> (usize, &str) {
     (name.len(), name)
 }
 
-/// The MAC address of a container's interface. A space has no link layer,
-/// so there is no hardware address to take; Podman wants one to show, and
-/// it is made from the IPv4 address as CNI makes it: `0a:58` and the
-/// four bytes of the address. The first byte has the locally administered
-/// bit and not the multicast one.
+/// The MAC address of a container's interface on a network inside the
+/// machine. A space has no link layer, so there is no hardware address to
+/// take; Podman wants one to show, and it is made from the IPv4 address as
+/// CNI makes it: `0a:58` and the four bytes of the address. The first byte
+/// has the locally administered bit and not the multicast one.
+fn mac_of(address: Ipv4Addr) -> [u8; 6] {
+    let [a, b, c, d] = address.octets();
+    [0x0a, 0x58, a, b, c, d]
+}
+
+/// `mac` as Podman reads it: `aa:bb:cc:dd:ee:ff`.
+fn mac_text(mac: [u8; 6]) -> String {
+    mac.map(|byte| format!("{byte:02x}")).join(":")
+}
+
+/// The MAC address shown for a container's interface on a network inside
+/// the machine, which is made from its IPv4 `address` (`mac_of`).
 #[must_use]
 pub fn mac_address(address: Ipv4Addr) -> String {
-    let [a, b, c, d] = address.octets();
-    format!("0a:58:{a:02x}:{b:02x}:{c:02x}:{d:02x}")
+    mac_text(mac_of(address))
 }
 
 /// The ports of the container as one publication each. `host_ip` empty or
@@ -731,7 +769,7 @@ fn addresses(network: &Planned, link: &Link) -> Result<(Vec<(IpAddr, Cidr)>, Int
     let mac_address = if link.mac == [0; 6] {
         v4.map_or_else(String::new, mac_address)
     } else {
-        link.mac.map(|byte| format!("{byte:02x}")).join(":")
+        mac_text(link.mac)
     };
     let subnets = addresses
         .iter()

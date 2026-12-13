@@ -158,7 +158,8 @@ you do.
 A container is on one network at a time, and one that asks for two is
 refused with the reason. The networks that need a layer-2 link, `macvlan`
 and `ipvlan`, are refused, and so are an `--internal` network, the bridge options (`mtu`, `vlan`, `mode`,
-`isolate`), a fixed MAC address, the `dhcp` and `none` address assignments
+`isolate`), a fixed MAC address other than the one made from the
+container's address, the `dhcp` and `none` address assignments
 and a second subnet of a family, each with its reason. The hardware address
 `podman inspect` shows is made from the container's address, since no frame
 carries one.
