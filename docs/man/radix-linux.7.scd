@@ -284,10 +284,13 @@ gives the program's buffers to the socket as they are: the buffers of
 one *sendmsg* or *recvmsg* are one send or one receive, so a datagram is
 never cut in pieces, and no call maps memory into the program. A Unix
 socket's *SCM_CREDENTIALS* is the sender's process number and real user
-and group as they were when it sent, and *SO_PEERCRED* the peer's number
-and effective ones as they were when it connected or listened, as on
-Linux; the ids read through the reader's user map, and as the overflow
-id, 65534, when it holds none of them. Outside the user map the peer had,
+and group: on a datagram socket as they were when it sent, and on a
+stream or sequenced packet socket as the other end's were when the
+connection was made, whatever it changed since, where Linux gives those
+of each send. *SO_PEERCRED* is the peer's number and effective ones as
+they were when it connected or listened, as on Linux. The ids read
+through the reader's user map, and as the overflow id, 65534, when it
+holds none of them. Outside the user map the peer had,
 a reader in no user map sees the person the peer acts for, and one in
 another map the overflow id (*radix-containers*(7)).
 

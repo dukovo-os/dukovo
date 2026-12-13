@@ -256,6 +256,8 @@ pub fn rt_sigtimedwait(
     };
     let got = abi::SignalWaitResults::decode(&words)?;
     if info != 0 {
+        // The native record keeps no sender's user: the waiter's own
+        // stands in for it.
         let (uid, _) = identity(me, user)?;
         let record = put_waited_siginfo(got.signal as i32, got.code, got.pid, uid, got.status);
         copy_out(info, &record)?;

@@ -407,11 +407,14 @@ pub fn put_siginfo(signal: i32, code: i32, pid: u32, uid: u32, status: u64) -> [
 }
 
 /// Writes the `siginfo_t` `rt_sigtimedwait` gives for `signal`, from the
-/// native `Info`'s fields: `code`, `pid` and `status`, with `uid` the
-/// sender's user. A POSIX timer's signal (`SI_TIMER`) has Linux's timer
-/// layout: the timer's number (the low half of `pid`) in `si_timerid`,
-/// its overrun (the high half) in `si_overrun` and the value in
-/// `si_value`, and no sender. Any other is [`put_siginfo`]'s.
+/// native `Info`'s fields: `code`, `pid` and `status`, with `uid` in
+/// `si_uid`. Linux puts the sender's real user there; the native `Info`
+/// keeps no sender's user, so the Linux table gives the waiting process's
+/// own, as `waitid` does (docs/deferred.md). A POSIX timer's signal
+/// (`SI_TIMER`) has Linux's timer layout: the timer's number (the low half
+/// of `pid`) in `si_timerid`, its overrun (the high half) in `si_overrun`
+/// and the value in `si_value`, and no sender or user. Any other is
+/// [`put_siginfo`]'s.
 pub fn put_waited_siginfo(
     signal: i32,
     code: i32,
