@@ -18,7 +18,7 @@
 //! to that name or is a connected stream socket, so each end of a
 //! datagram pair is bound to its name too. A file of a filesystem is
 //! opened again by its path in the container's view, one through
-//! `/proc/self` by its holder's own folder there, a deleted one made
+//! `/proc/self` by its opener's own folder there, a deleted one made
 //! again from its content, nameless, and a netlink socket's as
 //! `.netlink/<id>` beneath linuxd's root, once linuxd has adopted the
 //! socket (`super::super::linuxd`); a terminal's master is opened on the
@@ -44,7 +44,7 @@ use radix_checkpoint::ipc::IpcRecord;
 
 use super::{Request, ipc};
 use crate::hull::checkpoint::image::{
-    self, Connection, Image, Mapping, NameAccess, OpenFile, Source,
+    self, Connection, Image, Mapping, NameAccess, OpenFile, Source, proc_self_as,
 };
 use crate::hull::checkpoint::log::Log;
 use crate::hull::checkpoint::{Calls, Make, Pair};
@@ -597,10 +597,12 @@ impl<'a> Files<'a> {
             return calls.system().open(self.linuxd_root, &path, false, true);
         }
         let rights = record.status.rights;
-        let holder = file.holders.first().map(|holder| holder.process);
+        // An image without the opener takes the first holder's folder.
+        let opener = file.opener.or_else(|| file.holders.first().map(|holder| holder.process));
         let path = || {
             let path = record.path.ok_or("its path is not in its record")?;
-            Ok::<_, &str>(reopened(path, holder))
+            let own = opener.and_then(|pid| proc_self_as(path, pid));
+            Ok::<_, &str>(own.unwrap_or_else(|| path.to_vec()))
         };
         let how = match record.kind {
             FileKind::File if file.content.is_some() => Make::Ghost { path: path()?, rights },
@@ -708,28 +710,6 @@ impl Sockets<'_, '_> {
 /// restore numbers.
 fn is_slave(record: &FileRecord<'_>) -> bool {
     record.kind == FileKind::Terminal && record.terminal.is_some_and(|terminal| !terminal.master)
-}
-
-/// The path the keeper opens again a file a program opened by `path`, which
-/// the process `holder` held. The kernel keeps the path the program named,
-/// links and all, and `/proc/self` and `/proc/thread-self` lead to the
-/// process that looks: from the keeper, which has no number in the
-/// container, to none. They are taken as the holder's own, and its first
-/// thread's, as linuxd's links read for it.
-fn reopened(path: &[u8], holder: Option<u32>) -> Vec<u8> {
-    let Some(pid) = holder else { return path.to_vec() };
-    let links = [
-        (b"/proc/self".as_slice(), format!("/proc/{pid}")),
-        (b"/proc/thread-self".as_slice(), format!("/proc/{pid}/task/{pid}")),
-    ];
-    for (link, target) in links {
-        if let Some(rest) = path.strip_prefix(link)
-            && (rest.is_empty() || rest.starts_with(b"/"))
-        {
-            return [target.as_bytes(), rest].concat();
-        }
-    }
-    path.to_vec()
 }
 
 /// Checks that `maps` hold `access`'s owner and group, and that its mode

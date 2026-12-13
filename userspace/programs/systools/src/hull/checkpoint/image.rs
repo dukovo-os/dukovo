@@ -516,6 +516,30 @@ pub struct OpenFile {
     /// For a Unix socket bound to a name: what the name showed, if a
     /// socket's name was still there.
     pub name_access: Option<NameAccess>,
+    /// For a file opened through `/proc/self` or `/proc/thread-self`: the
+    /// process whose own folder that was, if a process of the container's
+    /// still has the file in its own ([`proc_self_as`]). A fork or a socket
+    /// passes the description on, so its holders do not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opener: Option<u32>,
+}
+
+/// `path`, which a program opened through `/proc/self` or
+/// `/proc/thread-self`, with those taken as process `pid`'s own folder and
+/// its first thread's, as linuxd's links read for it; none for a path
+/// through neither. The kernel keeps the path the program named, links
+/// and all, and those links lead to the process that looks: from the
+/// keeper, which has no number in the container, to none.
+#[must_use]
+pub fn proc_self_as(path: &[u8], pid: u32) -> Option<Vec<u8>> {
+    let links = [
+        (b"/proc/self".as_slice(), format!("/proc/{pid}")),
+        (b"/proc/thread-self".as_slice(), format!("/proc/{pid}/task/{pid}")),
+    ];
+    links.into_iter().find_map(|(link, target)| {
+        let rest = path.strip_prefix(link)?;
+        (rest.is_empty() || rest.starts_with(b"/")).then(|| [target.as_bytes(), rest].concat())
+    })
 }
 
 /// The owner, group and mode a bound Unix socket's name showed in the
@@ -1063,6 +1087,11 @@ fn check_files(files: &Files, pids: &BTreeSet<u32>, data_len: u64) -> Result<(),
         }
         if file.stdio.is_some_and(|n| n > 2) {
             return Err(format!("the file {token:#x} is no standard descriptor"));
+        }
+        if let Some(pid) = file.opener.filter(|pid| !pids.contains(pid)) {
+            return Err(format!(
+                "the file {token:#x} was opened by process {pid}, which is not the image's"
+            ));
         }
         for holder in &file.holders {
             if !pids.contains(&holder.process) || holder.fd >= FD_MAX || !held.insert(*holder) {

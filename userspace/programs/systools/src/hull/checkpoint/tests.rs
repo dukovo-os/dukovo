@@ -1856,6 +1856,7 @@ fn a_restore_refuses_what_it_was_not_asked_to_take() {
         holders: Vec::new(),
         stdio: None,
         name_access: None,
+        opener: None,
     });
     let dir = open(&folder("pre-dump-restore"));
     let (restored, _) = restore_image(&locked, dir, false, None);
@@ -2017,17 +2018,31 @@ fn an_event_queue_is_made_empty_and_takes_its_watches_without_a_restore() {
 }
 
 #[test]
-fn a_file_opened_through_proc_self_is_opened_again_as_its_holders() {
+fn a_file_opened_through_proc_self_is_opened_again_as_the_process_that_opened_it() {
     let mut processes = container();
-    // Process 2's /proc/self/status, at offset 3: the keeper, outside the
-    // container, has no folder of its own in its /proc.
-    processes[2].files.push((6, plain_file(0x71, b"/proc/self/status", 1)));
+    // Process 2's /proc/self/status, which process 3 holds too, and whose
+    // first holder is process 1, which took it from process 2: the
+    // keeper, outside the container, has no folder of its own in its
+    // /proc, and only the node says whose it was.
+    let status = plain_file(0x71, b"/proc/self/status", 1);
+    processes[1].files.push((6, status.clone()));
+    processes[2].files.push((6, status.clone()));
+    processes[0].files.push((6, status));
     processes[2].files.push((7, plain_file(0x72, b"/proc/thread-self/comm", 1)));
     processes[2].files.push((8, plain_file(0x73, b"/proc/selfish", 1)));
-    let (image, dir) = image_of("proc-self", processes);
+    // A file whose opener has ended has no folder that leads to it.
+    processes[1].files.push((9, plain_file(0x74, b"/proc/self/stat", 1)));
+    let mut fake = Fake::new(processes);
+    for (path, node) in [("/proc/1/status", 5), ("/proc/2/status", 7), ("/proc/3/status", 6)] {
+        fake.nodes.insert(path.as_bytes().to_vec(), node);
+    }
+    fake.nodes.insert(b"/proc/2/task/2/comm".to_vec(), 7);
+    let (image, dir) = image_by("proc-self", fake);
+    let opener = |token| image.files.iter().find(|file| file.token == token).unwrap().opener;
+    assert_eq!([0x71, 0x72, 0x73, 0x74].map(opener), [Some(2), Some(2), None, None]);
     let (restored, fake) = restore_image(&image, dir, false, None);
     restored.unwrap();
-    let opened = ["/proc/2/status", "/proc/2/task/2/comm", "/proc/selfish"];
+    let opened = ["/proc/2/status", "/proc/2/task/2/comm", "/proc/selfish", "/proc/1/stat"];
     for opened in opened.map(|path| format!("make open {path} ")) {
         assert!(fake.has(&opened), "{opened}: {:#?}", fake.calls());
     }

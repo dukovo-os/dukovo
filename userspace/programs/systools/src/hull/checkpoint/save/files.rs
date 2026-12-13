@@ -30,7 +30,7 @@ use super::{Data, Found};
 use crate::hull::assemble::Failed;
 use crate::hull::checkpoint::image::{
     CONTENT_MAX, Connection, Extent, FILES, Files, Folder, Holder, MEMORY_FILE_MAX, OpenFile,
-    SOCKETS, Sockets, record_error,
+    SOCKETS, Sockets, proc_self_as, record_error,
 };
 use crate::hull::checkpoint::linuxd::{self, NODE_BASE};
 use crate::hull::checkpoint::log::Log;
@@ -86,6 +86,7 @@ pub fn walk(
     let Walk { calls, data, mut walked, .. } = walk;
     standard(&mut walked.files)?;
     from_the_machine(calls, &mut walked.files, log)?;
+    openers(calls, &mut walked.files, found)?;
     let (files, len) = (walked.files.len(), data.len);
     log.line(format_args!("described {files} open files, {len} bytes of them"));
     Ok(walked)
@@ -177,6 +178,7 @@ impl Walk<'_, '_> {
             holders: holder.into_iter().collect(),
             stdio: None,
             name_access,
+            opener: None,
         });
         if let Some(socket) = socket {
             let data = extent(offset + own, theirs);
@@ -406,6 +408,30 @@ fn from_the_machine(
                  a restore gives it the runtime's"
             ));
             file.stdio = Some(fd);
+        }
+    }
+    Ok(())
+}
+
+/// Names the opener of each file opened through `/proc/self` or
+/// `/proc/thread-self`: the process of `found` whose own folder there
+/// leads to the file's node. None does if the opener has ended, and a
+/// restore takes the first holder's folder then.
+///
+/// # Errors
+///
+/// A path whose file the kernel would not look up in the view.
+fn openers(calls: &mut dyn Calls, files: &mut [OpenFile], found: &[Found]) -> Result<(), String> {
+    for file in files.iter_mut() {
+        let record = FileRecord::read(&file.record).map_err(record_error)?;
+        let (Some(path), Some(node)) = (record.path, record.node) else { continue };
+        for process in found {
+            // A path through neither link is no process's own.
+            let Some(own) = proc_self_as(path, process.pid) else { break };
+            if calls.node_at(&own)? == Some(node.number) {
+                file.opener = Some(process.pid);
+                break;
+            }
         }
     }
     Ok(())
