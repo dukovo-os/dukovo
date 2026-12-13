@@ -5,8 +5,9 @@
 // calls themselves: threads from the C library and from a raw clone, the
 // process calls, the working directory, the memory calls, directories and
 // file status, signals that interrupt a blocked read, interval timers,
-// POSIX timers, futexes with absolute timeouts, bit sets, requeues and wake-ops, robust
-// futex lists, what an unprivileged program may not do, the descriptor and
+// POSIX timers, relative sleeps that keep their end across a stop, futexes
+// with absolute timeouts, bit sets, requeues and wake-ops, robust futex
+// lists, what an unprivileged program may not do, the descriptor and
 // identity rules, a pseudo-terminal's settings, waits on thousands of
 // descriptors, vectored reads and writes, sendfile, fallocate, a descriptor's
 // owner, getcpu, the vDSO, a PID namespace's numbers, sequenced packet
@@ -2621,6 +2622,108 @@ static void sigtimedwait_eintr(void) {
 	CHECK(sigaction(SIGALRM, &old, NULL) == 0);
 }
 
+// The relative sleeps sleep_across_stop makes, one to a thread.
+enum { STOP_SLEEPERS = 4, STOP_SLEEP_MS = 1500 };
+static const char *const STOP_SLEEP_NAMES[STOP_SLEEPERS] = {
+	"nanosleep", "clock_nanosleep", "poll", "futex wait",
+};
+
+// What the sleepers of sleep_across_stop share with the process that stops
+// them: how many are about to sleep, and what each call answered and how
+// long it took.
+struct stop_sleeps {
+	atomic_int ready;
+	long result[STOP_SLEEPERS];
+	int error[STOP_SLEEPERS];
+	long long elapsed_ns[STOP_SLEEPERS];
+};
+
+static struct stop_sleeps *stop_sleeps;
+static int stop_futex_word;
+
+// Sleeper `which` of sleep_across_stop: one relative sleep of
+// STOP_SLEEP_MS, made with the call itself.
+static void *stop_sleeper(void *argument) {
+	int which = (int)(intptr_t)argument;
+	struct timespec asked = {STOP_SLEEP_MS / 1000, (STOP_SLEEP_MS % 1000) * 1000000L}, left;
+	atomic_fetch_add(&stop_sleeps->ready, 1);
+	long long began = now_ns(CLOCK_MONOTONIC);
+	long got;
+	if(which == 0)
+		got = syscall(SYS_nanosleep, &asked, &left);
+	else if(which == 1)
+		got = syscall(SYS_clock_nanosleep, (long)CLOCK_MONOTONIC, 0L, &asked, &left);
+	else if(which == 2)
+		got = syscall(SYS_poll, NULL, 0L, (long)STOP_SLEEP_MS);
+	else
+		got = syscall(SYS_futex, &stop_futex_word, FUTEX_WAIT | FUTEX_PRIVATE_FLAG, 0, &asked,
+				NULL, 0);
+	stop_sleeps->error[which] = got < 0 ? errno : 0;
+	stop_sleeps->result[which] = got;
+	stop_sleeps->elapsed_ns[which] = now_ns(CLOCK_MONOTONIC) - began;
+	return NULL;
+}
+
+// A relative sleep that a stop cuts short keeps its end: nanosleep,
+// clock_nanosleep, poll and a futex wait run again when the process is
+// continued, as Linux runs them again through restart_syscall, and end when
+// they would have ended had the process never stopped, not a whole sleep
+// after it went on.
+static void sleep_across_stop(void) {
+	stop_sleeps = mmap(NULL, sizeof(*stop_sleeps), PROT_READ | PROT_WRITE,
+			MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	CHECK(stop_sleeps != MAP_FAILED);
+	if(stop_sleeps == MAP_FAILED)
+		return;
+	memset(stop_sleeps, 0, sizeof(*stop_sleeps));
+	fflush(stdout);
+	pid_t child = fork();
+	if(child == 0) {
+		pthread_t threads[STOP_SLEEPERS];
+		for(int i = 0; i < STOP_SLEEPERS; i++)
+			if(pthread_create(&threads[i], NULL, stop_sleeper, (void *)(intptr_t)i) != 0)
+				_exit(2);
+		for(int i = 0; i < STOP_SLEEPERS; i++)
+			pthread_join(threads[i], NULL);
+		_exit(0);
+	}
+	CHECK(child > 0);
+	if(child < 0) {
+		munmap(stop_sleeps, sizeof(*stop_sleeps));
+		return;
+	}
+
+	// Each sleeper says it is ready just before it sleeps; 200 ms on, the
+	// child stops for 800 ms, so that a sleep that keeps its end takes
+	// 1500 ms and one made again in full at least 2500 ms.
+	long long give_up = now_ns(CLOCK_MONOTONIC) + 5000000000LL;
+	while(atomic_load(&stop_sleeps->ready) < STOP_SLEEPERS && now_ns(CLOCK_MONOTONIC) < give_up)
+		sleep_ms(10);
+	CHECK(atomic_load(&stop_sleeps->ready) == STOP_SLEEPERS);
+	sleep_ms(200);
+	CHECK(kill(child, SIGSTOP) == 0);
+	int status = 0;
+	CHECK(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status) &&
+			WSTOPSIG(status) == SIGSTOP);
+	sleep_ms(800);
+	CHECK(kill(child, SIGCONT) == 0);
+	CHECK_EXITED(child, 0);
+
+	for(int i = 0; i < STOP_SLEEPERS; i++) {
+		long long ms = stop_sleeps->elapsed_ns[i] / 1000000;
+		if(ms < STOP_SLEEP_MS || ms >= STOP_SLEEP_MS + 600) {
+			char text[96];
+			snprintf(text, sizeof(text), "%s of %d ms took %lld ms", STOP_SLEEP_NAMES[i],
+					STOP_SLEEP_MS, ms);
+			FAIL(text);
+		}
+	}
+	CHECK(stop_sleeps->result[0] == 0 && stop_sleeps->result[1] == 0);
+	CHECK(stop_sleeps->result[2] == 0);
+	CHECK(stop_sleeps->result[3] == -1 && stop_sleeps->error[3] == ETIMEDOUT);
+	munmap(stop_sleeps, sizeof(*stop_sleeps));
+}
+
 // The kernel's `struct sigevent`, which the C libraries' headers name
 // apart: its value, signal and notification, then the thread
 // SIGEV_THREAD_ID signals, in 64 bytes.
@@ -4868,6 +4971,7 @@ static const struct test_case CASES[] = {
 	{"vectored_flags", vectored_flags},
 	{"wait_time_left", wait_time_left},
 	{"sigtimedwait_eintr", sigtimedwait_eintr},
+	{"sleep_across_stop", sleep_across_stop},
 	{"posix_timers", posix_timers},
 	{"prctl", prctl_case},
 	{"orphans", orphans},
