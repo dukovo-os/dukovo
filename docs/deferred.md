@@ -708,6 +708,7 @@ machine asks for them.
 | The line the architecture's own power-off logs, tried when uACPI cannot power the machine off, reaching the serial ports besides COM1: the architecture's code has no reach to the serial thread's ports, so it is not flushed before the machine goes off | ADR 0932 |
 | Spark's pet of the hardware watchdog came more than 10 s late while nginx served the lab PC's load on the OptiPlex 7040: what holds Spark's loop up (nginx's access log copied into the system's log is the first suspect) | Lab, services/nginx on the OptiPlex, 2026-11-13 |
 | Transparent huge pages for anonymous memory | ADR 0121 |
+| More than about 23,000 mappings in one address space, as Linux's `vm.max_map_count` of 65,530 allows: a space's regions are one list in one allocation of the kernel heap, at most 4 MiB, and mapping fails with ENOMEM past it (LTP's fork14 needs 16,394) | Linux suite, fork14 |
 | Idle states for Intel processors whose firmware gives no `_CST`, or a poor one, from the kernel's own table of each model's states | ADR 0795 |
 | Turning an idle state off while the system runs, through `cpuidle/state*/disable`, and a latency limit that programs ask for, as Linux's PM QoS | ADR 0795 |
 | The firmware's P-states where `_PCT` names I/O ports rather than the processor's registers, `_PSD`'s software coordination of a domain's CPUs, a `_PPC` that changes while the system runs (its Notify 0x80), AMD's Core Performance Boost under `cpu.boost`, and CPPC through `_CPC`'s shared memory | ADR 0796 |

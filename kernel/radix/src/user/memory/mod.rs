@@ -217,6 +217,24 @@ fn overlaps(regions: &[Region], start: u64, end: u64) -> bool {
     regions.get(first_after(regions, start)).is_some_and(|r| r.start < end)
 }
 
+/// The most regions a space holds: as many as fit in the largest
+/// allocation the kernel heap makes, a block of 2^MAX_ORDER pages.
+const MOST_REGIONS: usize = (radix_mm::PAGE_SIZE << radix_mm::MAX_ORDER) / size_of::<Region>();
+
+/// Makes room in `regions` for one more region. Room doubles as a list
+/// grows, but a doubled list may be more than one allocation can hold
+/// while a smaller one still fits: then the list grows by a quarter, or
+/// by what is left up to [`MOST_REGIONS`]. So how many regions a space
+/// can map does not hang on where its doublings happen to fall.
+fn reserve_region(regions: &mut Vec<Region, Kmalloc>) -> Result<()> {
+    if regions.try_reserve(1).is_ok() {
+        return Ok(());
+    }
+    let len = regions.len();
+    let more = (len / 4).min(MOST_REGIONS.saturating_sub(len)).max(1);
+    regions.try_reserve_exact(more).map_err(|_| error(Kernel::NoMemory))
+}
+
 /// Puts `region`, which meets none of them, in its place among
 /// `regions`, which must have room for it.
 fn insert(regions: &mut Vec<Region, Kmalloc>, region: Region) {
@@ -747,7 +765,7 @@ impl SpaceObject {
         if overlaps(regions, start, end) {
             return Err(error(Kernel::AlreadyMapped));
         }
-        regions.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+        reserve_region(regions)?;
         let failed = |err| {
             error(match err {
                 MapPageError::AlreadyMapped => Kernel::AlreadyMapped,
@@ -813,7 +831,7 @@ impl SpaceObject {
         if regions.get(index).is_none_or(|r| r.start >= at) {
             return Ok(());
         }
-        regions.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+        reserve_region(regions)?;
         let region = &mut regions[index];
         let before = (at - region.start) / PAGE_SIZE;
         let tail = Region {

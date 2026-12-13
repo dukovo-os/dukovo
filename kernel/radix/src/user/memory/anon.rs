@@ -76,7 +76,7 @@ use radix_mm::Kmalloc;
 use radix_sync::Mutex;
 
 use super::program::ProgramRef;
-use super::{Backing, Region, SpaceObject, SpaceRef, first_after, insert, overlaps};
+use super::{Backing, Region, SpaceObject, SpaceRef, first_after, insert, overlaps, reserve_region};
 use crate::Arch;
 use crate::domains::DomainRef;
 use crate::sched::wait;
@@ -825,7 +825,7 @@ impl SpaceObject {
                 }
             }
         };
-        regions.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+        reserve_region(&mut regions)?;
         let shared = anon.shared.is_some();
         let region = Region {
             start,
@@ -1024,7 +1024,7 @@ impl SpaceObject {
                 }
                 None => self.room_for(&regions, new_pages, how)?,
             };
-            regions.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+            reserve_region(&mut regions)?;
             insert(&mut regions, Region { start: to, ..twice });
             return Ok(to);
         }
@@ -1084,7 +1084,7 @@ impl SpaceObject {
         Self::split_at(regions, end)?;
         // The moved region takes the room its old one leaves; the old
         // place kept empty takes one more.
-        regions.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+        reserve_region(regions)?;
         Arch::move_pages(&self.arch, start, to, pages).map_err(|failed| {
             error(match failed {
                 MapPageError::NoMemory => Kernel::NoMemory,
