@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0628. Linux's own results judge the Linux view on LTP's system call tests and generated seccomp filters
 
-- Status: Accepted
+- Status: Accepted; `memory_filesystem` gives its maker the bypass right since
+  [0957](0957-an-open-file-is-saved-as-a-record-under-an-identity-token-and-made-again-by-the-call-that-makes-it.md)
 - Date: 2026-11-27
 
 ## Context

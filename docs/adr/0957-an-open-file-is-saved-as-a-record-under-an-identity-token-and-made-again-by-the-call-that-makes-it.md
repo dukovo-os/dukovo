@@ -115,8 +115,16 @@ these kinds, with the exceptions criu.org lists.
   segment and semaphore set of the memory filesystem at a path: kind,
   number, key, owners, mode, times, a set's values, undo entries by machine
   number, and a segment's pages token. `ipc_restore` (68) makes one at its
-  number and key. Both need the read or write right and the bypass right, which
-  a container's keeper holds on its own memory filesystem. A segment's pages
+  number and key. Both need the read or write right and the bypass right,
+  which `memory_filesystem` gives the filesystem's maker: the keeper keeps
+  that capability for the container's life and calls both, and
+  `ipc_attach` of a restored process's segments, through it, while the
+  view gives the container the filesystem narrowed to read, write, copy
+  and transfer. The right reaches nothing past the filesystem, as a path
+  stays beneath it and a view made from it takes only capabilities with
+  the bypass right. A container in its maker's IPC namespace, whose
+  objects are the machine's `/devices/shm`'s, is refused at checkpoint.
+  A segment's pages
   go through `shared-K.img` as a memory file's do. Hull writes and makes
   every memory filesystem the view mounts (`/dev/shm` and tmpfs folders)
   with their files, owners, modes and override records, before it makes

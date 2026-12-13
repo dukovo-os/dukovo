@@ -2200,9 +2200,9 @@ const IPC_RECORDS_MAX: usize = 4 * radix_checkpoint::MAX;
 /// A checkpoint's System V methods (ADR 0957), out of
 /// [`directory_method`]: `ipc_records` writes a record of each segment
 /// and set of the memory filesystem a path leads to, and `ipc_restore`
-/// makes one again from its record. Both need the bypass right, which a
-/// container's keeper holds on the container's own memory filesystem:
-/// they read and make objects whatever their modes say.
+/// makes one again from its record. Both need the bypass right, which
+/// `memory_filesystem` gives the filesystem's maker, a container's
+/// runtime: they read and make objects whatever their modes say.
 #[inline(never)]
 fn ipc_checkpoint_method(
     user: &UserRef,
@@ -2407,6 +2407,14 @@ fn map_owners_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
 /// tree, with a capability to its root for a view to attach, as
 /// `serve_fuse`'s (`fs::shm::apart`). It needs no right, for the same
 /// reason. Out of line, as `serve_fuse` is.
+///
+/// The capability has the bypass right: the filesystem is new and its
+/// maker alone holds it, and a container's runtime reads and makes its
+/// System V objects whatever their modes say (`ipc_records`,
+/// `ipc_restore`). The right reaches nothing else: a walk from it stays beneath its root, and
+/// a view made from it takes only places reached with the bypass right
+/// (`radix_vfs::view`), so the maker passes the second gate nowhere it
+/// did not before.
 #[inline(never)]
 fn memory_filesystem_method(
     user: &UserRef,
@@ -2425,8 +2433,12 @@ fn memory_filesystem_method(
     let (root, mount) = fs::shm::apart().map_err(fs::status)?;
     let object = FileObject::new(Location::new(mount, root), dir.name.clone())
         .ok_or(error(Kernel::NoMemory))?;
-    // Never control: nothing is mounted on it, and it makes no views.
-    let rights = Rights::READ.union(Rights::WRITE).union(Rights::COPY).union(Rights::TRANSFER);
+    // Never control: nothing is mounted on it.
+    let rights = Rights::READ
+        .union(Rights::WRITE)
+        .union(Rights::COPY)
+        .union(Rights::TRANSFER)
+        .union(Rights::BYPASS);
     install_file(user, to, ObjectKind::Directory, rights, object, false)?;
     answer(label, 0, [0; 8])
 }
