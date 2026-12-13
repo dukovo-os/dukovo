@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0851. A memory file with no name is made by opening `/devices/memory/new`
 
-- Status: Accepted
+- Status: Accepted; its files take seals since [1079](1079-dukui-draws-into-the-buffer-it-maps-and-seals-against-other-writers.md)
 - Date: 2026-11-28
 
 ## Context

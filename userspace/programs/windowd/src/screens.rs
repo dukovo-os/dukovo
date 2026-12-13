@@ -62,6 +62,7 @@ use smithay::utils::{Logical, Physical, Point, Rectangle, Size, Transform};
 use sysapi::time::monotonic_ns;
 
 use crate::banners::Banners;
+use crate::frame_clock::Beat;
 use crate::link::Link;
 use crate::magnify::{self, View};
 use crate::near::Near;
@@ -876,17 +877,23 @@ where
     }
 
     /// When each screen's frames must arrive, as the frame clock tells
-    /// programs (`crate::frame_clock`): its refresh, and its lead. No
-    /// screen of windowd's refreshes when a frame is ready, so no flag
-    /// is set.
-    pub fn timings(&self) -> Vec<(Output, Timing)> {
+    /// programs (`crate::frame_clock`): its refresh, and its lead, with
+    /// the size of its mode in pixels as it is turned: the size of a
+    /// window that fills it at a zoom of 1. No screen of windowd's
+    /// refreshes when a frame is ready, so no flag is set.
+    pub fn beats(&self) -> Vec<Beat> {
         let timing = |screen: &Screen<L>| Timing {
             refresh_ns: period_ns(screen.on.mode.refresh_mhz)
                 .map_or(0, |period| u32::try_from(period).unwrap_or(u32::MAX)),
             lead_ns: u32::try_from(screen.pace.lead_ns()).unwrap_or(u32::MAX),
             flags: 0,
         };
-        self.shown.iter().map(|screen| (screen.output.clone(), timing(screen))).collect()
+        let beat = |screen: &Screen<L>| {
+            let mode = (screen.on.mode.width, screen.on.mode.height);
+            let size = if screen.named.turn.sideways() { (mode.1, mode.0) } else { mode };
+            (screen.output.clone(), timing(screen), size)
+        };
+        self.shown.iter().map(beat).collect()
     }
 
     /// When the next frame is to be drawn, on the monotonic clock, if

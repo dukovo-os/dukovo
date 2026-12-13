@@ -136,6 +136,22 @@ its surface where the program gave an opaque region or drew pixels
 with no alpha channel. A program draws nothing for a window nobody can
 see, which saves the machine the work of frames no one looks at.
 
+A program that bound version 2 of *dukovo_frame_clock_v1*
+(*dukovo-frame-clock*(7)) is also told when a window that is suspended
+will likely be shown soon, so that it can make what its first frame
+needs while the person is still choosing, and told again when the show
+will not come. windowd hints only for a show it will make, and never
+holds a show back for a hint. The list of windows hints the window its
+selection is on: the first selection when the list opens, which is the
+window a quick switch goes to, and each later selection once it has
+rested there for 150 milliseconds; the hint is sent again each second
+while the selection rests. A window the selection leaves, and each
+window hinted when the list closes on another or on none, is told the
+show will not come. The press of a frame's minimize or close button
+hints each suspended window the click would uncover, and a release
+beside the button tells each that the show will not come. A window that
+is not suspended is never hinted.
+
 A program may ask for what the frame does: to be maximized, restored
 or minimized, and, with a button it was told of still held, to be moved
 or resized by the pointer or shown its menu, and to fill a whole

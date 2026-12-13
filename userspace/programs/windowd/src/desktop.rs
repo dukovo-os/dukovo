@@ -1004,8 +1004,8 @@ where
         }
         // After the windows are placed, and with the lead of the frames
         // drawn so far.
-        let timings = self.screens.timings();
-        frame_clock::settle(&self.shell.windows, &self.display.handle(), &timings);
+        let beats = self.screens.beats();
+        frame_clock::settle(&self.shell.windows, &self.display.handle(), &beats);
         self.constrain();
         // What the steps above sent, as the first flush.
         let _ = self.display.flush_clients();
@@ -1454,6 +1454,7 @@ where
         if !keyboard.modifier_state().alt {
             self.manager.alt_let_go(&mut self.shell);
         }
+        self.manager.hint(&self.shell, time_ns);
         self.settle();
     }
 
@@ -1517,6 +1518,7 @@ where
         } else {
             self.manager.release(&mut self.shell, &under, at, code);
         }
+        self.manager.hint(&self.shell, time_ns);
         self.held.retain(|held| *held != code);
         if pressed {
             self.held.push(code);
@@ -1614,6 +1616,7 @@ where
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = self.screens.within(at);
         self.manager.motion(&mut self.shell, at);
+        self.manager.hint(&self.shell, time_ns);
         self.under = self.under_at(at);
         self.manager.rests(&mut self.shell, &self.under, time_ns);
         let focus = self.focus();
@@ -1714,9 +1717,10 @@ where
     /// When the next frame is to be drawn, of a button's fade too, the
     /// pointer has rested long enough on a button for what that shows, the windows have stayed
     /// long enough for their places to be written, the windows that
-    /// were open under the window server before are awaited no more, or
-    /// a notification's time is over, on the monotonic clock, if any is
-    /// due.
+    /// were open under the window server before are awaited no more, a
+    /// notification's time is over, or the list of windows has rested
+    /// on a window long enough to hint it, on the monotonic clock, if
+    /// any is due.
     pub fn due(&self, now_ns: u64) -> Option<u64> {
         let due = [
             self.screens.due(now_ns),
@@ -1755,6 +1759,9 @@ where
             self.settle();
         }
         if self.manager.rested(&mut self.shell, now_ns) {
+            self.settle();
+        }
+        if self.manager.hint(&self.shell, now_ns) {
             self.settle();
         }
         // A fade is stepped by the frames that are drawn: while one

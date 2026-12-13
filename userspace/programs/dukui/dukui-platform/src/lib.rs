@@ -15,12 +15,19 @@
 //! platform's connection, for any other descriptor it reads, for a wake
 //! from another thread, and for its next timer (section 38.1 of the
 //! design). It never blocks anywhere else.
+//!
+//! The render thread draws and commits the windows' frames through the
+//! platform's [`Presenter`], which it takes from the platform once
+//! ([`Platform::presenter`]); an app with no render thread hands whole
+//! frames to [`Platform::present`] instead.
 
 #![forbid(unsafe_code)]
 
 pub mod event_loop;
 pub mod headless;
 pub mod keys;
+mod ledger;
+pub mod present;
 pub mod wayland;
 
 use std::fmt;
@@ -31,6 +38,7 @@ use std::time::{Duration, Instant};
 pub use event_loop::{EventLoop, Source, Timer, Waker, Woke};
 pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
+pub use present::{Canvas, Commit, Held, Presenter};
 pub use wayland::Wayland;
 
 /// A window of the app's, by the number its platform gave it, which is
@@ -101,6 +109,10 @@ pub struct WindowState {
     /// Nothing of it can be seen (xdg-shell's `suspended`): it draws
     /// nothing and keeps the buffer it shows (section 39.4).
     pub suspended: bool,
+    /// The person drags one of its edges (xdg-shell's `resizing`): its
+    /// buffers are cut from memory reserved for its screen's size, and
+    /// it is drawn with no layers (section 35.5).
+    pub resizing: bool,
 }
 
 /// What a frame shows: the window's pixels, as premultiplied BGRA in
@@ -224,6 +236,9 @@ pub struct FrameTiming {
     pub lead: Duration,
     /// Whether the screen refreshes when a frame is ready.
     pub variable: bool,
+    /// The size in pixels of the screen the window follows, once it is
+    /// known: what a resize reserves memory for (section 35.5).
+    pub screen: Option<(u32, u32)>,
 }
 
 /// Which of the desktop's schemes shows.
@@ -306,6 +321,13 @@ pub enum Event {
         state: WindowState,
         /// Pixels to a point, as a fraction: 1.25 at a scale of 125%.
         scale: f64,
+        /// The configure's number, which the first frame drawn for it
+        /// names ([`Commit::configure`]), or which
+        /// [`Presenter::configured`] takes when no frame is drawn for
+        /// it, as for a window that is now `suspended`. None for a new
+        /// scale, which comes on its own, and on a platform whose
+        /// [`Platform::present`] takes every configure as it comes.
+        serial: Option<u32>,
     },
     /// The person asked to close the window.
     Close(WindowId),
@@ -349,6 +371,12 @@ pub enum Event {
     /// The window may be drawn again: the buffer it would be drawn into
     /// is free, after a frame that waited for one.
     Free(WindowId),
+    /// The window server will likely show the hidden window soon: what
+    /// its first frame needs is made now, and nothing is drawn until it
+    /// is no longer `suspended` (section 35.4).
+    AboutToShow(WindowId),
+    /// The show the last [`Event::AboutToShow`] foretold will not come.
+    ShowCanceled(WindowId),
 }
 
 /// Why the platform could not do what was asked.
@@ -362,6 +390,8 @@ pub enum PlatformError {
     NoWindow(WindowId),
     /// The system refused: memory, descriptors, or the connection.
     Io(io::Error),
+    /// The render thread took the presenter, and presents every frame.
+    PresenterTaken,
 }
 
 impl fmt::Display for PlatformError {
@@ -371,6 +401,7 @@ impl fmt::Display for PlatformError {
             PlatformError::Lacks(what) => write!(f, "the window server lacks {what}"),
             PlatformError::NoWindow(window) => write!(f, "no window {} is open", window.0),
             PlatformError::Io(error) => error.fmt(f),
+            PlatformError::PresenterTaken => f.write_str("the render thread presents the frames"),
         }
     }
 }
@@ -404,6 +435,11 @@ pub enum Interest {
 pub trait Platform {
     /// Gets ready for the UI thread to wait: handles what was read
     /// already, sends what waits to be sent, and says what to wait for.
+    ///
+    /// Until [`Platform::ready`], the platform may hold its connection's
+    /// read, and a render thread that reads the connection then waits
+    /// for it: the UI thread does not wait on the render thread between
+    /// the two, and ends it before a last `prepare`.
     ///
     /// # Errors
     ///
@@ -453,13 +489,23 @@ pub trait Platform {
     /// When the window is not open.
     fn set_cursor(&mut self, window: WindowId, shape: CursorShape) -> Result<(), PlatformError>;
 
-    /// Hands over the window's next frame. Returns whether it was taken:
-    /// with no buffer free, it is not, and [`Event::Free`] says when one
-    /// is.
+    /// Hands over the window's next frame, drawn for the window's last
+    /// configure. Returns whether it was taken: with no buffer free, it
+    /// is not, and [`Event::Free`] says when one is.
     ///
     /// # Errors
     ///
     /// When the window is not open, the frame's pixels are not its size,
-    /// or the window server is gone.
+    /// the window server is gone, or the render thread took the
+    /// presenter.
     fn present(&mut self, window: WindowId, frame: &Frame<'_>) -> Result<bool, PlatformError>;
+
+    /// Gives the render thread the presenter, through which it draws and
+    /// commits every window's frames from then on; the platform then
+    /// tells nothing of the frames' buffers or presentation.
+    ///
+    /// # Errors
+    ///
+    /// When it was taken already.
+    fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError>;
 }

@@ -3,7 +3,7 @@
 
 [package]
 name = "dukui-test"
-description = "A DukUI window for the tests of test images: it shows one color, says what it hears of the window server on its standard output, and takes lines on a socket that change the color or close it"
+description = "A DukUI window for the tests of test images: it shows one color, or a moving layer drawn by the render thread, says what it hears of the window server on its standard output, and takes lines on a socket that change the color or close it"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,10 +11,18 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The render thread the `frames` mode draws through, and its frame timeline.
+dukui = { path = "../dukui", features = ["testing"] }
 # The place of the command socket, which the driver's `tell` writes to.
 dukui-driver = { path = "../dukui-driver" }
 # The platform the window is opened through, and the loop it waits in.
 dukui-platform = { path = "../dukui-platform" }
+# The scenes and layers the `frames` mode hands the render thread.
+dukui-render = { path = "../dukui-render" }
+
+[dev-dependencies]
+# The clock the render thread draws by, which the tests' screen is ticked with.
+sysapi = { path = "../../sysapi" }
 
 [lints]
 workspace = true

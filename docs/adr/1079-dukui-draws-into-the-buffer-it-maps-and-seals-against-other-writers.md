@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1079. DukUI draws into the buffer it maps, and seals it against other writers
 
-- Status: Accepted
+- Status: Accepted; built with non-temporal row writes on x86-64 only, ordinary stores on other processors until their row writes come (docs/deferred.md); a frame drawn into the buffer, motion and the spare at the hint run on the render thread of [1077](1077-motion-runs-on-the-render-thread-sampled-at-each-frame-s-presentation-time.md)
 - Date: 2026-12-12
 
 ## Context

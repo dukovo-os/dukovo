@@ -427,6 +427,9 @@ mod tests {
         ) -> Result<bool, PlatformError> {
             Ok(false)
         }
+        fn presenter(&mut self) -> Result<Box<dyn crate::Presenter>, PlatformError> {
+            Err(PlatformError::PresenterTaken)
+        }
     }
 
     #[test]

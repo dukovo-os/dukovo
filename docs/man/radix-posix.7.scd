@@ -836,7 +836,8 @@ folders or symbolic links.
 Each *open* of */devices/memory/new* makes a memory file with no name
 (ADR 0851), as Linux's *memfd_create* does: a file as those of
 */dev/shm*, which only the descriptor the open returned reaches, and the
-processes it is handed to. It belongs to the user that opened it, with
+processes it is handed to, and which takes seals as one *memfd_create*
+makes with MFD_ALLOW_SEALING does. It belongs to the user that opened it, with
 mode 0600, and is gone with its last descriptor and mapping. Its pages
 are charged to the resource domain of the program that made it, not to
 the room of */dev/shm*: a *write* that its limit refuses fails with

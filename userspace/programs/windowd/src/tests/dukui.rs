@@ -455,24 +455,25 @@ fn the_look_is_told_with_its_tokens_when_the_app_starts_and_with_each_change() {
 }
 
 #[test]
-fn a_window_that_both_buffers_hold_waits_and_is_told_when_one_is_free() {
+fn a_window_whose_three_buffers_the_desktop_holds_waits_and_is_told_when_one_is_free() {
     let mut world = World::one_screen();
     let app = start(&mut world);
     let told = ask(&mut world, &app, |pump| {
         let (window, _) = pump.open("Notes");
-        let (one, two, three) = (pattern_of(SIZE, 1), pattern_of(SIZE, 2), pattern_of(SIZE, 3));
-        // Nothing reaches the desktop before the app waits for it, so
-        // both buffers are the app's and the third frame has none.
-        let took = [
-            pump.platform.present(window, &whole(1, SIZE, &one)).unwrap(),
-            pump.platform.present(window, &whole(2, SIZE, &two)).unwrap(),
-            pump.platform.present(window, &whole(3, SIZE, &three)).unwrap(),
-        ];
+        let frames = [1, 2, 3, 4].map(|number| pattern_of(SIZE, number));
+        // Nothing reaches the desktop before the app waits for it, so it
+        // holds every buffer: a third is made only while it holds two,
+        // and the fourth frame has none.
+        let took: Vec<bool> = (frames.iter().zip(1..))
+            .map(|(pixels, number)| {
+                pump.platform.present(window, &whole(number, SIZE, pixels)).unwrap()
+            })
+            .collect();
         let free = pump.until(|event| matches!(event, Event::Free(_)));
-        let again = pump.platform.present(window, &whole(3, SIZE, &three)).unwrap();
+        let again = pump.platform.present(window, &whole(4, SIZE, &frames[3])).unwrap();
         (took, free, again)
     });
-    assert_eq!(told.0, [true, true, false]);
+    assert_eq!(told.0, [true, true, true, false]);
     assert_eq!(told.1.last(), Some(&Event::Free(WindowId(1))));
     assert!(told.2);
 }

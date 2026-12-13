@@ -11,28 +11,26 @@
 //! shows a buffer as large as it is, so the scale stays 1.
 
 use std::io;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use wayland_client::backend::Backend;
-use wayland_client::protocol::{wl_buffer, wl_surface};
+use wayland_client::protocol::wl_surface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1;
-use wayland_protocols::wp::presentation_time::client::wp_presentation_feedback;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel};
 use window_protocols::client::FrameClock;
 
 use super::Told;
-use super::buffers::Buffers;
-use crate::{
-    CursorShape, Event, Frame, PlatformError, Rect, Size, WindowId, WindowOptions, WindowState,
-};
+use super::present::{Acks, Surfaces, WaylandPresenter};
+use crate::ledger::damaged_rows;
+use crate::present::{Commit, PIXEL, Presenter};
+use crate::{CursorShape, Event, Frame, PlatformError, Size, WindowId, WindowOptions, WindowState};
 
 /// The scale of a window that was told none, as a number of 120ths:
 /// `wp_fractional_scale_v1` tells the scale in them.
 const UNSCALED: u32 = 120;
-
-/// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
-const MONOTONIC: u32 = 1;
 
 /// What the toplevel says of the window beside what its surface does.
 type Wish = (Option<Size>, WindowState);
@@ -45,13 +43,16 @@ pub(super) struct Window {
     toplevel: xdg_toplevel::XdgToplevel,
     viewport: Option<wp_viewport::WpViewport>,
     fraction: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
-    /// What the window server said of the frames' timing, and how many
-    /// of its batches were taken as events.
+    /// What the window server said of the frames' timing and of hidden
+    /// windows' shows: the count of what it heard when it was last
+    /// asked, how many of its batches and of each hint were taken as
+    /// events.
     pub(super) clock: Option<FrameClock>,
+    pub(super) heard: u32,
     pub(super) timed: u32,
-    buffers: Buffers,
-    /// The buffer of one color the window shows, if it does.
-    single: Option<wl_buffer::WlBuffer>,
+    pub(super) hints: (u32, u32),
+    /// Which configures are acknowledged, which the presenter shares.
+    acks: Arc<Mutex<Acks>>,
     /// What the toplevel said since the surface last configured.
     wish: Wish,
     /// What the last event configured, once there was one.
@@ -60,8 +61,6 @@ pub(super) struct Window {
     scale_120: u32,
     /// What the pointer is while it is over the window.
     pub(super) cursor: CursorShape,
-    /// A frame was refused for want of a buffer, so a release is told.
-    waiting: bool,
 }
 
 impl Window {
@@ -84,9 +83,6 @@ impl Drop for Window {
         if let Some(viewport) = self.viewport.take() {
             viewport.destroy();
         }
-        if let Some(single) = self.single.take() {
-            single.destroy();
-        }
         self.toplevel.destroy();
         self.role.destroy();
         self.surface.destroy();
@@ -102,7 +98,7 @@ pub(super) fn points_of(pixels: u32, scale: f64) -> u32 {
 /// A side of a viewport's destination for a side of `pixels` at `scale`.
 /// The protocol takes no destination below 1, which a 1-pixel frame at a
 /// scale of 3 or more would round to.
-fn destination_side(pixels: u32, scale: f64) -> i32 {
+pub(super) fn destination_side(pixels: u32, scale: f64) -> i32 {
     signed(points_of(pixels, scale)).max(1)
 }
 
@@ -121,6 +117,7 @@ fn state_of(states: &[u8]) -> WindowState {
             Ok(xdg_toplevel::State::Maximized) => state.maximized = true,
             Ok(xdg_toplevel::State::Fullscreen) => state.fullscreen = true,
             Ok(xdg_toplevel::State::Suspended) => state.suspended = true,
+            Ok(xdg_toplevel::State::Resizing) => state.resizing = true,
             Ok(
                 xdg_toplevel::State::TiledLeft
                 | xdg_toplevel::State::TiledRight
@@ -174,6 +171,14 @@ impl Told {
         });
         // A commit with no buffer asks for the first configure.
         surface.commit();
+        let acks = Arc::default();
+        let surfaces = Surfaces {
+            surface: surface.clone(),
+            role: role.clone(),
+            viewport: viewport.clone(),
+            acks: Arc::clone(&acks),
+        };
+        self.doors.lock().unwrap_or_else(PoisonError::into_inner).insert(id, surfaces);
         let window = Window {
             surface,
             role,
@@ -181,17 +186,23 @@ impl Told {
             viewport,
             fraction,
             clock,
+            heard: 0,
             timed: 0,
-            buffers: Buffers::default(),
-            single: None,
+            hints: (0, 0),
+            acks,
             wish: (None, WindowState::default()),
             configured: None,
             scale_120: UNSCALED,
             cursor: CursorShape::default(),
-            waiting: false,
         };
         self.windows.insert(id, window);
         Ok(())
+    }
+
+    /// Ends the window `id`: the presenter finds it no more.
+    pub(super) fn close_window(&mut self, id: WindowId) {
+        self.doors.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+        self.windows.remove(&id);
     }
 
     /// Gives the window `id` the title `title`.
@@ -215,16 +226,16 @@ impl Told {
         Ok(())
     }
 
-    /// Sends `frame` as the next of the window `id`. Returns whether it
-    /// went: not while the window server reads both buffers.
+    /// Sends `frame` as the next of the window `id`, through the
+    /// presenter the UI thread keeps. Returns whether it went: not while
+    /// the window server holds every buffer.
     pub(super) fn present_frame(
-        &mut self,
+        &self,
         id: WindowId,
         frame: &Frame<'_>,
-        handle: &QueueHandle<Told>,
+        presenter: &mut WaylandPresenter,
     ) -> Result<bool, PlatformError> {
-        let shm = self.shm.as_ref().ok_or(PlatformError::Lacks("wl_shm"))?;
-        let window = self.windows.get_mut(&id).ok_or(PlatformError::NoWindow(id))?;
+        let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
         let (width, height) = (frame.width, frame.height);
         let whole = (width as usize).checked_mul(height as usize);
         if width == 0 || height == 0 || whole != Some(frame.pixels.len()) {
@@ -233,83 +244,64 @@ impl Told {
         if window.configured.is_none() {
             return Err(refused("the window has no size yet: it was not configured"));
         }
-        let color = one_color(frame.pixels);
-        let single = self.single_pixels.as_ref().zip(window.viewport.as_ref()).zip(color);
-        let attached = if let Some(((colors, _), pixel)) = single {
-            let [alpha, red, green, blue] =
-                pixel.to_be_bytes().map(|part| u32::from(part) * 0x0101_0101);
-            let buffer = colors.create_u32_rgba_buffer(red, green, blue, alpha, handle, ());
-            window.buffers.sent_elsewhere();
-            Some((buffer, true))
-        } else {
-            let filled =
-                window.buffers.fill(shm, id, handle, (width, height), frame.pixels, frame.damage);
-            filled.map_err(PlatformError::Io)?.cloned().map(|buffer| (buffer, false))
+        // The configures were acknowledged as they came.
+        let commit = Commit {
+            number: frame.number,
+            damage: frame.damage,
+            configure: None,
+            scale: window.scale(),
         };
-        let Some((buffer, one_pixel)) = attached else {
-            window.waiting = true;
-            return Ok(false);
-        };
-        if let Some(viewport) = &window.viewport {
-            let scale = window.scale();
-            viewport
-                .set_destination(destination_side(width, scale), destination_side(height, scale));
+        if let Some(color) = one_color(frame.pixels)
+            && presenter.commit_color(id, color, (width, height), &commit)?
+        {
+            return Ok(true);
         }
-        window.surface.attach(Some(&buffer), 0, 0);
-        if one_pixel {
-            window.surface.damage_buffer(0, 0, 1, 1);
-        } else {
-            damage_surface(&window.surface, frame);
+        let Some(canvas) = presenter.canvas(id, width, height)? else { return Ok(false) };
+        // The frame is whole, so the rows the buffer is behind by are
+        // written from it too.
+        let changed = damaged_rows(frame.damage, height);
+        for rows in [canvas.behind.clone(), changed] {
+            copy_rows(canvas.pixels, canvas.stride, frame, rows);
         }
-        self.feedback_for(id, frame.number, handle);
-        let window = self.windows.get_mut(&id).ok_or(PlatformError::NoWindow(id))?;
-        window.surface.commit();
-        if let Some(before) = window.single.take() {
-            before.destroy();
-        }
-        if one_pixel {
-            window.single = Some(buffer);
-        }
+        presenter.commit(id, &commit)?;
         Ok(true)
     }
 
-    /// Asks to be told when the frame `number` of the window `id` shows,
-    /// for the commit that comes next. A window server whose times are
-    /// not of the monotonic clock is not asked: they could not be told
-    /// as that clock's.
-    fn feedback_for(&self, id: WindowId, number: u64, handle: &QueueHandle<Told>) {
-        let Some(presentation) = &self.presentation else { return };
-        if self.presentation_clock.is_some_and(|clock| clock != MONOTONIC) {
-            return;
-        }
-        if let Some(window) = self.windows.get(&id) {
-            presentation.feedback(&window.surface, handle, (id, number));
-        }
-    }
-
-    /// Makes the window `id` as the window server last said of it, and
-    /// at a scale of `scale_120` 120ths, if that is a change.
-    fn configured(&mut self, id: WindowId, scale_120: Option<u32>) {
+    /// Makes the window `id` as the window server last said of it, in
+    /// the configure `serial` if one said it, and at a scale of
+    /// `scale_120` 120ths, if that is a change.
+    fn configured(&mut self, id: WindowId, serial: Option<u32>, scale_120: Option<u32>) {
         let Some(window) = self.windows.get_mut(&id) else { return };
         let scale_120 = scale_120.unwrap_or(window.scale_120);
         let (size, state) = window.wish;
-        if window.configured == Some((size, state)) && window.scale_120 == scale_120 {
+        let changed = window.configured != Some((size, state)) || window.scale_120 != scale_120;
+        if let Some(serial) = serial {
+            let mut acks = window.acks.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(serial) = acks.heard(serial, changed && !self.presenting) {
+                window.role.ack_configure(serial);
+            }
+        }
+        if !changed {
             return;
         }
         window.scale_120 = scale_120;
         window.configured = Some((size, state));
         let scale = window.scale();
-        self.events.push_back(Event::Configure { window: id, size, state, scale });
+        let serial = serial.filter(|_| !self.presenting);
+        self.events.push_back(Event::Configure { window: id, size, state, scale, serial });
     }
 }
 
-/// Tells the window server what of `frame` changed.
-fn damage_surface(surface: &wl_surface::WlSurface, frame: &Frame<'_>) {
-    if frame.damage.is_empty() {
-        surface.damage_buffer(0, 0, signed(frame.width), signed(frame.height));
-    }
-    for Rect { x, y, width, height } in frame.damage {
-        surface.damage_buffer(signed(*x), signed(*y), signed(*width), signed(*height));
+/// Writes the rows `rows` of `frame` into `pixels`, whose rows are
+/// `stride` bytes.
+fn copy_rows(pixels: &mut [u8], stride: usize, frame: &Frame<'_>, rows: Range<u32>) {
+    let width = frame.width as usize;
+    for row in rows.start as usize..rows.end as usize {
+        let to = &mut pixels[row * stride..][..width * PIXEL];
+        let from = &frame.pixels[row * width..][..width];
+        for (to, from) in to.as_chunks_mut::<PIXEL>().0.iter_mut().zip(from) {
+            *to = from.to_ne_bytes();
+        }
     }
 }
 
@@ -339,17 +331,14 @@ impl Dispatch<xdg_toplevel::XdgToplevel, WindowId> for Told {
 impl Dispatch<xdg_surface::XdgSurface, WindowId> for Told {
     fn event(
         told: &mut Told,
-        surface: &xdg_surface::XdgSurface,
+        _surface: &xdg_surface::XdgSurface,
         event: xdg_surface::Event,
         window: &WindowId,
         _connection: &Connection,
         _handle: &QueueHandle<Told>,
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
-            // The next commit carries the state the window is
-            // configured to, so the app's next frame is drawn for it.
-            surface.ack_configure(serial);
-            told.configured(*window, None);
+            told.configured(*window, Some(serial), None);
         }
     }
 }
@@ -371,62 +360,7 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, WindowId> for Told {
         if shown.configured.is_none() {
             shown.scale_120 = scale.max(1);
         } else {
-            told.configured(*window, Some(scale.max(1)));
-        }
-    }
-}
-
-impl Dispatch<wl_buffer::WlBuffer, (WindowId, usize)> for Told {
-    fn event(
-        told: &mut Told,
-        _buffer: &wl_buffer::WlBuffer,
-        event: wl_buffer::Event,
-        (window, at): &(WindowId, usize),
-        _connection: &Connection,
-        _handle: &QueueHandle<Told>,
-    ) {
-        if let wl_buffer::Event::Release = event
-            && let Some(shown) = told.windows.get_mut(window)
-        {
-            shown.buffers.released(*at);
-            if std::mem::take(&mut shown.waiting) {
-                told.events.push_back(Event::Free(*window));
-            }
-        }
-    }
-}
-
-impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, (WindowId, u64)> for Told {
-    fn event(
-        told: &mut Told,
-        _feedback: &wp_presentation_feedback::WpPresentationFeedback,
-        event: wp_presentation_feedback::Event,
-        (window, frame): &(WindowId, u64),
-        _connection: &Connection,
-        _handle: &QueueHandle<Told>,
-    ) {
-        let (window, frame) = (*window, *frame);
-        if !told.windows.contains_key(&window) {
-            return;
-        }
-        match event {
-            wp_presentation_feedback::Event::Presented {
-                tv_sec_hi,
-                tv_sec_lo,
-                tv_nsec,
-                refresh,
-                ..
-            } => {
-                let seconds = u64::from(tv_sec_hi) << 32 | u64::from(tv_sec_lo);
-                let time = std::time::Duration::new(seconds, tv_nsec.min(999_999_999));
-                let refresh =
-                    (refresh != 0).then(|| std::time::Duration::from_nanos(refresh.into()));
-                told.events.push_back(Event::Presented { window, frame, time, refresh });
-            }
-            wp_presentation_feedback::Event::Discarded => {
-                told.events.push_back(Event::Discarded { window, frame });
-            }
-            _ => {}
+            told.configured(*window, None, Some(scale.max(1)));
         }
     }
 }
@@ -492,7 +426,9 @@ mod tests {
         };
         assert_eq!(state_of(&[]), WindowState::default());
         let said = state_of(&states(&[State::Activated, State::Maximized, State::Resizing]));
-        assert_eq!(said, WindowState { active: true, maximized: true, ..WindowState::default() });
+        let resizing =
+            WindowState { active: true, maximized: true, resizing: true, ..WindowState::default() };
+        assert_eq!(said, resizing);
         for edge in [State::TiledLeft, State::TiledRight, State::TiledTop, State::TiledBottom] {
             assert!(state_of(&states(&[edge])).tiled);
         }

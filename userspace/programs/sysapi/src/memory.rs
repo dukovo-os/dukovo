@@ -11,7 +11,12 @@
 //! [`MemoryFile`], which has no name, and the one [`SharedMapping`] of
 //! its pages, as a picture's memory is shared with the display layer
 //! (radix-display(2)). A file a library draws in as well is mapped as
-//! [`SharedCells`].
+//! [`SharedCells`]. A file another program reads, as windowd reads a
+//! window's buffer, is sealed against every other writer before its
+//! descriptor goes, and mapped as a [`SealedMapping`]; [`rows`] writes
+//! into one without reading each cache line first (ADR 1079).
+
+pub mod rows;
 
 use std::cell::Cell;
 use std::fs::File;
@@ -195,23 +200,51 @@ impl MemoryFile {
         Ok(MemoryFile { file, mapped: false })
     }
 
-    /// A new, empty memory file: on the build machine, for the unit
-    /// tests, a file of its temporary folder under a name nothing else
-    /// had, which is taken away before the file is returned.
+    /// A new, empty memory file: on a build machine with no memfd, for
+    /// the unit tests, a file of its temporary folder (`new_in`).
     ///
     /// # Errors
     ///
     /// What open(2) and unlink(2) fail with: ENOSPC when the folder has
     /// no room for another, EMFILE when the process has too many files
     /// open.
-    #[cfg(not(target_os = "radix"))]
+    #[cfg(not(any(target_os = "radix", target_os = "linux")))]
     pub fn new() -> io::Result<MemoryFile> {
         Self::new_in(&std::env::temp_dir())
     }
 
-    /// A new, empty memory file made as [`MemoryFile::new`] makes one on
-    /// the build machine, in `folder`.
+    /// A new, empty memory file: on a Linux build machine, for the unit
+    /// tests, a memfd, which takes seals as the kernel's memory files do.
+    ///
+    /// # Errors
+    ///
+    /// What memfd_create(2) fails with: EMFILE when the process has too
+    /// many files open, ENOMEM when the kernel has no room for another.
+    #[cfg(target_os = "linux")]
+    pub fn new() -> io::Result<MemoryFile> {
+        use std::os::fd::FromRawFd;
+        // SAFETY: the name is a string with its NUL, and the flags are
+        // memfd_create's own.
+        let fd = unsafe {
+            libc::memfd_create(c"memory".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
+        };
+        if fd == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: memfd_create returned a new descriptor, which nothing
+        // else owns.
+        let file = unsafe { File::from_raw_fd(fd) };
+        Ok(MemoryFile { file, mapped: false })
+    }
+
+    /// A new, empty memory file made in `folder`, as the build machines
+    /// that have no memfd make one: a file under a name nothing else
+    /// had, taken away before the file is returned.
     #[cfg(not(target_os = "radix"))]
+    #[cfg_attr(
+        all(target_os = "linux", not(test)),
+        expect(dead_code, reason = "only the tests make one there")
+    )]
     fn new_in(folder: &std::path::Path) -> io::Result<MemoryFile> {
         let mut taken = None;
         for _ in 0..NAMES_TRIED {
@@ -346,7 +379,44 @@ impl MemoryFile {
         let mapping = self.map(len)?;
         Ok((SharedCells(mapping), OwnedFd::from(self.file)))
     }
+
+    /// Maps its first `len` bytes, as [`MemoryFile::map`] does, then
+    /// seals the file so that nothing can write it but that mapping, nor
+    /// change its length, and gives its descriptor: for memory another
+    /// program reads, as windowd reads a window's buffer (ADR 1079). The
+    /// pages then have one writer, so the mapping lends them as slices
+    /// ([`SealedMapping`]).
+    ///
+    /// The seals are `future_write`, which refuses every write(2) and
+    /// every writable mapping made from now on, in any process, while
+    /// the one made before it stays writable; `shrink` and `grow`, so
+    /// that no page goes from under the slices or is added past them;
+    /// and `seal`, so that no seal is added after (radix-memory(7), ADR
+    /// 0614). A program that receives the descriptor may only map it to
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// As [`MemoryFile::map`]; what fcntl(2)'s F_ADD_SEALS fails with:
+    /// EINVAL for a file that takes no seals.
+    pub fn seal_and_give(mut self, len: usize) -> io::Result<(SealedMapping, OwnedFd)> {
+        let mapping = self.map(len)?;
+        let seals = SEAL_FUTURE_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+        // SAFETY: F_ADD_SEALS reads its third argument as an int and
+        // touches no memory of the process; the descriptor is the file's
+        // own, open while `self` is.
+        if unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_ADD_SEALS, seals) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((SealedMapping(mapping), OwnedFd::from(self.file)))
+    }
 }
+
+/// The seal that refuses every way to write a file's pages made after
+/// it: Linux's `F_SEAL_FUTURE_WRITE`, by the bit Radix takes for it too
+/// (`kernel/lib/linux/src/memfd.rs`). The C library's table of seals
+/// passes it on, though its header has no name for it.
+const SEAL_FUTURE_WRITE: libc::c_int = 0x10;
 
 /// The pages of a [`MemoryFile`], mapped to read and write and unmapped
 /// when it is dropped. What is written is in the file at once, for
@@ -448,6 +518,65 @@ impl SharedCells {
     }
 }
 
+/// The pages of a [`MemoryFile`] sealed and given to another program
+/// ([`MemoryFile::seal_and_give`]), mapped to read and write and unmapped
+/// when it is dropped.
+///
+/// Its bytes are lent as slices because nothing else can write them:
+/// the seals refuse every write(2) and every writable mapping made after
+/// this one, whoever holds the descriptor, and every change of the
+/// file's length. Whoever reads the pages sees what is written at once.
+/// It may go to another thread, as a window's buffers go to the thread
+/// that draws them.
+#[derive(Debug)]
+pub struct SealedMapping(
+    /// The mapping, of which this type uses the address, the length and
+    /// the unmapping, and none of its loans.
+    SharedMapping,
+);
+
+// SAFETY: the mapping is the process's own memory, which any of its
+// threads may reach, and the type holds no loan of it; its loans follow
+// Rust's rules, as a `Vec<u8>`'s do.
+unsafe impl Send for SealedMapping {}
+
+// SAFETY: as for `Send`; a shared borrow lends only `&[u8]`, and the
+// seals keep every other writer off the pages.
+unsafe impl Sync for SealedMapping {}
+
+impl SealedMapping {
+    /// How many bytes it has.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len
+    }
+
+    /// Whether it has no bytes, which a mapping never does.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.len == 0
+    }
+
+    /// Its bytes.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: the mapping is `len` bytes from `at`, readable, inside
+        // the file as `map` checked and the shrink seal keeps, and stays
+        // mapped while `self` is borrowed. The future_write seal leaves
+        // this mapping the only writer of the pages, and it writes only
+        // through `bytes_mut`, which borrows `self` mutably.
+        unsafe { std::slice::from_raw_parts(self.0.at.as_ptr(), self.0.len) }
+    }
+
+    /// Its bytes to change.
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as in `bytes`, and writable, as the mapping was made
+        // before the seal; the mutable borrow of `self` is the only loan
+        // of the pages, which nothing else can write.
+        unsafe { std::slice::from_raw_parts_mut(self.0.at.as_ptr(), self.0.len) }
+    }
+}
+
 /// Copies `from` into `to` with `rep movsb`, as the kernel's memory
 /// benchmark copies, so that the two measure the same instruction.
 ///
@@ -517,6 +646,11 @@ mod tests {
         // The mapping outlives the file's descriptor.
         drop(file);
         assert_eq!(mapping.bytes()[5000], 9);
+    }
+
+    #[cfg(not(target_os = "radix"))]
+    #[test]
+    fn a_memory_file_made_in_a_folder_leaves_no_name_there() {
         // Each file is another, and none is left in the folder it was made
         // in: a folder of the test's own, as the other tests make memory
         // files in the temporary folder while it runs.
@@ -556,6 +690,74 @@ mod tests {
         let _mapping = mapped.map(4096).unwrap();
         assert!(mapped.map_and_give(4096).is_err(), "a second mapping");
         assert!(MemoryFile::new().unwrap().map_and_give(4096).is_err(), "past the file's end");
+    }
+
+    /// Maps all of `file` shared with `protection`, as another program
+    /// that holds its descriptor would.
+    #[cfg(target_os = "linux")]
+    fn map_shared(file: &File, protection: libc::c_int) -> io::Result<NonNull<u8>> {
+        let len = usize::try_from(file.metadata()?.len()).unwrap();
+        // SAFETY: a new mapping at an address the kernel picks touches no
+        // memory of the process; the test unmaps it.
+        let at = unsafe {
+            libc::mmap(std::ptr::null_mut(), len, protection, libc::MAP_SHARED, file.as_raw_fd(), 0)
+        };
+        if at == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(NonNull::new(at.cast()).unwrap())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sealed_file_is_written_through_its_own_mapping_alone() {
+        use std::os::unix::fs::FileExt;
+        const LEN: usize = 8192;
+        let mut file = MemoryFile::new().unwrap();
+        file.set_len(LEN as u64).unwrap();
+        let (mut mapping, descriptor) = file.seal_and_give(LEN).unwrap();
+        assert_eq!((mapping.len(), mapping.is_empty()), (LEN, false));
+        mapping.bytes_mut()[5000] = 9;
+        assert_eq!(mapping.bytes()[5000], 9);
+        let other = File::from(descriptor);
+        let mut read = [0u8; 1];
+        other.read_exact_at(&mut read, 5000).unwrap();
+        assert_eq!(read, [9], "the reader sees what the mapping wrote");
+
+        // The holder of the descriptor writes nothing, and changes no
+        // length.
+        let refused = |result: io::Result<()>| result.unwrap_err().raw_os_error();
+        assert_eq!(refused(other.write_all_at(&[1], 0)), Some(libc::EPERM));
+        assert_eq!(refused(other.set_len(LEN as u64 / 2)), Some(libc::EPERM));
+        assert_eq!(refused(other.set_len(LEN as u64 * 2)), Some(libc::EPERM));
+        let writable = map_shared(&other, libc::PROT_READ | libc::PROT_WRITE).map(drop);
+        assert_eq!(refused(writable), Some(libc::EPERM));
+        // SAFETY: F_GET_SEALS takes no third argument and touches no
+        // memory of the process.
+        let seals = unsafe { libc::fcntl(other.as_raw_fd(), libc::F_GET_SEALS) };
+        let all = SEAL_FUTURE_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+        assert_eq!(seals, all);
+
+        // It maps the pages to read, and can never make that writable.
+        let at = map_shared(&other, libc::PROT_READ).unwrap();
+        // SAFETY: the mapping is LEN bytes from `at`, readable.
+        assert_eq!(unsafe { *at.as_ptr().add(5000) }, 9);
+        mapping.bytes_mut()[5001] = 7;
+        // SAFETY: as above; the same pages, so the new byte shows.
+        assert_eq!(unsafe { *at.as_ptr().add(5001) }, 7);
+        // SAFETY: the range is the test's own mapping.
+        let made_writable =
+            unsafe { libc::mprotect(at.as_ptr().cast(), LEN, libc::PROT_READ | libc::PROT_WRITE) };
+        assert_eq!(made_writable, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EACCES));
+        // SAFETY: the test's own mapping, unmapped once.
+        unsafe { libc::munmap(at.as_ptr().cast(), LEN) };
+
+        // A file mapped before is not sealed and given.
+        let mut mapped = MemoryFile::new().unwrap();
+        mapped.set_len(4096).unwrap();
+        let _mapping = mapped.map(4096).unwrap();
+        assert!(mapped.seal_and_give(4096).is_err());
     }
 
     #[cfg(target_arch = "x86_64")]

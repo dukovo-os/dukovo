@@ -1668,6 +1668,7 @@ name = "dukui"
 version = "1.0.0-alpha.1"
 dependencies = [
  "dukui-macros",
+ "dukui-platform",
  "dukui-render",
  "fluent-syntax 0.12.0",
  "futures-core",
@@ -1733,8 +1734,11 @@ dependencies = [
 name = "dukui-test"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "dukui",
  "dukui-driver",
  "dukui-platform",
+ "dukui-render",
+ "sysapi",
 ]
 
 [[package]]

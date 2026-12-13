@@ -71,11 +71,18 @@ impl Windows {
     /// in front of the consoles and of any program the screens are
     /// lent to.
     pub fn unseen(&self, in_front: bool) -> Vec<Window> {
+        self.unseen_without(in_front, None)
+    }
+
+    /// The windows nobody could see if `gone`, if there is one, were
+    /// not there: what a minimize or a close of it would uncover is
+    /// what `unseen` has and this has not.
+    pub fn unseen_without(&self, in_front: bool, gone: Option<&Window>) -> Vec<Window> {
         let screens: Vec<Rectangle<i32, Logical>> =
             self.screens().into_iter().map(|(_, area)| area).collect();
         let mut hidden: Vec<Rectangle<i32, Logical>> = Vec::new();
         let mut unseen = Vec::new();
-        for framed in self.stacked() {
+        for framed in self.stacked().filter(|framed| Some(&framed.window) != gone) {
             let on_screens =
                 screens.iter().filter_map(|screen| framed.frame().intersection(*screen));
             let left = Rectangle::subtract_rects_many(on_screens, hidden.iter().copied());
@@ -85,6 +92,7 @@ impl Windows {
             hidden.extend(framed.hides());
         }
         let not_shown = self.framed.iter().filter(|framed| !self.showing(&framed.window));
+        let not_shown = not_shown.filter(|framed| Some(&framed.window) != gone);
         unseen.extend(not_shown.map(|framed| framed.window.clone()));
         unseen
     }
