@@ -472,10 +472,13 @@ run ck2c-rm podman rm -f ck2c
 exits ck2c-rm 0
 
 # Pre-dump: 64 MiB written, the second dump writes the pages dirtied since.
+# Each is exported, and the import takes both (--import-previous), as an
+# export of a checkpoint taken --with-previous holds no parent of its own.
 run ck3-run podman run -d --name ck3 -v "$disk:/probe:ro" $busybox /probe/checkpoint-probe write 64
 exits ck3-run 0
 waits_on ck3 ck3-ready 90 sh -c "timeout -k 2 60 podman logs ck3 2>&1 | grep -q '^writer: ready 64 MiB'"
-run ck3-pre podman container checkpoint --pre-checkpoint --print-stats ck3
+rm -f "$HOME/ck3-pre.tar"
+run ck3-pre podman container checkpoint --pre-checkpoint --export "$HOME/ck3-pre.tar" --print-stats ck3
 exits ck3-pre 0
 first=$(sed -n 's/.*"pages_written": *\([0-9]*\).*/\1/p' "$out/ck3-pre.out" | head -n 1)
 atleast ck3-pre-pages 8192 "${first:-0}"
@@ -487,7 +490,7 @@ second=$(sed -n 's/.*"pages_written": *\([0-9]*\).*/\1/p' "$out/ck3-final.out" |
 atmost ck3-final-pages "$(( ${first:-0} - 1 ))" "${second:-99999999}"
 run ck3-rm podman rm -f ck3
 exits ck3-rm 0
-run ck3-import podman container restore --import "$HOME/ck3.tar" --name ck3b --ignore-static-ip
+run ck3-import podman container restore --import-previous "$HOME/ck3-pre.tar" --import "$HOME/ck3.tar" --name ck3b --ignore-static-ip
 exits ck3-import 0
 sleep 2
 run ck3b-up podman inspect --format '{{.State.Running}}' ck3b

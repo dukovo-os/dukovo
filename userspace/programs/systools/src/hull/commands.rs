@@ -880,7 +880,20 @@ fn image_chain(path: &str) -> Result<Vec<Dir>, Fail> {
             )));
         }
         at = at.join(parent);
-        chain.push(opened(&at)?);
+        let dir = Dir::open(&at.to_string_lossy()).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                // An incremental image moved without its parent, as an
+                // export of a checkpoint taken --with-previous is.
+                fail(format!(
+                    "{}: the image is incremental and its parent image is not there: restore it \
+                     with its parent beside it (Podman: --import-previous)",
+                    at.display()
+                ))
+            } else {
+                failed(&at.to_string_lossy(), &error)
+            }
+        })?;
+        chain.push(dir);
     }
     Ok(chain)
 }
