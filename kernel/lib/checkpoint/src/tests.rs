@@ -16,8 +16,8 @@ use radix_posix::status::Ended;
 
 use super::check::{FS_BASE, REGISTERS, RFLAGS, RIP, RSP};
 use super::process::{
-    Ending, Filter, LIMITS, Limit, Numbers, PosixTimer, ProcessRecord, Timer, Tree, write_actions,
-    write_itimers, write_limits, write_numbers,
+    Ending, Filter, LIMITS, Leader, Limit, Numbers, PosixTimer, ProcessRecord, Timer, Tree,
+    write_actions, write_itimers, write_limits, write_numbers,
 };
 use super::tags::{file, ipc, known, process, repeats, socket, thread};
 use super::thread::{
@@ -300,6 +300,16 @@ fn a_group_and_session_outside_the_space_read_as_0() {
         let found = ProcessRecord::read(&bytes).unwrap().numbers;
         assert_eq!([found.pid, found.parent, found.group, found.session].map(u64::from), numbers);
     }
+}
+
+#[test]
+fn a_group_outside_the_space_is_the_callers_only_while_it_has_no_number_there() {
+    assert_eq!(Leader::of(0, 6, false), Ok(Leader::Outside));
+    assert_eq!(Leader::of(6, 6, false), Ok(Leader::Own));
+    assert_eq!(Leader::of(1, 6, true), Ok(Leader::Number(1)));
+    // The caller's own group in the space would read as its number there,
+    // not as the record's 0.
+    assert_eq!(Leader::of(0, 6, true), Err(RecordError::Invalid(process::NUMBERS)));
 }
 
 #[test]

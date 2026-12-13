@@ -47,6 +47,38 @@ pub struct Numbers {
     pub session: u32,
 }
 
+/// What a restored process's process group or session is, by the number
+/// its record gives it ([`Numbers::group`], [`Numbers::session`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leader {
+    /// The record's 0: one outside the space, which is the caller's own,
+    /// the keeper's, as a container's process 1 was started in it.
+    Outside,
+    /// The process's own number: it leads it.
+    Own,
+    /// Another number of the space.
+    Number(u32),
+}
+
+impl Leader {
+    /// The group or session numbered `local` of the process numbered
+    /// `own`, with `outside_in_space` whether the caller's own group or
+    /// session, which a 0 stands for, has a number in the space.
+    ///
+    /// # Errors
+    ///
+    /// [`RecordError::Invalid`] of the numbers for a 0 when it has one: the
+    /// restored process would read that number for it, not 0 again.
+    pub fn of(local: u32, own: u32, outside_in_space: bool) -> Result<Leader, RecordError> {
+        match local {
+            0 if outside_in_space => Err(RecordError::Invalid(tag::NUMBERS)),
+            0 => Ok(Leader::Outside),
+            _ if local == own => Ok(Leader::Own),
+            _ => Ok(Leader::Number(local)),
+        }
+    }
+}
+
 /// One resource limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limit {

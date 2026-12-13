@@ -34,7 +34,7 @@ use radix_abi::process;
 use radix_abi::signal::{SIGCHLD, SIGKILL};
 use radix_cap::Rights;
 use radix_checkpoint::check::REGISTERS;
-use radix_checkpoint::process::ProcessRecord;
+use radix_checkpoint::process::{Leader, ProcessRecord};
 use radix_checkpoint::thread::ThreadRecord;
 use radix_checkpoint::{MAX, RecordError, Writer, tags};
 use radix_hal::{ExtendedError, UserMode};
@@ -257,17 +257,13 @@ fn copied_in(address: u64, len: u64, most: u64) -> Result<Vec<u8, Kmalloc>> {
 /// `space`; its own for its own number; the process's or the held one
 /// that has it in `space`; or one held for it until its leader is
 /// restored. A thread's number names no group, and an `outside` in the
-/// space would not read as 0 again (invalid_argument).
+/// space would not read as 0 again (invalid_argument, [`Leader::of`]).
 fn group_or_session(space: &NumbersRef, local: u32, own: (u32, u64), outside: u64) -> Result<u64> {
-    if local == 0 {
-        return match space.local(outside) {
-            None => Ok(outside),
-            Some(_) => Err(Kernel::InvalidArgument.status(tags::process::NUMBERS)),
-        };
-    }
-    if local == own.0 {
-        return Ok(own.1);
-    }
+    let local = match Leader::of(local, own.0, space.local(outside).is_some()).map_err(invalid)? {
+        Leader::Outside => return Ok(outside),
+        Leader::Own => return Ok(own.1),
+        Leader::Number(local) => local,
+    };
     if let Some(machine) = space.leader(local) {
         return Ok(machine);
     }
