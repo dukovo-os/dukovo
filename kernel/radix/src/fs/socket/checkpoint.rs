@@ -30,17 +30,20 @@ use radix_abi::network::SocketType;
 use radix_cap::Rights;
 use radix_checkpoint::Writer;
 use radix_checkpoint::file::{
-    DatagramState, FileRecord, Message, Peer as PeerRecord, Phase as RecordPhase, SocketState,
-    Stream, Waiting, may_take_name,
+    DatagramState, FileRecord, Message, NO_ID, Peer as PeerRecord, Phase as RecordPhase,
+    SocketState, Stream, Waiting, may_take_name,
 };
 use radix_checkpoint::tags::file as tag;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_vfs::KArc;
+use radix_vfs::owners::UNMAPPED;
 
 use super::{Name, Peer, Phase, Socket, flight};
 use crate::fs::FileRef;
 use crate::fs::pipe::{Files, Pipe, Riding};
 use crate::user::checkpoint::token::{self, Named};
+use crate::user::credentials::Credentials;
+use crate::user::names::Identity;
 
 /// A file in flight in one of a socket's queues.
 pub struct Flown {
@@ -71,7 +74,13 @@ pub struct Describing<'a, 'b> {
     /// The number a machine number has in the container's number space,
     /// 0 for one outside it.
     pub local: &'a dyn Fn(u64) -> u32,
+    /// The credentials of a process of the container, whose user map
+    /// numbers a peer's ids in the record ([`Peer::ids_seen_by`]).
+    pub member: &'a Credentials,
 }
+
+// A peer's id the container's map has none for is the record's NO_ID.
+const _: () = assert!(NO_ID == UNMAPPED);
 
 /// An empty vector with room for `count`.
 fn room<T>(count: usize) -> Result<Vec<T, Kmalloc>, Status> {
@@ -147,9 +156,14 @@ pub fn describe(
         let state = socket.state.lock();
         (state.phase, state.name)
     };
-    let local = into.local;
-    let peer_record =
-        |peer: Peer| PeerRecord { number: local(peer.process), user: peer.user, group: peer.group };
+    let (local, member) = (into.local, into.member);
+    let peer_record = |peer: Peer| PeerRecord {
+        number: local(peer.process),
+        user: peer.user,
+        group: peer.group,
+        real: peer.ids_seen_by(member, peer.ids.real),
+        effective: peer.ids_seen_by(member, peer.ids.effective),
+    };
     let mut state = SocketState {
         kind: socket.kind().raw(),
         phase: RecordPhase::Fresh,
@@ -280,9 +294,16 @@ pub fn flights(socket: &Socket) -> Result<Vec<Flown, Kmalloc>, Status> {
         let _ = buffer.push_within_capacity(0u8);
     }
     let mut writer = Writer::new(&mut buffer, radix_abi::checkpoint::RecordKind::File);
+    // The record is not kept, so its numbers may be anyone's.
     let local = |_| 0;
-    let mut into =
-        Describing { writer: &mut writer, data: &mut data, flights: &mut flights, local: &local };
+    let member = Credentials { identity: Identity::ROOT, inside: None };
+    let mut into = Describing {
+        writer: &mut writer,
+        data: &mut data,
+        flights: &mut flights,
+        local: &local,
+        member: &member,
+    };
     describe(socket, &mut into)?;
     Ok(flights)
 }

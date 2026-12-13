@@ -279,8 +279,13 @@ descriptors of *SCM_RIGHTS* and a *poll* array, into its own memory and
 gives the program's buffers to the socket as they are: the buffers of
 one *sendmsg* or *recvmsg* are one send or one receive, so a datagram is
 never cut in pieces, and no call maps memory into the program. A Unix
-socket's *SCM_CREDENTIALS* is the sender's process number and identity,
-and *SO_PEERCRED* is the peer's.
+socket's *SCM_CREDENTIALS* is the sender's process number and real user
+and group as they were when it sent, and *SO_PEERCRED* the peer's number
+and effective ones as they were when it connected or listened, as on
+Linux; the ids read through the reader's user map, and as the overflow
+id, 65534, when it holds none of them. Outside the user map the peer had,
+a reader in no user map sees the person the peer acts for, and one in
+another map the overflow id (*radix-containers*(7)).
 
 *SOCK_SEQPACKET* makes an *AF_UNIX* sequenced packet socket, a stream
 socket whose connection keeps the bounds of each send (ADR 0633), with

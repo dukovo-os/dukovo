@@ -79,7 +79,7 @@ fn datagram_socket(token: u64, (inbox, peer): (u64, u64), name: &[u8]) -> Vec<u8
 /// which reads the pipe `rx` and writes `tx`, waiting to be accepted.
 fn listening_socket(token: u64, name: &[u8], (rx, tx): (u64, u64)) -> Vec<u8> {
     unix_socket(token, (STREAM, Phase::Listening), name, |writer| {
-        let peer = Peer { number: 2, user: 0, group: 0 };
+        let peer = Peer { number: 2, ..Peer::default() };
         Waiting { rx, tx, bytes: 0, peer, name: b"" }.write(writer);
     })
 }

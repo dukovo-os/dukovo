@@ -268,8 +268,10 @@ pub mod file {
     pub const PEER_NAME: u32 = 11;
     /// The process at the other end of a connection, as it was when the
     /// connection was made, or the maker of a pair: its number in the
-    /// container's number space (0 for one outside it), its user and its
-    /// group.
+    /// container's number space (0 for one outside it), the user it acts
+    /// for and that user's group, then its real user and group and its
+    /// effective user and group as the container's user map numbers them
+    /// (`file::NO_ID` for one the map has none for).
     pub const PEER: u32 = 12;
     /// A connected stream socket's connection: the tokens of the pipe it
     /// reads and the pipe it writes, the size of each, and how many bytes
@@ -289,10 +291,9 @@ pub mod file {
     /// shut for reading and for writing.
     pub const DATAGRAM: u32 = 16;
     /// A datagram waiting in a datagram socket's queue: its length, the
-    /// number of the process that sent it in the container's number space
-    /// (0 for one outside it), that process's user and group, then the
-    /// name of the socket it came from. One entry each, oldest first; the
-    /// bytes are in the data file.
+    /// process that sent it as [`PEER`] has it, as it was when it sent,
+    /// then the name of the socket it came from. One entry each, oldest
+    /// first; the bytes are in the data file.
     pub const MESSAGE: u32 = 17;
     /// A connection waiting at a listening socket for `accept`: the tokens
     /// of the pipe its end reads and the pipe it writes, how many bytes it

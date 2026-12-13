@@ -3774,6 +3774,13 @@ pub(super) fn socket_name_of(found: &Found, peer: bool) -> Result<SocketName> {
     }
 }
 
+/// `socket_state`'s process at the other end of the Unix socket `found`
+/// designates ([`socket::Socket::peer`]), with the ids a Linux program
+/// reads for it, which the method does not give.
+pub(super) fn unix_peer_of(found: &Found) -> Result<socket::Peer> {
+    Ok(socket_of(found, Rights::NONE)?.1.peer())
+}
+
 /// `bind_address`: binds the network socket `found` designates to the
 /// address `address` gives, through the network capability in the
 /// caller's slot `network_slot`.

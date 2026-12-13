@@ -10,7 +10,8 @@
 // identity rules, a pseudo-terminal's settings, waits on thousands of
 // descriptors, vectored reads and writes, sendfile, fallocate, a descriptor's
 // owner, getcpu, the vDSO, a PID namespace's numbers, sequenced packet
-// sockets, the interface requests of ioctl, System V shared memory and
+// sockets, a Unix socket's peer as a program in namespaces of its own reads
+// it, the interface requests of ioctl, System V shared memory and
 // semaphores, the namespace links of /proc/self/ns,
 // user namespaces and their maps, unshare and setns of every kind, a child
 // that is process 1 of a new PID namespace, bind mounts in a mount
@@ -3259,6 +3260,173 @@ static void seqpacket(void) {
 	CHECK(unlink(addr.sun_path) == 0);
 }
 
+// Sends the byte `byte` on `fd` with an SCM_CREDENTIALS message that names
+// process `pid`, user `uid` and group `gid`: what sendmsg returned.
+static ssize_t send_credentials(int fd, char byte, pid_t pid, uid_t uid, gid_t gid) {
+	union {
+		struct cmsghdr header;
+		char room[CMSG_SPACE(sizeof(struct ucred))];
+	} control;
+	memset(&control, 0, sizeof(control));
+	struct ucred cred = {pid, uid, gid};
+	struct iovec iov = {&byte, 1};
+	struct msghdr message = {.msg_iov = &iov, .msg_iovlen = 1};
+	message.msg_control = control.room;
+	message.msg_controllen = sizeof(control.room);
+	struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+	cmsg->cmsg_level = SOL_SOCKET;
+	cmsg->cmsg_type = SCM_CREDENTIALS;
+	cmsg->cmsg_len = CMSG_LEN(sizeof(struct ucred));
+	memcpy(CMSG_DATA(cmsg), &cred, sizeof(cred));
+	return sendmsg(fd, &message, 0);
+}
+
+// Receives one byte from `fd`, a socket that passes credentials, into
+// `byte`, and the SCM_CREDENTIALS message that came with it into `cred`:
+// 1 if both came, else 0.
+static int receive_credentials(int fd, char *byte, struct ucred *cred) {
+	union {
+		struct cmsghdr header;
+		char room[CMSG_SPACE(sizeof(struct ucred))];
+	} control;
+	memset(&control, 0, sizeof(control));
+	struct iovec iov = {byte, 1};
+	struct msghdr message = {.msg_iov = &iov, .msg_iovlen = 1};
+	message.msg_control = control.room;
+	message.msg_controllen = sizeof(control.room);
+	if(recvmsg(fd, &message, 0) != 1)
+		return 0;
+	struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+	if(!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_CREDENTIALS ||
+			cmsg->cmsg_len != CMSG_LEN(sizeof(struct ucred)))
+		return 0;
+	memcpy(cred, CMSG_DATA(cmsg), sizeof(*cred));
+	return 1;
+}
+
+// Whether the credentials `cred` are of process `pid`, user `uid` and
+// group `gid`.
+static int ucred_is(const struct ucred *cred, pid_t pid, uid_t uid, gid_t gid) {
+	return cred->pid == pid && cred->uid == uid && cred->gid == gid;
+}
+
+// A listening Unix stream socket at `name` in this run's directory, its
+// address in `addr`; -1 if it could not be made.
+static int listen_at(const char *name, struct sockaddr_un *addr) {
+	char path[512];
+	in_scratch(path, sizeof(path), name);
+	memset(addr, 0, sizeof(*addr));
+	addr->sun_family = AF_UNIX;
+	if(strlen(path) >= sizeof(addr->sun_path)) {
+		FAIL("the socket's path fits in sun_path");
+		return -1;
+	}
+	memcpy(addr->sun_path, path, strlen(path) + 1);
+	unlink(path);
+	int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+	CHECK(listener >= 0);
+	CHECK(bind(listener, (struct sockaddr *)addr, sizeof(*addr)) == 0);
+	CHECK(listen(listener, 4) == 0);
+	return listener;
+}
+
+// The connection that comes next to `listener`, waited for for ten seconds
+// at most; -1 if none came.
+static int accept_soon(int listener) {
+	struct pollfd poller = {listener, POLLIN, 0};
+	if(poll(&poller, 1, 10000) != 1) {
+		FAIL("a connection comes within ten seconds");
+		return -1;
+	}
+	int conn = accept(listener, NULL, NULL);
+	CHECK(conn >= 0);
+	return conn;
+}
+
+// A Unix stream socket connected to `addr`; -1, said, if it could not be.
+static int connected_to(const struct sockaddr_un *addr) {
+	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if(fd < 0 || connect(fd, (const struct sockaddr *)addr, sizeof(*addr)) != 0) {
+		FAIL("the child connects to the program's socket");
+		if(fd >= 0)
+			close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+// What a child that has made itself user `real` with effective user
+// `effective` (and group 0) does at the socket `addr`: it connects, reads
+// this process at the other end as the user it is (root of the namespace),
+// waits for the byte on `go` that says this process's end passes
+// credentials, and sends one byte. It ends with 0, or 1 if a check failed.
+static int peer_child(const struct sockaddr_un *addr, int go, uid_t real, uid_t effective) {
+	case_failures = 0;
+	CHECK(setresuid(real, effective, real) == 0);
+	int fd = connected_to(addr);
+	if(fd < 0)
+		return 1;
+	struct ucred cred;
+	socklen_t size = sizeof(cred);
+	CHECK(getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0);
+	CHECK(size == sizeof(cred) && ucred_is(&cred, getppid(), 0, 0));
+	char byte = 0;
+	CHECK(read(go, &byte, 1) == 1);
+	CHECK(send(fd, "u", 1, 0) == 1);
+	close(fd);
+	fflush(stdout);
+	return case_failures ? 1 : 0;
+}
+
+// A peer that is another user of the namespace this runs in, which maps
+// user 33: a child that becomes user 33 connects to this process, root
+// there, and reads as 33, as it was when it connected (SO_PEERCRED, the
+// effective user) and as it sends (SCM_CREDENTIALS, the real user), never
+// as the person the namespace's root stands for. A child whose effective
+// user alone is 33 reads as 33 at SO_PEERCRED and as root in its messages.
+static void peer_as_another_user(void) {
+	struct sockaddr_un addr;
+	int listener = listen_at("another-user.sock", &addr);
+	if(listener < 0)
+		return;
+	// Another user connects only to a socket it may write.
+	CHECK(chmod(addr.sun_path, 0777) == 0);
+	const uid_t users[2][2] = {{33, 33}, {0, 33}};
+	for(int i = 0; i < 2; i++) {
+		uid_t real = users[i][0], effective = users[i][1];
+		int go[2];
+		CHECK(pipe(go) == 0);
+		fflush(stdout);
+		pid_t child = fork();
+		if(child == 0) {
+			close(go[1]);
+			_exit(peer_child(&addr, go[0], real, effective));
+		}
+		close(go[0]);
+		int conn = accept_soon(listener);
+		if(conn < 0) {
+			close(go[1]);
+			wait_raw(child);
+			break;
+		}
+		struct ucred cred;
+		socklen_t size = sizeof(cred);
+		CHECK(getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0);
+		CHECK(size == sizeof(cred) && ucred_is(&cred, child, effective, 0));
+		int on = 1;
+		CHECK(setsockopt(conn, SOL_SOCKET, SO_PASSCRED, &on, sizeof(on)) == 0);
+		CHECK(write(go[1], "g", 1) == 1);
+		char byte = 0;
+		CHECK(receive_credentials(conn, &byte, &cred) && byte == 'u');
+		CHECK(ucred_is(&cred, child, real, 0));
+		close(go[1]);
+		close(conn);
+		CHECK_EXITED(child, 0);
+	}
+	close(listener);
+	unlink(addr.sun_path);
+}
+
 // Whether the user namespace this runs in maps `id` (inside), by
 // /proc/self/uid_map; -1 if it cannot be read.
 static int map_holds(uint32_t id) {
@@ -3288,8 +3456,9 @@ static int in_container(void) {
 
 // A process's credentials inside a container (ADR 0632): root there, with
 // the OCI runtime's capability sets; a user it becomes is checked as that
-// user; an id outside the map is EINVAL; and setgroups after `deny` is
-// EPERM. Run outside a container it has nothing to run on.
+// user, and a Unix socket's peer reads as that user; an id outside the map
+// is EINVAL; and setgroups after `deny` is EPERM. Run outside a container
+// it has nothing to run on.
 static void credentials(void) {
 	if(!in_container()) {
 		skip("not in a container's user namespace");
@@ -3342,6 +3511,7 @@ static void credentials(void) {
 	}
 	CHECK_EXITED(child, 0);
 	unlink(path);
+	peer_as_another_user();
 }
 
 // A container's host name (ADR 0634): uname gives the name the container
@@ -4015,6 +4185,103 @@ static void clone_newpid(void) {
 	in_child(clone_newpid_body);
 }
 
+// What a child that is process 1 of a PID namespace of its own does at the
+// socket `addr`, root of this program's user namespace still: it connects,
+// reads the listening process outside its PID namespace as process 0 and
+// as root, and gives up its capabilities. Then, once the byte on `go` says
+// the other end passes credentials, it sends credentials that name a user
+// or group the namespace does not map (EINVAL, which Linux checks first),
+// another process (EPERM, for a process without CAP_SYS_ADMIN), and then
+// its own, followed by a byte with none. It ends with 0, or 1 if a check
+// failed.
+static int peer_numbers_child(const struct sockaddr_un *addr, int go) {
+	case_failures = 0;
+	int fd = connected_to(addr);
+	if(fd < 0)
+		return 1;
+	struct ucred cred;
+	socklen_t size = sizeof(cred);
+	CHECK(getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0);
+	CHECK(size == sizeof(cred) && ucred_is(&cred, 0, 0, 0));
+	struct cap_header header = {LINUX_CAP_VERSION_3, 0};
+	struct cap_data none[2] = {{0, 0, 0}, {0, 0, 0}};
+	CHECK(syscall(SYS_capset, &header, none) == 0);
+	char byte = 0;
+	CHECK(read(go, &byte, 1) == 1);
+	CHECK_ERROR(send_credentials(fd, 'x', 1, 1, 0), EINVAL);
+	CHECK_ERROR(send_credentials(fd, 'x', 1, 0, 1), EINVAL);
+	CHECK_ERROR(send_credentials(fd, 'x', 2, 1, 0), EINVAL);
+	CHECK_ERROR(send_credentials(fd, 'x', 2, 0, 0), EPERM);
+	CHECK(send_credentials(fd, 'c', getpid(), getuid(), getgid()) == 1);
+	CHECK(send(fd, "p", 1, 0) == 1);
+	close(fd);
+	fflush(stdout);
+	return case_failures ? 1 : 0;
+}
+
+// A Unix socket's peer as a program in a user namespace of its own reads
+// it, which Linux gives in the reader's namespaces (SO_PEERCRED and
+// SCM_CREDENTIALS): a child that is process 1 of a PID namespace of its own
+// reads this process, outside that namespace, as process 0, and this
+// process reads the child by the number it has for it; each reads the
+// other as root of the user namespace, which both are; and a message's
+// credentials are checked in the child's namespace.
+static void peer_numbers_body(void) {
+	uid_t uid = geteuid();
+	gid_t gid = getegid();
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(map_to_root(uid, gid) == 0);
+	struct sockaddr_un addr;
+	int listener = listen_at("peer-numbers.sock", &addr);
+	if(listener < 0)
+		return;
+	int go[2];
+	CHECK(pipe(go) == 0);
+	fflush(stdout);
+	long child = syscall(SYS_clone, (long)(CLONE_NEWPID | SIGCHLD), 0L, 0L, 0L, 0L);
+	if(child == 0) {
+		close(go[1]);
+		_exit(peer_numbers_child(&addr, go[0]));
+	}
+	CHECK(child > 1);
+	close(go[0]);
+	int conn = child > 1 ? accept_soon(listener) : -1;
+	if(conn < 0) {
+		close(go[1]);
+		close(listener);
+		if(child > 0)
+			wait_raw((pid_t)child);
+		return;
+	}
+	struct ucred cred;
+	socklen_t size = sizeof(cred);
+	CHECK(getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0);
+	CHECK(size == sizeof(cred) && ucred_is(&cred, (pid_t)child, 0, 0));
+	int on = 1;
+	CHECK(setsockopt(conn, SOL_SOCKET, SO_PASSCRED, &on, sizeof(on)) == 0);
+	CHECK(write(go[1], "g", 1) == 1);
+	char byte = 0;
+	CHECK(receive_credentials(conn, &byte, &cred) && byte == 'c');
+	CHECK(ucred_is(&cred, (pid_t)child, 0, 0));
+	CHECK(receive_credentials(conn, &byte, &cred) && byte == 'p');
+	CHECK(ucred_is(&cred, (pid_t)child, 0, 0));
+	close(go[1]);
+	close(conn);
+	close(listener);
+	unlink(addr.sun_path);
+	CHECK_EXITED((pid_t)child, 0);
+}
+
+// A Unix socket's peer in a user and PID namespace of the program's own.
+// The namespace maps the program's own id alone, as an unprivileged
+// program's does, so a peer of another user is the `credentials` case's,
+// in a container.
+static void peer_numbers(void) {
+	if(!namespaces_allowed())
+		return;
+	in_child(peer_numbers_body);
+}
+
 // The paths the mount rules use, made before the program leaves its
 // namespaces: `source` with a file in it, an empty `target`, and `tree`
 // with a place `tree/mounted` to mount on.
@@ -4592,6 +4859,7 @@ static const struct test_case CASES[] = {
 	{"net_namespace_sockets", net_namespace_sockets},
 	{"setns_errors", setns_errors},
 	{"clone_newpid", clone_newpid},
+	{"peer_numbers", peer_numbers},
 	{"mount_rules", mount_rules},
 	{"unshare_nested", unshare_nested},
 	{"pivot_root_dot", pivot_root_dot},

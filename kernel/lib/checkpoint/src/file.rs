@@ -195,20 +195,47 @@ pub fn may_take_name(recorded: &[u8], bound: Option<&[u8]>, connected_stream: bo
 pub struct Peer {
     /// Its number in the container's number space: 0 for one outside it.
     pub number: u32,
-    /// Its user.
+    /// The user it acts for (radix-names(2)), whom `socket_state` names.
     pub user: u32,
-    /// Its group.
+    /// That user's group.
     pub group: u32,
+    /// Its real user and group, which a Linux program reads in
+    /// SCM_CREDENTIALS, as the container's user map numbers them: inside
+    /// ids, or [`NO_ID`] for one the map has none for.
+    pub real: (u32, u32),
+    /// Its effective user and group, which a Linux program reads in
+    /// SO_PEERCRED, numbered as `real` is.
+    pub effective: (u32, u32),
 }
 
+/// An id a container's user map has none for, which every program there
+/// reads as Linux's overflow id: Linux's invalid id, `(uid_t)-1`, which no
+/// map holds.
+pub const NO_ID: u32 = u32::MAX;
+
 impl Peer {
-    fn words(self) -> [u64; 3] {
-        [u64::from(self.number), u64::from(self.user), u64::from(self.group)]
+    /// How many words it takes.
+    const WORDS: usize = 7;
+
+    fn words(self) -> [u64; Peer::WORDS] {
+        let (real, effective) = (self.real, self.effective);
+        [self.number, self.user, self.group, real.0, real.1, effective.0, effective.1]
+            .map(u64::from)
     }
 
-    fn from_words(words: [u64; 3], tag: u32) -> Result<Peer, RecordError> {
-        let fit = |word: u64| u32::try_from(word).map_err(|_| RecordError::Invalid(tag));
-        Ok(Peer { number: fit(words[0])?, user: fit(words[1])?, group: fit(words[2])? })
+    fn from_words(words: [u64; Peer::WORDS], tag: u32) -> Result<Peer, RecordError> {
+        let mut ids = [0u32; Peer::WORDS];
+        for (id, word) in ids.iter_mut().zip(words) {
+            *id = u32::try_from(word).map_err(|_| RecordError::Invalid(tag))?;
+        }
+        let [number, user, group, real_user, real_group, user_now, group_now] = ids;
+        Ok(Peer {
+            number,
+            user,
+            group,
+            real: (real_user, real_group),
+            effective: (user_now, group_now),
+        })
     }
 }
 
@@ -897,7 +924,8 @@ impl<'a> Message<'a> {
     /// Writes it as a [`tag::MESSAGE`] entry.
     pub fn write(&self, writer: &mut Writer<'_>) {
         let head = words_bytes([self.length].into_iter().chain(self.sender.words()));
-        writer.parts(tag::MESSAGE, 32 + self.from.len(), [&head[..32], self.from].into_iter());
+        let len = 8 * (1 + Peer::WORDS);
+        writer.parts(tag::MESSAGE, len + self.from.len(), [&head[..len], self.from].into_iter());
     }
 
     /// The datagram an entry holds.
@@ -907,9 +935,9 @@ impl<'a> Message<'a> {
     /// [`RecordError::Size`] for one shorter than its numbers, and
     /// [`RecordError::Invalid`] for numbers out of range.
     pub fn read(field: &Field<'a>) -> Result<Message<'a>, RecordError> {
-        let (head, from) = split_words::<4>(field)?;
-        let [length, number, user, group] = head;
-        Ok(Message { length, sender: Peer::from_words([number, user, group], field.tag)?, from })
+        let (head, from) = split_words::<{ 1 + Peer::WORDS }>(field)?;
+        let (length, sender) = (head[0], peer_words(&head[1..]));
+        Ok(Message { length, sender: Peer::from_words(sender, field.tag)?, from })
     }
 }
 
@@ -932,7 +960,8 @@ impl<'a> Waiting<'a> {
     /// Writes it as a [`tag::WAITING`] entry.
     pub fn write(&self, writer: &mut Writer<'_>) {
         let head = words_bytes([self.rx, self.tx, self.bytes].into_iter().chain(self.peer.words()));
-        writer.parts(tag::WAITING, 48 + self.name.len(), [&head[..], self.name].into_iter());
+        let len = 8 * (3 + Peer::WORDS);
+        writer.parts(tag::WAITING, len + self.name.len(), [&head[..len], self.name].into_iter());
     }
 
     /// The connection an entry holds.
@@ -942,9 +971,9 @@ impl<'a> Waiting<'a> {
     /// [`RecordError::Size`] for one shorter than its numbers, and
     /// [`RecordError::Invalid`] for numbers out of range.
     pub fn read(field: &Field<'a>) -> Result<Waiting<'a>, RecordError> {
-        let (head, name) = split_words::<6>(field)?;
-        let [rx, tx, bytes, number, user, group] = head;
-        let peer = Peer::from_words([number, user, group], field.tag)?;
+        let (head, name) = split_words::<{ 3 + Peer::WORDS }>(field)?;
+        let [rx, tx, bytes] = [head[0], head[1], head[2]];
+        let peer = Peer::from_words(peer_words(&head[3..]), field.tag)?;
         Ok(Waiting { rx, tx, bytes, peer, name })
     }
 }
@@ -985,13 +1014,21 @@ impl<'a> Watch<'a> {
     }
 }
 
-/// Up to six words as bytes, little-endian.
-fn words_bytes(words: impl Iterator<Item = u64>) -> [u8; 48] {
-    let mut bytes = [0u8; 48];
-    for (at, word) in words.take(6).enumerate() {
+/// The most words an entry's head takes: a [`Waiting`] entry's.
+const HEAD_WORDS: usize = 3 + Peer::WORDS;
+
+/// Up to [`HEAD_WORDS`] words as bytes, little-endian.
+fn words_bytes(words: impl Iterator<Item = u64>) -> [u8; 8 * HEAD_WORDS] {
+    let mut bytes = [0u8; 8 * HEAD_WORDS];
+    for (at, word) in words.take(HEAD_WORDS).enumerate() {
         bytes[at * 8..at * 8 + 8].copy_from_slice(&word.to_le_bytes());
     }
     bytes
+}
+
+/// A [`Peer`]'s words from the words of an entry's head that hold them.
+fn peer_words(head: &[u64]) -> [u64; Peer::WORDS] {
+    core::array::from_fn(|at| head[at])
 }
 
 /// An entry's first `N` words, and the bytes after them.
@@ -1134,7 +1171,10 @@ impl<'a> FileRecord<'a> {
                 tag::SOCKET => record.socket = Some(SocketState::read(&field)?),
                 tag::NAME => record.name = field.value,
                 tag::PEER_NAME => record.peer_name = field.value,
-                tag::PEER => record.peer = Some(Peer::from_words(field.words::<3>()?, field.tag)?),
+                tag::PEER => {
+                    let words = field.words::<{ Peer::WORDS }>()?;
+                    record.peer = Some(Peer::from_words(words, field.tag)?);
+                }
                 tag::STREAM => record.stream = Some(Stream::read(&field)?),
                 tag::RECORDS if field.value.len().is_multiple_of(8) => {
                     record.records = Some(field.value);

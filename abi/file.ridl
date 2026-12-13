@@ -871,13 +871,18 @@ interface file = 0x000c version 16 {
     /// Unix socket's peers must act for the caller's user and group, as
     /// every process of a container acts for its maker (not_permitted): a
     /// restore never has a socket say that another user is at its other
-    /// end. A Unix socket takes the name its record gives only if it is
-    /// bound to that name already (radix-directory(2)'s `bind_socket`) or
-    /// is a connected stream socket, as each of radix-process(2)'s
-    /// `socket_pair` is (not_permitted): any other would show the socket
-    /// it connects or sends to a name it was never bound to, where replies
-    /// would go. A pipe size past the most a pipe holds is not_permitted,
-    /// as `pipe_size` refuses it.
+    /// end. Their Linux ids, which the record gives as the container's
+    /// user map numbers them, are taken through the map of process 1 of
+    /// the number space: an id it does not hold is invalid_argument, and
+    /// where its outside ids are the machine's, or there is no map, any id
+    /// but the caller's is not_permitted. A Unix socket takes the name its
+    /// record gives only if it is bound to that name already
+    /// (radix-directory(2)'s `bind_socket`) or is a connected stream
+    /// socket, as each of radix-process(2)'s `socket_pair` is
+    /// (not_permitted): any other would show the socket it connects or
+    /// sends to a name it was never bound to, where replies would go. A
+    /// pipe size past the most a pipe holds is not_permitted, as
+    /// `pipe_size` refuses it.
     ///
     /// A TCP or UDP socket is made whole, connection and queues included,
     /// by radix-network-space(2)'s `restore_socket` from the socket record

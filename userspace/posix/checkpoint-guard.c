@@ -59,6 +59,8 @@
 #define SOCKET_TYPE_STREAM 1
 #define PHASE_CONNECTED 2
 #define PIPE_SIZE 65536
+// A peer's Linux id that the container's user map has none for.
+#define NO_ID UINT64_C(0xffffffff)
 
 // The most terminals one folder of its own holds, and all of them together
 // with the machine's own.
@@ -113,18 +115,18 @@ static size_t add_entry(uint8_t *at, uint32_t tag, const uint64_t *words, uint32
 }
 
 // The record of one end of a connected stream pair, 64 KiB pipes empty, with
-// its peer acting for `user` and `group`. Gives its length.
+// its peer acting for `user` and `group` and no Linux ids. Gives its length.
 static size_t socket_record(uint8_t *record, uint32_t user, uint32_t group) {
 	const uint64_t token[] = {UINT64_C(0x5eed)};
 	const uint64_t kind[] = {FILE_KIND_UNIX_SOCKET};
 	const uint64_t state[] = {SOCKET_TYPE_STREAM, PHASE_CONNECTED, 0, 0, 0, 0};
-	const uint64_t peer[] = {0, user, group};
+	const uint64_t peer[] = {0, user, group, NO_ID, NO_ID, NO_ID, NO_ID};
 	const uint64_t stream[] = {1, 2, PIPE_SIZE, PIPE_SIZE, 0};
 	size_t length = 16;
 	length += add_entry(record + length, TAG_TOKEN, token, 1);
 	length += add_entry(record + length, TAG_KIND, kind, 1);
 	length += add_entry(record + length, TAG_SOCKET, state, 6);
-	length += add_entry(record + length, TAG_PEER, peer, 3);
+	length += add_entry(record + length, TAG_PEER, peer, 7);
 	length += add_entry(record + length, TAG_STREAM, stream, 5);
 	uint32_t header[4] = {RECORD_MAGIC, RECORD_VERSION, RECORD_KIND_FILE, (uint32_t)length};
 	memcpy(record, header, sizeof(header));

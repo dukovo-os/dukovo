@@ -34,7 +34,7 @@ use radix_abi::process::{self, IN_FLIGHT};
 use radix_abi::startup::SLOT_FD_BASE;
 use radix_cap::{CapError, Capability, Derivation, ObjectKind, Rights, SlotRef};
 use radix_checkpoint::file::{
-    Counter, FileKind, FileRecord, Flight, LINES_MAX, Line, Lock, Memory, NodeState, Owner,
+    Counter, FileKind, FileRecord, Flight, LINES_MAX, Line, Lock, Memory, NO_ID, NodeState, Owner,
     Peer as PeerRecord, PipeEnd, ProcessTarget, QueueWatch, Status, Terminal, Timer, Watch, Way,
 };
 use radix_checkpoint::tags::file as tag;
@@ -48,12 +48,14 @@ use super::{buffer, check_settled, copied_in, invalid, refusal};
 use crate::fs::socket::checkpoint::{self as socket_checkpoint, Describing, Flown};
 use crate::fs::watch_file::WatchFile;
 use crate::fs::{self, FileObject, FileRef, locks, pipe, socket, tty};
+use crate::user::credentials::Credentials;
 use crate::user::logins::Login;
 use crate::user::methods::{Answer, answer};
 use crate::user::numbers::{self, NumbersRef};
 use crate::user::objects::{self, Object};
 use crate::user::process::ProcessRef;
 use crate::user::queue::QueueRef;
+use crate::user::users::{UserMap, UserMapRef};
 use crate::user::{Result, UserRef, cap_error, error};
 
 /// The most bytes of a data file `restore` reads for one record.
@@ -232,13 +234,15 @@ pub fn describe(
     let mut buf = buffer(MAX)?;
     let mut data = room(0)?;
     let local = |machine: u64| local_number(&space, machine);
+    let member = target.credentials();
     let mut writer = Writer::new(&mut buf, RecordKind::File);
     let why = match &held {
         Held::Native => CheckpointRefusal::NativeObject,
         Held::Queue(queue, rights) => describe_queue(queue, *rights, &mut writer)?,
         Held::File(file, rights, flying) => {
             let process = (!flying).then_some(target);
-            describe_file(file, *rights, process, &local, &mut writer, &mut data)?
+            let numbers = (&local as &dyn Fn(u64) -> u32, &*member);
+            describe_file(file, *rights, process, numbers, &mut writer, &mut data)?
         }
     };
     if why != CheckpointRefusal::None {
@@ -330,13 +334,16 @@ fn read_data(user: &UserRef, slot: u32, offset: u64, size: u64) -> Result<Vec<u8
 
 /// Writes the record of `file`, held with `rights`, by `process` (none for
 /// a file in flight), and puts what its queues hold in `data`; the
-/// refusal of a file no record carries.
+/// refusal of a file no record carries. `numbers` gives the number a
+/// machine number has in the container's number space, and the
+/// credentials of a process of the container, whose user map numbers the
+/// ids of a socket's peers.
 #[inline(never)]
 fn describe_file(
     file: &FileObject,
     rights: Rights,
     process: Option<&ProcessRef>,
-    local: &dyn Fn(u64) -> u32,
+    (local, member): (&dyn Fn(u64) -> u32, &Credentials),
     writer: &mut Writer<'_>,
     data: &mut Vec<u8, Kmalloc>,
 ) -> Result<CheckpointRefusal> {
@@ -376,7 +383,7 @@ fn describe_file(
     }
     let why = match kind {
         FileKind::Pipe | FileKind::Fifo => describe_pipe(file, writer, data)?,
-        FileKind::UnixSocket => describe_socket(file, local, writer, data)?,
+        FileKind::UnixSocket => describe_socket(file, (local, member), writer, data)?,
         FileKind::Terminal => describe_terminal(file, local, writer, data)?,
         FileKind::Counter
         | FileKind::TimerFile
@@ -436,17 +443,17 @@ fn describe_pipe(
 
 /// A Unix socket ([`socket_checkpoint::describe`]), and the files in
 /// flight in its queues by token, grouped by the queue and place they
-/// ride on.
+/// ride on; `numbers` as [`describe_file`] has them.
 fn describe_socket(
     file: &FileObject,
-    local: &dyn Fn(u64) -> u32,
+    (local, member): (&dyn Fn(u64) -> u32, &Credentials),
     writer: &mut Writer<'_>,
     data: &mut Vec<u8, Kmalloc>,
 ) -> Result<CheckpointRefusal> {
     let Some(socket) = file.socket() else { return Ok(CheckpointRefusal::FileKind) };
     let mut flights = room(0)?;
     let why = {
-        let mut into = Describing { writer, data, flights: &mut flights, local };
+        let mut into = Describing { writer, data, flights: &mut flights, local, member };
         socket_checkpoint::describe(socket, &mut into)?
     };
     if why != CheckpointRefusal::None {
@@ -718,13 +725,15 @@ fn check_restorable(cap: &Capability, file: &FileObject) -> Result<()> {
 /// The peer a restored socket names, from its record: a process of the
 /// container's number space, acting for the user and group `own` of the
 /// caller, which every process of a container it made acts for (each id
-/// of a user map stands for the map's maker, radix-user-map(2)). Any
-/// other user or group is not_permitted: a restore must not make a socket
-/// say that another user is at its other end, which a program trusts to
-/// tell who it talks to (SO_PEERCRED).
+/// of a user map stands for the map's maker, radix-user-map(2)), with the
+/// ids a Linux program reads for it ([`ids_in`]) through `map`, the
+/// container's user map. Any other user or group is not_permitted: a
+/// restore must not make a socket say that another user is at its other
+/// end, which a program trusts to tell who it talks to (SO_PEERCRED).
 fn peer_in(
     space: &NumbersRef,
     own: (u32, u32),
+    map: Option<&UserMap>,
     peer: PeerRecord,
 ) -> core::result::Result<socket::Peer, radix_abi::Status> {
     if (peer.user, peer.group) != own {
@@ -735,7 +744,54 @@ fn peer_in(
         user: peer.user,
         group: peer.group,
         login: Login::NONE,
+        ids: ids_in(map, own, peer)?,
     })
+}
+
+/// The ids a restored peer keeps ([`socket::Ids`]) from the ids its record
+/// gives as `map`, the container's user map, numbers them: each the outside
+/// id `map` gives it, and the record's NO_ID as none. An id the map does
+/// not hold is invalid_argument, as a process's credentials that do not
+/// fit it are. In a container in no map, or one whose map's outside ids
+/// are the machine's, an id is a machine id, and any but `own` or none is
+/// not_permitted: a Linux program outside the container would read it as
+/// that user, root among them.
+fn ids_in(
+    map: Option<&UserMap>,
+    own: (u32, u32),
+    peer: PeerRecord,
+) -> core::result::Result<socket::Ids, radix_abi::Status> {
+    let machine = map.is_none_or(|map| map.id_space() == 0);
+    let outside = |id: u32, own: u32, group: bool| {
+        let outside = match map {
+            _ if id == NO_ID => return Ok(NO_ID),
+            None => Some(id),
+            Some(map) if group => map.map.outside_group(id),
+            Some(map) => map.map.outside_user(id),
+        }
+        .ok_or(Kernel::InvalidArgument.status(tag::PEER))?;
+        if machine && outside != own {
+            return Err(Kernel::NotPermitted.status(tag::PEER));
+        }
+        Ok(outside)
+    };
+    let pair = |(user, group): (u32, u32)| -> core::result::Result<_, radix_abi::Status> {
+        Ok((outside(user, own.0, false)?, outside(group, own.1, true)?))
+    };
+    Ok(socket::Ids {
+        space: map.map_or(0, UserMap::id_space),
+        real: pair(peer.real)?,
+        effective: pair(peer.effective)?,
+    })
+}
+
+/// The user map of the container whose number space is `space`: its
+/// process 1's, which every process a checkpoint takes is in
+/// (`refusal`), and which a restore makes before any file; none for a
+/// container in no map.
+fn container_map(space: &NumbersRef) -> Option<UserMapRef> {
+    let first = objects::process_by_number(space.first())?;
+    first.credentials().inside.as_ref().map(|inside| inside.map.clone())
 }
 
 /// [`restore`] from the record's `bytes`, with `space` the container's
@@ -758,7 +814,8 @@ fn restore_record(
     let machine = |local: u32| machine_number(space, local);
     let identity = user.process.identity();
     let own = (identity.user, identity.group);
-    let peer = |record: PeerRecord| peer_in(space, own, record);
+    let map = container_map(space);
+    let peer = |record: PeerRecord| peer_in(space, own, map.as_deref(), record);
     let restored = restore_kind(rights, file, &record, &data, &mut passed, &machine, &peer)
         .and_then(|()| restore_locks(rights, file, &record, &machine))
         .and_then(|()| restore_description(file, &record, &machine));

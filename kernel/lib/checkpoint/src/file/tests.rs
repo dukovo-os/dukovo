@@ -113,7 +113,7 @@ fn a_listening_socket_keeps_its_waiting_connections_and_flights() {
         shut_write: false,
         backlog: 128,
     };
-    let peer = Peer { number: 3, user: 1000, group: 100 };
+    let peer = Peer { number: 3, user: 1000, group: 100, real: (33, 0), effective: (0, 0) };
     let bytes = record(FileKind::UnixSocket, |writer| {
         state.write(writer);
         writer.bytes(tag::NAME, b"/run/app.sock");
@@ -149,12 +149,15 @@ fn a_connected_stream_socket_reads_back() {
     let stream = Stream { rx: 31, tx: 32, rx_size: 4096, tx_size: 4096, bytes: 12 };
     let bytes = record(FileKind::UnixSocket, |writer| {
         stream.write(writer);
-        Peer { number: 0, user: 0, group: 0 }.write(writer);
+        Peer { number: 0, user: 1000, group: 100, real: (0, 0), effective: (0, NO_ID) }
+            .write(writer);
         writer.bytes(tag::PEER_NAME, b"\0abstract");
         writer.word_iter(tag::RECORDS, 2, [5u64, 7].into_iter());
     });
     let file = FileRecord::read(&bytes).unwrap();
     assert_eq!(file.stream, Some(stream));
+    let peer = file.peer.unwrap();
+    assert_eq!((peer.user, peer.real, peer.effective), (1000, (0, 0), (0, NO_ID)));
     assert_eq!(file.peer_name, b"\0abstract");
     assert_eq!(file.records().unwrap().collect::<Vec<_>>(), [5, 7]);
     assert_eq!(file.data_size(), Some(12));
@@ -169,7 +172,7 @@ fn a_connected_stream_socket_reads_back() {
 #[test]
 fn a_datagram_socket_keeps_its_messages() {
     let state = DatagramState { inbox: 41, peer: 42, shut_read: false, shut_write: true };
-    let sender = Peer { number: 9, user: 1, group: 2 };
+    let sender = Peer { number: 9, user: 1, group: 2, real: (33, 33), effective: (0, 33) };
     let bytes = record(FileKind::UnixSocket, |writer| {
         state.write(writer);
         Message { length: 3, sender, from: b"/run/log" }.write(writer);

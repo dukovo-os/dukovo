@@ -77,6 +77,14 @@ these kinds, with the exceptions criu.org lists.
   flight, held or not, before every socket that carries it. Credentials
   of processes in the domain are carried as container numbers; those of
   a process outside it refuse the checkpoint (`foreign_credentials`). A
+  Unix socket's peer, and a queued datagram's sender, is carried as the
+  user it acts for and that user's group, which `restore` takes only as
+  the caller's own, and the real and effective ids a Linux program reads
+  for it (`SO_PEERCRED`, `SCM_CREDENTIALS`) as the container's user map
+  numbers them; `restore` takes those back through the map of the
+  container's process 1, and refuses an id the map does not hold
+  (`invalid_argument`), or, where the map's outside ids are the machine's,
+  any but the caller's (`not_permitted`). A
   socket cannot hold itself in flight (`fs/socket/flight.rs`), so no
   kernel leaves files in flight in each other; Hull refuses an image
   that has them, naming the files, as no order restores each before it
