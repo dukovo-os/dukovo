@@ -353,8 +353,9 @@ does, as the programs in it did.
 	with 0600, as the image holds the container's memory.
 
 	A container in its maker's IPC namespace, whose System V objects
-	are the machine's _/devices/shm_, or in the pid namespace of
-	another process, which a restore cannot number processes in, is
+	are the machine's _/devices/shm_, in the IPC namespace of another
+	process, whose objects are that process's, or in the pid namespace
+	of another process, which a restore cannot number processes in, is
 	refused before anything is frozen; so is, when it is met, a
 	network socket of a container on the person's own network.
 

@@ -151,7 +151,8 @@ these kinds, with the exceptions criu.org lists.
   and transfer. The right reaches nothing past the filesystem, as a path
   stays beneath it and a view made from it takes only capabilities with
   the bypass right. A container in its maker's IPC namespace, whose
-  objects are the machine's `/devices/shm`'s, is refused at checkpoint.
+  objects are the machine's `/devices/shm`'s, or in another process's,
+  whose objects are that process's, is refused at checkpoint.
   A segment's pages
   go through `shared-K.img` as a memory file's do. Hull writes and makes
   every memory filesystem the view mounts (`/dev/shm` and tmpfs folders)

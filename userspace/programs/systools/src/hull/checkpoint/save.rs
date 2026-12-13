@@ -179,15 +179,23 @@ pub fn checkpoint(
 /// Refuses, before anything is frozen, a container in namespaces no image
 /// carries: its maker's IPC namespace, whose System V objects are the
 /// machine's `/devices/shm`'s, which every other program changes and
-/// whose semaphores the end of the container's processes undoes; and
-/// another process's number space, which a restore cannot number its
-/// processes in, as only the container's own is the keeper's to number.
+/// whose semaphores the end of the container's processes undoes; another
+/// process's IPC namespace, whose objects are that process's and change
+/// with it; and another process's number space, which a restore cannot
+/// number its processes in, as only the container's own is the keeper's
+/// to number.
 fn check_namespaces(namespaces: Namespaces) -> Result<(), String> {
     if namespaces.ipc == Membership::Maker {
         return Err("the container is in its maker's IPC namespace, whose System V objects are \
                     the machine's /devices/shm and go in no image: give it an IPC namespace of \
                     its own"
             .into());
+    }
+    if let Membership::Of(pid) = namespaces.ipc {
+        return Err(format!(
+            "the container is in the IPC namespace of process {pid}, whose System V objects \
+             are that process's and go in no image: give it an IPC namespace of its own"
+        ));
     }
     if let Membership::Of(pid) = namespaces.pid {
         return Err(format!(

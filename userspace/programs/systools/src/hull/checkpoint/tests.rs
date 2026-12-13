@@ -973,12 +973,17 @@ fn each_refusal_names_what_and_leaves_the_container_running() {
 }
 
 #[test]
-fn a_container_in_its_makers_ipc_namespace_or_anothers_numbers_is_refused_before_freezing() {
+fn a_container_in_its_makers_or_anothers_ipc_namespace_or_numbers_is_refused_before_freezing() {
     let cases = [
         (
             "maker-ipc",
             Namespaces { ipc: Membership::Maker, ..own_namespaces() },
             "the container is in its maker's IPC namespace, whose System V objects are",
+        ),
+        (
+            "joined-ipc",
+            Namespaces { ipc: Membership::Of(77), ..own_namespaces() },
+            "the container is in the IPC namespace of process 77, whose System V objects",
         ),
         (
             "joined-pid",
@@ -994,15 +999,6 @@ fn a_container_in_its_makers_ipc_namespace_or_anothers_numbers_is_refused_before
         assert!(why.starts_with(said), "{name}: {why}");
         assert!(!fake.has("frozen") && !fake.has("freeze"), "{name}: {:#?}", fake.calls());
     }
-    // Another process's IPC namespace is that process's to carry, as CRIU
-    // dumps none it was not asked to: no System V object is asked for, and
-    // a mapped segment alone is refused (`each_refusal_names_what_...`).
-    let mut fake = Fake::new(container());
-    let joined = Namespaces { ipc: Membership::Of(77), ..own_namespaces() };
-    let asked = save::Request { namespaces: joined, ..request(Options::default()) };
-    let (done, _) = checkpoint(&mut fake, &asked, "joined-ipc");
-    done.unwrap();
-    assert!(!fake.has("ipc_records"), "{:#?}", fake.calls());
 }
 
 #[test]
