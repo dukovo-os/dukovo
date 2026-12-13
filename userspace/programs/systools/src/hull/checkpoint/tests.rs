@@ -1754,3 +1754,20 @@ fn an_event_queue_is_made_empty_and_takes_its_watches_without_a_restore() {
     let counted = fake.calls()[counter].rsplit(' ').next().unwrap().to_string();
     fake.after(made, &format!("queue_add {slot} Some({counted}) 5"));
 }
+
+#[test]
+fn a_file_opened_through_proc_self_is_opened_again_as_its_holders() {
+    let mut processes = container();
+    // Process 2's /proc/self/status, at offset 3: the keeper, outside the
+    // container, has no folder of its own in its /proc.
+    processes[2].files.push((6, plain_file(0x71, b"/proc/self/status", 1)));
+    processes[2].files.push((7, plain_file(0x72, b"/proc/thread-self/comm", 1)));
+    processes[2].files.push((8, plain_file(0x73, b"/proc/selfish", 1)));
+    let (image, dir) = image_of("proc-self", processes);
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    restored.unwrap();
+    let opened = ["/proc/2/status", "/proc/2/task/2/comm", "/proc/selfish"];
+    for opened in opened.map(|path| format!("make open {path} ")) {
+        assert!(fake.has(&opened), "{opened}: {:#?}", fake.calls());
+    }
+}
