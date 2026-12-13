@@ -1151,12 +1151,17 @@ static int verify_handlers(void) {
 	return note(PASS, "handlers with and without SA_RESTART, SIGHUP ignored, SIGUSR2 runs");
 }
 
-// Files.
-static int ghost, locked_file, flocked_file;
+// Files. The second deleted file is open only to write, which the
+// checkpoint still carries by its content.
+static const char write_only_text[] = "written-only-content";
+static int ghost, write_only_ghost, locked_file, flocked_file;
 static int setup_deleted(void) {
 	ghost = open(path_in("ghost"), O_RDWR | O_CREAT | O_TRUNC, 0666);
 	if(ghost < 0 || !writes(ghost, "ghost-content-1234567890") || unlink(path_in("ghost")) != 0 || lseek(ghost, 6, SEEK_SET) != 6)
 		return note(FAIL, "the deleted file: %s", strerror(errno));
+	write_only_ghost = open(path_in("ghost-write-only"), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if(write_only_ghost < 0 || !writes(write_only_ghost, write_only_text) || unlink(path_in("ghost-write-only")) != 0)
+		return note(FAIL, "the deleted file open only to write: %s", strerror(errno));
 	return PASS;
 }
 
@@ -1167,7 +1172,13 @@ static int verify_deleted(void) {
 	if(lseek(ghost, 0, SEEK_CUR) != 6 || !reads(ghost, "content-1234567890"))
 		return note(FAIL, "the deleted file's offset or content differs");
 	lseek(ghost, 6, SEEK_SET);
-	return note(PASS, "an unlinked file, its content and offset 6");
+	off_t size = (off_t)strlen(write_only_text);
+	if(fstat(write_only_ghost, &state) != 0 || state.st_nlink != 0 || state.st_size != size)
+		return note(FAIL, "the deleted file open only to write has %ld links and %ld bytes",
+				(long)state.st_nlink, (long)state.st_size);
+	if((fcntl(write_only_ghost, F_GETFL) & O_ACCMODE) != O_WRONLY || lseek(write_only_ghost, 0, SEEK_CUR) != size)
+		return note(FAIL, "the deleted file open only to write lost its mode or offset");
+	return note(PASS, "an unlinked file, its content and offset 6; one open only to write, its size and offset");
 }
 
 static int setup_locks(void) {

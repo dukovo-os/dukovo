@@ -32,7 +32,7 @@ use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::file::{self, DescriptionFlags, OwnerKind};
 use radix_abi::process::{self, IN_FLIGHT};
 use radix_abi::startup::SLOT_FD_BASE;
-use radix_cap::{CapError, Capability, Derivation, ObjectKind, Rights, SlotRef};
+use radix_cap::{CapError, Capability, ObjectKind, Rights, SlotRef};
 use radix_checkpoint::file::{
     Counter, FileKind, FileRecord, Flight, LINES_MAX, Line, Lock, Memory, NO_ID, NodeState, Owner,
     Peer as PeerRecord, PipeEnd, ProcessTarget, QueueWatch, Status, Terminal, Timer, Watch, Way,
@@ -41,7 +41,7 @@ use radix_checkpoint::tags::file as tag;
 use radix_checkpoint::{MAX, Writer};
 use radix_hal::UserMode;
 use radix_mm::{Flags, HEAP, Kmalloc};
-use radix_vfs::{NodeRef, Slice, SliceMut};
+use radix_vfs::{NodeRef, Slice, SliceMut, want};
 
 use super::token::{self, Named};
 use super::{buffer, check_settled, copied_in, invalid, refusal};
@@ -645,8 +645,21 @@ fn describe_queue(
     Ok(CheckpointRefusal::None)
 }
 
-/// COPY_OUT: copies the capability in `target`'s slot, or the file in
-/// flight, that `from` names to the caller's slot `to`.
+/// COPY_OUT: puts in the caller's slot `to` an open file description of
+/// its own of the memory file or file of a filesystem in `target`'s slot,
+/// or in flight, that `from` names, with the read right and never the
+/// write, control or bypass right.
+///
+/// A keeper copies such a file's content into its image, and the process
+/// may hold it without the read right (a log opened write-only, then
+/// deleted), so the rights the process holds it with are not the ones the
+/// keeper needs. A description of its own also leaves the process's
+/// offset where it is. The keeper reads only what its own name may read,
+/// as the real gate sees it, as Linux checks the opener of
+/// `/proc/PID/fd/N`: a container's files are its maker's there, as each
+/// id of the container's user map stands for its maker, and a file a
+/// process outside sent in stays out of the keeper's reach unless its
+/// name may read it anyway.
 pub fn copy_out(
     user: &UserRef,
     target: &ProcessRef,
@@ -657,19 +670,19 @@ pub fn copy_out(
     if !target.account().domain().frozen().1 {
         return Err(error(Kernel::InvalidArgument));
     }
-    let to = SlotRef::new(user.cspace, a.to);
-    if a.from & IN_FLIGHT != 0 {
-        let flown = in_flight(target, a.from)?;
-        let kind = if flown.file.at.node.kind() == radix_vfs::Kind::Directory {
-            ObjectKind::Directory
-        } else {
-            ObjectKind::File
-        };
-        crate::user::files::install_file(user, to, kind, flown.rights, flown.file, false)?;
-    } else {
-        let from = SlotRef::new(target.cspace(), a.from);
-        crate::caps::derive(from, to, Derivation::COPY).map_err(cap_error)?;
+    let Held::File(file, _, _) = held_at(target, a.from)? else {
+        return Err(error(Kernel::WrongKind));
+    };
+    if !matches!(kind_of(&file), Some(FileKind::File | FileKind::MemoryFile)) {
+        return Err(error(Kernel::WrongKind));
     }
+    let me = user.process.identity();
+    let who = me.who(false).ok_or_else(|| fs::status(radix_vfs::Error::Denied))?;
+    who.check(&*file.at.node, want::READ).map_err(fs::status)?;
+    let own = FileObject::new(file.at.clone(), me).ok_or(error(Kernel::NoMemory))?;
+    let to = SlotRef::new(user.cspace, a.to);
+    let rights = Rights::READ.union(Rights::COPY).union(Rights::TRANSFER);
+    crate::user::files::install_file(user, to, ObjectKind::File, rights, own, false)?;
     answer(label, 0, [0; 8])
 }
 

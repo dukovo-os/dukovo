@@ -47,12 +47,18 @@ these kinds, with the exceptions criu.org lists.
   a socket record (ADR 0958). A file with an offset of its own is read by
   position. A listing's position in a folder is not carried; the folder
   starts again at its first entry.
-- **`copy_out`** (85) copies the capability in a process's slot, or one in
-  flight, to the caller's, on a frozen domain, so that Hull reads a memory
-  file or a deleted file with `pread`. It adds no power beyond what the
-  control right gives through `address_space` and `give`. A deleted file's
-  content goes through `copy_out`, up to 1 MiB (CRIU's ghost limit); larger
-  is refused.
+- **`copy_out`** (85) gives the caller a description of its own of a memory
+  file or a file of a filesystem in a process's slot, or in flight, on a
+  frozen domain, so that Hull reads its content. The description has the
+  read right whatever rights the process holds the file with, as a file
+  opened only to write is carried by its content too, and its own offset,
+  so the process's does not move. The caller's own name must pass the
+  second gate to read the file, as the opener of `/proc/PID/fd/N` must on
+  Linux: a container's files are its maker's there, and a file another
+  user sent in stays out of reach. It reads nothing the caller's own name
+  may not, and adds no power beyond what the control right gives through
+  `address_space` and `give`. A deleted file's content goes through
+  `copy_out`, up to 1 MiB (CRIU's ghost limit); larger is refused.
 - **Making them again.** Hull makes each object by the ordinary call: open by
   path through the container's view, `pipe`, `socket_pair`, `socket`,
   `event_counter`, `timer_file`, `signal_file`, `process_file`,

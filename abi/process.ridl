@@ -1229,15 +1229,24 @@ interface process = 0x000a version 19 {
         -> (size: u64, data_size: u64, refused: CheckpointRefusal)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, busy,
                 bad_address, no_memory, no_room, no_space];
-    /// Copies the capability in this process's slot `from` to the caller's
-    /// slot `to`, so that a keeper reads a memory file or a deleted file
-    /// the process holds; a `from` with its top bit set names a file in
-    /// flight, as `describe`'s `slot` does. Only on a process of a frozen domain:
-    /// invalid_argument otherwise. Needs the control right. (Since version
-    /// 19, ADR 0957.)
+    /// Puts in the caller's slot `to` an open file description of the
+    /// caller's own of the memory file or file of a filesystem in this
+    /// process's slot `from`, so that a keeper reads the content of a
+    /// memory file or a deleted file the process holds; a `from` with its
+    /// top bit set names a file in flight, as `describe`'s `slot` does. The
+    /// description starts at offset 0 and has the read, copy and transfer
+    /// rights, whatever rights the process holds the file with: a file
+    /// opened only to write is read too, and the process's own offset does
+    /// not move. The caller's own name must pass the second gate to read
+    /// the file (denied otherwise), as on Linux the opener of
+    /// `/proc/PID/fd/N` must; a container's files are its maker's there.
+    /// wrong_kind for anything else: a slot below SLOT_FD_BASE, a
+    /// directory, a pipe, a socket, a device. Only on a process of a frozen
+    /// domain: invalid_argument otherwise. Needs the control right. (Since
+    /// version 19, ADR 0957.)
     method copy_out = 85 (from: u32, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
-                occupied, no_memory];
+                occupied, no_memory, denied];
     /// Makes this process, which the caller made in a frozen domain with
     /// radix-resource-domain(2)'s `create_process` and which has no thread
     /// yet, the process `record` describes: it joins the number space in
