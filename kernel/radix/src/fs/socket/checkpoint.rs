@@ -16,7 +16,9 @@
 //! bound and listening socket, a connection to it) that nothing has read
 //! or written: it gives it its names, options and the peers it had, and
 //! puts back what its queues held, with their files in flight, through
-//! the rule for sockets on their way.
+//! the rule for sockets on their way. A socket keeps the name the keeper
+//! bound it to, and only a connected stream socket, whose name reaches no
+//! other socket, takes one it was not bound to.
 
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -29,7 +31,7 @@ use radix_cap::Rights;
 use radix_checkpoint::Writer;
 use radix_checkpoint::file::{
     DatagramState, FileRecord, Message, Peer as PeerRecord, Phase as RecordPhase, SocketState,
-    Stream, Waiting,
+    Stream, Waiting, may_take_name,
 };
 use radix_checkpoint::tags::file as tag;
 use radix_mm::{Flags, HEAP, Kmalloc};
@@ -328,8 +330,12 @@ fn riding_in(
 /// container's, or refuses it. wrong_kind for a socket of another type or
 /// in another place in its life than its record's, busy for one that has
 /// sent, received or accepted, or whose queue has been written, or holds
-/// something already. A datagram from a process outside the container's
-/// numbers was refused as the socket was described.
+/// something already. not_permitted for a name the socket is not bound
+/// to, unless it is a connected stream socket ([`may_take_name`]): the
+/// server a socket connects to shows its name as the peer's, and a
+/// datagram's receiver as the sender's, to which a reply goes. A datagram
+/// from a process outside the container's numbers was refused as the
+/// socket was described.
 pub fn restore(
     socket: &Socket,
     record: &FileRecord<'_>,
@@ -347,14 +353,18 @@ pub fn restore(
         return Err(Kernel::Busy.status(0));
     }
     let name_of = |bytes: &[u8]| Name::of(bytes).ok_or(invalid);
-    socket.pass_credentials.store(state.pass_credentials, Ordering::Release);
-    if !record.name.is_empty() {
-        let name = name_of(record.name)?;
+    let name = name_of(record.name)?;
+    {
         let mut held = socket.state.lock();
-        if held.name.bytes().is_empty() {
+        let bound = held.binding.is_some().then_some(held.name.bytes());
+        if !may_take_name(record.name, bound, held.phase == Phase::Connected) {
+            return Err(Kernel::NotPermitted.status(tag::NAME));
+        }
+        if !record.name.is_empty() {
             held.name = name;
         }
     }
+    socket.pass_credentials.store(state.pass_credentials, Ordering::Release);
     if let Some(datagram) = &socket.datagram {
         let inbox = datagram.inbox_ref();
         if inbox.held().0 != 0 {

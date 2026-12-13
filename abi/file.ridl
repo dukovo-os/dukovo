@@ -860,17 +860,24 @@ interface file = 0x000c version 16 {
     /// (missing_rights). It must be of the record's kind (wrong_kind), and
     /// the caller's capability the only one to it, so that the state goes
     /// only to the programs the caller then gives the file to: busy while
-    /// another capability holds it, and once anything has read it, written
-    /// it, moved its offset or asked a request of it, its pipe or socket
-    /// included. A terminal takes its state through its master, before its
-    /// other side is opened (busy after), with its number in its folder:
-    /// occupied if another terminal there has it, gone if the folder is.
-    /// Its other side's `restore` sets none of it. A named pipe takes bytes only from a caller who may open it to write
-    /// (denied). A Unix socket's peers must act for the caller's user and
-    /// group, as every process of a container acts for its maker
-    /// (not_permitted): a restore never has a socket say that another
-    /// user is at its other end. A pipe size past the most a pipe holds is
-    /// not_permitted, as `pipe_size` refuses it.
+    /// another capability holds it, once it has been sent through a socket
+    /// (`send_files`), in flight or received, and once anything has read
+    /// it, written it, moved its offset or asked a request of it, its pipe
+    /// or socket included. A terminal takes its state through its master,
+    /// before its other side is opened (busy after), with its number in its
+    /// folder: occupied if another terminal there has it, gone if the
+    /// folder is. Its other side's `restore` sets none of it. A named pipe
+    /// takes bytes only from a caller who may open it to write (denied). A
+    /// Unix socket's peers must act for the caller's user and group, as
+    /// every process of a container acts for its maker (not_permitted): a
+    /// restore never has a socket say that another user is at its other
+    /// end. A Unix socket takes the name its record gives only if it is
+    /// bound to that name already (radix-directory(2)'s `bind_socket`) or
+    /// is a connected stream socket, as each of radix-process(2)'s
+    /// `socket_pair` is (not_permitted): any other would show the socket
+    /// it connects or sends to a name it was never bound to, where replies
+    /// would go. A pipe size past the most a pipe holds is not_permitted,
+    /// as `pipe_size` refuses it.
     ///
     /// A TCP or UDP socket is made whole, connection and queues included,
     /// by radix-network-space(2)'s `restore_socket` from the socket record

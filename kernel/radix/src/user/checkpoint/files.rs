@@ -687,11 +687,17 @@ pub fn restore(
 /// Checks that `file`, which capability `cap` designates, may take a
 /// checkpoint's state: the caller holds it with the right to read or to
 /// write it (missing_rights otherwise), that capability is the only one
-/// to the description, and nothing has read, written, moved or asked a
-/// request of it (busy otherwise). A restore sets what no ordinary call
-/// sets, so it changes only what nobody but the caller has had a share
-/// of: what it gives the file is seen by the programs the caller gives
-/// the file to, as what they would have seen of the checkpoint's.
+/// to the description, the description has never been sent through a
+/// socket, and nothing has read, written, moved or asked a request of it
+/// (busy otherwise). A restore sets what no ordinary call sets, so it
+/// changes only what nobody but the caller has had a share of: what it
+/// gives the file is seen by the programs the caller gives the file to,
+/// as what they would have seen of the checkpoint's.
+///
+/// A description sent through a socket is held by each receiver through
+/// an object of the store's own, whose capabilities the count of the
+/// caller's object does not see, and one still in flight is held by no
+/// capability at all: either would read what the restore gave it.
 fn check_restorable(cap: &Capability, file: &FileObject) -> Result<()> {
     let either = Rights::READ.union(Rights::WRITE);
     if cap.rights().intersection(either).is_empty() {
@@ -699,8 +705,11 @@ fn check_restorable(cap: &Capability, file: &FileObject) -> Result<()> {
     }
     let id = cap.id().ok_or(error(Kernel::Gone))?;
     let store = crate::caps::store().map_err(cap_error)?;
+    // Counted first, under the object's lock: a holder that sent the
+    // description marked it before it let go of its capability, so a
+    // count without that capability is read after the mark.
     let holders = store.object(id).map_or(0, |object| object.caps);
-    if holders != 1 || file.touched() {
+    if holders != 1 || file.sent() || file.touched() {
         return Err(error(Kernel::Busy));
     }
     Ok(())

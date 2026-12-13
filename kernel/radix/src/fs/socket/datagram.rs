@@ -694,7 +694,7 @@ impl Inbox {
                 let _ = bytes.push_within_capacity(byte);
             }
             for passed in message.files.iter().flatten() {
-                let file = passed.file.clone();
+                let file = passed.file().clone();
                 let rides = pipe::Riding { place: place as u64, file, rights: passed.rights };
                 let _ = riding.push_within_capacity(rides);
             }

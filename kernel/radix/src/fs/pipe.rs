@@ -78,8 +78,25 @@ pub struct Passed {
     pub kind: ObjectKind,
     /// The rights it has.
     pub rights: Rights,
+    /// The file or directory, private so that each copy is made by
+    /// [`Passed::new`], which marks it sent.
+    file: FileRef,
+}
+
+impl Passed {
+    /// A copy of a capability to `file`, of `kind` with `rights`, on its
+    /// way through a socket. `file` is marked sent first, before any
+    /// receiver can hold it through an object of its own
+    /// ([`FileObject::sent`]).
+    pub fn new(kind: ObjectKind, rights: Rights, file: FileRef) -> Passed {
+        file.note_sent();
+        Passed { kind, rights, file }
+    }
+
     /// The file or directory.
-    pub file: FileRef,
+    pub fn file(&self) -> &FileRef {
+        &self.file
+    }
 }
 
 impl Drop for Passed {
@@ -201,9 +218,9 @@ pub(super) fn copies(files: &Files) -> Result<Files, Status> {
     let mut copies = alloc::vec::Vec::new_in(heap());
     copies.try_reserve_exact(files.len()).map_err(|_| Kernel::NoMemory.status(0))?;
     for passed in files {
-        let (kind, rights, file) = (passed.kind, passed.rights, passed.file.clone());
+        let copy = Passed::new(passed.kind, passed.rights, passed.file.clone());
         // Room was reserved above.
-        let _ = copies.push_within_capacity(Passed { kind, rights, file });
+        let _ = copies.push_within_capacity(copy);
     }
     Ok(copies)
 }

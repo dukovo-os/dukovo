@@ -109,6 +109,13 @@ const OPEN_TOLD: u32 = 1 << 29;
 /// changes what a program has already seen of a file.
 const TOUCHED: u32 = 1 << 28;
 
+/// The bit that says a description has been sent through a Unix socket
+/// (`pipe::Passed::new`). Each receiver holds it through an object of its
+/// own in the capability store, whose capabilities the store counts apart
+/// from the sender's, so radix-file(2)'s `restore`, which counts the
+/// holders of the caller's object, refuses a description once it is sent.
+const SENT: u32 = 1 << 27;
+
 /// An open file description's status flags (radix-file(2)'s
 /// DescriptionFlags).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -565,7 +572,7 @@ impl FileObject {
     /// Changes its status flags. The bits of the word that are not one of a
     /// [`Description`]'s stay.
     pub fn set_description(&self, description: Description) {
-        let kept = OPENED_FOR_WRITING | OPEN_TOLD | TOUCHED;
+        let kept = OPENED_FOR_WRITING | OPEN_TOLD | TOUCHED | SENT;
         let _ = self.flags.try_update(Ordering::Release, Ordering::Acquire, |old| {
             Some(description.bits() | (old & kept))
         });
@@ -626,6 +633,20 @@ impl FileObject {
     /// ([`FileObject::touch`]).
     pub fn touched(&self) -> bool {
         self.flags.load(Ordering::Relaxed) & TOUCHED != 0
+    }
+
+    /// Notes that it has been sent through a Unix socket, if it was not
+    /// already, as [`FileObject::touch`] notes a use.
+    fn note_sent(&self) {
+        if self.flags.load(Ordering::Relaxed) & SENT == 0 {
+            self.flags.fetch_or(SENT, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether it has been sent through a Unix socket, to be held by its
+    /// receivers through objects of their own ([`SENT`]).
+    pub fn sent(&self) -> bool {
+        self.flags.load(Ordering::Relaxed) & SENT != 0
     }
 
     /// Notes that it has taken a lock, which goes when it does.

@@ -178,6 +178,18 @@ pub struct SocketState {
     pub backlog: u64,
 }
 
+/// Whether a restore may give a Unix socket the name `recorded` from its
+/// record, where `bound` is the name the socket was bound to, if any, and
+/// `connected_stream` says it is a connected stream socket. A socket bound
+/// already takes its own name alone. A connected stream socket, which the
+/// keeper makes as one end of a pair, takes any: it connects and sends to
+/// no name from then on, so its name reaches no other socket. Any other
+/// socket takes none, as what it connects or sends would carry a name the
+/// caller never bound. An empty name names nothing, and is always taken.
+pub fn may_take_name(recorded: &[u8], bound: Option<&[u8]>, connected_stream: bool) -> bool {
+    recorded.is_empty() || bound.map_or(connected_stream, |bound| bound == recorded)
+}
+
 /// A process at the other end of a connection, or a datagram's sender.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Peer {

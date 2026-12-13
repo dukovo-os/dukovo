@@ -4226,7 +4226,7 @@ fn files_in_slots(
             return Err(error(Kernel::Gone));
         };
         // Room was reserved above.
-        let _ = files.push_within_capacity(pipe::Passed { kind, rights: found.cap.rights(), file });
+        let _ = files.push_within_capacity(pipe::Passed::new(kind, found.cap.rights(), file));
     }
     Ok(Some(files))
 }
@@ -4259,7 +4259,7 @@ fn install_received(
                 to,
                 passed.kind,
                 passed.rights,
-                passed.file.clone(),
+                passed.file().clone(),
                 close_on_exec,
             ) {
                 Ok(()) => break Some(slot),

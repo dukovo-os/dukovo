@@ -73,7 +73,7 @@ impl Queue {
 /// too.
 pub(super) fn check(files: &Files, into: Queue) -> Result<(), Status> {
     for passed in files {
-        let Some(socket) = passed.file.socket() else { continue };
+        let Some(socket) = passed.file().socket() else { continue };
         let mut refused = false;
         let said = socket.each_kept(&mut |queue, sockets| {
             refused |= queue == into || sockets > 0;

@@ -350,3 +350,25 @@ fn queues_that_add_past_the_most_have_no_size() {
     });
     assert_eq!(FileRecord::read(&bytes).unwrap().data_size(), None);
 }
+
+#[test]
+fn a_socket_neither_bound_nor_connected_takes_no_name() {
+    let name: &[u8] = b"/system/run/authd.socket";
+    assert!(!may_take_name(name, None, false));
+    assert!(may_take_name(b"", None, false));
+}
+
+#[test]
+fn a_bound_socket_takes_its_own_name_alone() {
+    let name: &[u8] = b"/run/app.socket";
+    assert!(may_take_name(name, Some(name), false));
+    assert!(may_take_name(name, Some(name), true));
+    assert!(!may_take_name(b"/system/run/authd.socket", Some(name), false));
+    assert!(!may_take_name(b"/system/run/authd.socket", Some(name), true));
+    assert!(may_take_name(b"", Some(name), false));
+}
+
+#[test]
+fn a_connected_stream_socket_takes_any_name() {
+    assert!(may_take_name(b"/run/app.socket", None, true));
+}
