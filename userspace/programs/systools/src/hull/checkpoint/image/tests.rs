@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 
 use super::*;
-use crate::hull::checkpoint::tests::small_image;
+use crate::hull::checkpoint::tests::{chain_image, read_and_restore, small_image};
 
 fn open(path: &Path) -> Dir {
     Dir::open(path.to_str().unwrap()).unwrap()
@@ -77,8 +77,10 @@ fn no_byte_truncated_grown_or_flipped_panics_the_reader() {
             flipped[at] ^= 1 << (next(&mut seed) % 8);
             for bytes in [truncated, grown, flipped] {
                 fs::write(work.join(name), &bytes).unwrap();
-                if let Err(why) = Image::read(&dir) {
-                    assert!(names_a_file(&why), "{name} changed at {at}: {why}");
+                match Image::read(&dir) {
+                    Err(why) => assert!(names_a_file(&why), "{name} changed at {at}: {why}"),
+                    // What the reader takes, a restore takes or refuses.
+                    Ok(_) => drop(read_and_restore(&work, None)),
                 }
                 tried += 1;
             }
@@ -86,6 +88,63 @@ fn no_byte_truncated_grown_or_flipped_panics_the_reader() {
         fs::write(work.join(name), &original).unwrap();
     }
     assert!(tried > 3000, "{tried}");
+}
+
+/// The places of the numbers in `value`, as JSON pointers.
+fn numbers(value: &serde_json::Value, at: &str, found: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Number(_) => found.push(at.to_string()),
+        serde_json::Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                numbers(item, &format!("{at}/{index}"), found);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            for (name, field) in fields {
+                numbers(field, &format!("{at}/{name}"), found);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn no_number_of_a_chains_memory_at_its_edges_panics_the_reader_or_a_restore() {
+    // A chain whose restore maps shared memory twice, makes a memory file
+    // no process holds and takes a fork's pages from the parent: each of
+    // those sums an image's numbers.
+    let (dir, parent) = chain_image("memory-edges");
+    read_and_restore(&dir, Some(&parent)).unwrap();
+    let edges = [0, 1, PAGE_SIZE - 1, PAGE_SIZE, 1 << 63, u64::MAX - PAGE_SIZE + 1, u64::MAX];
+    let mut tried = 0;
+    for folder in [&dir, &parent] {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("memory-"))
+            .collect();
+        names.sort();
+        for name in names {
+            let path = folder.join(&name);
+            let original = fs::read(&path).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            let mut places = Vec::new();
+            numbers(&value, "", &mut places);
+            for place in &places {
+                for edge in edges {
+                    let mut changed = value.clone();
+                    *changed.pointer_mut(place).unwrap() = edge.into();
+                    fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
+                    if let Err(why) = read_and_restore(&dir, Some(&parent)) {
+                        assert!(!why.is_empty(), "{name} {place} = {edge:#x}");
+                    }
+                    tried += 1;
+                }
+            }
+            fs::write(&path, &original).unwrap();
+        }
+    }
+    assert!(tried > 500, "{tried}");
 }
 
 #[test]
@@ -99,6 +158,44 @@ fn a_pages_file_shorter_than_its_runs_is_refused() {
     fs::write(&pages, &bytes[..bytes.len() - 1]).unwrap();
     let why = Image::read(&open(&dir)).unwrap_err();
     assert!(why.ends_with("are not whole pages"), "{why}");
+}
+
+#[test]
+fn a_parent_other_than_a_folder_beside_the_image_is_refused() {
+    let dir = small_image("image-parent-path");
+    let path = dir.join(HEADER);
+    let original = fs::read(&path).unwrap();
+    for parent in ["/images/parent", "../a/b", "..", "../..", "../", "../.", "parent", "./../a"] {
+        let mut header: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        header["parent"] = parent.into();
+        fs::write(&path, serde_json::to_vec(&header).unwrap()).unwrap();
+        assert_eq!(
+            Image::read(&open(&dir)).unwrap_err(),
+            format!("hull.json: its parent {parent:?} is not ../NAME, a folder beside the image's")
+        );
+    }
+    assert!(is_sibling("../pre-checkpoint") && is_sibling("../..."));
+}
+
+#[test]
+fn a_network_setting_no_bundle_may_set_is_refused() {
+    let dir = small_image("image-settings");
+    let path = dir.join(HEADER);
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let cases = [
+        ("ip_unprivileged_port_start", "65536", "is \"65536\", which no bundle's linux.sysctl"),
+        ("ip_local_port_range", "0\t10", "is \"0\\t10\", which no bundle's linux.sysctl"),
+        ("ip_forward", "2", "is \"2\", which no bundle's linux.sysctl may set"),
+        ("ping_group_range", "1", "is \"1\", which no bundle's linux.sysctl may set"),
+        ("somaxconn", "1", "\"somaxconn\" is not one Hull sets"),
+    ];
+    for (name, value, said) in cases {
+        let mut header = original.clone();
+        header["settings"] = serde_json::json!([{"name": name, "value": value}]);
+        fs::write(&path, serde_json::to_vec(&header).unwrap()).unwrap();
+        let why = Image::read(&open(&dir)).unwrap_err();
+        assert!(why.starts_with("hull.json: its network setting ") && why.contains(said), "{why}");
+    }
 }
 
 #[test]

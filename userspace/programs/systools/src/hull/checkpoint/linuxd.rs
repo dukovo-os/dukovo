@@ -16,9 +16,10 @@
 //!
 //! A program's netlink socket is a file of linuxd's filesystem,
 //! `.netlink/<id>`, whose node number is [`NODE_BASE`] plus `<id>`: that
-//! is how the kernel's record of an open file is joined to linuxd's record
-//! of the socket behind it ([`State::socket_of`]), and a restore opens
-//! the file again by that path beneath linuxd's root.
+//! is how the kernel's record of an open file, which has no path in the
+//! container's view, is joined to linuxd's record of the socket behind it
+//! ([`State::socket_of`]), and a restore opens the file again by that path
+//! beneath linuxd's root.
 //!
 //! The image is untrusted: [`State::check`] reads what Hull itself relies
 //! on, and linuxd checks each socket's record whole as it adopts it.
@@ -86,9 +87,14 @@ struct Answer {
 impl State {
     /// The number of the netlink socket whose file `record` is, if it is
     /// one of those this state holds.
+    ///
+    /// linuxd's socket files lie outside the container's view, so the
+    /// kernel records no path for them: a file with one is the
+    /// container's own, whatever its node number, as a filesystem that a
+    /// program of the container serves may give a node any number.
     #[must_use]
     pub fn socket_of(&self, record: &FileRecord<'_>) -> Option<u64> {
-        if record.kind != FileKind::File {
+        if record.kind != FileKind::File || record.path.is_some() {
             return None;
         }
         let id = record.node?.number.checked_sub(NODE_BASE)?;
@@ -173,11 +179,14 @@ mod tests {
     }
 
     /// The record of a file of `kind` whose node is `number`.
-    fn file(kind: FileKind, number: u64) -> Vec<u8> {
+    fn file(kind: FileKind, number: u64, path: Option<&[u8]>) -> Vec<u8> {
         let mut buf = vec![0u8; radix_checkpoint::MAX];
         let mut writer = Writer::new(&mut buf, RecordKind::File);
         writer.u64(tags::file::TOKEN, 1);
         writer.u64(tags::file::KIND, kind.raw());
+        if let Some(path) = path {
+            writer.bytes(tags::file::PATH, path);
+        }
         NodeState { kind: 1, size: 0, links: 1, number }.write(&mut writer);
         let len = writer.finish().unwrap();
         buf.truncate(len);
@@ -187,14 +196,18 @@ mod tests {
     #[test]
     fn a_file_is_joined_to_the_socket_its_node_number_names() {
         let state = state();
-        let socket_of =
-            |kind, number| state.socket_of(&FileRecord::read(&file(kind, number)).unwrap());
-        assert_eq!(socket_of(FileKind::File, NODE_BASE + 5), Some(5));
-        // A socket linuxd does not hold, a node below the sockets', and a
-        // file of another kind are none.
-        assert_eq!(socket_of(FileKind::File, NODE_BASE + 3), None);
-        assert_eq!(socket_of(FileKind::File, 5), None);
-        assert_eq!(socket_of(FileKind::Directory, NODE_BASE + 5), None);
+        let socket_of = |kind, number, path| {
+            state.socket_of(&FileRecord::read(&file(kind, number, path)).unwrap())
+        };
+        assert_eq!(socket_of(FileKind::File, NODE_BASE + 5, None), Some(5));
+        // A socket linuxd does not hold, a node below the sockets', a file
+        // of another kind, and a file in the container's view, as a
+        // filesystem the container serves may number its nodes so, are
+        // none.
+        assert_eq!(socket_of(FileKind::File, NODE_BASE + 3, None), None);
+        assert_eq!(socket_of(FileKind::File, 5, None), None);
+        assert_eq!(socket_of(FileKind::Directory, NODE_BASE + 5, None), None);
+        assert_eq!(socket_of(FileKind::File, NODE_BASE + 5, Some(b"/mnt/fuse/node")), None);
     }
 
     #[test]

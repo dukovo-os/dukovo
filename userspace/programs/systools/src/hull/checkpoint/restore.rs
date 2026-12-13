@@ -12,14 +12,17 @@
 //! and the network settings and the memory files, which processes map, are
 //! made. Then each process, parents first: made in the domain with the
 //! objects every process of the container has and the bounds its record
-//! must lie within (`assemble::restore_base`), and given its record
-//! (radix-process(2)'s `restore`). Once every process is made, the new
+//! must lie within (`assemble::restore_base`), given its record
+//! (radix-process(2)'s `restore`), and given its own capability, which
+//! its Linux calls go through and the next checkpoint reaches it by, as
+//! a fork leaves a process its own. Once every process is made, the new
 //! linuxd adopts the netlink sockets ([`super::linuxd`]): it finds the
 //! machine's number of the process that made each then, and no file is
 //! open on one yet. The System V objects come next, as a set's undo
 //! entries name living processes, by the machine numbers they have now
-//! ([`ipc`]); then each process's mappings and pages, a segment attached
-//! again, and its threads, the one numbered as the process first.
+//! ([`ipc`]); then each process's own capability to its space, its
+//! mappings and pages, a segment attached again, and its threads, the one
+//! numbered as the process first.
 //! The other files come after, as a terminal needs its session and a
 //! process file its process; then each is given to every descriptor that
 //! held it, and the event queues' watches are added last, once every file
@@ -42,6 +45,8 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::Instant;
 
 use radix_abi::address_space::PAGE_SIZE;
+use radix_abi::capability::Rights;
+use radix_abi::startup;
 use radix_checkpoint::socket::SocketRecord;
 use sysapi::dir::Dir;
 
@@ -51,7 +56,7 @@ use super::log::Log;
 use super::stats::Restore;
 use super::{Calls, Make, Map, micros};
 use crate::hull::assemble::{self, Joined, Made};
-use crate::hull::plan::ProcessPlan;
+use crate::hull::plan::{ProcessPlan, Setting};
 use crate::util::strip_os_error;
 pub use files::Deferred;
 
@@ -71,6 +76,8 @@ pub struct Request<'a> {
     pub process: &'a ProcessPlan,
     /// The container's seccomp filter, the first of every chain.
     pub base_filter: &'a [u8],
+    /// The network settings the bundle's `linux.sysctl` names.
+    pub sysctl: &'a [Setting],
     /// The keeper's own process, process 1's parent.
     pub keeper: u32,
     /// The keeper's slots of the new runtime's standard descriptors.
@@ -197,9 +204,9 @@ struct Restoring<'a, 'b> {
     /// The number of each System V segment made, by the token of its
     /// pages, which its mappings name.
     segments: BTreeMap<u64, u32>,
-    /// The first mapping of each shared memory's pages, by token: its
-    /// space, address and offset, which the others map again.
-    shared: BTreeMap<u64, (u32, u64, u64)>,
+    /// The first mapping of each shared memory's pages, by token, which
+    /// the others map again.
+    shared: BTreeMap<u64, FirstShared>,
     /// The files mappings map, opened, by path.
     mapped: BTreeMap<String, u32>,
     /// The pages files of the image and its parents, opened, by folder
@@ -227,9 +234,7 @@ impl Restoring<'_, '_> {
         }
         if self.request.own_space {
             self.calls.set_quiet(true)?;
-            for setting in &header.settings {
-                self.calls.set_setting(&setting.name, &setting.value)?;
-            }
+            self.set_settings()?;
         }
         self.move_clocks()?;
         let mut files = files::Files::new(self.request)?;
@@ -294,6 +299,22 @@ impl Restoring<'_, '_> {
         Ok(())
     }
 
+    /// Sets the network settings of the image, which the reader held to
+    /// what `linux.sysctl` takes, but those the bundle's `linux.sysctl`
+    /// names: its value, which the build set, stands, as it would for a
+    /// container `create` made from the bundle.
+    fn set_settings(&mut self) -> Result<(), String> {
+        for setting in &self.request.image.header.settings {
+            if self.request.sysctl.iter().any(|named| named.name == setting.name) {
+                self.log
+                    .line(format_args!("the network setting {} stays the bundle's", setting.name));
+                continue;
+            }
+            self.calls.set_setting(&setting.name, &setting.value)?;
+        }
+        Ok(())
+    }
+
     /// Moves the number space's clocks so that the container's go on from
     /// the image's: the offsets are what the image's clocks were less the
     /// machine's now.
@@ -328,6 +349,13 @@ impl Restoring<'_, '_> {
         self.calls
             .restore(slot, &process.record, parent, self.request.base_filter)
             .map_err(|why| format!("{}: {why}", image::process_name(pid)))?;
+        // The kernel's Linux calls (exit, kill, exec) go through a
+        // process's own capability, which a restore does not give it.
+        // Process 1 holds itself as `start` leaves the process the keeper
+        // made; every other process as a fork leaves it, with every right,
+        // so that `process_of` reaches it at the next checkpoint.
+        let own = if pid == 1 { Rights::READ.union(Rights::CONTROL) } else { Rights::ALL };
+        self.calls.system().share(slot, slot, startup::SLOT_PROCESS, own).map_err(named)?;
         let machine = self.calls.system().number(slot).map_err(named)?;
         self.machines.insert(process.entry.machine, machine);
         Ok(())
@@ -345,8 +373,12 @@ impl Restoring<'_, '_> {
             return Ok(());
         }
         let pid = process.entry.pid;
-        let space = self.calls.space_of(self.slot(pid)?)?;
+        let slot = self.slot(pid)?;
+        let space = self.calls.space_of(slot)?;
         self.spaces.insert(pid, space);
+        // Its memory calls go through its own capability to its space, as
+        // a fork and an exec give it one.
+        self.calls.system().share(slot, space, startup::SLOT_SPACE, Rights::ALL)?;
         for region in &process.memory.regions {
             self.map(pid, space, region, files).map_err(|why| {
                 format!("{} at {:#x}: {why}", image::memory_name(pid), region.start)
@@ -408,13 +440,16 @@ impl Restoring<'_, '_> {
                 self.calls.map(space, &map)?;
             }
             Mapping::SharedAnonymous => {
-                if let Some(&(from, start, offset)) = self.shared.get(&region.token) {
-                    let from_address = start + (region.offset - offset);
+                if let Some(&first) = self.shared.get(&region.token) {
+                    let from_address = within_first(first, region)?;
+                    let from = first.space;
                     self.calls.map(space, &Map::Like { from, from_address, at, size, rights })?;
                     return Ok(());
                 }
                 self.calls.map(space, &Map::Anonymous { at, size, rights, shared: true })?;
-                self.shared.insert(region.token, (space, at, region.offset));
+                let first =
+                    FirstShared { space, start: at, end: region.end, offset: region.offset };
+                self.shared.insert(region.token, first);
             }
             Mapping::MemoryFile => {
                 let file =
@@ -508,6 +543,38 @@ impl Restoring<'_, '_> {
     }
 }
 
+/// The first mapping of shared memory's pages a restore made, which the
+/// other mappings of those pages map again.
+#[derive(Debug, Clone, Copy)]
+struct FirstShared {
+    /// The keeper's slot of its space.
+    space: u32,
+    start: u64,
+    end: u64,
+    /// The offset of its first page in the shared pages.
+    offset: u64,
+}
+
+/// Where in `first`'s space the pages `region`, another mapping of the
+/// same shared pages, maps start.
+///
+/// # Errors
+///
+/// A mapping of pages outside the first mapping's: a checkpoint writes
+/// the pages of the first alone, and refuses such a mapping.
+fn within_first(first: FirstShared, region: &Region) -> Result<u64, String> {
+    region
+        .offset
+        .checked_sub(first.offset)
+        .and_then(|into| first.start.checked_add(into))
+        .filter(|&from| from.checked_add(region.size()).is_some_and(|end| end <= first.end))
+        .ok_or_else(|| "it maps shared memory beyond the first mapping of it".into())
+}
+
+/// Why a run of a parent image is refused whose pages, or the pages a fork
+/// shared with it, end past the last address.
+const PAST_MEMORY: &str = "a run of the parent image names pages past the end of memory";
+
 /// The pages file `name.1` of folder `name.0` of `folders`, opened once
 /// and kept in `opened`.
 fn pages_file<'a>(
@@ -557,7 +624,10 @@ fn pieces(
 ) -> Result<Vec<Piece>, String> {
     let parent = parents.get(depth - 1).ok_or("a run is in a parent image that is not there")?;
     let process = parent.process(pid).ok_or("the parent image lacks the process")?;
-    let end = address + pages * PAGE_SIZE;
+    let end = pages
+        .checked_mul(PAGE_SIZE)
+        .and_then(|size| address.checked_add(size))
+        .ok_or(PAST_MEMORY)?;
     let region = process
         .memory
         .regions
@@ -584,7 +654,7 @@ fn pieces(
                 });
             }
             Source::Process { process, address: theirs } => {
-                let theirs = theirs + skip * PAGE_SIZE;
+                let theirs = theirs.checked_add(skip * PAGE_SIZE).ok_or(PAST_MEMORY)?;
                 for piece in pieces(parents, process, theirs, count, depth)? {
                     found.push(Piece { address: piece.address - theirs + from, ..piece });
                 }

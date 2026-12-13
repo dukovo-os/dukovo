@@ -513,6 +513,18 @@ machine's; the container's console, on a new pseudo-terminal, and the
 pseudo-terminals its programs opened, at the same _/dev/pts_ numbers; and
 the sysctls its programs wrote.
 
+Process 1's standard input, output and error that come from outside the
+container are carried as standard descriptors, not as what they are: a
+pipe, socket or terminal whose other end no process of the container
+holds, and a file opened by a path of the machine's, such as the one a
+shell's *>* opened for *create*, whose path names another file in the
+container's view, or none. The restored process 1, and any process that
+shares the same open file, holds in its place the descriptor of that
+number that *restore* was given, as CRIU's *--inherit-fd* gives one, and
+the file is not opened again by its path; _dump.log_ names each such file.
+A pipe, socket or terminal from outside that process 1 does not hold as
+its 0, 1 or 2 is refused.
+
 Not carried, and refused with a message that names it: a traced process; a
 process waiting for a *vfork* child; a process in a number space made
 inside the container; a window, a device or a ring a process holds; a

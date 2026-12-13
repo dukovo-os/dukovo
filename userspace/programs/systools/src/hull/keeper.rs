@@ -845,6 +845,9 @@ mod running {
     const TICK: Duration = Duration::from_secs(1);
     /// Why a checkpoint or a restore cannot reach linuxd's state.
     const LINUXD_GONE: &str = "linuxd has ended and was not started again";
+    /// Why they cannot once a request to linuxd failed.
+    const LINUXD_CLOSED: &str = "the keeper closed linuxd's control socket after an answer that \
+                                 came late or cut short, and cannot read linuxd's state again";
     /// How long the keeper, ending, waits for each `exec`'s process to
     /// end with the domain.
     const EXEC_END: Duration = Duration::from_secs(5);
@@ -882,9 +885,10 @@ mod running {
         /// linuxd's number now, and the file that says it ended.
         linuxd: u64,
         linuxd_end: Option<OwnedFd>,
-        /// The slot of the keeper's end of linuxd's control socket: none
-        /// once linuxd has ended and was not started again.
-        control: Option<u32>,
+        /// The slot of the keeper's end of linuxd's control socket, or why
+        /// it has none: linuxd ended and was not started again, or the
+        /// keeper closed it after an answer that failed.
+        control: Result<u32, &'static str>,
         restarts: Restarts,
         /// Process 1, once `create` has asked for it, and once it runs
         /// the file that says it ended.
@@ -1205,7 +1209,7 @@ mod running {
         let control = sysapi::fd::handed_down(KEEPER_CONTROL.cast_signed())
             .map_err(|error| fail(format!("descriptor {KEEPER_CONTROL}: {error}")))?;
         let mut kernel = Kernel::new();
-        let control = Some(kernel.hold(control));
+        let control = Ok(kernel.hold(control));
         let path = socket(dir);
         let listener =
             listen(&path).map_err(|error| fail(format!("{}: {error}", path.display())))?;
@@ -1303,7 +1307,7 @@ mod running {
         /// linuxd ended: it is started again unless it has too often.
         fn linuxd_ended(&mut self) {
             self.linuxd_end = None;
-            if let Some(control) = self.control.take() {
+            if let Ok(control) = std::mem::replace(&mut self.control, Err(LINUXD_GONE)) {
                 self.kernel.close(control);
             }
             // The linuxd a keeper started is its child, to be waited for.
@@ -1324,7 +1328,7 @@ mod running {
                     eprintln!("hull keeper: linuxd ended; started it again as {number}");
                     self.linuxd = number;
                     self.linuxd_end = Kernel::process_file(number).ok();
-                    self.control = Some(started.control);
+                    self.control = Ok(started.control);
                 }
                 Err(why) => eprintln!("hull keeper: linuxd ended, and starting it again: {why}"),
             }
@@ -1527,6 +1531,18 @@ mod running {
                 .map_err(|status| format!("thawing: {}", status_name(status.0)))
         }
 
+        /// Notes that the keeper's end of linuxd's control socket is gone
+        /// after a checkpoint or restore that failed: its kernel closes it
+        /// when a request on it fails, so that an answer that comes late
+        /// reaches no later request.
+        fn note_closed_control(&mut self) {
+            let Some(closed) = self.kernel.take_failed_control() else { return };
+            if self.control == Ok(closed) {
+                eprintln!("hull keeper: {LINUXD_CLOSED}");
+                self.control = Err(LINUXD_CLOSED);
+            }
+        }
+
         /// Closes the keeper's slots of restored processes.
         fn let_go(&mut self, others: &BTreeMap<u32, u32>) {
             for &slot in others.values() {
@@ -1562,18 +1578,21 @@ mod running {
                 _ => return Err("the parent image's folder did not come".into()),
             };
             let id = self.id();
+            let exec: Vec<u64> = self.sessions.iter().map(|session| session.pid).collect();
             let request = save::Request {
                 id: &id,
                 options: asked.options,
                 parent: parent.as_ref().map(|(path, read)| (*path, read)),
                 first: (first.slot, first.machine),
+                exec: &exec,
                 own_space: network::changeable(&plan.network).is_ok(),
                 own_ipc: plan.namespaces.ipc == Membership::New,
-                linuxd: self.control.ok_or(LINUXD_GONE)?,
+                linuxd: self.control?,
             };
             let mut calls = Keeping { kernel: &mut self.kernel, view: self.view.as_fd() };
             let done =
-                save::checkpoint(&mut calls, &request, &Folder::new(image), &Folder::new(work))?;
+                save::checkpoint(&mut calls, &request, &Folder::new(image), &Folder::new(work))
+                    .inspect_err(|_| self.note_closed_control())?;
             if done.stopped {
                 eprintln!("hull keeper: checkpointed the container, and stopped it");
                 self.done = true;
@@ -1618,6 +1637,7 @@ mod running {
                 joined: &joined,
                 process: &plan.process,
                 base_filter: filter.as_deref().unwrap_or_default(),
+                sysctl: &plan.sysctl,
                 keeper: startup::SLOT_PROCESS,
                 stdio: stdio.each_ref().map(sysapi::kernel::slot_of),
                 frozen: asked.frozen,
@@ -1625,11 +1645,12 @@ mod running {
                 own_ipc: plan.namespaces.ipc == Membership::New,
                 tcp_established: asked.tcp_established,
                 file_locks: asked.file_locks,
-                linuxd: self.control.ok_or(LINUXD_GONE)?,
+                linuxd: self.control?,
                 linuxd_root: self.daemon.fs_root,
             };
             let mut calls = Keeping { kernel: &mut self.kernel, view: self.view.as_fd() };
-            let restored = restore::restore(&mut calls, &request, &mut log)?;
+            let restored = restore::restore(&mut calls, &request, &mut log)
+                .inspect_err(|_| self.note_closed_control())?;
             // The processes hold their own.
             drop(stdio);
             if let Err(why) = work.write(checkpoint_stats::RESTORE, &restored.stats.bytes()) {

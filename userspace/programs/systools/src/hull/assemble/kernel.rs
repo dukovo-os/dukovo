@@ -51,6 +51,10 @@ use crate::util::strip_os_error;
 #[derive(Debug, Default)]
 pub struct Kernel {
     held: BTreeMap<u32, OwnedFd>,
+    /// The slot of linuxd's control socket, closed after a request on it
+    /// failed, until [`Kernel::take_failed_control`] takes it: a later
+    /// descriptor may have its number by then.
+    failed_control: Option<u32>,
 }
 
 /// The most bytes of a process's `status` file that `domain_figures` reads.
@@ -103,6 +107,13 @@ impl Kernel {
         let slot = slot_of(&fd);
         self.held.insert(slot, fd);
         slot
+    }
+
+    /// The slot of linuxd's control socket that [`System::ask_linuxd`]
+    /// closed after a request on it failed, if it has since it was last
+    /// asked.
+    pub fn take_failed_control(&mut self) -> Option<u32> {
+        self.failed_control.take()
     }
 
     /// The descriptor of the capability in `slot`, which it holds.
@@ -681,25 +692,88 @@ impl System for Kernel {
     }
 
     fn ask_linuxd(&mut self, control: u32, request: &[u8]) -> Result<Vec<u8>, Failed> {
-        let failed =
-            |error: std::io::Error| format!("linuxd's control socket: {}", strip_os_error(&error));
         let held = self.held(control).ok_or("linuxd's control socket is not open")?;
-        let stream = UnixStream::from(held.try_clone_to_owned().map_err(failed)?);
-        let mut timed = Deadline::each(&stream, LINUXD_WAIT).map_err(failed)?;
-        timed.write_all(&[request, b"\n"].concat()).map_err(failed)?;
-        let mut answer = Vec::new();
-        BufReader::new(timed)
-            .take(LINUXD_ANSWER_MAX + 1)
-            .read_until(b'\n', &mut answer)
-            .map_err(failed)?;
-        if answer.ends_with(b"\n") {
-            answer.pop();
-            return Ok(answer);
+        let stream = held
+            .try_clone_to_owned()
+            .map_err(|error| format!("linuxd's control socket: {}", strip_os_error(&error)))?;
+        let answered = exchange(&UnixStream::from(stream), request);
+        if answered.is_err() {
+            // linuxd may still answer, or read the rest of a request cut
+            // short as the start of the next: the next request would take
+            // that for its own answer. Closed, every later one fails.
+            self.close(control);
+            self.failed_control = Some(control);
         }
-        Err(if answer.len() as u64 > LINUXD_ANSWER_MAX {
-            format!("linuxd's answer is longer than {LINUXD_ANSWER_MAX} bytes")
-        } else {
-            "linuxd closed its control socket before it answered".into()
-        })
+        answered
+    }
+}
+
+/// Sends linuxd `request` on its control socket `stream`, and reads its
+/// answer: one line each, within [`LINUXD_WAIT`] for each part.
+fn exchange(stream: &UnixStream, request: &[u8]) -> Result<Vec<u8>, Failed> {
+    let failed =
+        |error: std::io::Error| format!("linuxd's control socket: {}", strip_os_error(&error));
+    let mut timed = Deadline::each(stream, LINUXD_WAIT).map_err(failed)?;
+    timed.write_all(&[request, b"\n"].concat()).map_err(failed)?;
+    let mut answer = Vec::new();
+    BufReader::new(timed)
+        .take(LINUXD_ANSWER_MAX + 1)
+        .read_until(b'\n', &mut answer)
+        .map_err(failed)?;
+    if answer.ends_with(b"\n") {
+        answer.pop();
+        return Ok(answer);
+    }
+    Err(if answer.len() as u64 > LINUXD_ANSWER_MAX {
+        format!("linuxd's answer is longer than {LINUXD_ANSWER_MAX} bytes")
+    } else {
+        "linuxd closed its control socket before it answered".into()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_cut_short_closes_linuxds_control_socket_for_every_later_request() {
+        let mut kernel = Kernel::new();
+        let (keeper, linuxd) = UnixStream::pair().unwrap();
+        let control = kernel.hold(keeper.into());
+        // linuxd reads the request, starts an answer and ends.
+        let ended = std::thread::spawn(move || {
+            let mut request = Vec::new();
+            BufReader::new(&linuxd).read_until(b'\n', &mut request).unwrap();
+            (&linuxd).write_all(br#"{"ok":tr"#).unwrap();
+            request
+        });
+        let why = kernel.ask_linuxd(control, br#"{"request":"describe"}"#).unwrap_err();
+        assert_eq!(why, "linuxd closed its control socket before it answered");
+        assert_eq!(ended.join().unwrap(), b"{\"request\":\"describe\"}\n");
+        assert!(kernel.held(control).is_none());
+        assert_eq!(kernel.take_failed_control(), Some(control));
+        assert_eq!(kernel.take_failed_control(), None);
+        let why = kernel.ask_linuxd(control, br#"{"request":"describe"}"#).unwrap_err();
+        assert_eq!(why, "linuxd's control socket is not open");
+    }
+
+    #[test]
+    fn a_whole_answer_leaves_linuxds_control_socket_open() {
+        let mut kernel = Kernel::new();
+        let (keeper, linuxd) = UnixStream::pair().unwrap();
+        let control = kernel.hold(keeper.into());
+        let answered = std::thread::spawn(move || {
+            let mut reader = BufReader::new(&linuxd);
+            let mut request = Vec::new();
+            for _ in 0..2 {
+                reader.read_until(b'\n', &mut request).unwrap();
+                (&linuxd).write_all(b"{\"ok\":true}\n").unwrap();
+            }
+        });
+        for _ in 0..2 {
+            assert_eq!(kernel.ask_linuxd(control, b"{}").unwrap(), br#"{"ok":true}"#);
+        }
+        answered.join().unwrap();
+        assert!(kernel.held(control).is_some() && kernel.take_failed_control().is_none());
     }
 }

@@ -13,7 +13,9 @@
 //! netlink socket's, which linuxd's state names, a Unix socket named by no
 //! absolute path, a socket in flight that carries files in flight itself,
 //! and a pipe, socket or terminal whose other end is outside the
-//! container, but for process 1's standard descriptors.
+//! container, but for process 1's standard descriptors. Those, and a file
+//! process 1 holds as one by a path that names another file in the
+//! container's view, are carried as the standard descriptors they are.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::AsFd;
@@ -81,8 +83,9 @@ pub fn walk(
             walk.describe(process, slot, Some(holder))?;
         }
     }
-    let Walk { data, mut walked, .. } = walk;
+    let Walk { calls, data, mut walked, .. } = walk;
     standard(&mut walked.files)?;
+    from_the_machine(calls, &mut walked.files, log)?;
     let (files, len) = (walked.files.len(), data.len);
     log.line(format_args!("described {files} open files, {len} bytes of them"));
     Ok(walked)
@@ -324,6 +327,46 @@ fn standard(files: &mut [OpenFile]) -> Result<(), String> {
             ));
         };
         file.stdio = Some(fd);
+    }
+    Ok(())
+}
+
+/// Marks each file process 1 holds as its 0, 1 or 2 by a path that names
+/// another file in the container's view, or none, as that standard
+/// descriptor, which a restore gives the new runtime's of the same number,
+/// as it does an outside pipe's end: a file of the machine's that `create`
+/// was given, such as one a shell's `>` opened, whose path is the
+/// machine's. A restore opens each other file again by its path.
+///
+/// # Errors
+///
+/// A path whose file the kernel would not look up in the view.
+fn from_the_machine(
+    calls: &mut dyn Calls,
+    files: &mut [OpenFile],
+    log: &mut Log,
+) -> Result<(), String> {
+    for file in files.iter_mut().filter(|file| file.stdio.is_none()) {
+        let standard = file.holders.iter().filter(|holder| holder.process == 1 && holder.fd <= 2);
+        let Some(fd) = standard.map(|holder| holder.fd).min() else { continue };
+        let record = FileRecord::read(&file.record).map_err(record_error)?;
+        if !matches!(record.kind, FileKind::File | FileKind::Directory | FileKind::Fifo) {
+            continue;
+        }
+        // A deleted file is carried by its content, not opened by a path.
+        let (Some(path), Some(node)) = (record.path, record.node) else { continue };
+        if node.links == 0 {
+            continue;
+        }
+        let named = |why| format!("descriptor {fd} of process 1: {why}");
+        if calls.node_at(path).map_err(named)? != Some(node.number) {
+            let path = String::from_utf8_lossy(path);
+            log.line(format_args!(
+                "descriptor {fd} of process 1 is {path} of the machine, not of the container: \
+                 a restore gives it the runtime's"
+            ));
+            file.stdio = Some(fd);
+        }
     }
     Ok(())
 }

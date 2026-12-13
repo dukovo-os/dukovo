@@ -40,6 +40,10 @@ use crate::hull::checkpoint::log::Log;
 use crate::hull::checkpoint::{Calls, Make, Pair};
 use crate::util::strip_os_error;
 
+/// Why a mapping of a memory file is refused whose offset puts its end
+/// past the largest file.
+const PAST_FILE: &str = "its offset in its memory file is past the largest file";
+
 /// The files of a restore under way.
 pub struct Files<'a> {
     image: &'a Image,
@@ -154,13 +158,16 @@ impl<'a> Files<'a> {
             .folder
             .open_at(&pages_name, false)
             .map_err(|error| format!("{pages_name}: {}", strip_os_error(&error)))?;
+        // The reader keeps each run within its mapping, so no place in the
+        // file below `size` overflows.
+        let size = region.offset.checked_add(region.size()).ok_or(PAST_FILE)?;
         for run in &region.runs {
             let Source::Image { at } = run.from else { continue };
             let file_at = region.offset + (run.address - region.start);
             let extent = (at * PAGE_SIZE, run.pages * PAGE_SIZE);
             calls.write_file(slot, file_at, pages.as_fd(), extent)?;
         }
-        calls.set_size(slot, region.offset + region.size())?;
+        calls.set_size(slot, size)?;
         Ok(slot)
     }
 
