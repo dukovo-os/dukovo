@@ -36,11 +36,12 @@
 //! port's stream to a native client and a connection to the machine go
 //! through the machine's own stacks, container checkpoint and restore, a
 //! checkpoint that leaves the container running, an export and two imports
-//! of it under new names, whose probe holds no TCP connection as Podman
-//! takes no --tcp-established with --name, a pre-dump and a later checkpoint
-//! with the pre-dump as its parent, with 64 MiB of pages being written, a
-//! container with a terminal, and a restore that fails on a static IP that
-//! another container holds and leaves nothing).
+//! of it under new names (the first's files have the image's owners), whose
+//! probe holds no TCP connection as Podman takes no --tcp-established
+//! with --name, a pre-dump and a later checkpoint with the pre-dump as its
+//! parent, with 64 MiB of pages being written, a container with a
+//! terminal, and a restore that fails on a static IP that another container
+//! holds and leaves nothing).
 //!
 //! Not covered here: an image edited to hold a thread whose instruction
 //! pointer is in the kernel's half or whose filter chain lacks the spec's
@@ -64,7 +65,7 @@ const RUN_SECONDS: u64 = 1500;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-checkpoint",
-    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 35 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; podman refuses a checkpoint while a published port's stream and a connection to the machine go through the machine's own stacks and the container runs on, podman container checkpoint and restore bring a container back after 10 s, --leave-running, --export and --import twice from one export, --pre-checkpoint and --with-previous write fewer pages the second time, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
+    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 35 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; podman refuses a checkpoint while a published port's stream and a connection to the machine go through the machine's own stacks and the container runs on, podman container checkpoint and restore bring a container back after 10 s, --leave-running, --export and --import twice from one export with the image's owners on the import's files, --pre-checkpoint and --with-previous write fewer pages the second time, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -457,6 +458,11 @@ run ck2-import-first podman container restore --import "$HOME/ck2.tar" --name ck
 exits ck2-import-first 0
 run ck2b-up podman inspect --format '{{.State.Running}}' ck2b
 check ck2b-runs '^true$' "$out/ck2b-up.out"
+# The import's files have the owners the image gives them, as a new
+# container's do: storage takes no ID maps from the exported specification,
+# which holds the person's.
+run ck2b-owners podman exec ck2b stat -c %u:%g /etc/passwd
+check ck2b-image-owners '^0:0$' "$out/ck2b-owners.out"
 run ck2b-rm podman rm -f ck2b
 exits ck2b-rm 0
 run ck2-import-second podman container restore --import "$HOME/ck2.tar" --name ck2c --ignore-static-ip --file-locks

@@ -41,7 +41,10 @@ for FreeBSD are copied to _radix.go with the changes Radix needs:
   namespace with the person's maps in the runtime's specification
   (addPersonsUserNamespace): Radix has no namespace of the person's to
   keep, and Hull makes the map; the container's storage keeps the ids the
-  container shows in records, so its layer is never given other owners;
+  container shows in records, so its layer is never given other owners,
+  and storage takes no maps from a person's container's specification
+  (setupStorageMapping), as a container restored from an export has the
+  runtime's specification (spec.dump) with the person's maps in it;
 - a volume takes the owners and mode its folder in the image shows, and
   a file it writes is given the mode a container shows, through idtools'
   ShownStat and SafeChmod, which read and write the record on Radix and
@@ -282,7 +285,7 @@ index 0000000..7fdd4c9
 +	return nil
 +}
 diff --git a/libpod/container_internal.go b/libpod/container_internal.go
-index c14be24..e39a02e 100644
+index c14be24..8bc89b6 100644
 --- a/libpod/container_internal.go
 +++ b/libpod/container_internal.go
 @@ -1,4 +1,4 @@
@@ -291,7 +294,34 @@ index c14be24..e39a02e 100644
  
  package libpod
  
-@@ -2826,7 +2826,7 @@ func (c *Container) extractSecretToCtrStorage(secr *ContainerSecret) error {
+@@ -12,6 +12,7 @@ import (
+ 	"maps"
+ 	"os"
+ 	"path/filepath"
++	"runtime"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -423,6 +424,18 @@ func (c *Container) setupStorageMapping(dest, from *storage.IDMappingOptions) {
+ 			}
+ 			dest.AutoUserNsOpts.InitialSize = initialSize + 1
+ 		}
++	} else if runtime.GOOS == "radix" && rootless.IsRootless() {
++		// A person's container on Radix has the person's own id map, and
++		// its storage keeps the ids the container shows in each file's
++		// record (ADR 0632), so it uses the image's layer as it is. The
++		// maps addPersonsUserNamespace puts in the runtime's specification
++		// are not storage's: a container restored from an export has that
++		// specification (spec.dump), and with its maps storage would make
++		// a copy of the layer whose records hold the person's ids.
++		dest.UIDMap = nil
++		dest.GIDMap = nil
++		dest.HostUIDMapping = false
++		dest.HostGIDMapping = false
+ 	} else if c.config.Spec.Linux != nil {
+ 		dest.UIDMap = nil
+ 		for _, r := range c.config.Spec.Linux.UIDMappings {
+@@ -2826,7 +2839,7 @@ func (c *Container) extractSecretToCtrStorage(secr *ContainerSecret) error {
  	if err := idtools.SafeLchown(secretFile, int(hostUID), int(hostGID)); err != nil {
  		return err
  	}
@@ -434,10 +464,10 @@ index cfa2f64..177fc0b 100644
  		return oomScoreValue, err
 diff --git a/libpod/container_internal_radix.go b/libpod/container_internal_radix.go
 new file mode 100644
-index 0000000..e686639
+index 0000000..5d30778
 --- /dev/null
 +++ b/libpod/container_internal_radix.go
-@@ -0,0 +1,421 @@
+@@ -0,0 +1,422 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -834,7 +864,8 @@ index 0000000..e686639
 +// the person's to keep, and Hull makes the map (ADR 0632). The maps go in
 +// the runtime's specification alone: the container's storage keeps the
 +// ids the container shows in each file's record, so its layer is never
-+// given other owners.
++// given other owners, and setupStorageMapping gives storage no maps for a
++// person's container, whose restored specification holds these.
 +func (c *Container) addPersonsUserNamespace(g *generate.Generator) error {
 +	if !rootless.IsRootless() || c.config.UserNsCtr != "" {
 +		return nil

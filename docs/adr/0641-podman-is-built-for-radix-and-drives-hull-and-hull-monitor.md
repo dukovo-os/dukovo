@@ -71,15 +71,18 @@ of Podman's own is the nearest system to start from.
   root, so a link in the archive or the folder cannot lead an entry out.
   The API's builds, `volume import` and `export` take this path. Nor does
   it re-execute a chrooted helper to map a layer's owners for a container
-  whose ID maps are not the layer's (a restore of an export under a new
-  name makes such a copy of the image's top layer): it walks the layer in
-  the calling process, opening each name in its folder's descriptor with
-  `O_NOFOLLOW` from a descriptor of the layer's root, and maps the owners
-  each file's `user.containers.override_stat` record holds, which are its
-  owners on Radix (ADR 0632), rewriting the record and never the real
-  owner. A file of several links is mapped once, and a symbolic link,
-  which keeps no record, is left as it is. The C library's `chroot` fails
-  with ENOSYS.
+  whose ID maps are not the layer's (root's container with maps of its
+  own, from `--uidmap`, makes such a copy of the image's top layer; a
+  person's never does, as storage takes no maps from a person's
+  container's specification, though a container restored from an export
+  has the runtime's, `spec.dump`, with the person's maps in it): it walks
+  the layer in the calling process, opening each name in its folder's
+  descriptor with `O_NOFOLLOW` from a descriptor of the layer's root, and
+  maps the owners each file's `user.containers.override_stat` record
+  holds, which are its owners on Radix (ADR 0632), rewriting the record
+  and never the real owner. A file of several links is mapped once, and a
+  symbolic link, which keeps no record, is left as it is. The C library's
+  `chroot` fails with ENOSYS.
 - **Hull is the OCI runtime and hull-monitor is conmon.** The bundle's
   `containers.conf` names `hull` at `/system/commands/hull`,
   `/system/commands/hull-monitor` as the monitor and `/system/commands` as
