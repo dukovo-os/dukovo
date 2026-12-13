@@ -30,9 +30,9 @@
 //                      control right of: missing_rights
 //   pts-instance       an instance makes 256 terminals and says no_space at
 //                      the 257th, three instances make 768 with the
-//                      terminals the machine has open and the fourth's
-//                      first is refused too, and /devices/pts still gives
-//                      the machine's own
+//                      terminals the machine has open, counted before and
+//                      after, and the fourth's first is refused too, and
+//                      /devices/pts still gives the machine's own
 
 #include <dirent.h>
 #include <errno.h>
@@ -253,8 +253,37 @@ static int machine_terminals(void) {
 	return count;
 }
 
+// Makes four folders of their own in the first four of `slots` and fills
+// them in order, the first with one more than it holds, the fourth with
+// one, the terminals taking the slots after: how many each made, and the
+// status that ended each. Gives the slots used, or -1 having said why not.
+static int fill_folders(const uint32_t *slots, int made[4], uint64_t refusals[4]) {
+	int used = 4;
+	for(int i = 0; i < 4; i++) {
+		uint64_t status = radix_directory_pts_instance(RADIX_STARTUP_SLOT_ROOT, slots[i]);
+		if(status != 0) {
+			result("pts-instance", 0, "pts_instance %d: %s", i, status_text(status));
+			for(int made_folder = 0; made_folder < i; made_folder++)
+				radix_capability_delete(slots[made_folder]);
+			return -1;
+		}
+	}
+	const int most[4] = {PTS_EACH + 1, PTS_EACH, PTS_EACH, 1};
+	for(int i = 0; i < 4; i++)
+		made[i] = fill_folder(slots[i], slots, &used, most[i], &refusals[i]);
+	return used;
+}
+
+// Closes the terminals and the folders `fill_folders` made.
+static void empty_folders(const uint32_t *slots, int used) {
+	for(int i = 4; i < used; i++)
+		radix_capability_delete(slots[i]);
+	for(int i = 0; i < 4; i++)
+		radix_capability_delete(slots[i]);
+}
+
 static void pts_checks(void) {
-	enum { SLOTS = PTS_ALL + PTS_EACH + 16 };
+	enum { SLOTS = PTS_ALL + PTS_EACH + 16, TRIES = 3 };
 	// The capability space grows as the C library opens descriptors, and
 	// these slots are past any it has opened: it is grown to hold them.
 	uint32_t want = slot_of(PTS_FIRST_FD + SLOTS);
@@ -270,44 +299,48 @@ static void pts_checks(void) {
 		free(slots);
 		return;
 	}
-	int machine = machine_terminals();
-	if(machine < 0 || machine > PTS_ALL - 2 * PTS_EACH) {
-		result("pts-instance", 0, "the machine has %d terminals open, too many to fill three folders", machine);
-		free(slots);
-		return;
-	}
-	int used = 0, folders[4];
-	for(int i = 0; i < 4; i++)
-		folders[i] = used++;
-	uint64_t refusal;
-	int made[4];
-	for(int i = 0; i < 4; i++) {
-		status = radix_directory_pts_instance(RADIX_STARTUP_SLOT_ROOT, slots[folders[i]]);
-		if(status != 0) {
-			result("pts-instance", 0, "pts_instance %d: %s", i, status_text(status));
+	// The machine's terminals count toward the 768, so a program that
+	// opens or closes one while the folders fill changes what the third
+	// takes: they are counted again after the fourth's refusal, and the
+	// folders made and filled again until both counts agree.
+	int machine = -1, after = -1, used = 0, made[4];
+	uint64_t refusals[4];
+	for(int attempt = 0; attempt < TRIES; attempt++) {
+		if(attempt > 0)
+			empty_folders(slots, used);
+		machine = machine_terminals();
+		if(machine < 0 || machine > PTS_ALL - 2 * PTS_EACH) {
+			result("pts-instance", 0, "the machine has %d terminals open, too many to fill three folders", machine);
 			free(slots);
 			return;
 		}
+		used = fill_folders(slots, made, refusals);
+		if(used < 0) {
+			free(slots);
+			return;
+		}
+		after = machine_terminals();
+		if(after == machine)
+			break;
 	}
-	made[0] = fill_folder(slots[folders[0]], slots, &used, PTS_EACH + 1, &refusal);
-	result("pts-instance-each", made[0] == PTS_EACH && is_no_space(refusal), "one folder made %d terminals and then said: %s", made[0],
-	       status_text(refusal));
-	// The third takes what the machine's terminals leave of its 256.
-	made[1] = fill_folder(slots[folders[1]], slots, &used, PTS_EACH, &refusal);
-	made[2] = fill_folder(slots[folders[2]], slots, &used, PTS_EACH, &refusal);
-	made[3] = fill_folder(slots[folders[3]], slots, &used, 1, &refusal);
-	result("pts-instance-all",
-	       made[1] == PTS_EACH && made[2] == PTS_ALL - 2 * PTS_EACH - machine && made[3] == 0 && is_no_space(refusal),
-	       "three folders made %d, %d and %d terminals with the machine's %d, and the fourth's first said: %s", made[0], made[1],
-	       made[2], machine, status_text(refusal));
+	result("pts-instance-each", made[0] == PTS_EACH && is_no_space(refusals[0]), "one folder made %d terminals and then said: %s",
+	       made[0], status_text(refusals[0]));
+	if(after != machine) {
+		result("pts-instance-all", 0, "the machine's terminals went from %d to %d while the folders filled, in each of %d tries",
+		       machine, after, TRIES);
+	} else {
+		// The third takes what the machine's terminals leave of its 256.
+		result("pts-instance-all",
+		       made[1] == PTS_EACH && made[2] == PTS_ALL - 2 * PTS_EACH - machine && made[3] == 0 &&
+		               is_no_space(refusals[3]),
+		       "three folders made %d, %d and %d terminals with the machine's %d, and the fourth's first said: %s", made[0],
+		       made[1], made[2], machine, status_text(refusals[3]));
+	}
 	int own = open("/devices/pts/ptmx", O_RDWR | O_NOCTTY);
 	result("pts-machine", own >= 0, "the machine's own /devices/pts still gives a terminal: %s", own >= 0 ? "yes" : strerror(errno));
 	if(own >= 0)
 		close(own);
-	for(int i = 4; i < used; i++)
-		radix_capability_delete(slots[i]);
-	for(int i = 0; i < 4; i++)
-		radix_capability_delete(slots[folders[i]]);
+	empty_folders(slots, used);
 	free(slots);
 }
 
