@@ -15,7 +15,7 @@ use radix_hal::UserMode;
 use radix_linux::errno::{EAGAIN, EINTR, EINVAL, ENOMEM, EPERM};
 use radix_linux::records::{self, SIGACTION_SIZE, SigAction, TIMESPEC_SIZE};
 use radix_linux::signals::{SA_RESTORER, SIGSET_SIZE, SS_DISABLE, SS_ONSTACK};
-use radix_linux::system::put_siginfo;
+use radix_linux::system::put_waited_siginfo;
 
 use super::process::identity;
 use super::{Done, Error, Result, copy_in, copy_out, fail, is, method, results};
@@ -252,7 +252,7 @@ pub fn rt_sigtimedwait(
     let got = abi::SignalWaitResults::decode(&words)?;
     if info != 0 {
         let (uid, _) = identity(me, user)?;
-        let record = put_siginfo(got.signal as i32, got.code, got.pid as u32, uid, got.status);
+        let record = put_waited_siginfo(got.signal as i32, got.code, got.pid, uid, got.status);
         copy_out(info, &record)?;
     }
     Ok(u64::from(got.signal))

@@ -167,7 +167,7 @@ pub const SIGNALFD_SIGINFO_SIZE: usize = 128;
 /// `si_code` of a signal sent with `sigqueue`.
 const SI_QUEUE: i32 = -1;
 /// `si_code` of a POSIX timer's signal.
-const SI_TIMER: i32 = -2;
+pub(crate) const SI_TIMER: i32 = -2;
 /// `si_code` of a signal sent to a thread.
 const SI_TKILL: i32 = -6;
 /// `si_code` of a signal the kernel sent: the first code that is no

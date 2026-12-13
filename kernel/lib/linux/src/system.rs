@@ -406,6 +406,32 @@ pub fn put_siginfo(signal: i32, code: i32, pid: u32, uid: u32, status: u64) -> [
     out
 }
 
+/// Writes the `siginfo_t` `rt_sigtimedwait` gives for `signal`, from the
+/// native `Info`'s fields: `code`, `pid` and `status`, with `uid` the
+/// sender's user. A POSIX timer's signal (`SI_TIMER`) has Linux's timer
+/// layout: the timer's number (the low half of `pid`) in `si_timerid`,
+/// its overrun (the high half) in `si_overrun` and the value in
+/// `si_value`, and no sender. Any other is [`put_siginfo`]'s.
+pub fn put_waited_siginfo(
+    signal: i32,
+    code: i32,
+    pid: u64,
+    uid: u32,
+    status: u64,
+) -> [u8; SIGINFO_SIZE] {
+    if code != crate::kernel_files::SI_TIMER {
+        // Process numbers are below 2^32, as Linux's `pid_t` is.
+        return put_siginfo(signal, code, pid as u32, uid, status);
+    }
+    let mut out = [0u8; SIGINFO_SIZE];
+    put(&mut out, 0, signal.to_le_bytes());
+    put(&mut out, 8, code.to_le_bytes());
+    put(&mut out, 16, (pid as u32).to_le_bytes());
+    put(&mut out, 20, ((pid >> 32) as u32).to_le_bytes());
+    put(&mut out, 24, status.to_le_bytes());
+    out
+}
+
 /// Writes the `siginfo_t` `waitid` gives for a child `pid` of user `uid`
 /// whose wait status is `status` and whose CPU time was `user_ns` and
 /// `system_ns` nanoseconds: `SIGCHLD`, the child's event, and the times
@@ -637,6 +663,19 @@ mod tests {
         assert_eq!(&info[24..32], &7u64.to_le_bytes());
         assert!(info[32..].iter().all(|&b| b == 0));
         assert_eq!(info.len(), 128);
+    }
+
+    #[test]
+    fn a_waited_timer_signal_has_its_timer_and_overrun() {
+        let info = put_waited_siginfo(14, -2, (3 << 32) | 5, 1000, 0xabc);
+        assert_eq!(&info[0..4], &14i32.to_le_bytes());
+        assert_eq!(&info[8..12], &(-2i32).to_le_bytes());
+        assert_eq!(&info[16..20], &5u32.to_le_bytes());
+        assert_eq!(&info[20..24], &3u32.to_le_bytes());
+        assert_eq!(&info[24..32], &0xabcu64.to_le_bytes());
+        assert!(info[32..].iter().all(|&b| b == 0));
+        // Any other signal keeps its sender and user.
+        assert_eq!(put_waited_siginfo(10, -1, 123, 456, 7), put_siginfo(10, -1, 123, 456, 7));
     }
 
     #[test]
