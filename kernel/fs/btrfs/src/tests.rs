@@ -101,6 +101,15 @@ fn mkfs(args: &[&str], dir: &Path) -> Vec<u8> {
     image
 }
 
+/// Gives files the times of the host's clock, for a test of the times
+/// they keep: with none, every time is 0.
+fn set_clock() {
+    radix_vfs::set_clock(|| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        now.map_or(1, |now| now.as_nanos() as u64)
+    });
+}
+
 /// Runs the halves of a `radix_vfs::join` on two threads, as the kernel
 /// runs them on two CPUs.
 fn join_on_threads(a: &mut dyn FnMut(), b: &mut (dyn FnMut() + Send)) {

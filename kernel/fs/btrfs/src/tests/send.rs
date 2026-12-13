@@ -25,7 +25,7 @@ use super::XorShift;
 use super::files::noise;
 use super::rw::mount_rw;
 use super::write::{btrfs_check, image_of, mkfs_empty, writable};
-use super::{DIR, FILE, LINK, scratch, tool};
+use super::{DIR, FILE, LINK, scratch, set_clock, tool};
 use crate::format::Key;
 use crate::fs::BtrfsFs;
 use crate::send::items;
@@ -767,15 +767,6 @@ fn reseal(stream: &mut [u8]) {
     }
 }
 
-/// Gives files the times of the host's clock, so that a time a send
-/// leaves out shows: with none, every time is 0.
-fn set_clock() {
-    radix_vfs::set_clock(|| {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-        now.map_or(1, |now| now.as_nanos() as u64)
-    });
-}
-
 /// A filesystem to change at random, and its subvolume `src`.
 struct Changing {
     disk: radix_vfs::mem::KArc<radix_block::ram::RamDisk>,
@@ -787,6 +778,7 @@ struct Changing {
 
 impl Changing {
     fn new(seed: u64) -> Changing {
+        // So that a time a send leaves out shows.
         set_clock();
         let disk = writable(&mkfs_empty(&["--nodesize", "4096"]));
         let fs = mount_rw(&disk);

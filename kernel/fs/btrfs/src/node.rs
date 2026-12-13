@@ -1158,11 +1158,18 @@ impl BtrfsNode {
         let Some(node) = self.fs.live(self.subvol, ino) else { return Ok(()) };
         if gone {
             node.removed.store(true, Ordering::Release);
-            // Its stat counts no names, as a file open past its last name
-            // does on Linux: its item as the change left it, if this change
-            // touched it last, or the item it had with the count put to 0.
+            // Its stat counts no names and has the time it lost the last,
+            // as a file open past its last name does on Linux: its item as
+            // the change left it, which the orphan keeps in the tree when
+            // the change touched others after it (a rename onto it), or,
+            // for one freed with its name, the item it had, with no names.
+            let key = Key::new(ino, item::INODE_ITEM, 0);
+            let kept = match files.changed(ino) {
+                Some(inode) => Some(inode),
+                None => files.get(self.subvol, &key)?.map(|data| Inode::read(&data)).transpose()?,
+            };
             let mut inode = node.inode.lock();
-            *inode = files.changed(ino).unwrap_or(*inode);
+            *inode = kept.unwrap_or(*inode);
             inode.nlink = 0;
             drop(inode);
             if node.kind == Kind::Socket {
