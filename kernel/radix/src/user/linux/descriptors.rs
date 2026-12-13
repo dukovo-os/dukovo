@@ -32,7 +32,7 @@ use radix_mm::Kmalloc;
 
 use super::files::{self, MAX_RW_COUNT, TAKEN_TRIES};
 use super::paths;
-use super::{Error, Result, copy_in, copy_out, fail, is, kmalloc, method, results};
+use super::{Error, Result, copy_in, copy_out, fail, is, kmalloc, method, results, state};
 use crate::sched::ThreadRef;
 use crate::user::UserRef;
 
@@ -675,7 +675,13 @@ fn record_lock(
         lock.start = i64::try_from(holder.start).unwrap_or(i64::MAX);
         lock.len = i64::try_from(holder.length).unwrap_or(i64::MAX);
         // An open file description's lock has no process: -1, as on Linux.
-        lock.pid = if holder.process == u64::MAX { -1 } else { holder.process as i32 };
+        // A process's is its number in the caller's number space, 0 for
+        // one outside it, as Linux's `locks_translate_pid` gives it.
+        lock.pid = if holder.process == u64::MAX {
+            -1
+        } else {
+            state::own_number(user, holder.process) as i32
+        };
     }
     lock.put(&mut bytes);
     copy_out(address, &bytes)?;
