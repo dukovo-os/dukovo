@@ -435,13 +435,16 @@ fn may_jit(user: &UserRef, space: &SpaceRef) -> bool {
     space.owner().is_some_and(|owner| owner.jit())
 }
 
+/// Whether `rights` ask for memory both writable and executable, the only
+/// request whose answer [`may_jit`] decides.
+fn asks_jit(rights: AbiRights) -> bool {
+    rights.contains(AbiRights::WRITE) && rights.contains(AbiRights::EXECUTE)
+}
+
 /// Notes on `user`'s process that `rights` asked for writable and
 /// executable memory without memory.jit, which is refused.
 fn note_refused_jit(user: &UserRef, rights: AbiRights) {
-    if rights.contains(AbiRights::WRITE)
-        && rights.contains(AbiRights::EXECUTE)
-        && !user.process.jit()
-    {
+    if asks_jit(rights) && !user.process.jit() {
         user.process.refuse_jit();
     }
 }
@@ -480,7 +483,9 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
         address_space::MAP_ANONYMOUS => {
             let a = address_space::MapAnonymousArgs::decode(args)?;
             // Shared memory is never writable and executable.
-            let jit = may_jit(user, &space) && !a.flags.contains(address_space::MapFlags::SHARED);
+            let jit = asks_jit(a.rights)
+                && !a.flags.contains(address_space::MapFlags::SHARED)
+                && may_jit(user, &space);
             note_refused_jit(user, a.rights);
             let access = anonymous_access(a.rights, jit)?;
             let placement = placement(a.address, a.flags);
@@ -505,7 +510,7 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
             // The space refuses it for anything but private anonymous
             // memory.
             note_refused_jit(user, a.rights);
-            let access = anonymous_access(a.rights, may_jit(user, &space))?;
+            let access = anonymous_access(a.rights, asks_jit(a.rights) && may_jit(user, &space))?;
             space.protect(a.address, pages_of(a.size)?, access)?;
             answer(label, 0, [0; 8])
         }
