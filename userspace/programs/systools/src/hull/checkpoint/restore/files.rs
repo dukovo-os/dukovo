@@ -11,6 +11,9 @@
 //! for each connection it had not yet accepted, which becomes the
 //! connecting process's, or is closed if that process had closed it; a
 //! datagram socket bound to its name, and connected after every one is.
+//! Each name a socket is bound to is given back the mode, and where the
+//! kernel lets the keeper the owner and group, it showed at the
+//! checkpoint.
 //! The kernel gives a Unix socket its record's name only if it is bound
 //! to that name or is a connected stream socket, so each end of a
 //! datagram pair is bound to its name too. A file of a filesystem is
@@ -40,9 +43,12 @@ use radix_checkpoint::file::{FileKind, FileRecord, Phase, QueueWatch, Way};
 use radix_checkpoint::ipc::IpcRecord;
 
 use super::{Request, ipc};
-use crate::hull::checkpoint::image::{self, Connection, Image, Mapping, OpenFile, Source};
+use crate::hull::checkpoint::image::{
+    self, Connection, Image, Mapping, NameAccess, OpenFile, Source,
+};
 use crate::hull::checkpoint::log::Log;
 use crate::hull::checkpoint::{Calls, Make, Pair};
+use crate::hull::plan::{IdMaps, IdRange};
 use crate::util::strip_os_error;
 
 /// Why a mapping of a memory file is refused whose offset puts its end
@@ -56,6 +62,8 @@ pub struct Files<'a> {
     /// linuxd's filesystem's root.
     linuxd_root: u32,
     frozen: bool,
+    /// The container's user and group maps.
+    id_maps: &'a IdMaps,
     /// `files.img`, and the image's folder.
     data: OwnedFd,
     folder: &'a sysapi::dir::Dir,
@@ -67,6 +75,8 @@ pub struct Files<'a> {
     closing: Vec<u32>,
     /// The memory file of each token of shared pages.
     memory: BTreeMap<u64, u32>,
+    /// The Unix sockets bound to their names, by token.
+    bound: Vec<u64>,
 }
 
 impl<'a> Files<'a> {
@@ -86,11 +96,13 @@ impl<'a> Files<'a> {
             stdio: request.stdio,
             linuxd_root: request.linuxd_root,
             frozen: request.frozen,
+            id_maps: request.id_maps,
             data,
             folder,
             made: BTreeMap::new(),
             closing: Vec::new(),
             memory: BTreeMap::new(),
+            bound: Vec::new(),
         })
     }
 
@@ -233,6 +245,7 @@ impl<'a> Files<'a> {
         }
         self.make_pipes(calls, &records)?;
         self.make_unix_sockets(calls, &records)?;
+        self.give_names_access(calls, &records, log)?;
         let mut deferred = Deferred::default();
         for (file, record) in image.files.iter().zip(&records) {
             if self.made.contains_key(&file.token) || is_slave(record) {
@@ -424,6 +437,7 @@ impl<'a> Files<'a> {
         let slot = calls.make(&Make::Socket { kind }).map_err(named)?;
         self.made.insert(file.token, slot);
         calls.bind(slot, record.name).map_err(named)?;
+        self.bound.push(file.token);
         let backlog = u32::try_from(state.backlog).unwrap_or(u32::MAX);
         calls.listen(slot, backlog).map_err(named)?;
         for waiting in record.waiting() {
@@ -472,8 +486,8 @@ impl<'a> Files<'a> {
             if let Some(datagram) = record.datagram
                 && let Some(&(_, their_name)) = sockets.by_inbox.get(&datagram.peer)
             {
-                bind_named(calls, file.token, ours, record.name)?;
-                bind_named(calls, peer, theirs, their_name)?;
+                self.bind_named(calls, file.token, ours, record.name)?;
+                self.bind_named(calls, peer, theirs, their_name)?;
             }
             return Ok(());
         }
@@ -489,7 +503,61 @@ impl<'a> Files<'a> {
         }
         let slot = calls.make(&Make::Socket { kind: state.kind }).map_err(named)?;
         self.made.insert(file.token, slot);
-        bind_named(calls, file.token, slot, record.name)
+        self.bind_named(calls, file.token, slot, record.name)
+    }
+
+    /// Binds the Unix socket `token`, in the keeper's slot `slot`, to
+    /// `name`, unless it has none.
+    fn bind_named(
+        &mut self,
+        calls: &mut dyn Calls,
+        token: u64,
+        slot: u32,
+        name: &[u8],
+    ) -> Result<(), String> {
+        if name.is_empty() {
+            return Ok(());
+        }
+        calls
+            .bind(slot, name)
+            .map_err(|why| format!("{}: the socket {token:#x}: {why}", image::FILES))?;
+        self.bound.push(token);
+        Ok(())
+    }
+
+    /// Gives each name a socket was bound to the owner, group and mode it
+    /// showed at the checkpoint, as CRIU does, of `records`, the image's
+    /// files' in order: the keeper made it, so it shows the keeper's. The
+    /// image is not trusted, so an owner or group the container's maps do
+    /// not hold is refused. The kernel gives the keeper only the mode and
+    /// the inside ids the map gives its own ([`Calls::give_name_access`]):
+    /// a name that shows other than the checkpoint's is said in the log.
+    fn give_names_access(
+        &self,
+        calls: &mut dyn Calls,
+        records: &[FileRecord<'_>],
+        log: &mut Log,
+    ) -> Result<(), String> {
+        for (file, record) in self.image.files.iter().zip(records) {
+            let Some(access) = file.name_access else { continue };
+            if !self.bound.contains(&file.token) {
+                continue;
+            }
+            let named =
+                |why: String| format!("{}: the socket {:#x}: {why}", image::FILES, file.token);
+            let path = String::from_utf8_lossy(record.name);
+            held_by_maps(access, self.id_maps)
+                .map_err(|why| named(format!("its name {path}: {why}")))?;
+            let shown = calls.give_name_access(record.name, access).map_err(named)?;
+            if shown != access {
+                log.line(format_args!(
+                    "the socket's name {path} shows {}:{} mode {:04o}, not the checkpoint's {}:{} \
+                     mode {:04o}: the keeper has no capabilities in the container's user map",
+                    shown.owner, shown.group, shown.mode, access.owner, access.group, access.mode
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Connects the datagram socket `file` to the socket it was connected
@@ -664,13 +732,26 @@ fn reopened(path: &[u8], holder: Option<u32>) -> Vec<u8> {
     path.to_vec()
 }
 
-/// Binds the Unix socket `token`, in the keeper's slot `slot`, to `name`,
-/// unless it has none.
-fn bind_named(calls: &mut dyn Calls, token: u64, slot: u32, name: &[u8]) -> Result<(), String> {
-    if name.is_empty() {
-        return Ok(());
+/// Checks that `maps` hold `access`'s owner and group, and that its mode
+/// is permission bits alone. A map the container joined by its path has
+/// no ranges here, and the kernel holds a change of owner to that map.
+fn held_by_maps(access: NameAccess, maps: &IdMaps) -> Result<(), String> {
+    let holds = |ranges: &[IdRange], id: u32| {
+        ranges.is_empty()
+            || ranges
+                .iter()
+                .any(|range| id.checked_sub(range.inside).is_some_and(|n| n < range.size))
+    };
+    if !holds(&maps.users, access.owner) {
+        return Err(format!("its owner {} is not in the container's user map", access.owner));
     }
-    calls.bind(slot, name).map_err(|why| format!("{}: the socket {token:#x}: {why}", image::FILES))
+    if !holds(&maps.groups, access.group) {
+        return Err(format!("its group {} is not in the container's group map", access.group));
+    }
+    if access.mode & !0o7777 != 0 {
+        return Err(format!("its mode {:o} has more than permission bits", access.mode));
+    }
+    Ok(())
 }
 
 /// The order to restore `files` in, as their places in the image: each

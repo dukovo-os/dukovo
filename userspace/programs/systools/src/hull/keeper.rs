@@ -1658,6 +1658,7 @@ mod running {
                 parents: &parents,
                 joined: &joined,
                 process: &plan.process,
+                id_maps: &plan.id_maps,
                 base_filter: filter.as_deref().unwrap_or_default(),
                 sysctl: &plan.sysctl,
                 keeper: startup::SLOT_PROCESS,

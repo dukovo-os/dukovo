@@ -31,7 +31,7 @@ use radix_checkpoint::file::QueueWatch;
 use radix_checkpoint::memory::{read_region, read_run};
 use sysapi::kernel::{new_descriptor, slot_of};
 
-use super::image::{Clocks, copy_range};
+use super::image::{Clocks, NameAccess, copy_range};
 use super::{Area, Calls, Described, Make, Map, Pair, Saved};
 use crate::hull::assemble::kernel::{failed, relative};
 use crate::hull::assemble::{Failed, KEEPER_SPACE, Kernel, System};
@@ -105,6 +105,20 @@ fn nanoseconds(time: Duration) -> u64 {
 /// Whether `status` is `error`.
 fn is(status: Status, error: KernelError) -> bool {
     KernelError::from_status(status) == Some(error)
+}
+
+/// The owner, group and permission bits of a FileStatus's bytes.
+fn access_of(status: &[u8; FileStatus::SIZE]) -> NameAccess {
+    let u32_at = |at: usize| {
+        u32::from_le_bytes([status[at], status[at + 1], status[at + 2], status[at + 3]])
+    };
+    let mode =
+        u16::from_le_bytes([status[FileStatus::OFFSET_MODE], status[FileStatus::OFFSET_MODE + 1]]);
+    NameAccess {
+        owner: u32_at(FileStatus::OFFSET_OWNER),
+        group: u32_at(FileStatus::OFFSET_GROUP),
+        mode: u32::from(mode),
+    }
 }
 
 impl Keeping<'_> {
@@ -435,6 +449,27 @@ impl Calls for Keeping<'_> {
         }
     }
 
+    fn name_access(&mut self, path: &[u8]) -> Result<Option<NameAccess>, Failed> {
+        let text = String::from_utf8_lossy(path);
+        let mut status = [0u8; FileStatus::SIZE];
+        let view = self.view_slot();
+        match directory::stat(&SYS, view, relative(&text), PathFlags::NO_FOLLOW, &mut status) {
+            Ok(()) if status[FileStatus::OFFSET_KIND] == FileKind::Socket as u8 => {
+                Ok(Some(access_of(&status)))
+            }
+            Ok(()) => Ok(None),
+            Err(status)
+                if matches!(
+                    FileError::from_status(status),
+                    Some(FileError::NotFound | FileError::NotDirectory | FileError::Outside)
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(status) => Err(failed(&format!("looking at {text}"))(status)),
+        }
+    }
+
     fn space_of(&mut self, process: u32) -> Result<u32, Failed> {
         self.kernel.make("its address space", |to| process::address_space(&SYS, process, to))
     }
@@ -710,6 +745,32 @@ impl Calls for Keeping<'_> {
             }
             done => done.map_err(failed(&format!("binding {text}"))),
         }
+    }
+
+    fn give_name_access(&mut self, path: &[u8], access: NameAccess) -> Result<NameAccess, Failed> {
+        let text = String::from_utf8_lossy(path).into_owned();
+        let view = self.view_slot();
+        let keep = directory::KEEP;
+        let set = |what: &str, (owner, group, mode): (u32, u32, u32)| {
+            let at = relative(&text);
+            match directory::set_access(&SYS, view, at, PathFlags::NO_FOLLOW, owner, group, mode) {
+                Ok(()) => Ok(()),
+                // The keeper has no capabilities in the container's map:
+                // the name keeps what it shows, which the restore logs.
+                Err(status) if is(status, KernelError::NotPermitted) => Ok(()),
+                Err(status) => Err(failed(&format!("changing the {what} of {text}"))(status)),
+            }
+        };
+        // The mode first: the keeper may change it only while the name
+        // shows the inside ids it made it with.
+        set("mode", (keep, keep, access.mode))?;
+        let shown =
+            self.name_access(path)?.ok_or_else(|| format!("{text}: no socket's name is there"))?;
+        if (shown.owner, shown.group) == (access.owner, access.group) {
+            return Ok(shown);
+        }
+        set("owner", (access.owner, access.group, keep))?;
+        self.name_access(path)?.ok_or_else(|| format!("{text}: no socket's name is there"))
     }
 
     fn listen(&mut self, socket: u32, backlog: u32) -> Result<(), Failed> {

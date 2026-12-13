@@ -35,7 +35,7 @@ use radix_checkpoint::tags;
 use radix_checkpoint::thread::Seccomp;
 use sysapi::dir::Dir;
 
-use super::image::{self, Clocks, Folder, Image, Mapping, Options};
+use super::image::{self, Clocks, Folder, Image, Mapping, NameAccess, Options};
 use super::log::{self, Log};
 use super::restore::{self, Restored};
 use super::save::{self, Done};
@@ -44,7 +44,7 @@ use super::{Area, Calls, Described, Make, Map, Pair, Saved};
 use super::{kernel, linuxd};
 use crate::hull::assemble::tests::Fake as System;
 use crate::hull::assemble::{Failed, Joined};
-use crate::hull::plan::{Membership, Namespaces, Setting};
+use crate::hull::plan::{IdMaps, Membership, Namespaces, Setting};
 
 /// The keeper's slot of process 1, which it made.
 const FIRST: u32 = 900;
@@ -239,6 +239,11 @@ fn area(start: u64, pages: u64, kind: RegionKind, path: &[u8]) -> Area {
     }
 }
 
+/// What a name the keeper binds a socket to shows: the inside ids the
+/// container's map gives the person, 0, and the mode its file mode mask
+/// of 022 leaves.
+const KEEPERS_NAME: NameAccess = NameAccess { owner: 0, group: 0, mode: 0o755 };
+
 /// A kernel that records each call in the words of the fake system of
 /// `assemble`'s tests, which makes the objects.
 struct Fake {
@@ -270,6 +275,8 @@ struct Fake {
     socket_kinds: BTreeMap<u32, u32>,
     /// The name each Unix socket was bound to, by slot.
     bound: BTreeMap<u32, Vec<u8>>,
+    /// What each socket's name in the view shows.
+    names: BTreeMap<Vec<u8>, NameAccess>,
     /// The connected stream sockets, by slot: the ends of a stream pair,
     /// and a stream socket that connected.
     connected_streams: BTreeSet<u32>,
@@ -295,6 +302,7 @@ impl Fake {
             flying: Vec::new(),
             socket_kinds: BTreeMap::new(),
             bound: BTreeMap::new(),
+            names: BTreeMap::new(),
             connected_streams: BTreeSet::new(),
             sent: BTreeSet::new(),
         }
@@ -515,6 +523,10 @@ impl Calls for Fake {
         self.call(format!("node_at {}", String::from_utf8_lossy(path)))?;
         Ok(self.nodes.get(path).copied())
     }
+    fn name_access(&mut self, path: &[u8]) -> Result<Option<NameAccess>, Failed> {
+        self.call(format!("name_access {}", String::from_utf8_lossy(path)))?;
+        Ok(self.names.get(path).copied())
+    }
 
     fn space_of(&mut self, process: u32) -> Result<u32, Failed> {
         let space = self.system.make(format!("space_of {process}"))?;
@@ -652,7 +664,22 @@ impl Calls for Fake {
     fn bind(&mut self, socket: u32, path: &[u8]) -> Result<(), Failed> {
         self.call(format!("bind {socket} {}", String::from_utf8_lossy(path)))?;
         self.bound.insert(socket, path.to_vec());
+        self.names.insert(path.to_vec(), KEEPERS_NAME);
         Ok(())
+    }
+    /// As the kernel through the container's view: the keeper, in no user
+    /// map, has no capabilities in it, so it changes the mode of a name
+    /// that shows its own inside ids, and is refused any other owner or
+    /// group, which leaves the name as it was.
+    fn give_name_access(&mut self, path: &[u8], access: NameAccess) -> Result<NameAccess, Failed> {
+        let text = String::from_utf8_lossy(path).into_owned();
+        self.call(format!(
+            "give_name_access {text} {}:{} {:o}",
+            access.owner, access.group, access.mode
+        ))?;
+        let name = self.names.get_mut(path).ok_or_else(|| format!("{text}: not_found"))?;
+        name.mode = access.mode;
+        Ok(*name)
     }
     fn listen(&mut self, socket: u32, backlog: u32) -> Result<(), Failed> {
         self.call(format!("listen {socket} {backlog}"))
@@ -1321,6 +1348,7 @@ fn restore_with(
         parents,
         joined: &joined,
         process: &plan.process,
+        id_maps: &plan.id_maps,
         base_filter: b"filter",
         sysctl,
         keeper: KEEPER,
@@ -1334,6 +1362,40 @@ fn restore_with(
         linuxd_root: LINUXD_ROOT,
     };
     let restored = restore::restore(&mut fake, &request, &mut Log::none());
+    (restored, fake)
+}
+
+/// Restores `image` from `dir` by a fake with nothing made, in a
+/// container whose maps are `id_maps`, writing its log to `log`.
+fn restore_mapped(
+    image: &Image,
+    dir: Dir,
+    id_maps: &IdMaps,
+    log: &mut Log,
+) -> (Result<Restored, String>, Fake) {
+    let mut fake = Fake::new(Vec::new());
+    let joined = joined();
+    let plan = crate::hull::assemble::tests::plan();
+    let request = restore::Request {
+        image,
+        folders: &[dir],
+        parents: &[],
+        joined: &joined,
+        process: &plan.process,
+        id_maps,
+        base_filter: b"filter",
+        sysctl: &[],
+        keeper: KEEPER,
+        stdio: STDIO,
+        frozen: false,
+        own_space: true,
+        namespaces: own_namespaces(),
+        tcp_established: false,
+        file_locks: false,
+        linuxd: CONTROL,
+        linuxd_root: LINUXD_ROOT,
+    };
+    let restored = restore::restore(&mut fake, &request, log);
     (restored, fake)
 }
 
@@ -1726,6 +1788,7 @@ fn restore_into(
         parents: &[],
         joined,
         process: &plan.process,
+        id_maps: &plan.id_maps,
         base_filter: b"filter",
         sysctl: &[],
         keeper: KEEPER,
@@ -1796,6 +1859,7 @@ fn a_restore_refuses_what_it_was_not_asked_to_take() {
         content: None,
         holders: Vec::new(),
         stdio: None,
+        name_access: None,
     });
     let dir = open(&folder("pre-dump-restore"));
     let (restored, _) = restore_image(&locked, dir, false, None);

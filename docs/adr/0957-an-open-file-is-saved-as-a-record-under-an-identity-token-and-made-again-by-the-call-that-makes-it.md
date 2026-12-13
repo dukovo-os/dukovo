@@ -77,6 +77,15 @@ these kinds, with the exceptions criu.org lists.
   connected stream socket, whose name reaches no other socket
   (`not_permitted`): Hull binds a listening socket, a socket made alone
   and each end of a datagram pair to its name before it restores it.
+  A name the keeper binds shows the keeper's owner and mode, so Hull
+  carries the owner, group and mode each bound name showed in the
+  container's view at the checkpoint (`name_access` in _files.json_),
+  refuses an owner or group the container's maps do not hold, and gives
+  the name its mode back through the view, as CRIU does. The keeper is
+  in no user map and so has no capabilities in the container's: the
+  kernel gives it no owner or group but the inside ids the map gives its
+  own (`not_permitted`), and the restore's log says which names keep
+  those.
 - **Descriptors in flight** are described by token like any file and may be
   held by no process; Hull makes them and passes their slots in `passed`.
   As a file once sent is restored no more, Hull restores each file in

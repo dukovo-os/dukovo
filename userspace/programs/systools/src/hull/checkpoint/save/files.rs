@@ -157,6 +157,16 @@ impl Walk<'_, '_> {
         if let Some(memory) = record.memory {
             self.walked.memory_files.insert(memory.pages);
         }
+        // A connected stream socket's name is its listener's, which it
+        // takes without being bound.
+        let bound = record.kind == FileKind::UnixSocket
+            && !record.name.is_empty()
+            && record.stream.is_none();
+        let name_access = if bound {
+            self.calls.name_access(record.name).map_err(|why| format!("{}: {why}", named()))?
+        } else {
+            None
+        };
         let token = record.token;
         self.seen.insert(token, self.walked.files.len());
         self.walked.files.push(OpenFile {
@@ -166,6 +176,7 @@ impl Walk<'_, '_> {
             content,
             holders: holder.into_iter().collect(),
             stdio: None,
+            name_access,
         });
         if let Some(socket) = socket {
             let data = extent(offset + own, theirs);

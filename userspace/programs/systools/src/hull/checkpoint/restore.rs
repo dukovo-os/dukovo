@@ -56,7 +56,7 @@ use super::log::Log;
 use super::stats::Restore;
 use super::{Calls, Make, Map, micros};
 use crate::hull::assemble::{self, Joined, Made};
-use crate::hull::plan::{Membership, Namespaces, ProcessPlan, Setting};
+use crate::hull::plan::{IdMaps, Membership, Namespaces, ProcessPlan, Setting};
 use crate::util::strip_os_error;
 pub use files::Deferred;
 
@@ -74,6 +74,9 @@ pub struct Request<'a> {
     /// The container's process, as `config.json` gives it: the
     /// credentials and limits each process's record must lie within.
     pub process: &'a ProcessPlan,
+    /// The container's user and group maps, which hold every owner and
+    /// group a socket's name is given.
+    pub id_maps: &'a IdMaps,
     /// The container's seccomp filter, the first of every chain.
     pub base_filter: &'a [u8],
     /// The network settings the bundle's `linux.sysctl` names.

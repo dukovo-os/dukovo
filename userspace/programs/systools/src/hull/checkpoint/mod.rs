@@ -59,7 +59,7 @@ use radix_abi::checkpoint::PageRun;
 use radix_checkpoint::file::QueueWatch;
 
 use crate::hull::assemble::{Failed, System};
-use image::Clocks;
+use image::{Clocks, NameAccess};
 pub use kernel::Keeping;
 
 /// How long a checkpoint waits for the container's threads to settle
@@ -237,6 +237,10 @@ pub trait Calls {
     /// The node number of the file `path` names in the view, through
     /// links as an open goes, or none if it names none there.
     fn node_at(&mut self, path: &[u8]) -> Result<Option<u64>, Failed>;
+    /// The owner, group and mode the socket's name `path` shows in the
+    /// view, a link at its end not followed, or none if no socket's name
+    /// is there.
+    fn name_access(&mut self, path: &[u8]) -> Result<Option<NameAccess>, Failed>;
 
     /// The address space of the process in slot `process`.
     fn space_of(&mut self, process: u32) -> Result<u32, Failed>;
@@ -305,6 +309,15 @@ pub trait Calls {
     /// Names the Unix socket in slot `socket` `path`, in place of a
     /// socket node left there.
     fn bind(&mut self, socket: u32, path: &[u8]) -> Result<(), Failed>;
+    /// Gives the socket's name `path` in the view, a link at its end not
+    /// followed, the mode `access` says, then its owner and group, each
+    /// where the kernel lets the keeper: what the name shows after. The
+    /// keeper is in no user map, so through the view it has no
+    /// capabilities in the container's (radix-directory(2)'s
+    /// `set_access`): the kernel refuses it an owner or group other than
+    /// the inside ids the map gives its own, and a mode of a name that
+    /// shows others, which the name then keeps.
+    fn give_name_access(&mut self, path: &[u8], access: NameAccess) -> Result<NameAccess, Failed>;
     /// Has the Unix socket in slot `socket` listen, with `backlog`.
     fn listen(&mut self, socket: u32, backlog: u32) -> Result<(), Failed>;
     /// Connects the Unix socket in slot `socket` to the one named `path`.

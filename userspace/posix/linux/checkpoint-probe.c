@@ -959,8 +959,17 @@ static int verify_listener(void) {
 	close(accepted);
 	close(backlog_client);
 	backlog_client = connect_waiting("backlog-bytes");
-	return backlog_client >= 0 ? note(PASS, "a connection that waited to be accepted, with its bytes")
-	                           : note(FAIL, "a new waiting connection: %s", strerror(errno));
+	if(backlog_client >= 0)
+		return note(PASS, "a connection that waited to be accepted, with its bytes");
+	int error = errno;
+	struct stat name;
+	if(lstat(path_in("listen.sock"), &name) != 0)
+		return note(FAIL, "a new waiting connection: %s, and lstat: %s", strerror(error), strerror(errno));
+	// A connect needs write permission on the name, which a restore makes
+	// again: its mode and owner say why a connect is refused.
+	return note(FAIL, "a new waiting connection: %s; the name has mode %04o, owner %u:%u, and the probe is %u:%u",
+	            strerror(error), (unsigned)(name.st_mode & 07777), (unsigned)name.st_uid, (unsigned)name.st_gid,
+	            (unsigned)geteuid(), (unsigned)getegid());
 }
 
 // Event files.

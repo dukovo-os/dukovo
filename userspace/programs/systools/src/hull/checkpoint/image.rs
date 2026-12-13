@@ -513,6 +513,24 @@ pub struct OpenFile {
     /// which of process 1's standard descriptors it was, which a restore
     /// gives the new runtime's of that number.
     pub stdio: Option<u32>,
+    /// For a Unix socket bound to a name: what the name showed, if a
+    /// socket's name was still there.
+    pub name_access: Option<NameAccess>,
+}
+
+/// The owner, group and mode a bound Unix socket's name showed in the
+/// container's view at the checkpoint, which a restore gives the name it
+/// makes again, as CRIU does: made by the keeper, the name would show the
+/// keeper's, and a connect needs the write bit the program's own had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameAccess {
+    /// The owner, as the container's user map numbers it.
+    pub owner: u32,
+    /// The group, likewise.
+    pub group: u32,
+    /// The permission bits, `st_mode & 07777`.
+    pub mode: u32,
 }
 
 /// A descriptor that holds an open file.

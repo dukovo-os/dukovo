@@ -16,9 +16,12 @@ use radix_checkpoint::file::{
 use radix_checkpoint::tags;
 
 use super::{
-    Fake, Options, Proc, checkpoint, counter, file_record, image_by, image_of, request, restore_by,
-    restore_image,
+    Fake, KEEPERS_NAME, Options, Proc, checkpoint, counter, file_record, folder, image_by,
+    image_of, request, restore_by, restore_image, restore_mapped,
 };
+use crate::hull::checkpoint::image::NameAccess;
+use crate::hull::checkpoint::log::Log;
+use crate::hull::plan::{IdMaps, IdRange};
 
 const STREAM: u32 = SocketType::Stream.raw();
 const DATAGRAM: u32 = SocketType::Datagram.raw();
@@ -280,4 +283,95 @@ fn a_connection_whose_other_end_was_closed_is_made_whole_and_that_end_closed_aft
     let (done, _) = checkpoint(&mut fake, &request(Options::default()), "peer-outside");
     let why = done.unwrap_err();
     assert!(why.contains("whose other end is outside the container"), "{why}");
+}
+
+/// An image of process 1 listening on `/state/listen.sock`, whose name
+/// showed `access`, with a stream socket accepted from it, which has the
+/// listener's name without being bound to it.
+fn listening_with_name(name: &str, access: NameAccess) -> (super::Image, sysapi::dir::Dir) {
+    let mut first = Proc::new(1, 0);
+    first.files = vec![
+        (3, listening_socket(0xa0, b"/state/listen.sock", (0xa01, 0xa02))),
+        (4, stream_socket(0xa1, (0xa11, 0xa12), b"/state/listen.sock", &[])),
+        (5, stream_socket(0xa2, (0xa12, 0xa11), b"", &[])),
+    ];
+    let mut second = Proc::new(2, 1);
+    second.files = vec![(3, stream_socket(0xa3, (0xa02, 0xa01), b"", &[]))];
+    let mut fake = Fake::new(vec![first, second]);
+    fake.names.insert(b"/state/listen.sock".to_vec(), access);
+    image_by(name, fake)
+}
+
+/// Maps of 65,536 ids from 0, as Podman gives a person's container.
+fn podman_maps() -> IdMaps {
+    let all = vec![IdRange { inside: 0, outside: 1000, size: 65_536 }];
+    IdMaps { users: all.clone(), groups: all, namespace: true }
+}
+
+#[test]
+fn a_bound_name_is_given_back_the_mode_and_owner_it_showed() {
+    let shown = NameAccess { owner: 0, group: 0, mode: 0o777 };
+    let (image, dir) = listening_with_name("name-access", shown);
+    let access: Vec<_> = image.files.iter().map(|file| (file.token, file.name_access)).collect();
+    // The accepted socket takes the listener's name unbound, so its own
+    // is not looked at.
+    assert_eq!(access[..2], [(0xa0, Some(shown)), (0xa1, None)]);
+    let (restored, fake) = restore_mapped(&image, dir, &podman_maps(), &mut Log::none());
+    restored.unwrap();
+    let bound = fake.at(&format!("bind {} /state/listen.sock", slot_of(&fake, 0xa0)));
+    fake.after(bound, "give_name_access /state/listen.sock 0:0 777");
+    assert_eq!(fake.names[b"/state/listen.sock".as_slice()], shown);
+    assert_eq!(fake.system.all("give_name_access ").len(), 1);
+}
+
+#[test]
+fn a_name_keeps_the_keepers_owner_the_kernel_refuses_it_and_the_log_says_so() {
+    let shown = NameAccess { owner: 1000, group: 1000, mode: 0o777 };
+    let (image, dir) = listening_with_name("name-access-owner", shown);
+    let logged = folder("name-access-owner-log").join("restore.log");
+    let mut log = Log::to(std::fs::File::create(&logged).unwrap());
+    let (restored, fake) = restore_mapped(&image, dir, &podman_maps(), &mut log);
+    restored.unwrap();
+    // The mode a connect needs is given whatever the owner.
+    let name = fake.names[b"/state/listen.sock".as_slice()];
+    assert_eq!(name, NameAccess { mode: 0o777, ..KEEPERS_NAME });
+    let text = std::fs::read_to_string(&logged).unwrap();
+    assert!(
+        text.contains(
+            "the socket's name /state/listen.sock shows 0:0 mode 0777, not the checkpoint's \
+             1000:1000 mode 0777"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_name_owner_or_group_outside_the_containers_maps_is_refused() {
+    let only_root = IdMaps {
+        users: vec![IdRange { inside: 0, outside: 1000, size: 1 }],
+        groups: vec![IdRange { inside: 0, outside: 1000, size: 1 }],
+        namespace: true,
+    };
+    let cases = [
+        (
+            NameAccess { owner: 1000, group: 0, mode: 0o755 },
+            "its owner 1000 is not in the container's user map",
+        ),
+        (
+            NameAccess { owner: 0, group: 1, mode: 0o755 },
+            "its group 1 is not in the container's group map",
+        ),
+        (
+            NameAccess { owner: 0, group: 0, mode: 0o10755 },
+            "its mode 10755 has more than permission bits",
+        ),
+    ];
+    for (at, (shown, why)) in cases.into_iter().enumerate() {
+        let (image, dir) = listening_with_name(&format!("name-access-refused-{at}"), shown);
+        let (restored, fake) = restore_mapped(&image, dir, &only_root, &mut Log::none());
+        let error = restored.unwrap_err();
+        assert!(error.contains("the socket 0xa0: its name /state/listen.sock: "), "{error}");
+        assert!(error.ends_with(why), "{error}");
+        assert!(!fake.has("give_name_access "), "{:#?}", fake.calls());
+    }
 }
