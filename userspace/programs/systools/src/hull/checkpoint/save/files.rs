@@ -211,6 +211,11 @@ impl Walk<'_, '_> {
         if !options.file_locks && record.locks().next().is_some() {
             return Err("it holds a lock: checkpoint with --file-locks".into());
         }
+        if record.kind == FileKind::Inet && !self.request.in_space {
+            return Err("a network socket on the person's own network, which a restore cannot \
+                        make again: give the container a network namespace"
+                .into());
+        }
         let by_path = matches!(record.kind, FileKind::File | FileKind::Directory | FileKind::Fifo);
         let netlink = self.linuxd.socket_of(record).is_some();
         if by_path && !netlink && record.path.is_none_or(|path| path.first() != Some(&b'/')) {

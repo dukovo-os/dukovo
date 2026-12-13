@@ -1607,7 +1607,8 @@ mod running {
                 first: (first.slot, first.machine),
                 exec: &exec,
                 own_space: network::changeable(&plan.network).is_ok(),
-                own_ipc: plan.namespaces.ipc == Membership::New,
+                in_space: plan.network != Network::Host,
+                namespaces: plan.namespaces,
                 linuxd: self.control?,
             };
             let mut calls = self.keeping();
@@ -1663,7 +1664,7 @@ mod running {
                 stdio: stdio.each_ref().map(sysapi::kernel::slot_of),
                 frozen: asked.frozen,
                 own_space,
-                own_ipc: plan.namespaces.ipc == Membership::New,
+                namespaces: plan.namespaces,
                 tcp_established: asked.tcp_established,
                 file_locks: asked.file_locks,
                 linuxd: self.control?,

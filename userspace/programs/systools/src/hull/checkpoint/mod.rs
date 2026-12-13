@@ -24,15 +24,17 @@
 //! The keeper's own log, `keeper.log` in the container's state folder, has
 //! the one line of the failure.
 //!
-//! What no image carries, each refused by name as it is met: a process
-//! that `hull exec` started, whose parent is the keeper; a pipe, socket or
-//! terminal whose other end is outside the container, but process 1's
-//! standard descriptors, which a restore gives the new runtime's of the
-//! same number, as it does a file of the machine's process 1 holds as one;
-//! a Unix socket bound to a name that is not an absolute
-//! path; a System V segment no process attaches, whose bytes Hull reads
-//! through a mapping; and a thread inside the vDSO, as the kernel does not
-//! name the vDSO's build for a restore to compare.
+//! What no image carries, each refused by name as it is met: a container
+//! in its maker's IPC namespace or in another process's pid namespace,
+//! before it is frozen; a network socket of one on the person's own
+//! network; a process that `hull exec` started, whose parent is the
+//! keeper; a pipe, socket or terminal whose other end is outside the
+//! container, but process 1's standard descriptors, which a restore gives
+//! the new runtime's of the same number, as it does a file of the
+//! machine's process 1 holds as one; a Unix socket bound to a name that is
+//! not an absolute path; a System V segment no process attaches, whose
+//! bytes Hull reads through a mapping; and a thread inside the vDSO, as
+//! the kernel does not name the vDSO's build for a restore to compare.
 //!
 //! The keeper reads and makes the System V objects through the capability
 //! to the container's own memory filesystem that `memory_filesystem` gave

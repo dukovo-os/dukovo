@@ -44,7 +44,7 @@ use super::stats;
 use super::{Area, Calls, Described, Make, Map, Pair, Saved};
 use crate::hull::assemble::tests::Fake as System;
 use crate::hull::assemble::{Failed, Joined};
-use crate::hull::plan::Setting;
+use crate::hull::plan::{Membership, Namespaces, Setting};
 
 /// The keeper's slot of process 1, which it made.
 const FIRST: u32 = 900;
@@ -727,6 +727,12 @@ fn container() -> Vec<Proc> {
     vec![third, first, second]
 }
 
+/// The namespaces of a container with one of its own of every type.
+fn own_namespaces() -> Namespaces {
+    let new = Membership::New;
+    Namespaces { pid: new, ipc: new, uts: new, mount: new, cgroup: new, user: new }
+}
+
 /// A checkpoint request of the container `checkpoint-test`.
 fn request(options: Options) -> save::Request<'static> {
     save::Request {
@@ -736,7 +742,8 @@ fn request(options: Options) -> save::Request<'static> {
         first: (FIRST, 4001),
         exec: &[],
         own_space: true,
-        own_ipc: true,
+        in_space: true,
+        namespaces: own_namespaces(),
         linuxd: CONTROL,
     }
 }
@@ -881,6 +888,54 @@ fn each_refusal_names_what_and_leaves_the_container_running() {
         assert!(fake.has("thaw") && fake.has("set_quiet false"), "{name}: {:#?}", fake.calls());
         assert!(!fake.has("stop"), "{name}");
     }
+}
+
+#[test]
+fn a_container_in_its_makers_ipc_namespace_or_anothers_numbers_is_refused_before_freezing() {
+    let cases = [
+        (
+            "maker-ipc",
+            Namespaces { ipc: Membership::Maker, ..own_namespaces() },
+            "the container is in its maker's IPC namespace, whose System V objects are",
+        ),
+        (
+            "joined-pid",
+            Namespaces { pid: Membership::Of(77), ..own_namespaces() },
+            "the container shares the process numbers of process 77,",
+        ),
+    ];
+    for (name, namespaces, said) in cases {
+        let mut fake = Fake::new(container());
+        let asked = save::Request { namespaces, ..request(Options::default()) };
+        let (done, _) = checkpoint(&mut fake, &asked, name);
+        let why = done.unwrap_err();
+        assert!(why.starts_with(said), "{name}: {why}");
+        assert!(!fake.has("frozen") && !fake.has("freeze"), "{name}: {:#?}", fake.calls());
+    }
+    // Another process's IPC namespace is that process's to carry, as CRIU
+    // dumps none it was not asked to: no System V object is asked for, and
+    // a mapped segment alone is refused (`each_refusal_names_what_...`).
+    let mut fake = Fake::new(container());
+    let joined = Namespaces { ipc: Membership::Of(77), ..own_namespaces() };
+    let asked = save::Request { namespaces: joined, ..request(Options::default()) };
+    let (done, _) = checkpoint(&mut fake, &asked, "joined-ipc");
+    done.unwrap();
+    assert!(!fake.has("ipc_records"), "{:#?}", fake.calls());
+}
+
+#[test]
+fn a_network_socket_on_the_persons_own_network_is_refused_and_the_container_goes_on() {
+    let mut processes = container();
+    processes[2].files.push((7, udp_socket(0xa0)));
+    let mut fake = Fake::new(processes);
+    let asked = save::Request { own_space: false, in_space: false, ..request(Options::default()) };
+    let (done, _) = checkpoint(&mut fake, &asked, "host-udp");
+    assert_eq!(
+        done.unwrap_err(),
+        "descriptor 7 of process 2: a network socket on the person's own network, which a \
+         restore cannot make again: give the container a network namespace"
+    );
+    assert!(fake.has("thaw") && !fake.has("stop") && !fake.has("set_quiet"));
 }
 
 #[test]
@@ -1217,7 +1272,7 @@ fn restore_with(
         stdio: STDIO,
         frozen,
         own_space: true,
-        own_ipc: true,
+        namespaces: own_namespaces(),
         tcp_established: false,
         file_locks: false,
         linuxd: CONTROL,
@@ -1587,6 +1642,62 @@ fn a_frozen_restore_leaves_its_network_sockets_and_quiet_space_to_resume() {
     // The keeper thaws the domain itself, once the container's DHCP
     // clients have started.
     assert!(!fake.has("thaw"));
+}
+
+/// Restores `image` from `dir`, by a fake with nothing made, into a
+/// container whose objects are `joined` and namespaces `namespaces`.
+fn restore_into(
+    image: &Image,
+    dir: Dir,
+    joined: &Joined,
+    namespaces: Namespaces,
+) -> (Result<Restored, String>, Fake) {
+    let mut fake = Fake::new(Vec::new());
+    let plan = crate::hull::assemble::tests::plan();
+    let request = restore::Request {
+        image,
+        folders: &[dir],
+        parents: &[],
+        joined,
+        process: &plan.process,
+        base_filter: b"filter",
+        sysctl: &[],
+        keeper: KEEPER,
+        stdio: STDIO,
+        frozen: false,
+        own_space: joined.network.is_some(),
+        namespaces,
+        tcp_established: false,
+        file_locks: false,
+        linuxd: CONTROL,
+        linuxd_root: LINUXD_ROOT,
+    };
+    let restored = restore::restore(&mut fake, &request, &mut Log::none());
+    (restored, fake)
+}
+
+#[test]
+fn a_restore_into_anothers_numbers_or_of_sockets_onto_the_persons_network_is_refused() {
+    let mut processes = container();
+    processes[2].files.push((7, udp_socket(0xa0)));
+    let (image, dir) = image_of("refused-pid", processes.clone());
+    let joined_pid = Namespaces { pid: Membership::Of(77), ..own_namespaces() };
+    let (restored, fake) = restore_into(&image, dir, &joined(), joined_pid);
+    assert_eq!(
+        restored.unwrap_err(),
+        "the container shares the process numbers of process 77, and a restore numbers \
+         processes only in a number space of the container's own"
+    );
+    assert!(!fake.has("freeze") && !fake.has("restore "), "{:#?}", fake.calls());
+    let (image, dir) = image_of("refused-host", processes);
+    let host = Joined { network: None, ..joined() };
+    let (restored, fake) = restore_into(&image, dir, &host, own_namespaces());
+    assert_eq!(
+        restored.unwrap_err(),
+        "the image holds network sockets, and the container is on the person's own network, \
+         where a restore makes none"
+    );
+    assert!(!fake.has("freeze") && !fake.has("restore_socket"), "{:#?}", fake.calls());
 }
 
 #[test]

@@ -56,7 +56,7 @@ use super::log::Log;
 use super::stats::Restore;
 use super::{Calls, Make, Map, micros};
 use crate::hull::assemble::{self, Joined, Made};
-use crate::hull::plan::{ProcessPlan, Setting};
+use crate::hull::plan::{Membership, Namespaces, ProcessPlan, Setting};
 use crate::util::strip_os_error;
 pub use files::Deferred;
 
@@ -87,8 +87,9 @@ pub struct Request<'a> {
     pub frozen: bool,
     /// Whether the container has a network space of its own.
     pub own_space: bool,
-    /// Whether it has an IPC namespace of its own.
-    pub own_ipc: bool,
+    /// Its namespaces, as `config.json` names them: an IPC namespace of
+    /// its own is where the image's System V objects are made.
+    pub namespaces: Namespaces,
     /// `--tcp-established`: the image's established TCP connections are
     /// taken, as CRIU takes them only when asked.
     pub tcp_established: bool,
@@ -245,7 +246,7 @@ impl Restoring<'_, '_> {
         }
         linuxd::adopt(self.calls.system(), self.request.linuxd, &image.linuxd)
             .map_err(|why| format!("{}: {why}", image::LINUXD))?;
-        if self.request.own_ipc {
+        if self.request.namespaces.ipc == Membership::New {
             self.segments = files.make_ipc(self.calls, &self.machines)?;
         }
         for process in &image.processes {
@@ -268,14 +269,27 @@ impl Restoring<'_, '_> {
 
     /// Refuses what the image holds that the restore was not asked to
     /// take, as CRIU does: an established TCP connection without
-    /// `--tcp-established`, a lock without `--file-locks`; and System V
+    /// `--tcp-established`, a lock without `--file-locks`; System V
     /// objects, for a container with no IPC namespace of its own to make
-    /// them in.
+    /// them in; network sockets, for one on the person's own network; and
+    /// any image, for one in another process's number space, which the
+    /// keeper cannot number processes in.
     fn check_options(&self) -> Result<(), String> {
         let image = self.request.image;
-        if !self.request.own_ipc && !image.ipc.is_empty() {
+        if let Membership::Of(pid) = self.request.namespaces.pid {
+            return Err(format!(
+                "the container shares the process numbers of process {pid}, and a restore \
+                 numbers processes only in a number space of the container's own"
+            ));
+        }
+        if self.request.namespaces.ipc != Membership::New && !image.ipc.is_empty() {
             return Err("the image holds System V objects, and the container has no IPC \
                         namespace of its own"
+                .into());
+        }
+        if self.request.joined.network.is_none() && !image.sockets.is_empty() {
+            return Err("the image holds network sockets, and the container is on the person's \
+                        own network, where a restore makes none"
                 .into());
         }
         if !self.request.tcp_established {

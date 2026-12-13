@@ -54,6 +54,7 @@ use super::log::{self, Log};
 use super::stats::{self, Dump};
 use super::{Area, Calls, SETTLE_TIME, Saved, micros};
 use crate::hull::keeper::FREEZE_TIME;
+use crate::hull::plan::{Membership, Namespaces};
 use crate::util::strip_os_error;
 
 /// The most threads a process may have, as the image reads them.
@@ -77,9 +78,13 @@ pub struct Request<'a> {
     /// Whether the container has a network space of its own, which is
     /// quieted and whose settings go in the image.
     pub own_space: bool,
-    /// Whether it has an IPC namespace of its own, whose System V objects
-    /// go in the image.
-    pub own_ipc: bool,
+    /// Whether it is in a network space, its own or another process's,
+    /// which a restore makes its network sockets in: a container on the
+    /// person's own network is in none.
+    pub in_space: bool,
+    /// Its namespaces, as `config.json` names them: the System V objects
+    /// of an IPC namespace of its own go in the image.
+    pub namespaces: Namespaces,
     /// The keeper's slot of its end of linuxd's control socket.
     pub linuxd: u32,
 }
@@ -109,6 +114,7 @@ pub fn checkpoint(
         image::check_parent(request.id, &parent.header)
             .map_err(|why| format!("--parent-path {path}: {why}"))?;
     }
+    check_namespaces(request.namespaces)?;
     let mut log = Log::to(work.create(log::DUMP)?);
     let began = Instant::now();
     let paused = calls.frozen()?;
@@ -168,6 +174,28 @@ pub fn checkpoint(
     work.write(stats::DUMP, &stats.bytes())?;
     log.line(format_args!("done in {} us", micros(began.elapsed())));
     Ok(Done { stopped, stats })
+}
+
+/// Refuses, before anything is frozen, a container in namespaces no image
+/// carries: its maker's IPC namespace, whose System V objects are the
+/// machine's `/devices/shm`'s, which every other program changes and
+/// whose semaphores the end of the container's processes undoes; and
+/// another process's number space, which a restore cannot number its
+/// processes in, as only the container's own is the keeper's to number.
+fn check_namespaces(namespaces: Namespaces) -> Result<(), String> {
+    if namespaces.ipc == Membership::Maker {
+        return Err("the container is in its maker's IPC namespace, whose System V objects are \
+                    the machine's /devices/shm and go in no image: give it an IPC namespace of \
+                    its own"
+            .into());
+    }
+    if let Membership::Of(pid) = namespaces.pid {
+        return Err(format!(
+            "the container shares the process numbers of process {pid}, and a restore numbers \
+             processes only in a number space of the container's own"
+        ));
+    }
+    Ok(())
 }
 
 /// Settles the frozen domain, within [`SETTLE_TIME`].
@@ -443,7 +471,7 @@ impl Walk<'_, '_> {
     /// are read through its first mapping.
     fn ipc(&mut self, found: &[Found]) -> Result<Ipc, String> {
         let mut ipc = Ipc::default();
-        if self.request.own_ipc {
+        if self.request.namespaces.ipc == Membership::New {
             for record in self.calls.ipc_records()? {
                 let read = IpcRecord::read(&record)
                     .map_err(|why| format!("a System V object's record: {}", record_error(why)))?;

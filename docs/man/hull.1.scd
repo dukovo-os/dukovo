@@ -352,6 +352,12 @@ does, as the programs in it did.
 	the image path. Both are made with mode 0700, and the image files
 	with 0600, as the image holds the container's memory.
 
+	A container in its maker's IPC namespace, whose System V objects
+	are the machine's _/devices/shm_, or in the pid namespace of
+	another process, which a restore cannot number processes in, is
+	refused before anything is frozen; so is, when it is met, a
+	network socket of a container on the person's own network.
+
 	The steps, in order: freeze the container's domain if it is not
 	paused already, failing if its threads do not stop within 10 s;
 	settle it (ADR 0953), waiting up to 5 s for every thread to come
