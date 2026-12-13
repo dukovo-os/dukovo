@@ -132,8 +132,9 @@ pub enum Make {
     /// folder's with `directory`.
     Open { path: Vec<u8>, rights: u64, directory: bool },
     /// A file made anew in the folder of `path` in the view, which then
-    /// has no name: a deleted file, which its content fills.
-    Ghost { path: Vec<u8> },
+    /// has no name: a deleted file, which its content fills, held with
+    /// radix-capability(2)'s `rights` and the write right.
+    Ghost { path: Vec<u8>, rights: u64 },
     /// A Unix socket of radix-network(2)'s SocketType `kind`, neither
     /// named nor connected.
     Socket { kind: u32 },

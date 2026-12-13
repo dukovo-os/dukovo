@@ -36,12 +36,12 @@ use radix_checkpoint::thread::Seccomp;
 use sysapi::dir::Dir;
 
 use super::image::{self, Clocks, Folder, Image, Mapping, Options};
-use super::linuxd;
 use super::log::{self, Log};
 use super::restore::{self, Restored};
 use super::save::{self, Done};
 use super::stats;
 use super::{Area, Calls, Described, Make, Map, Pair, Saved};
+use super::{kernel, linuxd};
 use crate::hull::assemble::tests::Fake as System;
 use crate::hull::assemble::{Failed, Joined};
 use crate::hull::plan::{Membership, Namespaces, Setting};
@@ -628,7 +628,7 @@ impl Calls for Fake {
     fn make(&mut self, how: &Make) -> Result<u32, Failed> {
         let words = match how {
             Make::Open { path, .. } => format!("open {}", String::from_utf8_lossy(path)),
-            Make::Ghost { path } => format!("ghost {}", String::from_utf8_lossy(path)),
+            Make::Ghost { path, .. } => format!("ghost {}", String::from_utf8_lossy(path)),
             other => format!("{other:?}"),
         };
         let slot = self.system.make(format!("make {words}"))?;
@@ -1813,6 +1813,30 @@ fn a_deleted_file_is_carried_whole_and_made_without_a_name() {
     restored.unwrap();
     let ghost = fake.at("make ghost /tmp/scratch");
     fake.after(ghost, "write_file");
+}
+
+#[test]
+fn a_file_mapped_by_a_path_through_folders_is_checked_by_that_whole_path() {
+    let library = b"/usr/lib/x86_64-linux-gnu/libz.so.1";
+    let mut processes = container();
+    processes[1].areas.push(area(0x90_0000, 1, RegionKind::PrivateFile, library));
+    let (image, dir) = image_of("nested", processes);
+    let text = String::from_utf8_lossy(library);
+    assert_eq!(image.mapped[text.as_ref()], DIGEST);
+    let (restored, fake) = restore_image(&image, dir, false, None);
+    restored.unwrap();
+    let checked = fake.at(&format!("digest {text}"));
+    fake.after(checked, &format!("make open {text}"));
+}
+
+#[test]
+fn a_deleted_file_stands_in_its_own_folder_while_it_is_made() {
+    let stamp = 0x1234;
+    assert_eq!(
+        kernel::ghost_name("/state/logs/old", stamp),
+        "state/logs/.hull-restore-0000000000001234"
+    );
+    assert_eq!(kernel::ghost_name("/scratch", stamp), ".hull-restore-0000000000001234");
 }
 
 #[test]

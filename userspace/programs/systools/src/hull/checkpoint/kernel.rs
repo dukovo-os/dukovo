@@ -19,7 +19,7 @@ use std::time::Duration;
 use radix_abi::address_space::{self, MapFlags, SaveFlags};
 use radix_abi::capability::Rights;
 use radix_abi::checkpoint::{CheckpointRefusal, PageRun};
-use radix_abi::directory::{self, AttachFlags, FileStatus, OpenFlags, PathFlags};
+use radix_abi::directory::{self, AttachFlags, FileKind, FileStatus, OpenFlags, PathFlags};
 use radix_abi::errors::{File as FileError, Kernel as KernelError};
 use radix_abi::event_queue::{self, QueueEvent, QueueFilter, QueueFlags, QueueWaitFlags};
 use radix_abi::file::{self, Seals};
@@ -29,7 +29,6 @@ use radix_abi::process::{self, ClockKind, CounterFlags, MemoryFileFlags, PipeFla
 use radix_abi::{Status, network_space, resource_domain, startup};
 use radix_checkpoint::file::QueueWatch;
 use radix_checkpoint::memory::{read_region, read_run};
-use sysapi::dir::Dir;
 use sysapi::kernel::{new_descriptor, slot_of};
 
 use super::image::{Clocks, copy_range};
@@ -98,12 +97,6 @@ fn is(status: Status, error: KernelError) -> bool {
 }
 
 impl Keeping<'_> {
-    /// The view, as a folder.
-    fn view(&self) -> Result<Dir, Failed> {
-        let fd = self.view.try_clone_to_owned().map_err(|error| strip_os_error(&error))?;
-        Ok(Dir::from(fd))
-    }
-
     /// The view's slot.
     fn view_slot(&self) -> u32 {
         slot_of(self.view)
@@ -379,7 +372,23 @@ impl Calls for Keeping<'_> {
     fn digest(&mut self, path: &[u8]) -> Result<String, Failed> {
         let text = std::str::from_utf8(path).map_err(|_| "a path that is no text")?;
         let said = |error: std::io::Error| format!("{text}: {}", strip_os_error(&error));
-        let fd = self.view()?.open_at(text.trim_start_matches('/'), false).map_err(said)?;
+        // The path is the one the file was opened by, which names a link
+        // when a library is mapped by its soname: the walk follows a link
+        // at its end, as the restore's reopening by path does, and stays
+        // in the view. A pipe or a device left at the name is refused
+        // rather than read, as a read of it might never end.
+        let view = self.view_slot();
+        let flags = OpenFlags(OpenFlags::NO_TERMINAL.bits() | OpenFlags::NON_BLOCKING.bits());
+        let mut kind = None;
+        let fd = new_descriptor(|to| {
+            let opened = directory::open(&SYS, view, relative(text), flags, Rights::READ, to, 0)?;
+            kind = Some(opened.kind);
+            Ok(())
+        })
+        .map_err(failed(text))?;
+        if kind != Some(FileKind::File) {
+            return Err(format!("{text}: not a plain file, as a mapped one is"));
+        }
         let mut file = File::from(fd);
         let mut context = ring::digest::Context::new(&ring::digest::SHA256);
         let mut chunk = vec![0u8; COPY_CHUNK];
@@ -606,7 +615,7 @@ impl Calls for Keeping<'_> {
                         .map(drop)
                 })
             }
-            Make::Ghost { path } => self.ghost(path),
+            Make::Ghost { path, rights } => self.ghost(path, *rights),
             Make::Socket { kind } => {
                 self.kernel.make("making a socket", |to| match SocketType::from_raw(*kind) {
                     Some(SocketType::Datagram) => process::datagram_socket(&SYS, me, to, none),
@@ -677,13 +686,15 @@ impl Calls for Keeping<'_> {
             Err(status) if FileError::from_status(status) == Some(FileError::Exists) => {
                 // The node the checkpointed socket left, which its own close
                 // would not have removed either.
-                let view = self.view()?;
-                let name = text.trim_start_matches('/');
-                let stat = view.stat_at(name).map_err(|error| strip_os_error(&error))?;
-                if stat.is_none_or(|stat| stat.st_mode & libc::S_IFMT != libc::S_IFSOCK) {
+                let view = self.view_slot();
+                let mut status = [0u8; FileStatus::SIZE];
+                directory::stat(&SYS, view, relative(&text), PathFlags::NO_FOLLOW, &mut status)
+                    .map_err(failed(&format!("looking at {text}")))?;
+                if status[FileStatus::OFFSET_KIND] != FileKind::Socket as u8 {
                     return Err(format!("binding {text}: something else is there now"));
                 }
-                view.unlink(name).map_err(|error| strip_os_error(&error))?;
+                directory::remove(&SYS, view, relative(&text))
+                    .map_err(failed(&format!("removing {text}")))?;
                 bind().map_err(failed(&format!("binding {text}")))
             }
             done => done.map_err(failed(&format!("binding {text}"))),
@@ -808,19 +819,35 @@ impl Calls for Keeping<'_> {
 
 impl Keeping<'_> {
     /// A file made anew in the folder of `path` in the view, then without a
-    /// name: a deleted file's.
-    fn ghost(&mut self, path: &[u8]) -> Result<u32, Failed> {
+    /// name: a deleted file's, held with `rights` and the write right that
+    /// filling it needs.
+    fn ghost(&mut self, path: &[u8], rights: u64) -> Result<u32, Failed> {
         let text = String::from_utf8_lossy(path);
-        let folder = text.trim_start_matches('/').rsplit_once('/').map_or("", |(folder, _)| folder);
-        let name = format!(
-            "{}.hull-restore-{:016x}",
-            if folder.is_empty() { String::new() } else { format!("{folder}/") },
-            crate::util::now_ns()
+        let name = ghost_name(&text, crate::util::now_ns());
+        let view = self.view_slot();
+        let flags = OpenFlags(
+            OpenFlags::CREATE.bits() | OpenFlags::EXCLUSIVE.bits() | OpenFlags::NO_FOLLOW.bits(),
         );
-        let view = self.view()?;
-        let said = |error: std::io::Error| format!("remaking {text}: {}", strip_os_error(&error));
-        let fd = view.create_new(&name, 0o600).map_err(said)?;
-        view.unlink(&name).map_err(said)?;
+        let rights = Rights(rights | Rights::WRITE.bits());
+        let fd = new_descriptor(|to| {
+            directory::open(&SYS, view, name.as_bytes(), flags, rights, to, 0o600).map(drop)
+        })
+        .map_err(failed(&format!("remaking {text}")))?;
+        directory::remove(&SYS, view, name.as_bytes())
+            .map_err(failed(&format!("remaking {text}")))?;
         Ok(self.keep(fd))
+    }
+}
+
+/// The name, relative to the view, of the file that stands in for the
+/// deleted file at `path` while it is made: in the same folder, as a
+/// deleted file's folder is the one its filesystem is known by, and
+/// unlike any name a program gives, by the time `stamp`.
+pub(super) fn ghost_name(path: &str, stamp: u64) -> String {
+    let folder = path.trim_start_matches('/').rsplit_once('/').map_or("", |(folder, _)| folder);
+    if folder.is_empty() {
+        format!(".hull-restore-{stamp:016x}")
+    } else {
+        format!("{folder}/.hull-restore-{stamp:016x}")
     }
 }

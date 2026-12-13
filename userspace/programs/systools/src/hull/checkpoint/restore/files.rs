@@ -515,7 +515,7 @@ impl<'a> Files<'a> {
             Ok::<_, &str>(reopened(path, holder))
         };
         let how = match record.kind {
-            FileKind::File if file.content.is_some() => Make::Ghost { path: path()? },
+            FileKind::File if file.content.is_some() => Make::Ghost { path: path()?, rights },
             FileKind::File | FileKind::Fifo | FileKind::Terminal => {
                 Make::Open { path: path()?, rights, directory: false }
             }
