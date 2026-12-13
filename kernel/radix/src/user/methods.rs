@@ -28,6 +28,7 @@ use super::memory::{
     cap_rights, checkpoint, frame_made, futex,
 };
 use super::objects::{self, Found, Object};
+use super::posix::signal;
 use super::{Result, UserRef, cap_error, error};
 use crate::sched::ThreadRef;
 use crate::{Arch, caps};
@@ -598,8 +599,14 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
         address_space::FUTEX_WAIT_SET => {
             let a = address_space::FutexWaitSetArgs::decode(args)?;
             callers(&space, user)?;
-            let deadline = futex::deadline(a.timeout_ns, a.flags, &user.process)?;
-            futex::wait(&space, a.address, a.expected, a.bits, deadline, user)?;
+            let deadline = futex::deadline(a.timeout_ns, a.flags, user)?;
+            futex::wait(&space, a.address, a.expected, a.bits, deadline, user).inspect_err(
+                |&status| {
+                    if let Some(deadline) = deadline.filter(|_| futex::is_relative(a.flags)) {
+                        signal::keep_deadline(user, a.timeout_ns, deadline, status);
+                    }
+                },
+            )?;
             answer(label, 0, [0; 8])
         }
         address_space::FUTEX_WAKE_SET => {
@@ -812,9 +819,13 @@ fn futex_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Resul
     if label == address_space::FUTEX_WAIT {
         let a = address_space::FutexWaitArgs::decode(args)?;
         callers(space, user)?;
-        let deadline =
-            (a.timeout_ns != 0).then(|| crate::sched::now_ns().saturating_add(a.timeout_ns));
-        futex::wait(space, a.address, a.expected, address_space::FUTEX_ALL, deadline, user)?;
+        let deadline = (a.timeout_ns != 0).then(|| signal::relative_deadline(user, a.timeout_ns));
+        futex::wait(space, a.address, a.expected, address_space::FUTEX_ALL, deadline, user)
+            .inspect_err(|&status| {
+                if let Some(deadline) = deadline {
+                    signal::keep_deadline(user, a.timeout_ns, deadline, status);
+                }
+            })?;
         answer(label, 0, [0; 8])
     } else {
         let a = address_space::FutexWakeArgs::decode(args)?;

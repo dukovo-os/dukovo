@@ -186,13 +186,9 @@ pub fn call(me: &ThreadRef, user: &UserRef, regs: &mut SyscallRegs) {
         Err(Error::Errno(errno)) => regs.number = negative(errno),
         Err(Error::Native(status)) if is(status, Kernel::Interrupted) => {
             // Kept with the registers it was made with, which this leaves
-            // as they were, to run again if the signal allows; a `poll`
-            // keeps its timeout as what is left of it.
-            let mut args = regs.args;
-            if let Some(left) = user.linux.take_poll_left() {
-                args[2] = left;
-            }
-            posix::signal::call_failed(me, user, number, &args, status);
+            // as they were, to run again if the signal allows; a relative
+            // wait keeps its end beside them (`posix::signal::Kept`).
+            posix::signal::call_failed(me, user, number, &regs.args, status);
             regs.number = negative(EINTR);
         }
         Err(Error::Native(status)) => regs.number = negative(errno::from_status(status)),

@@ -32,7 +32,13 @@
 //! A system call that waits and is interrupted by a signal fails with
 //! `interrupted`, unless the signal's handler has RESTART (or no handler
 //! runs, because the signal is ignored or stops the process), when it runs
-//! again from the start once the handler returns. Default actions are as
+//! again from the start once the handler returns. A wait for a time from
+//! now that runs again because no handler ran (radix-process(2)'s `poll`
+//! and `signal_wait`, radix-address-space(2)'s `futex_wait` and a
+//! `futex_wait_set` without ABSOLUTE) ends when it would have ended had
+//! nothing cut it short, as Linux's `nanosleep` and `poll` do: a stop and
+//! a continue, or a checkpoint and a restore, do not start it over.
+//! Default actions are as
 //! POSIX gives them: ending the process (with the signal in its wait
 //! status), stopping it, continuing it, or nothing. SIGKILL and SIGSTOP
 //! cannot be caught, blocked or ignored.

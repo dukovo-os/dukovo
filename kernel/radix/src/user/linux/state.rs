@@ -130,10 +130,6 @@ pub struct LinuxThread {
     pub robust_list: AtomicU64,
     /// The length `set_robust_list` was given with the head.
     pub robust_len: AtomicU64,
-    /// The timeout, plus 1, in milliseconds that the `poll` a signal
-    /// interrupted runs again with, set by that `poll` and taken at once
-    /// by the call's end; 0 for none.
-    poll_left: AtomicU64,
     /// The call it has forwarded to linuxd and waits for the answer to
     /// (ADR 0618), while it does.
     pub forwarded: SpinLock<Option<Forwarding>>,
@@ -149,14 +145,13 @@ impl LinuxThread {
             clear_child_tid: AtomicU64::new(0),
             robust_list: AtomicU64::new(0),
             robust_len: AtomicU64::new(0),
-            poll_left: AtomicU64::new(0),
             forwarded: SpinLock::new(None),
             seccomp: Seccomp::new(),
         }
     }
 
     /// Writes its part of the thread's checkpoint record: its Linux
-    /// addresses and an interrupted `poll`'s time.
+    /// addresses.
     pub fn save(&self, writer: &mut Writer<'_>) {
         // A forwarded call has ended once the thread settled, and the
         // seccomp is written beside the process's list of filters.
@@ -165,7 +160,6 @@ impl LinuxThread {
             clear_child_tid,
             robust_list,
             robust_len,
-            poll_left,
             forwarded: _,
             seccomp: _,
         } = self;
@@ -176,7 +170,6 @@ impl LinuxThread {
             robust_len: robust_len.load(Ordering::Relaxed),
         };
         linux.write(writer);
-        writer.u64(tags::thread::POLL_LEFT, poll_left.load(Ordering::Relaxed));
     }
 
     /// Takes its part of a thread record, which the record checked.
@@ -186,19 +179,6 @@ impl LinuxThread {
         self.clear_child_tid.store(clear_child_tid, Ordering::Relaxed);
         self.robust_list.store(robust_list, Ordering::Relaxed);
         self.robust_len.store(robust_len, Ordering::Relaxed);
-        self.poll_left.store(record.poll_left, Ordering::Relaxed);
-    }
-
-    /// The `poll` that fails with an interrupt is to run again waiting
-    /// `ms` milliseconds.
-    pub fn set_poll_left(&self, ms: u64) {
-        self.poll_left.store(ms.saturating_add(1), Ordering::Relaxed);
-    }
-
-    /// The milliseconds the interrupted `poll` runs again with, if it set
-    /// them.
-    pub fn take_poll_left(&self) -> Option<u64> {
-        self.poll_left.swap(0, Ordering::Relaxed).checked_sub(1)
     }
 }
 

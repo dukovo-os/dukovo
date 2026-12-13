@@ -21,7 +21,7 @@ use super::process::{
 };
 use super::tags::{file, ipc, known, process, repeats, socket, thread};
 use super::thread::{
-    ChainPrint, Linux, Restart, Scheduling, Seccomp, ThreadRecord, Trap, write_masks,
+    ChainPrint, Deadline, Linux, Restart, Scheduling, Seccomp, ThreadRecord, Trap, write_masks,
     write_restart, write_trap,
 };
 use super::{HEADER, MAX, RecordError, Signal, Writer, header, read};
@@ -68,7 +68,7 @@ fn a_record_that_does_not_fit_is_refused_whole() {
     writer.u64(thread::NUMBER, 7);
     writer.bytes(thread::NAME, b"a name too long to fit");
     // A field that would fit after the one that did not is not written.
-    writer.u32(thread::POLL_LEFT, 1);
+    writer.u32(thread::VDSO_FRAMES, 1);
     assert_eq!(writer.finish(), Err(RecordError::Full));
     let mut small = [0u8; 8];
     assert_eq!(Writer::new(&mut small, RecordKind::Thread).finish(), Err(RecordError::Full));
@@ -457,7 +457,7 @@ fn a_thread_record_reads_back_whole() {
         linux.write(writer);
         scheduling.write(writer);
         write_trap(writer, &trap);
-        writer.u64(thread::POLL_LEFT, 501);
+        Deadline { asked_ns: 30_000_000_000, monotonic_ns: 501 }.write(writer);
         writer.words(thread::AFFINITY, &[0b1010, 0]);
     });
     let record = ThreadRecord::read(&bytes).unwrap();
@@ -473,8 +473,33 @@ fn a_thread_record_reads_back_whole() {
     assert_eq!(record.seccomp, seccomp);
     assert_eq!(record.scheduling, Some(scheduling));
     assert_eq!(record.trap, Some(trap));
-    assert_eq!(record.poll_left, 501);
+    assert_eq!(record.deadline, Some(Deadline { asked_ns: 30_000_000_000, monotonic_ns: 501 }));
     assert_eq!(record.affinity().unwrap().collect::<Vec<_>>(), [0b1010, 0]);
+}
+
+#[test]
+fn only_a_call_that_runs_again_without_a_handler_keeps_an_end() {
+    let deadline = Deadline { asked_ns: 5, monotonic_ns: 9 };
+    let alone = thread_record(|writer| deadline.write(writer));
+    let refused = Err(RecordError::Invalid(thread::RESTART_DEADLINE));
+    assert_eq!(ThreadRecord::read(&alone).map(|record| record.deadline), refused);
+    let always = Restart { call: [0; 11], no_handler: false };
+    let after_any = thread_record(|writer| {
+        write_restart(writer, &always);
+        deadline.write(writer);
+    });
+    assert_eq!(ThreadRecord::read(&after_any).map(|record| record.deadline), refused);
+    let no_handler = Restart { no_handler: true, ..always };
+    let kept = thread_record(|writer| {
+        write_restart(writer, &no_handler);
+        deadline.write(writer);
+    });
+    assert_eq!(ThreadRecord::read(&kept).map(|record| record.deadline), Ok(Some(deadline)));
+    let no_time = thread_record(|writer| {
+        write_restart(writer, &no_handler);
+        Deadline { asked_ns: 0, ..deadline }.write(writer);
+    });
+    assert_eq!(ThreadRecord::read(&no_time).map(|record| record.deadline), refused);
 }
 
 #[test]

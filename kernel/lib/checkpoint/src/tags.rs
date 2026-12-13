@@ -155,8 +155,10 @@ pub mod thread {
     /// A fault's signal it has yet to take: signal, vector, error code and
     /// address.
     pub const TRAP: u32 = 12;
-    /// The milliseconds an interrupted `poll` runs again with.
-    pub const POLL_LEFT: u32 = 13;
+    /// The end that a relative wait a signal interrupted keeps for the
+    /// call that runs it again: the nanoseconds the call asked to wait,
+    /// then where the wait ends on the container's CLOCK_MONOTONIC.
+    pub const RESTART_DEADLINE: u32 = 13;
     /// The CPUs it asked to run on, 64 to a word.
     pub const AFFINITY: u32 = 14;
     /// How many of its signal frames were pushed with the program counter
@@ -178,7 +180,7 @@ pub mod thread {
         SECCOMP,
         SCHEDULING,
         TRAP,
-        POLL_LEFT,
+        RESTART_DEADLINE,
         AFFINITY,
         VDSO_FRAMES,
     ];

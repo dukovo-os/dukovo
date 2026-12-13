@@ -25,8 +25,10 @@
 //! The waits that Linux gives back the time they have left (`select`,
 //! `pselect6`, `ppoll`) write it before returning, interrupted or not, so
 //! that the call a signal makes run again goes on with what is left. A
-//! `poll` has no such argument: the kernel keeps what is left of its
-//! timeout with the registers it runs again with (`LinuxThread`).
+//! `poll` has no such argument: the kernel's `poll` keeps the end of its
+//! wait for the call that runs again (`posix::signal::Kept`), as Linux's
+//! `do_restart_poll` does, so that a stop and a continue do not start it
+//! over.
 //!
 //! The most entries a call takes is the soft RLIMIT_NOFILE, as on Linux:
 //! `poll` fails with EINVAL past it, and `select` leaves out the
@@ -34,7 +36,6 @@
 
 use alloc::vec::Vec;
 
-use radix_abi::errors::Kernel;
 use radix_abi::process::{self as abi, PollFlags};
 use radix_abi::startup::SLOT_FD_BASE;
 use radix_linux::errno::{EBADF, EINVAL, ENOMEM};
@@ -45,7 +46,7 @@ use radix_mm::Kmalloc;
 
 use super::files::file_limit;
 use super::sockets::{read_bytes, zeroed};
-use super::{Args, Error, Result, copy_in, copy_out, fail, is, kmalloc};
+use super::{Args, Error, Result, copy_in, copy_out, fail, kmalloc};
 use crate::sched;
 use crate::user::UserRef;
 use crate::user::posix::poll::{ON_STACK, poll_entries};
@@ -185,19 +186,10 @@ fn end_of(ns: Option<u64>) -> Option<u64> {
 
 /// `poll(fds, nfds, timeout)`: the native `poll`, with a timeout in
 /// milliseconds, for ever if negative. A call a signal interrupts that is
-/// to run again waits what was left of its timeout, rounded up to a
-/// millisecond, as Linux's restart does.
+/// to run again waits until the end it had, as Linux's restart does.
 pub fn poll(user: &UserRef, fds: u64, nfds: u64, timeout: u64) -> Result<u64> {
     let wait = Wait { ns: lx::poll_wait(timeout as i32), mask: None };
-    let end = end_of(wait.ns);
-    let done = poll_array(user, fds, u64::from(nfds as u32), &wait);
-    if let (Some(end), Err(Error::Native(status))) = (end, &done)
-        && is(*status, Kernel::Interrupted)
-    {
-        let left = end.saturating_sub(sched::now_ns());
-        user.linux.set_poll_left(left.div_ceil(1_000_000));
-    }
-    done
+    poll_array(user, fds, u64::from(nfds as u32), &wait)
 }
 
 /// `ppoll(fds, nfds, tmo_p, sigmask, sigsetsize)`: the native `poll` with

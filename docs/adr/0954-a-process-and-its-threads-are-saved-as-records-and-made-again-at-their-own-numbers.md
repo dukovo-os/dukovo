@@ -55,8 +55,9 @@ through the process's own system calls.
   use, each once; and SysV semaphore undo entries. A **thread record** has
   its number and name, registers, extended state in XSAVE's standard form
   with its component mask, which kind of frame it parked with, the call it
-  runs again, signal mask and pending signals, alternate stack, robust
-  list, child-thread addresses and its seccomp chain by index.
+  runs again and the end that call keeps, signal mask and pending signals,
+  alternate stack, robust list, child-thread addresses and its seccomp
+  chain by index.
 - **Every state type is saved by destructuring all of its fields**, so a
   field added later breaks the build until it is saved or named as left
   out. Left out, with the reason: `LinuxProcess::installing`, a lock and not
@@ -94,6 +95,21 @@ through the process's own system calls.
   checks them (addresses below `USER_TOP`, flags through `user_flags`).
   Extended state goes through `fpu::sanitize`, and a component this
   processor lacks is `not_supported`.
+- **A relative wait keeps its end.** A wait for a time from now that a
+  signal or a settle cuts short, and that runs again only if no handler
+  runs (Linux's ERESTART_RESTARTBLOCK: `nanosleep`, a relative
+  `clock_nanosleep`, `poll`, a `futex` wait with a timeout, and the native
+  `poll`, `signal_wait` and futex waits), keeps its end in the thread's
+  signal state with the time it asked; the call that runs again and asks
+  the same time waits until that end, never later than its time from now,
+  as Linux's `restart_syscall` does. A handler, `signal_return` and a new
+  thread drop it. The thread record carries it as `restart_deadline`, on
+  the container's CLOCK_MONOTONIC, so a thread checkpointed mid-sleep
+  sleeps to the same end on the restored clock (ADR 0956); the record is
+  `invalid_argument` for an end without a call that runs again with no
+  handler. The calls Linux never runs again keep none: `select`,
+  `pselect6` and `ppoll` write the time left for the call that runs
+  again, `epoll_wait`, `rt_sigtimedwait` and `semtimedop` fail with EINTR.
 - **Group and session numbers outlive their leader.** The process tree
   keeps groups and sessions by machine number, which is never reused, but
   a number space let a leader's own number go when it was reaped, so

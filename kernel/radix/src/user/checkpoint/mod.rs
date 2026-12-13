@@ -230,6 +230,7 @@ pub fn save_thread(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Result<A
     }
     let image_len = thread.extended_image(&mut image);
     let scheduling = *user.scheduling.lock();
+    let offsets = target.clock_offsets();
     let mut writer = Writer::new(&mut buf, RecordKind::Thread);
     writer.u64(
         tags::thread::NUMBER,
@@ -242,7 +243,7 @@ pub fn save_thread(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Result<A
         let parts = [&components[..], &image[..image_len]];
         writer.parts(tags::thread::EXTENDED, 8 + image_len, parts.into_iter());
     }
-    user.signals.lock().save(&mut writer);
+    user.signals.lock().save(&offsets, &mut writer);
     user.linux.save(&mut writer);
     if !user.linux.seccomp.save(&filters, &mut writer) {
         return Err(error(Kernel::Busy));
@@ -440,6 +441,7 @@ pub fn restore_thread(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Resul
         }
         cpus
     });
+    let offsets = target.clock_offsets();
     let restored = target.linux.restored_filters.lock();
     // The filters of a process `restore` made, until one of its threads
     // runs (`restore_over`): no other process takes a thread from a record.
@@ -450,7 +452,7 @@ pub fn restore_thread(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Resul
         if let Some((_, image)) = record.extended {
             thread.set_extended_image(image).map_err(extended_error)?;
         }
-        user.signals.lock().load(&record)?;
+        user.signals.lock().load(&record, &offsets)?;
         user.linux.load(&record);
         user.linux.seccomp.load(&record.seccomp, filters)?;
         *user.scheduling.lock() = scheduling;

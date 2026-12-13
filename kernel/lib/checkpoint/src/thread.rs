@@ -30,6 +30,26 @@ pub struct Restart {
     pub no_handler: bool,
 }
 
+/// The end that a relative wait a signal interrupted keeps for the call
+/// that runs it again, as Linux's `restart_syscall` keeps a `nanosleep`'s:
+/// a stop, a continue or a checkpoint between the two does not start the
+/// wait over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Deadline {
+    /// The nanoseconds the call asked to wait, which the call that runs
+    /// again asks too.
+    pub asked_ns: u64,
+    /// Where the wait ends, on the container's CLOCK_MONOTONIC.
+    pub monotonic_ns: u64,
+}
+
+impl Deadline {
+    /// Writes it as the [`tag::RESTART_DEADLINE`] entry.
+    pub fn write(&self, writer: &mut Writer<'_>) {
+        writer.words(tag::RESTART_DEADLINE, &[self.asked_ns, self.monotonic_ns]);
+    }
+}
+
 /// A thread's Linux addresses: those `clone` and `set_tid_address` set,
 /// and its robust list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -216,8 +236,8 @@ pub struct ThreadRecord<'a> {
     pub scheduling: Option<Scheduling>,
     /// A fault's signal it has yet to take.
     pub trap: Option<Trap>,
-    /// What an interrupted `poll` runs again with, as the thread keeps it.
-    pub poll_left: u64,
+    /// The end its call that runs again waits until.
+    pub deadline: Option<Deadline>,
     /// Its signal frames pushed with the program counter in the vDSO and
     /// not yet returned from.
     pub vdso_frames: u32,
@@ -251,7 +271,7 @@ impl<'a> ThreadRecord<'a> {
             seccomp: Seccomp::default(),
             scheduling: None,
             trap: None,
-            poll_left: 0,
+            deadline: None,
             vdso_frames: 0,
             affinity: None,
         };
@@ -352,7 +372,14 @@ impl<'a> ThreadRecord<'a> {
                     }
                     record.trap = Some(Trap { signal: signal as u32, vector, error, address });
                 }
-                tag::POLL_LEFT => record.poll_left = field.u64()?,
+                tag::RESTART_DEADLINE => {
+                    let [asked_ns, monotonic_ns] = field.words::<2>()?;
+                    // A wait of no time ends before a signal can cut it.
+                    if asked_ns == 0 {
+                        return Err(invalid);
+                    }
+                    record.deadline = Some(Deadline { asked_ns, monotonic_ns });
+                }
                 tag::VDSO_FRAMES => record.vdso_frames = field.u32()?,
                 tag::AFFINITY => {
                     if field.value.is_empty() || !field.value.len().is_multiple_of(8) {
@@ -377,6 +404,11 @@ impl<'a> ThreadRecord<'a> {
             && !check::restart(record.registers[check::RIP], u64::from(record.no_handler()))
         {
             return Err(RecordError::Invalid(tag::RESTART));
+        }
+        // Only a call that runs again when no handler runs keeps an end:
+        // a handler makes it fail with EINTR.
+        if record.deadline.is_some() && !record.no_handler() {
+            return Err(RecordError::Invalid(tag::RESTART_DEADLINE));
         }
         Ok(record)
     }

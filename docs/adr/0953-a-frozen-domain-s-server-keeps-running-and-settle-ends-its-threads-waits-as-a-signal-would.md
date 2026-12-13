@@ -42,9 +42,9 @@ thread waits on, so the thread could not come to rest.
   call sites with no change to any of them. The wait fails with
   `Interrupted` and the restart its call asks for. The way back to user
   mode parks a thread that has `SETTLE` without delivering a signal, keeps
-  the restart and the `poll` time left, and applies the restart only when
-  the thread next runs, as Linux does for a call cut short with no handler
-  run. A call so ended runs again, or fails with EINTR, as each does on
+  the restart and the end a relative wait keeps for it (ADR 0954), and
+  applies the restart only when the thread next runs, as Linux does for a
+  call cut short with no handler run. A call so ended runs again, or fails with EINTR, as each does on
   Linux after SIGSTOP and SIGCONT. Refusing a new wait is what keeps a
   thread that an event woke from sleeping again for good.
 - **Settle reports** whether every thread of the domain and below, the

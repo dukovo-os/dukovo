@@ -39,7 +39,7 @@ use crate::Arch;
 use crate::sched::{self, ThreadRef, wait};
 use crate::user::UserRef;
 use crate::user::memory::futex as native;
-use crate::user::posix::signal::{Restart, interrupted};
+use crate::user::posix::signal::{self, Restart, interrupted};
 
 /// Linux's clock ids that are a native clock, as `ClockKind` numbers them
 /// alike from CLOCK_REALTIME (0) to CLOCK_BOOTTIME (7). The alarm clocks,
@@ -139,10 +139,22 @@ fn sleep_until(user: &UserRef, deadline: u64, left: u64) -> Result<u64> {
     Err(Error::Native(interrupted(Restart::NoHandler)))
 }
 
+/// Sleeps `ns` from now, or, as the call that runs again after a signal
+/// interrupted it with no handler to run, until the end it had, as Linux's
+/// `hrtimer_nanosleep_restart` does. Interrupted, writes the time left at
+/// `left` (unless it is 0).
+fn sleep_for(user: &UserRef, ns: u64, left: u64) -> Result<u64> {
+    let deadline = signal::relative_deadline(user, ns);
+    sleep_until(user, deadline, left).inspect_err(|error| {
+        if let Error::Native(status) = *error {
+            signal::keep_deadline(user, ns, deadline, status);
+        }
+    })
+}
+
 /// `nanosleep(req, rem)`.
 pub fn nanosleep(user: &UserRef, req: u64, rem: u64) -> Result<u64> {
-    let time = read_time(req)?;
-    sleep_until(user, sched::now_ns().saturating_add(time.as_ns()), rem)
+    sleep_for(user, read_time(req)?.as_ns(), rem)
 }
 
 /// `clock_nanosleep`'s flag for a time on the clock rather than from now.
@@ -163,7 +175,7 @@ pub fn clock_nanosleep(user: &UserRef, a: &Args) -> Result<u64> {
         // The time left is not written for a time on the clock.
         return sleep_until(user, deadline_of(user, kind, time), 0);
     }
-    sleep_until(user, sched::now_ns().saturating_add(time.as_ns()), rem)
+    sleep_for(user, time.as_ns(), rem)
 }
 
 /// Sets the process's interval timer `which` (Linux's ITIMER_REAL,
@@ -375,12 +387,19 @@ pub fn futex(user: &UserRef, a: &Args) -> Result<u64> {
     };
     match op.command {
         Command::Wait => {
-            let deadline = if timeout == 0 {
-                None
-            } else {
-                Some(sched::now_ns().saturating_add(read_time(timeout)?.as_ns()))
-            };
-            futex_wait(user, address, val as u32, FUTEX_BITSET_MATCH_ANY, deadline)
+            // A relative wait keeps its end for the call that runs again,
+            // as Linux's `futex_wait_restart` does.
+            let asked_ns = if timeout == 0 { None } else { Some(read_time(timeout)?.as_ns()) };
+            let deadline = asked_ns.map(|ns| signal::relative_deadline(user, ns));
+            futex_wait(user, address, val as u32, FUTEX_BITSET_MATCH_ANY, deadline).inspect_err(
+                |error| {
+                    if let (Some(ns), Some(deadline), Error::Native(status)) =
+                        (asked_ns, deadline, *error)
+                    {
+                        signal::keep_deadline(user, ns, deadline, status);
+                    }
+                },
+            )
         }
         Command::WaitBitset => {
             let bits = bitset()?;
