@@ -5,6 +5,11 @@ about = "fstrim discards a Btrfs filesystem's free space, and a read-only scrub 
 time = "3m"
 
 # Trimming needs the control right on the directory, so these run as root.
+# A disk behind a RAID controller, as the R740's are, takes no discards.
+[[step]]
+run = "sh -c '! fstrim /users 2>&1 | grep -q \"the discard operation is not supported\"'"
+root = true
+or_skip = "the disk takes no discards, as one behind a RAID controller"
 [[step]]
 run = "fstrim -v /users"
 root = true

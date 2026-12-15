@@ -158,7 +158,7 @@ async function navigation(t, page, session) {
   // Report a problem is last, apart under the rule.
   const pages = [
     "Overview", "Logs", "Reliability", "Storage", "Snapshots and backups", "Networking", "Firewall", "Accounts",
-    "Services", "Apps", "Certificates", "Security", "Hardware", "Updates",
+    "Services", "Apps", "Certificates", "Security", "AI clients", "Hardware", "Updates",
   ];
   const wanted = [...pages, ...(session.terminal ? ["Terminal"] : []), "Report a problem"];
   ensure(JSON.stringify(names) === JSON.stringify(wanted), `the navigation lists ${names.join(", ")}, not ${wanted.join(", ")}`);

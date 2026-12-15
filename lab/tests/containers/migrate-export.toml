@@ -3,14 +3,15 @@
 
 # The first half of a container moved between machines (ADR 0959): a
 # container that holds 35 kinds of state is pre-dumped, then checkpointed with
-# --with-previous and exported to a file with podman container checkpoint
-# --export, and the lab PC keeps the file for containers/migrate-import. The
+# --with-previous, each exported to a file with podman container checkpoint
+# --export (the checkpoint holds only what changed since the pre-dump), and
+# the lab PC keeps both files for containers/migrate-import. The
 # runner has no test that spans two machines, so the two tests run one after
 # the other, each on the machine it names below: this one on the first
 # OptiPlex (10.77.0.2), whose export the Lenovo M75q imports, and on the R740
 # (10.77.0.7), whose export an OptiPlex refuses because the R740's processor
 # has AVX-512.
-about = "A container that holds 35 kinds of state is pre-dumped, then checkpointed with --with-previous and exported with podman container checkpoint --export, and the lab PC keeps the file for containers/migrate-import (ADR 0959). Runs on QEMU, the first OptiPlex, the Lenovo M75q and the R740"
+about = "A container that holds 35 kinds of state is pre-dumped, then checkpointed with --with-previous, each exported with podman container checkpoint --export, and the lab PC keeps both files for containers/migrate-import (ADR 0959). Runs on QEMU, the first OptiPlex, the Lenovo M75q and the R740"
 time = "30m"
 host_needs = ["scp", "ssh", "cc"]
 
@@ -42,7 +43,7 @@ run = "sh /users/lab/podman-images/checkpoint.sh export"
 expect = "checkpoint: every step passed"
 expect_not = ["FAILED"]
 
-# The file goes to the lab PC, named for the machine's address.
+# The files go to the lab PC, named for the machine's address.
 [[step]]
 host = "sh {here}/fetch-export.sh {machine} {machine-port:22}"
 expect = "fetched: export-"

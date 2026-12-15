@@ -13,9 +13,11 @@
 #
 # `kind` says `machine ok: KIND` on QEMU, the first OptiPlex (10.77.0.2), the
 # Lenovo M75q and the R740. The phases: `local` (checkpoint, ten seconds
-# away, restore, on this machine), `export` (a pre-dump, then a checkpoint
-# with --with-previous exported to ck-export.tar), `import` (the export of
-# the machine at SOURCE, restored here) and `refuse` (the export of SOURCE,
+# away, restore, on this machine), `export` (a pre-dump exported to
+# ck-export-pre.tar, then a checkpoint with --with-previous exported to
+# ck-export.tar, which holds only the pages written since the pre-dump),
+# `import` (the export of the machine at SOURCE, restored here on top of its
+# pre-dump) and `refuse` (the export of SOURCE,
 # which has AVX-512, is refused by a processor without it). Each says
 # `checkpoint: every step passed` or `checkpoint: FAILED step: why`. The
 # export's probe holds no TCP connection (--no-tcp): Podman refuses
@@ -28,6 +30,7 @@ image=docker.io/library/alpine:3.24.4
 here=$(cd "$(dirname "$0")" && pwd)
 volume=ck-state
 export_file=$HOME/ck-export.tar
+previous_file=$HOME/ck-export-pre.tar
 failed=0
 # The items that may say SKIP: the credentials, which a user namespace may
 # not map, and the serve and outside items, which need a client of the lab's;
@@ -148,8 +151,8 @@ export)
 	skips="$skips tcp"
 	start ck-source --no-tcp
 	round ck-source 1
-	rm -f "$export_file"
-	if timeout -k 2 300 $podman container checkpoint --pre-checkpoint ck-source > /tmp/ck-out 2>&1; then pass pre-checkpoint "the container runs on"; else fail pre-checkpoint "$(tail -n 2 /tmp/ck-out | tr '\n' ' ')"; fi
+	rm -f "$export_file" "$previous_file"
+	if timeout -k 2 300 $podman container checkpoint --pre-checkpoint --export "$previous_file" ck-source > /tmp/ck-out 2>&1; then pass pre-checkpoint "the container runs on"; else fail pre-checkpoint "$(tail -n 2 /tmp/ck-out | tr '\n' ' ')"; fi
 	sleep 2
 	if timeout -k 2 300 $podman container checkpoint --with-previous --file-locks --export "$export_file" ck-source > /tmp/ck-out 2>&1; then pass export "$(ls -l "$export_file" | tr -s ' ' | cut -d' ' -f5) bytes"; else fail export "$(tail -n 2 /tmp/ck-out | tr '\n' ' ')"; fi
 	$podman rm --force ck-source > /dev/null 2>&1
@@ -160,7 +163,7 @@ import)
 	file=$here/export-$2.tar
 	$podman rm --force --ignore ck-target > /dev/null 2>&1
 	$podman volume rm --force "$volume" > /dev/null 2>&1
-	if timeout -k 2 300 $podman container restore --import "$file" --name ck-target --ignore-static-ip --file-locks > /tmp/ck-out 2>&1; then pass import "$(tail -n 1 /tmp/ck-out)"; else fail import "$(tail -n 2 /tmp/ck-out | tr '\n' ' ')"; fi
+	if timeout -k 2 300 $podman container restore --import-previous "$here/export-$2-pre.tar" --import "$file" --name ck-target --ignore-static-ip --file-locks > /tmp/ck-out 2>&1; then pass import "$(tail -n 1 /tmp/ck-out)"; else fail import "$(tail -n 2 /tmp/ck-out | tr '\n' ' ')"; fi
 	restored ck-target 2
 	$podman rm --force ck-target > /dev/null 2>&1
 	finish
@@ -172,7 +175,7 @@ refuse)
 		exit 0
 	fi
 	$podman rm --force --ignore ck-refused > /dev/null 2>&1
-	if timeout -k 2 300 $podman container restore --import "$file" --name ck-refused --ignore-static-ip --file-locks > /tmp/ck-out 2>&1; then
+	if timeout -k 2 300 $podman container restore --import-previous "$here/export-$2-pre.tar" --import "$file" --name ck-refused --ignore-static-ip --file-locks > /tmp/ck-out 2>&1; then
 		fail refuse "the restore went through on a processor without AVX-512"
 	elif grep -q 'which this processor lacks' /tmp/ck-out; then
 		pass refuse "$(grep 'which this processor lacks' /tmp/ck-out | head -n 1)"
