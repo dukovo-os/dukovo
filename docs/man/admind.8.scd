@@ -622,7 +622,8 @@ command reads it from its standard input, and it is one line of at most
 *GET /api/1/screen/sessions* (*accounts.screens*, area *accounts*)
 	*session list --json*, as an administrator: the sessions at the
 	screens, each with *session*, *name*, *state* (*front*, *locked* or
-	*behind*) and *since*.
+	*behind*) and *since*; none on a machine whose graphical sign-in is
+	turned off.
 
 *POST /api/1/screen/sessions/{session}/end* (*accounts.screen-end*, area *accounts*)
 	*session end N*: *session* is a number as *session list* gives it.

@@ -12,20 +12,26 @@
 //! so that they work whether sessiond runs or not.
 //!
 //! When it fails, `service status sessiond` says whether sessiond runs
-//! and what its log says.
+//! and what its log says. `session list` on a machine whose graphical
+//! sign-in is turned off lists no sessions, without sessiond.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use accounts::request::{Answer, Request};
+use manifest::service;
 use serde::Serialize;
 
 use crate::args::Args;
+use crate::servicefiles;
 use crate::util::{self, Fail, fail, usage};
 
 /// Where sessiond answers.
 const SOCKET: &str = "/system/live/sessiond/socket";
+
+/// What a request says when sessiond is not there to answer it.
+const NOT_RUNNING: &str = "sessiond is not running (service status sessiond tells why)";
 
 /// What the usage line says.
 const USAGE: &str = "usage: session [lock | switch | sign-out | list [--json] | end NUMBER | start \
@@ -238,17 +244,55 @@ fn ask(request: &str) -> Result<String, Fail> {
 
 /// Sends sessiond `request`, and gives the connection to read its answer.
 fn send(request: &str) -> Result<BufReader<UnixStream>, Fail> {
+    try_send(request)?.ok_or_else(|| fail(NOT_RUNNING.to_string()))
+}
+
+/// [`send`], or `None` if sessiond is not running.
+fn try_send(request: &str) -> Result<Option<BufReader<UnixStream>>, Fail> {
     let not_running = |err: &io::Error| {
-        matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused).then(
-            || fail("sessiond is not running (service status sessiond tells why)".to_string()),
-        )
+        matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
     };
-    let mut stream = UnixStream::connect(SOCKET)
-        .map_err(|err| not_running(&err).unwrap_or_else(|| util::failed(&SOCKET, err)))?;
-    stream
-        .write_all(format!("{request}\n").as_bytes())
-        .map_err(|err| not_running(&err).unwrap_or_else(|| util::failed(&"sessiond", err)))?;
-    Ok(BufReader::new(stream))
+    let mut stream = match UnixStream::connect(SOCKET) {
+        Ok(stream) => stream,
+        Err(err) if not_running(&err) => return Ok(None),
+        Err(err) => return Err(util::failed(&SOCKET, err)),
+    };
+    match stream.write_all(format!("{request}\n").as_bytes()) {
+        Ok(()) => Ok(Some(BufReader::new(stream))),
+        Err(err) if not_running(&err) => Ok(None),
+        Err(err) => Err(util::failed(&"sessiond", err)),
+    }
+}
+
+/// The sessions at the screens, as sessiond lists them. With sessiond
+/// not running, a machine whose graphical sign-in is turned off, as on a
+/// Server install, has none; one where it is on says sessiond is not
+/// running, as it should be.
+fn sessions(request: &str) -> Result<Vec<Entry>, Fail> {
+    let answer = match try_send(request)? {
+        Some(mut reader) => Some(answer_of(&mut reader)?),
+        None => None,
+    };
+    sessions_of(answer, graphical_sign_in_on)
+}
+
+/// [`sessions`] from sessiond's `answer`, or with none, from whether the
+/// graphical sign-in is `on`.
+fn sessions_of(answer: Option<String>, on: impl FnOnce() -> bool) -> Result<Vec<Entry>, Fail> {
+    match answer {
+        Some(text) => entries(&text).map_err(fail),
+        None if on() => Err(fail(NOT_RUNNING.to_string())),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Whether sessiond starts at boot. A service file that cannot be read
+/// counts as on, so that the failure is not taken for no sessions.
+fn graphical_sign_in_on() -> bool {
+    servicefiles::text("sessiond")
+        .ok()
+        .and_then(|text| service::from_toml(&text).ok())
+        .is_none_or(|s| s.enabled)
 }
 
 /// The text of the `ok` sessiond answers on `reader`.
@@ -326,16 +370,19 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         follow(&mut send(&command.request())?)?;
         return Ok(0);
     }
-    let text = ask(&command.request())?;
     match command {
-        Command::State => println!("{text}"),
-        Command::List { json: true } => println!("{}", json(&entries(&text).map_err(fail)?)?),
-        Command::List { json: false } => {
-            let entries = entries(&text).map_err(fail)?;
-            print!("{}", table(&entries, |seconds| util::local_time(seconds, TIME_FORMAT)));
+        Command::List { json: as_json } => {
+            let entries = sessions(&command.request())?;
+            if as_json {
+                println!("{}", json(&entries)?);
+            } else {
+                print!("{}", table(&entries, |seconds| util::local_time(seconds, TIME_FORMAT)));
+            }
         }
-        Command::Start { .. } => println!("screen session {text}"),
+        Command::State => println!("{}", ask(&command.request())?),
+        Command::Start { .. } => println!("screen session {}", ask(&command.request())?),
         Command::Follow | Command::Lock | Command::Switch | Command::SignOut | Command::End(_) => {
+            let text = ask(&command.request())?;
             if !text.is_empty() {
                 println!("{text}");
             }
@@ -465,5 +512,14 @@ mod tests {
              {\"session\":12,\"name\":\"bo\",\"state\":\"locked\",\"since\":null}]"
         );
         assert_eq!(json(&[]).unwrap(), "[]");
+    }
+
+    #[test]
+    fn without_sessiond_a_machine_whose_graphical_sign_in_is_off_has_no_sessions() {
+        let answered = sessions_of(Some("3 ana front 60".to_string()), || unreachable!()).unwrap();
+        assert_eq!(answered.len(), 1);
+        assert_eq!(sessions_of(None, || false).unwrap().len(), 0);
+        let on = sessions_of(None, || true).unwrap_err();
+        assert!(on.message.contains("sessiond is not running"), "{}", on.message);
     }
 }

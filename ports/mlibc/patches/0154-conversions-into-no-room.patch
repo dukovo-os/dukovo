@@ -1,0 +1,27 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+A conversion from multibyte characters into no room converts nothing
+and returns 0, as C and POSIX say: mbstowcs(), mbsrtowcs() and
+mbsnrtowcs() given a length of 0. They aborted the program on an
+assertion that no caller passes an empty buffer; Python's readline
+module, on libedit, did, and its tests and its interactive shell's
+tests ended with SIGABRT.
+
+diff --git a/options/internal/generic/charcode.cpp b/options/internal/generic/charcode.cpp
+index ef815a4..cb83d27 100644
+--- a/options/internal/generic/charcode.cpp
++++ b/options/internal/generic/charcode.cpp
+@@ -237,8 +237,10 @@ struct polymorphic_charcode_adapter : polymorphic_charcode {
+ 	// Nulls are not written into wseq; instead, `transcode_status::null_terminator` is returned.
+ 	transcode_status decode_wtranscode(code_seq<const char> &nseq, code_seq<wchar_t> &wseq,
+ 			__mlibc_mbstate &st) override {
+-		// Enforce that no empty output buffers are passed.
+-		__ensure(wseq);
++		// No room converts nothing: mbstowcs() and the like given a length
++		// of 0 return 0, as the standards say.
++		if(!wseq)
++			return transcode_status::output_exhausted;
+ 		typename G::decode_state ds(st.__progress, st.__cpoint);
+ 
+ 		while(nseq && wseq) {
