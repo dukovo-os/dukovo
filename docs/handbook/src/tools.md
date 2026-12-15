@@ -180,3 +180,22 @@ WAL mode works only in exclusive locking mode, by one connection: run
 SQLite shares a WAL database's index between connections through a
 shared writable mapping of a file, which Dukovo does not give yet. The
 default rollback journal works between any number of programs.
+
+<!-- guide: io.github.jonas.tig -->
+
+## tig
+
+tig is a text-mode interface to git: it shows a repository's history as
+a list of commits, and Enter opens the selected commit's diff. It runs
+the system's `git`. Run it in a repository:
+
+```
+$ bundle install io.github.jonas.tig
+$ cd ~/projects/site
+$ tig
+```
+
+Up and Down, or `j` and `k`, move through the lines, Enter opens the
+commit, `s` shows the status view, where `u` stages or unstages a file,
+`/` searches, `h` lists every key, and `q` closes a view, the last one
+quitting tig. It reads its settings from `~/.tigrc` (`man tigrc`).

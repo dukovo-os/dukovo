@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# tig from the catalog: the bundle installs from nothing and its program
+# starts on the lab machine's C library and ncurses, as the version it
+# prints says. It runs by its path, so that no question is asked.
+about = "tig from the catalog installs and runs: its program prints its version"
+time = "2m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh io.github.jonas.tig {machine} {machine-port:22}"
+expect = "copied: io.github.jonas.tig"
+# From nothing: a run before may have left it installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.github.jonas.tig > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.github.jonas.tig.dkv | tail -1'"
+root = true
+expect = "installed io.github.jonas.tig"
+[[step]]
+run = "/applications/tig/bin/tig --version"
+expect = "tig version 2.6.1"
+[[step]]
+run = "bundle remove --for-everyone --purge io.github.jonas.tig"
+root = true
+expect = "removed io.github.jonas.tig"
