@@ -67,17 +67,17 @@ impl Size {
 
 /// Logs the memory map and the kernel's reservations.
 pub fn memory(params: &BootParams) {
-    let usable: u64 = params
-        .memory_map
-        .iter()
-        .filter(|r| r.kind == MemoryKind::Usable)
-        .map(MemoryRegion::len)
-        .sum();
+    let usable = usable_memory(params);
     let regions = params.memory_map.iter().filter(|r| r.kind == MemoryKind::Usable).count();
     info!("Memory: {} MiB usable in {regions} regions; memory map:", usable >> 20);
     write_memory_map(params.memory_map, &mut |args| info!("{args}"));
     info!("Memory: reserved by the kernel:");
     write_reservations(params.reservations, &mut |args| info!("{args}"));
+}
+
+/// Bytes of memory the firmware's map gives as usable.
+pub fn usable_memory(params: &BootParams) -> u64 {
+    params.memory_map.iter().filter(|r| r.kind == MemoryKind::Usable).map(MemoryRegion::len).sum()
 }
 
 /// Writes the frame allocator's zones, one line each.

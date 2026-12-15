@@ -95,7 +95,7 @@ use radix_abi::errors::Kernel;
 use radix_abi::startup;
 use radix_cap::{CapError, SpaceId};
 use radix_hal::{Cpu, CpuLocal, InterruptController, Ipi, UserFault, UserFaultKind, UserMode};
-use radix_klog::{info, warn};
+use radix_klog::{debug, info, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_sync::{Mutex, SpinLock};
 
@@ -491,7 +491,8 @@ fn returning_interrupted(me: &ThreadRef) {
     Arch::enable_interrupts();
     let Some(user) = me.user() else { return };
     if me.should_stop() {
-        info!("User: thread {} ({}) stopped", me.id(), me.name());
+        // At the debug level, as in a system call (ADR 1160).
+        debug!("User: thread {} ({}) stopped", me.id(), me.name());
         note_domain_stop(me, user);
         exit_current(user.clone(), EXIT_STOPPED, Ending::Stop);
     }

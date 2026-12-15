@@ -5,10 +5,14 @@
 //!
 //! Every kernel message goes through [`log`] (usually through the [`error!`],
 //! [`warn!`], [`info!`] and [`debug!`] macros). A message is stored in a
-//! fixed ring of recent records and written to every registered console
-//! ([`Sink`]): the serial port, the screen and the crash log. The ring is a
-//! static, so logging works from the first instruction of Rust code, before
-//! any console exists; a console registered later can replay what it missed.
+//! ring of records and written to every registered console ([`Sink`]): the
+//! serial port, the screen and the crash log. The first ring is a static,
+//! so logging works from the first instruction of Rust code, before any
+//! console exists; once the heap is up, the kernel moves the log to a
+//! larger ring sized to the machine ([`grow`]). The first quarter of the
+//! ring keeps the start of the boot for good, and the rest the newest
+//! records (ADR 1160). A console registered later can replay what it
+//! missed.
 //!
 //! The architecture registers a [`Platform`] early, which supplies
 //! timestamps, the current CPU and interrupt masking. Until then messages
@@ -30,7 +34,7 @@ pub use text::TextBuf;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-use radix_sync::{Once, SpinLock};
+use radix_sync::{Once, SpinLock, in_panic_mode};
 
 /// How important a message is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -130,8 +134,12 @@ pub trait Sink: Sync {
     }
 }
 
-/// Number of records the ring keeps.
-pub const RECORDS: usize = 512;
+/// Number of records the ring keeps until the kernel gives it a larger
+/// one ([`grow`]): the start of any boot, before the heap is there.
+pub const EARLY_RECORDS: usize = 512;
+/// Most records a console that comes up late is given again: what the
+/// ring held before it was grown, and more than a screen shows.
+const REPLAYED: u64 = 512;
 /// Longest message text kept per record, in bytes.
 pub const RECORD_TEXT: usize = 200;
 /// Most consoles at once.
@@ -161,7 +169,9 @@ pub struct Record {
 }
 
 impl Record {
-    const EMPTY: Record = Record {
+    /// A record that holds nothing, to fill a ring with before it is
+    /// given to [`grow`].
+    pub const EMPTY: Record = Record {
         seq: 0,
         time_ns: 0,
         level: Level::Info,
@@ -203,16 +213,94 @@ impl fmt::Debug for Record {
 }
 
 struct State {
-    records: [Record; RECORDS],
+    /// The ring until the kernel gives a larger one.
+    early: [Record; EARLY_RECORDS],
+    /// The larger ring, once given ([`grow`]).
+    grown: Option<&'static mut [Record]>,
     next_seq: u64,
     sinks: [Option<&'static dyn Sink>; MAX_SINKS],
 }
 
-static STATE: SpinLock<State> = SpinLock::new(State {
-    records: [Record::EMPTY; RECORDS],
-    next_seq: 0,
-    sinks: [None; MAX_SINKS],
-});
+impl State {
+    /// The log at boot: no records, no sinks, and the ring in the state,
+    /// for the static's initializer and the tests' logs on the heap: made
+    /// anywhere else, it is far too large for a kernel stack frame.
+    #[expect(clippy::large_stack_arrays, reason = "a static's initializer holds it")]
+    const EMPTY: State = State {
+        early: [Record::EMPTY; EARLY_RECORDS],
+        grown: None,
+        next_seq: 0,
+        sinks: [None; MAX_SINKS],
+    };
+
+    fn ring(&self) -> &[Record] {
+        self.grown.as_deref().unwrap_or(&self.early)
+    }
+
+    fn ring_mut(&mut self) -> &mut [Record] {
+        match &mut self.grown {
+            Some(ring) => ring,
+            None => &mut self.early,
+        }
+    }
+
+    /// Record `seq`, if the ring still holds it.
+    fn kept(&self, seq: u64) -> Option<&Record> {
+        let ring = self.ring();
+        let record = &ring[slot(seq, ring.len())];
+        (record.seq == seq && seq < self.next_seq).then_some(record)
+    }
+
+    /// The first record the ring still holds from `seq` on, or the next to
+    /// come. Past the boot's first records it is `seq` itself or the oldest
+    /// of the rest; only a record lost before the ring was grown is passed
+    /// over one by one.
+    fn first_kept_from(&self, seq: u64) -> u64 {
+        let len = self.ring().len() as u64;
+        let head = len / 4;
+        let reused_from = self.next_seq.saturating_sub(len - head).max(head);
+        let from = if seq < head { seq } else { seq.max(reused_from) };
+        (from..self.next_seq).find(|&seq| self.kept(seq).is_some()).unwrap_or(self.next_seq)
+    }
+
+    /// Takes the next sequence number and gives its record, which holds an
+    /// older one or nothing until the caller fills it in.
+    fn next_record(&mut self) -> &mut Record {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let ring = self.ring_mut();
+        let len = ring.len();
+        let record = &mut ring[slot(seq, len)];
+        record.seq = seq;
+        record
+    }
+
+    /// See [`grow`].
+    fn grow(&mut self, ring: &'static mut [Record]) {
+        if ring.len() <= self.ring().len() {
+            return;
+        }
+        let len = ring.len();
+        let mut seq = self.first_kept_from(0);
+        while let Some(record) = self.kept(seq) {
+            ring[slot(seq, len)] = *record;
+            seq = self.first_kept_from(seq + 1);
+        }
+        self.grown = Some(ring);
+    }
+}
+
+/// The place of record `seq` in a ring of `len` records. The first quarter
+/// keeps the first records of the boot for good, so that the log always
+/// tells how the machine started, however much the programs have logged
+/// since: they log into the same ring. The rest is reused, oldest first.
+fn slot(seq: u64, len: usize) -> usize {
+    let head = len as u64 / 4;
+    let at = if seq < head { seq } else { head + (seq - head) % (len as u64 - head) };
+    at as usize
+}
+
+static STATE: SpinLock<State> = SpinLock::new(State::EMPTY);
 
 static PLATFORM: Once<&'static dyn Platform> = Once::new();
 static CONSOLE_LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
@@ -248,14 +336,36 @@ pub fn console_level() -> Level {
 }
 
 /// Runs `f` with interrupts masked and the log locked.
+///
+/// A caller whose interrupts are on waits for the lock with them on. The
+/// holder may be writing a line to a serial port at 115,200 baud, and when
+/// many CPUs log at once (each thread of an exiting process says where it
+/// stopped) the last in line waits for every line before its own: with
+/// interrupts masked meanwhile, it would not answer what other CPUs ask of
+/// it, and a TLB shootdown gives up after 2 seconds and panics. A caller
+/// whose interrupts are already masked, or a panic, waits as
+/// [`SpinLock::lock`] does.
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let platform = PLATFORM.get();
-    let were_enabled = platform.is_some_and(|p| p.disable_interrupts());
-    let result = f(&mut STATE.lock());
-    if let Some(p) = platform {
-        p.restore_interrupts(were_enabled);
+    loop {
+        let were_enabled = platform.is_some_and(|p| p.disable_interrupts());
+        let state =
+            if were_enabled && !in_panic_mode() { STATE.try_lock() } else { Some(STATE.lock()) };
+        if let Some(mut state) = state {
+            let result = f(&mut state);
+            drop(state);
+            if let Some(p) = platform {
+                p.restore_interrupts(were_enabled);
+            }
+            return result;
+        }
+        if let Some(p) = platform {
+            p.restore_interrupts(were_enabled);
+        }
+        while STATE.is_locked() && !in_panic_mode() {
+            core::hint::spin_loop();
+        }
     }
-    result
 }
 
 /// Adds a console. With `replay`, the messages already in the ring are
@@ -274,13 +384,13 @@ pub fn add_sink(sink: &'static dyn Sink, replay: bool) -> bool {
     })
 }
 
-/// Writes the messages in the ring to `sink`, oldest first, those it
-/// takes at the console level.
+/// Writes the last [`REPLAYED`] messages in the ring to `sink`, oldest
+/// first, those it takes at the console level. The log stays locked while
+/// they are written, so a slow console gets no more than a screen's worth.
 fn write_ring(state: &State, sink: &dyn Sink) {
     let level = console_level();
-    let first = state.next_seq.saturating_sub(RECORDS as u64);
-    for seq in first..state.next_seq {
-        let record = &state.records[(seq % RECORDS as u64) as usize];
+    let first = state.next_seq.saturating_sub(REPLAYED);
+    for record in (first..state.next_seq).filter_map(|seq| state.kept(seq)) {
         if record.level <= level || sink.wants_all_levels() {
             let mut line = TextBuf::<{ RECORD_TEXT + 40 }>::new();
             let _ = record.format(&mut line);
@@ -354,11 +464,7 @@ pub fn log_from(level: Level, origin: Origin, args: fmt::Arguments<'_>) {
     let console = level <= console_level();
     with_state(|state| {
         for line in message.as_str().trim_end_matches('\n').split('\n') {
-            let seq = state.next_seq;
-            state.next_seq += 1;
-            NEXT_SEQ.store(state.next_seq, Ordering::Release);
-            let record = &mut state.records[(seq % RECORDS as u64) as usize];
-            record.seq = seq;
+            let record = state.next_record();
             record.time_ns = time_ns;
             record.level = level;
             record.cpu = u16::try_from(cpu).unwrap_or(u16::MAX);
@@ -368,6 +474,7 @@ pub fn log_from(level: Level, origin: Origin, args: fmt::Arguments<'_>) {
             let kept = text::floor_char_boundary(line, RECORD_TEXT);
             record.text[..kept].copy_from_slice(&line.as_bytes()[..kept]);
             record.len = kept as u8;
+            NEXT_SEQ.store(state.next_seq, Ordering::Release);
 
             let mut out = TextBuf::<600>::new();
             let _ = write_prefix(&mut out, time_ns, cpu);
@@ -399,9 +506,27 @@ pub fn print(style: Style, args: fmt::Arguments<'_>) {
     write_raw(text.as_str(), style);
 }
 
-/// Sequence numbers of the records still in the ring: `first..next`.
+/// Sequence numbers from the oldest record still in the ring to the next
+/// to come. Once the ring has gone round, those between the boot's first
+/// records and the oldest of the rest are lost: [`record`] gives none of
+/// them, and [`first_kept_from`] passes over them.
 pub fn record_range() -> core::ops::Range<u64> {
-    with_state(|state| state.next_seq.saturating_sub(RECORDS as u64)..state.next_seq)
+    with_state(|state| state.first_kept_from(0)..state.next_seq)
+}
+
+/// The first record still in the ring from `seq` on, or [`next_seq`] if
+/// none is: those between the boot's first records and the oldest of the
+/// rest are lost.
+pub fn first_kept_from(seq: u64) -> u64 {
+    with_state(|state| state.first_kept_from(seq))
+}
+
+/// Gives the log `ring` in place of the one it starts with, and moves into
+/// it the records still kept. The kernel calls it once, when its heap is
+/// there, with a ring sized to the machine; a ring no larger than the one
+/// in use is not taken.
+pub fn grow(ring: &'static mut [Record]) {
+    with_state(|state| state.grow(ring));
 }
 
 /// The sequence number the next record will have, read without the
@@ -414,10 +539,7 @@ pub fn next_seq() -> u64 {
 
 /// A copy of record `seq`, if it is still in the ring.
 pub fn record(seq: u64) -> Option<Record> {
-    with_state(|state| {
-        let record = state.records[(seq % RECORDS as u64) as usize];
-        (record.seq == seq && seq < state.next_seq).then_some(record)
-    })
+    with_state(|state| state.kept(seq).copied())
 }
 
 /// Writes `[    1.234567] ` and, for CPUs other than the boot CPU,
@@ -459,6 +581,8 @@ macro_rules! debug {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::cell::Cell;
     use std::sync::Mutex;
 
     /// The log is a global, so tests that use it run one at a time.
@@ -526,6 +650,158 @@ mod tests {
         info!("one\ntwo");
         assert_eq!(next_seq(), before + 2);
         assert_eq!(next_seq(), record_range().end);
+    }
+
+    /// A log of its own, with the ring it starts with.
+    fn new_state() -> Box<State> {
+        Box::new(State::EMPTY)
+    }
+
+    fn put(state: &mut State, count: u64) {
+        for _ in 0..count {
+            state.next_record();
+        }
+    }
+
+    fn kept(state: &State) -> Vec<u64> {
+        (0..state.next_seq).filter(|&seq| state.kept(seq).is_some()).collect()
+    }
+
+    #[test]
+    fn a_ring_that_has_gone_round_keeps_the_start_of_the_boot() {
+        let mut state = new_state();
+        let head = EARLY_RECORDS as u64 / 4;
+        put(&mut state, EARLY_RECORDS as u64);
+        assert_eq!(kept(&state), (0..EARLY_RECORDS as u64).collect::<Vec<_>>());
+
+        // A thousand more: the first quarter stays, and the rest holds the
+        // newest.
+        put(&mut state, 1000);
+        let next = state.next_seq;
+        let newest = next - (EARLY_RECORDS as u64 - head);
+        let wanted: Vec<u64> = (0..head).chain(newest..next).collect();
+        assert_eq!(kept(&state), wanted);
+        assert_eq!(state.first_kept_from(0), 0);
+        assert_eq!(state.first_kept_from(head - 1), head - 1);
+        assert_eq!(state.first_kept_from(head), newest, "the lost records are passed over");
+        assert_eq!(state.first_kept_from(newest + 3), newest + 3);
+        assert_eq!(state.first_kept_from(next + 5), next);
+    }
+
+    #[test]
+    fn a_grown_ring_keeps_what_the_first_held() {
+        let mut state = new_state();
+        let head = EARLY_RECORDS as u64 / 4;
+        put(&mut state, 700);
+        let before = kept(&state);
+        assert_eq!(before.len(), EARLY_RECORDS);
+
+        let ring = Box::leak(vec![Record::EMPTY; 4 * EARLY_RECORDS].into_boxed_slice());
+        state.grow(ring);
+        assert_eq!(state.ring().len(), 4 * EARLY_RECORDS);
+        assert_eq!(kept(&state), before, "the records lost before stay lost");
+        assert_eq!(state.first_kept_from(head), before[head as usize]);
+
+        // The larger ring's first quarter keeps for good what falls in it,
+        // records the first one held among them.
+        put(&mut state, 3000);
+        let grown_head = EARLY_RECORDS as u64;
+        let first_after_gap = before[head as usize];
+        assert!(state.kept(first_after_gap).is_some() && state.kept(grown_head - 1).is_some());
+        assert!(state.kept(grown_head).is_none(), "past the head, the ring has gone round");
+
+        // A smaller ring is not taken.
+        state.grow(Box::leak(vec![Record::EMPTY; 8].into_boxed_slice()));
+        assert_eq!(state.ring().len(), 4 * EARLY_RECORDS);
+    }
+
+    /// The host tests' architecture: each thread is a CPU with interrupts
+    /// of its own, and [`MASKED`] counts the CPUs that have them masked.
+    struct Threads;
+
+    thread_local! {
+        static INTERRUPTS_ON: Cell<bool> = const { Cell::new(true) };
+    }
+
+    static MASKED: AtomicUsize = AtomicUsize::new(0);
+
+    impl Platform for Threads {
+        fn now_ns(&self) -> u64 {
+            0
+        }
+
+        fn cpu(&self) -> usize {
+            0
+        }
+
+        fn disable_interrupts(&self) -> bool {
+            let were_enabled = INTERRUPTS_ON.with(|on| on.replace(false));
+            if were_enabled {
+                MASKED.fetch_add(1, Ordering::SeqCst);
+            }
+            were_enabled
+        }
+
+        fn restore_interrupts(&self, were_enabled: bool) {
+            if were_enabled && !INTERRUPTS_ON.with(|on| on.replace(true)) {
+                MASKED.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// A console that takes its time over the line `slow line`, as a serial
+    /// port does, and once another CPU waits to log, notes the fewest CPUs
+    /// it saw with interrupts masked.
+    struct Slow {
+        writing: AtomicBool,
+        other_waits: AtomicBool,
+        fewest_masked: AtomicUsize,
+    }
+
+    impl Sink for Slow {
+        fn write(&self, text: &str, _style: Style) {
+            if !text.contains("slow line") {
+                return;
+            }
+            self.writing.store(true, Ordering::SeqCst);
+            while !self.other_waits.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            for _ in 0..20 {
+                self.fewest_masked.fetch_min(MASKED.load(Ordering::SeqCst), Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cpu_waits_for_the_log_with_its_interrupts_on() {
+        let _serial = SERIAL.lock().unwrap();
+        set_platform(&Threads);
+        let slow: &'static Slow = Box::leak(Box::new(Slow {
+            writing: AtomicBool::new(false),
+            other_waits: AtomicBool::new(false),
+            fewest_masked: AtomicUsize::new(usize::MAX),
+        }));
+        assert!(add_sink(slow, false));
+
+        let writer = std::thread::spawn(|| info!("slow line"));
+        while !slow.writing.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        let waiter = std::thread::spawn(|| {
+            slow.other_waits.store(true, Ordering::SeqCst);
+            info!("the next line");
+        });
+        writer.join().unwrap();
+        waiter.join().unwrap();
+        assert_eq!(
+            slow.fewest_masked.load(Ordering::SeqCst),
+            1,
+            "the CPU waiting for the log kept its interrupts masked"
+        );
+        assert_eq!(MASKED.load(Ordering::SeqCst), 0);
     }
 
     #[test]

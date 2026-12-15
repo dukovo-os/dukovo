@@ -18,8 +18,9 @@ dmesg - print or clear the kernel log
 dmesg prints the kernel log, as util-linux's dmesg does, a record a
 line: the time since boot the record was made, in seconds, and its
 text. It reads the records from _/devices/kmsg_ (*radix-kernel-log*(2)),
-the oldest kept first. The kernel keeps the newest records in a ring;
-older ones are gone.
+the oldest kept first. The kernel keeps the first records of the boot
+and the newest ones in a ring sized to the machine's memory; those
+between are gone once the ring has gone round (ADR 1160).
 
 The log holds what the kernel says and what programs write to it; each
 line a program wrote starts with its name and is of the facility its

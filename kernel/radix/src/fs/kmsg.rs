@@ -140,10 +140,10 @@ fn priority(level: Level) -> u8 {
 /// Reads the reader's next record into `out` as a line, waiting for one
 /// unless `non_blocking`. Fails with invalid_argument if `out` cannot
 /// hold it, and with gone once if the record was lost from the ring,
-/// moving on to the oldest one kept.
+/// moving on to the next one kept.
 pub fn read(file: &FileObject, out: &mut dyn Out, non_blocking: bool) -> Result<usize, Status> {
     let mut offset = file.offset.lock();
-    let mut seq = cursor(*offset);
+    let seq = cursor(*offset);
     loop {
         let kept = radix_klog::record_range();
         if seq < kept.start {
@@ -184,9 +184,11 @@ pub fn read(file: &FileObject, out: &mut dyn Out, non_blocking: bool) -> Result<
             return Ok(bytes.len());
         }
         if seq < kept.end {
-            // Overwritten as it was read: it is lost.
-            seq = kept.start;
-            continue;
+            // Lost to newer records, before or as it was read: the reader
+            // hears so once and goes on from the next record kept, as
+            // past the boot's first records the ring holds only the newest.
+            *offset = radix_klog::first_kept_from(seq) + 1;
+            return Err(Kernel::Gone.status(0));
         }
         if non_blocking {
             return Err(Kernel::WouldBlock.status(0));

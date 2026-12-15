@@ -29,7 +29,7 @@ use radix_abi::syscalls as sys;
 use radix_cap::{CapError, ObjectKind, Rights, SpaceId};
 use radix_hal::{Cpu, SyscallRegs, UserMode};
 use radix_ipc::info::Info;
-use radix_klog::info;
+use radix_klog::debug;
 use radix_sync::nospec;
 
 use super::ipc::{self, Delivery, Message};
@@ -163,21 +163,24 @@ fn interrupted(
 
 /// Logs that thread `me` was stopped in system call `number`, with info
 /// word `info` (which names a method `cap_call` called), or in Linux call
-/// `number` if `linux`.
+/// `number` if `linux`. The lines are kept in the log at the debug level,
+/// below the consoles': each thread of a process that ends says where it
+/// stopped, and a compiler's eighty threads ending at once kept the
+/// R740's serial ports busy for 2 seconds (ADR 1160).
 #[cold]
 fn stopped(me: &ThreadRef, number: u64, info: u64, linux: bool) {
     if linux {
         let name = radix_linux::nr::name(number).unwrap_or("an unknown call");
-        info!("User: thread {} ({}) stopped in Linux's {name}", me.id(), me.name());
+        debug!("User: thread {} ({}) stopped in Linux's {name}", me.id(), me.name());
         return;
     }
     let name = sys::name(number).unwrap_or("an unknown system call");
     if number == sys::CAP_CALL {
         // The label is the info word's low half.
         let label = info as u32;
-        info!("User: thread {} ({}) stopped in {name} (label {label:#x})", me.id(), me.name());
+        debug!("User: thread {} ({}) stopped in {name} (label {label:#x})", me.id(), me.name());
     } else {
-        info!("User: thread {} ({}) stopped in {name}", me.id(), me.name());
+        debug!("User: thread {} ({}) stopped in {name}", me.id(), me.name());
     }
 }
 
